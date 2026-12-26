@@ -1,5 +1,5 @@
-//! How the server's own channels and the projects' own senders do (`#14455` Finding 2, Node's
-//! `ServerSendingStatus` and `ProjectSendingStatus`).
+//! How the server's own channels do (`#14455` Finding 2, Node's `ServerSendingStatus`). The
+//! projects' own senders are `crate::project_sending`, by the same rules.
 //!
 //! What the server learned of a channel is one entry in `GlobalConfig.serverSendingHealth`: how
 //! its sends went, what was said of its messages after they were taken
@@ -8,20 +8,15 @@
 //! not write for every message, and it is marked with the settings it was learned with
 //! (`crate::sending_settings`).
 
-use std::sync::Arc;
-
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::credentials_checks::{is_refused, with_sent};
 use crate::delivery_health::{self, ServerDeliveryReport};
-use crate::email_log::clip_text;
-use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
 use crate::sending_entry::{
     is_due_again, is_kept_as_refused, is_refusal_news, iso, keep_refusal, kept_reason, read_date,
     take_off_refusals, Entry,
@@ -31,7 +26,6 @@ use crate::sending_settings::{
 };
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const MAX_FAILURE_MESSAGE_LEN: usize = 500;
 
 /// For how long a provider has to ask for fewer messages, with none going out, before the channel
 /// fails (`SERVER_SENDING_THROTTLE_SUSTAINED_MS`).
@@ -154,13 +148,19 @@ fn say(entry: &mut Entry, key: &str, text: impl Into<String>) {
     entry.insert(key.to_owned(), Value::String(text.into()));
 }
 
-fn is_set(entry: &Entry, key: &str) -> bool {
+pub(crate) fn is_set(entry: &Entry, key: &str) -> bool {
     read_date(entry.get(key)).is_some()
+}
+
+/// The provider's code for a failure, when it gave one.
+fn code_of(outcome: &ServerSendingOutcome) -> Option<&str> {
+    let code = outcome.error_code.as_deref();
+    code.filter(|code| !code.is_empty())
 }
 
 /// Whether how a send went changes what the entry says: the first that goes out or fails, a new
 /// reason, and the same again an hour later.
-fn is_news(entry: &Entry, outcome: &ServerSendingOutcome) -> bool {
+pub(crate) fn is_news(entry: &Entry, outcome: &ServerSendingOutcome) -> bool {
     let recipient = outcome.recipient.as_deref();
     if outcome.succeeded {
         return is_due_again(entry, "lastSucceededAt", outcome.at)
@@ -175,6 +175,7 @@ fn is_news(entry: &Entry, outcome: &ServerSendingOutcome) -> bool {
             !is_set(entry, "failingSince")
                 || is_due_again(entry, "lastFailedAt", outcome.at)
                 || entry.get("lastFailure").and_then(Value::as_str) != Some(reason.as_str())
+                || entry.get("errorCode").and_then(Value::as_str) != code_of(outcome)
         }
         ServerSendingFailureScope::Recipient => {
             recipient.is_some_and(|who| is_refusal_news(entry, who, &reason, outcome.at))
@@ -193,7 +194,7 @@ fn is_news(entry: &Entry, outcome: &ServerSendingOutcome) -> bool {
 /// of what was said of messages after they were taken: that ends with one that is delivered. A
 /// recipient who was refused does not make the channel fail, and a provider that asks for fewer
 /// messages only once that has lasted.
-fn with_outcome(entry: &Entry, outcome: &ServerSendingOutcome) -> Entry {
+pub(crate) fn with_outcome(entry: &Entry, outcome: &ServerSendingOutcome) -> Entry {
     let mut next = entry.clone();
     let now = iso(outcome.at);
     let recipient = outcome.recipient.as_deref();
@@ -246,11 +247,7 @@ fn with_outcome(entry: &Entry, outcome: &ServerSendingOutcome) -> Entry {
     say(&mut next, "failureScope", scope);
     say(&mut next, "lastFailure", reason);
     say(&mut next, "lastFailedAt", now);
-    match outcome
-        .error_code
-        .as_deref()
-        .filter(|code| !code.is_empty())
-    {
+    match code_of(outcome) {
         Some(code) => say(&mut next, "errorCode", code),
         None => {
             next.remove("errorCode");
@@ -494,337 +491,6 @@ pub async fn forget_what_other_settings_showed(
         is_changed
     })
     .await
-}
-
-// ============================================================================
-// The projects' own senders
-// ============================================================================
-
-/// Which project-owned sender table a project sending outcome belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectSenderType {
-    /// `ProjectSMTPConfig`
-    SmtpConfig,
-    /// `ProjectCallSMSConfig`
-    CallSmsConfig,
-}
-
-impl ProjectSenderType {
-    const fn table_name(self) -> &'static str {
-        match self {
-            Self::SmtpConfig => "ProjectSMTPConfig",
-            Self::CallSmsConfig => "ProjectCallSMSConfig",
-        }
-    }
-}
-
-/// Part of a project sender (`"email"`, `"sms"`, or `"call"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectSendingPart {
-    Email,
-    Sms,
-    Call,
-}
-
-impl ProjectSendingPart {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Email => "email",
-            Self::Sms => "sms",
-            Self::Call => "call",
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Email => "Email",
-            Self::Sms => "SMS",
-            Self::Call => "Call",
-        }
-    }
-}
-
-/// One send outcome for a project's own SMTP or Call/SMS configuration.
-#[derive(Debug, Clone)]
-pub struct ProjectSendingOutcome {
-    pub project_id: Uuid,
-    pub sender_type: ProjectSenderType,
-    pub sender_id: Uuid,
-    pub part: ProjectSendingPart,
-    pub succeeded: bool,
-    pub failure_reason: Option<String>,
-    pub error_code: Option<String>,
-    pub at: DateTime<Utc>,
-}
-
-/// Merges a project sending outcome into `sendingHealth`, updating both the per-part
-/// entry (`email`/`sms`/`call`) and top-level `status`/`failingSince`/`lastFailure`
-/// so both Node and Rust readers agree.
-pub fn merge_project_sending_health(
-    existing: Option<Value>,
-    outcome: &ProjectSendingOutcome,
-) -> Value {
-    let mut root = match existing {
-        Some(Value::Object(map)) => map,
-        _ => Map::new(),
-    };
-    let part_key = outcome.part.key().to_owned();
-    let mut part_entry = match root.remove(&part_key) {
-        Some(Value::Object(map)) => map,
-        _ => Map::new(),
-    };
-
-    let now_iso = outcome.at.to_rfc3339();
-    if outcome.succeeded {
-        part_entry.insert("status".to_owned(), Value::String("working".to_owned()));
-        part_entry.insert("lastWorkedAt".to_owned(), Value::String(now_iso.clone()));
-        part_entry.insert("lastSucceededAt".to_owned(), Value::String(now_iso.clone()));
-        part_entry.remove("failingSince");
-        part_entry.remove("lastFailure");
-        part_entry.remove("errorCode");
-    } else {
-        let reason = outcome
-            .failure_reason
-            .as_deref()
-            .map(|r| clip_text(r.trim(), MAX_FAILURE_MESSAGE_LEN))
-            .filter(|r| !r.is_empty())
-            .unwrap_or_else(|| "Provider refused the message.".to_owned());
-        part_entry.insert("status".to_owned(), Value::String("failing".to_owned()));
-        if !part_entry
-            .get("failingSince")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            part_entry.insert("failingSince".to_owned(), Value::String(now_iso.clone()));
-        }
-        part_entry.insert("lastFailure".to_owned(), Value::String(reason));
-        part_entry.insert("lastFailedAt".to_owned(), Value::String(now_iso.clone()));
-        if let Some(code) = outcome.error_code.as_deref().filter(|s| !s.is_empty()) {
-            part_entry.insert("errorCode".to_owned(), Value::String(code.to_owned()));
-        }
-    }
-    root.insert(part_key, Value::Object(part_entry));
-
-    // Recompute aggregate top-level health across recorded parts.
-    let mut earliest_failing: Option<String> = None;
-    let mut last_failure: Option<String> = None;
-    let mut last_error_code: Option<String> = None;
-    let mut any_working = false;
-
-    for key in ["email", "sms", "call"] {
-        if let Some(obj) = root.get(key).and_then(Value::as_object) {
-            if let Some(fs) = obj.get("failingSince").and_then(Value::as_str) {
-                if earliest_failing.as_deref().is_none_or(|cur| fs < cur) {
-                    earliest_failing = Some(fs.to_owned());
-                }
-                if let Some(lf) = obj.get("lastFailure").and_then(Value::as_str) {
-                    last_failure = Some(lf.to_owned());
-                }
-                if let Some(ec) = obj.get("errorCode").and_then(Value::as_str) {
-                    last_error_code = Some(ec.to_owned());
-                }
-            } else if obj.get("lastWorkedAt").and_then(Value::as_str).is_some() {
-                any_working = true;
-            }
-        }
-    }
-
-    if let Some(failing_since) = earliest_failing {
-        root.insert("status".to_owned(), Value::String("failing".to_owned()));
-        root.insert("failingSince".to_owned(), Value::String(failing_since));
-        if let Some(lf) = last_failure {
-            root.insert("lastFailure".to_owned(), Value::String(lf));
-        }
-        if let Some(ec) = last_error_code {
-            root.insert("errorCode".to_owned(), Value::String(ec));
-        }
-    } else if any_working {
-        root.insert("status".to_owned(), Value::String("working".to_owned()));
-        root.insert("lastWorkedAt".to_owned(), Value::String(now_iso.clone()));
-        root.insert("lastSucceededAt".to_owned(), Value::String(now_iso));
-        root.remove("failingSince");
-        root.remove("lastFailure");
-        root.remove("errorCode");
-    }
-
-    Value::Object(root)
-}
-
-/// Records a real sending outcome on a project's own SMTP or Call/SMS config.
-///
-/// - On success: clears `failingSince` for that part and rearms `failingNoticeSentToOwners = FALSE`
-///   when no parts remain failing.
-/// - On failure: records `failingSince` / `lastFailure`, and atomically claims
-///   `failingNoticeSentToOwners = TRUE` (once per failing stretch) to email project owners
-///   when `mail_service` is supplied.
-pub async fn record_project_sending_outcome(
-    pool: &PgPool,
-    outcome: &ProjectSendingOutcome,
-    mail_service: Option<&Arc<MailService>>,
-) -> Result<(), sqlx::Error> {
-    let table = outcome.sender_type.table_name();
-    let mut tx = pool.begin().await?;
-    let select_sql = format!(
-        r#"SELECT "name", "sendingHealth", COALESCE("failingNoticeSentToOwners", FALSE) AS "noticeSent"
-           FROM "{table}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           FOR UPDATE"#
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-        .bind(outcome.sender_id)
-        .bind(outcome.project_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(row) = row else {
-        tx.rollback().await?;
-        return Ok(());
-    };
-
-    let config_name: String = row
-        .try_get::<Option<String>, _>("name")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Custom configuration".to_owned());
-    let existing: Option<Value> = row.try_get("sendingHealth").ok().flatten();
-    let notice_already_sent: bool = row.try_get("noticeSent").unwrap_or(false);
-    let merged = merge_project_sending_health(existing, outcome);
-    let now_failing = merged
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s == "failing");
-
-    let should_send_owner_notice = !outcome.succeeded && now_failing && !notice_already_sent;
-    let rearm_notice = outcome.succeeded && !now_failing && notice_already_sent;
-
-    let update_sql = if should_send_owner_notice {
-        format!(
-            r#"UPDATE "{table}"
-               SET "sendingHealth" = $2,
-                   "failingNoticeSentToOwners" = TRUE
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )
-    } else if rearm_notice {
-        format!(
-            r#"UPDATE "{table}"
-               SET "sendingHealth" = $2,
-                   "failingNoticeSentToOwners" = FALSE
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )
-    } else {
-        format!(
-            r#"UPDATE "{table}"
-               SET "sendingHealth" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )
-    };
-    sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
-        .bind(outcome.sender_id)
-        .bind(&merged)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-
-    if should_send_owner_notice {
-        if let Some(mail) = mail_service {
-            let reason = outcome
-                .failure_reason
-                .as_deref()
-                .unwrap_or("The provider rejected recent messages.");
-            let _ = notify_project_owners_of_failing_sender(
-                pool,
-                mail,
-                outcome.project_id,
-                &config_name,
-                outcome.part,
-                reason,
-            )
-            .await;
-        }
-    }
-
-    Ok(())
-}
-
-/// Sends a one-time alert email to accepted `ProjectOwner` users when a project's
-/// own SMTP or Call/SMS provider starts failing.
-async fn notify_project_owners_of_failing_sender(
-    pool: &PgPool,
-    mail: &Arc<MailService>,
-    project_id: Uuid,
-    config_name: &str,
-    part: ProjectSendingPart,
-    reason: &str,
-) -> Result<(), sqlx::Error> {
-    let project_name: String = sqlx::query_scalar(
-        r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or_else(|| "your project".to_owned());
-
-    let owner_emails: Vec<String> = sqlx::query_scalar(
-        r#"SELECT DISTINCT u."email"
-           FROM "TeamPermission" tp
-           INNER JOIN "TeamMember" tm
-             ON tm."teamId" = tp."teamId"
-            AND tm."projectId" = tp."projectId"
-            AND tm."hasAcceptedInvitation" = TRUE
-            AND tm."deletedAt" IS NULL
-           INNER JOIN "User" u
-             ON u."_id" = tm."userId"
-            AND u."deletedAt" IS NULL
-            AND u."email" IS NOT NULL
-           WHERE tp."projectId" = $1
-             AND tp."permission" = 'ProjectOwner'
-             AND COALESCE(tp."isBlockPermission", FALSE) = FALSE
-             AND tp."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-
-    let subject = format!(
-        "ACTION REQUIRED: {} sending is failing for {} ({})",
-        part.label(),
-        project_name,
-        config_name
-    );
-    let body = format!(
-        "Your project's custom {} configuration ({config_name}) for {project_name} failed to deliver a notification.\n\nReason: {}",
-        part.label(),
-        clip_text(reason, MAX_FAILURE_MESSAGE_LEN)
-    );
-
-    for email in owner_emails {
-        let mut vars = Map::new();
-        vars.insert("subject".to_owned(), Value::String(subject.clone()));
-        vars.insert("message".to_owned(), Value::String(body.clone()));
-        let outgoing = OutgoingEmail {
-            to_email: email,
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            ..EmailSendOptions::default()
-        };
-        if let Err(err) = mail.send(&outgoing, &options).await {
-            tracing::warn!(
-                project_id = %project_id,
-                error = %err,
-                "Failed to email project owner about failing custom sender"
-            );
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1193,42 +859,5 @@ mod tests {
             assert_eq!(left["push"], kept["push"]);
         }
         Ok(())
-    }
-
-    #[test]
-    fn merge_project_sending_health_tracks_sms_and_call_parts_independently() {
-        let project_id = Uuid::new_v4();
-        let sender_id = Uuid::new_v4();
-        let failed_sms = merge_project_sending_health(
-            None,
-            &ProjectSendingOutcome {
-                project_id,
-                sender_type: ProjectSenderType::CallSmsConfig,
-                sender_id,
-                part: ProjectSendingPart::Sms,
-                succeeded: false,
-                failure_reason: Some("Bad credentials".to_owned()),
-                error_code: Some("20003".to_owned()),
-                at: Utc::now(),
-            },
-        );
-        assert_eq!(failed_sms["status"], "failing");
-        assert_eq!(failed_sms["sms"]["status"], "failing");
-
-        let recovered_sms = merge_project_sending_health(
-            Some(failed_sms),
-            &ProjectSendingOutcome {
-                project_id,
-                sender_type: ProjectSenderType::CallSmsConfig,
-                sender_id,
-                part: ProjectSendingPart::Sms,
-                succeeded: true,
-                failure_reason: None,
-                error_code: None,
-                at: Utc::now(),
-            },
-        );
-        assert_eq!(recovered_sms["status"], "working");
-        assert!(recovered_sms.get("failingSince").is_none());
     }
 }
