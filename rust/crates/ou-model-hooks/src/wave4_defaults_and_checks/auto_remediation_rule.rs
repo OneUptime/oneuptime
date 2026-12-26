@@ -7,6 +7,8 @@
 //!   rule say what they do in columns of their own ([`data_security`], [`savings`]).
 //! - Its Runner is one the project set up, never the in-cluster one the Kubernetes agent chart
 //!   installed, and picking it lets OneUptime AI's commands run there (`RunnerAiCommandsPick.ts`).
+//! - Its runbooks are none that a block keeps whoever writes it from running
+//!   ([`crate::runbook_access`]).
 //!
 //! An update is judged for every rule it writes, over what each of them holds.
 
@@ -17,6 +19,7 @@ mod savings;
 use super::project_id_of;
 use crate::feed::is_uuid;
 use crate::js;
+use crate::runbook_access::{check_runbooks_of_changed_rules, check_runbooks_of_new_rule};
 use crate::runner::is_kubernetes_agent_runner_row;
 use crate::service_references::{
     projects_of, projects_to_check_update_in, rows_of_update, table_named,
@@ -436,6 +439,7 @@ impl ModelHooks for AutoRemediationRuleHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         prepare_new_rule(&mut create_by.data)?;
+        check_runbooks_of_new_rule(ctx, &create_by).await?;
         if let Some(runner) = agent_runners_named(ctx, &create_by.data).await?.first() {
             return Err(agent_runner_refused(runner));
         }
@@ -457,6 +461,7 @@ impl ModelHooks for AutoRemediationRuleHooks {
         if fix_with.is_some_and(|says| !is_fix_with(says)) {
             return Err(unknown_fix_with());
         }
+        check_runbooks_of_changed_rules(ctx, &mut update_by).await?;
 
         let picked = runner_picked(&update_by.data);
         let agent_runners = agent_runners_named(ctx, &update_by.data).await?;

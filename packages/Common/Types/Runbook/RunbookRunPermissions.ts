@@ -16,7 +16,8 @@ import Permission from "../Permission";
  * grant decides which workflows they run. The granular permissions (Create
  * Runbook Execution, Edit Runbook Execution) are about runs, which carry no
  * labels, so they reach every runbook of the project or, scoped to Owned,
- * those their team owns.
+ * those their team owns. A block with labels on any of these permissions
+ * takes the runbooks with those labels away, whichever permission runs them.
  *
  * Kept free of server and React code, so the server, the dashboard and the
  * tests read the same lists.

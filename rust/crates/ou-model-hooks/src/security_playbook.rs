@@ -10,6 +10,8 @@
 //!   refused when they turn approval off themselves, or change a step that has it off.
 //! - A step acting through a connected product names a connection to that product: a step that
 //!   suspends Okta users cannot be pointed at a CrowdStrike connection.
+//! - A step that runs a runbook runs none that a block keeps whoever saves it from running
+//!   ([`crate::runbook_access`]); one the playbook ran already stays.
 //! - A step naming a case priority or status names one of the project's: Set status never to the
 //!   status every case starts in, a status that closes a case with a verdict, and none on one that
 //!   does not.
@@ -20,6 +22,7 @@
 //! values.
 
 use crate::js;
+use crate::runbook_access::check_may_have_started;
 use crate::security_playbook_steps::{
     assert_blocks_expire, assert_step_conditions, assert_webhook_certificates_parse, is_valid_uuid,
     named_ids, parse_steps, read_text, step_label, PlaybookAction, PlaybookStep,
@@ -37,6 +40,7 @@ use ou_db_pg::{
 };
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 /// Who may let a containment step run without approval
 /// (`TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS`).
@@ -229,6 +233,20 @@ fn steps_of(value: Option<&Value>) -> Result<Vec<PlaybookStep>, DbError> {
 /// A row's stored steps; steps that no longer read count as none (`readStoredSteps`).
 fn stored_steps(value: Option<&Value>) -> Vec<PlaybookStep> {
     steps_of(value).unwrap_or_default()
+}
+
+/// The runbooks `steps` run that `stored` do not: only a Run a runbook step's settings name one.
+fn runbooks_added(steps: &[PlaybookStep], stored: &[PlaybookStep]) -> Vec<Uuid> {
+    let run_by = |steps: &[PlaybookStep]| -> Vec<Uuid> {
+        let named = steps.iter().filter_map(|step| step.config.get("runbookId"));
+        named
+            .filter_map(|id| Uuid::parse_str(id.as_str()?).ok())
+            .collect()
+    };
+    let already = run_by(stored);
+    let mut added = run_by(steps);
+    added.retain(|runbook| !already.contains(runbook));
+    added
 }
 
 /// `mayTurnOffContainmentApproval`: OneUptime, a master admin, or a caller holding one of
@@ -640,6 +658,8 @@ impl ModelHooks for SecurityPlaybookHooks {
         assert_connections_fit_steps(&ctx, &project, &steps).await?;
         let writes_steps = !matches!(create_by.data.get("steps"), None | Some(Value::Null));
         if writes_steps {
+            let runbooks = runbooks_added(&steps, &[]);
+            check_may_have_started(ctx.service, &project, &runbooks, &create_by.props).await?;
             check_step_values(&ctx, &project, &mut steps).await?;
             let ruled = apply_containment_approval_rule(&steps, &[], &create_by.props)?;
             create_by
@@ -685,6 +705,10 @@ impl ModelHooks for SecurityPlaybookHooks {
         }
         for row in &rows {
             let stored = stored_steps(row.get("steps"));
+            if let Some(project) = project_of(row) {
+                let runbooks = runbooks_added(&steps, &stored);
+                check_may_have_started(ctx.service, &project, &runbooks, &update_by.props).await?;
+            }
             ruled_by_row.push(apply_containment_approval_rule(
                 &steps,
                 &stored,

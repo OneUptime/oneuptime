@@ -23,7 +23,7 @@
 use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
-use crate::runbook_access::{reaches_runbook, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
+use crate::runbook_access::{reaches_runbook, takes_labels_away, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -1081,16 +1081,23 @@ fn sets_up_a_trigger(data: &PgRow) -> bool {
 }
 
 /// A schedule or a webhook starts runs of the runbook, so setting one up takes permission to run
-/// runbooks in the project as well as to edit it (`RunbookTriggerAccess.assertMayRunTriggersIn`).
+/// runbooks in the project as well as to edit it (`RunbookTriggerAccess.assertMayRunTriggersIn`),
+/// and no block that takes away the runbooks with a label `written` gives it.
 fn assert_may_run_triggers_in(
     props: &InteractionProps,
     project_id: Option<&str>,
+    written: &PgRow,
 ) -> Result<(), DbError> {
     if props.is_root || props.is_master_admin {
         return Ok(());
     }
     match project_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(project_id) if holds_any_of(props, project_id, RUNBOOK_RUN_PERMISSIONS) => Ok(()),
+        Some(project_id)
+            if holds_any_of(props, project_id, RUNBOOK_RUN_PERMISSIONS)
+                && !takes_labels_away(props, project_id, written.get("labels")) =>
+        {
+            Ok(())
+        }
         _ => Err(DbError::NotAuthorized(
             RUNBOOK_TRIGGER_REFUSED_MESSAGE.to_string(),
         )),
@@ -1196,7 +1203,7 @@ impl ModelHooks for RunbookHooks {
         }
 
         if turns_a_trigger_on(&create_by.data) {
-            assert_may_run_triggers_in(&create_by.props, project_id.as_deref())?;
+            assert_may_run_triggers_in(&create_by.props, project_id.as_deref(), &create_by.data)?;
         }
 
         Ok(())
@@ -1213,6 +1220,7 @@ impl ModelHooks for RunbookHooks {
             assert_may_run_triggers_in(
                 &update_by.props,
                 update_by.props.normalized_tenant_id().as_deref(),
+                &update_by.data,
             )?;
             assert_may_run_triggers_of(ctx, update_by).await?;
         }

@@ -187,7 +187,7 @@ Cada equipe tem duas listas:
 As duas ficam na página **Permissões** da equipe. Poucas equipes precisam de um bloqueio, por isso as permissões bloqueadas ficam recolhidas em **Mais configurações**, no fim da página.
 
 > [!WARNING]
-> **O bloqueio sempre vence.** Uma entrada de bloqueio sem rótulos remove essa capacidade da equipe por completo. Uma entrada de bloqueio com rótulos a remove apenas para os recursos que carregam esses rótulos — útil para «esta equipe pode editar monitores, exceto os rotulados como Production».
+> **O bloqueio sempre vence.** Uma entrada de bloqueio sem rótulos remove essa capacidade da equipe por completo. Uma entrada de bloqueio com rótulos a remove apenas para os recursos que carregam esses rótulos — útil para «esta equipe pode editar monitores, exceto os rotulados como Production». Uma execução de runbook não tem rótulos, então para iniciar execuções e fazê-las avançar contam os rótulos do runbook.
 
 Uma permissão não pode ter rótulos de restrição nas duas listas ao mesmo tempo; o OneUptime recusa a segunda com uma explicação.
 

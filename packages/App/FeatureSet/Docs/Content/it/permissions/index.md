@@ -187,7 +187,7 @@ Ogni team ha due elenchi:
 Entrambi si trovano nella pagina **Autorizzazioni** del team. Pochi team hanno bisogno di un blocco, perciò le autorizzazioni bloccate sono chiuse sotto **Altre impostazioni** in fondo alla pagina.
 
 > [!WARNING]
-> **Il blocco vince sempre.** Una voce di blocco senza etichette toglie del tutto quella capacità al team. Una voce di blocco con etichette la toglie solo per le risorse che portano quelle etichette — utile per «questo team può modificare i monitor, tranne quelli etichettati Production».
+> **Il blocco vince sempre.** Una voce di blocco senza etichette toglie del tutto quella capacità al team. Una voce di blocco con etichette la toglie solo per le risorse che portano quelle etichette — utile per «questo team può modificare i monitor, tranne quelli etichettati Production». Un'esecuzione di un runbook non ha etichette, quindi per avviare le esecuzioni e farle avanzare contano le etichette del runbook.
 
 Un'autorizzazione non può portare etichette di restrizione in entrambi gli elenchi contemporaneamente; OneUptime rifiuta la seconda con una spiegazione.
 

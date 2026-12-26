@@ -187,7 +187,7 @@ Elk team heeft twee lijsten:
 Beide staan op de pagina **Machtigingen** van het team. Weinig teams hebben een blokkade nodig, dus de geblokkeerde machtigingen zijn ingeklapt onder **Meer instellingen** onderaan de pagina.
 
 > [!WARNING]
-> **Blokkeren wint altijd.** Een blokkaderegel zonder labels neemt dat vermogen helemaal weg voor het team. Een blokkaderegel met labels neemt het alleen weg voor resources met die labels — handig voor "dit team mag monitors bewerken, behalve de monitors met het label Production".
+> **Blokkeren wint altijd.** Een blokkaderegel zonder labels neemt dat vermogen helemaal weg voor het team. Een blokkaderegel met labels neemt het alleen weg voor resources met die labels — handig voor "dit team mag monitors bewerken, behalve de monitors met het label Production". Een uitvoering van een runbook draagt geen labels, dus voor het starten en verder brengen van uitvoeringen tellen de labels van het runbook.
 
 Een machtiging kan niet tegelijk in beide lijsten beperkingslabels dragen; OneUptime weigert de tweede met een uitleg.
 
