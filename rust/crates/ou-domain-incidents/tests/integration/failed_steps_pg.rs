@@ -148,6 +148,7 @@ fn a_step_that_failed_for_an_alert_is_done_a_moment_later() -> TestResult {
         };
         let steps = [
             "AlertStateTimeline",
+            "DataAlert",
             "AlertOwnerTeam",
             "AlertReminderRule",
             "AlertGroupingRule",
