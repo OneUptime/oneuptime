@@ -287,6 +287,16 @@ pub trait AuditEmitter: Send + Sync {
     /// logged.
     async fn record_sign_in_failures(&self, _events: Vec<SignInFailureAuditEvent>) {}
 
+    /// Records a Create and the lists the new record was made with (Node's
+    /// `AuditLogService.recordCreate`), in the shape of a list in [`AuditUpdate::before`]: its row,
+    /// which the emitter reads itself, holds none of them. A list of nothing is left out, and so
+    /// is one nobody may read. Never fails: an entry that cannot be written is logged. An emitter
+    /// that keeps no columns records the event alone.
+    async fn record_create(&self, event: AuditEvent, lists: Map<String, Value>) {
+        let _ = lists;
+        self.emit_audit(event).await;
+    }
+
     /// Records an Update and what it changed (Node's `AuditLogService.recordUpdate`): each column
     /// `after` holds, from its value in `before` to its value in `after`. Told of every row an
     /// update of the service changes, and of a write OneUptime made for a person round the
@@ -335,6 +345,7 @@ pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     session_events: Mutex<Vec<SessionAuditEvent>>,
     sign_in_failures: Mutex<Vec<SignInFailureAuditEvent>>,
+    creates: Mutex<Vec<(AuditEvent, Map<String, Value>)>>,
     updates: Mutex<Vec<AuditUpdate>>,
     deletes: Mutex<Vec<(AuditEvent, Map<String, Value>)>>,
 }
@@ -354,6 +365,12 @@ impl RecordingAuditEmitter {
     /// Returns a snapshot of every failed sign-in recorded.
     pub fn sign_in_failures(&self) -> Vec<SignInFailureAuditEvent> {
         self.sign_in_failures.lock().clone()
+    }
+
+    /// Returns a snapshot of every Create recorded with the lists of its record. Its event is
+    /// among [`Self::events`] too.
+    pub fn creates(&self) -> Vec<(AuditEvent, Map<String, Value>)> {
+        self.creates.lock().clone()
     }
 
     /// Returns a snapshot of every Update recorded with its columns.
@@ -381,6 +398,11 @@ impl AuditEmitter for RecordingAuditEmitter {
 
     async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
         self.sign_in_failures.lock().extend(events);
+    }
+
+    async fn record_create(&self, event: AuditEvent, lists: Map<String, Value>) {
+        self.events.lock().push(event.clone());
+        self.creates.lock().push((event, lists));
     }
 
     async fn record_update(&self, update: AuditUpdate) {

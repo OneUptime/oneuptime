@@ -136,16 +136,8 @@ impl PgService {
             self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
         })
         .await;
-        boxed(|| {
-            self.emit_audit(
-                table,
-                DatabaseRequestType::Create,
-                &record_id_text,
-                tenant_id.clone(),
-                &props,
-            )
-        })
-        .await;
+        boxed(|| self.emit_audit_of_create(table, (record_id, tenant_id.clone()), &props, None))
+            .await;
         let mut announced = persisted;
         if let Some(hooks) = hooks {
             match hooks
@@ -699,12 +691,11 @@ impl PgService {
         })
         .await;
         boxed(|| {
-            self.emit_audit(
+            self.emit_audit_of_create(
                 table,
-                DatabaseRequestType::Create,
-                &record_id,
-                tenant_id.clone(),
+                (record_id_uuid, tenant_id.clone()),
                 props,
+                Some(&lists),
             )
         })
         .await;
