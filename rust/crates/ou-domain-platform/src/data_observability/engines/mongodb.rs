@@ -419,7 +419,7 @@ fn mongo_server_version_by_wire(wire: u32) -> Option<&'static str> {
 /// Rewrites MongoDB driver wire-version errors into plain English (`describeMongoWireVersionError`).
 /// Handles both the Node.js driver wording and the Rust `mongodb` driver wording.
 pub fn describe_mongo_wire_version_error(message: &str) -> Option<String> {
-    let lower = message.to_lowercase();
+    let lower = message.to_ascii_lowercase();
     let wire_idx = lower.find("wire version ")?;
     let after_wire = &message[wire_idx + "wire version ".len()..];
     let wire_digits: String = after_wire
@@ -1428,6 +1428,11 @@ mod tests {
         );
         assert!(too_new.as_deref().is_some_and(|s| s.contains("8.0")));
         assert!(describe_mongo_wire_version_error("wire version 8 something unrelated").is_none());
+        // Whatever script what comes before it is written in.
+        let named = describe_mongo_wire_version_error(
+            "İZMİR: Server at db.local:27017 reports wire version 6, minimum wire version is 8",
+        );
+        assert!(named.as_deref().is_some_and(|s| s.contains("MongoDB 3.6")));
         assert_eq!(format_mongo_error("plain error").message, "plain error");
     }
 

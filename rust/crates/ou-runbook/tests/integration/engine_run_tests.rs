@@ -10,6 +10,7 @@ use ou_runbook::{
     RunbookExecutionStatus, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
     RunbookTriggerType, RunnerJob, RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
 };
+use ou_runtime::faults::ENDED_ON_OWN_FAULT;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -264,6 +265,49 @@ async fn a_step_allowed_to_fail_lets_the_run_go_on() -> TestResult {
         done.status_message.as_deref(),
         Some("Step \"Call the API\" failed: Runbook HTTP step URL is required.")
     );
+    Ok(())
+}
+
+/// A worker whose HTTP step ends on an error in its own code.
+#[derive(Debug)]
+struct FaultyWorker;
+
+#[async_trait::async_trait]
+impl WorkerStepExecutor for FaultyWorker {
+    async fn execute_http_step(&self, _step: &RunbookStep) -> RunnerJobResult {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    }
+
+    async fn execute_ai_step(
+        &self,
+        _step: &RunbookStep,
+        _inputs: &Map<String, Value>,
+    ) -> RunnerJobResult {
+        success("asked")
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_ends_on_an_error_of_the_servers_own_fails_as_a_step_does() -> TestResult {
+    let h = harness_with(Arc::new(FaultyWorker));
+    let mut call = step("http", "Call the API", RunbookStepType::HttpRequest);
+    let ask = step("ask", "Ask", RunbookStepType::Ai);
+    let failed = h
+        .run(&h.start(vec![call.clone(), ask.clone()]).await?)
+        .await?;
+    assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+    let why = format!("Step \"Call the API\" failed: {ENDED_ON_OWN_FAULT}");
+    assert_eq!(failed.status_message, Some(why));
+
+    call.continue_on_error = true;
+    let went_on = h.run(&h.start(vec![call, ask]).await?).await?;
+    assert_eq!(went_on.status, RunbookExecutionStatus::Completed);
+    let [call, ask] = went_on.step_executions.as_slice() else {
+        return Err("two steps".into());
+    };
+    assert_eq!(call.status, RunbookStepExecutionStatus::Failed);
+    assert_eq!(call.error_message.as_deref(), Some(ENDED_ON_OWN_FAULT));
+    assert_eq!(ask.status, RunbookStepExecutionStatus::Completed);
     Ok(())
 }
 

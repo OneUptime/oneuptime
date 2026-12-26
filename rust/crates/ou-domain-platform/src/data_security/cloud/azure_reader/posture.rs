@@ -372,15 +372,16 @@ pub(super) fn build_drafts(rows: &[Value], read_at: &str) -> Vec<AzureStoreDraft
             }),
             SQL_DATABASE_TYPE => {
                 let db_name = last_segment(&arm_id);
-                let Some(server_idx) = id_key.rfind("/databases/") else {
+                let Some(server_idx) = arm_id.to_ascii_lowercase().rfind("/databases/") else {
                     continue;
                 };
                 if db_name.eq_ignore_ascii_case("master") {
                     continue;
                 }
-                let server_key = id_key[..server_idx].to_string();
+                let server_id = &arm_id[..server_idx];
+                let server_key = server_id.to_lowercase();
                 let server = servers.get(&server_key).cloned();
-                let full_name = format!("{}/{db_name}", last_segment(&arm_id[..server_idx]));
+                let full_name = format!("{}/{db_name}", last_segment(server_id));
                 let mut read = new_store(
                     kind::AZURE_SQL_DATABASE,
                     row,

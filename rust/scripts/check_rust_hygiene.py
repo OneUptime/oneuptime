@@ -29,6 +29,11 @@ Modes:
                           on one machine are, would do nothing there. Fails too for a kind of
                           cache key that `cache_keys.txt` does not name: nobody has said what
                           becomes of it when the cache starts empty.
+  --check-text-cuts       Fails if production Rust code cuts a text where a character may not end:
+                          at a number of bytes after asking only how long the text is
+                          (`name.len() >= 5 && is_psql(&name[..5])`), or at a place found in its
+                          copy in lower or upper case, whose letters may take more bytes. With a
+                          name in another script the work at hand would end there.
   --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
@@ -41,7 +46,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 try:
     import tomllib  # type: ignore[import-not-found]
@@ -219,6 +224,31 @@ MOD_WITH_PATH_RE = re.compile(
 FN_DECL_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
     r"(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+# A cut of a text (or of bytes, or of a list) from its first bracket on: `[a..b]`, `.split_at(n)`.
+CUT_RE = re.compile(
+    r"\[\s*([^\[\]]*?)\s*\.\.=?\s*([^\[\]]*?)\s*\]|\.\s*split_at\(\s*((?:[^();{}]|\([^()]*\))+?)\s*\)"
+)
+NAME_BEFORE_RE = re.compile(r"(?<![\w.])((?:[a-z_]\w*\.)*[a-z_]\w*)\s*$")
+# A place that no character of the text itself gave: a number, a constant, another text's length.
+NUMBER_OF_BYTES_RE = re.compile(
+    r'[0-9][0-9_]*|(?:\w+::)*[A-Z][A-Z0-9_]*(?:\.len\(\))?|(?:[a-z_][\w.]*|"[^"]*")\.len\(\)'
+)
+# Names that say that a text is ASCII.
+ASCII_NAME_RE = re.compile(r"digits|hex")
+LENGTH_IS_ASKED_RE = re.compile(r"\s*\.\s*len\(\)\s*(?:[<>]=?|[=!]=)")
+TEXT_TYPE_RE = re.compile(
+    r"&?\s*(?:'\w+\s+)?(?:mut\s+)?(?:str|String|Cow<.*\bstr>|(?:Box|Arc)<str>)", re.DOTALL
+)
+GIVES_A_TEXT_RE = re.compile(
+    r"format!\(.*|.*\.\s*(?:trim|trim_start|trim_end|trim_matches|trim_start_matches|"
+    r"trim_end_matches|strip_prefix|strip_suffix|as_str|to_string|to_lowercase|to_uppercase|"
+    r"to_ascii_lowercase|to_ascii_uppercase|into_owned)\([^()]*\)\s*\??",
+    re.DOTALL,
+)
+COPY_IN_ANOTHER_CASE_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?(\w+)(?:\s*:\s*\w+)?\s*=\s*&?([\w.]+?)\s*\.\s*to_(?:lower|upper)case\(\)\s*;"
 )
 
 
@@ -1132,6 +1162,148 @@ def check_without_valkey(root: pathlib.Path) -> int:
     return 0
 
 
+class TextCut(NamedTuple):
+    """One cut: of what, where, and what the function says before it."""
+
+    name: str
+    places: Tuple[str, ...]
+    is_to_its_end: bool
+    before: str
+
+
+def _name_before(code: str, at: int) -> str:
+    """The name (`text`, `self.text`) that ends at `at`, or ""."""
+    name = NAME_BEFORE_RE.search(code, max(0, at - 160), at)
+    return name.group(1) if name else ""
+
+
+def _names_asked_for_their_length(code: str) -> Set[str]:
+    return {_name_before(code, asked.start()) for asked in LENGTH_IS_ASKED_RE.finditer(code)}
+
+
+def _is_known_as_text(name: str, before: str, depth: int = 0) -> bool:
+    """Whether what a function says of `name` last makes it a text: its type, or how it is made."""
+    word = r"(?<![\w.])" + re.escape(name) + r"\b"
+    said: List[Tuple[int, bool]] = [(-1, False)]
+    for typed in re.finditer(word + r"\s*:\s*(?!:)([^=;{)|,]+)", before):
+        said.append((typed.start(), bool(TEXT_TYPE_RE.fullmatch(typed.group(1).strip()))))
+    for made in re.finditer(
+        r"\blet\s+(?:mut\s+)?(?:Some\(\s*)?" + word + r"\s*\)?\s*=\s*([^;{]*?)\s*(?:else\s*\{|[;{])",
+        before,
+    ):
+        part = re.fullmatch(r"&\s*(\w+)\s*\[[^\[\]]*\.\.[^\[\]]*\]", made.group(1))
+        if part and depth < 3:
+            is_text = _is_known_as_text(part.group(1), before[: made.start()], depth + 1)
+        else:
+            is_text = bool(GIVES_A_TEXT_RE.fullmatch(made.group(1)))
+        said.append((made.start(), is_text))
+    return max(said)[1]
+
+
+def _is_cut_by_number(cut: TextCut) -> bool:
+    """Whether a text is cut at a number of bytes, and was asked for nothing but its length."""
+    if not any(place != "0" and NUMBER_OF_BYTES_RE.fullmatch(place) for place in cut.places):
+        return False
+    if cut.name not in _names_asked_for_their_length(cut.before) or ASCII_NAME_RE.search(cut.name):
+        return False
+    text = r"(?<![\w.])" + re.escape(cut.name) + r"\s*\.\s*"
+    looked = r"\bis_ascii|\bis_char_boundary\(|" + text + r"(?:as_bytes|bytes|chars|get|to_ascii_\w+)\("
+    if cut.is_to_its_end:
+        looked += "|" + text + r"(?:starts_with|strip_prefix)\("
+    return not re.search(looked, cut.before) and _is_known_as_text(cut.name, cut.before)
+
+
+def _is_cut_by_copy(cut: TextCut) -> bool:
+    """Whether a text is cut at a place that was found in its copy in lower or upper case, where a
+    letter may take more bytes, or fewer, than in the text."""
+    for copy in COPY_IN_ANOTHER_CASE_RE.finditer(cut.before):
+        if copy.group(2) != cut.name:
+            continue
+        in_copy = r"\b" + copy.group(1) + r"\s*(?:\[[^\[\]]*\])?\s*\.\s*(?:r?find|r?match_indices|len)\("
+        after = cut.before[copy.end() :]
+        for place in cut.places:
+            if re.search(in_copy, place):
+                return True
+            for word in re.findall(r"\b[a-z_]\w*\b", place):
+                made = re.findall(
+                    r"\b(?:let|for)\b[^=;{]*\b" + word + r"\b[^=;{]*(?:=|\bin\b)([^;{]*)", after
+                )
+                if made and re.search(in_copy, made[-1]):
+                    return True
+    return False
+
+
+def find_text_cuts(source: str) -> List[Tuple[int, str]]:
+    """Where production code cuts a text at a number of bytes after asking only how long the text
+    is, or at a place that was found in its copy in another case. Texts are told from bytes and
+    lists by what the function says of them: one that is a field goes unseen."""
+    asked = _names_asked_for_their_length(source)
+    asked.update(copy.group(2) for copy in COPY_IN_ANOTHER_CASE_RE.finditer(source))
+    if not any(_name_before(source, cut.start()) in asked for cut in CUT_RE.finditer(source)):
+        return []
+
+    lines, _ = split_prod_and_test_lines(source)
+    code = "\n".join(line for _, line in lines)
+    depths = [len(line) - len(line.lstrip()) for _, line in lines]
+    heads = [index for index, (_, line) in enumerate(lines) if FN_DECL_RE.match(line)]
+    found: List[Tuple[int, str]] = []
+    for cut in CUT_RE.finditer(code):
+        name = _name_before(code, cut.start())
+        if name not in asked:
+            continue
+        own_length = re.compile(re.escape(name) + r"\s*\.\s*len\(\)(?:\s*-.*)?", re.DOTALL)
+        start, end, at = (place or "" for place in cut.groups())
+        index = code.count("\n", 0, cut.start())
+        head = max((i for i in heads if i <= index and depths[i] <= depths[index]), default=index)
+        line_start = code.rfind("\n", 0, cut.start()) + 1
+        before = "\n".join(line for _, line in lines[head:index])
+        text_cut = TextCut(
+            name=name,
+            places=tuple(p for p in (start, end, at) if p and not own_length.fullmatch(p)),
+            is_to_its_end=not at and (not end or bool(own_length.fullmatch(end))),
+            before=before + "\n" + code[line_start : cut.start()],
+        )
+        if _is_cut_by_number(text_cut) or _is_cut_by_copy(text_cut):
+            found.append((lines[index][0], re.sub(r"\s+", "", name + cut.group(0))))
+    return found
+
+
+def check_text_cuts(root: pathlib.Path) -> int:
+    """Checks that production code cuts a text only where one of its characters ends."""
+    checked_files = 0
+    violations: List[str] = []
+    for base in (root / "rust" / "crates", root / "rust" / "bins", root / "ee" / "Rust"):
+        for src_dir in sorted(base.glob("*/src")):
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                checked_files += 1
+                rel = rs_file.relative_to(root).as_posix()
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                for line, cut in find_text_cuts(text):
+                    violations.append("{}:{}: {}".format(rel, line, cut))
+
+    if violations:
+        print(
+            "FAIL: a text is cut where a character may not end, and the work at hand ends there "
+            "for a name in another script:",
+            file=sys.stderr,
+        )
+        for violation in violations:
+            print("  " + violation, file=sys.stderr)
+        print(
+            "`text.get(..n)`, `text.split_at_checked(n)` and `text.strip_prefix(..)` cut a text "
+            "only between two characters, and `text.floor_char_boundary(n)` is the last place "
+            "before `n` to do so. A place that is searched whatever the case is searched in "
+            "`text.to_ascii_lowercase()`: every place in it is the same one in the text.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print("ok  no text is cut at a mere number of bytes across {} source files.".format(checked_files))
+    return 0
+
+
 def scan_source_file_sizes(
     source: str,
     max_file_lines: int = MAX_PROD_FILE_LINES,
@@ -1284,7 +1456,7 @@ def check_file_sizes(root: pathlib.Path) -> int:
 
 
 def run_self_test() -> int:
-    """Runs unit tests for dead_code, unused-deps, TOML fallback, and file/fn size scanners."""
+    """Runs unit tests for this script's scanners."""
     total_tests = 0
 
     dead_code_cases: Sequence[Tuple[str, str, List[int]]] = [
@@ -1652,6 +1824,84 @@ def run_self_test() -> int:
             )
             return 1
 
+    text_cut_cases: Sequence[Tuple[str, str, List[Tuple[int, str]]]] = [
+        (
+            "a length, then a number",
+            "fn a(value: &str) -> bool {\n    let text = value.trim();\n"
+            '    text.len() > PREFIX.len() && text[..PREFIX.len()] == *"data-store:"\n}\n',
+            [(3, "text[..PREFIX.len()]")],
+        ),
+        (
+            "a length that is too short",
+            "fn a(value: &str) -> Option<&str> {\n    if value.len() < 36 {\n        return None;\n"
+            "    }\n    let (id, _) = value.split_at(36);\n    Some(id)\n}\n",
+            [(5, "value.split_at(36)")],
+        ),
+        (
+            "a part of a text",
+            'fn a(text: &str) {\n    let rest = &text[text.find("=")..];\n    if rest.len() == 64 {\n'
+            "        b(&rest[..32], &rest[32..]);\n    }\n}\n",
+            [(4, "rest[..32]"), (4, "rest[32..]")],
+        ),
+        (
+            "what it starts with says nothing of a later place",
+            'fn a(host: &str) {\n    if host.len() == 4 && host.starts_with("fe") {\n'
+            "        b(&host[2..3]);\n    }\n}\n",
+            [(3, "host[2..3]")],
+        ),
+        (
+            "a place of a copy in lower case",
+            "fn a(message: &str) -> Option<&str> {\n    let lower = message.to_lowercase();\n"
+            '    let at = lower.find("version ")?;\n    Some(&message[at + 8..])\n}\n',
+            [(4, "message[at+8..]")],
+        ),
+        (
+            "a copy in lower case of ASCII alone",
+            "fn a(message: &str) -> Option<&str> {\n    let lower = message.to_ascii_lowercase();\n"
+            '    let at = lower.find("version ")?;\n    Some(&message[at + 8..])\n}\n',
+            [],
+        ),
+        (
+            "a place where a character is known to end",
+            'fn a(text: &str) {\n    if text.len() > 5 && text.starts_with("psql:") {\n'
+            "        b(&text[5..]);\n    }\n    if text.len() > 5 && text.is_char_boundary(5) {\n"
+            "        b(&text[..5]);\n    }\n}\n",
+            [],
+        ),
+        (
+            "what is in quotes",
+            "fn a(text: &str) {\n    if text.len() >= 2 && text.starts_with('\"') && text.ends_with('\"') {\n"
+            "        b(&text[1..text.len() - 1]);\n    }\n}\n",
+            [],
+        ),
+        (
+            "bytes, a list, and a text that was looked at",
+            "fn a(bytes: &[u8], names: &[String], id: &str) {\n    if bytes.len() > 3 && names.len() > 3 {\n"
+            "        b(&bytes[..3], &names[..3]);\n    }\n"
+            "    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {\n"
+            "        b(&id[..8]);\n    }\n}\n",
+            [],
+        ),
+        (
+            "another function's text, and a test's",
+            "fn a(name: &str) -> bool {\n    name.len() > 5\n}\nfn b(name: &str) {\n    c(&name[..5]);\n}\n"
+            "#[cfg(test)]\nmod tests {\n    fn d(name: &str) {\n        if name.len() > 5 {\n"
+            "            c(&name[..5]);\n        }\n    }\n}\n",
+            [],
+        ),
+    ]
+    for name, src, expected_cuts in text_cut_cases:
+        total_tests += 1
+        found_cuts = find_text_cuts(src)
+        if found_cuts != expected_cuts:
+            print(
+                "FAIL text_cuts self-test {!r}: expected {}, got {}".format(
+                    name, expected_cuts, found_cuts
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
     print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
@@ -1685,6 +1935,11 @@ def main(argv: Sequence[str]) -> int:
         "cache keys of which nobody said what becomes of them when the cache starts empty.",
     )
     parser.add_argument(
+        "--check-text-cuts",
+        action="store_true",
+        help="Fail on production code that cuts a text where a character may not end.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in unit tests for all scanners.",
@@ -1696,6 +1951,7 @@ def main(argv: Sequence[str]) -> int:
         and not args.check_unreachable_pub
         and not args.check_file_sizes
         and not args.check_without_valkey
+        and not args.check_text_cuts
         and not args.self_test
     )
 
@@ -1722,6 +1978,10 @@ def main(argv: Sequence[str]) -> int:
             return rc
     if args.check_without_valkey:
         rc = check_without_valkey(root) or check_cache_keys(root)
+        if rc != 0:
+            return rc
+    if args.check_text_cuts:
+        rc = check_text_cuts(root)
         if rc != 0:
             return rc
     return 0

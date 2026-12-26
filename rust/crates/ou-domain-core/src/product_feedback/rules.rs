@@ -256,7 +256,7 @@ pub fn to_feedback_page(value: Option<&Value>) -> String {
         return page;
     }
     // Cut at a segment, never in the middle of one.
-    let cut = &page[..PRODUCT_FEEDBACK_PAGE_MAX_LENGTH];
+    let cut = &page[..page.floor_char_boundary(PRODUCT_FEEDBACK_PAGE_MAX_LENGTH)];
     let end = cut.rfind('/').unwrap_or(0).max(1);
     cut[..end].to_string()
 }

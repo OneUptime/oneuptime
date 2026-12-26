@@ -44,6 +44,11 @@ pub const FAULT_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 /// (`FAULT_EXIT_OVERDUE_MS`).
 const FAULT_EXIT_OVERDUE: Duration = Duration::from_secs(5);
 
+/// What a run of a security playbook, a workflow or a runbook says of its step, or of itself,
+/// that ended on a panic. What the panic said is the log's.
+pub const ENDED_ON_OWN_FAULT: &str =
+    "An error in OneUptime's own code ended it. The server's log says which.";
+
 /// What this process is ("server"), once it keeps running after a panic.
 static KEEPS_RUNNING_AS: OnceLock<&'static str> = OnceLock::new();
 

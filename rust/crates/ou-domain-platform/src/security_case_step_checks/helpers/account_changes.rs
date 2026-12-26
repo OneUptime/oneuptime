@@ -172,17 +172,10 @@ pub fn read_entra_key_identifier(description: &str) -> String {
         return String::new();
     };
     let rest = &description[idx + "KeyIdentifier=".len()..];
-    if rest.len() < 36 {
-        return String::new();
-    }
-    let candidate = &rest[..36];
-    if candidate
-        .bytes()
-        .all(|b| b.is_ascii_hexdigit() || b == b'-')
-    {
-        candidate.to_lowercase()
-    } else {
-        String::new()
+    let is_of_a_uuid = |b: u8| b.is_ascii_hexdigit() || b == b'-';
+    match rest.get(..36) {
+        Some(candidate) if candidate.bytes().all(is_of_a_uuid) => candidate.to_lowercase(),
+        _ => String::new(),
     }
 }
 

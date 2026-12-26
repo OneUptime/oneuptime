@@ -10,6 +10,7 @@ use ou_runtime::app_metrics::automation::{
     WORKFLOW_COMPONENT_COUNT, WORKFLOW_COMPONENT_DURATION, WORKFLOW_RUN_COUNT,
     WORKFLOW_RUN_DURATION,
 };
+use ou_runtime::faults::ENDED_ON_OWN_FAULT;
 use ou_runtime::shared_memory::SharedMemory;
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler as _};
 use ou_workers::execution::JobDeadline;
@@ -196,6 +197,22 @@ impl IntegrationBackend for SlowBackend {
     ) -> Result<Value, WorkflowError> {
         tokio::time::sleep(self.0).await;
         Ok(json!({}))
+    }
+}
+
+/// An integration backend that ends on an error of its own.
+#[derive(Debug)]
+struct FaultyBackend;
+
+#[async_trait]
+impl IntegrationBackend for FaultyBackend {
+    async fn execute_integration(
+        &self,
+        _component_id: &str,
+        _project_id: &str,
+        _args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
     }
 }
 
@@ -531,6 +548,29 @@ async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
     assert_eq!(slow.status, "Success");
     assert!(slow.duration_in_ms >= 400 && slow.completed_at > slow.started_at);
     assert_eq!(why_it_stopped(&log), Some(lines[0].as_str()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_whose_step_ends_on_an_error_of_the_servers_own_fails_at_once() -> TestResult {
+    let mail = |id: &str| node(id, "send-email", json!({ "to": "a@example.com" }));
+    let nodes = vec![node("t", "manual", json!({})), mail("mail"), mail("after")];
+    let edges = vec![
+        edge("t", "success", "mail"),
+        edge("mail", "success", "after"),
+    ];
+    let (mut engine, store) = engine_with(vec![workflow("faulty", nodes, edges)]);
+    engine.integration_backend = Arc::new(FaultyBackend);
+    let log = engine.execute(request("faulty")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    assert_eq!(said(&log).last(), Some(&ENDED_ON_OWN_FAULT));
+    assert_eq!(steps(&log), ["t", "mail"]);
+    let failed = log.step_trace.last().ok_or("no last step")?;
+    assert_eq!(failed.status, "Error");
+    assert_eq!(failed.error_message.as_deref(), Some(ENDED_ON_OWN_FAULT));
+    let kept = store.get_log(&log.id).await?.ok_or("the run's row")?;
+    assert_eq!(kept.workflow_status, WorkflowStatus::Error);
+    assert!(kept.completed_at.is_some());
     Ok(())
 }
 

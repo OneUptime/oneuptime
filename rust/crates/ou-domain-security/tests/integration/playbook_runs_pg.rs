@@ -60,11 +60,14 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod data_exposure;
+mod own_faults;
 mod signed_webhooks;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -76,8 +79,9 @@ const STEP_CHECK_JOB: &str = "SecurityCases:CheckResponseStepsNow";
 // Mail that is kept, and approvals posted to channels that are kept
 // ---------------------------------------------------------------------------------------
 
+/// What was sent, and whether the code that sends ends on an error of its own.
 #[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<EmailMessage>>);
+struct Mailbox(Mutex<Vec<EmailMessage>>, AtomicBool);
 
 #[derive(Debug)]
 struct ToMailbox(Arc<Mailbox>);
@@ -89,6 +93,9 @@ impl MailTransport for ToMailbox {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if self.0 .1.load(Ordering::Relaxed) {
+            std::panic::resume_unwind(Box::new("index out of bounds"));
+        }
         self.0 .0.lock().push(message.clone());
         Ok(None)
     }

@@ -77,6 +77,11 @@ fn cloud_armor_rule_reader_parses_basic_and_user_ip_expressions() {
         Some(1)
     );
 
+    assert!(is_any_oneuptime_cloud_armor_rule(&parsed.description));
+    assert!(!is_any_oneuptime_cloud_armor_rule(
+        "OneUptime blocklist aller Büros"
+    ));
+
     let user_ip = build_cloud_armor_rule(
         11,
         "1a2b3c4d",
