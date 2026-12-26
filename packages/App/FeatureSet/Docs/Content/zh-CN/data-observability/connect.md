@@ -161,19 +161,19 @@ Web API 每五分钟提供每个表的定义、行数和最新的 `modifiedon`�
 检查以只读 SQL 的形式在环境的 TDS 端点上运行，端口为 1433 或 5558，并以同一个应用身份登录。除非管理员已将其关闭，否则该端点处于开启状态。如果该端点启用了用户级访问控制，该应用的角色需要 **Allow user to access TDS endpoint** 权限。它的 SQL 不支持正则表达式、`WITH` 和采样，因此 Dataverse 上的检查会读取每一行。
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## 到 PostgreSQL、Redshift 和 MySQL 的 TLS
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+连接字符串决定 OneUptime 是否使用 TLS，以及检查什么。只要 PostgreSQL 或 Redshift 的字符串要求 TLS，OneUptime 就会检查证书以及证书中写明的主机，因此与 `psql` 不同，`sslmode=require` 和 `sslmode=verify-full` 一样严格。
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL 和 Redshift | MySQL 和 MariaDB | 作用 |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`、`sslmode=verify-ca` 或 `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | 通过 TLS 连接，并且只连接到证书受信任且写明了连接字符串中主机的数据库。 |
+| | `ssl-mode=VERIFY_CA` 加 `ssl-ca` | 通过 TLS 连接，并且只连接到证书由 `ssl-ca` 中的颁发机构签发的数据库，不论证书写明的是哪个主机。 |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | 通过 TLS 连接，并接受任何证书。处在 OneUptime 与数据库之间的人可能读到密码和数据，因此只应在你信任的网络中使用。 |
+| `sslmode=disable` | `ssl-mode=DISABLED` | 不使用 TLS 连接。 |
+| 以上都没有 | 以上都没有 | 数据库提供 TLS 时使用 TLS，接受任何证书；否则不使用 TLS 连接。 |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+由公共证书颁发机构签发的证书是受信任的。如果证书由你自己的颁发机构签发，请通过探测器连接，并用探测器上的路径指明包含该颁发机构证书的文件：在 PostgreSQL 或 Redshift 的字符串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字符串中加上 `ssl-ca=/path/to/ca.pem`。如果你自己运行 OneUptime，也可以改为一次性为所有连接[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority)。
 
 ## 读取的内容和频率
 

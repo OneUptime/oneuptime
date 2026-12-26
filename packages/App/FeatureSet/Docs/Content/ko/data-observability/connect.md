@@ -161,19 +161,19 @@ Web API는 5분마다 각 테이블의 정의, 행 수, 가장 최신 `modifiedo
 검사는 환경의 TDS 엔드포인트(포트 1433 또는 5558)에서 같은 앱으로 로그인해 읽기 전용 SQL로 실행됩니다. TDS 엔드포인트는 관리자가 끄지 않았다면 켜져 있습니다. TDS 엔드포인트에 사용자 수준 액세스 제어가 켜져 있으면, 앱의 역할에 **Allow user to access TDS endpoint** 권한이 필요합니다. 이 SQL은 정규식, `WITH`, 샘플링을 지원하지 않으므로 Dataverse의 검사는 모든 행을 읽습니다.
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## PostgreSQL, Redshift, MySQL로의 TLS
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+OneUptime이 TLS를 쓰는지, 무엇을 확인하는지는 연결 문자열이 정합니다. PostgreSQL이나 Redshift 문자열이 TLS를 요구하면 OneUptime은 언제나 인증서와 거기에 적힌 호스트를 확인합니다. 그래서 `psql`과 달리 `sslmode=require`는 `sslmode=verify-full`만큼 엄격합니다.
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL과 Redshift | MySQL과 MariaDB | 하는 일 |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`, `sslmode=verify-ca` 또는 `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | TLS로 연결하며, 인증서를 신뢰할 수 있고 연결 문자열의 호스트가 적힌 데이터베이스에만 연결합니다. |
+| | `ssl-mode=VERIFY_CA`와 `ssl-ca` | TLS로 연결하며, `ssl-ca`의 기관이 서명한 인증서를 가진 데이터베이스에만 연결합니다. 인증서에 어떤 호스트가 적혀 있는지는 따지지 않습니다. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | TLS로 연결하고 어떤 인증서든 받아들입니다. OneUptime과 데이터베이스 사이에 있는 누군가가 비밀번호와 데이터를 읽을 수 있으므로, 신뢰하는 네트워크에서만 사용하세요. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | TLS 없이 연결합니다. |
+| 위의 어느 것도 없음 | 위의 어느 것도 없음 | 데이터베이스가 TLS를 제공하면 어떤 인증서로든 TLS를 사용하고, 그렇지 않으면 TLS 없이 연결합니다. |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+공개 인증 기관이 서명한 인증서는 신뢰됩니다. 자체 기관이 서명한 인증서라면 프로브를 통해 연결하고, 그 기관의 인증서가 담긴 파일을 프로브에서의 경로로 지정하세요. PostgreSQL이나 Redshift 문자열에는 `sslrootcert=/path/to/ca.pem`을, MySQL 문자열에는 `ssl-ca=/path/to/ca.pem`을 추가합니다. OneUptime을 직접 운영한다면 대신 모든 연결에 대해 한 번에 [자체 인증 기관을 신뢰하게](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) 할 수 있습니다.
 
 ## 읽는 항목과 주기
 
