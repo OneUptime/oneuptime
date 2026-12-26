@@ -583,10 +583,7 @@ async fn decide_under_lock(
     };
     let allowance = match &policy {
         Some(policy) if policy.blocker.is_none() => policy.repositories.clone(),
-        _ => match suggestion.auto_remediation_rule_id {
-            Some(rule_id) => repositories_of_rule(pool, project_id, rule_id).await,
-            None => EVERY_CODE_REPOSITORY,
-        },
+        _ => repositories_of_rule(pool, project_id, suggestion.auto_remediation_rule_id).await,
     };
     let allowed = allowed_ids(&allowance);
     if allowed.as_ref().is_some_and(HashSet::is_empty) {
@@ -965,12 +962,16 @@ async fn is_ai_on(pool: &PgPool, project_id: Uuid) -> Result<Option<bool>, sqlx:
 }
 
 /// `RemediationCodeRepositories.forRule`: the repositories the fix's rule names - every one when
-/// it names none - failing closed to none when the rule is gone or cannot be read.
-async fn repositories_of_rule(
+/// it names none, or no rule made the fix - failing closed to none when the rule is gone or
+/// cannot be read.
+pub(super) async fn repositories_of_rule(
     pool: &PgPool,
     project_id: Uuid,
-    rule_id: Uuid,
+    rule_id: Option<Uuid>,
 ) -> CodeRepositoryAllowance {
+    let Some(rule_id) = rule_id else {
+        return EVERY_CODE_REPOSITORY;
+    };
     let read: Result<Option<Vec<Uuid>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
                           JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"

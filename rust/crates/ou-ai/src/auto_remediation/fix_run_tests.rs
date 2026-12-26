@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_code_host::allowance::EVERY_CODE_REPOSITORY;
 use ou_db_pg::DbError;
 use serde_json::{json, Map};
 use uuid::Uuid;
@@ -156,6 +157,7 @@ fn make_fix_run(project_id: Uuid, run_id: Uuid, subject: Subject, brief: &str) -
             input_schema: json!({"type": "object"}),
         }),
         preferred_provider: None,
+        code_repositories: EVERY_CODE_REPOSITORY,
     }
 }
 
