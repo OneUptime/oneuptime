@@ -14,17 +14,18 @@ use ou_billing::{
     BeforeUsageWrite, MeteredPlanReportOptions, ServerMeteredPlan, Trial, UsageWriteFuture,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheError};
 use ou_runtime::app_metrics::access::{
     count_billing_metered_report, count_billing_metered_report_pass_started,
     record_billing_metered_report_pass_finished, set_billing_metered_report_pass_projects_left,
 };
 use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
 use ou_telemetry_jobs::telemetry_usage::staging::{UsageCost, UsageStaging};
+use ou_workers::execution::JobDeadline;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod report_pass;
@@ -33,6 +34,30 @@ mod spend_alerts;
 mod telemetry_usage;
 mod unanswered_reports;
 pub(crate) use spend_alerts::TelemetrySpend;
+
+/// The job that brings the statuses of the projects' subscriptions up to date.
+const SUBSCRIPTION_STATUS_JOB: &str = "PaymentProvider:CheckSubscriptionStatus";
+
+/// Where the pass over the subscriptions is: none when there is none, or when what is kept is not
+/// one.
+async fn read_subscription_pass(
+    cache: Option<&dyn CacheBackend>,
+) -> Result<Option<SubscriptionStatusPassState>, CacheError> {
+    let kept = match cache {
+        Some(cache) => cache.get(SUBSCRIPTION_STATUS_PASS_KEY).await?,
+        None => None,
+    };
+    let Some(kept) = kept else {
+        return Ok(None);
+    };
+    let pass = serde_json::from_str(&kept);
+    if pass.is_err() {
+        tracing::warn!(
+            "{SUBSCRIPTION_STATUS_JOB}: the kept pass could not be read ({kept}); starting a new one."
+        );
+    }
+    Ok(pass.ok())
+}
 
 /// Who usage is reported to, and who may be charged for it.
 #[derive(Clone, Copy)]
@@ -142,150 +167,91 @@ impl PgBillingStore {
         Ok(updated)
     }
 
-    /// Node's `SubscriptionStatusReconciliation`: daily cursor pass backed by Valkey
-    /// `billing-subscription-status-pass-v1`, skipping marketplace projects, applying
-    /// `status_to_store` + CAS writes + `ProjectsServedAgain`, and resetting the cursor
-    /// if Stripe returns [`BillingError::SubscriptionStatusCursorMissing`].
+    /// `PaymentProvider:CheckSubscriptionStatus` (Node's `SubscriptionStatusReconciliation`): a
+    /// daily pass over every subscription of the payment provider, which the hourly runs carry on
+    /// until it is done. The webhook brings the changes as they happen, and the pass writes what
+    /// the webhook missed.
+    ///
+    /// Where the pass is is kept in Valkey after every page. A run goes on from there, starts no
+    /// page once `run_budget` is over or `deadline` has passed, and leaves the rest to the next
+    /// one. While Valkey cannot say where the pass is, nothing is done. A server without a payment
+    /// provider only sees to the trials that ended.
     pub async fn check_subscription_statuses_with_pass(
         &self,
         provider: Option<&dyn BillingProvider>,
         cache: Option<&dyn CacheBackend>,
         now: DateTime<Utc>,
         start_pass_when_done: bool,
-    ) -> Result<u64, String> {
+        run_budget: Duration,
+        deadline: &JobDeadline,
+    ) -> Result<SubscriptionStatusRun, String> {
+        let since = Instant::now();
+        let mut run = SubscriptionStatusRun::default();
         let Some(provider) = provider else {
-            return self.check_trial_expiry(now).await.map_err(billing_err_str);
+            let ended = self.check_trial_expiry(now).await;
+            run.statuses_written = ended.map_err(billing_err_str)?;
+            return Ok(run);
         };
-        let trial_updates = 0u64;
-
-        let existing: Option<SubscriptionStatusPassState> = match cache {
-            Some(c) => c
-                .get(SUBSCRIPTION_STATUS_PASS_KEY)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str(&raw).ok()),
-            None => None,
-        };
-
-        let mut state = match existing {
-            Some(prev) if prev.completed_at.is_some() => {
-                if !start_pass_when_done && prev.started_at.date_naive() == now.date_naive() {
-                    return Ok(trial_updates);
-                }
-                SubscriptionStatusPassState {
-                    started_at: now,
-                    starting_after: None,
-                    completed_at: None,
-                    subscriptions_read: 0,
-                    statuses_written: 0,
-                }
+        let kept = match read_subscription_pass(cache).await {
+            Ok(kept) => kept,
+            Err(err) => {
+                log_billing_error(&format!(
+                    "{SUBSCRIPTION_STATUS_JOB}: could not read where the pass is; this run does nothing, the next one tries again: {err}"
+                ));
+                return Ok(run);
             }
-            Some(prev) => prev,
-            None => SubscriptionStatusPassState {
-                started_at: now,
-                starting_after: None,
-                completed_at: None,
-                subscriptions_read: 0,
-                statuses_written: 0,
-            },
+        };
+        let new_pass = || SubscriptionStatusPassState {
+            started_at: now,
+            starting_after: None,
+            completed_at: None,
+            subscriptions_read: 0,
+            statuses_written: 0,
+        };
+        let mut state = match kept {
+            Some(pass) if pass.completed_at.is_none() => pass,
+            Some(done)
+                if !start_pass_when_done && done.started_at.date_naive() == now.date_naive() =>
+            {
+                return Ok(run);
+            }
+            _ => new_pass(),
         };
 
-        let mut run_written = trial_updates;
-        let mut unpaid_cache: HashMap<String, bool> = HashMap::new();
-
-        loop {
-            let page = match provider
-                .list_subscription_statuses(state.starting_after.as_deref(), 100)
-                .await
-            {
-                Ok(page) => page,
-                Err(BillingError::SubscriptionStatusCursorMissing { .. }) => {
-                    state.starting_after = None;
-                    state.started_at = now;
-                    state.subscriptions_read = 0;
-                    state.statuses_written = 0;
+        let mut began_anew = false;
+        while !deadline.has_passed() && since.elapsed() < run_budget {
+            let after = state.starting_after.as_deref();
+            let page = match provider.list_subscription_statuses(after, 100).await {
+                // The subscription the pass stopped at is gone. Once a run, so that a run whose
+                // every page is gone comes to an end.
+                Err(BillingError::SubscriptionStatusCursorMissing { .. }) if !began_anew => {
+                    began_anew = true;
+                    state = new_pass();
                     self.save_subscription_pass(cache, &state).await;
-                    provider
-                        .list_subscription_statuses(None, 100)
-                        .await
-                        .map_err(billing_err_str)?
+                    continue;
                 }
-                Err(err) => return Err(err.to_string()),
+                page => page.map_err(billing_err_str)?,
             };
 
-            state.subscriptions_read += page.subscriptions.len() as u64;
-            for entry in &page.subscriptions {
-                let subs = self
-                    .find_project_subscriptions_by_sub_id(&entry.id)
-                    .await
-                    .map_err(billing_err_str)?;
-                for sub in &subs {
-                    let has_unpaid = if is_subscription_status_active(entry.status.as_str()) {
-                        false
-                    } else if let Some(cid) = sub.customer_id.as_deref() {
-                        match unpaid_cache.get(cid) {
-                            Some(&u) => u,
-                            None => match provider.get_invoices(cid).await {
-                                Ok(invs) => {
-                                    let unpaid = invs.iter().any(|i| {
-                                        matches!(i.status.as_str(), "open" | "uncollectible")
-                                    });
-                                    unpaid_cache.insert(cid.to_string(), unpaid);
-                                    unpaid
-                                }
-                                Err(err) => {
-                                    log_billing_error(&format!(
-                                        "CheckSubscriptionStatus project={} customer={cid}: get_invoices failed ({err}); continuing",
-                                        sub.project_id
-                                    ));
-                                    continue;
-                                }
-                            },
-                        }
-                    } else {
-                        false
-                    };
-                    let target = status_to_store(entry.status.clone(), has_unpaid);
-                    if sub.stored_status.as_deref() == Some(target.as_str()) {
-                        continue;
-                    }
-                    // Re-read fresh status before writing so a concurrent webhook is never overwritten.
-                    let fresh = match provider.get_subscription_status(&sub.subscription_id).await {
-                        Ok(status) => status,
-                        Err(err) => {
-                            log_billing_error(&format!(
-                                "CheckSubscriptionStatus project={} subscription={}: get_subscription_status failed ({err}); continuing",
-                                sub.project_id, sub.subscription_id
-                            ));
-                            continue;
-                        }
-                    };
-                    let fresh_target = status_to_store(fresh, has_unpaid);
-                    if sub.stored_status.as_deref() == Some(fresh_target.as_str()) {
-                        continue;
-                    }
-                    if self
-                        .write_subscription_status_cas(sub, fresh_target.as_str(), now)
-                        .await
-                        .map_err(billing_err_str)?
-                    {
-                        state.statuses_written += 1;
-                        run_written += 1;
-                    }
-                }
-            }
+            let written_before = run.statuses_written;
+            self.sync_listed_subscriptions(&page.subscriptions, provider, now, &mut run)
+                .await
+                .map_err(billing_err_str)?;
+            let read = page.subscriptions.len() as u64;
+            run.subscriptions_read += read;
+            state.subscriptions_read += read;
+            state.statuses_written += run.statuses_written - written_before;
 
             let last_id = page.subscriptions.last().map(|s| s.id.clone());
-            state.starting_after = last_id.clone();
-            if !page.has_more || last_id.is_none() {
-                state.completed_at = Some(now);
-                self.save_subscription_pass(cache, &state).await;
+            let is_done = !page.has_more || last_id.is_none();
+            state.starting_after = last_id;
+            state.completed_at = is_done.then_some(now);
+            self.save_subscription_pass(cache, &state).await;
+            if is_done {
                 break;
             }
-            self.save_subscription_pass(cache, &state).await;
         }
-        Ok(run_written)
+        Ok(run)
     }
 
     async fn save_subscription_pass(
