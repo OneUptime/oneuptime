@@ -1,5 +1,6 @@
 //! AWS trust policy and federated identity provider analysis.
 
+use crate::text_start::strip_prefix_ascii_case;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -262,12 +263,10 @@ pub fn get_aws_trusted_outside_accounts(
 
 pub(super) fn read_provider_url(text: &str) -> String {
     let trimmed = text.trim();
-    let without_scheme = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
-        &trimmed[8..]
-    } else {
-        trimmed
-    };
-    without_scheme.trim_end_matches('/').to_string()
+    strip_prefix_ascii_case(trimmed, "https://")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
 }
 
 /// Parses an AWS Federated principal into `(kind, display_name, lower_url)`

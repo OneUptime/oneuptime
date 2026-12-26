@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::helpers::{
-    append_xcp_ng_connection_warnings, clip_chars, extract_xcp_ng_token_expires_at,
+    append_xcp_ng_connection_warnings, clip_chars, extract_xcp_ng_token_expires_at, https_address,
     record_xcp_ng_token_expiry_in_pg, sanitize_xcp_ng_pool_hosts, sanitize_xcp_ng_watermark,
     XcpNgTelemetryImporterQueue,
 };
@@ -28,6 +28,17 @@ use ou_telemetry::otlp_codec::OtlpMetricsRequest;
 #[test]
 fn probe_ingest_raw_queues_has_all_16_entries() {
     assert_eq!(PROBE_INGEST_RAW_QUEUES.len(), 16);
+}
+
+#[test]
+fn an_https_address_is_told_from_a_name_in_any_script() {
+    assert_eq!(
+        https_address(" HTTPS://10.0.0.21 "),
+        Some("HTTPS://10.0.0.21")
+    );
+    for name in ["マスター.local", "http://10.0.0.21", "xcp", ""] {
+        assert_eq!(https_address(name), None, "{name}");
+    }
 }
 
 #[test]

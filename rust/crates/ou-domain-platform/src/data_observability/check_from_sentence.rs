@@ -26,6 +26,7 @@ use crate::security_data::DO_OPERATE;
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
+use crate::text_start::strip_prefix_ascii_case;
 use crate::tool_import::json_text::{self, JsonNode};
 use crate::RequestHeaders;
 use axum::body::Bytes;
@@ -288,14 +289,6 @@ pub fn build_check_from_sentence_prompt(
         system: system.join("\n"),
         user: format!("Table: {table} ({engine})\nColumns:\n{columns}\n\nRule: {sentence}"),
     })
-}
-
-/// `text` without `prefix`, matched in ASCII's case only, as a pattern with `/i` and no `u` does.
-fn strip_prefix_ascii_case<'t>(text: &'t str, prefix: &str) -> Option<&'t str> {
-    let head = text.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| text.get(prefix.len()..))
-        .flatten()
 }
 
 /// The model's answer as a JSON object (`readJson`): trimmed, out of a code fence, from its

@@ -20,6 +20,7 @@ use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::table_health::{
     TableHealthCollectOptions, MAX_COLUMNS_PER_COLLECTION, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
+use crate::text_start::strip_prefix_ascii_case;
 use async_trait::async_trait;
 use ou_database_agent::rows::Row;
 use ou_oracle_reader::{Bind as OracleBind, Login, OracleReader};
@@ -80,8 +81,8 @@ pub fn read_oracle_connection(value: &str) -> Result<OracleConnectAttributes, En
                 .trim()
                 .to_string();
         }
-    } else if text.len() >= 9 && text[..9].eq_ignore_ascii_case("oracle://") {
-        let normalized = format!("http://{}", &text[9..]);
+    } else if let Some(address) = strip_prefix_ascii_case(text, "oracle://") {
+        let normalized = format!("http://{address}");
         if let Ok(url) = url::Url::parse(&normalized) {
             let host = url.host_str().unwrap_or("");
             let port = url.port().unwrap_or(1521);
@@ -674,6 +675,14 @@ mod tests {
         assert_eq!(read_oracle_hosts(&a.connect_string), vec!["ora1.internal"]);
 
         assert!(read_oracle_connection("not-an-oracle-string").is_err());
+        // A password may be written in any script.
+        let mistyped = read_oracle_connection("reader/密码@db.internal:1521/ORCL");
+        let said = mistyped.err().map(EngineError::into_message);
+        let said = said.unwrap_or_default();
+        assert!(
+            said.starts_with("The Oracle connection needs a user"),
+            "{said}"
+        );
         assert!(read_oracle_connection("{invalid-json").is_err());
         assert!(read_oracle_connection("oracle://reader:pass@db.internal:1521").is_err());
         assert!(read_oracle_connection("oracle://:bad[url").is_err());

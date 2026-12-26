@@ -80,6 +80,13 @@ pub(super) fn parse_uuid_field(obj: &Value, field: &str) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
 }
 
+/// The address `value` names, when it is one of `https://`.
+pub(super) fn https_address(value: &str) -> Option<&str> {
+    let address = value.trim();
+    let scheme = address.get(.."https://".len())?;
+    scheme.eq_ignore_ascii_case("https://").then_some(address)
+}
+
 pub(super) fn clip_chars(raw: &str, max: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.chars().count() <= max {

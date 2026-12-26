@@ -411,6 +411,18 @@ fn in_container_fallback_covers_postgres_valkey_clickhouse_and_volume_disks() ->
         let fe = postgres_findings(&ans, &external);
         assert_eq!(fe[0].id.as_deref(), Some(expected_id));
     }
+    // A database set to another language says it in that one.
+    let said = "ПОДРОБНОСТИ: соединение закрыто";
+    assert_eq!(
+        postgres_answer_of(&Finished::exited(
+            0,
+            &format!("{POSTGRES_MARK}refused\n{said}\n")
+        )),
+        PostgresAnswer::Refused {
+            reason: "other",
+            said: said.to_string()
+        }
+    );
     assert_eq!(
         postgres_findings(&PostgresAnswer::Accepted, &bundled)[0]
             .id

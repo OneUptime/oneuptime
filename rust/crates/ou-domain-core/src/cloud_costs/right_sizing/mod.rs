@@ -504,10 +504,10 @@ fn azure_vm_steps(size: &str) -> SizeSteps {
         }
     }
     // Preserve exact casing of series and features as in Node's `Standard_${series}${count}${features}_v${version}`.
-    if size.len() < "standard_".len() || !size[..9].eq_ignore_ascii_case("standard_") {
-        return SizeSteps::not_sized();
-    }
-    let body = &size[9..];
+    let body = match size.get(..9) {
+        Some(start) if start.eq_ignore_ascii_case("standard_") => &size[9..],
+        _ => return SizeSteps::not_sized(),
+    };
     let Some((head, version_str)) = body.rsplit_once("_v").or_else(|| body.rsplit_once("_V"))
     else {
         return SizeSteps::not_sized();

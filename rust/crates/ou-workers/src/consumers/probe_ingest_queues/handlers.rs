@@ -235,8 +235,7 @@ impl ProbeIngestQueueConsumer {
             collection
                 .get("xapiMasterAddress")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://"))
+                .and_then(https_address)
                 .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
         } else {
             None
