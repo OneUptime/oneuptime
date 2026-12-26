@@ -356,6 +356,12 @@ pub(crate) fn action_item_added_markdown(title: &str, owner: Option<&str>) -> Ma
     }
 }
 
+/// Whether an action item in this status is no longer owed (`PostmortemActionItemStatusUtil
+/// .isClosed`): it is done, or the team decided against it.
+pub(crate) fn is_closed_action_item(status: &str) -> bool {
+    matches!(status, "Done" | "WontDo")
+}
+
 /// What the feed says of an action item that was done, dropped or opened again
 /// (`actionItemDoneMarkdown`, `actionItemWontDoMarkdown`, `actionItemReopenedMarkdown`).
 pub(crate) fn action_item_status_markdown(title: &str, status: &str) -> MarkdownText {

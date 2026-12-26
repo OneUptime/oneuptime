@@ -1,6 +1,7 @@
 //! Row decoders, SQL query builders, and JSON serializers for [`PgIncidentsStore`].
 
 use super::*;
+use crate::postmortem_note_action_items::is_closed_action_item;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,7 +185,7 @@ impl From<ActionItemRow> for PostmortemActionItemRecord {
             incident_id: row.incident_id,
             title: row.title,
             due_date: row.due_date.map(|due| due.to_rfc3339()),
-            is_completed: row.status.as_deref() == Some("Done"),
+            is_completed: row.status.as_deref().is_some_and(is_closed_action_item),
         }
     }
 }

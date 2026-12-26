@@ -1569,6 +1569,27 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         .await;
     assert!(matches!(missing_repo, Err(DomainError::NotFound(_))));
 
+    // Closed, done or decided against: refused, and no run is made.
+    let set_status = |status: &'static str| {
+        sqlx::query(r#"UPDATE "IncidentPostmortemActionItem" SET "status" = $2 WHERE "_id" = $1"#)
+            .bind(item_id)
+            .bind(status)
+            .execute(&pool)
+    };
+    for status in ["Done", "WontDo"] {
+        set_status(status).await?;
+        let (item, repo) = (item_id.to_string(), repo_id.to_string());
+        let closed = provider
+            .start_code_task(PROJ, &item, "PullRequest", &repo, None)
+            .await;
+        assert!(matches!(closed, Err(DomainError::BadData(_))), "{status}");
+    }
+    let runs: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(runs, 0);
+    set_status("Open").await?;
+
     // Happy path: inserts queued CodeFix AIRun and links IncidentPostmortemActionItem.codeTaskId.
     let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let task_id_str = provider
