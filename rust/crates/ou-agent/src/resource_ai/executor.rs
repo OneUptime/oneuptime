@@ -14,7 +14,7 @@ use std::future::Future;
 /// An API executor's answer as the job result OneUptime stores: stdout, stderr and the error
 /// message each redacted as `program`'s on a `resource_type` (the message quotes the API), then
 /// capped (Node's executors' `finish`).
-pub(super) fn redacted_exec_result(
+pub(crate) fn redacted_exec_result(
     resource_type: AiResourceType,
     program: &str,
     success: bool,
@@ -64,151 +64,6 @@ pub(super) async fn run_command_with_env(
         },
     )
     .await
-}
-
-/// Translates `pvesh get/create/set/delete <path> [--key val ...]` into a Proxmox VE REST API call.
-pub async fn execute_proxmox_api_command(
-    env: &EnvSource,
-    cmd: &GuardedCommand,
-) -> ResourceCommandExecutionResult {
-    let candidates = parse_pve_candidates(env.get("PVE_HOST"), env.get("PVE_NODES"));
-    if candidates.is_empty() {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("PVE_HOST or PVE_NODES is not configured for ProxmoxCluster".to_string()),
-        };
-    }
-    let token_id = env
-        .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_ID")
-        .or_else(|| env.get_non_empty("PVE_API_TOKEN_ID"));
-    let token_secret = env
-        .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_SECRET")
-        .or_else(|| env.get_non_empty("PVE_API_TOKEN_SECRET"));
-    let verify_tls = env
-        .get_non_empty("PVE_VERIFY_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let ca_file = env.get_non_empty("PVE_CA_FILE");
-    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    let client = match ProxmoxClient::new_with_ca(
-        ProxmoxClientConfig {
-            candidates,
-            token_id,
-            token_secret,
-            verify_tls,
-            timeout,
-        },
-        ca_file.as_deref(),
-    ) {
-        Ok(c) => c,
-        Err(err) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(err.to_string()),
-            };
-        }
-    };
-    // Exactly the request the policy judged: no second reading of the words.
-    let request = match ou_resource_policy::proxmox::parse_proxmox_command(&cmd.argv) {
-        Ok(request) => request,
-        Err(reason) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!(
-                    "{}: {reason}.",
-                    refusal_prefix(Some(cmd.resource_type))
-                )),
-            };
-        }
-    };
-    if request.output_format == Some(ProxmoxOutputFormat::Text) {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some(format!(
-                "{}: --output-format text is not available in this agent yet, so nothing was run; ask again with --output-format json or json-pretty.",
-                refusal_prefix(Some(cmd.resource_type))
-            )),
-        };
-    }
-    let Some(candidate) = client.select_quorate_node(None).await else {
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            error: Some("no reachable Proxmox VE node".to_string()),
-        };
-    };
-    let method = match request.method {
-        ProxmoxApiMethod::Get => Method::GET,
-        ProxmoxApiMethod::Post => Method::POST,
-    };
-    // Each segment encoded on its own: a task UPID holds ":", "@" and "!".
-    let encoded_path = request
-        .path
-        .split('/')
-        .map(|segment| utf8_percent_encode(segment, PATH_SEGMENT_ENCODE_SET).to_string())
-        .collect::<Vec<_>>()
-        .join("/");
-    let (api_path, form) = match method {
-        Method::GET if !request.params.is_empty() => {
-            let query = request
-                .params
-                .iter()
-                .map(|(key, value)| {
-                    format!(
-                        "{}={}",
-                        utf8_percent_encode(key, PATH_SEGMENT_ENCODE_SET),
-                        utf8_percent_encode(value, PATH_SEGMENT_ENCODE_SET)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("&");
-            (format!("{encoded_path}?{query}"), None)
-        }
-        Method::GET => (encoded_path, None),
-        _ => (encoded_path, Some(request.params.clone())),
-    };
-    match client
-        .request_api_json(method, &candidate, &api_path, form.as_deref())
-        .await
-    {
-        Ok(envelope) => {
-            // The API wraps every answer as {"data": ...}: print the data, never the envelope.
-            let data = envelope.get("data").cloned().unwrap_or(Value::Null);
-            let text = if request.output_format == Some(ProxmoxOutputFormat::Json) {
-                data.to_string()
-            } else {
-                serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string())
-            };
-            redacted_exec_result(cmd.resource_type, "pvesh", true, 0, &text, "", None)
-        }
-        Err(err) => redacted_exec_result(
-            cmd.resource_type,
-            "pvesh",
-            false,
-            1,
-            "",
-            &err.to_string(),
-            Some(err.to_string()),
-        ),
-    }
 }
 
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
@@ -266,7 +121,7 @@ pub(crate) async fn execute_resource_guarded_command(
         AiResourceType::OpenStackCloud => {
             crate::openstack_ai::execute_openstack_guarded_command(config, env, guarded).await
         }
-        AiResourceType::ProxmoxCluster => execute_proxmox_api_command(env, guarded).await,
+        AiResourceType::ProxmoxCluster => crate::proxmox_ai::execute(config, env, guarded).await,
         AiResourceType::XcpNgPool => crate::xcp_ng_ai::execute(config, env, guarded).await,
         AiResourceType::DatabaseServer => {
             crate::database_ai::execute_database_command(env, guarded).await
@@ -353,6 +208,9 @@ pub(super) fn executor_refusal(
     }
     if guarded.resource_type == AiResourceType::XcpNgPool {
         return crate::xcp_ng_ai::prepare_refusal(config, env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::ProxmoxCluster {
+        return crate::proxmox_ai::prepare_refusal(env, guarded);
     }
     None
 }

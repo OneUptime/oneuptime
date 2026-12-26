@@ -11,6 +11,7 @@ pub mod containers;
 pub mod data_observability;
 pub mod database_ai;
 pub mod database_identity;
+pub(crate) mod direct_http;
 pub mod docker_ai;
 pub mod framework;
 pub mod govc_ai;
@@ -25,6 +26,7 @@ pub mod openstack_ai;
 pub mod otlp;
 pub mod posture;
 pub mod proxmox;
+pub(crate) mod proxmox_ai;
 pub mod redact;
 pub mod resource_ai;
 pub mod severity;
@@ -86,11 +88,14 @@ pub(crate) mod test_support {
     use std::fs::{self, File};
     use std::future::IntoFuture;
     use std::io::{self, Read};
+    use std::net::SocketAddr;
     use std::path::Path;
     use std::sync::{Arc, Once};
     use std::thread::{self, ThreadId};
     use tempfile::NamedTempFile;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::server::TlsStream;
+    use tokio_rustls::TlsAcceptor;
     use tracing_subscriber::fmt::writer::OptionalWriter;
 
     /// The file each capturing test thread's events go to.
@@ -183,6 +188,54 @@ pub(crate) mod test_support {
         let addr = listener.local_addr()?;
         tokio::spawn(axum::serve(listener, app).into_future());
         Ok((format!("http://{addr}"), accepted))
+    }
+
+    /// Connections on 127.0.0.1 that begin with a TLS handshake.
+    struct TlsListener {
+        tcp: TcpListener,
+        acceptor: TlsAcceptor,
+    }
+
+    impl axum::serve::Listener for TlsListener {
+        type Io = TlsStream<TcpStream>;
+        type Addr = SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            loop {
+                let Ok((tcp, client)) = self.tcp.accept().await else {
+                    continue;
+                };
+                // A client that does not trust the certificate has ended its handshake.
+                if let Ok(tls) = self.acceptor.accept(tcp).await {
+                    return (tls, client);
+                }
+            }
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            self.tcp.local_addr()
+        }
+    }
+
+    /// Serves `app` over HTTPS on 127.0.0.1: its port, and the certificate of its own (PEM)
+    /// that it presents for that address.
+    pub(crate) async fn serve_https(
+        app: Router,
+    ) -> Result<(u16, String), Box<dyn std::error::Error>> {
+        let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
+        let key = rustls_pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![made.cert.der().clone()], key.into())?;
+        let listener = TlsListener {
+            tcp: TcpListener::bind("127.0.0.1:0").await?,
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+        };
+        let port = listener.tcp.local_addr()?.port();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((port, made.cert.pem()))
     }
 
     /// How long a test waits for a task it spawned to end.

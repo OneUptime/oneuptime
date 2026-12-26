@@ -626,15 +626,11 @@ fn common_whoami_lines(config: &ResourceAiConfig, settings: &CloudAgentSettings)
 
 /// The runtime a command runs with: the transport, the clock and the agent's User-Agent.
 pub(crate) fn runtime_of(config: &ResourceAiConfig, transport: CloudTransport) -> CloudRuntime {
-    let version = config.agent_version.trim();
     CloudRuntime {
         transport,
         now_ms: Arc::new(system_now_ms),
         sleep: run::tokio_sleep(),
-        user_agent: format!(
-            "{USER_AGENT_PREFIX}{}",
-            if version.is_empty() { "dev" } else { version }
-        ),
+        user_agent: config.user_agent(),
         stop: StopRequest::never(),
     }
 }
