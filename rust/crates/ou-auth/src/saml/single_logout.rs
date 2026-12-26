@@ -2,10 +2,10 @@
 //! 64 KiB + HMAC request IDs).
 
 use super::{
-    deflate_raw, encode_uri_component, looks_like_status_code, read_slo_time, SamlNameId,
-    SamlServiceProvider, CLOCK_SKEW_SECONDS, MAX_SAML_ID_LEN, MAX_SAML_RELAY_STATE_LEN,
-    MAX_SAML_SLO_MESSAGE_BYTES, SAML2_ASSERTION_NS, SAML_LOGOUT_REASON_USER, SAML_PROTOCOL_NS,
-    SAML_STATUS_SUCCESS, SLO_REQUEST_LIFETIME_SECONDS,
+    decode_message_base64, deflate_raw, encode_uri_component, looks_like_status_code,
+    read_slo_time, SamlNameId, SamlServiceProvider, CLOCK_SKEW_SECONDS, MAX_SAML_ID_LEN,
+    MAX_SAML_RELAY_STATE_LEN, MAX_SAML_SLO_MESSAGE_BYTES, SAML2_ASSERTION_NS,
+    SAML_LOGOUT_REASON_USER, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS, SLO_REQUEST_LIFETIME_SECONDS,
 };
 use crate::xml_dsig::{
     decode_pem_certificate_der, extract_public_key_from_pem_cert, parse_xml_strict,
@@ -247,9 +247,8 @@ impl RedirectSignature {
                 "Unsupported SAML Redirect SLO SigAlg '{alg}'."
             )));
         }
-        let sig_bytes = STANDARD
-            .decode(self.signature.trim())
-            .map_err(|_| AuthError::BadData("Invalid SLO Signature base64.".to_string()))?;
+        let sig_bytes = decode_message_base64(&self.signature)
+            .ok_or_else(|| AuthError::BadData("Invalid SLO Signature base64.".to_string()))?;
         let pub_key = extract_public_key_from_pem_cert(idp_cert_pem)?;
         verify_signature_bytes(&pub_key, alg, self.signed_octets.as_bytes(), &sig_bytes)
     }
@@ -602,9 +601,8 @@ impl SamlSingleLogout {
                 "Encoded SAML sign-out payload exceeds 64 KiB.".to_string(),
             ));
         }
-        let deflated = STANDARD
-            .decode(encoded.trim())
-            .map_err(|_| AuthError::BadData("Invalid base64 in SAML SLO message.".to_string()))?;
+        let deflated = decode_message_base64(&encoded)
+            .ok_or_else(|| AuthError::BadData("Invalid base64 in SAML SLO message.".to_string()))?;
         Ok(ReceivedLogoutMessage {
             kind,
             binding: SamlBinding::Redirect,
@@ -636,9 +634,8 @@ impl SamlSingleLogout {
                 "The SAML sign-out message is not a single base64 text of a sane size.".to_string(),
             ));
         }
-        let xml_bytes = STANDARD
-            .decode(raw_b64.trim())
-            .map_err(|_| AuthError::BadData("Invalid base64 in SAML POST SLO.".to_string()))?;
+        let xml_bytes = decode_message_base64(raw_b64)
+            .ok_or_else(|| AuthError::BadData("Invalid base64 in SAML POST SLO.".to_string()))?;
         if xml_bytes.len() > MAX_SAML_SLO_MESSAGE_BYTES {
             return Err(AuthError::BadData(
                 "Decoded SAML POST SLO XML exceeds 64 KiB.".to_string(),

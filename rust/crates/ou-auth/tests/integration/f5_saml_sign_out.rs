@@ -444,6 +444,48 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     Ok(())
 }
 
+/// A provider may write its sign-out message in lines, with a line break at its end or without
+/// the padding of its base64, as it may its answers (SAML Bindings 3.5.4).
+async fn a_sign_out_is_read_however_its_base64_is_written() -> TestResult {
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let logout = format!("/api/identity/idp-logout/{PROJECT}/{PROVIDER}");
+    let in_lines = |text: &str| {
+        let lines: Vec<String> = text
+            .as_bytes()
+            .chunks(76)
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        lines.join("\r\n")
+    };
+    let ways: [&dyn Fn(&str) -> String; 3] = [&in_lines, &|text| format!("{text}\n"), &|text| {
+        text.trim_end_matches('=').to_string()
+    }];
+    for (number, way) in ways.into_iter().enumerate() {
+        let response = STANDARD.encode(idp.response(&sp, "member@example.com")?);
+        let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+        let id = format!("_lo_way_{number}");
+        let mut request = idp.logout_request(&sp, &id, "member@example.com", Some("_si_1"))?;
+        // A line break behind the document makes it a length that base64 pads.
+        while request.len() % 3 != 1 {
+            request.push('\n');
+        }
+        let message = way(&STANDARD.encode(request));
+        let status = post_form(&app, &logout, &[("SAMLRequest", &message)]).await?;
+        assert_eq!(status, StatusCode::FOUND, "{number}");
+        assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
+    }
+    Ok(())
+}
+
 /// The `<LogoutRequest>` a browser is sent to the provider with when it signs out holding
 /// `cookies`.
 async fn signs_out_with(app: &App, cookies: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -518,4 +560,5 @@ ou_auth::twin_tests!(
     a_providers_sign_out_ends_only_the_sessions_it_gave,
     saml_sign_ins_reach_each_outcome,
     a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project,
+    a_sign_out_is_read_however_its_base64_is_written,
 );

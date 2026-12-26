@@ -118,7 +118,7 @@ use crate::request_origin::{
 };
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
-    create_saml_request_url, encode_uri_component, filter_project_teams,
+    create_saml_request_url, decode_message_base64, encode_uri_component, filter_project_teams,
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
     ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser, ProjectSsoIdentityBinding,
     ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind,
@@ -161,7 +161,7 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::js;
