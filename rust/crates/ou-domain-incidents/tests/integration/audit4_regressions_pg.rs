@@ -569,6 +569,49 @@ async fn insert_policy(pool: &PgPool, project: Uuid, name: &str) -> TestResult<U
     Ok(id)
 }
 
+/// Issue #18920: an event that subscribers are not to hear of says so beside "Skipped".
+#[tokio::test]
+async fn an_event_says_why_subscribers_were_not_told_of_it_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let s = seed_core(&pool).await?;
+    let service = build_service(&pool, None, None)?;
+    let starts_at = Utc::now() + Duration::hours(4);
+    let mut said = Vec::new();
+    for is_told in [false, true] {
+        let event = json!({
+            "projectId": s.project,
+            "title": "DB Upgrade",
+            "description": "Routine upgrade",
+            "startsAt": starts_at.to_rfc3339(),
+            "endsAt": (starts_at + Duration::hours(2)).to_rfc3339(),
+            "currentScheduledMaintenanceStateId": s.maint_scheduled,
+            "shouldStatusPageSubscribersBeNotifiedOnEventCreated": is_told,
+        });
+        let create = CreateBy::new(obj(event), owner_props(s.user_a, s.project));
+        let created = service
+            .create_with(tbl("ScheduledMaintenance")?, create)
+            .await?;
+        let row: (Option<String>, Option<String>) = sqlx::query_as(
+            r#"SELECT "subscriberNotificationStatusOnEventScheduled",
+                      "subscriberNotificationStatusMessage"
+               FROM "ScheduledMaintenance" WHERE "_id" = $1"#,
+        )
+        .bind(id_of(&created.record)?)
+        .fetch_one(&pool)
+        .await?;
+        said.push(row);
+    }
+    let why = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance.";
+    assert_eq!(
+        said,
+        [
+            (Some("Skipped".to_string()), Some(why.to_string())),
+            (Some("Pending".to_string()), None),
+        ]
+    );
+    Ok(())
+}
+
 // ============================================================================
 // A4-T2-01: Non-root updates on ScheduledMaintenance & HolidayCalendar stage
 // server-owned / computed columns via `server_set_columns` instead of failing RBAC

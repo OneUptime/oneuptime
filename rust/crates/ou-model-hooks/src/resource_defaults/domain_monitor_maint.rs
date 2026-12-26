@@ -1203,11 +1203,15 @@ struct DeletedMonitorsCarry {
 // ScheduledMaintenanceHooks
 // ============================================================================
 
+/// What the event says of its notification when subscribers are not to hear that it was created.
+const SUBSCRIBERS_NOT_TOLD_OF_MAINTENANCE_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this scheduled maintenance.";
+
 /// `ScheduledMaintenance` hooks (`ScheduledMaintenanceService.onBeforeCreate`):
 /// - Stamps the project's scheduled state onto `currentScheduledMaintenanceStateId`.
 /// - Atomically increments `Project.scheduledMaintenanceCounter` and populates
 ///   `scheduledMaintenanceNumber` and `scheduledMaintenanceNumberWithPrefix`.
-/// - Sets `subscriberNotificationStatusOnEventScheduled = "Skipped"` when
+/// - Sets `subscriberNotificationStatusOnEventScheduled = "Skipped"`, and why, when
 ///   `shouldStatusPageSubscribersBeNotifiedOnEventCreated` is explicitly `false`.
 #[derive(Debug, Clone, Default)]
 pub struct ScheduledMaintenanceHooks {
@@ -1316,17 +1320,6 @@ impl ModelHooks for ScheduledMaintenanceHooks {
             Value::String(format_number_with_prefix(prefix.as_deref(), counter)),
         );
 
-        if create_by
-            .data
-            .get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
-            == Some(&Value::Bool(false))
-        {
-            create_by.data.insert(
-                "subscriberNotificationStatusOnEventScheduled".to_string(),
-                Value::String("Skipped".to_string()),
-            );
-        }
-
         Ok(OnCreate::new(create_by))
     }
 
@@ -1336,7 +1329,20 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         let is_root = on_create.create_by.props.is_root;
-        stamp_create_provenance_and_tie_source(&mut on_create.create_by.data, is_root)
+        let data = &mut on_create.create_by.data;
+        if data.get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
+            == Some(&Value::Bool(false))
+        {
+            data.insert(
+                "subscriberNotificationStatusOnEventScheduled".to_string(),
+                json!("Skipped"),
+            );
+            data.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                json!(SUBSCRIBERS_NOT_TOLD_OF_MAINTENANCE_MESSAGE),
+            );
+        }
+        stamp_create_provenance_and_tie_source(data, is_root)
     }
 
     async fn on_create_success(
