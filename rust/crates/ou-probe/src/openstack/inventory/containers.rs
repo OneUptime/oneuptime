@@ -194,13 +194,13 @@ pub(super) async fn list_servers(
     client: &OpenStackServiceClient,
     base_query: OpenStackQuery,
     is_own_project_only: bool,
-) -> Result<(OpenStackListAnswer, bool), OpenStackTransportError> {
+) -> Result<(OpenStackListAnswer<NovaServerRecord>, bool), OpenStackTransportError> {
     let run = |own_only: bool| {
         let mut q = base_query.clone();
         if !own_only {
             q.push(("all_tenants".to_string(), OpenStackQueryValue::str("1")));
         }
-        client.list(OpenStackListOptions {
+        let options = OpenStackListOptions {
             read: "servers".to_string(),
             path: "/servers/detail".to_string(),
             key: "servers".to_string(),
@@ -208,7 +208,8 @@ pub(super) async fn list_servers(
             query: q,
             id_field: None,
             url: None,
-        })
+        };
+        client.list_as(options, |server| to_nova_server(&server))
     };
 
     if is_own_project_only {
@@ -224,11 +225,11 @@ pub(super) async fn list_servers(
     }
 }
 
-pub(super) fn apply_servers(servers: &mut HashMap<String, NovaServerRecord>, items: &[Value]) {
-    for item in items {
-        let Some(server) = to_nova_server(item) else {
-            continue;
-        };
+pub(super) fn apply_servers(
+    servers: &mut HashMap<String, NovaServerRecord>,
+    changed: Vec<NovaServerRecord>,
+) {
+    for server in changed {
         if matches!(server.status.as_deref(), Some("DELETED" | "SOFT_DELETED")) {
             servers.remove(&server.id);
             continue;
@@ -257,7 +258,7 @@ pub async fn read_openstack_instances(
             known.is_own_project_only,
         )
         .await?;
-        apply_servers(&mut known.servers, &answer.items);
+        apply_servers(&mut known.servers, answer.items);
         known.cursor = to_changes_since(answer.date.as_deref(), now);
         known.is_own_project_only = own_only;
         known.last_used_at = now;
@@ -296,7 +297,7 @@ pub async fn read_openstack_instances(
     };
 
     let mut servers = HashMap::new();
-    apply_servers(&mut servers, &answer.items);
+    apply_servers(&mut servers, answer.items);
     let list: Vec<NovaServerRecord> = servers.values().cloned().collect();
     memory.set_instance_state(
         state_key.to_string(),
