@@ -713,6 +713,41 @@ async fn a_webhook_that_answers_no_steps_until_the_patience_is_over_hangs_up() -
     Ok(())
 }
 
+/// A policy may ring many phones, and all of them again. The caller hears that nobody answered once
+/// the last one has rung (#18729).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_policy_is_rung_to_its_end() -> TestResult {
+    const PHONES: usize = 40;
+    let (people, voice) = (People::on_call().await?, Voice::new("en_US")?);
+    let oneuptime = HttpRecorder::start().await?;
+    let base = oneuptime.base_url.clone();
+    oneuptime.respond_with(move |path, _| {
+        let rung = path.strip_prefix("/dial-status/");
+        let rung = rung.and_then(|rung| rung.parse().ok()).unwrap_or(0);
+        if rung < PHONES {
+            let status_url = format!("{base}/dial-status/{}", rung + 1);
+            return ring("Next.", "en-US", BUSY, &status_url).to_string();
+        }
+        json!([
+            {"action": "say", "text": "Nobody answered.", "language": "en-US"},
+            {"action": "hangup"},
+        ])
+        .to_string()
+    });
+    let webhook = format!("{}/voice", oneuptime.base_url);
+    let gateway = SipInboundServer::new(inbound_config(webhook, &people, &voice));
+    let (sip_port, _) = gateway.start().await?;
+
+    let (caller, _) = Caller::call(sip_port, "long-policy@pbx.example").await?;
+    assert!(caller.is_hung_up_on(Duration::from_secs(60)).await?);
+    assert!(people.rung.get().len() >= PHONES);
+    let said = voice.said();
+    let last = said.last().map(String::as_str).unwrap_or_default();
+    assert!(last.ends_with(": Nobody answered."), "{said:?}");
+    gateway.stop().await;
+    Ok(())
+}
+
 /// No phone rings while a text is read, so only the gateway knows that the caller hung up then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn oneuptime_hears_of_a_caller_who_hangs_up_while_a_text_is_read() -> TestResult {

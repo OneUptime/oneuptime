@@ -204,8 +204,6 @@ fn peer_ip_of(addr: &SocketAddr) -> String {
     }
 }
 
-const MAX_ACTION_ROUNDS: u32 = 25;
-
 /// How long a gateway that stops waits for the telephone systems to hear that their calls are over.
 const TAKES_LEAVE_FOR: Duration = Duration::from_secs(2);
 
@@ -1380,9 +1378,8 @@ impl InboundInner {
             .ask_for_steps(dialog, policy_url, &came_in, &language)
             .await;
 
-        let mut round = 0;
-        while !actions.is_empty() && round < MAX_ACTION_ROUNDS {
-            round += 1;
+        // OneUptime says when the policy is over, however many phones it rings.
+        while !actions.is_empty() {
             let mut next_round_actions = Vec::new();
             let mut should_hangup = false;
 
