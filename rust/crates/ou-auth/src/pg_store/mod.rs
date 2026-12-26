@@ -151,8 +151,8 @@ pub struct PgIdentityStore {
     /// Where the sessions it ends are announced (`RealtimeAccessChanges.announce`): nowhere
     /// until [`PgIdentityStore::with_access_changes`] says.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
-    /// Who the sign-ins and the ends of sessions are recorded by: nobody until
-    /// [`PgIdentityStore::with_audit_log`] says.
+    /// Who the sign-ins, the ends of sessions and the teams joined by signing in are recorded by:
+    /// nobody until [`PgIdentityStore::with_audit_log`] says.
     session_audit: Option<SessionAudit>,
     /// Observer notified when a new account row is committed (`#15568`).
     account_created: Option<Arc<dyn AccountCreatedObserver>>,
@@ -235,8 +235,9 @@ impl PgIdentityStore {
         })
     }
 
-    /// The same store, recording with `recorder` who signs in and how each session it ends
-    /// ended, in the audit log (issues #6762 and #6790).
+    /// The same store, recording with `recorder` who signs in, how each session it ends ended
+    /// (issues #6762 and #6790), and which teams somebody joins by signing in (issue #6285), in
+    /// the audit log.
     pub fn with_audit_log(mut self, recorder: Arc<dyn AuditEmitter>) -> Self {
         self.session_audit = Some(SessionAudit::new(self.pool.clone(), recorder));
         self
