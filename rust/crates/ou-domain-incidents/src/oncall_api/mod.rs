@@ -36,6 +36,7 @@ mod on_call_time;
 mod pass_on_readiness;
 mod schedule_reach;
 mod schedules;
+mod setup_reminder;
 mod test_page;
 mod timeline;
 
@@ -44,6 +45,7 @@ use keypad_ladder_holidays::*;
 use pass_on_readiness::*;
 use schedule_reach::CallerReach;
 use schedules::*;
+use setup_reminder::readiness_send_setup_reminder;
 use test_page::*;
 use timeline::*;
 
@@ -221,12 +223,6 @@ pub(super) const HOLIDAY_READ_TOO_SOON: &str =
 /// `HOLIDAY_CALENDAR_NO_LINK_MESSAGE`.
 pub(super) const HOLIDAY_CALENDAR_NO_LINK: &str =
     "This calendar has no link to read. Add one, or type its holidays in.";
-/// Setup reminder quiet window: 24 hours (`OnCallSetupReminderService.REMINDER_WINDOW_IN_SECONDS`).
-pub(super) const SETUP_REMINDER_COOLDOWN_SECS: i64 = 24 * 60 * 60;
-/// Valkey namespace for setup-reminder throttling (`REMINDER_THROTTLE_NAMESPACE`).
-pub(super) const SETUP_REMINDER_THROTTLE_NAMESPACE: &str = "oncall-setup-reminder";
-/// Max recipients in one batch setup-reminder request (`SETUP_REMINDER_MAX_RECIPIENTS`).
-pub(super) const SETUP_REMINDER_MAX_RECIPIENTS: usize = 250;
 /// Short TTL for cached on-call readiness answers (seconds).
 pub(super) const READINESS_CACHE_TTL_SECS: i64 = 10;
 /// Default page size for paged readiness summaries (`READINESS_PAGE_SIZE_DEFAULT`).

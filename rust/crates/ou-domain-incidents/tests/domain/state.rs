@@ -18,6 +18,7 @@ use ou_db_pg::{
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
 };
+use ou_domain_incidents::readiness::{assess, ReadinessFacts};
 use ou_domain_incidents::schedule_math::{ScheduleLayersSaveUtil, UserOverrideRecord};
 use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -28,10 +29,11 @@ use ou_domain_incidents::state::{
     DomainError, DraftKind, DraftRequest, EpisodeKind, EscalationRuleRecord,
     IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
     MonitorSummary, NoteAudience, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
-    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
-    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    PagingLadderStep, PostmortemActionItemRecord, ProjectReadinessSettings, ProjectRecord,
+    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
+    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider, UserReadinessProfile,
+    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
@@ -733,15 +735,24 @@ async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> T
             .await?
     );
 
+    let facts = ReadinessFacts {
+        profile: UserReadinessProfile {
+            user_id: USER_B.to_string(),
+            ..UserReadinessProfile::default()
+        },
+        ..ReadinessFacts::default()
+    };
+    let settings = ProjectReadinessSettings::default();
+    let person = assess(&facts, &settings, Vec::new(), Vec::new());
     dispatcher.set_reminder_failure(USER_B.to_uppercase().as_str(), true);
     assert_eq!(
-        dispatcher.dispatch_setup_reminder(PROJ, USER_B).await,
+        dispatcher.dispatch_setup_reminder(PROJ, &person).await,
         Err(DomainError::ServiceUnavailable(
             "SMTP delivery failed".to_string()
         ))
     );
     dispatcher.set_reminder_failure(USER_B, false);
-    dispatcher.dispatch_setup_reminder(PROJ, USER_B).await?;
+    dispatcher.dispatch_setup_reminder(PROJ, &person).await?;
 
     let kinds: Vec<(String, String)> = dispatcher
         .sent()

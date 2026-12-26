@@ -32,6 +32,7 @@ use ou_domain_incidents::escalation::{
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::page_links::{is_valid_page_link_token, sign_page_link_token};
+use ou_domain_incidents::readiness::PersonReadiness;
 use ou_domain_incidents::schedule_layers_save::unchanged_request;
 use ou_domain_incidents::schedule_math::ScheduleLayersState;
 use ou_domain_incidents::schedule_math::{
@@ -482,6 +483,36 @@ impl World {
                 last_setup_reminder_sent_at: None,
             })
             .await?;
+        Ok(())
+    }
+
+    /// A person with a method, and a rule of theirs for each kind of page and each severity.
+    async fn ready(&self, user_id: &str) -> TestResult {
+        self.readiness(user_id).await?;
+        let mut profile = self
+            .store
+            .get_user_readiness(PROJ, user_id)
+            .await?
+            .ok_or("the person's readiness")?;
+        for page in &mut profile.coverage {
+            page.has_rule = true;
+        }
+        self.store.upsert_user_readiness(profile).await?;
+        Ok(())
+    }
+
+    /// A person whose one method was never verified: nothing can page them.
+    async fn unreachable(&self, user_id: &str) -> TestResult {
+        self.readiness(user_id).await?;
+        let mut profile = self
+            .store
+            .get_user_readiness(PROJ, user_id)
+            .await?
+            .ok_or("the person's readiness")?;
+        for method in &mut profile.methods {
+            method.is_verified = false;
+        }
+        self.store.upsert_user_readiness(profile).await?;
         Ok(())
     }
 

@@ -558,17 +558,22 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
     let (st, v) = send(
         Method::POST,
         "/on-call-readiness/send-setup-reminder".to_string(),
-        Some(json!({"userId": member})),
+        Some(json!({"userIds": [member]})),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "reminder 1={v}");
-    let (st2, _) = send(
+    assert_eq!(v["results"][0]["outcome"], "Sent", "reminder 1={v}");
+    let (st, v) = send(
         Method::POST,
         "/on-call-readiness/send-setup-reminder".to_string(),
-        Some(json!({"userId": member})),
+        Some(json!({"userIds": [member]})),
     )
     .await;
-    assert_eq!(st2, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::OK, "reminder 2={v}");
+    assert_eq!(
+        v["results"][0]["outcome"], "SkippedThrottled",
+        "reminder 2={v}"
+    );
 
     let (st, v) = send(
         Method::GET,
