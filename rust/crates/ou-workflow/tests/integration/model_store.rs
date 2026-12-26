@@ -375,21 +375,21 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
     assert_eq!(
         store
             .store
-            .delete_many("Label", run, &query(json!({ "name": "a" })), 1)
+            .delete_many("Label", run, &query(json!({ "name": "a" })), 0, 1)
             .await?,
         1
     );
     assert_eq!(
         store
             .store
-            .delete_many("Label", run, &query(json!({ "name": "a" })), 1)
+            .delete_many("Label", run, &query(json!({ "name": "a" })), 0, 1)
             .await?,
         0
     );
     assert_eq!(
         store
             .store
-            .delete_many("Incident", run, &Map::new(), 10)
+            .delete_many("Incident", run, &Map::new(), 0, 10)
             .await?,
         1
     );
@@ -434,7 +434,7 @@ async fn a_run_keeps_to_what_its_workflow_runs_as() -> TestResult {
     );
     let refused = store
         .store
-        .delete_many("MonitorSecret", run, &Map::new(), 1)
+        .delete_many("MonitorSecret", run, &Map::new(), 0, 1)
         .await
         .err()
         .ok_or("refused")?;
@@ -890,7 +890,7 @@ async fn the_audit_entry_of_a_steps_write_names_its_workflow_and_what_it_ran_as(
         let white = query(json!({ "color": "#ffffff" }));
         let changed = store.update_many("Label", &run, &named, &white, 1).await?;
         assert_eq!(changed, 1);
-        assert_eq!(store.delete_many("Label", &run, &named, 1).await?, 1);
+        assert_eq!(store.delete_many("Label", &run, &named, 0, 1).await?, 1);
 
         let mut entries = audit_entries(&audit_log);
         entries.retain(|entry| label["_id"] == entry.record_id);
@@ -1298,6 +1298,7 @@ impl BaseModelStore for CapturingModelStore {
         _table_name: &str,
         _principal: &RunPrincipal,
         _query: &Map<String, Value>,
+        _skip: usize,
         _limit: usize,
     ) -> Result<usize, ou_workflow::WorkflowError> {
         Ok(0)
