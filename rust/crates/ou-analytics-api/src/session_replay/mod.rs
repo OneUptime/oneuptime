@@ -94,27 +94,39 @@ pub(super) const SESSION_REPLAY_OMITTED_CHUNKS_HEADER: &str = "X-OneUptime-Repla
 pub(super) const DEFAULT_RECORDER_PUBLIC_DIR: &str =
     "/usr/src/app/FeatureSet/BrowserRecorder/public";
 
-/// Valid `ServiceType` wire strings accepted for `primaryEntityType` in `for-exception`.
+/// What an exception may belong to, `primaryEntityType` of `for-exception`: every kind of
+/// `packages/Common/Types/Telemetry/ServiceType.ts`. A service's is `OpenTelemetry`.
 pub(super) const VALID_PRIMARY_ENTITY_TYPES: &[&str] = &[
-    "Service",
+    "OpenTelemetry",
     "Monitor",
+    "NetworkDevice",
+    "Alert",
+    "Incident",
+    "ScheduledMaintenance",
+    "ServiceLevelObjective",
     "Host",
-    "KubernetesCluster",
     "DockerHost",
     "PodmanHost",
-    "DockerSwarmCluster",
+    "KubernetesCluster",
     "ProxmoxCluster",
     "OpenStackCloud",
-    "VMwareVCenter",
-    "XcpNgPool",
     "CephCluster",
     "StorageArray",
+    "DockerSwarmCluster",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "IoTDevice",
     "ServerlessFunction",
-    "IoTFleet",
-    "DatabaseServer",
     "CloudResource",
     "RealUserMonitor",
-    "NetworkDevice",
+    "DatabaseServer",
+    "DataStore",
+    "DataPipeline",
+    "DataProduct",
+    "DataReconciliation",
+    "DataBiConnection",
+    "DeviceManagementConnection",
+    "Unknown",
 ];
 
 /// Whether `user_ref` is non-empty after trim and within 512 UTF-16 code units
@@ -620,6 +632,20 @@ pub(super) fn build_session_header_projection_stmt(include_identity: bool) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kind that is left out is refused, and the exception's page shows an error instead of its
+    /// session replays.
+    #[test]
+    fn an_exception_may_belong_to_every_kind_there_is() {
+        let kinds = include_str!("../../../../../packages/Common/Types/Telemetry/ServiceType.ts");
+        let kinds: Vec<&str> = kinds
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("\",")?.split_once(" = \""))
+            .map(|(_, kind)| kind)
+            .collect();
+        assert!(kinds.contains(&"OpenTelemetry"), "{kinds:?}");
+        assert_eq!(VALID_PRIMARY_ENTITY_TYPES, kinds);
+    }
 
     #[test]
     fn a_recorders_capabilities_are_read_as_both_servers_wrote_them() {
