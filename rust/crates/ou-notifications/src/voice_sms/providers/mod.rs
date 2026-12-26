@@ -308,8 +308,8 @@ pub(super) async fn send(
         Kind::AzureAcs if !is_call => azure::not_sent(&answered, config),
         _ => None,
     };
-    if let Some(sentence) = why_not {
-        return Err(not_sent(config, answer.status, sentence));
+    if let Some((status, sentence)) = why_not {
+        return Err(not_sent(config, status.unwrap_or(answer.status), sentence));
     }
     let id = match config.kind {
         Kind::AmazonSns => aws::message_id(&answer.text),
@@ -348,7 +348,17 @@ fn refused(config: &AlternativeProviderConfig, is_call: bool, answer: &Answer) -
         secrets: config.secrets(),
     };
     let words = refusal(&refused, answer.status, &answer.text);
-    not_sent(config, answer.status, words)
+    // AWS says that it is busy with an error of its own, and "400 Bad Request".
+    let is_aws = matches!(
+        config.kind,
+        TelephonyProviderKind::AmazonSns | TelephonyProviderKind::AwsEndUserMessaging
+    );
+    let status = if is_aws && answer.text.contains("Throttl") {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        answer.status
+    };
+    not_sent(config, status, words)
 }
 
 /// The provider answered that it did not send the message, for the reason `sentence` gives.

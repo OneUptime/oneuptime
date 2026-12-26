@@ -1,4 +1,5 @@
 use super::*;
+use crate::another_try::AnotherTry;
 use crate::smtp_egress::{addresses_allowed_by, SystemResolver};
 use ou_runtime::job_places::WaitsOutside;
 
@@ -126,6 +127,15 @@ pub(super) fn oauth_error<E: std::fmt::Display>(
     move |e| EmailError::OAuth(format!("{what}: {e}"))
 }
 
+/// Why nobody was signed in, in these `words`: refused, or for now only.
+fn oauth_failure(passes: bool, words: String) -> EmailError {
+    if passes {
+        EmailError::SignInNotAnswered(words)
+    } else {
+        EmailError::OAuth(words)
+    }
+}
+
 /// A transport error saying `what` failed and why, for `map_err`.
 pub(super) fn transport_error<E: std::fmt::Display>(
     what: &str,
@@ -171,7 +181,7 @@ pub(super) async fn build_pinned_oauth_client(
         .ok_or_else(|| EmailError::OAuth("token URL is missing a host".to_owned()))?;
     let addresses = addresses_allowed_by(policy, host, OAUTH_TOKEN_URL_LABEL, &SystemResolver)
         .await
-        .map_err(EmailError::OAuth)?;
+        .map_err(|refusal| oauth_failure(refusal.may_pass, refusal.words))?;
     let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(timeout);
@@ -190,7 +200,7 @@ pub(super) async fn read_bounded_oauth_body(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| EmailError::OAuth(format!("failed to read token response: {e}")))?
+        .map_err(|e| EmailError::SignInNotAnswered(format!("failed to read token response: {e}")))?
     {
         let remaining = max_bytes.saturating_sub(buf.len());
         if remaining == 0 {
@@ -416,23 +426,26 @@ impl SmtpOAuthService {
             .send()
             .outside()
             .await
-            .map_err(|e| EmailError::OAuth(e.to_string()))?;
+            .map_err(|e| oauth_failure(!e.is_builder(), e.to_string()))?;
         let status = resp.status();
         let text = read_bounded_oauth_body(resp, MAX_OAUTH_RESPONSE_BYTES).await?;
         if !status.is_success() {
             let detail = sanitize_oauth_error_detail(&text);
-            return Err(EmailError::OAuth(format!(
-                "token endpoint returned HTTP {}: {detail}",
-                status.as_u16(),
-            )));
+            let status = status.as_u16();
+            return Err(oauth_failure(
+                AnotherTry::after_status(status).is_due(),
+                format!("token endpoint returned HTTP {status}: {detail}"),
+            ));
         }
         let body: Value = serde_json::from_str(&text)
-            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
+            .map_err(|e| EmailError::SignInNotAnswered(format!("invalid token JSON: {e}")))?;
         let token = body
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| EmailError::OAuth("token response missing access_token".to_owned()))?
+            .ok_or_else(|| {
+                EmailError::SignInNotAnswered("token response missing access_token".to_owned())
+            })?
             .to_owned();
         let expires_in = body
             .get("expires_in")
@@ -1164,7 +1177,10 @@ pub(super) async fn smtp_send(
         return Err(smtp_error("Data command failed", code, reply));
     }
     smtp_write(conn, &smtp_data(composed.message.as_bytes())).await?;
-    let (code, reply) = smtp_read_reply(conn).await?;
+    let (code, reply) = smtp_read_reply(conn).await.map_err(|error| match error {
+        EmailError::Transport(why) => EmailError::Unanswered(why),
+        other => other,
+    })?;
     if code / 100 != 2 {
         return Err(smtp_error("Message failed", code, reply));
     }

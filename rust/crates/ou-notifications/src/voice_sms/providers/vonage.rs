@@ -1,6 +1,7 @@
 //! Vonage (Node `Providers/Vonage/*`).
 
 use chrono::Utc;
+use http::StatusCode;
 use serde_json::{json, Value};
 
 use super::asker::json_headers;
@@ -154,8 +155,12 @@ pub(super) fn ncco(script: &CallScript<'_>) -> Value {
         .collect()
 }
 
-/// Why no SMS was sent, which Vonage says in an answer of 200 (Node `VonageSmsProvider.ts`).
-pub(super) fn not_sent(answered: &Value, config: &AlternativeProviderConfig) -> Option<String> {
+/// Why no SMS was sent, which Vonage says in an answer of 200 (Node `VonageSmsProvider.ts`), and
+/// the HTTP status that says the same, for a reason that passes.
+pub(super) fn not_sent(
+    answered: &Value,
+    config: &AlternativeProviderConfig,
+) -> Option<(Option<StatusCode>, String)> {
     let first = answered.pointer("/messages/0")?;
     let status = match first.get("status") {
         Some(Value::String(status)) => status.clone(),
@@ -170,8 +175,14 @@ pub(super) fn not_sent(answered: &Value, config: &AlternativeProviderConfig) -> 
         .and_then(Value::as_str)
         .filter(|why| !why.trim().is_empty())
         .map_or_else(|| format!("status {status}"), str::to_owned);
-    Some(format!(
+    let same_as = match status.as_str() {
+        "1" => Some(StatusCode::TOO_MANY_REQUESTS),
+        "5" => Some(StatusCode::INTERNAL_SERVER_ERROR),
+        _ => None,
+    };
+    let sentence = format!(
         "Vonage did not send the SMS ({}). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to.",
         scrubbed_provider_text(&why, &config.secrets())
-    ))
+    );
+    Some((same_as, sentence))
 }

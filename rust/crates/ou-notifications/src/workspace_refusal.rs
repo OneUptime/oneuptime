@@ -655,7 +655,7 @@ pub fn describe_teams_error(error: &TeamsError) -> String {
         TeamsError::Transport(_) => {
             describe_microsoft_teams_refusal(None, "REQUEST_SEND_ERROR", "")
         }
-        TeamsError::TokenExchange(said) => {
+        TeamsError::TokenExchange(said) | TeamsError::SignInNotAnswered(said) => {
             let code = aadsts_code_in(said);
             let code = code.as_deref().unwrap_or("REQUEST_SEND_ERROR");
             describe_microsoft_teams_refusal(None, code, "")

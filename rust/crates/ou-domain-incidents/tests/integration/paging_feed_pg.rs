@@ -139,8 +139,13 @@ impl MailTransport for RecordingMailTransport {
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
         let _answers = self.answers.read().await;
-        if let Some(err) = self.fail_with.lock().clone() {
-            return Err(EmailError::Transport(err));
+        if let Some(refusal) = self.fail_with.lock().clone() {
+            return Err(EmailError::Smtp {
+                response_code: Some(550),
+                response: refusal.clone(),
+                message: refusal,
+                refused_inline_images: false,
+            });
         }
         self.sent.lock().push(message.clone());
         Ok(Some("mock-msg-id".to_string()))
@@ -636,7 +641,7 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
 #[tokio::test]
 async fn an_email_that_could_not_go_out_and_an_escalation_are_told_once_each() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    *w.transports.fail_with.lock() = Some("SMTP 550 mailbox unavailable".to_string());
+    *w.transports.fail_with.lock() = Some("550 mailbox unavailable".to_string());
     let mail_service = Arc::clone(&w.transports.answers).write_owned().await;
     let run = w.page().await?;
     drop(mail_service);
@@ -890,7 +895,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
     let run = w.start().await?;
     let (_, line) = w.notification_of(&run, ADA).await?;
     let now = Utc::now();
-    // An SMS still Sending twenty minutes after it was written: its result never came back.
+    // An SMS still Sending when the day in which it is sent again is over.
     let stuck = insert_notification(
         &w.pool,
         &run,
@@ -898,7 +903,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         ADA,
         SMS,
         "Sending",
-        now - Duration::minutes(20),
+        now - Duration::minutes(25 * 60 + 30),
     )
     .await?;
     // One still Sending from two days ago, which a check that did not run left behind.
@@ -912,7 +917,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         now - Duration::hours(48),
     )
     .await?;
-    // One written a minute ago, still on its way.
+    // One written two hours ago, which is sent again.
     let fresh = insert_notification(
         &w.pool,
         &run,
@@ -920,7 +925,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         ADA,
         SMS,
         "Sending",
-        now - Duration::minutes(1),
+        now - Duration::hours(2),
     )
     .await?;
     let before = w.feed().await?.len();

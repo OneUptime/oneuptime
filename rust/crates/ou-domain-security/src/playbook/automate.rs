@@ -224,7 +224,7 @@ impl StepContext<'_> {
         let policy = webhook_ssrf_policy(&self.deps.env);
         let target = allowed_webhook_target(&policy, &SystemResolver, "Webhook URL", &url).await;
         let sent = match (target, refused_certificate) {
-            (Err(error), _) => Err(error),
+            (Err(refused), _) => Err(refused.words),
             (Ok(_), Some(refusal)) => Err(refusal.to_string()),
             (Ok((_, ips)), None) => send_signed_webhook_checked(
                 &policy,

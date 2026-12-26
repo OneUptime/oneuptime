@@ -5,6 +5,7 @@
 
 use super::{ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryOutcome};
+use ou_notifications::another_try::NotSent;
 use ou_notifications::blocked_projects::{refusal, BlockedProjectCache};
 use ou_notifications::push_switch::push_refusal;
 use std::sync::{Arc, LazyLock};
@@ -83,15 +84,10 @@ impl ChannelDispatcher {
         reason: &str,
     ) -> ChannelDeliveryOutcome {
         let mut delivery = self.start_delivery(channel, about);
-        self.record_not_sent(&mut delivery, about.user_on_call_log_timeline_id, reason)
-            .await;
+        delivery.mark_not_sent();
         delivery.end_untimed(DeliveryOutcome::NotSent);
-        ChannelDeliveryOutcome {
-            sent: false,
-            log_status: "Error".to_string(),
-            status_message: reason.to_string(),
-            provider_id: None,
-            cost_cents: 0,
-        }
+        let outcome = ChannelDeliveryOutcome::unsent("Error", NotSent::for_good(reason));
+        self.tell_page(about, &outcome).await;
+        outcome
     }
 }

@@ -11,6 +11,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use ou_config::EnvSource;
 use ou_http_kit::testing::TestError;
+use ou_notifications::another_try::AnotherTry;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -39,6 +40,9 @@ const ACCOUNT: &str = "person-1";
 
 /// An address no server answers at.
 const NOBODY: &str = "http://127.0.0.1:1";
+
+/// Before what is said of a page that is sent again.
+const AGAIN: &str = "Again: ";
 
 /// Somebody on call in a project, and the chat server their pages go to.
 struct OnCall {
@@ -116,7 +120,8 @@ impl OnCall {
     }
 
     /// Pages the person at `account`: what their on-call log says then, which is what the
-    /// project's log of chat messages and the sender are told too.
+    /// project's log of chat messages and the sender are told too. After [`AGAIN`] when another
+    /// try may bring the page out: then their on-call log does not end with it.
     async fn told_by(
         &self,
         dispatcher: &ChannelDispatcher,
@@ -153,14 +158,23 @@ impl OnCall {
         .fetch_one(&self.pool)
         .await?;
         let error = ("Error".to_owned(), outcome.status_message);
-        assert_eq!(on_call_log, error);
         assert_eq!(chat_log, error);
+        let is_final = outcome.another_try == AnotherTry::Never;
+        if is_final {
+            assert_eq!(on_call_log, error);
+        } else {
+            assert_eq!(on_call_log, ("Sending".to_owned(), String::new()));
+        }
 
         let (_, line) = error;
         for kept_back in ["127.0.0.1", "http://", BOT_TOKEN] {
             assert!(!line.contains(kept_back), "{line}");
         }
-        Ok(line)
+        Ok(if is_final {
+            line
+        } else {
+            format!("{AGAIN}{line}")
+        })
     }
 
     /// What the on-call log says when the chat server answers `path` with `refusal`.
@@ -208,7 +222,10 @@ async fn a_page_with_no_connection_says_where_to_connect() -> TestResult {
         .await?;
     for (workspace, name) in WORKSPACES {
         let told = on_call.told_by(&dispatcher, workspace, ACCOUNT).await?;
-        assert_eq!(told, format!("OneUptime could not read this project's connection to {name}. Try again in a few minutes."));
+        assert_eq!(
+            told,
+            format!("{AGAIN}OneUptime could not read this project's connection to {name}.")
+        );
     }
     assert!(on_call.chat.asked().is_empty());
     Ok(())
@@ -226,7 +243,7 @@ async fn a_page_slack_refuses_says_why_and_who_can_fix_it() -> TestResult {
         (refused("user_not_found"), "Slack could not find this person's account, or it is deactivated. Ask them to connect their Slack account in OneUptime's User Settings. Slack said: user_not_found."),
         // Slack's word for a person of another workspace; no channel is involved.
         (refused("channel_not_found"), "Slack could not find this person's account, or it is deactivated. Ask them to connect their Slack account in OneUptime's User Settings. Slack said: channel_not_found."),
-        ((503, json!({ "seen": BOT_TOKEN })), "Slack could not answer just now. Try again in a few minutes. Slack said: http_503."),
+        ((503, json!({ "seen": BOT_TOKEN })), "Again: Slack could not answer just now. Try again in a few minutes. Slack said: http_503."),
     ];
     for (refusal, line) in cases {
         let told = on_call.told_when("Slack", "/chat.postMessage", refusal);
@@ -235,7 +252,7 @@ async fn a_page_slack_refuses_says_why_and_who_can_fix_it() -> TestResult {
     let away = on_call.dispatcher(NOBODY);
     assert_eq!(
         on_call.told_by(&away, "Slack", ACCOUNT).await?,
-        "Slack could not answer just now. Try again in a few minutes. Slack said: no_answer."
+        "Again: Slack could not answer just now. Try again in a few minutes. Slack said: no_answer."
     );
     Ok(())
 }
@@ -274,7 +291,7 @@ async fn a_page_microsoft_teams_refuses_says_why_and_who_can_fix_it() -> TestRes
     }
 
     // Neither Microsoft's sign-in answers, nor the address of its service.
-    let no_answer = "Microsoft Teams could not answer just now. Try again in a few minutes. Microsoft Teams said: REQUEST_SEND_ERROR.";
+    let no_answer = "Again: Microsoft Teams could not answer just now. Try again in a few minutes. Microsoft Teams said: REQUEST_SEND_ERROR.";
     let away = on_call.dispatcher(NOBODY);
     let told = on_call.told_by(&away, "MicrosoftTeams", ACCOUNT).await?;
     assert_eq!(told, no_answer);
@@ -317,8 +334,8 @@ async fn a_page_mattermost_refuses_says_why_and_who_can_fix_it() -> TestResult {
     let cases = [
         (direct, refused(401, "api.context.session_expired.app_error", "Session made-up-bot-token has expired."), "OneUptime's Mattermost bot token no longer works: it was revoked, or the bot was deactivated. Please ask a Project Admin to reconnect Mattermost in Project Settings > Workspace > Mattermost. Mattermost said: Session [REDACTED] has expired."),
         (direct, refused(404, "app.user.missing_account.const", "Unable to find the user."), "Mattermost could not find this person's account, or it is deactivated. Ask them to connect their Mattermost account in OneUptime's User Settings. Mattermost said: Unable to find the user."),
-        (direct, (201, json!({})), "Mattermost answered with a direct message channel OneUptime could not read."),
-        (post, refused(500, "", ""), "The Mattermost server could not answer just now. Check that it is running, then try again in a few minutes. Mattermost said: HTTP 500."),
+        (direct, (201, json!({})), "Again: Mattermost answered with a direct message channel OneUptime could not read."),
+        (post, refused(500, "", ""), "Again: The Mattermost server could not answer just now. Check that it is running, then try again in a few minutes. Mattermost said: HTTP 500."),
     ];
     for (path, refusal, line) in cases {
         let told = on_call.told_when("Mattermost", path, refusal);
@@ -330,7 +347,7 @@ async fn a_page_mattermost_refuses_says_why_and_who_can_fix_it() -> TestResult {
         .await?;
     let told = on_call.told_by(&dispatcher, "Mattermost", ACCOUNT).await?;
     assert!(
-        told.starts_with("The Mattermost server did not answer: "),
+        told.starts_with("Again: The Mattermost server did not answer: "),
         "{told}"
     );
 
@@ -367,11 +384,12 @@ async fn a_page_to_a_mattermost_server_that_may_not_be_called_says_why() -> Test
         .await?;
     let nowhere = Err("no such host".to_owned());
     let private = Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7))]);
-    let hidden = "Mattermost server address could not be reached.";
+    // Which of the two it is does not show in what follows either.
+    let hidden = "Again: Mattermost server address could not be reached.";
     for (is_for_many_customers, found, line) in [
         ("true", nowhere.clone(), hidden),
         ("true", private.clone(), hidden),
-        ("false", nowhere, "Mattermost server address hostname could not be resolved via DNS."),
+        ("false", nowhere, "Again: Mattermost server address hostname could not be resolved via DNS."),
         ("false", private, "Mattermost server address resolves to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST."),
     ] {
         let settings = EnvSource::from_pairs([("BILLING_ENABLED", is_for_many_customers)]);

@@ -1420,10 +1420,10 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
         )
         .await?;
 
-    // Stuck UserOnCallLogTimeline rows (one 20 min ago, one 30 hours ago)
+    // Stuck UserOnCallLogTimeline rows (one 25 and a half hours ago, one 30 hours ago)
     let stuck_recent = Uuid::new_v4();
     let stuck_old = Uuid::new_v4();
-    for (nid, age_mins) in [(stuck_recent, 20i64), (stuck_old, 30 * 60)] {
+    for (nid, age_mins) in [(stuck_recent, 25 * 60 + 30i64), (stuck_old, 30 * 60)] {
         sqlx::query(
             r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "version", "projectId",
                  "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",

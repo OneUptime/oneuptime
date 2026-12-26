@@ -16,6 +16,7 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+use crate::another_try::AnotherTry;
 use crate::messaging_push::send_signed_webhook;
 
 /// Canonical Custom Notification Channel JSON payload contract version (`v1`).
@@ -787,6 +788,19 @@ impl CustomChannelFailure {
         }
     }
 
+    /// Whether another try may end otherwise. An HTTP status and a broker's code say more.
+    const fn another_try(self) -> AnotherTry {
+        match self {
+            Self::UrlRefused | Self::AuthenticationFailed => AnotherTry::Never,
+            Self::Timeout | Self::NoAnswer => AnotherTry::Seldom,
+            Self::HttpStatus
+            | Self::ConnectionRefused
+            | Self::HostNotFound
+            | Self::Certificate
+            | Self::BrokerRefused => AnotherTry::Soon,
+        }
+    }
+
     /// Human-readable reason in OneUptime's words (never reveals private URLs).
     pub const fn reason(self) -> &'static str {
         match self {
@@ -818,6 +832,23 @@ pub struct CustomChannelDeliveryOutcome {
     pub status_message: String,
     /// Rendered MQTT topic (when MQTT transport succeeded).
     pub mqtt_topic: Option<String>,
+    /// Whether what was not delivered is worth another try.
+    pub another_try: AnotherTry,
+}
+
+impl CustomChannelDeliveryOutcome {
+    /// Nobody took it, for the reason `failure`, which `status_message` says.
+    fn not_delivered(failure: CustomChannelFailure, status_message: String) -> Self {
+        Self {
+            delivered: false,
+            attempts: 1,
+            status_code: None,
+            failure: Some(failure),
+            status_message,
+            mqtt_topic: None,
+            another_try: failure.another_try(),
+        }
+    }
 }
 
 async fn resolve_host_ips(
@@ -863,17 +894,13 @@ pub async fn send_custom_channel(
 
     if is_mqtt {
         let Some(ref mqtt_cfg) = channel.mqtt else {
-            return CustomChannelDeliveryOutcome {
-                delivered: false,
-                attempts: 1,
-                status_code: None,
-                failure: Some(CustomChannelFailure::UrlRefused),
-                status_message: format!(
+            return CustomChannelDeliveryOutcome::not_delivered(
+                CustomChannelFailure::UrlRefused,
+                format!(
                     "Custom channel \"{}\" has no MQTT broker configured.",
                     channel.name
                 ),
-                mqtt_topic: None,
-            };
+            );
         };
         let secret = channel.secret.as_deref();
         return mqtt::publish(policy, mqtt_cfg, secret, event_type, payload, delays)
@@ -887,64 +914,48 @@ pub async fn send_custom_channel(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return CustomChannelDeliveryOutcome {
-            delivered: false,
-            attempts: 1,
-            status_code: None,
-            failure: Some(CustomChannelFailure::UrlRefused),
-            status_message: format!(
+        return CustomChannelDeliveryOutcome::not_delivered(
+            CustomChannelFailure::UrlRefused,
+            format!(
                 "Custom channel \"{}\" has no webhook URL configured.",
                 channel.name
             ),
-            mqtt_topic: None,
-        };
+        );
     };
 
     let parsed = match Url::parse(url_str) {
         Ok(u) => u,
         Err(_) => {
-            return CustomChannelDeliveryOutcome {
-                delivered: false,
-                attempts: 1,
-                status_code: None,
-                failure: Some(CustomChannelFailure::UrlRefused),
-                status_message: format!(
+            return CustomChannelDeliveryOutcome::not_delivered(
+                CustomChannelFailure::UrlRefused,
+                format!(
                     "Custom channel \"{}\" could not deliver: invalid URL.",
                     channel.name
                 ),
-                mqtt_topic: None,
-            };
+            );
         }
     };
     let Some(host) = parsed.host_str() else {
-        return CustomChannelDeliveryOutcome {
-            delivered: false,
-            attempts: 1,
-            status_code: None,
-            failure: Some(CustomChannelFailure::UrlRefused),
-            status_message: format!(
+        return CustomChannelDeliveryOutcome::not_delivered(
+            CustomChannelFailure::UrlRefused,
+            format!(
                 "Custom channel \"{}\" could not deliver: URL has no host.",
                 channel.name
             ),
-            mqtt_topic: None,
-        };
+        );
     };
     let port = parsed.port_or_known_default().unwrap_or(443);
     let ips = match resolve_host_ips(host, port).await {
         Ok(ips) => ips,
         Err((failure, _)) => {
-            return CustomChannelDeliveryOutcome {
-                delivered: false,
-                attempts: 1,
-                status_code: None,
-                failure: Some(failure),
-                status_message: format!(
+            return CustomChannelDeliveryOutcome::not_delivered(
+                failure,
+                format!(
                     "Custom channel \"{}\" failed: {}.",
                     channel.name,
                     failure.reason()
                 ),
-                mqtt_topic: None,
-            };
+            );
         }
     };
 
@@ -976,6 +987,7 @@ pub async fn send_custom_channel(
                     failure: None,
                     status_message: msg,
                     mqtt_topic: None,
+                    another_try: AnotherTry::Never,
                 }
             } else {
                 let failure = match delivery.status_code {
@@ -993,29 +1005,25 @@ pub async fn send_custom_channel(
                     ),
                 };
                 CustomChannelDeliveryOutcome {
-                    delivered: false,
                     attempts,
                     status_code: delivery.status_code,
-                    failure: Some(failure),
-                    status_message: msg,
-                    mqtt_topic: None,
+                    another_try: delivery
+                        .status_code
+                        .map_or(failure.another_try(), AnotherTry::after_status),
+                    ..CustomChannelDeliveryOutcome::not_delivered(failure, msg)
                 }
             }
         }
         Err(err) => {
             let failure = classify_http_error(&err.to_string());
-            CustomChannelDeliveryOutcome {
-                delivered: false,
-                attempts: 1,
-                status_code: None,
-                failure: Some(failure),
-                status_message: format!(
+            CustomChannelDeliveryOutcome::not_delivered(
+                failure,
+                format!(
                     "Custom channel \"{}\" failed: {}.",
                     channel.name,
                     failure.reason()
                 ),
-                mqtt_topic: None,
-            }
+            )
         }
     }
 }
