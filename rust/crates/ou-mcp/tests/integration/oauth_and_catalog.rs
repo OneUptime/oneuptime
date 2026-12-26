@@ -701,7 +701,7 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
     let reader = context(Some("proj-1"), &["ProjectOwner"], false);
     assert_eq!(
         run("create_incident", json!({}), reader).await?,
-        Err("Read-only credentials cannot execute mutating tools.".to_string())
+        Err("This connection was authorized as read-only, and this tool makes changes. The user must authorize read and write access to use it.".to_string())
     );
     let member = context(Some("proj-1"), &["SomeOtherPermission"], true);
     assert_eq!(

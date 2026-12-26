@@ -2553,7 +2553,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
         .await
         .err()
         .ok_or("expected read-only master-admin write to be refused")?;
-    assert_eq!(err, "Read-only credentials cannot execute mutating tools.");
+    assert_eq!(err, "This connection was authorized as read-only, and this tool makes changes. The user must authorize read and write access to use it.");
 
     // 2. OAuth user path must propagate every AuthResolver DB error (never swallow with if let Ok).
     let oauth_ctx = ToolExecutionContext {

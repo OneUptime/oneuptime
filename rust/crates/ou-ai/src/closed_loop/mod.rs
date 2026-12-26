@@ -92,8 +92,6 @@ pub const REPOSITORY_NOT_FOUND_MESSAGE: &str =
     "Repository not found, or you do not have access to it.";
 /// An autonomy change refused while the outcomes it rests on cannot be read.
 pub const OUTCOMES_UNREADABLE_MESSAGE: &str = "Historical verification outcomes could not be loaded. Refusing to change autonomy bounds until verification data is available.";
-/// A change made with a read-only credential (`READ_ONLY_CREDENTIAL_MESSAGE`).
-pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 pub(super) const MAX_REPOSITORIES_FOR_LESSONS_AND_DEMOTIONS: usize = 100;
 pub(super) const MAX_RUNNERS_SUMMARY_SCAN: u32 = 25;

@@ -1,8 +1,8 @@
 //! Security regression tests for CRITICAL #1 (`ou-ai` HTTP pipeline routes):
 //! - Fail-closed authentication (`401 Unauthorized`) across all user-facing and
 //!   `/api/ai-agent*` routes, including spoofed-header rejection.
-//! - Tenant isolation & RBAC (`403 Forbidden`) for cross-tenant requests and
-//!   read-only/viewer callers.
+//! - Tenant isolation & RBAC (`422`) for cross-tenant requests and read-only/viewer callers,
+//!   and `406` where a project's single sign-on is awaited.
 //! - Server-administrator-only tests of a global provider on
 //!   `POST /api/llm-provider/test`, which names a saved provider (`llmProviderId`).
 //! - Real DNS + SSRF protection blocking loopback, RFC 1918, link-local,
@@ -25,8 +25,11 @@ use ou_ai::external_mcp::store::{
     ExternalMcpServerStore, McpProxyJob, McpProxyRunner, RunnerJobState, StoredMcpServer,
 };
 use ou_ai::store::memory::InMemoryAiStore;
+use ou_ai::unified_approval::{build_unified_approval_router, UnifiedApprovalState};
 use ou_ai::*;
-use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::Mutex;
@@ -164,6 +167,9 @@ impl ExternalMcpServerStore for SavedMcpServers {
 
 struct SecurityFixture {
     app: axum::Router,
+    /// Who may sign in, and with what.
+    auth: Arc<InMemoryAuthResolver>,
+    state: Arc<AiState>,
     store: Arc<InMemoryAiPipelinesStore>,
     /// The saved MCP servers Test connection names.
     mcp_servers: Arc<SavedMcpServers>,
@@ -408,7 +414,7 @@ fn build_fixture() -> SecurityFixture {
             Arc::new(EchoLlm),
             Arc::clone(&store) as Arc<dyn AiPipelineStore>,
         )
-        .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
+        .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
         .with_dns_lookup(dns)
         .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>)
         .with_external_mcp_servers(
@@ -422,6 +428,8 @@ fn build_fixture() -> SecurityFixture {
     let app = build_app_pipelines_router(Arc::clone(&state));
     SecurityFixture {
         app,
+        auth: resolver,
+        state,
         store,
         mcp_servers,
         mcp_server_a,
@@ -665,7 +673,7 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
 }
 
 #[tokio::test]
-async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
+async fn cross_tenant_and_rbac_violations_are_refused() -> TestResult {
     let f = build_fixture();
     let owner_a = [("apikey", f.owner_a_key.as_str())];
     let viewer_a = [("apikey", f.viewer_a_key.as_str())];
@@ -717,8 +725,8 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_b, Some(body)).await?;
         assert_eq!(
             st,
-            StatusCode::FORBIDDEN,
-            "Project B must get 403 on Project A resource {uri}: {resp}"
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Project B must get 422 on Project A resource {uri}: {resp}"
         );
     }
 
@@ -734,16 +742,135 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         ),
     ] {
         let (st, _) = send(&f.app, Method::POST, uri, &viewer_a, Some(body.clone())).await?;
-        assert_eq!(st, StatusCode::FORBIDDEN, "Viewer must get 403 on {uri}");
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Viewer must get 422 on {uri}"
+        );
 
         let (st_ro, _) = send(&f.app, Method::POST, uri, &readonly_a, Some(body)).await?;
         assert_eq!(
             st_ro,
-            StatusCode::FORBIDDEN,
-            "Read-only API key must get 403 on {uri}"
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Read-only API key must get 422 on {uri}"
         );
     }
 
+    Ok(())
+}
+
+/// Whichever group of AI routes refuses, the status says what it is about: 422 to somebody who
+/// is not of the project and to a connection that may only read, 406 to somebody who has yet to
+/// sign in with their project's single sign-on. The Dashboard shows the reason where the person
+/// is; on a 403 it leaves the page.
+#[tokio::test]
+async fn every_group_of_ai_routes_refuses_with_the_status_of_its_reason() -> TestResult {
+    let f = build_fixture();
+    let person = Uuid::new_v4().to_string();
+    let owns = || UserTenantAccessPermission {
+        permissions: vec![UserPermission::allow("ProjectOwner")],
+        is_sso_sign_in_awaited: false,
+    };
+    // An owner of project A who connected an assistant to read.
+    f.auth
+        .set_user_tenant_permissions(&person, &f.project_a, owns(), Vec::new());
+    f.auth.add_mcp_token(
+        "only-reads",
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client".to_string(),
+            client_name: "Assistant".to_string(),
+            user_id: person.clone(),
+            project_id: f.project_a.clone(),
+            can_write: false,
+        },
+    );
+    // They own another project too, which asks for single sign-on, and signed in with a password.
+    let asks_for_sso = Uuid::new_v4().to_string();
+    f.auth.add_project(ProjectAuthState {
+        project_id: asks_for_sso.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: true,
+    });
+    f.auth
+        .set_user_tenant_permissions(&person, &asks_for_sso, owns(), Vec::new());
+    let session = f.auth.sign_user_jwt(&UserSessionClaims {
+        user_id: person,
+        session_id: Some("sess-person".to_string()),
+        is_master_admin: false,
+        exp: Some(Utc::now().timestamp() + 3600),
+    })?;
+    let signed_in = format!("Bearer {session}");
+    let outsider = format!("Bearer {}", f.zero_project_user_jwt);
+
+    let inbox = Arc::new(UnifiedApprovalState::new(Arc::clone(&f.state)));
+    let app = f.app.clone().merge(build_unified_approval_router(inbox));
+    let record = Uuid::new_v4().to_string();
+    let routes = [
+        ("/api/ai-insight/reopen", json!({ "insightId": record })),
+        (
+            "/api/ai-investigation/conversation/send-message",
+            json!({ "subjectType": "incident", "subjectId": record, "content": "Why?" }),
+        ),
+        (
+            "/api/unified-approval/decide",
+            json!({ "engine": "AutoRemediation", "sourceRecordId": record, "action": "Dismiss" }),
+        ),
+        (
+            "/api/auto-remediation/approve",
+            json!({ "suggestionId": record }),
+        ),
+        (
+            "/api/ai-chat/send-message",
+            json!({ "content": "Is checkout healthy?" }),
+        ),
+        (
+            "/api/llm-provider/test",
+            json!({ "llmProviderId": f.provider_a_id }),
+        ),
+        (
+            "/api/external-mcp-server/test",
+            json!({ "externalMcpServerId": f.mcp_server_a }),
+        ),
+        (
+            "/api/llm-observability-connection/test",
+            json!({ "provider": "openai" }),
+        ),
+    ];
+    for (uri, body) in routes {
+        for (who, project, status, told) in [
+            (
+                ("authorization", outsider.as_str()),
+                &f.project_a,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                None,
+            ),
+            (
+                ("x-oneuptime-mcp-delegation", "only-reads"),
+                &f.project_a,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE),
+            ),
+            (
+                ("authorization", signed_in.as_str()),
+                &asks_for_sso,
+                StatusCode::NOT_ACCEPTABLE,
+                Some(ou_db_pg::SSO_REQUIRED_MESSAGE),
+            ),
+        ] {
+            let caller = [who, ("tenantid", project.as_str())];
+            let (st, resp) = send(&app, Method::POST, uri, &caller, Some(body.clone())).await?;
+            assert_eq!(st, status, "{uri} to {}: {resp}", who.1);
+            // The chat's routes give a reason in `error`, the others in `message`.
+            let said = resp["message"].as_str().or_else(|| resp["error"].as_str());
+            assert!(said.is_some_and(|said| !said.is_empty()), "{uri}: {resp}");
+            if told.is_some() {
+                assert_eq!(said, told, "{uri}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -768,7 +895,7 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
     assert_eq!(
         (st, resp["message"].as_str()),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             Some("Only server administrators can test a global LLM provider, from the Admin Dashboard.")
         ),
         "a project owner may not test a global provider: {resp}"
@@ -1132,7 +1259,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             );
         }
 
-        // Viewer project API key & read-only project API key omitting projectId -> 403 Forbidden!
+        // Viewer project API key & read-only project API key omitting projectId -> 422!
         for (label, headers) in [
             ("viewer_a_api", &viewer_a_api),
             ("readonly_a_api", &readonly_a_api),
@@ -1140,13 +1267,13 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
             assert_eq!(
                 st,
-                StatusCode::FORBIDDEN,
-                "{label} omitting projectId on {uri} must get 403: {resp}"
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{label} omitting projectId on {uri} must get 422: {resp}"
             );
         }
     }
 
-    // Even when passing projectId explicitly, Viewer JWT and zero-project JWT get 403 Forbidden!
+    // Even when passing projectId explicitly, Viewer JWT and zero-project JWT get 422!
     for (uri, body) in [
         (
             "/api/llm-provider/test",
@@ -1181,13 +1308,13 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
             assert_eq!(
                 st,
-                StatusCode::FORBIDDEN,
-                "{label} with projectId on {uri} must get 403: {resp}"
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{label} with projectId on {uri} must get 422: {resp}"
             );
         }
     }
 
-    // Viewer & zero-project JWTs also cannot test a global provider -> 403 Forbidden.
+    // Viewer & zero-project JWTs also cannot test a global provider -> 422.
     let global_provider = save_provider(&f.providers, None, "http://10.0.0.5:8000/v1");
     for headers in [&viewer_jwt, &zero_jwt] {
         let (st, resp) = send(
@@ -1200,7 +1327,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         .await?;
         assert_eq!(
             st,
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "a member who may not change providers may not test a global one: {resp}"
         );
     }
@@ -1613,7 +1740,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
             Some(json!({"provider": "openai"})),
         )
         .await?;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {resp}");
         assert_eq!(
             resp["message"],
             json!(ou_ai::insights_api::LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE)
@@ -1621,7 +1748,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
 
         // An API key is not a signed-in member.
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_api_key, Some(json!({}))).await?;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {resp}");
     }
 
     // Settings the form can still fix are the test's answer, not a failed request: a provider
@@ -1758,7 +1885,7 @@ async fn insight_highlights_read_only_the_callers_project() -> TestResult {
         Some(json!({"projectId": f.project_a})),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{resp}");
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
 
     Ok(())
 }

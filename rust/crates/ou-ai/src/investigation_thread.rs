@@ -51,9 +51,7 @@ use crate::investigation_card::{
 use crate::llm::is_js_white_space;
 use crate::pipelines::AiState;
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::store::provider_for_chat;
-use crate::AiError;
 
 /// The mode a question runs in when its asker chose none (`DEFAULT_THREAD_PERMISSION_MODE`):
 /// the box exists to let responders get things done, always within the asker's own permissions.
@@ -78,11 +76,7 @@ async fn thread_request(
 ) -> Result<(Viewer, SubjectKind, Uuid, PgPool, Arc<PgService>), CardError> {
     refuse_while_product_off(state, body, true).await?;
     let viewer = viewer(state, headers, body, TenantCheck::ScopedMember).await?;
-    if viewer.props.is_read_only_credential {
-        return Err(CardError::Ai(AiError::Forbidden(
-            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
-        )));
-    }
+    viewer.props.assert_credential_can_write()?;
     let (kind, subject_id) = subject_of_body(body)?;
     let (pool, service) = database(state)?;
     assert_subject_readable(&service, kind, subject_id, &viewer).await?;

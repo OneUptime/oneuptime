@@ -51,7 +51,6 @@ use crate::investigation_start::{
     InvestigationToQueue,
 };
 use crate::pipelines::{authenticate_user, AiState};
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::summary_section;
 use crate::toolbox::ProjectScopedToolExecutor;
@@ -418,14 +417,13 @@ pub(crate) fn viewer_of(
         (None, TenantCheck::Member) => return Err(bad_data(PROJECT_ID_REQUIRED_MESSAGE)),
         (None, _) => return Err(bad_data(TENANT_REQUIRED_MESSAGE)),
     };
-    if check != TenantCheck::Scoped
-        && props
-            .tenant_access(&tenant)
-            .is_none_or(|access| access.is_sso_sign_in_awaited)
-    {
-        return Err(CardError::NotAuthorized(
-            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-        ));
+    if check != TenantCheck::Scoped {
+        props.assert_sso_signed_in(&tenant)?;
+        if props.tenant_access(&tenant).is_none() {
+            return Err(CardError::NotAuthorized(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
     }
     let tenant = Uuid::parse_str(&tenant)
         .map_err(|_| CardError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string()))?;
@@ -1348,11 +1346,7 @@ pub async fn investigation_verdict(
                 USER_SESSION_REQUIRED_MESSAGE.to_string(),
             ))
         })?;
-    if props.is_read_only_credential {
-        return Err(CardError::Ai(AiError::Forbidden(
-            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
-        )));
-    }
+    props.assert_credential_can_write()?;
     let user_id = props
         .user_id
         .as_deref()

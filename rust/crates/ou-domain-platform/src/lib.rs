@@ -190,7 +190,7 @@ pub use caller::{PlatformAuth, RequestHeaders};
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::{
     plan_required_message, DatabaseRequestType, DbError, InteractionProps, PlanType,
-    SUBSCRIPTION_UNPAID_MESSAGE,
+    READ_ONLY_CREDENTIAL_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_runtime::requests::{answer_error, answer_unexplained};
 pub use ou_security::ip_allowlist_allows;
@@ -561,7 +561,7 @@ pub fn assert_authenticated_project_principal(
 pub fn assert_can_write(principal: &CallerPrincipal) -> Result<(), PlatformError> {
     if principal.is_read_only {
         return Err(PlatformError::NotAuthorized(
-            "Read-only credentials cannot modify resources.".to_string(),
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
         ));
     }
     Ok(())

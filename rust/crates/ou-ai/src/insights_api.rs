@@ -45,7 +45,6 @@ use crate::pipelines::{
     authenticate_user, authorize_resource_project, holds_any_permission, opt_str,
     require_authorized_project_id, AiState, PipelineAccess,
 };
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::report_text::report_summary;
 use crate::store::{AiInsightHighlightRow, AiInsightRecord};
 use crate::AiError;
@@ -179,7 +178,7 @@ pub(crate) async fn ai_insight_highlights(
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     if caller.as_ref().is_some_and(|props| props.user_id.is_none()) {
-        return Err(AiError::Forbidden(NOT_A_USER_MESSAGE.to_string()));
+        return Err(AiError::NotAuthorized(NOT_A_USER_MESSAGE.to_string()));
     }
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
     let rows = state
@@ -386,7 +385,7 @@ pub(crate) async fn ai_insight_deploy_regression_revert(
         .user_id
         .as_deref()
         .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
-        .ok_or_else(|| AiError::Forbidden(NOT_A_USER_MESSAGE.to_string()))?;
+        .ok_or_else(|| AiError::NotAuthorized(NOT_A_USER_MESSAGE.to_string()))?;
     let project_id = Uuid::parse_str(&insight.project_id)
         .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
     let insight_id = Uuid::parse_str(&insight.id)
@@ -424,15 +423,14 @@ fn authorize_llm_connection_operator(
     let Some(props) = caller else {
         return Ok(opt_str(body, "projectId").map(str::to_string));
     };
+    let not_a_member = || AiError::NotAuthorized(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
     if props.user_type == UserType::Api || props.user_id.is_none() {
-        return Err(AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string()));
+        return Err(not_a_member());
     }
-    if props.is_read_only_credential {
-        return Err(AiError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
-    }
+    props.assert_credential_can_write()?;
     let project_id = match (opt_str(body, "projectId"), props.normalized_tenant_id()) {
         (Some(body_project), Some(tenant)) if !body_project.eq_ignore_ascii_case(&tenant) => {
-            return Err(AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string()));
+            return Err(not_a_member());
         }
         (_, Some(tenant)) => tenant,
         (Some(body_project), None) => body_project.to_string(),
@@ -441,14 +439,12 @@ fn authorize_llm_connection_operator(
     if props.is_master_admin {
         return Ok(Some(project_id));
     }
-    if props
-        .tenant_access(&project_id)
-        .is_none_or(|access| access.is_sso_sign_in_awaited)
-    {
-        return Err(AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string()));
+    props.assert_sso_signed_in(&project_id)?;
+    if props.tenant_access(&project_id).is_none() {
+        return Err(not_a_member());
     }
     if !holds_any_permission(props, &project_id, LLM_CONNECTION_OPERATE_PERMISSIONS) {
-        return Err(AiError::Forbidden(
+        return Err(AiError::NotAuthorized(
             LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE.to_string(),
         ));
     }
@@ -573,7 +569,7 @@ async fn read_stored_connection(
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
         AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
     })?;
-    let not_theirs = || AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
+    let not_theirs = || AiError::NotAuthorized(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
     let project_id = project_id.ok_or_else(not_theirs)?;
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(connection_id.to_string()));
@@ -691,7 +687,7 @@ pub(crate) async fn llm_observability_connection_read_now(
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
         AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
     })?;
-    let not_theirs = || AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
+    let not_theirs = || AiError::NotAuthorized(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
     let project_id = project_id.ok_or_else(not_theirs)?;
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(connection_id.to_string()));

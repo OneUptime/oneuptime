@@ -369,9 +369,15 @@ pub enum AiError {
     /// HTTP 402 Payment Required.
     #[error("{0}")]
     PaymentRequired(String),
-    /// HTTP 403 Forbidden.
+    /// HTTP 403 Forbidden: switched off on this server, or barred by a rule.
     #[error("{0}")]
     Forbidden(String),
+    /// HTTP 406: the project asks for single sign-on, and the person signed in another way.
+    #[error("{0}")]
+    SsoRequired(String),
+    /// HTTP 422 Not Authorized: the person, the API key or the connection may not do it.
+    #[error("{0}")]
+    NotAuthorized(String),
     /// HTTP 404 Not Found.
     #[error("{0}")]
     NotFound(String),
@@ -412,6 +418,8 @@ impl AiError {
             Self::Unauthorized(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
+            Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::TooManyRequests(_) | Self::TooManyRequestsRetryAfter { .. } => {
@@ -478,9 +486,9 @@ impl From<ou_db_pg::DbError> for AiError {
             | ou_db_pg::DbError::ValueTaken { message, .. } => Self::BadData(message),
             ou_db_pg::DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             ou_db_pg::DbError::NotAuthenticated(m) => Self::Unauthorized(m),
-            ou_db_pg::DbError::Forbidden(m)
-            | ou_db_pg::DbError::NotAuthorized(m)
-            | ou_db_pg::DbError::SsoRequired(m) => Self::Forbidden(m),
+            ou_db_pg::DbError::Forbidden(m) => Self::Forbidden(m),
+            ou_db_pg::DbError::SsoRequired(m) => Self::SsoRequired(m),
+            ou_db_pg::DbError::NotAuthorized(m) => Self::NotAuthorized(m),
             ou_db_pg::DbError::NotFound(m) | ou_db_pg::DbError::TenantNotFound(m) => {
                 Self::NotFound(m)
             }

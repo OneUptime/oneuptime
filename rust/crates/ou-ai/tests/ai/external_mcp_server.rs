@@ -34,9 +34,6 @@ use crate::hooks::{member, object, registry, service, table};
 /// The text Node refuses a test with when the caller may not change MCP servers.
 const TEST_REFUSED: &str = "You do not have permission to test this MCP server. You need one of these permissions: Project Owner, Project Admin.";
 
-/// What a credential issued for reading only is told.
-const READ_ONLY: &str = "This credential has read-only access and cannot perform write operations.";
-
 /// A server `props` saves with `data` (the project's, named "kagent", unless `data` says).
 async fn save(
     service: &PgService,
@@ -634,7 +631,7 @@ async fn only_who_may_change_a_project_s_servers_tests_one_of_them() -> TestResu
             body.clone(),
         )
         .await?;
-    assert_eq!(answer.0, StatusCode::FORBIDDEN, "{answer:?}");
+    assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{answer:?}");
 
     // A member who reads the project's servers but may not change them.
     let viewer = format!(
@@ -652,7 +649,10 @@ async fn only_who_may_change_a_project_s_servers_tests_one_of_them() -> TestResu
         .await?;
     assert_eq!(
         answer,
-        (StatusCode::FORBIDDEN, json!({"message": TEST_REFUSED}))
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"message": TEST_REFUSED})
+        )
     );
     assert_eq!(external_mcp_server_test_refusal_message(), TEST_REFUSED);
 
@@ -666,7 +666,10 @@ async fn only_who_may_change_a_project_s_servers_tests_one_of_them() -> TestResu
         .await?;
     assert_eq!(
         answer,
-        (StatusCode::FORBIDDEN, json!({"message": READ_ONLY}))
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"message": ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE})
+        )
     );
 
     // A test names its server.

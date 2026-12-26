@@ -1295,7 +1295,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     //    - WorkspaceMessaging attached -> refresh_kept_messages on approve & dismiss
     //    - save-as-runbook without caller (unauthenticated router -> root props) AND without PgService (-> 500)
     //    - approve without PgService (-> 500)
-    //    - round (retry) on viewer (-> 403), with Incidents/Alerts/Runbooks product off (-> 4xx),
+    //    - round (retry) on viewer (-> 422), with Incidents/Alerts/Runbooks product off (-> 4xx),
     //      on Runbook suggestion (-> RemediationPlan runType), on Alert suggestion (-> Subject::Alert),
     //      and on Planning suggestion (-> AlreadyStarted)!
     let missing_sugg = Uuid::new_v4();
@@ -1507,7 +1507,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // round-try-again branches:
-    // - member blocked from EditIncident -> 403 Forbidden (L1437)
+    // - member blocked from EditIncident -> 422 (L1437)
     // - ServerProducts off for Incidents, Alerts, and Runbooks -> 4xx (L1446-1453)
     // - Runbook suggestion with aiRunId pointing to missing run -> chooses "RemediationPlan" via L1516-1521!
     // - Alert CommandPlan suggestion with prior Failed RemediationPlan run -> hits L1513-1514 & Subject::Alert (L1299-1304)!
@@ -1568,7 +1568,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     }
 
     // Soft-deleted incident linked to an active suggestion:
-    // - viewer can read AutoRemediationSuggestion, cannot update the soft-deleted Incident -> 403 Forbidden (L1437-1440)!
+    // - viewer can read AutoRemediationSuggestion, cannot update the soft-deleted Incident -> 422 (L1437-1440)!
     let deleted_inc_id = Uuid::new_v4();
     let deleted_inc_sugg_id = Uuid::new_v4();
     sqlx::query(
@@ -1607,7 +1607,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
         hdr_ref,
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN, "ro_body={ro_body}");
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "ro_body={ro_body}");
     // Products off checks on round-try-again (Incidents off, Alerts off, Runbooks off)!
     for sugg in [round_rb_sugg, round_alert_sugg] {
         let (st, _, _) = post_json(

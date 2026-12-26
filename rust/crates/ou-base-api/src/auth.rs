@@ -27,7 +27,7 @@ use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 pub use ou_db_pg::ProjectPlan;
 use ou_db_pg::{
     invalid_id_in_query, validate_uuid, AccessChange, DbError, InteractionProps, PlanType,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, SSO_REQUIRED_MESSAGE,
 };
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
@@ -57,8 +57,6 @@ const USER_BLOCKED_MESSAGE: &str =
 /// other by this message, and shows the project's notice instead of the Forbidden page.
 const PROJECT_BLOCKED_MESSAGE: &str =
     "This project has been blocked. Please contact your administrator.";
-/// `SsoAuthorizationException`'s message: the dashboard offers the SSO sign-in by it.
-const SSO_REQUIRED_MESSAGE: &str = "SSO Authorization Required";
 /// `TenantNotFoundException` as `UserMiddleware` raises it for a project that does not exist.
 const TENANT_NOT_FOUND_MESSAGE: &str = "Invalid tenantId";
 /// `MultiTenantQuery.WITH_PROJECT_MESSAGE`.

@@ -880,7 +880,7 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
         },
         Vec::new(),
     );
-    // User 4: ProjectMember with block on CreateRunbookExecution -> 403 from Person::assert_may_decide
+    // User 4: ProjectMember with block on CreateRunbookExecution -> 422 from Person::assert_may_decide
     auth.set_user_tenant_permissions(
         blocked_exec_id.to_string(),
         project_id.to_string(),
@@ -1037,7 +1037,7 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
     .await?;
     assert!(matches!(
         st_v_app,
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::NOT_FOUND
     ));
     let (st_v_dis, _) = post_action(
         viewer_user_id,
@@ -1047,7 +1047,7 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
     .await?;
     assert!(matches!(
         st_v_dis,
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::NOT_FOUND
     ));
     let (st_blk_app, _) = post_action(
         blocked_exec_id,
@@ -1055,14 +1055,14 @@ async fn r3_t5_03_auto_remediation_approve_and_dismiss_allow_runbook_member_and_
         sug_viewer_id,
     )
     .await?;
-    assert_eq!(st_blk_app, StatusCode::FORBIDDEN);
+    assert_eq!(st_blk_app, StatusCode::UNPROCESSABLE_ENTITY);
     let (st_blk_dis, _) = post_action(
         blocked_exec_id,
         "/api/auto-remediation/dismiss",
         sug_viewer_id,
     )
     .await?;
-    assert_eq!(st_blk_dis, StatusCode::FORBIDDEN);
+    assert_eq!(st_blk_dis, StatusCode::UNPROCESSABLE_ENTITY);
 
     let still_suggested: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)

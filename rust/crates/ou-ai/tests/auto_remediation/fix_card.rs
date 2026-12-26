@@ -679,7 +679,7 @@ async fn save_as_runbook_refuses_a_fix_that_was_not_verified_and_who_may_not_mak
     let (status, answer) = server
         .press("save-as-runbook", verified, &makes_no_runbooks)
         .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     let runbooks: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Runbook" WHERE "projectId" = $1"#)
             .bind(world.project_id)

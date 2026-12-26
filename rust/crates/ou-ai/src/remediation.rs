@@ -830,9 +830,24 @@ fn refused(error: DbError) -> (http::StatusCode, String) {
         AiError::NotFound(_) => http::StatusCode::NOT_FOUND,
         AiError::Conflict(_) => http::StatusCode::CONFLICT,
         AiError::Forbidden(_) | AiError::Unauthorized(_) => http::StatusCode::FORBIDDEN,
+        AiError::SsoRequired(_) => http::StatusCode::NOT_ACCEPTABLE,
+        AiError::NotAuthorized(_) => http::StatusCode::UNPROCESSABLE_ENTITY,
         _ => http::StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, reason)
+}
+
+/// Why an approval was refused, as the AI routes answer it.
+pub(crate) fn approval_error((status, reason): (http::StatusCode, String)) -> AiError {
+    match status {
+        http::StatusCode::BAD_REQUEST => AiError::BadData(reason),
+        http::StatusCode::FORBIDDEN => AiError::Forbidden(reason),
+        http::StatusCode::NOT_FOUND => AiError::NotFound(reason),
+        http::StatusCode::NOT_ACCEPTABLE => AiError::SsoRequired(reason),
+        http::StatusCode::CONFLICT => AiError::Conflict(reason),
+        http::StatusCode::UNPROCESSABLE_ENTITY => AiError::NotAuthorized(reason),
+        _ => AiError::Internal(reason),
+    }
 }
 
 /// Gives back the approval of a fix whose runbook did not start, so that it waits for one again.

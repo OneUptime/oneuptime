@@ -293,9 +293,7 @@ impl PgMcpBackend {
         assert_key_is_accepted(ctx)?;
 
         if tool.is_mutating() && !ctx.can_write {
-            return Err(McpToolFailure::from(
-                "Read-only credentials cannot execute mutating tools.".to_owned(),
-            ));
+            return Err(READ_ONLY_CONNECTION_REFUSAL.to_owned().into());
         }
 
         if ctx.is_master_admin {
