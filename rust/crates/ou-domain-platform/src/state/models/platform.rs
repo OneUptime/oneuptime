@@ -119,7 +119,9 @@ pub struct BlocklistFeedEntry {
     pub address: String,
     /// Whether this entry is IPv6 (`false` = IPv4).
     pub is_ipv6: bool,
-    /// Optional comment explaining why it is blocked.
+    /// What a list with comments says of it: its case, and until when it is blocked
+    /// (`security_blocklist_reconciler::types::entry_comment`). Never the block's reason, which
+    /// is a note for the team.
     pub comment: Option<String>,
     /// Whether currently active (non-expired, non-lifted).
     pub active: bool,
