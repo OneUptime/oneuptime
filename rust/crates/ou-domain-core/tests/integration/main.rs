@@ -76,6 +76,7 @@ mod openstack_usage_pg;
 mod operator_slack_webhooks_pg;
 mod probe_valkey;
 mod product_feedback_pg;
+mod project_sms_default_pg;
 mod projects_users_archivable_pg;
 mod push_devices_pg;
 mod r3_t2_hooks_settings_pg;
