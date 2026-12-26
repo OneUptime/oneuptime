@@ -6,6 +6,7 @@
 mod agent_ai_settings;
 mod agent_posture;
 pub mod ai_output;
+mod cloud_account_agent;
 pub mod code_agent;
 pub mod code_agent_context;
 pub mod code_agent_retry;

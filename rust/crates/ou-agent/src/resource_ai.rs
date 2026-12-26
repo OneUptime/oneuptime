@@ -229,10 +229,13 @@ pub struct ResourceAiConfig {
     /// The id of the row in OneUptime the agent was given (`DATABASE_SERVER_ID`), and what its
     /// environment says of the database it serves.
     pub database: DatabaseIdentity,
+    /// The id in OneUptime of the cloud account the agent's setup command was written for.
+    pub cloud_account_id: Option<String>,
     /// What its configuration lets OneUptime AI do on the resource, defaults included.
     pub ai_settings: AgentAiSettings,
     /// Why the resource this agent serves is not one it can serve as configured: it registers as
-    /// nothing until this is fixed (an XCP-ng pool named by anything but its UUID).
+    /// nothing until this is fixed (an XCP-ng pool named by anything but its UUID, a cloud account
+    /// by anything but the id its cloud gives it).
     pub identity_problem: Option<String>,
 }
 
@@ -406,9 +409,6 @@ pub fn resolve_xcp_ng_pool_identity(env: &EnvSource) -> (String, Option<String>)
 }
 
 fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResourceType>) -> String {
-    if resource_type == Some(AiResourceType::XcpNgPool) {
-        return resolve_xcp_ng_pool_identity(env).0;
-    }
     if let Some(v) = env
         .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
         .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
@@ -432,14 +432,17 @@ fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResource
             .or_else(|| env.get_non_empty("DATABASE_SERVER_NAME"))
             .or_else(|| env.get_non_empty("DATABASE_SERVER_IDENTIFIER"))
             .or_else(|| env.get_non_empty("DATABASE_SERVER_HOST")),
-        Some(AiResourceType::AwsAccount) => env.get_non_empty("AWS_ACCOUNT_ID"),
-        Some(AiResourceType::AzureSubscription) => env.get_non_empty("AZURE_SUBSCRIPTION_ID"),
-        Some(AiResourceType::GoogleCloudProject) => env.get_non_empty("GOOGLE_CLOUD_PROJECT"),
-        Some(AiResourceType::XcpNgPool) => None,
         Some(AiResourceType::OpenStackCloud) => env
             .get_non_empty("OPENSTACK_CLOUD_NAME")
             .or_else(|| env.get_non_empty("OS_CLOUD")),
-        None => None,
+        // The last four are named by what they run on ([`ResourceAiConfig::from_env`]).
+        None
+        | Some(
+            AiResourceType::AwsAccount
+            | AiResourceType::AzureSubscription
+            | AiResourceType::GoogleCloudProject
+            | AiResourceType::XcpNgPool,
+        ) => None,
     };
     type_specific
         .or_else(|| env.get_non_empty("HOST_NAME"))
@@ -473,12 +476,15 @@ impl ResourceAiConfig {
             .or_else(|| env.get_non_empty("RESOURCE_TYPE"))
             .and_then(|v| AiResourceType::parse(&v))
             .or(default_type);
-        let resource_identifier = resolve_resource_identifier(env, resource_type);
-        let identity_problem = if resource_type == Some(AiResourceType::XcpNgPool) {
-            resolve_xcp_ng_pool_identity(env).1
-        } else {
-            None
+        let is_cloud = resource_type.is_some_and(AiResourceType::is_cloud);
+        let (resource_identifier, identity_problem) = match resource_type {
+            Some(AiResourceType::XcpNgPool) => resolve_xcp_ng_pool_identity(env),
+            Some(kind) if is_cloud => crate::cloud_ai::identity::named_account(env, kind),
+            _ => (resolve_resource_identifier(env, resource_type), None),
         };
+        let cloud_account_id = is_cloud
+            .then(|| crate::cloud_ai::identity::set_up_for(env))
+            .flatten();
         let agent_id = env
             .get_non_empty("ONEUPTIME_AGENT_ID")
             .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
@@ -645,13 +651,15 @@ impl ResourceAiConfig {
             proxmox_guest_tasks_interval,
             data_observability,
             database,
+            cloud_account_id,
             ai_settings,
             identity_problem,
         }
     }
 
-    /// The resource the agent found it serves at start-up (an XCP-ng pool Xen Orchestra named),
-    /// written where everything reads it: its id too, when it was made from it.
+    /// The resource the agent found it serves at start-up (an XCP-ng pool Xen Orchestra named, the
+    /// cloud account it runs in), written where everything reads it: its id too, when it was made
+    /// from it.
     pub fn adopt_resource_identifier(&mut self, identifier: &str) {
         let derived = format!("ou-resource-ai-{}", self.resource_identifier);
         if self.agent_id == derived {

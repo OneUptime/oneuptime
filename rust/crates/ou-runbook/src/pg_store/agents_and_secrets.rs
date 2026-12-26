@@ -1,4 +1,6 @@
 use super::*;
+use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
+use sqlx::PgConnection;
 
 impl PgRunbookStore {
     // ========================================================================
@@ -319,8 +321,6 @@ impl PgRunbookStore {
         plaintext_key: &str,
         explicit_resource_id: Option<Uuid>,
     ) -> Result<Uuid, PgRunbookStoreError> {
-        let key_hash = sha256_hex(plaintext_key);
-        let now = agent.last_alive.unwrap_or_else(Utc::now);
         let resource_id = match explicit_resource_id {
             Some(rid) => rid,
             None => self
@@ -335,37 +335,12 @@ impl PgRunbookStore {
                 }),
         };
 
-        sqlx::query(
-            r#"
-            INSERT INTO "ResourceAiAgent" (
-                "_id", "createdAt", "updatedAt", "version", "projectId",
-                "resourceType", "resourceId", "resourceIdentifier", "keyHash",
-                "agentVersion", "lastAliveAt", "connectionStatus", "lastRegisteredAt"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
-            ON CONFLICT ("_id") DO UPDATE SET
-                "updatedAt" = NOW(),
-                "version" = "ResourceAiAgent"."version" + 1,
-                "keyHash" = EXCLUDED."keyHash",
-                "resourceId" = EXCLUDED."resourceId",
-                "resourceIdentifier" = EXCLUDED."resourceIdentifier",
-                "agentVersion" = COALESCE(EXCLUDED."agentVersion", "ResourceAiAgent"."agentVersion"),
-                "lastAliveAt" = EXCLUDED."lastAliveAt",
-                "connectionStatus" = EXCLUDED."connectionStatus",
-                "lastRegisteredAt" = EXCLUDED."lastRegisteredAt"
-            "#,
-        )
-        .bind(agent.id)
-        .bind(agent.project_id)
-        .bind(&agent.resource_type)
-        .bind(resource_id)
-        .bind(&agent.resource_identifier)
-        .bind(&key_hash)
-        .bind(agent.version.as_deref())
-        .bind(now)
-        .bind(connection_status_to_str(agent.connection_status))
-        .execute(&self.pool)
-        .await?;
+        let agent = RegisteredResourceAiAgent {
+            key: sha256_hex(plaintext_key),
+            ..agent.clone()
+        };
+        let mut conn = self.pool.acquire().await?;
+        save_resource_ai_agent(&mut conn, &agent, resource_id).await?;
         Ok(resource_id)
     }
 
@@ -832,11 +807,9 @@ impl PgRunbookStore {
         Ok(None)
     }
 
-    /// Authenticates a `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key against
-    /// `"CloudAccount"."aiAgentKeys"` (matching `CloudAiAgentKeyAuthentication.ts`, `#14470` #2).
-    ///
-    /// Promotes a matched non-expired `pending` key to `current` and sets
-    /// `isOwnKeyRequired = true` on `"CloudAccount"."aiAgentKeys"`.
+    /// The cloud account whose agent connects with `presented_key`, while that key works
+    /// (`CloudAiAgentKeyAuthentication.ts`). Nothing is written: a key that never connected is
+    /// the agent's only once its registration is let in ([`Self::save_cloud_agent`]).
     pub async fn resolve_cloud_ai_agent_key(
         &self,
         presented_key: &str,
@@ -847,7 +820,7 @@ impl PgRunbookStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT ca."_id", ca."projectId", ca."provider", ca."accountId", ca."aiAgentKeys"
+            SELECT ca."projectId", ca."provider", ca."accountId", ca."aiAgentKeys"
             FROM "CloudAccount" ca
             INNER JOIN "Project" p ON p."_id" = ca."projectId"
             WHERE ca."_id" = $1
@@ -860,98 +833,22 @@ impl PgRunbookStore {
         .bind(cloud_account_id)
         .fetch_optional(&self.pool)
         .await?;
-
         let Some(row) = row else {
             return Ok(None);
         };
-        let project_id: Uuid = row.try_get("projectId")?;
-        let provider: String = row.try_get("provider")?;
-        let account_id: String = row.try_get("accountId")?;
-        let Some(mut keys_val) = row.try_get::<Option<Value>, _>("aiAgentKeys")? else {
+        let keys: Option<Value> = row.try_get("aiAgentKeys")?;
+        let hash = sha256_hex(presented_key.trim());
+        let connects =
+            AccountAgentKeys::read(keys.as_ref()).and_then(|keys| keys.connect(&hash, now));
+        if connects.is_none() {
             return Ok(None);
-        };
-        let Some(keys_obj) = keys_val.as_object_mut() else {
-            return Ok(None);
-        };
-
-        let presented_hash = sha256_hex(presented_key.trim());
-
-        // 1. Check `current.hash`.
-        let matched_current = keys_obj
-            .get("current")
-            .and_then(Value::as_object)
-            .and_then(|c| c.get("hash"))
-            .and_then(Value::as_str)
-            .is_some_and(|h| timing_safe_equal(&presented_hash, h));
-
-        if matched_current {
-            return Ok(Some(CloudAiAgentAuthResult {
-                project_id,
-                cloud_account_id,
-                provider,
-                account_id,
-            }));
         }
-
-        // 2. Check non-expired `pending` keys (within 24h of `madeAt`/`createdAt`).
-        let cutoff = now - ChronoDuration::hours(CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS);
-        let matched_pending_idx =
-            keys_obj
-                .get("pending")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().position(|entry| {
-                        let Some(obj) = entry.as_object() else {
-                            return false;
-                        };
-                        let Some(h) = obj.get("hash").and_then(Value::as_str) else {
-                            return false;
-                        };
-                        let not_expired = obj
-                            .get("madeAt")
-                            .or_else(|| obj.get("createdAt"))
-                            .and_then(Value::as_str)
-                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                            .map(|dt| dt.with_timezone(&Utc))
-                            .is_none_or(|made_at| made_at >= cutoff);
-                        not_expired && timing_safe_equal(&presented_hash, h)
-                    })
-                });
-
-        let Some(idx) = matched_pending_idx else {
-            return Ok(None);
-        };
-
-        // Promote matched pending key to `current` and enforce `isOwnKeyRequired = true`.
-        if let Some(pending_arr) = keys_obj.get_mut("pending").and_then(Value::as_array_mut) {
-            let mut promoted = pending_arr.remove(idx);
-            if let Some(obj) = promoted.as_object_mut() {
-                obj.entry("firstUsedAt".to_string())
-                    .or_insert_with(|| Value::String(now.to_rfc3339()));
-            }
-            keys_obj.insert("current".to_string(), promoted);
-            keys_obj.insert("isOwnKeyRequired".to_string(), Value::Bool(true));
-            keys_obj.remove("revokedAt");
-            sqlx::query(
-                r#"
-                UPDATE "CloudAccount"
-                SET "aiAgentKeys" = $2,
-                    "updatedAt" = NOW(),
-                    "version" = "version" + 1
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(cloud_account_id)
-            .bind(&keys_val)
-            .execute(&self.pool)
-            .await?;
-        }
-
         Ok(Some(CloudAiAgentAuthResult {
-            project_id,
+            project_id: row.try_get("projectId")?,
             cloud_account_id,
-            provider,
-            account_id,
+            provider: row.try_get("provider")?,
+            account_id: row.try_get("accountId")?,
+            key_hash: Some(hash),
         }))
     }
 
@@ -1457,4 +1354,45 @@ impl PgRunbookStore {
             .collect();
         Ok(secrets)
     }
+}
+
+/// Writes the row of a registered agent of the resource `resource_id`, with the hash of its key.
+pub(super) async fn save_resource_ai_agent(
+    conn: &mut PgConnection,
+    agent: &RegisteredResourceAiAgent,
+    resource_id: Uuid,
+) -> Result<(), PgRunbookStoreError> {
+    let now = agent.last_alive.unwrap_or_else(Utc::now);
+    sqlx::query(
+        r#"
+        INSERT INTO "ResourceAiAgent" (
+            "_id", "createdAt", "updatedAt", "version", "projectId",
+            "resourceType", "resourceId", "resourceIdentifier", "keyHash",
+            "agentVersion", "lastAliveAt", "connectionStatus", "lastRegisteredAt"
+        )
+        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
+        ON CONFLICT ("_id") DO UPDATE SET
+            "updatedAt" = NOW(),
+            "version" = "ResourceAiAgent"."version" + 1,
+            "keyHash" = EXCLUDED."keyHash",
+            "resourceId" = EXCLUDED."resourceId",
+            "resourceIdentifier" = EXCLUDED."resourceIdentifier",
+            "agentVersion" = COALESCE(EXCLUDED."agentVersion", "ResourceAiAgent"."agentVersion"),
+            "lastAliveAt" = EXCLUDED."lastAliveAt",
+            "connectionStatus" = EXCLUDED."connectionStatus",
+            "lastRegisteredAt" = EXCLUDED."lastRegisteredAt"
+        "#,
+    )
+    .bind(agent.id)
+    .bind(agent.project_id)
+    .bind(&agent.resource_type)
+    .bind(resource_id)
+    .bind(&agent.resource_identifier)
+    .bind(&agent.key)
+    .bind(agent.version.as_deref())
+    .bind(now)
+    .bind(connection_status_to_str(agent.connection_status))
+    .execute(conn)
+    .await?;
+    Ok(())
 }

@@ -93,6 +93,8 @@ pub(crate) const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
 /// (`DEFAULT_IDENTITY_REGISTRATION_REQUESTS_PER_MINUTE`): a registration is a handful of calls in
 /// an agent's life, so a key hammering it is abuse, not traffic. A limit set on the key wins.
 pub const DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE: u64 = 30;
+/// What an agent is told whose account's own key is wrong, or works no longer.
+pub(super) const CLOUD_AI_AGENT_KEY_REFUSED_MESSAGE: &str = "This Cloud AI agent key is not the cloud account's: it was replaced by a newer one, revoked by Reset agent, never connected within a day of being made, or its account was removed. Run the agent's setup command again: Change on the account's AI agent page in OneUptime shows it.";
 /// What a key past its requests a minute is told (`TelemetryIngest`'s `TooManyRequestsException`).
 pub(super) const INGESTION_KEY_LIMIT_MESSAGE: &str =
     "Too many telemetry requests for this ingestion key. Please retry later.";
@@ -905,6 +907,7 @@ impl RunbookServerState {
                 cloud_account_id,
                 provider: "AWS".to_string(),
                 account_id: cloud_account_id.to_string(),
+                key_hash: None,
             },
         ));
     }
@@ -1015,17 +1018,29 @@ impl RunbookServerState {
                 return Ok((found.project_id, Some(found)));
             }
             if let Some(ref store) = self.pg_store {
+                let now = Utc::now();
                 let found = store
-                    .resolve_cloud_ai_agent_key(&presented, Utc::now())
+                    .resolve_cloud_ai_agent_key(&presented, now)
                     .await
                     .map_err(unread)?;
                 if let Some(found) = found {
-                    return Ok((found.project_id, Some(found)));
+                    let limit = DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE;
+                    return match self
+                        .consume_registration_budget(found.cloud_account_id, limit, now)
+                        .await
+                    {
+                        Ok(()) => Ok((found.project_id, Some(found))),
+                        Err(retry_after) => Err(json_error_with_retry_after(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            serde_json::json!({ "message": format!("This Cloud AI agent registered more than {limit} times in the last minute, so OneUptime refuses it for now. Wait for the time in the Retry-After header; if it lasts, check that only one agent runs for the account.") }),
+                            retry_after,
+                        )),
+                    };
                 }
             }
             return Err(json_error(
                 StatusCode::UNAUTHORIZED,
-                "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+                CLOUD_AI_AGENT_KEY_REFUSED_MESSAGE,
             ));
         }
 
