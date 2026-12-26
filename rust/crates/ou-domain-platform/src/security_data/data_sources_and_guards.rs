@@ -15,11 +15,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
+use ou_config::js_json::JsValue;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_security::log_parsers::js::{js_date_parse, js_len, js_string_to_number};
 use ou_wire::ExceptionCode;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -156,7 +158,7 @@ pub(super) async fn data_source_query(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Json<QueryAnswer>, PlatformError> {
     assert_credentials_present(&headers)?;
 
     let query = body.get("query").and_then(Value::as_str).unwrap_or("");
@@ -226,12 +228,36 @@ pub(super) async fn data_source_query(
             series_labels: series_labels.as_ref(),
         })
         .await
-        .map_err(PlatformError::BadData)?;
+        .map_err(|why| match source {
+            Some(_) => {
+                let why: String = why.chars().take(MAX_QUERY_ERROR_CHARS).collect();
+                PlatformError::BadData(format!("Data source query failed: {why}"))
+            }
+            None => promql_did_not_run(&why),
+        })?;
 
-    Ok(Json(json!({
-        "resultKind": result.result_kind,
-        "result": result.result,
-    })))
+    Ok(Json(QueryAnswer {
+        result_kind: result.result_kind,
+        result: result.result,
+    }))
+}
+
+/// How much of why a data source's query failed is told.
+const MAX_QUERY_ERROR_CHARS: usize = 1_000;
+
+/// Why a query of the project's own metrics has no answer.
+pub(crate) fn promql_did_not_run(why: &str) -> PlatformError {
+    PlatformError::BadData(format!("The PromQL query did not run. {why}"))
+}
+
+/// The answer to a query, for the chart or the table that asked.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueryAnswer {
+    /// What was asked for: `TimeSeries` or `Table`.
+    pub(crate) result_kind: String,
+    /// The points or the rows.
+    pub(crate) result: JsValue,
 }
 
 // ============================================================================
