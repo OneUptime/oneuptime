@@ -52,6 +52,7 @@ use crate::twilio_numbers::twilio_refusal;
 use crate::voice_sms::{
     telephony_failure_reason, CallWords, MessageAbout, OutgoingMessage, Sender, TwimlStep,
 };
+use crate::whose_failure::{went_out, FailedSend};
 
 // ============================================================================
 // Constants matching Node's Common/Types
@@ -621,6 +622,13 @@ async fn send_server_test(
         error.is_none(),
         error.as_ref().and_then(telephony_failure_reason),
     );
+    if let Some(store) = &state.data_store {
+        let outcome = match &error {
+            None => went_out(sending, to),
+            Some(error) => FailedSend::of_telephony(error).outcome(sending, to),
+        };
+        let _ = store.record_server_sending_health(&outcome).await;
+    }
     let refusal = error.map(|error| {
         let twilio_said = match at_twilio {
             Some(_) => twilio_refusal(&error, is_call),
@@ -628,13 +636,6 @@ async fn send_server_test(
         };
         twilio_said.unwrap_or_else(|| error.to_string())
     });
-    if let Some(store) = &state.data_store {
-        let outcome = match &refusal {
-            None => ServerSendingOutcome::success(sending),
-            Some(said) => ServerSendingOutcome::failure(sending, said.clone(), None),
-        };
-        let _ = store.record_server_sending_health(&outcome).await;
-    }
     server_test_answer(&match (refusal, at_twilio) {
         (Some(why), _) => answer.refused(&why),
         (None, Some((twilio, sid))) => {
