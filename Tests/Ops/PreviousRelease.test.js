@@ -5,8 +5,8 @@
  *
  * During a Helm rollout the release before serves on the new schema until its
  * pods are replaced, and after a rollback it runs there until a backup is
- * restored. Tests/Ops/SchemaMigrationContracts holds each new migration to
- * that; release.yml's test-previous-release-on-new-schema proves it for the
+ * restored. Docs/migrations/README.md has the rule for each new migration;
+ * release.yml's test-previous-release-on-new-schema proves it for the
  * release as a whole, on one database:
  *
  *   1. the release before on a new database, and its own smoke specs;
