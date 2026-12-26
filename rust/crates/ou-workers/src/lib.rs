@@ -106,6 +106,7 @@ pub mod executors {
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
+    mod unfinished_monitors;
     pub mod upgrade_reports;
     pub mod user_on_call_log;
     pub mod workspace_app_health;
