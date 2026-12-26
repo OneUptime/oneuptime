@@ -4,13 +4,14 @@
 
 use std::sync::Arc;
 
-use chrono::Duration;
+use chrono::{Duration, Utc};
+use ou_ai::hooks::register_model_hooks;
 use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader as _, NOT_READ_HERE};
 use ou_ai::{ToolExecutionOutcome, MAX_TOOL_RESULT_CHARS};
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
 use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, ReadAudience, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, ReadAudience, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_mcp::SharedToolReads;
 use ou_testkit::TestPgDatabase;
@@ -18,7 +19,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::harness::{insert_row, TestResult, PROJECT_A, STOREFRONT_LABEL, USER};
+use crate::harness::{insert_row, iso, TestResult, PROJECT_A, STOREFRONT_LABEL, USER};
 use crate::responses::{id, open, seed_records, with};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -38,9 +39,15 @@ impl Server {
             return Ok(None);
         };
         seed_records(&pool).await?;
+        // With the server's own rules of whose runs of OneUptime AI a person reads.
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
         ));
         Ok(Some(Self {
             _database: database,
@@ -899,6 +906,210 @@ async fn a_search_finds_what_happened_wherever_it_is_written_the_closest_first()
         assert!(told.contains("| matchedOn=disk full"), "{told}");
         assert!(told.contains("| monitor=Checkout page |"), "{told}");
     }
+    Ok(())
+}
+
+/// An investigation of the incident or alert `subject`, queued `minutes` ago.
+async fn investigated(
+    server: &Server,
+    name: &str,
+    subject: (&str, &str),
+    status: &str,
+    minutes: i64,
+    more: Value,
+) -> TestResult {
+    let mut row = with(PROJECT_A, name, more);
+    row["runType"] = json!("Investigation");
+    row["status"] = json!(status);
+    row[subject.0] = json!(subject.1);
+    row["createdAt"] = json!(iso(Utc::now() - Duration::minutes(minutes)));
+    insert_row(&server.pool, "AIRun", row).await
+}
+
+/// An investigation belongs to no person, and the server keeps the runs of others from everyone:
+/// it is told to whoever may read the incident or the alert it is of.
+#[tokio::test]
+async fn an_investigation_is_told_whole_to_whoever_may_read_its_record() -> TestResult {
+    const TOOL: &str = "get_ai_investigation";
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let incident = id("Checkout is down");
+    let of_it = ("triggeredByIncidentId", incident.as_str());
+    for (name, status, minutes, more) in [
+        (
+            "first",
+            "Completed",
+            600,
+            json!({ "analysisTldr": "An early guess" }),
+        ),
+        ("second", "Stale", 500, json!({})),
+        (
+            "third",
+            "Error",
+            400,
+            json!({ "errorMessage": "No LLM provider configured." }),
+        ),
+        ("fourth", "Cancelled", 300, json!({})),
+        (
+            "fifth",
+            "Completed",
+            200,
+            json!({
+                "analysisTldr": "The 14:02 release exhausted the pool",
+                "codeFixRecommendation": "Recommended", "humanVerdict": "Confirmed",
+            }),
+        ),
+        ("sixth", "Running", 10, json!({})),
+    ] {
+        investigated(&server, name, of_it, status, minutes, more).await?;
+    }
+    let steps: Vec<String> = (1..=300)
+        .map(|step| format!("{step}. The pool lost a connection to a request that timed out."))
+        .collect();
+    let analysis = format!(
+        "## AI \u{2014} Automated Root Cause Analysis\n{}\nThe release of 14:02 is the cause.",
+        steps.join("\n")
+    );
+    insert_row(
+        &server.pool,
+        "IncidentFeed",
+        with(
+            PROJECT_A,
+            "analysis",
+            json!({
+                "incidentId": incident, "aiRunId": id("fifth"), "feedInfoInMarkdown": analysis,
+                "incidentFeedEventType": "RootCause", "displayColor": "#000000",
+                "createdAt": iso(Utc::now() - Duration::minutes(190)),
+            }),
+        ),
+    )
+    .await?;
+    server
+        .run(format!(
+            r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId")
+               VALUES ('{incident}', '{STOREFRONT_LABEL}');"#
+        ))
+        .await?;
+
+    let asked = json!({ "incidentId": incident });
+    let labelled = || {
+        person(vec![
+            UserPermission::allow("ProjectMember").with_labels([STOREFRONT_LABEL])
+        ])
+    };
+    for props in [
+        member(),
+        labelled(),
+        InteractionProps::master_admin(Some(USER)),
+        a_run_about(&[])?,
+    ] {
+        let told = server.told(&props, TOOL, asked.clone()).await?;
+        assert!(
+            told.starts_with(&format!(
+                "AI investigation for Incident #41 (5 runs)\nThe latest investigation is still RUNNING \u{2014} its analysis has not been posted yet. Check again in a minute or two.\n\n- runId={} | status=Running |",
+                id("sixth")
+            )),
+            "{told}"
+        );
+        let states: Vec<&str> = told
+            .lines()
+            .filter_map(|line| {
+                line.split(" | ")
+                    .find_map(|field| field.strip_prefix("status="))
+            })
+            .collect();
+        assert_eq!(
+            states,
+            ["Running", "Completed", "Cancelled", "Error", "Stale"],
+            "{told}"
+        );
+        for wanted in [
+            "| analysisTldr=The 14:02 release exhausted the pool | codeFixRecommendation=Recommended | humanVerdict=Confirmed",
+            "| errorMessage=No LLM provider configured.",
+        ] {
+            assert!(told.contains(wanted), "{wanted}: {told}");
+        }
+        assert!(
+            told.ends_with(&format!(
+                "\n\n--- Posted root cause analysis (run {}) ---\n{analysis}",
+                id("fifth")
+            )),
+            "{told}"
+        );
+    }
+
+    // Of a private incident, another project's, and one its label does not reach, nothing is
+    // told but that it is not found; to one who may read no run of OneUptime AI, why.
+    let private = id("Customer data was copied");
+    let of_the_private = ("triggeredByIncidentId", private.as_str());
+    investigated(
+        &server,
+        "secret",
+        of_the_private,
+        "Completed",
+        5,
+        json!({ "analysisTldr": "A stolen key" }),
+    )
+    .await?;
+    for (props, title) in [
+        (member(), "Customer data was copied"),
+        (a_run_about(&[])?, "Customer data was copied"),
+        (member(), "Another project's checkout is down"),
+        (labelled(), "Search returns nothing"),
+    ] {
+        let outcome = server
+            .answer(&props, TOOL, json!({ "incidentId": id(title) }))
+            .await??;
+        assert_eq!(
+            outcome.text,
+            "Error: incident not found (or you do not have access to it)."
+        );
+        assert_eq!(outcome.row_count, Some(0));
+    }
+    let told = server
+        .told(
+            &InteractionProps::master_admin(Some(USER)),
+            TOOL,
+            json!({ "incidentId": private }),
+        )
+        .await?;
+    assert!(told.contains("| analysisTldr=A stolen key"), "{told}");
+    let reads_incidents = person(vec![UserPermission::allow("ReadProjectIncident")]);
+    let refused = server.answer(&reads_incidents, TOOL, asked).await??;
+    assert_eq!(
+        refused.error_message,
+        Some(format!("Permission denied for tool: {TOOL}"))
+    );
+
+    // An alert that an AI rule makes wait, then one it investigated.
+    let alert = id("Queue is growing");
+    let asked = json!({ "alertId": alert });
+    server
+        .run(format!(
+            r#"UPDATE "Alert" SET "aiInvestigationWaitUntil" = "createdAt" + interval '1 minute'
+                WHERE "_id" = '{alert}'"#
+        ))
+        .await?;
+    let told = server.told(&member(), TOOL, asked.clone()).await?;
+    assert!(
+        told.starts_with("AI investigation for Alert #8 (none found)\nNo AI investigation has started for Alert #8 yet: an AI rule makes OneUptime AI wait 1 minute after it was created, and investigate it at "),
+        "{told}"
+    );
+    investigated(
+        &server,
+        "of the alert",
+        ("triggeredByAlertId", alert.as_str()),
+        "Queued",
+        1,
+        json!({}),
+    )
+    .await?;
+    let told = server.told(&member(), TOOL, asked).await?;
+    assert!(
+        told.starts_with(
+            "AI investigation for Alert #8 (1 run)\nThe latest investigation is still QUEUED"
+        ),
+        "{told}"
+    );
     Ok(())
 }
 

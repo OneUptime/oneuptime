@@ -624,7 +624,7 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ),
         (
             "get_ai_investigation",
-            json!({ "investigationId": Uuid::new_v4().to_string() }),
+            json!({ "alertId": alert_pub.to_string() }),
         ),
         ("query_rum_applications", json!({})),
         ("query_cloud_accounts", json!({})),
