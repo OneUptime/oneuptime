@@ -226,6 +226,8 @@ Sette avvisi che servono alla maggior parte delle installazioni, con le soglie u
 
 In un progetto OneUptime, crea un [monitor metriche](/docs/monitor/metrics-monitor) che sorvegli l'espressione, senza il selettore, e con il suo confronto spostato in **Quando avvisare**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Un job della coda `WorkerCritical` è fallito o è andato in timeout 3 volte o più in 15 minuti. Quella coda esegue gli avvisi di reperibilità, le escalation e i controlli di heartbeat, di stato online e degli SLA, quindi avvisi di reperibilità e incidenti potrebbero non partire. Scatta dopo 5 minuti, come critico.

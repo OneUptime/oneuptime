@@ -1143,7 +1143,10 @@ mod tests {
                 15,
             ),
             ("HelmChart/Public/oneuptime/files/prometheus-rules.yaml", 6),
-            ("rust/crates/ou-admin/src/admin_self_monitoring/setup.rs", 5),
+            (
+                "rust/crates/ou-admin/src/admin_self_monitoring/starter_monitors.json",
+                5,
+            ),
             (
                 "packages/App/FeatureSet/Docs/Content/en/self-hosted/monitor-oneuptime.md",
                 6,
@@ -1151,7 +1154,7 @@ mod tests {
         ] {
             let queries: String = repository_file(file)
                 .lines()
-                .filter(|line| !file.ends_with(".rs") || line.contains("promql: "))
+                .filter(|line| !file.contains("starter") || line.contains("\"promQLQuery\": "))
                 .map(|line| format!("{line}\n"))
                 .collect();
             let read = metrics_read_in(&queries);

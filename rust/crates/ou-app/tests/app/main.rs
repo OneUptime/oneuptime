@@ -40,6 +40,7 @@ mod kubernetes_ai_agent;
 mod licensing;
 mod mcp_challenge;
 mod mcp_docs;
+mod monitor_this_oneuptime;
 mod network_devices;
 mod not_ported;
 mod owner_channels;

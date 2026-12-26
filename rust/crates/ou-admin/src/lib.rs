@@ -124,7 +124,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
-use ou_db_pg::ReplicaReads;
+use ou_db_pg::{PgService, ReplicaReads};
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -199,6 +199,7 @@ pub struct AdminState {
     encryption: EncryptionSecrets,
     session_confirmation: Option<Arc<dyn SessionConfirmation>>,
     test_email: Option<Arc<dyn ServerTestEmail>>,
+    record_service: Option<Arc<PgService>>,
     migrations_runner: Option<MigrationsRunner>,
     migration_run: MigrationRun,
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
@@ -515,6 +516,7 @@ impl AdminState {
             encryption: EncryptionSecrets::new(String::new(), None),
             session_confirmation: None,
             test_email: None,
+            record_service: None,
             migrations_runner: None,
             migration_run: MigrationRun::default(),
             scheduled_jobs: None,
@@ -584,6 +586,18 @@ impl AdminState {
     /// The test email [`Self::with_test_email`] set.
     pub(crate) fn test_email(&self) -> Option<&Arc<dyn ServerTestEmail>> {
         self.test_email.as_ref()
+    }
+
+    /// The service that makes the records of Monitor This OneUptime, with the hooks a person's
+    /// records are made with.
+    pub fn with_record_service(mut self, record_service: Arc<PgService>) -> Self {
+        self.record_service = Some(record_service);
+        self
+    }
+
+    /// The service [`Self::with_record_service`] set.
+    pub(crate) fn record_service(&self) -> Option<&PgService> {
+        self.record_service.as_deref()
     }
 
     /// The scheduled jobs of this process's worker, with the records of their
