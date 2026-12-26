@@ -97,6 +97,8 @@ Nach zehn Minuten ohne Abruf sagt der Chip, dass die Firewall den Feed seitdem n
 
 Eine Sperre, die abläuft oder aufgehoben wird, fehlt im nächsten Abruf, und ihr Chip wartet darauf, dass eine Firewall die Liste ohne sie abruft. Wenn OneUptime nicht lesen kann, welche Adressen geschützt sind, antwortet der Feed mit `503 Service Unavailable` und `Retry-After: 60` statt mit einer Liste, die eine davon enthalten könnte, und die Firewall behält die Liste, die sie hat.
 
+Ein Feed liefert höchstens 20.000 Adressen und Bereiche. Sind mehr gesperrt, liefert er zuerst die von einer Person gesperrten, dann die neuesten, und sein Chip unter **Durchgesetzt bei** sagt bei jeder Sperre, für die kein Platz ist, dass er voll ist.
+
 ## Wenn eine Firewall nicht mehr liest
 
 OneUptime lernt, wie oft jeder Feed abgerufen wird. Wurde ein Feed das Dreifache seines üblichen Intervalls lang nicht abgerufen, mindestens aber zehn Minuten, zeigt sein Status **Wird nicht mehr eingelesen**, die **Sperrliste** nennt ihn über ihrer Liste, und die Projektinhaber erhalten eine E-Mail: „Your firewall stopped reading the blocklist feed _Feedname_“. Bis eine Firewall einen Feed zweimal abgerufen hat, erwartet OneUptime alle fünf Minuten einen Abruf, von OPNsense jede Stunde und von pfSense jeden Tag.

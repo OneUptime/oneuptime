@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "{{failed}} از {{count}} فرمان ناموفق بود",
   "{{failed}} of {{count}} failed in the last 7 days": "{{failed}} از {{count}} در ۷ روز گذشته ناموفق بود",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "{{failing}} از {{checks}} بررسی آن روی {{stores}} ناموفق است",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}} پر است: یک فید حداکثر {{entries}} نشانی ارائه می‌دهد، نخست آن‌هایی که یک شخص مسدود کرده است و سپس جدیدترین‌ها.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} و {{count}} فیلد دیگر فقط با «ویرایش به‌صورت JSON» تنظیم می‌شوند.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} و {{count}} فیلد دیگر فقط با «ویرایش به‌صورت JSON» تنظیم می‌شوند.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} فقط با «ویرایش به‌صورت JSON» تنظیم می‌شود.",

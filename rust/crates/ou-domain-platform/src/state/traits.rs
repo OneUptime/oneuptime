@@ -521,7 +521,8 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<bool>;
     /// Inserts or overwrites a playbook run.
     async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()>;
-    /// Looks up a blocklist feed by ID (unauthenticated firewall lookup).
+    /// Looks up a blocklist feed by ID (unauthenticated firewall lookup). What it serves is read
+    /// by [`Self::hold_blocklist_feed_to_protections`].
     async fn get_blocklist_feed(
         &self,
         feed_id: &str,
@@ -543,10 +544,10 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
         None
     }
-    /// `feed` held to everything its project protects as it is served
-    /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its protected
-    /// addresses, and whether what would protect an entry could not be read. A store that reads
-    /// nothing of the kind keeps the feed's own.
+    /// `feed` with what it serves, held to everything its project protects
+    /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its entries,
+    /// its protected addresses, and whether what would protect an entry could not be read. A
+    /// store that reads nothing of the kind keeps the feed's own.
     async fn hold_blocklist_feed_to_protections(
         &self,
         feed: SecurityBlocklistFeedRecord,

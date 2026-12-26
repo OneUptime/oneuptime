@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "명령 {{count}}개 중 {{failed}}개 실패",
   "{{failed}} of {{count}} failed in the last 7 days": "최근 7일 동안 {{count}}회 중 {{failed}}회 실패",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "검사 {{checks}}개 중 {{failing}}개가 {{stores}}에서 실패",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}}이(가) 가득 찼습니다. 피드는 주소를 최대 {{entries}}개까지 제공하며, 사람이 차단한 주소가 먼저이고 그다음은 최신순입니다.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} and {{count}} other fields can only be set with Edit as JSON.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} and {{count}} other field can only be set with Edit as JSON.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} can only be set with Edit as JSON.",

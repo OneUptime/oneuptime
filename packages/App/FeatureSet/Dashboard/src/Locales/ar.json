@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "فشل {{failed}} من {{count}} أمر",
   "{{failed}} of {{count}} failed in the last 7 days": "فشل {{failed}} من أصل {{count}} في آخر 7 أيام",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "تفشل {{failing}} من أصل {{checks}} من فحوصاته على {{stores}}",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "الموجز {{feed}} ممتلئ: يقدّم الموجز {{entries}} من العناوين على الأكثر، أولًا ما حظره شخص، ثم الأحدث.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "لا يمكن تعيين {{fields}} و{{count}} من الحقول الأخرى إلا عبر «التعديل بصيغة JSON».",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "لا يمكن تعيين {{fields}} و{{count}} حقل آخر إلا عبر «التعديل بصيغة JSON».",
   "{{fields}} can only be set with Edit as JSON.": "لا يمكن تعيين {{fields}} إلا عبر «التعديل بصيغة JSON».",

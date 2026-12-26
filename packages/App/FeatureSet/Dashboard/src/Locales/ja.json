@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "{{count}} 件中 {{failed}} 件のコマンドが失敗しました",
   "{{failed}} of {{count}} failed in the last 7 days": "過去 7 日間に {{count}} 回中 {{failed}} 回失敗",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "{{checks}} 件のチェックのうち {{failing}} 件が {{stores}} で不合格",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}} は満杯です: フィードが配信するアドレスは最大 {{entries}} 件で、人がブロックしたものが先、次に新しいものの順です。",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} とほか {{count}} 個のフィールドは、「JSON として編集」でのみ設定できます。",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} and {{count}} other field can only be set with Edit as JSON.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} は「JSON として編集」でのみ設定できます。",
