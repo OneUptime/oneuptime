@@ -36,8 +36,8 @@ const READ_HOOK_COLUMNS: &[(&str, &[&str])] = &[
     // A person's own conversations (`pinQueryToRequestingUser`).
     ("AIConversationMessage", &["userId"]),
     // Who started the run and what it is about (`AIRunOutputReadFilter`): its run type, its
-    // user, the records it was started for or carries, its Code task, and the Data Security
-    // issues a fix of it is for.
+    // user, the records it was started for or carries, its Code task, the Data Security issues a
+    // fix of it is for, and the AI insight, the exception or the service it is for.
     (
         "AIRun",
         &[
@@ -52,6 +52,8 @@ const READ_HOOK_COLUMNS: &[(&str, &[&str])] = &[
             "triggeredByDataSecurityIssueId",
             "codeFixTaskType",
             "taskContext",
+            "triggeredByAiInsightId",
+            "triggeredByTelemetryExceptionId",
         ],
     ),
     // A private record's switch.

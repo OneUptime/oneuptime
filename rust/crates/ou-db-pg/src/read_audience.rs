@@ -29,6 +29,8 @@
 //!   from ([`crate::owned_scope::owned_through`]). A permission of its own held only by owner or
 //!   label narrows it through them as well. All of it is one condition on the record's id
 //!   ([`ReadAudience::kept_condition`]).
+//! - A RUN OF ONEUPTIME AI is left out with the insight, the exception or the service it is for,
+//!   which the audience reads as it reads any other ([`crate::ai_run_privacy`]).
 //!
 //! What is set apart stays so once it is deleted, as its telemetry is kept longer: its logs and
 //! traces, its exceptions, and what else names it by its id ([`crate::deleted_resource_limits`]).
@@ -52,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::ai_run_privacy;
 use crate::deleted_resource_limits::{self, has_telemetry, SetApartKinds};
 use crate::hooks::{CountBy, FindBy};
 use crate::labelled_references::labelled_references;
@@ -589,11 +592,13 @@ impl ReadAudience {
     }
 
     /// THE CONDITIONS A READ OF A MODEL TAKES FOR THE AUDIENCE (`getConditions`): the one that
-    /// keeps the records it reads, references followed. Empty when the read keeps every row.
+    /// keeps the records it reads, references followed, and of OneUptime AI's runs the one that
+    /// follows what they are for. Empty when the read keeps every row.
     pub fn conditions(&self, table: &PgTableDescriptor) -> Vec<ScopePredicate> {
         self.kept_condition(table, NarrowedThrough::default(), true)
             .map(ScopePredicate::ReadAudience)
             .into_iter()
+            .chain(ai_run_privacy::condition_for_audience(self, table))
             .collect()
     }
 
