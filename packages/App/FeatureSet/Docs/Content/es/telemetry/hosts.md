@@ -215,6 +215,7 @@ Vuelve a ejecutar el comando para cambiar cualquiera de estas opciones, o para p
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Dónde está OneUptime. |
 | `--key KEY` | `-Key KEY` | Una clave de ingesta de telemetría de tu proyecto. |
+| `--host-name NAME` | `-HostName NAME` | Qué host de OneUptime es la máquina, según el **Nombre de host (host.name)** de ese host, se llame como se llame la máquina a sí misma. El comando de la página **Recolector** de un host ya la incluye. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etiqueta el host. Repítela para más etiquetas; en Windows, enuméralas separadas por comas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Da al recolector una variable de entorno, para configuraciones que leen `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.167.0 por defecto. |

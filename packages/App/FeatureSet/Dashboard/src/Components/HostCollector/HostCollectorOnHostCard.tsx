@@ -36,6 +36,7 @@ export interface ComponentProps {
   osType: string | null | undefined;
   // The host: the install command's last step waits for its new collector.
   hostId?: ObjectID | undefined;
+  hostIdentifier?: string | undefined;
   hostName?: string | undefined;
   // Its collector was installed again (the install command ran): read it again.
   onHostConnected?: (() => void) | undefined;
@@ -187,6 +188,7 @@ const HostCollectorOnHostCard: FunctionComponent<ComponentProps> = (
               osType={getHostCollectorOsType(props.osType)}
               hideManualInstallTopic={true}
               hostId={props.hostId}
+              hostIdentifier={props.hostIdentifier}
               onHostConnected={() => {
                 props.onHostConnected?.();
               }}

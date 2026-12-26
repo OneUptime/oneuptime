@@ -118,6 +118,11 @@ impl EntityType {
     }
 }
 
+/// The name OneUptime has a host under, on the telemetry of a collector that was installed for
+/// that host (`--host-name` of the install command). It goes before `host.name`, which is what the
+/// machine calls itself: a host that was added by its full name or its address is called otherwise.
+pub const HOST_IDENTIFIER_ATTRIBUTE: &str = "oneuptime.host.identifier";
+
 /// `canonicalizeEntityValue`: a value as an entity is known by it, without outer white space (as
 /// JavaScript reads it) and in lower case.
 pub fn canonicalize_entity_value(value: &str) -> String {

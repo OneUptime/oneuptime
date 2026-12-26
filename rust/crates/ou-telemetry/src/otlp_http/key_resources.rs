@@ -5,13 +5,15 @@
 //! whatever it says (Node's `PinServiceName`), and what is sent with a public key is its page's
 //! or its app's and no host's, cluster's or database's (`PinRumClientResource`).
 //!
-//! And the one spelling of a host's name (`normalizeHostNameAttributesInPlace`): Windows writes
-//! it in capital letters, and one host may write it in two ways. It is kept without outer spaces
-//! and in lower case, on the host and on each of its rows, which is how the host's pages and
-//! monitors ask for them.
+//! And the name of a host. What the collector of a host's own page sends is that host's, whatever
+//! the machine calls itself ([`HOST_IDENTIFIER_ATTRIBUTE`]): a host that was added by its full name
+//! or its address stays one host when a collector takes over from the probe. The name has one
+//! spelling (`normalizeHostNameAttributesInPlace`): Windows writes it in capital letters, and one
+//! host may write it in two ways. It is kept without outer spaces and in lower case, on the host
+//! and on each of its rows, which is how the host's pages and monitors ask for them.
 
 use super::*;
-use crate::correlation::canonicalize_entity_value;
+use crate::correlation::{canonicalize_entity_value, HOST_IDENTIFIER_ATTRIBUTE};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::service_resolution::{RumClientKind, RUM_CLIENT_KIND_RESOURCE_ATTRIBUTE};
 
@@ -63,18 +65,20 @@ of_resources!(
     OtlpProfilesRequest: resource_profiles,
 );
 
-/// `request` as it is read and stored: its resources as its key files them, and their hosts in
-/// the one spelling of their names. A request that is not the caller's to change is copied
+/// `request` as it is read and stored: its resources as its key files them, and their hosts by
+/// the names OneUptime has them under. A request that is not the caller's to change is copied
 /// first, and only when something of it changes.
 pub(super) fn as_kept<'a, Request: OfResources>(
     request: Cow<'a, Request>,
     policy: &TelemetryIngestionKeyPolicy,
 ) -> Cow<'a, Request> {
-    with_hosts_in_one_spelling(filed_under_key(request, policy))
+    with_hosts_as_named(filed_under_key(request, policy))
 }
 
-fn with_hosts_in_one_spelling<Request: OfResources>(request: Cow<'_, Request>) -> Cow<'_, Request> {
-    let is_as_kept = |attribute: &KeyValue| host_name_to_correct(attribute).is_none();
+fn with_hosts_as_named<Request: OfResources>(request: Cow<'_, Request>) -> Cow<'_, Request> {
+    let is_as_kept = |attribute: &KeyValue| {
+        attribute.key != HOST_IDENTIFIER_ATTRIBUTE && host_name_to_correct(attribute).is_none()
+    };
     if request
         .resources()
         .all(|resource| resource.attributes.iter().all(is_as_kept))
@@ -83,13 +87,35 @@ fn with_hosts_in_one_spelling<Request: OfResources>(request: Cow<'_, Request>) -
     }
     let mut request = request.into_owned();
     for resource in request.resources_mut().flatten() {
-        for attribute in &mut resource.attributes {
-            if let Some(name) = host_name_to_correct(attribute) {
-                attribute.value = AnyValue::String(name);
-            }
-        }
+        name_host(&mut resource.attributes);
     }
     Cow::Owned(request)
+}
+
+/// Writes the host of `attributes` as OneUptime has it: the name its collector was installed for
+/// takes the place of the machine's own, and the name has the one spelling.
+fn name_host(attributes: &mut Vec<KeyValue>) {
+    let installed_for = attributes.iter().find_map(name_installed_for);
+    attributes.retain(|attribute| attribute.key != HOST_IDENTIFIER_ATTRIBUTE);
+    if let Some(name) = installed_for {
+        attributes.retain(|attribute| attribute.key != HOST_NAME_ATTRIBUTE);
+        attributes.push(text_attribute(HOST_NAME_ATTRIBUTE, &name));
+    }
+    for attribute in attributes {
+        if let Some(name) = host_name_to_correct(attribute) {
+            attribute.value = AnyValue::String(name);
+        }
+    }
+}
+
+/// The host that `attribute` says its collector was installed for.
+fn name_installed_for(attribute: &KeyValue) -> Option<String> {
+    let AnyValue::String(name) = &attribute.value else {
+        return None;
+    };
+    let is_given =
+        attribute.key == HOST_IDENTIFIER_ATTRIBUTE && !ou_config::js::trim(name).is_empty();
+    is_given.then(|| name.clone())
 }
 
 /// The kept spelling of the host's name in `attribute`, when it is one in another spelling.

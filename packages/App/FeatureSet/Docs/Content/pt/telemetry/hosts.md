@@ -215,6 +215,7 @@ Execute o comando de novo para mudar qualquer uma destas opções, ou para passa
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Onde fica o OneUptime. |
 | `--key KEY` | `-Key KEY` | Uma chave de ingestão de telemetria do seu projeto. |
+| `--host-name NAME` | `-HostName NAME` | Qual host do OneUptime a máquina é, pelo **Nome do host (host.name)** desse host, seja qual for o nome que a máquina dá a si mesma. O comando da página **Coletor** de um host já traz essa opção. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Rotula o host. Repita a opção para mais rótulos; no Windows, liste-os separados por vírgulas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Dá ao coletor uma variável de ambiente, para configurações que leem `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | A versão do coletor a instalar, 0.167.0 por padrão. |

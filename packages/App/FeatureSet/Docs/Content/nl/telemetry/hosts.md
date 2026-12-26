@@ -215,6 +215,7 @@ Voer de opdracht opnieuw uit om een van deze te wijzigen, of om over te stappen 
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Waar OneUptime is. |
 | `--key KEY` | `-Key KEY` | Een telemetrie-ingestiesleutel van je project. |
+| `--host-name NAME` | `-HostName NAME` | Welke host in OneUptime de machine is, met de **Hostnaam (host.name)** van die host, hoe de machine zichzelf ook noemt. De opdracht op de eigen pagina **Collector** van een host bevat deze optie. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labelt de host. Herhaal het voor meer labels; op Windows som je ze op met komma's. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Geeft de collector een omgevingsvariabele, voor configuraties die `${env:NAME}` lezen. |
 | `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.167.0. |

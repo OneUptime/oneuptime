@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Åpne siden **Innstillinger** for en vert:
 
-- På en agentløs vert klikker du på **Bytt til innsamler** for å installere [OpenTelemetry Collector](/docs/telemetry/hosts) for logger, Windows-hendelseslogger eller kontinuerlig profilering. Når innsamleren begynner å rapportere, dedupliserer OneUptime automatisk målingene under den samme vertsoppføringen.
+- På en agentløs vert klikker du på **Bytt til innsamler** og kjører deretter kommandoen fra vertens side **Innsamler** på maskinen. Den installerer [OpenTelemetry Collector](/docs/telemetry/hosts) for logger, Windows-hendelseslogger eller kontinuerlig profilering og sier hvilken vert maskinen er (`--host-name`): Verten beholder historikk, monitorer, etiketter og eiere, uansett hva maskinen kaller seg selv.
 - På en innsamlervert klikker du på **Bytt til Agentløs (Sonde)**, velger protokoll, sonde og legitimasjonsprofil, og stopper innsamleren så snart sondens første spørring lykkes.
 
 ## Referanse
@@ -189,6 +189,10 @@ Bekreft at den egendefinerte sonden din kan nå målverten på TCP `22` (SSH), T
 
 :::details Sonden plukket ikke opp tilkoblingstesten
 Sjekk at den valgte egendefinerte sonden er tilkoblet og oppdatert til en OneUptime-utgivelse som støtter agentløs vertsinnsamling. En test utløper etter 90 sekunder hvis ingen sonde tar den.
+:::
+
+:::details En vert står to ganger i listen etter at den ble byttet til innsamleren
+Innsamleren ble installert med en kommando som ikke sier hvilken vert maskinen er, for eksempel den under **Legg til vert**, og maskinen kaller seg noe annet enn det verten heter i OneUptime: for eksempel `web-prod-01` og ikke `web-prod-01.example.com`. Kjør kommandoen fra den første vertens side **Innsamler** på maskinen, og slett deretter den andre verten. For en innsamler du har satt opp selv, angir du i stedet `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` i miljøet dens, der `NAME` er **Vertsnavn (host.name)** på den første vertens side **Innstillinger**.
 :::
 
 ## Neste steg

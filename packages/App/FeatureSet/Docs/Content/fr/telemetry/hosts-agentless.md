@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Ouvrez la page **Paramètres** de n'importe quel hôte :
 
-- Sur un hôte sans agent, cliquez sur **Basculer vers le collecteur** pour installer l'[OpenTelemetry Collector](/docs/telemetry/hosts) afin de collecter les journaux, les journaux d'événements Windows ou le profilage continu. Dès que le collecteur remonte des données, OneUptime déduplique automatiquement les métriques sous le même enregistrement d'hôte.
+- Sur un hôte sans agent, cliquez sur **Passer au collecteur**, puis exécutez sur la machine la commande de la page **Collecteur** de l'hôte. Elle installe l'[OpenTelemetry Collector](/docs/telemetry/hosts) pour collecter les journaux, les journaux d'événements Windows ou le profilage continu, et indique quel hôte est la machine (`--host-name`) : l'hôte garde son historique, ses moniteurs, ses étiquettes et ses propriétaires, quel que soit le nom que la machine se donne.
 - Sur un hôte avec collecteur, cliquez sur **Basculer vers Sans agent (sonde)**, choisissez un protocole, une sonde et un profil d'identifiants, puis arrêtez le collecteur une fois la première interrogation de la sonde réussie.
 
 ## Référence
@@ -189,6 +189,10 @@ Vérifiez que votre sonde personnalisée peut joindre l'hôte cible sur TCP `22`
 
 :::details La sonde n'a pas pris en charge le test de connexion
 Vérifiez que la sonde personnalisée sélectionnée est connectée et mise à jour vers une version de OneUptime prenant en charge la collecte d'hôtes sans agent. Un test expire au bout de 90 secondes si aucune sonde ne le prend en charge.
+:::
+
+:::details Un hôte apparaît deux fois dans la liste après son passage au collecteur
+Le collecteur a été installé avec une commande qui n'indique pas quel hôte est la machine, comme celle d'**Ajouter un hôte**, et la machine se donne un autre nom que celui de l'hôte dans OneUptime : par exemple `web-prod-01` et non `web-prod-01.example.com`. Exécutez sur la machine la commande de la page **Collecteur** du premier hôte, puis supprimez le second. Pour un collecteur configuré à la main, définissez plutôt `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` dans son environnement, où `NAME` est le **Nom d'hôte (host.name)** de la page **Paramètres** du premier hôte.
 :::
 
 ## Étapes suivantes

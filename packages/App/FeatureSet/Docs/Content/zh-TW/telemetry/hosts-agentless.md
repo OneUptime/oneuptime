@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 開啟任意主機的 **設定** 頁面：
 
-- 在免代理程式主機上，按一下 **切換至收集器** 以安裝用於日誌、Windows 事件記錄或持續效能分析的 [OpenTelemetry Collector](/docs/telemetry/hosts)。一旦收集器開始回報，OneUptime 會自動在同一個主機記錄下對指標去除重複。
+- 在免代理程式主機上，按一下 **切換為收集器**，然後在機器上執行該主機 **收集器** 頁面上的命令。它會安裝用於日誌、Windows 事件記錄或持續效能分析的 [OpenTelemetry Collector](/docs/telemetry/hosts)，並說明這台機器是哪台主機（`--host-name`）：無論機器自己叫什麼名稱，主機都會保留其歷史紀錄、監測器、標籤和擁有者。
 - 在收集器主機上，按一下 **切換至免代理程式（探測器）**，選擇通訊協定、探測器與認證設定檔，並在首次探測器輪詢成功後停止收集器。
 
 ## 參考
@@ -189,6 +189,10 @@ OneUptime 在遇到 `AuthenticationFailed` 時會自動暫停輪詢，以防觸�
 
 :::details 探測器沒有領取連線測試
 請確認所選的自訂探測器處於連線狀態，並已更新至支援免代理程式主機收集的 OneUptime 版本。若沒有任何探測器領取測試，測試會在 90 秒後逾期。
+:::
+
+:::details 切換為收集器後，主機在清單中出現兩次
+收集器是用沒有說明這台機器是哪台主機的命令安裝的，例如 **新增主機** 中的命令，而機器自己的名稱與主機在 OneUptime 中的名稱不同：例如是 `web-prod-01`，而不是 `web-prod-01.example.com`。請在機器上執行第一台主機 **收集器** 頁面上的命令，然後刪除第二台主機。對於你自己手動設定的收集器，請改為在其環境中設定 `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME`，其中 `NAME` 是第一台主機 **設定** 頁面上的 **主機名稱 (host.name)**。
 :::
 
 ## 後續步驟

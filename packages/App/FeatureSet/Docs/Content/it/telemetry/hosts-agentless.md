@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Apri la pagina **Impostazioni** di qualsiasi host:
 
-- Su un host senza agent, fai clic su **Passa al Collector** per installare l'[OpenTelemetry Collector](/docs/telemetry/hosts) per log, log eventi di Windows o profilazione continua. Non appena il collector inizia a inviare dati, OneUptime deduplica automaticamente le metriche nello stesso record dell'host.
+- Su un host senza agent, fai clic su **Passa al Collector**, poi esegui sulla macchina il comando della pagina **Collector** dell'host. Installa l'[OpenTelemetry Collector](/docs/telemetry/hosts) per log, log eventi di Windows o profilazione continua e dice quale host è la macchina (`--host-name`): l'host mantiene cronologia, monitor, etichette e proprietari, comunque si chiami la macchina.
 - Su un host con collector, fai clic su **Passa a Senza agent (Sonda)**, scegli protocollo, sonda e profilo credenziali, e arresta il collector non appena il primo polling della sonda riesce.
 
 ## Riferimento
@@ -189,6 +189,10 @@ Verifica che la tua sonda personalizzata possa raggiungere l'host di destinazion
 
 :::details La sonda non ha preso in carico il test di connessione
 Controlla che la sonda personalizzata selezionata sia connessa e aggiornata a una release di OneUptime che supporta la raccolta host senza agent. Un test scade dopo 90 secondi se nessuna sonda lo prende in carico.
+:::
+
+:::details Un host compare due volte nell'elenco dopo il passaggio al collector
+Il collector è stato installato con un comando che non dice quale host è la macchina, come quello di **Aggiungi host**, e la macchina si chiama diversamente dall'host in OneUptime: per esempio `web-prod-01` e non `web-prod-01.example.com`. Esegui sulla macchina il comando della pagina **Collector** del primo host, poi elimina il secondo. Per un collector configurato a mano, imposta invece `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` nel suo ambiente, dove `NAME` è il **Nome host (host.name)** nella pagina **Impostazioni** del primo host.
 :::
 
 ## Passi successivi

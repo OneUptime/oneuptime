@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Open any host's **Settings** page:
 
-- On an agentless host, click **Switch to Collector** to install the [OpenTelemetry Collector](/docs/telemetry/hosts) for logs, Windows Event Logs, or continuous profiling. Once the collector reports, OneUptime automatically deduplicates metrics under the same host record.
+- On an agentless host, click **Switch to Collector**, then run the command from the host's **Collector** page on the machine. It installs the [OpenTelemetry Collector](/docs/telemetry/hosts) for logs, Windows Event Logs, or continuous profiling, and says which host the machine is (`--host-name`): the host keeps its history, monitors, labels, and owners, whatever the machine calls itself.
 - On a collector host, click **Switch to Agentless (Probe)**, pick a protocol, probe, and credential profile, and stop the collector once the first probe poll succeeds.
 
 ## Reference
@@ -189,6 +189,10 @@ Confirm your custom probe can reach the target host on TCP `22` (SSH), TCP `5986
 
 :::details The probe did not pick up the connection test
 Check that your selected custom probe is connected and updated to a OneUptime release that supports agentless host collection. A test expires after 90 seconds if no probe claims it.
+:::
+
+:::details A host is listed twice after it was switched to the collector
+The collector was installed with a command that does not say which host the machine is, such as the one under **Add Host**, and the machine calls itself something else than the host is called in OneUptime: `web-prod-01`, for example, and not `web-prod-01.example.com`. Run the command from the first host's **Collector** page on the machine, then delete the second host. For a collector you set up by hand, set `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` in its environment instead, where `NAME` is the **Host Name (host.name)** on the first host's **Settings** page.
 :::
 
 ## Next steps

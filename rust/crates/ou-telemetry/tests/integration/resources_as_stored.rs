@@ -259,3 +259,76 @@ async fn a_host_is_one_host_however_it_spells_its_name() -> TestResult {
     assert_eq!(named, expected);
     Ok(())
 }
+
+/// The collector that a host's own page installs says which host it is for: what it sends is that
+/// host's, whatever the machine calls itself, and no second host is made of the machine's name.
+#[tokio::test]
+async fn what_the_collector_of_a_host_sends_is_that_hosts() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    // Added by hand: one by its full name, one by its address.
+    let added = ["10.0.0.7", "web-prod-01.example.com"];
+    for name in added {
+        sqlx::query(
+            r#"INSERT INTO "Host" ("version", "projectId", "name", "slug", "hostIdentifier")
+               VALUES (1, $1::uuid, 'Named by hand', $2, $2)"#,
+        )
+        .bind(&h.project_id)
+        .bind(name)
+        .execute(&h.pool)
+        .await?;
+    }
+    let sent = |machine: &str, installed_for: &str| {
+        json!([
+            text("host.name", machine),
+            text("os.type", "linux"),
+            text("oneuptime.host.identifier", installed_for)
+        ])
+    };
+    for resource in [
+        sent("web-prod-01", "web-prod-01.example.com"),
+        sent("WEB-PROD-01", " Web-Prod-01.Example.com "),
+        sent("db-prod-01", "10.0.0.7"),
+        // A name of nothing but spaces says nothing.
+        sent("mail-01", " "),
+    ] {
+        for (path, _, body) in requests(Some(&resource)) {
+            post(&h, path, "application/json", serde_json::to_vec(&body)?).await?;
+        }
+    }
+
+    let hosts: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "hostIdentifier", "name" FROM "Host"
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL ORDER BY "hostIdentifier""#,
+    )
+    .bind(&h.project_id)
+    .fetch_all(&h.pool)
+    .await?;
+    let host = |identifier: &str, name: &str| (identifier.to_string(), name.to_string());
+    assert_eq!(
+        hosts,
+        [
+            host(added[0], "Named by hand"),
+            host("mail-01", "mail-01"),
+            host(added[1], "Named by hand"),
+        ]
+    );
+    let mut named = BTreeSet::new();
+    for (table, row) in rows_in(&h.wal, &h.project_id).await? {
+        let attributes = &row["attributes"];
+        assert_eq!(
+            attributes["resource.oneuptime.host.identifier"],
+            Value::Null,
+            "{table}: {row}"
+        );
+        if let Some(name) = attributes["resource.host.name"].as_str() {
+            named.insert((table, name.to_string()));
+        }
+    }
+    let expected: BTreeSet<(String, String)> =
+        ["LogItemV3", "SpanItemV3", "MetricItemV3", "ProfileItemV3"]
+            .iter()
+            .flat_map(|table| [added[0], added[1], "mail-01"].map(|name| host(table, name)))
+            .collect();
+    assert_eq!(named, expected);
+    Ok(())
+}

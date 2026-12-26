@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 打开任意主机的 **设置** 页面：
 
-- 在无代理主机上，点击 **切换到收集器** 以安装用于日志、Windows 事件日志或持续性能分析的 [OpenTelemetry Collector](/docs/telemetry/hosts)。一旦收集器开始上报，OneUptime 会自动在同一主机记录下对指标去重。
+- 在无代理主机上，点击 **切换为收集器**，然后在机器上运行该主机 **收集器** 页面上的命令。它会安装用于日志、Windows 事件日志或持续性能分析的 [OpenTelemetry Collector](/docs/telemetry/hosts)，并说明这台机器是哪台主机（`--host-name`）：无论机器自己叫什么名称，主机都会保留其历史记录、监视器、标签和所有者。
 - 在收集器主机上，点击 **切换到无代理（探测器）**，选择协议、探测器和凭据配置文件，并在首次探测器轮询成功后停止收集器。
 
 ## 参考
@@ -189,6 +189,10 @@ OneUptime 在遇到 `AuthenticationFailed` 时会自动暂停轮询，以防触�
 
 :::details 探测器未领取连接测试
 请检查所选的自定义探测器已连接，并已更新至支持无代理主机采集的 OneUptime 版本。如果没有任何探测器领取测试，该测试将在 90 秒后过期。
+:::
+
+:::details 切换为收集器后，主机在列表中出现两次
+收集器是用没有说明这台机器是哪台主机的命令安装的，例如 **添加主机** 中的命令，而机器自己的名称与主机在 OneUptime 中的名称不同：例如是 `web-prod-01`，而不是 `web-prod-01.example.com`。请在机器上运行第一台主机 **收集器** 页面上的命令，然后删除第二台主机。对于你自己手动设置的收集器，请改为在其环境中设置 `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME`，其中 `NAME` 是第一台主机 **设置** 页面上的 **主机名 (host.name)**。
 :::
 
 ## 后续步骤

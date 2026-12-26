@@ -307,7 +307,7 @@ impl std::fmt::Debug for HostCollectionCredentials {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostCollectionSummary {
-    /// Observed host FQDN / hostname.
+    /// The name the host gives itself, as an OpenTelemetry Collector on it sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
     /// Normalized OS type (`linux`, `windows`, `freebsd`, `hardware`, ...).
