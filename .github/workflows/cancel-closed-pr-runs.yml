@@ -50,6 +50,7 @@ jobs:
       matrix:
         # The name of every workflow that runs on pull_request.
         workflow:
+          - AI Benchmark
           - Android Agent Test
           - App Test
           - Browser Recorder Test
@@ -60,6 +61,7 @@ jobs:
           - Common Test
           - Compile
           - Crossplane Provider
+          - Data Security AI Eval
           - Dependency Audit
           - Enterprise Edition Test
           - Host Collector Install Test
