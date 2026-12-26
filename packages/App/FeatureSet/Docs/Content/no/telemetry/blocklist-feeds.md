@@ -61,10 +61,10 @@ Siden til feeden åpnes med hemmeligheten, som vises bare én gang: OneUptime la
 URL-en til en feed er `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, og siden til feeden viser den utfylt for brannmuren din. Med `?comments=1` ser listen slik ut:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 En feed leverer de aktive blokkeringene der handlingen er **Blokker**. Den leverer aldri en utfordring, som en brannmur ikke kan utføre, og en feed som bare leverer IPv4 eller bare IPv6, utelater de andre adressene. Filen for nftables utelater en adresse som et område i listen allerede dekker, siden nftables avviser overlappende oppføringer i et sett.

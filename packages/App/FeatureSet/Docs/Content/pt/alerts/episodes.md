@@ -135,18 +135,18 @@ Um episódio percorre seus estados de alerta, a mesma lista que os alertas usam,
 
 ## Quem um episódio aciona
 
-As políticas de plantão próprias de um alerta são executadas quando ele é criado, antes do agrupamento, entre ou não em um episódio. Um episódio adiciona as suas:
+Um novo alerta primeiro é agrupado. As políticas de plantão próprias dele são executadas logo depois, entre ou não em um episódio. Um episódio adiciona as suas:
 
 ```mermaid title="Um alerta que abre um episódio aciona duas vezes; um que entra nele, uma vez"
 flowchart TB
-    alert["Novo alerta"] --> own["As políticas do<br/>alerta são executadas"]
-    own --> grouped{"Agrupamento"}
-    grouped -->|"Abre um episódio"| ep["As do episódio também<br/>são executadas"]
-    grouped -->|"Entra em um episódio"| none["Nada mais é executado"]
+    alert["Novo alerta"] --> grouped{"Agrupamento"}
+    grouped -->|"Abre um episódio"| ep["As políticas do<br/>episódio são executadas"]
+    grouped -->|"Entra em um episódio"| own["As políticas do<br/>alerta são executadas"]
+    ep --> own
 ```
 
 - **Um novo episódio** executa as **Políticas de plantão** da regra, mais as de qualquer regra correspondente na aba **Regras de episódios** de **Alertas → Regras → Regras de plantão**.
-- **Um alerta que entra em um episódio aberto** executa apenas suas próprias políticas. As do episódio não são executadas de novo.
+- **Um alerta que entra em um episódio aberto** executa apenas suas próprias políticas. As do episódio não são executadas de novo. Com **Notificar no episódio em vez de cada alerta** ativado, nem ele nem o alerta que abriu o episódio executam suas próprias políticas: só o episódio aciona.
 - **Um alerta que aguarda mais alertas** também executa apenas suas próprias políticas. Quando **Aguardar mais alertas** está ativado e as políticas da regra são as únicas que acionam, um alerta isolado não aciona ninguém até que haja alertas suficientes em andamento.
 - **Responder ao acionamento de um episódio** confirma o episódio e, com ele, cada alerta que ele contém.
 

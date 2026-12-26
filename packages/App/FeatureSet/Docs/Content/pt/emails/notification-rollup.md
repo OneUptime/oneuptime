@@ -69,6 +69,9 @@ Nunca atrasado e nunca contado:
 | Saúde da instância | Avisos de Postgres, Valkey e ClickHouse para os administradores da instância |
 | Assinantes de páginas de status | Todo e-mail que sua página de status envia aos seus próprios assinantes |
 | Violações de SLA | Um incidente do qual você é proprietário que perde o prazo de SLA de resposta ou de resolução |
+| Casos de segurança | Um caso Crítico, uma etapa aguardando sua aprovação, uma meta de resposta prestes a ser perdida, ou perdida |
+| Aprovação de notas públicas | Uma nota pública aguardando sua aprovação |
+| Relatórios de custos de nuvem | Cada relatório enviado a você ou a uma equipe da qual você faz parte, com o arquivo |
 
 Só o e-mail é afetado. SMS, chamadas telefônicas, notificações push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost e webhooks são entregues imediatamente, exatamente como antes, inclusive para as notificações cujo e-mail foi retido.
 

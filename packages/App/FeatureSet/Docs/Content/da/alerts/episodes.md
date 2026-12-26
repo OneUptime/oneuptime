@@ -135,18 +135,18 @@ En episode går gennem dine advarselstilstande, den samme liste, som advarsler b
 
 ## Hvem en episode tilkalder
 
-En advarsels egne vagtpolitikker kører, når den oprettes, før gruppering, uanset om den slutter sig til en episode. En episode tilføjer sine egne:
+En ny advarsel grupperes først. Dens egne vagtpolitikker kører lige efter, uanset om den slutter sig til en episode. En episode tilføjer sine egne:
 
 ```mermaid title="En advarsel, der åbner en episode, tilkalder to gange; en, der slutter sig til, én gang"
 flowchart TB
-    alert["Ny advarsel"] --> own["Advarslens egne<br/>politikker kører"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Åbner en episode"| ep["Episodens politikker<br/>kører også"]
-    grouped -->|"Slutter sig til en episode"| none["Intet mere kører"]
+    alert["Ny advarsel"] --> grouped{"Gruppering"}
+    grouped -->|"Åbner en episode"| ep["Episodens<br/>politikker kører"]
+    grouped -->|"Slutter sig til en episode"| own["Advarslens egne<br/>politikker kører"]
+    ep --> own
 ```
 
 - **En ny episode** kører reglens **Vagtpolitikker** plus dem fra enhver matchende regel på fanen **Episoderegler** under **Advarsler → Regler → Vagtregler**.
-- **En advarsel, der slutter sig til en åben episode**, kører kun sine egne politikker. Episodens kører ikke igen.
+- **En advarsel, der slutter sig til en åben episode**, kører kun sine egne politikker. Episodens kører ikke igen. Med **Giv besked om episoden i stedet for hver advarsel** slået til kører hverken den eller den advarsel, der åbnede episoden, sine egne politikker: kun episoden tilkalder.
 - **En advarsel, der venter på flere advarsler**, kører også kun sine egne politikker. Når **Vent på flere advarsler** er slået til, og reglens politikker er de eneste, der tilkalder, tilkalder en enkelt advarsel ingen, indtil nok af dem er i gang.
 - **Svarer man på en episodes tilkaldelse**, bekræftes episoden og dermed hver advarsel i den.
 

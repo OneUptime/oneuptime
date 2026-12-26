@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["它带有什么"]
         direction LR
-        label["标签规则"] --> oncall["值班规则"]
+        label["标签规则"] --> oncall["值班规则"] --> grouping["分组规则"]
     end
     subgraph page["它启动什么"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["之后"]
         direction LR
-        grouping["分组规则"] --> reminder["提醒规则"]
+        reminder["提醒规则"]
     end
     shape --> more
     more --> page

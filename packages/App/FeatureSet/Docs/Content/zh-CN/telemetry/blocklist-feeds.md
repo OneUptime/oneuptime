@@ -61,10 +61,10 @@ flowchart TB
 源的 URL 是 `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`，源的页面会显示为你的防火墙填好的 URL。加上 `?comments=1` 后，列表如下：
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 源提供动作为 **封禁** 的有效封禁。它从不提供质询，因为防火墙无法执行质询；仅提供 IPv4 或仅提供 IPv6 的源会排除另一类地址。由于 nftables 不接受同一集合中相互重叠的条目，nftables 文件会排除已被列表中其他范围包含的地址。

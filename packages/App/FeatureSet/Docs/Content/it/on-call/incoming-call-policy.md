@@ -31,7 +31,7 @@ flowchart TB
 | Il piano **Growth**, su OneUptime Cloud | Un progetto ne ha bisogno per una propria configurazione Twilio. |
 | Un server OneUptime raggiungibile da Twilio, se lo ospiti tu | Twilio invia ogni chiamata a `https://<your host>/notification/incoming-call/voice`, l'esito di ogni squillo a `https://<your host>/notification/incoming-call/dial-status/...`, e la fine di una chiamata a `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** attivi nel progetto | Il numero di ogni persona viene verificato con un codice inviato via SMS. |
-| Un numero verificato per ogni persona | Una regola fa squillare solo chi ha aggiunto e verificato un numero per le chiamate in entrata nel progetto. |
+| Un numero verificato per ogni persona | Una regola fa squillare una persona sul numero che ha verificato per le chiamate in entrata nel progetto o, se non ne ha uno, su quello che ha verificato per le chiamate di reperibilità. Salta chi non ha nessuno dei due. |
 
 ## Configurare una policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Mette in<br/>contatto<br/>chi chiama
 ```
 
-Una regola viene saltata, senza far squillare nessuno, quando in quel momento non c'è nessuno da chiamare per essa: la sua pianificazione non ha nessuno reperibile, la persona non ha un numero verificato per le chiamate in entrata in questo progetto, oppure non è più membro del progetto. Quando nessuna regola ha qualcuno da far squillare, chi chiama sente il **Messaggio di nessuno disponibile**. Con **Rispondi alle chiamate** disattivato, una policy risponde a ogni chiamata con «Sorry, this service is currently disabled.» e riaggancia.
+Una regola viene saltata, senza far squillare nessuno, quando in quel momento non c'è nessuno da chiamare per essa: la sua pianificazione non ha nessuno reperibile, la persona non ha un numero verificato in questo progetto, né per le chiamate in entrata né per quelle di reperibilità, oppure non è più membro del progetto. Quando nessuna regola ha qualcuno da far squillare, chi chiama sente il **Messaggio di nessuno disponibile**. Con **Rispondi alle chiamate** disattivato, una policy risponde a ogni chiamata con «Sorry, this service is currently disabled.» e riaggancia.
 
 OneUptime verifica la firma di Twilio su ogni richiesta con l'Auth Token della configurazione Twilio, e rifiuta una richiesta che non riesce a verificare.
 
@@ -151,7 +151,7 @@ Per rilasciare un numero, fai clic su **Rilascia numero** accanto a esso e confe
 
 ## Numeri delle persone reperibili
 
-Una regola fa squillare una persona sul numero che ha verificato per le chiamate in entrata in questo progetto, e salta chi non ne ha uno. Ogni persona aggiunge il proprio:
+Una regola fa squillare una persona sul numero che ha verificato per le chiamate in entrata in questo progetto. Chi non ne ha uno viene chiamato sul numero che ha verificato per le chiamate di reperibilità, in **Numeri di telefono per le notifiche tramite chiamata**. Chi non ha nessuno dei due viene saltato. Ogni persona aggiunge il proprio:
 
 :::steps
 1. Apri **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**. **Reperibilità e chiamate** è una sezione del menu laterale che parte chiusa.
@@ -198,7 +198,7 @@ Ogni chiamata compare nella pagina **Log chiamate** della policy, in **Base** ne
 | **Completato** | Qualcuno ha risposto e chi chiamava è stato messo in contatto. |
 | **Nessuna risposta** | Sono state provate tutte le regole di escalation e nessuno ha risposto. Chi chiamava ha sentito il tuo **Messaggio di mancata risposta**. |
 | **Il chiamante ha riattaccato** | Chi chiamava ha riagganciato prima che qualcuno rispondesse. |
-| **Non riuscito** | Non è stato possibile far squillare nessuno: nessuna regola di escalation aveva una persona reperibile con un numero verificato per le chiamate in entrata (chi chiamava ha sentito il tuo **Messaggio di nessuno disponibile**), oppure **Rispondi alle chiamate** è disattivato. |
+| **Non riuscito** | Non è stato possibile far squillare nessuno: nessuna regola di escalation aveva una persona reperibile con un numero verificato per le chiamate in entrata o di reperibilità (chi chiamava ha sentito il tuo **Messaggio di nessuno disponibile**), oppure **Rispondi alle chiamate** è disattivato. |
 
 ## Chiamate perse
 
@@ -269,7 +269,7 @@ I messaggi di una policy sono i suoi `greetingMessage`, `noAnswerMessage` e `noO
 :::
 
 :::details La chiamata viene presa, ma non squilla nessuno
-Il log chiamate indica **Non riuscito**. Verifica che **Rispondi alle chiamate** sia attivo nelle **Impostazioni** della policy, che la pianificazione di reperibilità di ogni regola abbia qualcuno reperibile in questo momento e che le persone che le regole fanno squillare abbiano un numero verificato in **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**, in questo progetto. Le regole fanno squillare solo membri del progetto.
+Il log chiamate indica **Non riuscito**. Verifica che **Rispondi alle chiamate** sia attivo nelle **Impostazioni** della policy, che la pianificazione di reperibilità di ogni regola abbia qualcuno reperibile in questo momento e che le persone che le regole fanno squillare abbiano un numero verificato in **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata** o, per le chiamate di reperibilità, in **Impostazioni utente** > **Metodi di notifica**, in questo progetto. Le regole fanno squillare solo membri del progetto.
 :::
 
 :::details Chi chiamava ha riagganciato, e il log chiamate lo dice un giorno dopo

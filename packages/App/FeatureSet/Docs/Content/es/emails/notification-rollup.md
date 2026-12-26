@@ -69,6 +69,9 @@ Nunca se retrasa ni se cuenta:
 | Estado de la instancia | Advertencias de Postgres, Valkey y ClickHouse para los administradores de la instancia |
 | Suscriptores de páginas de estado | Cada correo que tu página de estado envía a tus propios suscriptores |
 | Incumplimientos de SLA | Un incidente del que eres propietario que no cumple su plazo SLA de respuesta o de resolución |
+| Casos de seguridad | Un caso Crítico, un paso que espera tu aprobación, un objetivo de respuesta a punto de incumplirse o incumplido |
+| Aprobación de notas públicas | Una nota pública que espera tu aprobación |
+| Informes de costos de nube | Cada informe que se te envía a ti o a un equipo del que formas parte, con su archivo |
 
 Solo afecta al correo. SMS, llamadas, notificaciones push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost y webhooks se entregan de inmediato, exactamente como antes, también para las notificaciones cuyo correo se retuvo.
 

@@ -31,7 +31,7 @@ flowchart TB
 | El plan **Growth**, en OneUptime Cloud | Un proyecto lo necesita para tener su propia configuración de Twilio. |
 | Un servidor de OneUptime al que Twilio pueda llegar, si lo alojas tú | Twilio envía cada llamada a `https://<your host>/notification/incoming-call/voice`, cómo terminó cada timbrado a `https://<your host>/notification/incoming-call/dial-status/...`, y el final de una llamada a `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** activado en el proyecto | El número de cada persona se verifica con un código enviado por SMS. |
-| Un número verificado para cada persona | Una regla solo hace sonar a quienes añadieron y verificaron un número para llamadas entrantes en el proyecto. |
+| Un número verificado para cada persona | Una regla hace sonar a una persona en el número que verificó para llamadas entrantes en el proyecto o, si no tiene ninguno, en el que verificó para llamadas de guardia. Se salta a quien no tenga ninguno de los dos. |
 
 ## Configura una política
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Pasa la llamada
 ```
 
-Una regla se salta, sin hacer sonar a nadie, cuando ahora mismo no hay nadie a quien llamar para ella: su programación no tiene a nadie de guardia, la persona no tiene un número verificado para llamadas entrantes en este proyecto o ya no es miembro del proyecto. Cuando ninguna regla tiene a alguien a quien hacer sonar, quien llama oye el **Mensaje de nadie disponible**. Con **Contestar llamadas** desactivado, una política responde a cada llamada con «Sorry, this service is currently disabled.» y cuelga.
+Una regla se salta, sin hacer sonar a nadie, cuando ahora mismo no hay nadie a quien llamar para ella: su programación no tiene a nadie de guardia, la persona no tiene un número verificado en este proyecto, ni para llamadas entrantes ni para llamadas de guardia, o ya no es miembro del proyecto. Cuando ninguna regla tiene a alguien a quien hacer sonar, quien llama oye el **Mensaje de nadie disponible**. Con **Contestar llamadas** desactivado, una política responde a cada llamada con «Sorry, this service is currently disabled.» y cuelga.
 
 OneUptime comprueba la firma de Twilio en cada petición con el Auth Token de la configuración de Twilio, y rechaza la petición que no puede verificar.
 
@@ -151,7 +151,7 @@ Para liberar un número, haz clic en **Liberar número** junto a él y confirma 
 
 ## Números de las personas de guardia
 
-Una regla hace sonar a una persona en el número que verificó para llamadas entrantes en este proyecto, y se salta a quien no tenga ninguno. Cada persona añade el suyo:
+Una regla hace sonar a una persona en el número que verificó para llamadas entrantes en este proyecto. A quien no tenga ninguno se le llama al número que verificó para llamadas de guardia, en **Números de teléfono para notificaciones por llamada**. Se salta a quien no tenga ninguno de los dos. Cada persona añade el suyo:
 
 :::steps
 1. Abre **Ajustes de usuario** > **Avisos de guardia y llamadas** > **Números de teléfono entrantes**. **Avisos de guardia y llamadas** es una sección del menú lateral que empieza plegada.
@@ -198,7 +198,7 @@ Cada llamada aparece en la página **Registros de llamadas** de la política, en
 | **Completado** | Alguien contestó y se pasó la llamada. |
 | **Sin respuesta** | Se probaron todas las reglas de escalado y nadie contestó. Quien llamó oyó tu **Mensaje de sin respuesta**. |
 | **El llamante colgó** | Quien llamaba colgó antes de que nadie contestara. |
-| **Fallido** | No se pudo hacer sonar a nadie: ninguna regla de escalado tenía a una persona de guardia con un número verificado para llamadas entrantes (quien llamó oyó tu **Mensaje de nadie disponible**), o **Contestar llamadas** está desactivado. |
+| **Fallido** | No se pudo hacer sonar a nadie: ninguna regla de escalado tenía a una persona de guardia con un número verificado para llamadas entrantes o de guardia (quien llamó oyó tu **Mensaje de nadie disponible**), o **Contestar llamadas** está desactivado. |
 
 ## Llamadas perdidas
 
@@ -269,7 +269,7 @@ Los mensajes de una política son sus `greetingMessage`, `noAnswerMessage` y `no
 :::
 
 :::details La llamada se contesta, pero no suena a nadie
-El registro de llamadas dice **Fallido**. Comprueba que **Contestar llamadas** está activado en los **Ajustes** de la política, que la programación de guardia de cada regla tiene a alguien de guardia ahora mismo y que las personas a las que hacen sonar las reglas tienen un número verificado en **Ajustes de usuario** > **Avisos de guardia y llamadas** > **Números de teléfono entrantes**, en este proyecto. Las reglas solo hacen sonar a miembros del proyecto.
+El registro de llamadas dice **Fallido**. Comprueba que **Contestar llamadas** está activado en los **Ajustes** de la política, que la programación de guardia de cada regla tiene a alguien de guardia ahora mismo y que las personas a las que hacen sonar las reglas tienen un número verificado en **Ajustes de usuario** > **Avisos de guardia y llamadas** > **Números de teléfono entrantes** o, para llamadas de guardia, en **Ajustes de usuario** > **Métodos de notificación**, en este proyecto. Las reglas solo hacen sonar a miembros del proyecto.
 :::
 
 :::details Quien llamaba colgó, y el registro de llamadas lo dice un día después
