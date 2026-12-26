@@ -470,8 +470,10 @@ pub struct NamedOwners {
     pub user_ids: Vec<String>,
     pub team_ids: Vec<String>,
     /// What named them, for those no email reaches. `None` where they are not said: the alert's
-    /// owners an incident takes are said on the alert, and an episode's not at all.
+    /// owners an incident takes are said on the alert.
     pub added_by: Option<OwnerAddedBy>,
+    /// The grouping rule that names them, for an episode's.
+    pub rule: Option<Rule>,
 }
 
 /// Somebody the Created email of a record is addressed to (`WhoIsToldOwnerRecipient`).
@@ -645,8 +647,9 @@ pub async fn event_owners(
 }
 
 /// The owners no Created email reaches (`getOwnersNotReached`), each with why and what named
-/// it: the criteria, the network device the monitor watches, or an owner rule. One named in two
-/// places is said in each.
+/// it: the criteria, the network device the monitor watches, or an owner rule; an episode's, the
+/// grouping rule that opens it, or an owner rule for episodes. One named in two places is said in
+/// each.
 fn owners_not_reached(
     reached: &OwnersReached,
     named: &NamedOwners,
@@ -695,12 +698,13 @@ fn owners_not_reached(
             network_device_id: device_id.filter(|id| !id.is_empty()).map(str::to_string),
         });
     };
+    let rule = named.rule.as_ref();
     if let Some(added_by) = named.added_by {
         for id in unique_ids(&named.user_ids) {
-            add(OwnerKind::User, &id, added_by, None, None);
+            add(OwnerKind::User, &id, added_by, rule, None);
         }
         for id in unique_ids(&named.team_ids) {
-            add(OwnerKind::Team, &id, added_by, None, None);
+            add(OwnerKind::Team, &id, added_by, rule, None);
         }
     }
     if let Some((device_id, owners)) = device {
@@ -723,24 +727,18 @@ fn owners_not_reached(
             );
         }
     }
+    // Beside the owners that a grouping rule names stand those that owner rules for episodes add.
+    let added_by = match named.added_by {
+        Some(OwnerAddedBy::GroupingRule) => OwnerAddedBy::EpisodeOwnerRule,
+        _ => OwnerAddedBy::OwnerRule,
+    };
     for addition in &additions.rules {
+        let rule = Some(&addition.rule);
         for id in &addition.user_ids {
-            add(
-                OwnerKind::User,
-                id,
-                OwnerAddedBy::OwnerRule,
-                Some(&addition.rule),
-                None,
-            );
+            add(OwnerKind::User, id, added_by, rule, None);
         }
         for id in &addition.team_ids {
-            add(
-                OwnerKind::Team,
-                id,
-                OwnerAddedBy::OwnerRule,
-                Some(&addition.rule),
-                None,
-            );
+            add(OwnerKind::Team, id, added_by, rule, None);
         }
     }
     not_reached
@@ -866,6 +864,7 @@ mod tests {
             user_ids: vec!["ana".to_string(), "eve".to_string(), "EVE".to_string()],
             team_ids: vec!["ghost".to_string()],
             added_by: Some(OwnerAddedBy::Criteria),
+            rule: None,
         };
         let device = OwnerIdLists {
             user_ids: vec!["eve".to_string()],
@@ -940,11 +939,36 @@ mod tests {
         // The alert's owners an incident takes are said on the alert.
         let taken = NamedOwners {
             added_by: None,
-            ..named
+            ..named.clone()
         };
         assert_eq!(
             owners_not_reached(&reached, &taken, None, &OwnerRuleAdditions::default()),
             Vec::new()
+        );
+        // An episode's, with the grouping rule that names them or the episode owner rule that adds
+        // them.
+        let of_episode = NamedOwners {
+            added_by: Some(OwnerAddedBy::GroupingRule),
+            rule: Some(Rule {
+                id: "g1".to_string(),
+                name: "Database alerts".to_string(),
+            }),
+            ..named
+        };
+        let said = owners_not_reached(&reached, &of_episode, None, &additions);
+        assert_eq!(
+            said.iter()
+                .map(|owner| {
+                    let rule = owner.rule.as_ref().map(|rule| rule.name.as_str());
+                    (owner.id.as_str(), owner.added_by, rule)
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                ("eve", OwnerAddedBy::GroupingRule, Some("Database alerts")),
+                ("ghost", OwnerAddedBy::GroupingRule, Some("Database alerts")),
+                ("eve", OwnerAddedBy::EpisodeOwnerRule, Some("Payments")),
+                ("other", OwnerAddedBy::EpisodeOwnerRule, Some("Payments")),
+            ]
         );
     }
 }

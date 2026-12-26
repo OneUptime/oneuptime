@@ -10,11 +10,14 @@ use super::*;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::{
     break_message, breaks_for_reader, can_channel_send_now, Break, BreakChannel, BreakKind,
-    Channels, OwnerNotReached, OwnersSource, Person, Policy, RecordKind, Rule,
+    Channels, Episode, GroupingRule, OwnerAddedBy, OwnerNotReached, OwnersSource, Person, Policy,
+    RecordKind, Rule,
 };
 use crate::who_is_told::owners::EmailedOwners;
 use crate::who_is_told::reader::HiddenFromCaller;
-use crate::who_is_told::resolve::{ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard};
+use crate::who_is_told::resolve::{
+    ResolvedCardCriteria, ResolvedCardEvent, ResolvedCardGroupingMeta, ResolvedMonitorCard,
+};
 use crate::who_is_told::targets::NotPaged;
 
 /// People by ID, each with their name.
@@ -152,6 +155,19 @@ fn rule_tables(kind: RecordKind) -> RuleTables {
     }
 }
 
+impl RuleTables {
+    /// Where the rule that names an owner is kept.
+    fn naming_owner(&self, added_by: OwnerAddedBy) -> &'static str {
+        match added_by {
+            OwnerAddedBy::GroupingRule => self.grouping,
+            OwnerAddedBy::EpisodeOwnerRule => self.episode_owner,
+            OwnerAddedBy::OwnerRule | OwnerAddedBy::Criteria | OwnerAddedBy::NetworkDevice => {
+                self.owner
+            }
+        }
+    }
+}
+
 fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static str, Vec<String>>) {
     let of = rule_tables(ev.event.kind);
     let pols = tables.entry("OnCallDutyPolicy").or_default();
@@ -187,11 +203,12 @@ fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static s
             .extend(rules.iter().map(|rule| rule.id.clone()));
     }
     // A rule that adds only owners no email reaches is named beside them.
-    let adding = ev.event.owners_not_reached.iter();
-    tables
-        .entry(of.owner)
-        .or_default()
-        .extend(adding.filter_map(|owner| Some(owner.rule.as_ref()?.id.clone())));
+    for owner in ev.event.all_owners_not_reached() {
+        if let Some(rule) = &owner.rule {
+            let table = tables.entry(of.naming_owner(owner.added_by)).or_default();
+            table.push(rule.id.clone());
+        }
+    }
     if let Some(ref decl) = ev.declares {
         tables
             .entry("AlertIncidentRule")
@@ -477,7 +494,7 @@ fn serialize_policy(
 
 fn serialize_owner_not_reached(
     item: &OwnerNotReached,
-    owner_rule_table: &'static str,
+    of: &RuleTables,
     readable: &ReadableIdSets,
 ) -> Value {
     let mut obj = Map::new();
@@ -487,7 +504,7 @@ fn serialize_owner_not_reached(
     obj.insert("problem".to_string(), json!(item.problem.as_str()));
     obj.insert("addedBy".to_string(), json!(item.added_by.as_str()));
     if let Some(ref r) = item.rule {
-        let name = if readable.can_read(owner_rule_table, &r.id) {
+        let name = if readable.can_read(of.naming_owner(item.added_by), &r.id) {
             r.name.as_str()
         } else {
             ""
@@ -578,15 +595,20 @@ fn serialize_emailed(
     obj
 }
 
-/// Whom the Created email of an incident or alert tells, and the owners it never reaches.
-fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
-    let mut obj = serialize_emailed(&ev.emailed, &ev.event.policies, ctx);
-    let not_reached = &ev.event.owners_not_reached;
+/// Whom the Created email of an incident, an alert or an episode tells, and the owners it never
+/// reaches.
+fn serialize_owners(
+    emailed: &EmailedOwners,
+    policies: &[Policy],
+    not_reached: &[OwnerNotReached],
+    of: &RuleTables,
+    ctx: &SerializeCtx<'_>,
+) -> Value {
+    let mut obj = serialize_emailed(emailed, policies, ctx);
     if !not_reached.is_empty() {
-        let owner_rules = rule_tables(ev.event.kind).owner;
         let not_reached = not_reached
             .iter()
-            .map(|owner| serialize_owner_not_reached(owner, owner_rules, ctx.readable))
+            .map(|owner| serialize_owner_not_reached(owner, of, ctx.readable))
             .collect();
         obj.insert("notReached".to_string(), Value::Array(not_reached));
     }
@@ -609,6 +631,87 @@ fn serialize_owner_matches(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Ve
             (!names.is_empty()).then(|| json!({ "ruleId": found.rule_id, "ownerNames": names }))
         })
         .collect()
+}
+
+/// The grouping rule that groups an incident or alert, and the episode it opens for it.
+fn serialize_grouping_rule(
+    kind: RecordKind,
+    rule: &GroupingRule,
+    meta: &ResolvedCardGroupingMeta,
+    ctx: &SerializeCtx<'_>,
+    acc: &mut CardSerializationAcc,
+) -> Value {
+    let of = rule_tables(kind);
+    let name = if ctx.readable.can_read(of.grouping, &rule.id) {
+        meta.name.as_str()
+    } else {
+        ""
+    };
+    let named_policies =
+        serialize_rule_list(&meta.episode_policies, "OnCallDutyPolicy", ctx.readable);
+    let mut obj = Map::new();
+    obj.insert("id".to_string(), json!(rule.id));
+    obj.insert("name".to_string(), json!(name));
+    obj.insert("kind".to_string(), json!(kind.as_str()));
+    obj.insert("episodePolicies".to_string(), Value::Array(named_policies));
+    if rule.notifies_on_episode_only {
+        obj.insert("notifiesOnEpisodeOnly".to_string(), json!(true));
+    }
+    if let Some(episode) = &rule.episode {
+        let records_to_open = rule.records_to_open;
+        let mut episode = serialize_episode(kind, episode, meta, ctx, acc);
+        if records_to_open > 1 {
+            episode.insert("recordsToOpen".to_string(), json!(records_to_open));
+        }
+        obj.insert("episode".to_string(), Value::Object(episode));
+    }
+    Value::Object(obj)
+}
+
+/// The episode a grouping rule opens, and whom it tells.
+fn serialize_episode(
+    kind: RecordKind,
+    episode: &Episode,
+    meta: &ResolvedCardGroupingMeta,
+    ctx: &SerializeCtx<'_>,
+    acc: &mut CardSerializationAcc,
+) -> Map<String, Value> {
+    let of = rule_tables(kind);
+    let mut obj = Map::new();
+    let rules = serialize_rule_list(&meta.episode_rules, of.episode_on_call, ctx.readable);
+    obj.insert("rules".to_string(), Value::Array(rules));
+    let policies = episode
+        .policies
+        .iter()
+        .map(|policy| serialize_policy(policy, ctx.readable, acc))
+        .collect();
+    obj.insert("policies".to_string(), Value::Array(policies));
+    if !meta.label_rules.is_empty() {
+        let rules = serialize_rule_list(&meta.label_rules, of.episode_label, ctx.readable);
+        obj.insert("labelRules".to_string(), Value::Array(rules));
+    }
+    let owners = serialize_owners(
+        &meta.owners.emailed,
+        &episode.policies,
+        &episode.owners_not_reached,
+        &of,
+        ctx,
+    );
+    obj.insert("owners".to_string(), owners);
+    let rules = serialize_rule_list(&meta.owners.owner_rules, of.episode_owner, ctx.readable);
+    obj.insert("ownerRules".to_string(), Value::Array(rules));
+    let rules = match_episode_workspace_rules(
+        ctx.workspace_rules,
+        ctx.first_states,
+        kind,
+        meta,
+        ctx.readable,
+    );
+    acc.count_workspace_rules(&rules);
+    if !rules.is_empty() {
+        obj.insert("workspaceRules".to_string(), Value::Array(rules));
+    }
+    obj
 }
 
 fn serialize_event(
@@ -646,7 +749,14 @@ fn serialize_event(
     obj.insert("title".to_string(), json!(ev.title));
     obj.insert("severityName".to_string(), json!(ev.severity_name));
 
-    obj.insert("owners".to_string(), serialize_owners(ev, ctx));
+    let owners = serialize_owners(
+        &ev.emailed,
+        &ev.event.policies,
+        &ev.event.owners_not_reached,
+        &of,
+        ctx,
+    );
+    obj.insert("owners".to_string(), owners);
     let owner_matches = serialize_owner_matches(ev, ctx);
     if !owner_matches.is_empty() {
         obj.insert("ownerMatches".to_string(), Value::Array(owner_matches));
@@ -731,61 +841,9 @@ fn serialize_event(
         obj.insert("workspaceRules".to_string(), Value::Array(ws_rules));
     }
 
-    if let (Some(gr), Some(meta)) = (&ev.event.grouping_rule, &ev.grouping_rule_meta) {
-        let gr_name = if ctx.readable.can_read(of.grouping, &gr.id) {
-            meta.name.as_str()
-        } else {
-            ""
-        };
-        let ep_named =
-            serialize_rule_list(&meta.episode_policies, "OnCallDutyPolicy", ctx.readable);
-        let ep_obj = gr.episode.as_ref().map(|ep| {
-            let mut obj = Map::new();
-            let rules = serialize_rule_list(&meta.episode_rules, of.episode_on_call, ctx.readable);
-            obj.insert("rules".to_string(), Value::Array(rules));
-            let policies = ep
-                .policies
-                .iter()
-                .map(|p| serialize_policy(p, ctx.readable, acc))
-                .collect();
-            obj.insert("policies".to_string(), Value::Array(policies));
-            if !meta.label_rules.is_empty() {
-                let rules = serialize_rule_list(&meta.label_rules, of.episode_label, ctx.readable);
-                obj.insert("labelRules".to_string(), Value::Array(rules));
-            }
-            if gr.records_to_open > 1 {
-                obj.insert("recordsToOpen".to_string(), json!(gr.records_to_open));
-            }
-            let owners = serialize_emailed(&meta.owners.emailed, &ep.policies, ctx);
-            obj.insert("owners".to_string(), Value::Object(owners));
-            let rules =
-                serialize_rule_list(&meta.owners.owner_rules, of.episode_owner, ctx.readable);
-            obj.insert("ownerRules".to_string(), Value::Array(rules));
-            let rules = match_episode_workspace_rules(
-                ctx.workspace_rules,
-                ctx.first_states,
-                ev.event.kind,
-                meta,
-                ctx.readable,
-            );
-            acc.count_workspace_rules(&rules);
-            if !rules.is_empty() {
-                obj.insert("workspaceRules".to_string(), Value::Array(rules));
-            }
-            Value::Object(obj)
-        });
-        let mut gr_obj = Map::new();
-        gr_obj.insert("id".to_string(), json!(gr.id));
-        gr_obj.insert("name".to_string(), json!(gr_name));
-        gr_obj.insert("kind".to_string(), json!(ev.event.kind.as_str()));
-        gr_obj.insert("episodePolicies".to_string(), Value::Array(ep_named));
-        if gr.notifies_on_episode_only {
-            gr_obj.insert("notifiesOnEpisodeOnly".to_string(), json!(true));
-        }
-        if let Some(ep) = ep_obj {
-            gr_obj.insert("episode".to_string(), ep);
-        }
-        obj.insert("groupingRule".to_string(), Value::Object(gr_obj));
+    if let (Some(rule), Some(meta)) = (&ev.event.grouping_rule, &ev.grouping_rule_meta) {
+        let rule = serialize_grouping_rule(ev.event.kind, rule, meta, ctx, acc);
+        obj.insert("groupingRule".to_string(), rule);
     }
 
     if let Some(ref decl) = ev.declares {

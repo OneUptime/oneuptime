@@ -1,4 +1,5 @@
 import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { EPISODE_RULES_TAB } from "../../../Components/Rules/EpisodeRulesTabQuery";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -389,7 +390,7 @@ const AlertOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
             children: <AlertRulesTable />,
           },
           {
-            name: "Episode Rules",
+            name: EPISODE_RULES_TAB,
             children: <EpisodeRulesTable />,
           },
         ]}

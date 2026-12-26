@@ -269,6 +269,14 @@ string_enum! {
         IncidentOwnerRule => "IncidentOwnerRule",
         /// An alert owner rule.
         AlertOwnerRule => "AlertOwnerRule",
+        /// An incident grouping rule.
+        IncidentGroupingRule => "IncidentGroupingRule",
+        /// An alert grouping rule.
+        AlertGroupingRule => "AlertGroupingRule",
+        /// An owner rule for incident episodes.
+        IncidentEpisodeOwnerRule => "IncidentEpisodeOwnerRule",
+        /// An owner rule for alert episodes.
+        AlertEpisodeOwnerRule => "AlertEpisodeOwnerRule",
         /// A custom probe.
         Probe => "Probe",
         /// A runner.
@@ -314,6 +322,8 @@ string_enum! {
         IncidentOnCallRules => "IncidentOnCallRules",
         /// Alert on-call rules.
         AlertOnCallRules => "AlertOnCallRules",
+        /// Incident grouping rules.
+        IncidentGroupingRules => "IncidentGroupingRules",
         /// Alert grouping rules.
         AlertGroupingRules => "AlertGroupingRules",
         /// The on-call guided setup.
@@ -360,6 +370,10 @@ string_enum! {
         IncidentOwnerRules => "IncidentOwnerRules",
         /// Alert owner rules.
         AlertOwnerRules => "AlertOwnerRules",
+        /// The owner rules for incident episodes.
+        IncidentEpisodeOwnerRules => "IncidentEpisodeOwnerRules",
+        /// The owner rules for alert episodes.
+        AlertEpisodeOwnerRules => "AlertEpisodeOwnerRules",
         /// A probe's overview.
         ProbeOverview => "ProbeOverview",
         /// A runner's overview.
@@ -498,6 +512,14 @@ string_enum! {
         OwnerRuleNotInProject => "owner_rule_not_in_project",
         /// A team of another project an owner rule adds.
         OwnerRuleTeamOfAnotherProject => "owner_rule_team_of_another_project",
+        /// Somebody in a grouping rule's Episode Owners who is not a member.
+        GroupingRuleNotInProject => "grouping_rule_not_in_project",
+        /// A team of another project in a grouping rule's Episode Owners.
+        GroupingRuleTeamOfAnotherProject => "grouping_rule_team_of_another_project",
+        /// Somebody an owner rule for episodes adds who is not a member.
+        EpisodeOwnerRuleNotInProject => "episode_owner_rule_not_in_project",
+        /// A team of another project an owner rule for episodes adds.
+        EpisodeOwnerRuleTeamOfAnotherProject => "episode_owner_rule_team_of_another_project",
     }
 }
 
@@ -663,6 +685,10 @@ pub fn words_owner_not_emailed(subject: OwnerSubject) -> &'static str {
         OwnerSubject::NetworkDeviceTeamOfAnotherProject => "A team of another project owns the network device {{monitor}} watches, so nobody is emailed through it.",
         OwnerSubject::OwnerRuleNotInProject => "Owner rule {{rule}} adds someone who isn't a member of this project as an owner, so they aren't emailed.",
         OwnerSubject::OwnerRuleTeamOfAnotherProject => "Owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
+        OwnerSubject::GroupingRuleNotInProject => "Grouping rule {{rule}} names someone who isn't a member of this project as an episode owner, so they aren't emailed.",
+        OwnerSubject::GroupingRuleTeamOfAnotherProject => "Grouping rule {{rule}} names a team of another project as an episode owner, so nobody is emailed through it.",
+        OwnerSubject::EpisodeOwnerRuleNotInProject => "Episode owner rule {{rule}} adds someone who isn't a member of this project as an owner, so they aren't emailed.",
+        OwnerSubject::EpisodeOwnerRuleTeamOfAnotherProject => "Episode owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
     }
 }
 
@@ -1559,7 +1585,7 @@ pub use findings::{
 mod tests {
     use super::*;
     use crate::who_is_told::model::{
-        BreakFix, Criteria, OwnerIds, OwnerKind, Person, Policy, Rule,
+        BreakFix, Criteria, Episode, GroupingRule, OwnerIds, OwnerKind, Person, Policy, Rule,
     };
 
     fn facts(chains: Vec<WhoIsToldResult>) -> Facts {
@@ -1880,6 +1906,95 @@ mod tests {
         assert_eq!(owner_not_emailed_findings(&told), Vec::new());
         // Nothing hidden: the project's own facts.
         assert_eq!(facts_for_reader(&facts, &|_| false), None);
+    }
+
+    #[test]
+    fn an_episode_s_owners_whom_no_email_reaches_are_findings_about_the_rules_that_name_them() {
+        let named_by =
+            |problem: OwnerProblem, added_by: OwnerAddedBy, rule: &str| OwnerNotReached {
+                rule: Some(Rule {
+                    id: rule.to_lowercase(),
+                    name: rule.to_string(),
+                }),
+                ..owner(problem, added_by)
+            };
+        let opens = |kind: WhoIsToldRecordKind, owners: Vec<OwnerNotReached>| WhoIsToldEvent {
+            grouping_rule: Some(GroupingRule {
+                episode: Some(Episode {
+                    owners_not_reached: owners,
+                    ..Episode::default()
+                }),
+                ..GroupingRule::default()
+            }),
+            ..WhoIsToldEvent::new(kind)
+        };
+        let (person, team) = (
+            OwnerProblem::NotInProject,
+            OwnerProblem::TeamOfAnotherProject,
+        );
+        let facts = facts(vec![chain(
+            Vec::new(),
+            vec![Criteria {
+                status_name: None,
+                events: vec![
+                    opens(
+                        WhoIsToldRecordKind::Incident,
+                        vec![
+                            named_by(person, OwnerAddedBy::GroupingRule, "Outages"),
+                            named_by(team, OwnerAddedBy::EpisodeOwnerRule, "Payments"),
+                        ],
+                    ),
+                    opens(
+                        WhoIsToldRecordKind::Alert,
+                        vec![
+                            named_by(team, OwnerAddedBy::GroupingRule, "Database"),
+                            named_by(person, OwnerAddedBy::EpisodeOwnerRule, "Storage"),
+                            // A rule that is not known: no page to link.
+                            owner(person, OwnerAddedBy::GroupingRule),
+                        ],
+                    ),
+                ],
+            }],
+        )]);
+        let found = owner_not_emailed_findings(&facts);
+        assert_eq!(
+            found
+                .iter()
+                .map(|finding| (
+                    finding.record.kind,
+                    finding.record.id.as_str(),
+                    finding.fix,
+                    finding.sentence.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    RecordKind::IncidentGroupingRule,
+                    "outages",
+                    Fix::IncidentGroupingRules,
+                    "Grouping rule Outages names someone who isn't a member of this project as an episode owner, so they aren't emailed."
+                ),
+                (
+                    RecordKind::IncidentEpisodeOwnerRule,
+                    "payments",
+                    Fix::IncidentEpisodeOwnerRules,
+                    "Episode owner rule Payments adds a team of another project as an owner, so nobody is emailed through it."
+                ),
+                (
+                    RecordKind::AlertGroupingRule,
+                    "database",
+                    Fix::AlertGroupingRules,
+                    "Grouping rule Database names a team of another project as an episode owner, so nobody is emailed through it."
+                ),
+                (
+                    RecordKind::AlertEpisodeOwnerRule,
+                    "storage",
+                    Fix::AlertEpisodeOwnerRules,
+                    "Episode owner rule Storage adds someone who isn't a member of this project as an owner, so they aren't emailed."
+                ),
+            ]
+        );
+        assert!(found.iter().all(|finding| finding.related[0].id == "m"));
     }
 
     #[test]

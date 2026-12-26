@@ -128,6 +128,12 @@ export enum WhoIsToldOwnerAddedBy {
   Criteria = "Criteria",
   NetworkDevice = "NetworkDevice",
   OwnerRule = "OwnerRule",
+  /*
+   * What names an episode's owners (#20122): the Episode Owners of the
+   * grouping rule that opens it, and an owner rule for episodes.
+   */
+  GroupingRule = "GroupingRule",
+  EpisodeOwnerRule = "EpisodeOwnerRule",
 }
 
 export interface WhoIsToldOwnerNotReached {
@@ -140,7 +146,7 @@ export interface WhoIsToldOwnerNotReached {
   name: string;
   problem: WhoIsToldOwnerProblem;
   addedBy: WhoIsToldOwnerAddedBy;
-  // The owner rule that adds them; its name empty while the reader may not read it.
+  // The rule that names them; its name empty while the reader may not read it.
   rule?: WhoIsToldRule | undefined;
   // The network device whose owner they are.
   networkDeviceId?: string | undefined;
@@ -417,7 +423,8 @@ export interface WhoIsToldEpisode {
   /*
    * Whom its Created email goes to, as WhoIsToldEvent.owners: the grouping
    * rule's Episode Owners and whom its episode owner rules add, or the
-   * Project Owners when it has none. Absent from an older server's answer.
+   * Project Owners when it has none; and those of its owners the email never
+   * reaches (#20122). Absent from an older server's answer.
    */
   owners?: WhoIsToldOwners | undefined;
   /*
@@ -1162,6 +1169,19 @@ export function getWhoIsToldEpisodePolicies(
   event: Pick<WhoIsToldEvent, "groupingRule">,
 ): Array<WhoIsToldPolicy> {
   return event.groupingRule?.episode?.policies || [];
+}
+
+/*
+ * THE OWNERS NO CREATED EMAIL REACHES (#7572): those of what opens, then
+ * those of the episode a grouping rule opens for it (#20122).
+ */
+export function getWhoIsToldOwnersNotReached(
+  event: Pick<WhoIsToldEvent, "owners" | "groupingRule">,
+): Array<WhoIsToldOwnerNotReached> {
+  return [
+    ...(event.owners.notReached || []),
+    ...(event.groupingRule?.episode?.owners?.notReached || []),
+  ];
 }
 
 /*
@@ -2020,6 +2040,41 @@ export function redactWhoIsTold(data: {
     });
   };
 
+  // Whom a Created email tells, and the owners it can't reach, each with the rule that names them.
+  const redactOwners: (
+    owners: WhoIsToldOwners,
+    policies: ReadonlyArray<WhoIsToldPolicy>,
+  ) => WhoIsToldOwners = (
+    owners: WhoIsToldOwners,
+    policies: ReadonlyArray<WhoIsToldPolicy>,
+  ): WhoIsToldOwners => {
+    const told: WhoIsToldOwners = getWhoIsToldOwnersAsTold({
+      owners: owners,
+      policies: policies,
+      channels: data.result.channels,
+    });
+
+    if (told.notReached) {
+      told.notReached = told.notReached.map(
+        (owner: WhoIsToldOwnerNotReached): WhoIsToldOwnerNotReached => {
+          return owner.rule
+            ? {
+                ...owner,
+                rule: withNameIfReadable(
+                  owner.rule,
+                  owner.addedBy === WhoIsToldOwnerAddedBy.GroupingRule
+                    ? readableGroupingRuleIds
+                    : data.readableOwnerRuleIds,
+                ),
+              }
+            : owner;
+        },
+      );
+    }
+
+    return told;
+  };
+
   const redactEpisode: (episode: WhoIsToldEpisode) => WhoIsToldEpisode = (
     episode: WhoIsToldEpisode,
   ): WhoIsToldEpisode => {
@@ -2041,11 +2096,7 @@ export function redactWhoIsTold(data: {
     }
 
     if (episode.owners) {
-      redacted.owners = getWhoIsToldOwnersAsTold({
-        owners: episode.owners,
-        policies: redacted.policies,
-        channels: data.result.channels,
-      });
+      redacted.owners = redactOwners(episode.owners, redacted.policies);
     }
 
     const ownerRules: Array<WhoIsToldRule> | undefined = redactRules(
@@ -2081,28 +2132,10 @@ export function redactWhoIsTold(data: {
     const { declares, ...shown } = event;
     delete shown.ownerIds;
     const policies: Array<WhoIsToldPolicy> = event.policies.map(redactPolicy);
-    const owners: WhoIsToldOwners = getWhoIsToldOwnersAsTold({
-      owners: event.owners,
-      policies: policies,
-      channels: data.result.channels,
-    });
-
-    if (owners.notReached) {
-      owners.notReached = owners.notReached.map(
-        (owner: WhoIsToldOwnerNotReached): WhoIsToldOwnerNotReached => {
-          return owner.rule
-            ? {
-                ...owner,
-                rule: withNameIfReadable(owner.rule, data.readableOwnerRuleIds),
-              }
-            : owner;
-        },
-      );
-    }
 
     const redacted: WhoIsToldEvent = {
       ...shown,
-      owners: owners,
+      owners: redactOwners(event.owners, policies),
       ownerRules: event.ownerRules.map((rule: WhoIsToldRule): WhoIsToldRule => {
         return withNameIfReadable(rule, data.readableOwnerRuleIds);
       }),

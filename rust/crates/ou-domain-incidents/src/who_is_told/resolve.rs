@@ -649,14 +649,15 @@ impl<'a> Resolve<'a> {
             return Ok(None);
         };
         let unlabelled = plan_new_episode(rule, opened_by, record.severity_id);
-        let owners = event_owners(
+        let mut owners = event_owners(
             self.pool,
             self.context.project_id,
             &mut self.owners,
             &NamedOwners {
                 user_ids: rule.episode_owner_user_ids.clone(),
                 team_ids: rule.episode_owner_team_ids.clone(),
-                added_by: None,
+                added_by: Some(OwnerAddedBy::GroupingRule),
+                rule: Some(Rule::from(rule)),
             },
             None,
             &episode_owner_additions(kind, &unlabelled, &rules.episode_owners),
@@ -707,6 +708,7 @@ impl<'a> Resolve<'a> {
                 notifies_on_episode_only,
                 episode: Some(Episode {
                     policies: paging.policies,
+                    owners_not_reached: std::mem::take(&mut owners.not_reached),
                 }),
             },
             ResolvedCardGroupingMeta {
@@ -763,7 +765,7 @@ impl<'a> Resolve<'a> {
         let copied = |owners: &OwnerIds| NamedOwners {
             user_ids: owners.user_ids.clone(),
             team_ids: owners.team_ids.clone(),
-            added_by: None,
+            ..NamedOwners::default()
         };
         let title = declared_title(alert.title);
         let opening = Opening {
@@ -828,6 +830,7 @@ impl<'a> Resolve<'a> {
                 user_ids: template.owner_user_ids.clone(),
                 team_ids: template.owner_team_ids.clone(),
                 added_by: Some(OwnerAddedBy::Criteria),
+                rule: None,
             },
             shown_owners: None,
             with_device_owners: true,
