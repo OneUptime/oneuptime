@@ -126,7 +126,7 @@ Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Healt
 
 | Upgrade | What you must do |
 | --- | --- |
-| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. |
+| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. From 18.8.0, start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. |
 | [16 → 17](#upgrading-from-oneuptime-16-17) | In API scripts, move a row with its move request instead of writing its `order`, and add one in the middle of a list by creating it, then moving it. Terraform and OpenTofu need no change. |
 | [15 → 16](#upgrading-from-oneuptime-15-16) | Upgrade the Terraform provider with the server, and take the SCIM bearer tokens, webhook addresses and SNMP credentials 16 no longer gives out of API reads. Update your Runners. Replace every server of 15 soon, and roll back only within a day. |
 | [14 → 15](#upgrading-from-oneuptime-14-15) | Copy the master API key first if you read it from the Admin Dashboard. Upgrade the Terraform provider with the server, and take the credentials 15 no longer gives out of API reads. Behind a proxy, let it reach your identity provider, calendars, MCP servers and backup storage. Check Incoming Request monitors that receive plain text. Replace every server of 14 soon. |
@@ -319,6 +319,8 @@ The releases before 18.8.0 run on Node.js, and do not look where the releases si
 - **An incident of the last minute before the switch** can page its on-call people up to 6 minutes after it was declared.
 - **A scheduled workflow can run twice** on Kubernetes, in the minute in which the pods of both releases run.
 - **A workflow schedule made or changed since the upgrade** can start up to an hour late where the older release keeps its queues in a Valkey of their own (`VALKEY_QUEUE_HOST`). For it to start on time, delete that Valkey's keys `queue:schedules-reconciled:*` before you go back.
+- **Runbook runs that are under way** are taken up by nobody, and each ends as failed once the time of its steps is over. Let them end before you go back, or run those runbooks again by hand. **Runbooks → Executions** lists them.
+- **Telemetry that ClickHouse had not taken yet** stays, with Docker Compose, in the `telemetry-wal` volume, which the older release does not read. Go back while ClickHouse answers: the app then writes what it holds within seconds. What is still in the volume is written once you upgrade again.
 
 #### The backup taken before an upgrade
 
@@ -527,6 +529,25 @@ you are still on 16, do 16 → 17 first.
    `DNS:db.example.com` above. And a CA that may sign only for certain names
    (`nameConstraints`) is held to them whatever way the certificate names the
    datastore: make one that may sign for it.
+7. **If your Kubernetes backups tell OneUptime how they went, change the
+   command they do it with right after the upgrade.** From 18.8.0, the image
+   has no Node.js. In your backup jobs, change
+   `node scripts/backup-check-in.js` to `oneuptime backup-check-in`, and leave
+   what follows it as it is. In Velero's hook, change `node` and
+   `/usr/src/app/scripts/backup-check-in.js` to `/usr/local/bin/oneuptime` and
+   `backup-check-in`. Until you do, a backup job fails though its backup was
+   made, with `exec: "node": executable file not found in $PATH` in its log.
+   Velero says nothing, and after 7 days **Server Setup** calls your backups
+   out of date. What the chart reports of CloudNativePG's backups needs no
+   change. See
+   [Tell OneUptime about your backups](/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
+8. **If a firewall or a bot filter lets your probes in by their name, let the
+   new name in before you upgrade.** From 18.8.0, the checks of Website and
+   API monitors carry the `User-Agent` `OneUptime-Probe/<version>`, such as
+   `OneUptime-Probe/18.8.0`. Up to 18.7 it was `axios/<version>`. A rule that
+   knows only the old name turns the checks away as soon as the probe is
+   updated, and the monitors go offline though the website is up. An API
+   monitor that sets a `User-Agent` header of its own goes on sending that.
 
 ### Other changes in 18
 

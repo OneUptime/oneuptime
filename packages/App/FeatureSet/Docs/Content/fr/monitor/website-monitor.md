@@ -37,7 +37,7 @@ Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, e
 ## Avant de commencer
 
 - **Un rôle qui peut créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé avec l'autorisation Create Monitor.
-- **Une sonde qui peut joindre le site.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège le site, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Un site sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau, autorisée à joindre des adresses privées : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
+- **Une sonde qui peut joindre le site.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège le site, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Les vérifications portent le `User-Agent` `OneUptime-Probe/<version>` : un filtre anti-bots peut donc les laisser passer sur le nom `OneUptime-Probe`. N'importe quel client peut envoyer ce nom, fiez-vous donc aux adresses là où vous les connaissez. Un site sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau, autorisée à joindre des adresses privées : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
 
 ## Créer un moniteur de site web
 
@@ -219,7 +219,7 @@ Pour traverser un redémarrage, activez **Évaluer ce critère sur une période 
 :::details Le moniteur est hors ligne, mais le site se charge dans mon navigateur
 La sonde a reçu une autre réponse que votre navigateur. La cause racine de l'incident, et **Journaux de surveillance** sur le moniteur, montrent ce que la sonde a vu. Causes fréquentes :
 
-- Un pare-feu ou un filtre anti-robots bloque les sondes. Autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses).
+- Un pare-feu ou un filtre anti-robots bloque les sondes. Autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Un filtre anti-bots peut aussi laisser passer les vérifications sur le `User-Agent` qu'elles portent, `OneUptime-Probe/<version>`.
 - Le site n'est joignable que sur votre réseau. Utilisez une [sonde personnalisée](/docs/probe/custom-probe) à l'intérieur.
 - Le certificat est auto-signé ou émis par une autorité privée. Activez **Autoriser les certificats auto-signés**, ou surveillez le certificat à part avec un [moniteur de certificat SSL](/docs/monitor/ssl-certificate-monitor).
 :::

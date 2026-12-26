@@ -1451,6 +1451,7 @@ fn script_run(
         offsite: None,
         restore_checks: None,
         is_kubernetes: false,
+        is_told_with_node: false,
     }
 }
 
@@ -1519,6 +1520,20 @@ fn backups_that_fail_or_stop_are_told_in_the_steps_words_and_back_again() -> Tes
         (
             "Backups of status.example.com stopped".to_string(),
             "Nothing has backed up status.example.com for 8 days: its last backup is more than 7 days old. See Server Setup in the Admin Dashboard.".to_string()
+        )
+    );
+    // A Kubernetes install's, that say nothing since 18.8.0 changed their command (#18753).
+    let silent = ou_admin::server_setup_backups::BackupScriptRun {
+        is_kubernetes: true,
+        is_told_with_node: true,
+        ..script_run(now - Duration::days(8), true)
+    };
+    let silent = backups_signal(&scripted(silent), now);
+    assert_eq!(
+        backups_text_of(true, silent.as_ref(), now),
+        (
+            "Backups of status.example.com stopped reporting".to_string(),
+            "OneUptime has heard of no backup of status.example.com for 8 days. From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in. See Server Setup in the Admin Dashboard.".to_string()
         )
     );
 
