@@ -842,7 +842,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `1000` |  | npm start / helm upgrade |
 | `TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES` |  | a whole number, 1 or more | `104857600` |  | npm start / helm upgrade |
-| `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES` | Per-pod ceiling in bytes on concurrently decoded in-flight OTLP payloads. | a whole number, 1 or more | `268435456` |  | npm start / helm upgrade |
+| `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES` | How many bytes the telemetry requests that one pod reads at the same time may take in memory, with the records in them. A request that does not fit waits its turn. | a whole number, 1 or more | `268435456` |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_BYTES` | Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS. | a whole number, 1 or more | `33554432` | `app.telemetryFanInMaxBatchBytes`, `worker.telemetryFanInMaxBatchBytes`, `telemetryWriter.telemetryFanInMaxBatchBytes` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container: ingestion waits once it is reached. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |

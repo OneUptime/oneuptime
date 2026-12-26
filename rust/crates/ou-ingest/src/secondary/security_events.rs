@@ -60,7 +60,7 @@ pub(super) async fn security_events_ingest(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     count_json(&decoded, &mut Unpacked::default()).map_err(too_large_http)?;
     let charge = count_batch(
         budget_gate(&state),

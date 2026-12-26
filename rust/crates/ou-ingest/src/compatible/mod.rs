@@ -27,8 +27,8 @@ use crate::otlp_bridge::{
 use crate::otlp_fields::severity_from_word;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, decode_body_http, header_str, log_requests_too_large, read_json,
-    snappy_decompress, write_rows_http, BodyRefusal, ProtoReader, WireCodecError,
+    capture_request_id, header_str, hold_share, log_requests_too_large, read_body_http, read_json,
+    read_snappy_or_raw_http, write_rows_http, BodyRefusal, ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -132,6 +132,7 @@ pub fn router(state: TelemetryState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(hold_share))
         .layer(axum::middleware::from_fn(log_requests_too_large))
         .layer(axum::middleware::from_fn(capture_request_id))
         .layer(axum::middleware::from_fn_with_state(
@@ -469,9 +470,9 @@ async fn prometheus_remote_write(
         .to_ascii_lowercase();
     let proto_bytes = if encoding.is_empty() {
         // Prometheus Remote Write defaults to snappy unless raw protobuf is sent directly.
-        snappy_decompress(&body, LARGE_BODY_LIMIT).unwrap_or_else(|_| body.to_vec())
+        read_snappy_or_raw_http(&body, LARGE_BODY_LIMIT).await?
     } else {
-        decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
+        read_body_http(&headers, &body, LARGE_BODY_LIMIT, true).await?
     };
 
     let content_type = header_str(&headers, "content-type").unwrap_or("");
@@ -638,9 +639,9 @@ async fn loki_push(
 
     let decoded = if is_proto && header_str(&headers, "content-encoding").is_none() {
         // Loki protobuf pushes are often snappy-compressed without a Content-Encoding header.
-        snappy_decompress(&body, LARGE_BODY_LIMIT).unwrap_or_else(|_| body.to_vec())
+        read_snappy_or_raw_http(&body, LARGE_BODY_LIMIT).await?
     } else {
-        decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
+        read_body_http(&headers, &body, LARGE_BODY_LIMIT, true).await?
     };
 
     // Node answers a body it cannot read in plain text, which clients log.
