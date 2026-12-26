@@ -17,6 +17,7 @@
 //!   wording used by Incoming Request, Incoming Email, and Server checks.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::own_work::process_started_at;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,7 +36,10 @@ pub const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;
 /// Post-recovery reconnect grace window for agents/collectors to flush retries (2 min).
 pub const RECONNECT_GRACE_MS: i64 = 2 * 60_000;
 
-/// Maximum duration an unclosed gap (or stuck running job) is trusted (1 hour).
+/// Maximum duration an unclosed gap (or stuck running job) is trusted (1 hour). A record that is
+/// not written any more, for whatever reason, must not silence everything for good. For a server
+/// that starts in such a gap the hour begins then: it may have been off for days, and it looks for
+/// silence before it has said that it receives again.
 pub const OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60_000;
 
 /// Normal ingest pipeline lag allowance before reporting `CatchingUp` (60 s).
@@ -136,10 +140,12 @@ pub struct MeasuredSilence {
 // ============================================================================
 
 /// Derives normalized receiving gaps from a slice of `InstanceReceivingPeriod`
-/// rows (`ReceivingGapsUtil.gapsFromPeriods`).
+/// rows (`ReceivingGapsUtil.gapsFromPeriods`), as a server sees them that runs since
+/// `running_since`.
 pub fn gaps_from_periods(
     periods: &[ReceivingPeriod],
     latest_receiving_at: Option<DateTime<Utc>>,
+    running_since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Vec<ReceivingGap> {
     let now_ms = now.timestamp_millis();
@@ -181,7 +187,8 @@ pub fn gaps_from_periods(
         let is_ledger_newest =
             latest_receiving_at.is_none_or(|latest| latest.timestamp_millis() <= last_end_ms);
         if is_ledger_newest && now_ms - last_end_ms > RECEIVING_GAP_THRESHOLD_MS {
-            let open_end_ms = now_ms.min(last_end_ms + OPEN_GAP_MAX_TRUST_MS);
+            let trusted_from_ms = last_end_ms.max(running_since.timestamp_millis());
+            let open_end_ms = now_ms.min(trusted_from_ms + OPEN_GAP_MAX_TRUST_MS);
             if let (Some(starts_at), Some(ends_at)) = (
                 DateTime::from_timestamp_millis(last_end_ms),
                 DateTime::from_timestamp_millis(open_end_ms),
@@ -740,6 +747,7 @@ struct CoverageCache {
 #[derive(Clone)]
 pub struct ReceivingCoverage {
     pool: PgPool,
+    running_since: DateTime<Utc>,
     cache: Arc<Mutex<CoverageCache>>,
     ledger_cache_ttl_ms: i64,
     backlog_cache_ttl_ms: i64,
@@ -760,6 +768,7 @@ impl ReceivingCoverage {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            running_since: process_started_at(),
             cache: Arc::new(Mutex::new(CoverageCache::default())),
             ledger_cache_ttl_ms: LEDGER_CACHE_TTL_MS,
             backlog_cache_ttl_ms: BACKLOG_CACHE_TTL_MS,
@@ -965,7 +974,8 @@ impl ReceivingCoverage {
         let ledger = ledger.inspect_err(|error| self.say_unread(error))?;
         let loss = read_ingest_loss_periods(&self.pool, starts_at, ends_at).await;
         let loss = loss.inspect_err(|error| self.say_unread(error))?;
-        let receiving = gaps_from_periods(&ledger.periods, ledger.latest_receiving_at, now);
+        let latest = ledger.latest_receiving_at;
+        let receiving = gaps_from_periods(&ledger.periods, latest, self.running_since, now);
         Ok(with_loss_gaps(&receiving, &loss))
     }
 
@@ -1136,7 +1146,7 @@ mod tests {
                 last_receiving_at: ts(30),
             },
         ];
-        let gaps = gaps_from_periods(&periods, Some(ts(30)), ts(30));
+        let gaps = gaps_from_periods(&periods, Some(ts(30)), ts(0), ts(30));
         assert_eq!(gaps.len(), 2);
         assert_eq!(gaps[0].reason, ReceivingGapReason::NotReceiving);
         assert_eq!(gaps[0].starts_at, ts(10));
@@ -1152,11 +1162,27 @@ mod tests {
             started_at: ts(0),
             last_receiving_at: ts(10),
         }];
-        let gaps = gaps_from_periods(&periods, Some(ts(10)), ts(130));
+        let gaps = gaps_from_periods(&periods, Some(ts(10)), ts(0), ts(130));
         assert_eq!(gaps.len(), 1);
         assert_eq!(gaps[0].reason, ReceivingGapReason::NotReceiving);
         assert_eq!(gaps[0].starts_at, ts(10));
         assert_eq!(gaps[0].ends_at, ts(70));
+    }
+
+    /// A server that starts long after the last record was off, or all of OneUptime was. It
+    /// believes the gap for an hour from its start.
+    #[test]
+    fn an_open_gap_is_believed_for_an_hour_after_the_server_started() {
+        let periods = [ReceivingPeriod {
+            started_at: ts(0),
+            last_receiving_at: ts(10),
+        }];
+        for (now, ends_at) in [(302, 302), (359, 359), (400, 360)] {
+            let gaps = gaps_from_periods(&periods, Some(ts(10)), ts(300), ts(now));
+            assert_eq!(gaps.len(), 1, "{now}");
+            assert_eq!(gaps[0].reason, ReceivingGapReason::NotReceiving);
+            assert_eq!((gaps[0].starts_at, gaps[0].ends_at), (ts(10), ts(ends_at)));
+        }
     }
 
     #[test]
