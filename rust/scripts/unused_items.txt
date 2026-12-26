@@ -1320,9 +1320,6 @@ rust/crates/ou-domain-incidents/src/live_notifications.rs
   LiveNotificationDispatcher::with_calendar_ssrf_policy - leftover
   LiveNotificationDispatcher::with_webhook_ssrf_policy - leftover
 
-rust/crates/ou-domain-incidents/src/live_notifications/calendar.rs
-  parse_ics_holidays - leftover
-
 rust/crates/ou-domain-incidents/src/oncall_api/keypad_ladder_holidays.rs
   mobile_oncall_contract_routes - leftover
 
@@ -1343,7 +1340,6 @@ rust/crates/ou-domain-incidents/src/record_on_call/mod.rs
   schedule_on_call_policies_for_record_at - leftover
 
 rust/crates/ou-domain-incidents/src/schedule_math/mod.rs
-  HolidayDates::new - leftover
   is_within_working_hours - leftover
 
 rust/crates/ou-domain-incidents/src/schedule_math/resolution.rs
@@ -1380,7 +1376,6 @@ rust/crates/ou-domain-incidents/src/state/oncall_store.rs
 rust/crates/ou-domain-incidents/src/state/providers.rs
   CODE_TASK_NO_LLM_PROVIDER_MESSAGE - leftover
   DraftKind::note_type - leftover
-  HOLIDAY_CALENDAR_UNREACHABLE - leftover
   NO_LLM_PROVIDER_MESSAGE - leftover
   RecordingNotificationDispatcher::paging_through - leftover
   RecordingNotificationDispatcher::set_holiday_refresh - leftover
@@ -2143,27 +2138,10 @@ rust/crates/ou-ingest/src/replay_policy.rs
 rust/crates/ou-ingest/src/replay_valkey.rs
   InMemoryReplayValkey - leftover
 
-rust/crates/ou-ingest/src/secondary/cloud_streams.rs
-  AzureEventHubsBatchSummary - leftover
-  AzureEventHubsIngestError - leftover
-  AzureEventHubsProcessor - leftover
-
-rust/crates/ou-ingest/src/secondary/fluent_syslog.rs
-  DEFAULT_SYSLOG_TCP_FLUSH_BATCH_ROWS - leftover
-  DEFAULT_SYSLOG_TCP_FLUSH_INTERVAL - leftover
-  DEFAULT_SYSLOG_TCP_IDLE_TIMEOUT - leftover
-  DEFAULT_SYSLOG_TCP_MAX_CONNECTIONS - leftover
-  MAX_SYSLOG_LINE_BYTES - leftover
-  SyslogListener - leftover
-  syslog_to_log_row - leftover
-
 rust/crates/ou-ingest/src/secondary/mqtt.rs
   MqttBroker::active_connections - leftover
   MqttBroker::with_connect_timeout - leftover
   MqttBroker::with_idle_timeout - leftover
-
-rust/crates/ou-ingest/src/secondary_decoders.rs
-  wrap_scope_logs - leftover
 
 rust/crates/ou-ingest/src/secondary_decoders/pyroscope.rs
   decode_pyroscope_payload_to_otlp - leftover
