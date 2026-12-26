@@ -376,6 +376,9 @@ pub(super) async fn resolve_auth(
 /// (with nested `onCallDutyPolicy`, `onCallDutyPolicyEscalationRule`, `team`, and
 /// `onCallDutyPolicySchedule` objects) alongside compat `onCallDutyPolicies` and `evaluatedAt`.
 ///
+/// A page decides it: whoever a level would page now is on duty for it, and nobody a user override
+/// covers or skips. The next person in a rotation is not, though a level pages them.
+///
 /// Supports both single-tenant (tenant header) and cross-project (`is-multi-tenant-query: true`)
 /// requests used by the Dashboard header, My On-Call Policies, and the mobile app (`#14416`).
 pub(super) async fn current_on_duty_escalation_policies(
@@ -433,7 +436,6 @@ pub(super) async fn current_on_duty_escalation_policies(
     };
 
     let now = state.clock.now();
-    let empty_passed = HashSet::new();
     let mut escalation_rules_by_user: Vec<Value> = Vec::new();
     let mut escalation_rules_by_team: Vec<Value> = Vec::new();
     let mut escalation_rules_by_schedule: Vec<Value> = Vec::new();
@@ -448,13 +450,6 @@ pub(super) async fn current_on_duty_escalation_policies(
             .into_iter()
             .map(|t| (t.id.to_lowercase(), t))
             .collect();
-        let schedules: HashMap<String, OnCallScheduleRecord> = state
-            .oncall_store
-            .list_schedules(project_id)
-            .await?
-            .into_iter()
-            .map(|s| (s.id.to_lowercase(), s))
-            .collect();
         let overrides: Vec<UserOverrideRecord> = state
             .oncall_store
             .list_overrides(project_id)
@@ -463,31 +458,18 @@ pub(super) async fn current_on_duty_escalation_policies(
             .map(|o| o.record)
             .collect();
 
-        // Pre-resolve which schedules currently have `user_id` on duty (honoring active overrides).
-        let mut active_schedule_ids: HashSet<String> = HashSet::new();
-        for (sched_key, sched) in &schedules {
-            let layers = state.escalation_engine.build_layer_inputs(sched).await?;
-            let current = ScheduleResolution::current_on_call_user(&layers, &overrides, None, now);
-            if current
-                .as_deref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(&user_id))
-            {
-                active_schedule_ids.insert(sched_key.clone());
-            }
-        }
-
         for pol in policies {
             let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
             let mut matched_rule_ids = Vec::new();
             for rule in &rules {
-                let (targets, _) = state
+                let ways = state
                     .escalation_engine
-                    .resolve_rule_targets(&pol, rule, &overrides, &empty_passed, now)
+                    .on_duty_through(&pol, rule, &user_id, &overrides, now)
                     .await?;
-                let user_is_target = targets.iter().any(|u| u.eq_ignore_ascii_case(&user_id));
-                if user_is_target {
-                    matched_rule_ids.push(rule.id.clone());
+                if ways.is_empty() {
+                    continue;
                 }
+                matched_rule_ids.push(rule.id.clone());
 
                 let policy_obj = json!({
                     "_id": pol.id,
@@ -500,80 +482,45 @@ pub(super) async fn current_on_duty_escalation_policies(
                     "order": rule.order,
                     "projectId": project_id,
                 });
-
-                let directly_named = rule
-                    .user_ids
-                    .iter()
-                    .any(|u| u.eq_ignore_ascii_case(&user_id));
-                let mut matched_via_team_or_sched = false;
-
-                for team_id in &rule.team_ids {
-                    if let Some(team) = teams.get(&team_id.to_lowercase()) {
-                        if team
-                            .member_user_ids
-                            .iter()
-                            .any(|m| m.eq_ignore_ascii_case(&user_id))
-                        {
-                            matched_via_team_or_sched = true;
-                            escalation_rules_by_team.push(json!({
-                                "_id": format!("{}:{}:team", rule.id, team.id),
-                                "projectId": project_id,
-                                "teamId": team.id,
-                                "onCallDutyPolicyId": pol.id,
-                                "onCallDutyPolicyEscalationRuleId": rule.id,
-                                "team": { "_id": team.id, "name": team.name },
-                                "onCallDutyPolicy": policy_obj,
-                                "onCallDutyPolicyEscalationRule": rule_obj,
-                            }));
-                        }
+                for way in ways {
+                    if let Some(team_id) = way.team_id {
+                        let team = teams.get(&team_id);
+                        escalation_rules_by_team.push(json!({
+                            "_id": format!("{}:{team_id}:team", rule.id),
+                            "projectId": project_id,
+                            "teamId": team_id,
+                            "onCallDutyPolicyId": pol.id,
+                            "onCallDutyPolicyEscalationRuleId": rule.id,
+                            "team": { "_id": team_id, "name": team.map(|team| &team.name) },
+                            "onCallDutyPolicy": policy_obj,
+                            "onCallDutyPolicyEscalationRule": rule_obj,
+                        }));
+                    } else if let Some(schedule_id) = way.schedule_id {
+                        let schedule = state.oncall_store.get_schedule(&schedule_id).await?;
+                        escalation_rules_by_schedule.push(json!({
+                            "_id": format!("{}:{schedule_id}:schedule", rule.id),
+                            "projectId": project_id,
+                            "onCallDutyPolicyScheduleId": schedule_id,
+                            "onCallDutyPolicyId": pol.id,
+                            "onCallDutyPolicyEscalationRuleId": rule.id,
+                            "onCallDutyPolicySchedule": {
+                                "_id": schedule_id,
+                                "name": schedule.map(|schedule| schedule.name),
+                            },
+                            "onCallDutyPolicy": policy_obj,
+                            "onCallDutyPolicyEscalationRule": rule_obj,
+                        }));
+                    } else {
+                        escalation_rules_by_user.push(json!({
+                            "_id": format!("{}:{}:user", rule.id, user_id),
+                            "projectId": project_id,
+                            "userId": user_id,
+                            "onCallDutyPolicyId": pol.id,
+                            "onCallDutyPolicyEscalationRuleId": rule.id,
+                            "onCallDutyPolicy": policy_obj,
+                            "onCallDutyPolicyEscalationRule": rule_obj,
+                        }));
                     }
-                }
-
-                for sched_id in &rule.schedule_ids {
-                    let key = sched_id.to_lowercase();
-                    if let Some(sched) = schedules.get(&key) {
-                        let on_sched = active_schedule_ids.contains(&key)
-                            || state
-                                .escalation_engine
-                                .build_layer_inputs(sched)
-                                .await
-                                .ok()
-                                .and_then(|layers| {
-                                    ScheduleResolution::current_on_call_user(
-                                        &layers,
-                                        &overrides,
-                                        Some(&pol.id),
-                                        now,
-                                    )
-                                })
-                                .is_some_and(|u| u.eq_ignore_ascii_case(&user_id));
-                        if on_sched {
-                            matched_via_team_or_sched = true;
-                            escalation_rules_by_schedule.push(json!({
-                                "_id": format!("{}:{}:schedule", rule.id, sched.id),
-                                "projectId": project_id,
-                                "onCallDutyPolicyScheduleId": sched.id,
-                                "onCallDutyPolicyId": pol.id,
-                                "onCallDutyPolicyEscalationRuleId": rule.id,
-                                "onCallDutyPolicySchedule": { "_id": sched.id, "name": sched.name },
-                                "onCallDutyPolicy": policy_obj,
-                                "onCallDutyPolicyEscalationRule": rule_obj,
-                            }));
-                        }
-                    }
-                }
-
-                // Direct rule assignment, or covering via override when not already listed via team/schedule.
-                if directly_named || (user_is_target && !matched_via_team_or_sched) {
-                    escalation_rules_by_user.push(json!({
-                        "_id": format!("{}:{}:user", rule.id, user_id),
-                        "projectId": project_id,
-                        "userId": user_id,
-                        "onCallDutyPolicyId": pol.id,
-                        "onCallDutyPolicyEscalationRuleId": rule.id,
-                        "onCallDutyPolicy": policy_obj,
-                        "onCallDutyPolicyEscalationRule": rule_obj,
-                    }));
                 }
             }
             if !matched_rule_ids.is_empty() {

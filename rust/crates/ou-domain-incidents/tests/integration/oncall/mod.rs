@@ -2,6 +2,7 @@
 //! (`oncall_api.rs`), pinned record by record to what the Node services they port do.
 
 mod keypad_links_and_timeline;
+mod on_duty;
 mod pass_on_and_escalation;
 mod reads_keypad_and_links;
 mod schedule_reach;
