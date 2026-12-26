@@ -22,6 +22,7 @@ use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use logged::Logged;
 use ou_app::licensing::{CloudMarketplace, EnterpriseLicensing};
+use ou_auth::request_origin::RequestOriginReader;
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -38,6 +39,7 @@ use ou_ee::license::{
 };
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_license::{ACTIVITY_LICENSE_KEY_SHOWN, ACTIVITY_PAGE_LINK_EMAIL, DELIVERY_SENT};
+use ou_notifications::email_templates::render_email_template;
 use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -52,20 +54,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct TestLicenseMailer {
     fail_for_substr: Option<String>,
     sent: Mutex<Vec<(String, String)>>,
+    /// The template of the last email and what it was given.
+    last: Mutex<(String, Map<String, Value>)>,
 }
 
 impl TestLicenseMailer {
     fn ok() -> Self {
-        Self {
-            fail_for_substr: None,
-            sent: Mutex::new(Vec::new()),
-        }
+        Self::default()
     }
 
     fn failing_for(substr: &str) -> Self {
         Self {
             fail_for_substr: Some(substr.to_string()),
-            sent: Mutex::new(Vec::new()),
+            ..Self::default()
         }
     }
 }
@@ -77,7 +78,7 @@ impl BillingMailer for TestLicenseMailer {
         recipient: &str,
         _subject: &str,
         template: &str,
-        _vars: Map<String, Value>,
+        vars: Map<String, Value>,
         _project_id: Option<Uuid>,
     ) -> Result<(), String> {
         if let Some(ref needle) = self.fail_for_substr {
@@ -88,6 +89,7 @@ impl BillingMailer for TestLicenseMailer {
         self.sent
             .lock()
             .push((recipient.to_string(), template.to_string()));
+        *self.last.lock() = (template.to_string(), vars);
         Ok(())
     }
 }
@@ -168,6 +170,31 @@ async fn insert_license(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// Waits until `expected` emails with a new link to the page of `license_id` were sent, or not
+/// taken: they go after the answer.
+async fn wait_for_page_link_activities(
+    pool: &PgPool,
+    license_id: Uuid,
+    expected: i64,
+) -> TestResult {
+    for _ in 0..100 {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "EnterpriseLicenseActivity"
+               WHERE "enterpriseLicenseId" = $1 AND "activityType" = $2
+                 AND "deliveryStatus" <> 'Sending'"#,
+        )
+        .bind(license_id)
+        .bind(ACTIVITY_PAGE_LINK_EMAIL)
+        .fetch_one(pool)
+        .await?;
+        if count >= expected {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err(format!("timed out waiting for {expected} page-link email activities").into())
 }
 
 #[tokio::test]
@@ -490,6 +517,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         signing_key: None,
         rate_limiter: limiter.clone(),
         captcha: CaptchaVerifier::new(false, None),
+        request_origins: RequestOriginReader::default(),
     });
     assert!(format!("{client_state:?}").contains("PgLicenseApiState"));
     let client_app = build_pg_license_client_router(client_state.clone(), ids.auth());
@@ -918,6 +946,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: None,
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -993,6 +1022,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         signing_key: Some(kp.clone()),
         rate_limiter: limiter.clone(),
         captcha: CaptchaVerifier::new(false, None),
+        request_origins: RequestOriginReader::default(),
     });
     let server_app = build_pg_license_server_router(server_state.clone(), ids.auth());
 
@@ -1281,6 +1311,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: None,
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -1756,6 +1787,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: None,
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -1792,6 +1824,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: Some(kp.clone()),
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -1872,6 +1905,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: Some(kp),
             rate_limiter: tight_limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -1998,6 +2032,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             signing_key: None,
             rate_limiter: link_limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -2421,6 +2456,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
             signing_key: None,
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -2479,6 +2515,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
             signing_key: None,
             rate_limiter: limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -2679,6 +2716,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
         signing_key: Some(kp.clone()),
         rate_limiter: limiter.clone(),
         captcha: CaptchaVerifier::new(false, None),
+        request_origins: RequestOriginReader::default(),
     });
     let server_app = build_pg_license_server_router(server_state, ids.auth());
 
@@ -2778,28 +2816,6 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
 
     // Request-link with mailer OK, mailer FAIL, and no mailer (waiting deterministically for each
     // background email task so coverage sees every delivery branch without racing set_mailer).
-    async fn wait_for_page_link_activities(
-        pool: &PgPool,
-        license_id: Uuid,
-        expected: i64,
-    ) -> TestResult {
-        for _ in 0..100 {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "EnterpriseLicenseActivity"
-                   WHERE "enterpriseLicenseId" = $1 AND "activityType" = $2"#,
-            )
-            .bind(license_id)
-            .bind(ACTIVITY_PAGE_LINK_EMAIL)
-            .fetch_one(pool)
-            .await?;
-            if count >= expected {
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        Err(format!("timed out waiting for {expected} page-link email activities").into())
-    }
-
     let (st, _) = send(
         &server_app,
         "POST",
@@ -3054,6 +3070,7 @@ async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -
             signing_key: Some(kp.clone()),
             rate_limiter: limiter.clone(),
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3065,6 +3082,7 @@ async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -
             signing_key: None,
             rate_limiter: limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3164,6 +3182,7 @@ async fn a4_t5_08_portal_links_denied_when_all_contacts_removed() -> TestResult 
             signing_key: Some(Arc::new(kp)),
             rate_limiter: limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3237,6 +3256,7 @@ async fn a4_t5_09_active_instance_ids_return_row_id_and_validate_preserves_legac
             signing_key: Some(Arc::new(kp)),
             rate_limiter: limiter,
             captcha: CaptchaVerifier::new(false, None),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3412,6 +3432,7 @@ async fn a4_t5_13_request_link_enforces_captcha_and_dispatches_async() -> TestRe
             signing_key: Some(Arc::new(kp)),
             rate_limiter: limiter.clone(),
             captcha: captcha.clone(),
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3500,6 +3521,7 @@ async fn a4_t5_13_request_link_enforces_captcha_and_dispatches_async() -> TestRe
             signing_key: None,
             rate_limiter: limiter,
             captcha,
+            request_origins: RequestOriginReader::default(),
         }),
         ids.auth(),
     );
@@ -3516,5 +3538,91 @@ async fn a4_t5_13_request_link_enforces_captcha_and_dispatches_async() -> TestRe
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     captcha_srv.abort();
+    Ok(())
+}
+
+/// Anybody can ask for a link to a license's page with any address, so the email that brings it
+/// says when, from where and with which device it was asked for (#18327).
+#[tokio::test]
+async fn a_link_asked_for_on_the_license_page_says_who_asked() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let expires_at = Utc::now() + ChronoDuration::days(30);
+    let license = insert_license(&pool, "asked-key", "Acme", expires_at, Some(50)).await?;
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    let mailer = Arc::new(TestLicenseMailer::ok());
+    store.set_mailer(Some(mailer.clone()), "https://oneuptime.test/");
+    let env = EnvSource::from_pairs([
+        ("TRUSTED_GEO_COUNTRY_HEADER", "x-place-country"),
+        ("TRUSTED_GEO_CITY_HEADER", "x-place-city"),
+    ]);
+    let (_key, _key_id, ring) = make_keypair_and_ring()?;
+    let counted_in = Arc::new(LocalCacheBackend::new(64));
+    let state = PgLicenseApiState {
+        is_billing_enabled: true,
+        provider: Arc::new(LicenseProvider::new(store.clone(), ring)),
+        store,
+        signing_key: None,
+        rate_limiter: Arc::new(LicenseServerRateLimiter::new(counted_in, 60)),
+        captcha: CaptchaVerifier::new(false, None),
+        request_origins: RequestOriginReader::from_env(&env),
+    };
+    let app = build_pg_license_server_router(Arc::new(state), Identities::new().auth());
+    let browser = "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0";
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[
+            ("x-forwarded-for", "198.51.100.7"),
+            ("x-place-city", "Utrecht"),
+            ("x-place-country", "NL"),
+            ("user-agent", browser),
+        ],
+        Some(json!({ "email": "Buyer@Cloud.test" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    wait_for_page_link_activities(&pool, license, 1).await?;
+
+    let (template, vars) = mailer.last.lock().clone();
+    // Every variable the template reads has a value.
+    for name in [
+        "companyName",
+        "licensePageUrl",
+        "linkValidDays",
+        "requestedAt",
+        "requestIpAddress",
+        "requestLocation",
+        "requestDevice",
+    ] {
+        let value = vars.get(name).and_then(Value::as_str);
+        assert!(value.is_some_and(|value| !value.is_empty()), "{name}");
+    }
+    let email = render_email_template(&template, &Value::Object(vars))?;
+    for said in [
+        "license page for Acme.",
+        "https://oneuptime.test/accounts/enterprise-license/",
+        "The link works for 14 days.",
+        "Requested at:",
+        "198.51.100.7",
+        "Utrecht, NL",
+        "Firefox 127 on Linux",
+    ] {
+        assert!(email.contains(said), "the email does not say {said}");
+    }
+
+    // The license's history says who asked and how the email went.
+    let written: (Option<String>, Option<Value>, Option<String>) = sqlx::query_as(
+        r#"SELECT "actorEmail", recipients, "deliveryStatus" FROM "EnterpriseLicenseActivity"
+           WHERE "enterpriseLicenseId" = $1"#,
+    )
+    .bind(license)
+    .fetch_one(&pool)
+    .await?;
+    let buyer = "buyer@cloud.test".to_string();
+    let to = Some(json!([buyer]));
+    assert_eq!(written, (Some(buyer), to, Some(DELIVERY_SENT.to_string())));
     Ok(())
 }
