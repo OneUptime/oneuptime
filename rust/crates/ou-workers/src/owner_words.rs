@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 pub const PUSH_DATA_VAR: &str = "pushData";
 
 /// The email var that carries a browser push notification's replacement tag
-/// (`PushNotificationMessage.tag`).
+/// (`PushNotificationMessage.tag`): a browser puts it in the place of the last one with the same
+/// tag. A notice without a tag takes the place only of one of its own event type.
 pub const PUSH_TAG_VAR: &str = "pushTag";
 
 /// The email var that carries a browser push notification's icon URL
@@ -300,7 +301,7 @@ pub struct OwnerPush {
 }
 
 impl OwnerPush {
-    /// `createGenericNotification`: data `{type: "generic", url}`, tag `"OneUptime"`,
+    /// `createGenericNotification`: data `{type: "generic", url}`, no tag of its own,
     /// `requireInteraction: false`.
     pub fn generic(title: impl Into<String>, body: impl Into<String>, url: Option<&str>) -> Self {
         let url = url.filter(|url| !url.is_empty()).map(str::to_string);
@@ -312,7 +313,7 @@ impl OwnerPush {
             title: title.into(),
             body: body.into(),
             url,
-            tag: Some("OneUptime".to_string()),
+            tag: None,
             require_interaction: false,
             data,
         }
@@ -737,7 +738,7 @@ mod tests {
         let mut vars = Map::new();
         generic.carry_data_in(&mut vars);
         assert_eq!(vars[PUSH_DATA_VAR]["type"], "generic");
-        assert_eq!(vars[PUSH_TAG_VAR], "OneUptime");
+        assert!(!vars.contains_key(PUSH_TAG_VAR));
         assert_eq!(vars[PUSH_REQUIRE_INTERACTION_VAR], false);
         assert_eq!(push.tag.as_deref(), Some("incident-created"));
         assert!(push.require_interaction);

@@ -220,13 +220,16 @@ async fn server_alert_state(pool: &PgPool) -> Result<Value, sqlx::Error> {
 #[derive(Debug, Default)]
 struct KeptSenders {
     pushes: Mutex<Vec<String>>,
+    /// The tag of each push.
+    tags: Mutex<Vec<String>>,
     emails: Mutex<Vec<String>>,
 }
 
 #[async_trait]
 impl ServerAlertSenders for KeptSenders {
-    async fn push(&self, title: &str, _body: &str, _click_action: &str) -> bool {
+    async fn push(&self, title: &str, _body: &str, _click_action: &str, tag: &str) -> bool {
         self.pushes.lock().push(title.to_string());
+        self.tags.lock().push(tag.to_string());
         true
     }
 
@@ -246,7 +249,7 @@ struct DeadSenders;
 
 #[async_trait]
 impl ServerAlertSenders for DeadSenders {
-    async fn push(&self, _title: &str, _body: &str, _click_action: &str) -> bool {
+    async fn push(&self, _title: &str, _body: &str, _click_action: &str, _tag: &str) -> bool {
         false
     }
 
@@ -848,6 +851,8 @@ async fn email_that_stops_is_told_by_push_and_to_each_destination_and_again_when
         *senders.pushes.lock(),
         vec!["Email from status.example.com stopped working".to_string()]
     );
+    // In a browser, that it works again takes the place of this one: both are about email.
+    assert_eq!(*senders.tags.lock(), ["outage:email"]);
     assert!(senders.emails.lock().is_empty());
     let received = receiver.take();
     assert_eq!(received.len(), 1, "{received:?}");
@@ -887,6 +892,7 @@ async fn email_that_stops_is_told_by_push_and_to_each_destination_and_again_when
         *senders.pushes.lock(),
         vec!["Email from status.example.com works again".to_string()]
     );
+    assert_eq!(*senders.tags.lock(), ["outage:email"]);
     let received = receiver.take();
     assert_eq!(received.len(), 1, "{received:?}");
     assert_eq!(
@@ -1231,7 +1237,12 @@ async fn admins_are_not_told_by_push_while_push_is_turned_off() -> TestResult {
             .execute(&pool)
             .await?;
         let took = senders
-            .push("ClickHouse is down", "It does not answer.", "/admin/health")
+            .push(
+                "ClickHouse is down",
+                "It does not answer.",
+                "/admin/health",
+                "clickhouse",
+            )
             .await;
         told.push((took, relay.take().len()));
     }

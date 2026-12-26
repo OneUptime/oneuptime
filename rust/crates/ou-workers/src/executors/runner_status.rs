@@ -47,6 +47,7 @@ use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::owed_notices::{self, Notice, Telling};
+use crate::owner_words::PUSH_TAG_VAR;
 use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -557,6 +558,8 @@ async fn requests_to_owners(
         if is_owner {
             set("isOwner", "true".to_string());
         }
+        // That this Runner is back takes the place of its being offline, not of another Runner's.
+        set(PUSH_TAG_VAR, format!("runner-status-changed-{}", runner.id));
         SendUserNotificationRequest {
             project_id,
             user_id,

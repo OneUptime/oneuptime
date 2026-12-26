@@ -12,6 +12,7 @@ use crate::executors::owner_notifications::{
     start_telling_owner, DeliveryRowParams, OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
 use crate::queues::QueueName;
 use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
@@ -303,6 +304,7 @@ impl ProbeOwners {
         if self.own_the_probe {
             set("isOwner", "true".to_string());
         }
+        vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
 
         SendUserNotificationRequest {
             project_id,

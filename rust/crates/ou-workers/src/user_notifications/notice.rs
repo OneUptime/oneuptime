@@ -274,7 +274,12 @@ impl Notice {
             category_id: None,
             data: derive_push_entity_data(req, &self.about),
         };
-        let presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
+        let mut presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
+        // A browser puts a push in the place of the last one with the same tag: one kind of
+        // notice never in the place of another kind's.
+        if presentation.tag.is_none() {
+            presentation.tag = Some(req.event_type.clone());
+        }
         Some(
             self.dispatcher
                 .send_push_with_presentation(

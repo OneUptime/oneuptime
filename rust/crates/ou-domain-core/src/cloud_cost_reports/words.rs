@@ -591,7 +591,7 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::content::{
         AccountCurrency, CommitmentsSection, ReportSection, Saving, SavingsSection, Unallocated,
         UnusualDay,
@@ -678,7 +678,10 @@ mod tests {
     }
 
     /// A week's report with nothing but `budgets` to say, as `language` words it.
-    fn written(budgets: Vec<BudgetLine>, language: &str) -> ReportText {
+    pub(in crate::cloud_cost_reports) fn written(
+        budgets: Vec<BudgetLine>,
+        language: &str,
+    ) -> ReportText {
         let content = ReportContent {
             report_id: "rep-1".to_string(),
             report_name: "Weekly cloud costs".to_string(),

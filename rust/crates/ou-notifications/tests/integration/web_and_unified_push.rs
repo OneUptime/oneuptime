@@ -17,7 +17,7 @@ use base64::Engine as _;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::push_support::{
     send_push_to_device, DevicePushMessage, VapidKeyPair, DEFAULT_WEB_PUSH_BADGE,
-    DEFAULT_WEB_PUSH_ICON, DEFAULT_WEB_PUSH_TAG,
+    DEFAULT_WEB_PUSH_ICON,
 };
 use ou_notifications::{
     build_vapid_authorization, encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint,
@@ -813,7 +813,8 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
     assert!(default_web.accepted, "{default_web:?}");
     let web_body_1: Value =
         serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(1)?.body)?)?;
-    assert_eq!(web_body_1["tag"], DEFAULT_WEB_PUSH_TAG);
+    // A push without a tag takes no other's place but one with the same title.
+    assert_eq!(web_body_1["tag"], web_body_1["title"]);
     assert_eq!(web_body_1["icon"], DEFAULT_WEB_PUSH_ICON);
     assert_eq!(web_body_1["badge"], DEFAULT_WEB_PUSH_BADGE);
     assert_eq!(web_body_1["requireInteraction"], false);
@@ -881,7 +882,7 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
     assert!(default_up.accepted, "{default_up:?}");
     let up_body_3: Value =
         serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(3)?.body)?)?;
-    assert_eq!(up_body_3["tag"], DEFAULT_WEB_PUSH_TAG);
+    assert_eq!(up_body_3["tag"], up_body_3["title"]);
     assert_eq!(up_body_3["icon"], DEFAULT_WEB_PUSH_ICON);
     assert_eq!(up_body_3["badge"], DEFAULT_WEB_PUSH_BADGE);
     assert_eq!(up_body_3["requireInteraction"], false);

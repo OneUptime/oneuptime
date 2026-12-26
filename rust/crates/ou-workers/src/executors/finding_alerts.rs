@@ -51,6 +51,7 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use serde_json::{json, Map, Value};
+use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
@@ -58,7 +59,7 @@ use crate::cron::{HandlerError, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
 use crate::execution::JobDeadline;
 use crate::executors::health_record::{run_with_instance_health_lease, SERVER_ALERTS_LEASE};
 use crate::executors::server_alert_destinations::{
-    reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
+    outage_event_key, reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
     ServerAlertDestinationSender, SubjectEventMessage, TellDestinations,
     SERVER_ALERT_DESTINATIONS_STATE_KEY,
 };
@@ -71,7 +72,9 @@ use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
 };
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout};
+use crate::user_notifications::{
+    ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout, PushPresentation,
+};
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -1031,13 +1034,22 @@ fn findings_path(message: &FindingAlertMessage, is_enterprise_edition: bool) -> 
     }
 }
 
+/// The tag of a push about `items`: the same for every message about these findings, and for no
+/// other. A digest of their keys, as a push has little room.
+fn findings_tag(items: &[FindingAlertItem]) -> String {
+    let keys = BTreeSet::from_iter(items.iter().map(|item| item.finding_key.as_str()));
+    let digest = Sha256::digest(Vec::from_iter(keys).join("\n"));
+    format!("findings:{}", hex::encode(digest))
+}
+
 /// How a message to master admins is sent (`ServerAlertSenders`); the
 /// tests stand in for it.
 #[async_trait]
 pub trait ServerAlertSenders: Send + Sync {
     /// A push to every device a master admin signed in to the OneUptime app
-    /// on, opening `click_action`: whether any took it.
-    async fn push(&self, title: &str, body: &str, click_action: &str) -> bool;
+    /// on, opening `click_action`: whether any took it. A browser puts it in
+    /// the place of the last one with the same `tag`.
+    async fn push(&self, title: &str, body: &str, click_action: &str, tag: &str) -> bool;
     /// An SMS through the server's own SMS settings: whether it took it.
     async fn sms(&self, to: &str, text: &str) -> bool;
     /// An email through the server's own email settings: whether it took it.
@@ -1198,9 +1210,15 @@ pub async fn master_admin_device_counts(
 
 impl ServerSenders {
     /// A push to every device a master admin signed in to the OneUptime app
-    /// on, opening `click_action`: taken when any device took it; else what
-    /// the first that did not said.
-    pub async fn send_push(&self, title: &str, body: &str, click_action: &str) -> SendOutcome {
+    /// on, opening `click_action`, tagged `tag`: taken when any device took it;
+    /// else what the first that did not said.
+    pub async fn send_push(
+        &self,
+        title: &str,
+        body: &str,
+        click_action: &str,
+        tag: &str,
+    ) -> SendOutcome {
         let devices = match read_master_admin_devices(&self.pool).await {
             Ok(devices) => devices,
             Err(err) => {
@@ -1211,6 +1229,10 @@ impl ServerSenders {
         if devices.is_empty() {
             return SendOutcome::refused(NO_MASTER_ADMIN_DEVICE);
         }
+        let presentation = PushPresentation {
+            tag: Some(tag.to_string()),
+            ..PushPresentation::default()
+        };
         let mut took = false;
         let mut refused: Option<String> = None;
         for device in devices {
@@ -1237,11 +1259,12 @@ impl ServerSenders {
             };
             let outcome = self
                 .dispatcher
-                .send_push(
+                .send_push_with_presentation(
                     target,
                     Some(&device.device_type),
                     Some(&device.name),
                     &about,
+                    &presentation,
                 )
                 .await;
             if outcome.sent {
@@ -1290,8 +1313,8 @@ impl ServerSenders {
 
 #[async_trait]
 impl ServerAlertSenders for ServerSenders {
-    async fn push(&self, title: &str, body: &str, click_action: &str) -> bool {
-        self.send_push(title, body, click_action).await.took
+    async fn push(&self, title: &str, body: &str, click_action: &str, tag: &str) -> bool {
+        self.send_push(title, body, click_action, tag).await.took
     }
 
     async fn sms(&self, to: &str, text: &str) -> bool {
@@ -1506,6 +1529,7 @@ pub async fn tell_findings(
                             &title,
                             &body,
                             &findings_path(message, out.is_enterprise_edition),
+                            &findings_tag(&message.items),
                         )
                         .await
                 }
@@ -1605,7 +1629,9 @@ pub async fn tell_subjects(
         for channel in &message.channels {
             let took = match channel {
                 ServerAlertChannel::Push => {
-                    out.senders.push(&title, &body, HEALTH_OVERVIEW_PATH).await
+                    let tag = outage_event_key(message.subject);
+                    let push = out.senders.push(&title, &body, HEALTH_OVERVIEW_PATH, &tag);
+                    push.await
                 }
                 ServerAlertChannel::Sms => match settings.sms_number.as_deref() {
                     Some(number) => out.senders.sms(number, &body).await,
@@ -2450,7 +2476,7 @@ mod tests {
 
     #[async_trait]
     impl ServerAlertSenders for CountingSenders {
-        async fn push(&self, _title: &str, _body: &str, _click_action: &str) -> bool {
+        async fn push(&self, _title: &str, _body: &str, _action: &str, _tag: &str) -> bool {
             self.pushes.fetch_add(1, Ordering::SeqCst);
             self.allow
         }
@@ -2490,7 +2516,7 @@ mod tests {
         // 1. ServerSenders with no master-admin devices, then iOS + Android devices, SMS, Email.
         let senders = ServerSenders::new(&deps);
         assert!(format!("{senders:?}").contains("ServerSenders"));
-        let push_none = senders.send_push("T", "B", "/admin/health").await;
+        let push_none = senders.send_push("T", "B", "/admin/health", "a").await;
         assert!(!push_none.took);
 
         let admin_id = Uuid::new_v4();
@@ -2536,7 +2562,7 @@ mod tests {
             .await?;
         }
         // Without Expo mock or SMS/SMTP configured, all three fail cleanly and exercise ServerSenders.
-        assert!(!senders.push("Title", "Body", "/admin/health").await);
+        assert!(!senders.push("Title", "Body", "/admin/health", "a").await);
         assert!(!senders.sms("+15551234567", "Body").await);
         assert!(!senders.email("master@example.com", "Title", "Body").await);
         let admins = read_master_admins(&pool).await?;

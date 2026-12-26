@@ -183,7 +183,9 @@ pub async fn send_server_alert_test(
                 ),
             }
         } else {
-            senders.send_push(&title, &body, HEALTH_OVERVIEW_PATH).await
+            let tag = "server-alert-test";
+            let push = senders.send_push(&title, &body, HEALTH_OVERVIEW_PATH, tag);
+            push.await
         };
         results.push(ServerAlertTestResult::of(ServerAlertChannel::Push, outcome));
     }

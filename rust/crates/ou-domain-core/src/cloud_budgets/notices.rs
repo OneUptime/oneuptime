@@ -32,9 +32,6 @@ pub const NOTICE_EVENT_TYPE: &str =
 /// The email template a notice is written with.
 pub const NOTICE_EMAIL_TEMPLATE: &str = "CloudBudgetThresholdPassed.hbs";
 
-/// The tag a notice's push notification is sent with.
-pub const PUSH_TAG: &str = "cloud-budget-threshold";
-
 /// A run that stopped part way is taken up after this long.
 pub const RESUME_AFTER_MINUTES: i64 = 2;
 
