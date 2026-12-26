@@ -18,10 +18,12 @@ use ou_mcp::SharedToolReads;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::changes::change;
 use crate::harness::{
     insert, insert_row, iso, metric_point, record, TestResult, BILLING, CHECKOUT, PAYMENTS,
     PROJECT_A, PROJECT_B, STOREFRONT_LABEL, USER,
 };
+use crate::profiles::{profile, sample};
 use crate::shared_reads::{member, person, AnyResult, Server};
 use crate::telemetry::{log, span};
 
@@ -32,7 +34,7 @@ fn hours_ago(hours: i64) -> AnyResult<DateTime<Utc>> {
 }
 
 /// The window an answer says it covers, in its first line.
-fn window_of(told: &str) -> AnyResult<(DateTime<Utc>, DateTime<Utc>)> {
+pub(crate) fn window_of(told: &str) -> AnyResult<(DateTime<Utc>, DateTime<Utc>)> {
     let times: Vec<DateTime<Utc>> = told
         .lines()
         .next()
@@ -48,7 +50,7 @@ fn window_of(told: &str) -> AnyResult<(DateTime<Utc>, DateTime<Utc>)> {
 }
 
 /// What the field `name` of each row of an answer says, in the answer's order.
-fn fields<'a>(told: &'a str, name: &str) -> Vec<&'a str> {
+pub(crate) fn fields<'a>(told: &'a str, name: &str) -> Vec<&'a str> {
     let name = format!("{name}=");
     told.lines()
         .filter_map(|line| line.strip_prefix("- "))
@@ -153,15 +155,24 @@ async fn a_time_is_read_as_it_is_written_and_every_answer_says_which() -> TestRe
         assert_eq!(window_of(&told)?, window, "{arguments}: {told}");
     }
 
-    let metric = json!({ "metricName": "cart.size" });
+    let owner = person(vec![UserPermission::allow("ProjectOwner")]);
     for (tool, arguments, hours) in [
         ("search_logs", json!({}), 1),
         ("log_histogram", json!({}), 24),
-        ("query_metrics", metric.clone(), 24),
+        ("query_metrics", json!({ "metricName": "cart.size" }), 24),
         ("query_traces", json!({}), 24),
+        ("get_profile_hotspots", json!({}), 1),
+        (
+            "get_profile_function",
+            json!({ "functionName": "total" }),
+            1,
+        ),
+        ("search_security_events", json!({}), 24),
+        ("security_event_summary", json!({}), 24),
+        ("recent_changes", json!({}), 24),
     ] {
         // Without a time: up to now.
-        let told = server.told(&member(), tool, arguments.clone()).await?;
+        let told = server.told(&owner, tool, arguments.clone()).await?;
         let (start, end) = window_of(&told)?;
         assert_eq!(end - start, Duration::hours(hours), "{tool}: {told}");
         assert!(Utc::now() - end < Duration::minutes(5), "{tool}: {told}");
@@ -189,7 +200,7 @@ async fn a_time_is_read_as_it_is_written_and_every_answer_says_which() -> TestRe
                     arguments[key] = json!(time);
                 }
             }
-            let refused = server.answer(&member(), tool, arguments).await?;
+            let refused = server.answer(&owner, tool, arguments).await?;
             assert_eq!(refused.err().as_deref(), Some(wanted), "{tool}");
         }
     }
@@ -606,6 +617,16 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
         metric_point(project, service, "up", at, 1.0, json!({ "who": name }))
     });
     insert(&client, "MetricItemV3", &points).await?;
+    let changes = services
+        .map(|(project, service, name)| change(project, Some(service), at, name, json!({})));
+    insert(&client, "ChangeEventV1", &changes).await?;
+    let samples = services.map(|(project, service, name)| {
+        let frame = format!("{name}@src/{name}.ts:1");
+        sample(project, service, at, &[&frame])
+    });
+    insert(&client, "ProfileSampleItemV3", &samples).await?;
+    let profiles = services.map(|(project, service, _)| profile(project, service, at, 1));
+    insert(&client, "ProfileItemV3", &profiles).await?;
     server.clickhouse = Some(client);
 
     let everything = InteractionProps {
@@ -675,6 +696,15 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
         let arguments = json!({ "metricName": "up", "groupBy": ["who"] });
         let told = read("query_metrics", arguments).await?;
         assert_eq!(found(told, "series"), wanted, "{who}: metrics");
+        let told = read("get_profile_hotspots", json!({})).await?;
+        assert_eq!(found(told, "function"), wanted, "{who}: profiles");
+        // A change is told with its service's name.
+        let told = read("recent_changes", json!({})).await?;
+        let named: Vec<String> = wanted
+            .iter()
+            .map(|name| format!("{name}: {name}"))
+            .collect();
+        assert_eq!(found(told, "detail"), named, "{who}: changes");
         // Another project's service is nothing, whoever asks for it by its id.
         for (tool, arguments, field) in [
             ("search_logs", json!({ "serviceId": BILLING }), "body"),
@@ -685,6 +715,12 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
                 json!({ "metricName": "up", "entityId": BILLING }),
                 "timestamp",
             ),
+            (
+                "get_profile_hotspots",
+                json!({ "serviceId": BILLING }),
+                "function",
+            ),
+            ("recent_changes", json!({ "serviceId": BILLING }), "detail"),
         ] {
             let told = read(tool, arguments).await?;
             assert_eq!(fields(&told, field).len(), 0, "{who}, {tool}: {told}");
@@ -700,6 +736,9 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
         ("get_trace", json!({ "traceId": trace })),
         ("query_metrics", json!({ "metricName": "up" })),
         ("top_exceptions", json!({})),
+        ("get_profile_hotspots", json!({})),
+        ("recent_changes", json!({})),
+        ("security_event_summary", json!({})),
     ] {
         let refused = server.answer(&incidents, tool, arguments).await??;
         assert!(!refused.success, "{tool}: {refused:?}");

@@ -18,6 +18,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::ToolExecutionOutcome;
+use crate::code_host_commits::CodeHostCommits;
 
 /// What a server that installed no reader answers.
 pub const NOT_READ_HERE: &str =
@@ -33,6 +34,8 @@ pub struct SharedRead<'a> {
     pub pool: &'a PgPool,
     /// The telemetry's own store; none where none is configured.
     pub clickhouse: Option<&'a ClickHouseClient>,
+    /// What a change's commits are read through; none on a server that reads no repository.
+    pub code_commits: Option<&'a CodeHostCommits>,
     /// The project the read is held to, whoever reads.
     pub project_id: Uuid,
     /// The person who asks, or OneUptime in a run of its own.

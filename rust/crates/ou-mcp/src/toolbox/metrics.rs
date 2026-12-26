@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_sandbox::js::value::number_to_js_string;
-use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 
 use super::args::{iso, Args, TimeRange};
@@ -50,9 +49,6 @@ pub(super) async fn aggregate(
     window: TimeRange,
     more: Value,
 ) -> Result<Value, ToolError> {
-    let crud_path = find_ch_table("MetricItemV3")
-        .and_then(|table| table.crud_api_path)
-        .ok_or_else(|| ToolError::bad_data("Metrics cannot be read."))?;
     let mut aggregate_by = json!({
         "aggregateColumnName": "value",
         "aggregationTimestampColumnName": "time",
@@ -66,11 +62,7 @@ pub(super) async fn aggregate(
     if let (Some(request), Value::Object(more)) = (aggregate_by.as_object_mut(), more) {
         request.extend(more);
     }
-    read.post(
-        &format!("/api{crud_path}/aggregate"),
-        json!({ "aggregateBy": aggregate_by }),
-    )
-    .await
+    read.aggregate("MetricItemV3", aggregate_by).await
 }
 
 /// `query_metrics`: one metric over time, aggregated.

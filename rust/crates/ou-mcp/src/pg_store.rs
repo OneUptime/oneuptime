@@ -242,6 +242,10 @@ impl PgMcpBackend {
             auth: self.auth_resolver.as_deref(),
             api: self.api_client.as_deref(),
             analytics: self.analytics.as_deref(),
+            pool: self
+                .analytics
+                .as_deref()
+                .and_then(AnalyticsApiState::pg_pool),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             code_commits: self.code_commits.as_deref(),

@@ -1,6 +1,5 @@
-//! Real ClickHouse handlers for SIEM security events (`search_security_events`,
-//! `security_event_summary`, `security_entity_activity`) and hour-of-week metric baseline
-//! anomaly detection (`baseline_anomaly`) (`#16084`).
+//! What some users, hosts or addresses did (`security_entity_activity`), and whether a metric is
+//! as it usually is at this hour of the week (`baseline_anomaly`) (`#16084`).
 
 use super::rollback_and_code_writes::parse_ch_timestamp;
 use super::*;
@@ -82,144 +81,9 @@ impl PgClickHouseToolExecutor {
     // SIEM Security Events Handlers
     // ========================================================================
 
-    /// Real ClickHouse handlers for `search_security_events`, `security_event_summary`, and
-    /// `security_entity_activity` honoring every filter parameter (`#16084`).
-    pub(super) async fn tool_ch_security_events(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        match tool_name {
-            "search_security_events" => self.tool_search_security_events(args).await,
-            "security_event_summary" => self.tool_security_event_summary(args).await,
-            "security_entity_activity" => self.tool_security_entity_activity(args).await,
-            other => Err(format!("Unknown security event tool '{other}'.")),
-        }
-    }
-
-    async fn tool_search_security_events(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 25, 50);
-        let (start, end) = ch_time_window(args, 24 * 60);
-        let mut conds = vec![
-            format!("time >= parseDateTime64BestEffort('{}')", ch_escape(&start)),
-            format!("time <= parseDateTime64BestEffort('{}')", ch_escape(&end)),
-        ];
-
-        let severities = parse_string_list_or_single(args, "severityNames", "severity");
-        if !severities.is_empty() {
-            let list: Vec<String> = severities
-                .iter()
-                .map(|s| format!("'{}'", ch_escape(s)))
-                .collect();
-            conds.push(format!("severityName IN ({})", list.join(", ")));
-        }
-        let classes = parse_string_list_or_single(args, "classNames", "className");
-        if !classes.is_empty() {
-            let list: Vec<String> = classes
-                .iter()
-                .map(|s| format!("'{}'", ch_escape(s)))
-                .collect();
-            conds.push(format!("className IN ({})", list.join(", ")));
-        }
-        if let Some(msg) = arg_str(args, "messageSearchText").or_else(|| arg_str(args, "query")) {
-            conds.push(format!(
-                "positionCaseInsensitive(message, '{}') > 0",
-                ch_escape(msg)
-            ));
-        }
-        if let Some(user) = arg_str(args, "principalUser").or_else(|| arg_str(args, "user")) {
-            conds.push(format!("principalUser = '{}'", ch_escape(user)));
-        }
-        if let Some(host) = arg_str(args, "principalHost").or_else(|| arg_str(args, "host")) {
-            conds.push(format!("principalHost = '{}'", ch_escape(host)));
-        }
-        if let Some(ip) = arg_str(args, "principalIp").or_else(|| arg_str(args, "ip")) {
-            conds.push(format!("principalIp = '{}'", ch_escape(ip)));
-        }
-        if let Some(obs) = arg_str(args, "observable").or_else(|| arg_str(args, "entity")) {
-            let esc = ch_escape(obs);
-            conds.push(format!(
-                "(has(observables, '{esc}') OR principalUser = '{esc}' OR principalHost = '{esc}' OR principalIp = '{esc}' OR targetUser = '{esc}' OR targetHost = '{esc}' OR targetIp = '{esc}')"
-            ));
-        }
-        if let Some(proc_name) = arg_str(args, "processName") {
-            let esc = ch_escape(proc_name);
-            conds.push(format!(
-                "(positionCaseInsensitive(processName, '{esc}') > 0 OR positionCaseInsensitive(principalProcess, '{esc}') > 0)"
-            ));
-        }
-        if let Some(cmd) = arg_str(args, "commandLineSearchText") {
-            conds.push(format!(
-                "positionCaseInsensitive(processCommandLine, '{}') > 0",
-                ch_escape(cmd)
-            ));
-        }
-
-        let query = ChSelectQuery::new(
-            "time, severityName, className, activityName, statusName, message, \
-             principalUser, principalHost, principalIp, principalProcess, \
-             processName, processPath, processCommandLine, \
-             parentProcessName, targetUser, targetHost, targetIp, targetPort, targetResource, \
-             vendorName, ruleName, mitreTechniques, traceId, requestOutcome",
-            "SecurityEventItemV1",
-            conds,
-            format!("ORDER BY time DESC LIMIT {limit}"),
-        );
-        let rows = self.run_ch_select(&query).await?;
-        let n = rows.len();
-        Ok(json_outcome(json!({ "events": rows, "count": n }), n))
-    }
-
-    async fn tool_security_event_summary(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 50, 200);
-        let (start, end) = ch_time_window(args, 24 * 60);
-        let mut conds = vec![
-            format!("time >= parseDateTime64BestEffort('{}')", ch_escape(&start)),
-            format!("time <= parseDateTime64BestEffort('{}')", ch_escape(&end)),
-        ];
-        if let Some(obs) = arg_str(args, "observable").or_else(|| arg_str(args, "entity")) {
-            let esc = ch_escape(obs);
-            conds.push(format!(
-                "(has(observables, '{esc}') OR principalUser = '{esc}' OR principalHost = '{esc}' OR principalIp = '{esc}' OR targetUser = '{esc}' OR targetHost = '{esc}' OR targetIp = '{esc}')"
-            ));
-        }
-        let severities = parse_string_list_or_single(args, "severityNames", "severity");
-        if !severities.is_empty() {
-            let list: Vec<String> = severities
-                .iter()
-                .map(|s| format!("'{}'", ch_escape(s)))
-                .collect();
-            conds.push(format!("severityName IN ({})", list.join(", ")));
-        }
-        let classes = parse_string_list_or_single(args, "classNames", "className");
-        if !classes.is_empty() {
-            let list: Vec<String> = classes
-                .iter()
-                .map(|s| format!("'{}'", ch_escape(s)))
-                .collect();
-            conds.push(format!("className IN ({})", list.join(", ")));
-        }
-        let query = ChSelectQuery::new(
-            "className, severityName, count() AS count",
-            "SecurityEventItemV1",
-            conds,
-            format!("GROUP BY className, severityName ORDER BY count DESC LIMIT {limit}"),
-        );
-        let rows = self.run_ch_select(&query).await?;
-        let n = rows.len();
-        Ok(json_outcome(
-            json!({ "events": rows, "summary": rows, "count": n }),
-            n,
-        ))
-    }
-
-    async fn tool_security_entity_activity(
+    /// What each of the users, hosts and addresses named did in the last hours
+    /// (`security_entity_activity`).
+    pub(super) async fn tool_security_entity_activity(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {

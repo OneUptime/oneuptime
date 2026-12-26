@@ -703,10 +703,13 @@ impl Scoped {
         let mut query = Map::from_iter([("time".to_owned(), between(window.start, window.end))]);
         let attributes = self.attributes_with(attributes)?;
         if self.is_by_resource {
+            let pool = read.pool.ok_or_else(|| {
+                ToolError::bad_data("This server has no telemetry store to read. Nothing was read.")
+            })?;
             let scopes = resolve_resource_entity_scopes(
                 Some(&self.selection()),
                 None,
-                read.analytics()?.pg_pool(),
+                Some(pool),
                 Some(read.project_id()),
             )
             .await;

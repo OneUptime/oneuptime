@@ -650,7 +650,7 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ("list_code_repositories", json!({})),
         ("find_workflow_components", json!({ "query": "webhook" })),
         ("check_workflow_draft", json!({ "nodes": [], "edges": [] })),
-        ("recent_changes", json!({ "timeRangeMinutes": 60 })),
+        ("recent_changes", json!({})),
         ("search_logs", json!({ "bodySearchText": "deadlock" })),
     ];
 
@@ -1704,6 +1704,20 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         .is_err());
 
     // Execute remaining CH read tools against live CH (even with empty/seeded tables)
+    let shop: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier")
+           VALUES (1, $1, 'Shop', 'shop', 'shop') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let docker_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost" (version, "projectId", name, slug, "hostIdentifier")
+           VALUES (1, $1, 'app-1', 'app-1', 'app-1') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
     for (tool, a) in [
         ("log_histogram", json!({})),
         ("query_metrics", json!({ "metricName": "http.duration" })),
@@ -1713,10 +1727,16 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
             "get_trace",
             json!({ "traceId": "0123456789abcdef0123456789abcdef" }),
         ),
-        ("query_rum_web_vitals", json!({ "timeRangeMinutes": 60 })),
-        ("query_containers", json!({ "timeRangeMinutes": 60 })),
+        (
+            "query_rum_web_vitals",
+            json!({ "rumApplicationId": shop.to_string() }),
+        ),
+        (
+            "query_containers",
+            json!({ "resourceType": "DockerHost", "resourceId": docker_host.to_string() }),
+        ),
         ("query_feature_flag_impact", json!({ "flagKey": "new-ui" })),
-        ("get_profile_hotspots", json!({ "timeRangeMinutes": 60 })),
+        ("get_profile_hotspots", json!({})),
         ("compare_profiles", json!({ "windowMinutes": 30 })),
         (
             "get_profile_function",
@@ -1724,9 +1744,9 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ),
         (
             "search_security_events",
-            json!({ "timeRangeMinutes": 60, "severity": "High" }),
+            json!({ "severityNames": ["High"] }),
         ),
-        ("security_event_summary", json!({ "timeRangeMinutes": 60 })),
+        ("security_event_summary", json!({})),
         (
             "security_entity_activity",
             json!({ "values": ["198.51.100.1"], "timeRangeMinutes": 60 }),
@@ -1747,12 +1767,13 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
 }
 
 // ============================================================================
-// Test 3: resource_telemetry.rs — All 16 RESOURCE_KINDS + viewer + validation
+// Test 3: query_resource_telemetry: all 16 kinds + viewer + validation
 // ============================================================================
 
 #[tokio::test]
 async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let (ch_db, ch) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3", "LogItemV3", "SpanItemV3"])
             .await?
@@ -2028,7 +2049,6 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                     "resourceType": kind,
                     "resourceId": rid.to_string(),
                     "signal": "metrics",
-                    "timeRangeMinutes": 60,
                 })),
             )
             .await
@@ -2055,7 +2075,6 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                     "resourceType": kind,
                     "resourceId": rid.to_string(),
                     "signal": sig,
-                    "timeRangeMinutes": 60,
                 })),
             )
             .await
@@ -2075,12 +2094,18 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                 "metricName": "system.disk.io",
                 "mode": "trend",
                 "groupBy": ["device"],
-                "timeRangeMinutes": 60,
             })),
         )
         .await?;
     assert!(grouped.success);
-    assert!(grouped.text.contains("nvme"));
+    // Ten of the twelve, the highest first, and the model is told that there are more.
+    let series = grouped.text.matches("series=device=nvme").count();
+    assert_eq!(series, 10, "{}", grouped.text);
+    assert!(
+        grouped.text.contains("device=nvme11n1") && !grouped.text.contains("device=nvme0n1"),
+        "{}",
+        grouped.text
+    );
 
     let attr_typed = exec
         .execute_observability_tool(
@@ -2093,7 +2118,6 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                 "metricName": "system.disk.io",
                 "mode": "summary",
                 "attributes": { "flag": true, "rank": 1 },
-                "timeRangeMinutes": 60,
             })),
         )
         .await?;
@@ -2109,11 +2133,14 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                 "signal": "metrics",
                 "metricName": "azure_incomingmessages_total",
                 "mode": "summary",
-                "timeRangeMinutes": 60,
             })),
         )
         .await?;
-    assert!(az_sum.success);
+    assert!(
+        az_sum.text.contains("value=55 | observationCount=1") && az_sum.text.contains("Metric Sum"),
+        "{}",
+        az_sum.text
+    );
 
     // CloudEnvironment with cloudPlatform/account/region + 30-day trend (Interval::Day calendar_note)
     let env_trend = exec
@@ -2126,40 +2153,100 @@ async fn resource_telemetry_all_16_kinds_and_validation_edges_live_pg_ch() -> Te
                 "signal": "metrics",
                 "metricName": "system.cpu.utilization",
                 "mode": "trend",
-                "aggregation": "P95",
-                "timeRangeMinutes": 43200,
+                "aggregationType": "P95",
+                "startTime": (now - ChronoDuration::days(30)).to_rfc3339(),
             })),
         )
         .await?;
-    assert!(env_trend.success);
+    assert!(
+        env_trend.text.contains("Metric P95; trend.")
+            && env_trend.text.contains("Each 1-day bucket is a UTC day"),
+        "{}",
+        env_trend.text
+    );
 
-    // Every validation & error path in resource_telemetry.rs
+    // What cannot be read is refused with what to send in its place.
     let long_key = "k".repeat(260);
     let long_val = "v".repeat(1030);
     let mut too_many = Map::new();
     for i in 0..11 {
         too_many.insert(format!("k{i}"), json!("v"));
     }
-    for bad in [
-        json!({ "resourceType": "BogusKind", "resourceId": host_id.to_string() }),
-        json!({ "resourceType": "Host", "resourceId": "not-a-uuid" }),
-        json!({ "resourceType": "Host", "resourceId": Uuid::new_v4().to_string() }),
-        json!({ "resourceType": "CloudResource", "resourceId": cloud_env_no_plat.to_string() }),
-        json!({ "resourceType": "CloudResource", "resourceId": cloud_disc_no_attrs.to_string() }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "signal": "bogus" }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "mode": "bogus" }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "aggregation": "bogus" }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "attributes": "not-object" }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "attributes": { long_key: "x" } }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "attributes": { "k": [1, 2] } }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "attributes": { "k": long_val } }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "attributes": Value::Object(too_many) }),
-        json!({ "resourceType": "Host", "resourceId": host_id.to_string(), "groupBy": ["a", "b", "c", "d"] }),
+    let host = host_id.to_string();
+    let of_the_host = |more: Value| {
+        let mut asked = args(json!({
+            "resourceType": "Host",
+            "resourceId": host,
+            "signal": "metrics",
+        }));
+        asked.extend(args(more));
+        asked
+    };
+    for (bad, wanted) in [
+        (
+            json!({ "resourceType": "BogusKind" }),
+            "resourceType must be one of Host, DockerHost, PodmanHost,",
+        ),
+        (
+            json!({ "resourceId": "not-a-uuid" }),
+            "resourceId must be a valid OneUptime UUID.",
+        ),
+        (
+            json!({ "resourceId": Uuid::new_v4().to_string() }),
+            "Resource not found or you do not have access to it.",
+        ),
+        (
+            json!({ "resourceType": "CloudResource", "resourceId": cloud_env_no_plat.to_string() }),
+            "This cloud environment has no cloud platform identity yet;",
+        ),
+        (
+            json!({ "resourceType": "CloudResource", "resourceId": cloud_disc_no_attrs.to_string() }),
+            "This cloud resource has no recorded metric attributes yet;",
+        ),
+        (
+            json!({ "signal": "bogus" }),
+            "signal must be metrics, logs or traces.",
+        ),
+        (json!({ "mode": "bogus" }), "mode must be trend or summary."),
+        (
+            json!({ "aggregationType": "bogus" }),
+            "Invalid aggregationType.",
+        ),
+        (
+            json!({ "attributes": "not-object" }),
+            "attributes must be an object of attribute keys and values",
+        ),
+        (
+            json!({ "attributes": { long_key: "x" } }),
+            "is longer than 256 characters.",
+        ),
+        (
+            json!({ "attributes": { "k": [1, 2] } }),
+            "The value of attribute \"k\" must be a string, a number or a boolean.",
+        ),
+        (
+            json!({ "attributes": { "k": long_val } }),
+            "The value of attribute \"k\" is longer than 1024 characters.",
+        ),
+        (
+            json!({ "attributes": Value::Object(too_many) }),
+            "At most 10 attribute filters are supported; 11 were given.",
+        ),
+        (
+            json!({ "groupBy": ["a", "b", "c", "d"] }),
+            "groupBy takes at most 3 attribute keys; 4 were given.",
+        ),
+        (
+            json!({ "groupBy": ["device"] }),
+            "groupBy needs a metricName.",
+        ),
     ] {
-        assert!(exec
-            .execute_observability_tool(&pstr, "query_resource_telemetry", &args(bad))
+        let error = exec
+            .execute_observability_tool(&pstr, "query_resource_telemetry", &of_the_host(bad))
             .await
-            .is_err());
+            .err()
+            .ok_or_else(|| format!("expected: {wanted}"))?;
+        assert!(error.contains(wanted), "{error}");
     }
 
     Ok(())
