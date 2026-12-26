@@ -591,6 +591,47 @@ fn live_in_chats(base_url: &str, signing_key: &str) -> LiveIntegrationBackend {
         .with_ssrf_policy(permissive_ssrf)
 }
 
+// #19373: each chat is asked at once, and has the run's time to itself.
+#[tokio::test]
+async fn a_chat_that_does_not_answer_keeps_nobody_else_from_being_asked(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base_url = chats(&AskedOfChats::default()).await?;
+    let silent = Router::new().fallback(std::future::pending::<StatusCode>);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack = SlackClient::new(format!("http://{}", listener.local_addr()?), false);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, silent).await;
+    });
+    let live = live_in_chats(&base_url, "a-signing-key").with_slack_client(Arc::new(slack));
+
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    engine.integration_backend = Arc::new(live);
+    let mut asks = approval_workflow(true);
+    asks.graph.nodes[1].arguments.insert(
+        "notify-channels".to_owned(),
+        json!("slack:C0SILENT01, slack:C0SILENT02, mattermost:#oncall"),
+    );
+    store.upsert_workflow(asks);
+
+    let request = ExecuteWorkflowRequest {
+        timeout_ms: Some(5_000),
+        ..start(false)
+    };
+    let waiting = engine.execute(request).await?;
+    let logs = &waiting.logs;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting, "{logs}");
+    let approval_id = format!("{}:appr", waiting.id);
+    let record = engine.approval_store.get(PROJECT, &approval_id).await?;
+    let asked = record.and_then(|record| record.notified_channels);
+    assert_eq!(asked, Some(vec!["mattermost:#oncall".to_owned()]));
+    let away = "Slack did not answer before the run's time was up. The message may have been sent all the same.";
+    let said = format!("Approval notifications: 1 delivered, 2 failed (slack:C0SILENT01: {away}; slack:C0SILENT02: {away}).");
+    assert!(logs.contains(&said), "{logs}");
+    Ok(())
+}
+
 /// Regression test for #16602 (`R3-T7-05`): `LiveIntegrationBackend` must implement
 /// `"request-approval-notify"` so `RequestApproval`'s `notify-channels` delivers real Slack,
 /// Microsoft Teams, Mattermost, and Email approval notifications instead of returning

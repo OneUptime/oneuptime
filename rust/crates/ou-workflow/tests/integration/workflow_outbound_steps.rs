@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod connected_chats;
 mod long_messages;
 mod message_settings;
 

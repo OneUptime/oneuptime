@@ -30,16 +30,19 @@ pub(crate) use self::messages::{redraw_messages, NOTIFY, UPDATE};
 #[cfg(any(test, feature = "testkit"))]
 use crate::approval_storage::InMemoryApprovalStorage;
 use crate::approval_storage::{ApprovalStorage, StoredApproval};
+use crate::chat_webhook::sent_in_time;
 use crate::components::{ComponentRunContext, ComponentRunOutcome, IntegrationBackend};
 use crate::js;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures::future::join_all;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 const DEFAULT_TIMEOUT_MINUTES: f64 = 60.0;
 const MIN_TIMEOUT_MINUTES: f64 = 1.0;
@@ -615,6 +618,8 @@ pub(crate) struct ApprovalStep<'a> {
     pub(crate) node_id: &'a str,
     pub(crate) is_resume: bool,
     pub(crate) now: DateTime<Utc>,
+    /// What the run has left.
+    pub(crate) time_left: Duration,
     pub(crate) store: &'a ApprovalStore,
     pub(crate) notifier: &'a dyn IntegrationBackend,
     /// Has the messages of a request say how it stands.
@@ -635,6 +640,7 @@ pub(crate) async fn run_request_approval(
         node_id: ctx.node_id,
         is_resume: ctx.is_resume,
         now: to_millis(ctx.now),
+        time_left: Duration::from_millis(ctx.remaining_workflow_ms),
         store,
         notifier: backend.as_ref(),
         redraw: &|record| redraw_messages(store, backend, record),
@@ -1033,6 +1039,16 @@ impl NotifyTarget {
     fn raw(&self) -> String {
         format!("{}:{}", self.kind, self.target)
     }
+
+    /// What answers when somebody is asked there.
+    fn system(&self) -> &'static str {
+        match self.kind {
+            "slack" => "Slack",
+            "teams" => "Microsoft Teams",
+            "mattermost" => "Mattermost",
+            _ => "The mail server",
+        }
+    }
 }
 
 /// One email address (`Email.isValid`).
@@ -1116,7 +1132,25 @@ fn parse_notify_targets(raw: &Value) -> Vec<NotifyTarget> {
     targets
 }
 
-/// `notifyChannels`, then `updateNotifiedChannels` and the step's log of it.
+/// Asks for the decision in one place, while the run has the time for it.
+async fn ask(
+    target: &NotifyTarget,
+    record: &ApprovalRecord,
+    step: &ApprovalStep<'_>,
+) -> Result<Value, String> {
+    if target.kind == "email" && !is_email(&target.target) {
+        return Err(format!("Invalid email address \"{}\".", target.target));
+    }
+    let card = ApprovalStore::build_interactive_card(record, target.kind, &target.target);
+    let card = card.as_object().cloned().unwrap_or_default();
+    let notifier = step.notifier;
+    let asking = notifier.execute_integration(NOTIFY, step.project_id, &card);
+    let asked = sent_in_time(target.system(), Some(step.time_left), asking).await;
+    asked.map_err(|error| error.to_string())
+}
+
+/// `notifyChannels`, all of them at the same time, then `updateNotifiedChannels` and the step's
+/// log of it.
 async fn notify(
     raw: &Value,
     record: &mut ApprovalRecord,
@@ -1126,18 +1160,12 @@ async fn notify(
     let mut delivered: Vec<String> = Vec::new();
     let mut messages: Vec<ApprovalMessage> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    for target in parse_notify_targets(raw) {
-        let card = ApprovalStore::build_interactive_card(record, target.kind, &target.target);
-        let sent = if target.kind == "email" && !is_email(&target.target) {
-            Err(format!("Invalid email address \"{}\".", target.target))
-        } else {
-            let card = card.as_object().cloned().unwrap_or_default();
-            step.notifier
-                .execute_integration(NOTIFY, step.project_id, &card)
-                .await
-                .map_err(|err| err.to_string())
-        };
-        match sent {
+    let targets = parse_notify_targets(raw);
+    let request: &ApprovalRecord = record;
+    let asking = targets.iter().map(|target| ask(target, request, step));
+    let asked = join_all(asking).await;
+    for (target, asked) in targets.iter().zip(asked) {
+        match asked {
             Ok(answer) => {
                 delivered.push(target.raw());
                 messages.extend(ApprovalMessage::sent(&answer));
@@ -1268,6 +1296,7 @@ mod tests {
             node_id,
             is_resume: resumed,
             now: at(ms),
+            time_left: Duration::from_secs(120),
             store,
             notifier,
             redraw: &|record| notifier.redrawn.lock().push(record.status),
