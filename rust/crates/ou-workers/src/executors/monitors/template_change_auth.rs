@@ -28,6 +28,20 @@ pub(super) const MONITOR_UNREACHABLE_MESSAGE: &str =
 const PROJECT_UNREACHABLE_MESSAGE: &str =
     "This project is no longer available, so the change was stopped. What it changed is kept.";
 
+/// Why a monitor was not changed when the reason is the database's, whose words are for the log.
+const MONITOR_NOT_CHANGED_MESSAGE: &str = "The monitor could not be changed. Try again, or ask a Project Admin to check the server's logs.";
+
+/// Why a change does not go on as the person who asked for it.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CannotAct {
+    /// They may not, or not any more: in words for them.
+    #[error("{0}")]
+    Refused(&'static str),
+    /// What they may do could not be read, so the change goes on later.
+    #[error(transparent)]
+    NotRead(#[from] HandlerError),
+}
+
 type TeamPermissionRow = (
     String,
     Option<bool>,
@@ -58,7 +72,7 @@ impl TemplateChangeActor {
         project_id: Uuid,
         created_by_user_id: Option<Uuid>,
         alert_policy_id: Option<Uuid>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, CannotAct> {
         if alert_policy_id.is_some() {
             let mut props = InteractionProps::root();
             props.tenant_id = Some(project_id.to_string());
@@ -71,7 +85,7 @@ impl TemplateChangeActor {
             });
         }
         let Some(uid) = created_by_user_id else {
-            return Err(ACTOR_GONE_MESSAGE.to_string());
+            return Err(CannotAct::Refused(ACTOR_GONE_MESSAGE));
         };
         let props = load_and_verify_user_props(deps, uid, project_id).await?;
         Ok(Self {
@@ -89,14 +103,14 @@ impl TemplateChangeActor {
 
     /// Periodically refreshes live membership and permissions so revocation mid-run
     /// halts the rollout within `PERMISSION_REFRESH_INTERVAL` (30s).
-    pub(super) async fn refresh_if_due(&mut self, deps: &ExecutorDeps) -> Result<(), String> {
+    pub(super) async fn refresh_if_due(&mut self, deps: &ExecutorDeps) -> Result<(), CannotAct> {
         if self.alert_policy_id.is_some()
             || self.refreshed_at.elapsed() < PERMISSION_REFRESH_INTERVAL
         {
             return Ok(());
         }
         let Some(uid) = self.user_id else {
-            return Err(ACTOR_GONE_MESSAGE.to_string());
+            return Err(CannotAct::Refused(ACTOR_GONE_MESSAGE));
         };
         self.props = load_and_verify_user_props(deps, uid, self.project_id).await?;
         self.refreshed_at = Instant::now();
@@ -135,16 +149,16 @@ async fn load_and_verify_user_props(
     deps: &ExecutorDeps,
     user_id: Uuid,
     project_id: Uuid,
-) -> Result<InteractionProps, String> {
+) -> Result<InteractionProps, CannotAct> {
     let user_row = sqlx::query(
         r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(user_id)
     .fetch_optional(&deps.pool)
     .await
-    .map_err(|err| format!("Could not read user account: {err}"))?;
+    .map_err(failed)?;
     let Some(user_row) = user_row else {
-        return Err(ACTOR_GONE_MESSAGE.to_string());
+        return Err(CannotAct::Refused(ACTOR_GONE_MESSAGE));
     };
     let is_master_admin: bool = user_row
         .try_get::<Option<bool>, _>("isMasterAdmin")
@@ -161,9 +175,9 @@ async fn load_and_verify_user_props(
     .bind(project_id)
     .fetch_optional(&deps.pool)
     .await
-    .map_err(|err| format!("Could not read project state: {err}"))?;
+    .map_err(failed)?;
     let Some(proj_row) = proj_row else {
-        return Err(PROJECT_UNREACHABLE_MESSAGE.to_string());
+        return Err(CannotAct::Refused(PROJECT_UNREACHABLE_MESSAGE));
     };
     let is_blocked: bool = proj_row
         .try_get::<Option<bool>, _>("isBlocked")
@@ -171,7 +185,7 @@ async fn load_and_verify_user_props(
         .flatten()
         .unwrap_or(false);
     if is_blocked && !is_master_admin {
-        return Err(PROJECT_UNREACHABLE_MESSAGE.to_string());
+        return Err(CannotAct::Refused(PROJECT_UNREACHABLE_MESSAGE));
     }
 
     let team_uuids: Vec<Uuid> = sqlx::query_scalar(
@@ -188,10 +202,10 @@ async fn load_and_verify_user_props(
     .bind(project_id)
     .fetch_all(&deps.pool)
     .await
-    .map_err(|err| format!("Could not read project memberships: {err}"))?;
+    .map_err(failed)?;
 
     if !is_master_admin && team_uuids.is_empty() {
-        return Err(ACTOR_NOT_MEMBER_MESSAGE.to_string());
+        return Err(CannotAct::Refused(ACTOR_NOT_MEMBER_MESSAGE));
     }
 
     let mut permissions: Vec<UserPermission> = Vec::new();
@@ -222,7 +236,7 @@ async fn load_and_verify_user_props(
         .bind(project_id)
         .fetch_all(&deps.pool)
         .await
-        .map_err(|err| format!("Could not read team permissions: {err}"))?;
+        .map_err(failed)?;
 
         for (perm_name, is_block, scope, team_id, team_name, label_ids) in rows {
             let mut row = if is_block.unwrap_or(false) {
@@ -272,7 +286,7 @@ async fn load_and_verify_user_props(
 
     if !props.is_master_admin {
         let Some(monitor_table) = find_table("Monitor") else {
-            return Err("Monitor table missing from schema.".to_string());
+            return Err(failed("Monitor table missing from schema.").into());
         };
         let held = RbacEngine::held_permissions_for(&props, Some(&project_str));
         if let Err(err) = deps.service.rbac().check_table_permission(
@@ -281,10 +295,10 @@ async fn load_and_verify_user_props(
             DatabaseRequestType::Update,
             &held,
         ) {
-            if is_db_refusal(&err) {
-                return Err(ACTOR_CANNOT_EDIT_MONITORS_MESSAGE.to_string());
+            if err.is_refusal() {
+                return Err(CannotAct::Refused(ACTOR_CANNOT_EDIT_MONITORS_MESSAGE));
             }
-            return Err(err.to_string());
+            return Err(failed(err).into());
         }
     }
 
@@ -324,7 +338,7 @@ pub(super) async fn actor_can_read_template(
         .await
     {
         Ok(found) => Ok(!found.rows.is_empty()),
-        Err(err) if is_db_refusal(&err) => Ok(false),
+        Err(err) if err.is_refusal() => Ok(false),
         Err(err) => Err(failed(err)),
     }
 }
@@ -398,12 +412,18 @@ async fn read_monitor_name_root(
     .filter(|s| !s.is_empty())
 }
 
-pub(super) fn is_db_refusal(err: &DbError) -> bool {
-    matches!(
-        err,
-        DbError::BadData(_)
-            | DbError::NotAuthorized(_)
-            | DbError::Forbidden(_)
-            | DbError::PaymentRequired(_)
-    )
+/// What the line of a monitor says that was not changed, and why. A refusal would be the same
+/// again, so the monitor is left out; one that failed for anything else is tried again by Retry.
+pub(super) fn left_out_or_failed(error: &DbError) -> (&'static str, String) {
+    if error.is_refusal() {
+        return ("skipped", error.to_string());
+    }
+    let reason = match error {
+        DbError::Database(_) | DbError::QueryTimeout(_) => {
+            tracing::error!(%error, "a monitor could not be moved to another template");
+            MONITOR_NOT_CHANGED_MESSAGE.to_string()
+        }
+        _ => error.to_string(),
+    };
+    ("failed", reason)
 }

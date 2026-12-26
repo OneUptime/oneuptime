@@ -1,7 +1,7 @@
 //! The end of a change that moves an auto import rule's monitors to another template: the rule
 //! gets that template too, once its monitors are on it.
 
-use super::template_change_auth::{is_db_refusal, TemplateChangeActor};
+use super::template_change_auth::TemplateChangeActor;
 use crate::cron::HandlerError;
 use crate::executors::support::{failed, ExecutorDeps};
 use ou_db_pg::metadata::find_table;
@@ -121,7 +121,7 @@ pub(super) async fn monitors_made_meanwhile(
             .filter_map(|row| row.get("_id").and_then(Value::as_str))
             .map(str::to_string)
             .collect()),
-        Err(err) if is_db_refusal(&err) => Ok(Vec::new()),
+        Err(err) if err.is_refusal() => Ok(Vec::new()),
         Err(err) => Err(failed(err)),
     }
 }
