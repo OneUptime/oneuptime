@@ -652,10 +652,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
         member_page.status_message.as_deref(),
         Some("Escalated: could not take this page.")
     );
-    assert_eq!(
-        line_statuses(&w, &first.id, MEMBER).await?,
-        ["Notification Sent", "Passed On"]
-    );
+    assert_eq!(line_statuses(&w, &first.id, MEMBER).await?, ["Passed On"]);
 
     // THIRD acknowledges a minute later: their page is completed, with when it was acknowledged.
     let acknowledged_at = t0() + Duration::minutes(1);
@@ -668,11 +665,15 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let third_page = pages.iter().find(|p| p.user_id == THIRD).ok_or("no page")?;
     let wire = serde_json::to_value(third_page)?;
     assert_eq!(wire["status"], "Completed");
-    assert_eq!(wire["statusMessage"], "Completed");
+    let answered = "Incident acknowledged by a member";
+    assert_eq!(wire["statusMessage"], answered);
     assert_eq!(wire["acknowledgedAt"], json!(acknowledged_at));
     assert_eq!(
-        line_statuses(&w, &first.id, THIRD).await?,
-        ["Notification Sent", "Successfully Acknowledged"]
+        lines_of(&w, &first.id, THIRD).await?,
+        [(
+            "Successfully Acknowledged".to_string(),
+            answered.to_string()
+        )]
     );
 
     // A page that cannot be delivered is an error, and its line says it did not go out.

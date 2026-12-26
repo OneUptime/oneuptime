@@ -622,7 +622,9 @@ async fn note_failed_try(
     }
 }
 
-async fn load_cover_page_record(
+/// The page `cover_log_id`, which pages of other runs about the record are left to, with what
+/// its run is named by.
+pub(crate) async fn load_cover_page_record(
     pool: &PgPool,
     cover_log_id: Uuid,
     record_id: Uuid,
@@ -635,6 +637,7 @@ async fn load_cover_page_record(
                   e."onCallDutyPolicyId",
                   p."name" AS "policyName",
                   e."triggeredByUserId",
+                  asker."name" AS "askerName",
                   e."triggeredByWorkflowId",
                   e."triggeredByWorkflowName",
                   COALESCE(e."pageAgainNumber", 0) AS "pageAgainNumber",
@@ -645,6 +648,7 @@ async fn load_cover_page_record(
              ON e."_id" = u."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
            LEFT JOIN "OnCallDutyPolicy" p
              ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+           LEFT JOIN "User" asker ON asker."_id" = e."triggeredByUserId"
            WHERE u."_id" = $1 AND u."deletedAt" IS NULL"#,
     )
     .bind(cover_log_id)
@@ -692,7 +696,7 @@ async fn load_cover_page_record(
             policy_id: policy_id.map(|u| u.to_string()),
             policy_name,
             triggered_by_user_id: trig_user.map(|u| u.to_string()),
-            triggered_by_user_name: None,
+            triggered_by_user_name: row.try_get("askerName")?,
             triggered_by_workflow_id: trig_wf.map(|u| u.to_string()),
             triggered_by_workflow_name: row.try_get("triggeredByWorkflowName")?,
             page_again_number: u32::try_from(page_again.max(0)).unwrap_or(0),

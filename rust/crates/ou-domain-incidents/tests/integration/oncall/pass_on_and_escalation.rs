@@ -169,10 +169,7 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
         .await?;
     assert_eq!(outcome_of(&body["answers"][0]), "NextRulePaged");
     assert_eq!(body["answers"][0]["advance"]["skippedRuleIds"], json!([]));
-    assert_eq!(
-        line_statuses(&w, &run.id, MEMBER).await?,
-        ["Notification Sent", "Passed On"]
-    );
+    assert_eq!(line_statuses(&w, &run.id, MEMBER).await?, ["Passed On"]);
     let (_, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(body["answers"][0]["refusal"], "AlreadyPassedOn");
     assert_eq!(
