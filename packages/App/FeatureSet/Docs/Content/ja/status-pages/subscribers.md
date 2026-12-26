@@ -514,7 +514,7 @@ Webhook の購読者は、ステータスページのイベントごとに JSON 
 
 - 一般的な **Webhook URL** は、保存時、変更時、そして毎回の送信前にもう一度チェックされます。ループバック、リンクローカル、クラウドのメタデータのアドレスは常に拒否されます。`10.0.0.0/8` や `192.168.0.0/16` などのプライベートアドレスは、ステータスページで自分で登録する購読者の場合、インスタンスが何を許可していても拒否されます。チームがダッシュボード、API キー、またはワークフローで追加した Webhook 購読者は、セルフホストのインスタンスが許可すればプライベートアドレスを使えます（[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照）。それまでは同様に拒否されます。
 - **Slack 受信 Webhook URL** は `https://hooks.slack.com/services/` で始まる必要があります。
-- **Microsoft Teams 受信 Webhook URL** は、 `office.com`、`office365.com`、`logic.azure.com`、`environment.api.powerplatform.com` のいずれか、またはそのサブドメインの `https` アドレスである必要があります。
+- **Microsoft Teams 受信 Webhook URL** は、 `office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us`、`environment.api.powerplatform.com` のいずれか、またはそのサブドメインの `https` アドレスである必要があります。
 
 登録時に Webhook の購読が拒否された場合は、まず内部の URL や形式の誤った URL ではないかを確認してください。
 

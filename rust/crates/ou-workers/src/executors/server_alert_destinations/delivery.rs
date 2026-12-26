@@ -14,6 +14,7 @@ use ou_http_kit::{
     sign_oneuptime_webhook, trusting_process_roots, AddressTier, SsrfError, SsrfPolicy,
     WEBHOOK_PRIVATE_NETWORK_HINT,
 };
+use ou_model_hooks::TEAMS_WEBHOOK_DOMAINS;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
 use ou_notifications::teams::{MicrosoftTeamsClient, TeamsError};

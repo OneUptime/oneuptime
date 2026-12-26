@@ -514,7 +514,7 @@ Omdat abonneren een openbare handeling op een openbare pagina is, beschermt OneU
 
 - Een algemene **Webhook-URL** wordt gecontroleerd wanneer ze wordt opgeslagen, wanneer ze wordt gewijzigd en opnieuw vóór elke verzending. Loopback-, link-local- en cloudmetadata-adressen worden altijd geweigerd. Privéadressen, zoals `10.0.0.0/8` of `192.168.0.0/16`, worden geweigerd voor een abonnee die zich op de statuspagina aanmeldt, wat uw instantie ook toestaat. Een webhook-abonnee die uw team toevoegt, vanuit het dashboard, met een API-sleutel of door een workflow, mag een privéadres gebruiken zodra een zelfgehoste instantie dat toestaat (zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access)); tot dan wordt ook die geweigerd.
 - Een **URL van inkomende Slack-webhook** moet beginnen met `https://hooks.slack.com/services/`.
-- Een **URL van inkomende Microsoft Teams-webhook** moet een `https`-adres zijn op `office.com`, `office365.com`, `logic.azure.com` of `environment.api.powerplatform.com`, of op een subdomein daarvan.
+- Een **URL van inkomende Microsoft Teams-webhook** moet een `https`-adres zijn op `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` of `environment.api.powerplatform.com`, of op een subdomein daarvan.
 
 Als een webhook-abonnement bij het aanmelden wordt geweigerd, is een interne of ongeldige URL het eerste wat u moet controleren.
 

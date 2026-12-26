@@ -83,6 +83,28 @@ pub async fn send(
     })
 }
 
+/// Follows `uri`, which a chat tool sends the browser of a connection back to, and which ends with
+/// the page told `code`: the one line this leaves in `log`.
+pub async fn refused_connection(
+    router: &Router,
+    log: &ou_testkit::CapturedLog,
+    (uri, cookie): (&str, &str),
+    code: &str,
+) -> TestResult<String> {
+    let refusals = || {
+        let mut lines = log.lines();
+        lines.retain(|line| line.contains("Connect callback refused"));
+        lines
+    };
+    let before = refusals().len();
+    let back = send(router, Method::GET, uri, &[("cookie", cookie)], None).await?;
+    let landed = back.header("location").ok_or("no redirect")?;
+    assert!(landed.ends_with(&format!("error={code}")), "{landed}");
+    let mut lines = refusals();
+    assert_eq!(lines.len(), before + 1, "{lines:?}");
+    Ok(lines.pop().unwrap_or_default())
+}
+
 pub async fn send_json(
     router: &Router,
     method: Method,

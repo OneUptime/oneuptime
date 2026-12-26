@@ -514,7 +514,7 @@ OneUptime Cloud पर सब्सक्राइबर सूचना टे�
 
 - सामान्य **वेबहुक URL** सहेजे जाने पर, बदले जाने पर और हर बार भेजने से पहले फिर से जाँचा जाता है। लूपबैक, लिंक-लोकल और क्लाउड-मेटाडेटा पते हमेशा अस्वीकार किए जाते हैं। स्थिति पृष्ठ पर ख़ुद साइन अप करने वाले सब्सक्राइबर के लिए निजी पते, जैसे `10.0.0.0/8` या `192.168.0.0/16`, अस्वीकार किए जाते हैं, चाहे आपका इंस्टेंस कुछ भी अनुमति दे। आपकी टीम द्वारा डैशबोर्ड से, किसी API कुंजी से या किसी वर्कफ़्लो से जोड़ा गया वेबहुक सब्सक्राइबर निजी पते का उपयोग कर सकता है, जब कोई सेल्फ़-होस्टेड इंस्टेंस इसकी अनुमति दे दे ([निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें); तब तक वह भी अस्वीकार किया जाता है।
 - **Slack इनकमिंग वेबहुक URL** `https://hooks.slack.com/services/` से शुरू होना चाहिए।
-- **Microsoft Teams इनकमिंग वेबहुक URL** `office.com`, `office365.com`, `logic.azure.com` या `environment.api.powerplatform.com` पर, या उनमें से किसी के सबडोमेन पर, एक `https` पता होना चाहिए।
+- **Microsoft Teams इनकमिंग वेबहुक URL** `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` या `environment.api.powerplatform.com` पर, या उनमें से किसी के सबडोमेन पर, एक `https` पता होना चाहिए।
 
 अगर साइन-अप पर कोई वेबहुक सदस्यता अस्वीकार हो, तो सबसे पहले यही देखें कि URL आंतरिक या ग़लत रूप वाला तो नहीं।
 

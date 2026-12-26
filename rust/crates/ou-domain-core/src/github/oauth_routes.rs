@@ -3,7 +3,8 @@
 use super::oauth_state::*;
 use super::*;
 use crate::files_settings::{
-    assert_may_finish_github_connect_for_ids, assert_may_start_github_connect, PLAN_UNKNOWN_MESSAGE,
+    assert_may_finish_github_connect_for_ids, assert_may_start_github_connect,
+    GITHUB_CONNECT_LINK_INVALID_MESSAGE, PLAN_UNKNOWN_MESSAGE,
 };
 use crate::state::CoreDomainState;
 use crate::{authenticate, DomainError};
@@ -12,6 +13,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_code_host::github::app::slugify_app_name;
+use ou_notifications::voice_sms::provider_error_text;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -208,6 +210,63 @@ async fn connect_installation(
     Ok(())
 }
 
+/// Why GitHub was not connected: the page is told the code, the server's log the reason too.
+struct Refusal {
+    code: ConnectCallbackError,
+    reason: String,
+}
+
+impl Refusal {
+    fn new(code: ConnectCallbackError, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+        }
+    }
+
+    /// A failure with no code of its own.
+    fn could_not_finish(reason: impl Into<String>) -> Self {
+        Self::new(ConnectCallbackError::CouldNotFinish, reason)
+    }
+}
+
+impl From<DomainError> for Refusal {
+    fn from(error: DomainError) -> Self {
+        Self::could_not_finish(error.to_string())
+    }
+}
+
+/// The page the connection was started from, or the one for a link of which nothing is known,
+/// told why it was refused; the reason goes to the log only.
+fn answer_refusal(
+    state: &CoreDomainState,
+    project_id: Option<&str>,
+    refusal: &Refusal,
+) -> Response {
+    tracing::info!(
+        error_code = refusal.code.as_str(),
+        provider = "github",
+        "Connect callback refused: {}",
+        refusal.reason
+    );
+    redirect_error(state, project_id, refusal.code)
+}
+
+/// Code Repositories, where the installation was connected.
+fn connected_page(state: &CoreDomainState, project_id: &str, installation_id: &str) -> Response {
+    let location = format!(
+        "{}?installation_id={}",
+        project_code_url(state, project_id),
+        encode_uri_component(installation_id)
+    );
+    redirect_response(&location, None)
+}
+
+/// What GitHub sent back as `name`, unless it is empty.
+fn sent_back<'a>(qp: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    qp.get(name).map(|s| s.trim()).filter(|s| !s.is_empty())
+}
+
 /// `GET /api/github/auth/callback` — ALWAYS answers with a 302 redirect matching
 /// Node's `ConnectCallback.route` + `GitHubAPI` (#13945).
 pub async fn handle_auth_callback(
@@ -239,51 +298,75 @@ pub async fn handle_auth_callback(
     )
     .await
     else {
-        return redirect_error(state, None, ConnectCallbackError::LinkInvalid);
+        let refusal = Refusal::new(
+            ConnectCallbackError::LinkInvalid,
+            GITHUB_CONNECT_LINK_INVALID_MESSAGE,
+        );
+        return answer_refusal(state, None, &refusal);
     };
-    let pid = record.project_id.as_str();
 
     // 3. Ask again whether the starter may still connect GitHub for this project.
-    if let Err(err) =
-        assert_may_finish_github_connect_for_ids(state, &record.project_id, &record.user_id).await
-    {
-        let code = match err {
-            DomainError::PaymentRequired(_) => ConnectCallbackError::PlanRequired,
-            DomainError::NotAuthorized(ref msg) if msg != PLAN_UNKNOWN_MESSAGE => {
-                ConnectCallbackError::NoPermission
-            }
-            _ => ConnectCallbackError::CouldNotFinish,
-        };
-        return redirect_error(state, Some(pid), code);
-    }
+    let finished = match started_by_may_connect(state, &record).await {
+        Ok(()) => finish_connection(state, headers, &qp, &record).await,
+        Err(refusal) => Err(refusal),
+    };
+    finished.unwrap_or_else(|refusal| answer_refusal(state, Some(&record.project_id), &refusal))
+}
+
+async fn started_by_may_connect(
+    state: &CoreDomainState,
+    record: &WorkspaceOAuthStateRecord,
+) -> Result<(), Refusal> {
+    assert_may_finish_github_connect_for_ids(state, &record.project_id, &record.user_id)
+        .await
+        .map_err(|err| {
+            let code = match &err {
+                DomainError::PaymentRequired(_) => ConnectCallbackError::PlanRequired,
+                DomainError::NotAuthorized(msg) if msg != PLAN_UNKNOWN_MESSAGE => {
+                    ConnectCallbackError::NoPermission
+                }
+                _ => ConnectCallbackError::CouldNotFinish,
+            };
+            Refusal::new(code, err.to_string())
+        })
+}
+
+async fn finish_connection(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: &HashMap<String, String>,
+    record: &WorkspaceOAuthStateRecord,
+) -> Result<Response, Refusal> {
+    let pid = record.project_id.as_str();
 
     // 4. Require GitHub App OAuth client credentials.
-    let configured = state
-        .github_app
-        .client_id
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        && state
-            .github_app
-            .client_secret
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-    if !configured {
-        return redirect_error(state, Some(pid), ConnectCallbackError::NotConfigured);
+    let app = &state.github_app;
+    let is_configured = [&app.client_id, &app.client_secret]
+        .into_iter()
+        .all(|setting| setting.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    if !is_configured {
+        return Err(Refusal::new(
+            ConnectCallbackError::NotConfigured,
+            "GITHUB_APP_CLIENT_ID or GITHUB_APP_CLIENT_SECRET is not set, so no installation can be verified.",
+        ));
     }
 
     // 5. Provider `?error=` handling.
-    if let Some(provider_err) = qp
-        .get("error")
-        .map(String::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        let code = if provider_err == "access_denied" {
+    if let Some(error) = sent_back(qp, "error") {
+        let code = if error == "access_denied" {
             ConnectCallbackError::Cancelled
         } else {
             ConnectCallbackError::CouldNotFinish
         };
-        return redirect_error(state, Some(pid), code);
+        let spent = ["state", "code"].map(|name| sent_back(qp, name).unwrap_or_default());
+        let said = provider_error_text(Some(error), sent_back(qp, "error_description"), &spent);
+        return Err(Refusal::new(
+            code,
+            format!(
+                "The provider answered with an error: {}",
+                said.unwrap_or_default()
+            ),
+        ));
     }
 
     // 6. Dispatch by flow.
@@ -293,127 +376,82 @@ pub async fn handle_auth_callback(
                 .get("installation_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            let Some(picked) = record
+            let picked = record
                 .offered_installations
                 .iter()
-                .find(|c| c.installation_id == picked_id)
-            else {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-            };
-            if connect_installation(state, pid, &picked.installation_id)
-                .await
-                .is_err()
-            {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-            }
-            let loc = format!(
-                "{}?installation_id={}",
-                project_code_url(state, pid),
-                encode_uri_component(&picked.installation_id)
-            );
-            redirect_response(&loc, None)
+                .find(|offered| offered.installation_id == picked_id)
+                .ok_or_else(|| {
+                    Refusal::could_not_finish(
+                        "The installation that was picked is not one the sign-in found.",
+                    )
+                })?;
+            connect_installation(state, pid, &picked.installation_id).await?;
+            Ok(connected_page(state, pid, &picked.installation_id))
         }
         WorkspaceOAuthFlow::GitHubAppConnectExisting => {
-            let Some(oauth_code) = qp.get("code").map(|s| s.trim()).filter(|s| !s.is_empty())
-            else {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-            };
-            let Ok(installations) = state
+            let oauth_code = sent_back(qp, "code").ok_or_else(|| {
+                Refusal::could_not_finish("GitHub sent no authorization code back from signing in.")
+            })?;
+            let installations = state
                 .github_client
                 .list_installations_for_oauth_code(oauth_code)
-                .await
-            else {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-            };
-            if installations.is_empty() {
-                return redirect_error(
-                    state,
-                    Some(pid),
+                .await?;
+            let Some(first) = installations.first() else {
+                return Err(Refusal::new(
                     ConnectCallbackError::GitHubNoInstallationToConnect,
-                );
-            }
-            if installations.len() > 1 {
-                let Ok((choice_state, set_cookie)) = create_oauth_state(
-                    state,
-                    headers,
-                    WorkspaceOAuthFlow::GitHubAppChooseInstallation,
-                    &record.project_id,
-                    &record.user_id,
-                    installations,
-                )
-                .await
-                else {
-                    return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-                };
-                let loc = format!(
-                    "{}?{GITHUB_INSTALLATION_CHOICE_QUERY_PARAM}={}",
-                    project_code_url(state, pid),
-                    encode_uri_component(&choice_state)
-                );
-                return redirect_response(&loc, Some(&set_cookie));
-            }
-            let Some(only) = installations.first() else {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
+                    "The GitHub account signed in administers no installation of the app.",
+                ));
             };
-            if connect_installation(state, pid, &only.installation_id)
-                .await
-                .is_err()
-            {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
+            if installations.len() == 1 {
+                connect_installation(state, pid, &first.installation_id).await?;
+                return Ok(connected_page(state, pid, &first.installation_id));
             }
+            let (choice_state, set_cookie) = create_oauth_state(
+                state,
+                headers,
+                WorkspaceOAuthFlow::GitHubAppChooseInstallation,
+                &record.project_id,
+                &record.user_id,
+                installations,
+            )
+            .await?;
             let loc = format!(
-                "{}?installation_id={}",
+                "{}?{GITHUB_INSTALLATION_CHOICE_QUERY_PARAM}={}",
                 project_code_url(state, pid),
-                encode_uri_component(&only.installation_id)
+                encode_uri_component(&choice_state)
             );
-            redirect_response(&loc, None)
+            Ok(redirect_response(&loc, Some(&set_cookie)))
         }
         WorkspaceOAuthFlow::GitHubAppInstall => {
-            let Some(installation_id) = qp
-                .get("installation_id")
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-            else {
-                return redirect_error(
-                    state,
-                    Some(pid),
-                    ConnectCallbackError::GitHubNoInstallation,
-                );
-            };
-            let Some(oauth_code) = qp.get("code").map(|s| s.trim()).filter(|s| !s.is_empty())
-            else {
-                return redirect_error(
-                    state,
-                    Some(pid),
+            let installation_id = sent_back(qp, "installation_id").ok_or_else(|| {
+                let reason = if sent_back(qp, "setup_action") == Some("request") {
+                    "GitHub sent no installation back: an owner of the organization has to approve it first."
+                } else {
+                    "GitHub sent no installation back."
+                };
+                Refusal::new(ConnectCallbackError::GitHubNoInstallation, reason)
+            })?;
+            let oauth_code = sent_back(qp, "code").ok_or_else(|| {
+                Refusal::new(
                     ConnectCallbackError::GitHubNoAuthorization,
-                );
-            };
-            match state
+                    "GitHub sent no authorization code back: \"Request user authorization (OAuth) during installation\" must be on in the GitHub App's settings.",
+                )
+            })?;
+            let not_verified =
+                |reason: String| Refusal::new(ConnectCallbackError::GitHubNotVerified, reason);
+            let controls_it = state
                 .github_client
                 .verify_user_controls_installation(oauth_code, installation_id)
                 .await
-            {
-                Ok(true) => {}
-                Ok(false) | Err(_) => {
-                    return redirect_error(
-                        state,
-                        Some(pid),
-                        ConnectCallbackError::GitHubNotVerified,
-                    );
-                }
+                .map_err(|err| not_verified(err.to_string()))?;
+            if !controls_it {
+                return Err(not_verified(
+                    "The GitHub account that came back does not control the installation."
+                        .to_owned(),
+                ));
             }
-            if connect_installation(state, pid, installation_id)
-                .await
-                .is_err()
-            {
-                return redirect_error(state, Some(pid), ConnectCallbackError::CouldNotFinish);
-            }
-            let loc = format!(
-                "{}?installation_id={}",
-                project_code_url(state, pid),
-                encode_uri_component(installation_id)
-            );
-            redirect_response(&loc, None)
+            connect_installation(state, pid, installation_id).await?;
+            Ok(connected_page(state, pid, installation_id))
         }
     }
 }

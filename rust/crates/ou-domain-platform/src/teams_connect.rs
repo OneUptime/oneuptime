@@ -27,6 +27,7 @@ use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::chat_answers::ChatAnswer;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
+use ou_notifications::voice_sms::provider_error_text;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
@@ -36,8 +37,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::connect_callback::{
-    answer_refusal, authorization_answer, caller_ids, could_not_finish, refused, save_person_link,
-    started_by_is_member, started_by_may_manage, Refusal,
+    answer_refusal, authorization_answer, caller_ids, could_not_finish, error_answer,
+    provider_refusal, refused, save_person_link, secrets_of, started_by_is_member,
+    started_by_may_manage, unusable_link, Refusal,
 };
 use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
 use crate::oauth_state::{
@@ -540,6 +542,18 @@ async fn save_project_connection(
 // Requests to Microsoft
 // ---------------------------------------------------------------------------
 
+/// What Microsoft gave as its reason for an error: Entra's `error` with its
+/// `error_description`, which begins with the `AADSTS` code, or Graph's
+/// `error.code` with its `error.message`.
+fn microsoft_said(answer: &Value, secrets: &[&str]) -> Option<String> {
+    let text = |pointer: &str| answer.pointer(pointer).and_then(Value::as_str);
+    provider_error_text(
+        text("/error").or_else(|| text("/error/code")),
+        text("/error_description").or_else(|| text("/error/message")),
+        secrets,
+    )
+}
+
 /// A form posted to Microsoft's token endpoint at `tenant`; its JSON answer,
 /// or why not (`what` names the request in the log, never the secret).
 async fn token_request(
@@ -569,9 +583,11 @@ async fn token_request(
     .await
     {
         Ok((status, answer)) if status.is_success() => Ok(answer),
-        Ok((status, _)) => Err(could_not_finish(format!(
-            "Microsoft answered {what} with HTTP {status}."
-        ))),
+        Ok((status, answer)) => Err(error_answer(
+            &format!("Microsoft answered {what}"),
+            status,
+            microsoft_said(&answer, &secrets_of(form)),
+        )),
         Err(err) => Err(could_not_finish(format!(
             "Microsoft did not answer {what}: {err}"
         ))),
@@ -597,9 +613,11 @@ async fn graph_read(
     .await
     {
         Ok((status, answer)) if status.is_success() => Ok(answer),
-        Ok((status, _)) => Err(could_not_finish(format!(
-            "Microsoft answered {what} with HTTP {status}."
-        ))),
+        Ok((status, answer)) => Err(error_answer(
+            &format!("Microsoft answered {what}"),
+            status,
+            microsoft_said(&answer, &[token]),
+        )),
         Err(err) => Err(could_not_finish(format!(
             "Microsoft did not answer {what}: {err}"
         ))),
@@ -803,19 +821,14 @@ pub(crate) async fn admin_consent_callback(
     )
     .await
     else {
-        return oauth_state::redirect_with_error(
-            &state.config,
-            provider,
-            None,
-            ConnectCallbackError::LinkInvalid,
-        );
+        return answer_refusal(state, provider, None, &unusable_link());
     };
     let finished =
         match started_by_may_manage(state, &record, TEAMS_CONNECT_PERMISSION_MESSAGE).await {
             Ok(()) => finish_admin_consent(state, headers, query, &record).await,
             Err(refusal) => Err(refusal),
         };
-    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, Some(&record), &refusal))
 }
 
 async fn finish_admin_consent(
@@ -831,14 +844,8 @@ async fn finish_admin_consent(
             "MICROSOFT_TEAMS_APP_CLIENT_ID or MICROSOFT_TEAMS_APP_CLIENT_SECRET is not set.",
         ));
     }
-    if let Some(error) = oauth_state::provider_error_from_query(query) {
-        return Err(refused(
-            error,
-            format!(
-                "The provider answered with an error: {}",
-                query.get("error").map(String::as_str).unwrap_or_default()
-            ),
-        ));
+    if let Some(refusal) = provider_refusal(query) {
+        return Err(refusal);
     }
     if record.flow == WorkspaceOAuthFlow::MicrosoftTeamsAdminConsent {
         continue_with_sign_in(state, headers, query, record).await
@@ -1181,18 +1188,13 @@ pub(crate) async fn user_sign_in_callback(
     )
     .await
     else {
-        return oauth_state::redirect_with_error(
-            &state.config,
-            provider,
-            None,
-            ConnectCallbackError::LinkInvalid,
-        );
+        return answer_refusal(state, provider, None, &unusable_link());
     };
     let finished = match started_by_is_member(state, &record).await {
         Ok(()) => finish_user_sign_in(state, query, &record).await,
         Err(refusal) => Err(refusal),
     };
-    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, &record, &refusal))
+    finished.unwrap_or_else(|refusal| answer_refusal(state, provider, Some(&record), &refusal))
 }
 
 async fn finish_user_sign_in(
@@ -1207,8 +1209,8 @@ async fn finish_user_sign_in(
             "MICROSOFT_TEAMS_APP_CLIENT_ID or MICROSOFT_TEAMS_APP_CLIENT_SECRET is not set.",
         )
     })?;
-    if let Some(error) = oauth_state::provider_error_from_query(query) {
-        return Err(refused(error, "The provider answered with an error."));
+    if let Some(refusal) = provider_refusal(query) {
+        return Err(refusal);
     }
     let code = query
         .get("code")
@@ -1490,7 +1492,13 @@ pub(crate) async fn list_teams(state: &PlatformDomainState, headers: &RequestHea
                 .collect::<Vec<_>>(),
         }))
         .into_response(),
-        Err(refusal) => json_error_response(StatusCode::BAD_REQUEST, refusal.reason),
+        Err(refusal) => {
+            tracing::info!(
+                "The project's Microsoft Teams teams were not read: {}",
+                refusal.for_the_log()
+            );
+            json_error_response(StatusCode::BAD_REQUEST, refusal.reason)
+        }
     }
 }
 

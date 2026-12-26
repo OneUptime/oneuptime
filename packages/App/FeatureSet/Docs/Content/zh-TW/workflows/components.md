@@ -129,7 +129,7 @@ Slack 接受訊息時觸發 **成功**，Slack 拒絕時觸發 **錯誤**，Slac
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **已連接的 Teams 團隊** | 選填。已連接的 Microsoft Teams 工作區中的團隊或團隊 ID，與已連接的 Teams 頻道搭配使用。 |
 | **已連接的 Teams 頻道** | 選填。已連接的 Microsoft Teams 工作區中的頻道，或頻道名稱/ID。留空則使用下方的 Teams 傳入 Webhook URL。 |
-| **Teams 傳入 Webhook URL** | 要張貼的頻道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南說明了如何 [用 Teams Workflows 建立一個](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
+| **Teams 傳入 Webhook URL** | 要張貼的頻道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南說明了如何 [用 Teams Workflows 建立一個](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
 | **訊息文字**               | 要傳送的文字。超過傳入 Webhook 所能接受之大小（以傳送時計算約 12,000 個字元）的訊息會被截斷，並以 "… (truncated — see OneUptime for the full text)" 結尾。                                                                                     |
 | **重試** | 在**更多欄位**下，選填。請求因暫時性錯誤失敗時的重試次數（0 到 5）。預設為 0。 |
 | **重試延遲 (ms)** | 在**更多欄位**下，選填。首次重試前的初始延遲（毫秒，每次嘗試加倍）。預設為 1000。 |

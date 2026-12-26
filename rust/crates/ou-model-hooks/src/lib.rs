@@ -172,7 +172,9 @@ pub use subscriber_messages::{
     AddedSubscriber, CountedMessages, StatusPageSubscriberMessages,
     StatusPageSubscriberMessagesRelay,
 };
-pub use webhook_addresses::WebhookAddresses;
+pub use webhook_addresses::{
+    is_valid_teams_incoming_webhook_url, WebhookAddresses, TEAMS_WEBHOOK_DOMAINS,
+};
 
 fn cloud_account_and_platform_hooks(
     deps: &ModelHookDeps,
