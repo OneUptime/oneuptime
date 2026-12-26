@@ -3193,6 +3193,7 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
         description: "Tags".to_string(),
         related_resource: None,
         is_secret: false,
+        is_readable: true,
         person: None,
     };
     assert!(parse_cli_field_value(&str_set_desc, &Given::Flag).is_err());
