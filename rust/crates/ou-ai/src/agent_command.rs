@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::auto_remediation::agent_job::{self, AgentJob, Ran};
+use crate::auto_remediation::cluster_executor::KUBERNETES_AI_AGENT;
 use crate::cloud_live_read::{cloud_server_read_names, to_sentence, CloudLiveReadOutcome};
 use crate::governance::{has_agent_truncation_marker, TOOL_OUTPUT_PAGE_CHARS};
 use crate::judged_command::JudgedCommand;
@@ -67,8 +68,9 @@ impl From<NoEvidence> for ToolExecutionOutcome {
 /// What a command runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// A Kubernetes cluster, through its Kubernetes AI agent.
-    Cluster,
+    /// A Kubernetes cluster, through its Kubernetes AI agent or, where an older chart put one
+    /// there, through the Runner in it.
+    Cluster { is_behind_a_runner: bool },
     /// A resource, through its AI agent.
     Resource(AiResourceType),
     /// A host, through the Runner on it: where a fix runs its shell commands.
@@ -87,7 +89,18 @@ pub(crate) struct Place {
 impl Place {
     /// The Kubernetes cluster `id`.
     pub(crate) fn cluster(id: Uuid, name: Option<String>) -> Self {
-        Self::new(Kind::Cluster, id, name)
+        let kind = Kind::Cluster {
+            is_behind_a_runner: false,
+        };
+        Self::new(kind, id, name)
+    }
+
+    /// The cluster, where `is_so` through the Runner in it rather than its Kubernetes AI agent.
+    pub(crate) fn through_a_runner(mut self, is_so: bool) -> Self {
+        if let Kind::Cluster { is_behind_a_runner } = &mut self.kind {
+            *is_behind_a_runner = is_so;
+        }
+        self
     }
 
     /// The resource `id` of the kind `kind`.
@@ -116,7 +129,7 @@ impl Place {
     /// What it is, in the middle of a sentence.
     pub(crate) fn noun(&self) -> &'static str {
         match self.kind {
-            Kind::Cluster => "cluster",
+            Kind::Cluster { .. } => "cluster",
             Kind::Resource(kind) => kind.info().sentence_name,
             Kind::RunnerHost => "host",
         }
@@ -125,16 +138,18 @@ impl Place {
     /// The agent that runs commands there.
     pub(crate) fn agent(&self) -> &'static str {
         match self.kind {
-            Kind::Cluster => "Kubernetes AI agent",
+            Kind::Cluster {
+                is_behind_a_runner: false,
+            } => KUBERNETES_AI_AGENT,
             Kind::Resource(kind) => kind.info().agent_display_name,
-            Kind::RunnerHost => "Runner",
+            Kind::Cluster { .. } | Kind::RunnerHost => "Runner",
         }
     }
 
     /// The tool that reads there; none on a Runner's host.
     pub(crate) fn read_tool(&self) -> Option<&'static str> {
         match self.kind {
-            Kind::Cluster => Some("run_kubectl"),
+            Kind::Cluster { .. } => Some("run_kubectl"),
             Kind::Resource(_) => Some("run_infrastructure_command"),
             Kind::RunnerHost => None,
         }
@@ -148,7 +163,7 @@ impl Place {
     /// The section of the report that says what could be looked at there.
     fn section(&self) -> &'static str {
         match self.kind {
-            Kind::Cluster => "**Cluster access**",
+            Kind::Cluster { .. } => "**Cluster access**",
             Kind::Resource(_) | Kind::RunnerHost => "**Infrastructure access**",
         }
     }
@@ -156,7 +171,7 @@ impl Place {
     /// What the frame of an output from there names as its source.
     fn source(&self) -> &'static str {
         match self.kind {
-            Kind::Cluster => "untrusted_cluster_output",
+            Kind::Cluster { .. } => "untrusted_cluster_output",
             Kind::Resource(_) => "untrusted_resource_output",
             Kind::RunnerHost => "untrusted_command_output",
         }
@@ -166,7 +181,7 @@ impl Place {
     pub(crate) fn label(&self) -> String {
         let noun = match self.kind {
             Kind::RunnerHost => self.agent(),
-            Kind::Cluster | Kind::Resource(_) => self.noun(),
+            Kind::Cluster { .. } | Kind::Resource(_) => self.noun(),
         };
         format!("{noun} \"{}\"", self.name)
     }
@@ -175,7 +190,7 @@ impl Place {
     fn citation(&self, shown: &str) -> String {
         let label = self.label();
         match self.kind {
-            Kind::Cluster => format!("{shown} on {label}"),
+            Kind::Cluster { .. } => format!("{shown} on {label}"),
             Kind::Resource(_) | Kind::RunnerHost => format!("`{shown}` on {label}"),
         }
     }
@@ -272,7 +287,7 @@ impl Place {
         };
         let in_activity = if is_unknown {
             let prefix = match self.kind {
-                Kind::Cluster => KUBECTL_RESULT_UNKNOWN_EVENT_PREFIX,
+                Kind::Cluster { .. } => KUBECTL_RESULT_UNKNOWN_EVENT_PREFIX,
                 Kind::Resource(_) | Kind::RunnerHost => INFRASTRUCTURE_RESULT_UNKNOWN_EVENT_PREFIX,
             };
             format!("{prefix} the {agent} of {label} took the command, but no result came back, so whether it ran is unknown.")
@@ -408,7 +423,7 @@ impl Place {
     /// The place as the record of its access names it; none for a Runner's host, which has none.
     pub(crate) fn recorded(&self) -> Option<CommandPlace> {
         match self.kind {
-            Kind::Cluster => Some(CommandPlace::Cluster(self.id)),
+            Kind::Cluster { .. } => Some(CommandPlace::Cluster(self.id)),
             Kind::Resource(kind) => RecordedKind::from_name(kind.info().wire_name)
                 .map(|kind| CommandPlace::Resource(kind, self.id)),
             Kind::RunnerHost => None,
@@ -477,7 +492,7 @@ impl ReadCommand<'_> {
         let command = self.command.to_string();
         let queued = match self.place.kind {
             Kind::RunnerHost => return Err("A Runner is asked nothing here.".to_string()),
-            Kind::Cluster => {
+            Kind::Cluster { .. } => {
                 let request = EnqueueKubectlJobRequest {
                     project_id,
                     cluster_id: self.place.id,

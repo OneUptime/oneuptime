@@ -4,7 +4,9 @@
 use ou_ai::evaluate_rules_for_incident;
 use serde_json::json;
 
-use crate::command_rounds::{link_cluster_to_incident, seed_cluster, FakeAgent, LOG_ENDS_WITH};
+use crate::command_rounds::{
+    link_cluster_to_incident, runner_instead_of, seed_cluster, FakeAgent, LOG_ENDS_WITH,
+};
 use crate::plan::{Answer, ScriptedModel};
 use crate::support::{TestResult, World};
 
@@ -105,5 +107,73 @@ async fn a_fix_reads_on_its_cluster_and_is_told_what_came_of_its_change() -> Tes
             assert!(!event.contains(printed), "{event}");
         }
     }
+    Ok(())
+}
+
+/// Where the Kubernetes agent is of an older chart, the Runner that chart put in the cluster
+/// reads and changes it for a fix, and the plan names it (#18365).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_works_on_a_cluster_through_the_runner_in_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let posture = json!({ "allowWrites": true, "writeNamespaces": ["shop"] });
+    let (cluster_id, agent_id) = seed_cluster(&world, "prod-eu", "Automatic", posture).await?;
+    let runner_id = runner_instead_of(&world, cluster_id, agent_id).await?;
+    link_cluster_to_incident(&world.pool, world.incident_id, cluster_id).await?;
+    evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
+    let fix_id = world.only_fix().await?;
+    let run_id = world.run_of(fix_id).await?;
+    let runner = FakeAgent::spawn(
+        world.pool.clone(),
+        world.project_id,
+        "targetAgentId",
+        runner_id,
+        None,
+    );
+    let read = "kubectl describe deployment/api -n shop";
+    let restart = "kubectl rollout restart deployment/api -n shop";
+    let model = ScriptedModel::answering(vec![
+        Answer::Tool("list_command_targets", json!({})),
+        Answer::Tool(
+            "run_kubectl",
+            json!({ "clusterId": cluster_id, "command": read, "rationale": "Its state" }),
+        ),
+        Answer::Tool(
+            "execute_remediation_command",
+            json!({
+                "stepType": "Kubectl", "kubernetesClusterId": cluster_id, "command": restart,
+                "rationale": "Clear it", "expectedEffect": "Fresh pods"
+            }),
+        ),
+        Answer::Text("The API was restarted.".to_string()),
+    ]);
+    world.work(run_id, &model).await?;
+
+    let answers = model.tool_answers();
+    let target = format!("kubernetesClusterId={cluster_id} name=\"prod-eu\" runnerId={runner_id} ");
+    assert!(answers[0].contains(&target), "{}", answers[0]);
+    assert!(
+        answers[2].contains(&format!("{restart}\nSUCCEEDED (exit code: 0).")),
+        "{}",
+        answers[2]
+    );
+    let ran = runner.ran_scripts();
+    for command in [read, restart] {
+        assert!(ran.contains(&command.to_string()), "{command}: {ran:?}");
+    }
+    let to_an_agent: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RunnerJob"
+            WHERE "targetKubernetesAiAgentId" IS NOT NULL OR "runsOnGlobalRunner""#,
+    )
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(to_an_agent, 0);
+    let command = &world.fix(fix_id).await?["commandPlan"]["commands"][0];
+    assert_eq!(command["runnerId"], json!(runner_id));
+    assert_eq!(
+        command["runnerNameSnapshot"],
+        json!("kubernetes-agent/prod-eu")
+    );
+    assert_eq!(command["execution"]["status"], json!("Succeeded"));
     Ok(())
 }
