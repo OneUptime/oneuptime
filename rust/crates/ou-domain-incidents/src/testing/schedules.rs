@@ -7,9 +7,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// What finds, with a caller's permissions, those of `schedules`, their layers and the people in
-/// them, and those of the policies of `project_id`, that Node's tables would answer them with:
-/// where the stores are in memory, which keep no such rows, a service over rows made of them.
-/// `None` over Node's tables.
+/// them, and those of the policies and overrides of `project_id`, that Node's tables would answer
+/// them with: where the stores are in memory, which keep no such rows, a service over rows made
+/// of them. `None` over Node's tables.
 pub(crate) async fn service_over_schedules(
     state: &IncidentsDomainState,
     project_id: &str,
@@ -19,6 +19,7 @@ pub(crate) async fn service_over_schedules(
         return Ok(None);
     }
     let policies = state.oncall_store.list_policies(project_id).await?;
+    let overrides = state.oncall_store.list_overrides(project_id).await?;
     let rows = InMemoryPgExecutor::new();
     let add = |table: &str, row: Value| {
         if let Value::Object(row) = row {
@@ -59,6 +60,12 @@ pub(crate) async fn service_over_schedules(
             let row = json!({ "projectId": project, "onCallDutyPolicyId": id, "teamId": team });
             add("OnCallDutyPolicyOwnerTeam", row);
         }
+    }
+    for item in &overrides {
+        let policy = &item.record.on_call_duty_policy_id;
+        let row =
+            json!({ "_id": item.id, "projectId": item.project_id, "onCallDutyPolicyId": policy });
+        add("OnCallDutyPolicyUserOverride", row);
     }
     let config = PgServiceConfig::without_key();
     let service = PgService::new(Arc::new(rows), config);

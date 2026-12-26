@@ -1,6 +1,7 @@
 //! What the schedule timeline shows of the overrides that hold for one policy only: the shifts
 //! are worked out where the calendar feeds work them out, so both say the same.
 
+use super::schedule_reach::{owned, OUR_TEAM, THEIR_TEAM};
 use super::*;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
 
@@ -232,6 +233,54 @@ async fn a_shift_that_only_one_of_two_policies_pages_is_beside_the_schedule_s_ro
     Ok(())
 }
 
+/// Whom a policy's own override covers is told to whoever may read that policy's overrides, on the
+/// schedule's row and beside it: somebody whose access is limited to what their team owns is told
+/// it of their own team's policy. Who is on call, and whom an override for every policy covers,
+/// they see either way.
+async fn whom_a_policy_s_own_override_covers_is_told_to_who_may_read_that_policy() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[ADMIN, MEMBER]).await?;
+    w.pages_the_schedule(PAYMENTS, "Payments").await?;
+    w.away(ADMIN, Some(VIEWER), (2, 4), None).await?;
+    w.away(ADMIN, Some(THIRD), (12, 14), Some(PAYMENTS)).await?;
+    w.away(MEMBER, None, (34, 36), Some(PAYMENTS)).await?;
+    w.member_holds(&[owned("OnCallMember")]);
+    for (owner, is_told) in [(OUR_TEAM, true), (THEIR_TEAM, false)] {
+        w.hand_policy_to(PAYMENTS, owner).await?;
+        let covers = |person: &str, is_skip: bool| {
+            if is_told {
+                json!([person, is_skip, PAYMENTS])
+            } else {
+                Value::Null
+            }
+        };
+        let shown = w.row((0, 48), Who::Member).await?;
+        assert_eq!(
+            turns(&shown["shifts"]),
+            json!([
+                [ADMIN, at(0), at(2), null],
+                [VIEWER, at(2), at(4), [ADMIN, false, null]],
+                [ADMIN, at(4), at(12), null],
+                [THIRD, at(12), at(14), covers(ADMIN, false)],
+                [ADMIN, at(14), at(24), null],
+                [MEMBER, at(24), at(34), null],
+                [ADMIN, at(34), at(36), covers(MEMBER, true)],
+                [MEMBER, at(36), at(48), null],
+            ]),
+            "of {owner}: {shown}"
+        );
+    }
+
+    // With a second policy, what one of them pages instead is beside the row.
+    w.pages_the_schedule(SEARCH, "Search").await?;
+    for (owner, is_told) in [(OUR_TEAM, true), (THEIR_TEAM, false)] {
+        w.hand_policy_to(PAYMENTS, owner).await?;
+        let shown = w.row((0, 48), Who::Member).await?;
+        assert_eq!(shown.get("policyShifts").is_some(), is_told, "{shown}");
+    }
+    Ok(())
+}
+
 /// A turn that began before the days asked for, or ends after them, is shown with the times it
 /// has, as the calendar feeds give them.
 async fn a_turn_is_shown_with_the_times_it_has() -> TestResult {
@@ -255,5 +304,6 @@ async fn a_turn_is_shown_with_the_times_it_has() -> TestResult {
 ou_domain_incidents::twin_tests!(
     the_only_policy_s_own_overrides_are_on_the_schedule_s_row,
     a_shift_that_only_one_of_two_policies_pages_is_beside_the_schedule_s_row,
+    whom_a_policy_s_own_override_covers_is_told_to_who_may_read_that_policy,
     a_turn_is_shown_with_the_times_it_has,
 );
