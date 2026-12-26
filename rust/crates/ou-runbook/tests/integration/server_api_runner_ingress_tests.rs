@@ -6,7 +6,7 @@ use axum::{
     http::{Method, Request, StatusCode},
     Router,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_runbook::{
@@ -16,6 +16,7 @@ use ou_runbook::{
     KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, REMOVED_CREDENTIAL_STEP_REFUSAL,
     SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
+use ou_runtime::fleet_logs::{this_process, Line, Sender};
 use ou_runtime::log_level::RaisedLogLevel;
 use serde_json::{json, Value};
 use std::error::Error;
@@ -508,35 +509,79 @@ async fn every_runner_route_refuses_a_caller_it_cannot_authenticate() -> TestRes
     Ok(())
 }
 
+/// OneUptime Health shows them. The heartbeats are those of Node's Runner, which sends a stack
+/// with an error it caught.
 #[tokio::test]
-async fn a_global_runner_keeps_the_log_lines_it_sent_last() -> TestResult {
+async fn what_a_global_runner_logged_is_kept_and_nothing_of_a_projects_own() -> TestResult {
     let ingress = Ingress::new();
-    let id = ingress.runner("gk", true, caps(true, true, false));
-    let lines = |ingress: &Ingress| {
-        ingress
-            .state
-            .get_runner(id)
-            .map(|runner| runner.diagnostic_log_lines)
+    let marker = Uuid::new_v4().simple().to_string();
+    let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
+    for (is_global, host) in [(false, "of-a-project"), (true, "global")] {
+        let id = ingress.runner("key", is_global, caps(true, true, false));
+        let line = |level: &str, message: &str, more: [Value; 2]| {
+            json!({ "time": at.to_rfc3339(), "level": level, "message": message,
+                    "reference": more[0], "stack": more[1] })
+        };
+        let host = format!("{host}-{marker}");
+        let heartbeat = json!({
+            "agentVersion": "18.7.6",
+            "hostInfo": { "hostname": host },
+            "recentLogLines": { "hostname": host, "lines": [
+                line("WARN", "A step was refused, password=for-nobody", [json!(null), json!(null)]),
+                line("ERROR", "It failed", [json!("1a2b3c4d"), json!("Error: It failed")]),
+            ] },
+        });
+        let (status, _) = ingress
+            .post("/runner-ingest/heartbeat", with_auth(id, "key", heartbeat))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = ingress
+            .post("/runner-ingest/heartbeat", with_auth(id, "key", json!({})))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "without any");
+    }
+
+    // The heartbeats are answered before the lines are kept.
+    let kept = || {
+        let of_a_runner = |line: &Arc<Line>| {
+            let sender = line.sent_by.as_ref();
+            sender.is_some_and(|sender| sender.replica.ends_with(&marker))
+        };
+        let mut kept = this_process().lines();
+        kept.retain(of_a_runner);
+        kept
     };
-    let (status, _) = ingress
-        .post(
-            "/runner-ingest/heartbeat",
-            with_auth(
-                id,
-                "gk",
-                json!({ "logLines": ["disk 91% full", 7, "retrying"] }),
+    for _ in 0..100 {
+        if kept().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    }
+    let of_the_global_one = |level: &'static str, text: &str, more: [Option<&str>; 2]| {
+        let [reference, stack] = more.map(|text| text.map(str::to_string));
+        Arc::new(Line {
+            at,
+            level,
+            text: text.to_string(),
+            reference,
+            sent_by: Some(Sender {
+                role: "runner",
+                replica: format!("global-{marker}"),
+                stack,
+            }),
+        })
+    };
+    let refused = "A step was refused, password=[REDACTED]";
+    assert_eq!(
+        kept(),
+        [
+            of_the_global_one("WARN", refused, [None, None]),
+            of_the_global_one(
+                "ERROR",
+                "It failed",
+                [Some("1a2b3c4d"), Some("Error: It failed")]
             ),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    let sent = Some(vec!["disk 91% full".to_string(), "retrying".to_string()]);
-    assert_eq!(lines(&ingress), sent);
-    // A heartbeat that sends none leaves them.
-    let (status, _) = ingress
-        .post("/runner-ingest/heartbeat", with_auth(id, "gk", json!({})))
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(lines(&ingress), sent);
+        ]
+    );
     Ok(())
 }
 

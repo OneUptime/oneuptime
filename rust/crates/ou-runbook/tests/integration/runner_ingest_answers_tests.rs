@@ -66,7 +66,7 @@ async fn a_heartbeat_answer_is_read_as_node_reads_it() -> TestResult {
         ),
     ] {
         set(&answer, StatusCode::OK, body);
-        let reply = client.heartbeat("1.0.0", Value::Null, false).await?;
+        let reply = client.heartbeat("1.0.0", Value::Null, false, None).await?;
         assert_eq!(reply.capabilities, expected, "{body}");
         // An answer that does not say whether the Runner is global leaves it as it was.
         assert_eq!(reply.is_global_runner, None, "{body}");
@@ -77,7 +77,7 @@ async fn a_heartbeat_answer_is_read_as_node_reads_it() -> TestResult {
         ("{\"isGlobalRunner\": \"yes\"}", None),
     ] {
         set(&answer, StatusCode::OK, body);
-        let reply = client.heartbeat("1.0.0", Value::Null, false).await?;
+        let reply = client.heartbeat("1.0.0", Value::Null, false, None).await?;
         assert_eq!(reply.is_global_runner, said, "{body}");
     }
     Ok(())
