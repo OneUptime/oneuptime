@@ -449,6 +449,19 @@ export interface WhoIsToldEpisode {
   isPrivateOffStatusPages?: boolean | undefined;
   // The chat notification rules that post it as it opens. Left out when none does.
   workspaceRules?: Array<WhoIsToldWorkspaceRule> | undefined;
+  /*
+   * PRIVATE, AND NOT THE READER'S TO SEE (#20484): a privacy rule for
+   * episodes makes it private, and they are none of its owners, nor in a
+   * team of them, nor a Project Owner or Project Admin. They are told of it
+   * as of an incident or alert that is (WhoIsToldEvent.isHidden): that it
+   * opens, how bad it is and the rules that make it private, and nothing of
+   * whom it tells - `rules` and `policies` are empty, and what else is above
+   * is left out, but for recordsToOpen. The three after it come with it.
+   */
+  isHidden?: boolean | undefined;
+  isPrivate?: boolean | undefined;
+  severityName?: string | undefined;
+  privacyRules?: Array<WhoIsToldRule> | undefined;
 }
 
 // An on-call or owner rule that matches what opens.

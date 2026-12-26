@@ -69,11 +69,11 @@ async fn add_rule(
 }
 
 /// Names `owners`, each a "User" or a "Team", in the Episode Owners of a grouping rule on `kind`.
-async fn name_episode_owners(
+async fn name_episode_owners<const N: usize>(
     world: &OnCallWorld,
     kind: Kind,
     rule: Uuid,
-    owners: [(&str, Uuid); 2],
+    owners: [(&str, Uuid); N],
 ) -> TestResult {
     let (of, column) = (kind.table(), kind.table().to_lowercase());
     for (owner, id) in owners {
@@ -1176,6 +1176,131 @@ async fn an_episode_s_owners_whom_no_email_reaches_are_named_with_the_rules_that
             ],
         ]
     );
+    Ok(())
+}
+
+/// What Setup Health lists for `reader` of the owners whom no email reaches: where each is put
+/// right.
+async fn owners_not_emailed(shop: &Shop, reader: &str) -> TestResult<Vec<String>> {
+    let uri = "/setup-health?refresh=true";
+    let (status, health) = shop.site.ask(reader, Method::GET, uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    let findings = health["findings"].as_array().into_iter().flatten();
+    let mut fixes: Vec<String> = findings
+        .filter(|finding| finding["check"] == json!("owner_not_emailed"))
+        .filter_map(|finding| finding["fix"].as_str().map(str::to_string))
+        .collect();
+    fixes.sort_unstable();
+    Ok(fixes)
+}
+
+/// An episode that a privacy rule for episodes makes private is told to who could not open it as a
+/// private incident or alert is: that it opens, how bad it is and the rule that makes it private.
+/// Its owners, the people of a team that owns it and the project's owners are told what they were
+/// told of it before the rule. The words for OneUptime AI and Setup Health keep to the same.
+#[tokio::test]
+async fn a_private_episode_tells_who_could_not_open_it_only_that_it_opens_and_why_it_is_private(
+) -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let (site, world) = (&shop.site, &shop.site.world);
+    let support = world.team("Support", &[CAT]).await?;
+    let groupings = [
+        (Kind::Incident, shop.groups_incidents),
+        (Kind::Alert, shop.groups_alerts),
+    ];
+    for (kind, grouping) in groupings {
+        // Fay is in the project no more: no email reaches her.
+        let owners = [("User", BOB), ("Team", support), ("User", FAY)];
+        name_episode_owners(world, kind, grouping, owners).await?;
+    }
+    world.leave_project(FAY).await?;
+    let its_owners = [
+        site.with(ADA, "ProjectOwner")?,
+        site.with(BOB, "ProjectMember")?,
+        site.with(CAT, "ProjectMember")?,
+    ];
+    let member = site.with(DAN, "ProjectMember")?;
+    let mut before = Vec::new();
+    for reader in &its_owners {
+        before.push(site.card(reader, shop.monitor).await?);
+    }
+    let open_to_all = site.card(&member, shop.monitor).await?;
+    let fixes = ["AlertGroupingRules", "IncidentGroupingRules"];
+    assert_eq!(owners_not_emailed(&shop, &member).await?, fixes);
+
+    let mut rules = Vec::new();
+    for (kind, _) in groupings {
+        let name = format!("Private {} episodes", kind.table().to_lowercase());
+        let table = format!("{}EpisodePrivacyRule", kind.table());
+        let rule = add_rule(world, &table, &name, json!({})).await?;
+        rules.push(json!({ "id": rule, "name": name }));
+    }
+    for (reader, before) in its_owners.iter().zip(&before) {
+        let card = site.card(reader, shop.monitor).await?;
+        for told in ["criteria", "breaks"] {
+            assert_eq!(card[told], before[told], "{told}");
+        }
+    }
+    let grouped = [
+        ("/0/events/0", &rules[0]),
+        ("/0/events/1", &rules[0]),
+        ("/1/events/0", &rules[1]),
+        ("/1/events/0/declares/incident", &rules[0]),
+    ];
+    let mut expected = open_to_all["criteria"].clone();
+    for (place, rule) in grouped {
+        let opened = expected.pointer_mut(place).ok_or("nothing opens there")?;
+        let severity = opened["severityName"].clone();
+        opened["groupingRule"]["episodePolicies"] = json!([]);
+        opened["groupingRule"]["episode"] = json!({
+            "severityName": severity,
+            "rules": [],
+            "policies": [],
+            "isPrivate": true,
+            "privacyRules": [rule],
+            "isHidden": true
+        });
+    }
+    let card = site.card(&member, shop.monitor).await?;
+    assert_eq!(card["criteria"], expected);
+    let words = describe_for_model(&card);
+    for rule in ["Private incident episodes", "Private alert episodes"] {
+        let told = format!("- the episode it opens (Critical) is private and not the person's to see, so who it tells is not shown to them; made private by \"{rule}\"");
+        assert!(words.contains(&told), "{words}");
+    }
+    let told = format!("{card}\n{words}");
+    let policy = shop.of_episodes.to_string();
+    for of_episode in [policy.as_str(), "\"Episodes\"", "Support"] {
+        assert!(!told.contains(of_episode), "{of_episode}: {told}");
+    }
+    assert_eq!(owners_not_emailed(&shop, &its_owners[0]).await?, fixes);
+    assert_eq!(
+        owners_not_emailed(&shop, &member).await?,
+        Vec::<String>::new()
+    );
+
+    // A rule that the reader may not read keeps its place without its name.
+    let of_monitors = site.with(DAN, "ReadProjectMonitor")?;
+    let card = site.card(&of_monitors, shop.monitor).await?;
+    for (place, rule) in grouped {
+        let episode = format!("/criteria{place}/groupingRule/episode");
+        let episode = card.pointer(&episode).ok_or("no episode")?;
+        let unnamed = json!([{ "id": rule["id"], "name": "" }]);
+        assert_eq!(episode["privacyRules"], unnamed, "{place}");
+        assert_eq!(episode["isHidden"], true, "{place}");
+    }
+
+    // That it pages nobody is told to who may open it. The alert becomes no incident.
+    let member = site.with(DAN, "ProjectMember")?;
+    let late = opens(Kind::Alert, "shop-late", "Shop answers late", &[]);
+    shop.open_only(&[], &[late]).await?;
+    shop.change_alert_grouping(json!({ "suppressAlertNotifications": true }))
+        .await?;
+    shop.page_no_alert_episode().await?;
+    let card = site.card(&its_owners[0], shop.monitor).await?;
+    assert_eq!(breaks_of_records(&card), [SILENT_EPISODE]);
+    let card = site.card(&member, shop.monitor).await?;
+    assert_eq!(breaks_of_records(&card), Vec::<[&str; 3]>::new());
     Ok(())
 }
 

@@ -219,7 +219,7 @@ Ett larm som en incidentregel för larm gör om till en incident som larmar någ
 
 Svaret är högst en minut gammalt, och **Kontrollera igen** tar fram det på nytt. När en ny kontroll misslyckas behåller kortet det senaste svaret och säger under varför.
 
-Kortet nämner bara det du får läsa. En jourpolicy, en regel, en statussida eller en monitorgrupp som du inte kan se behåller sin plats utan sitt namn, och en privat incident eller ett privat larm som du inte kommer att kunna se säger bara att det öppnas och att det är privat. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
+Kortet nämner bara det du får läsa. En jourpolicy, en regel, en statussida eller en monitorgrupp som du inte kan se behåller sin plats utan sitt namn. Om en privat incident, ett privat larm eller en privat episod som du inte kommer att kunna se säger kortet bara att det öppnas, hur allvarligt det är och att det är privat, med sekretessregeln som gör det privat. När en ägare kommer från en nätverksenhet, värd, kluster eller tjänst som du inte kan se säger kortet att även ägare som du inte kan se får e-post, utan deras namn.
 
 ## Vad en incident eller ett larm behåller av kontrollen
 

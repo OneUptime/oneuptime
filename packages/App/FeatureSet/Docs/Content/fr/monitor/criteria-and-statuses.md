@@ -219,7 +219,7 @@ Les propriétaires qui ne reçoivent pas d'e-mail sont listés après les ruptur
 
 La réponse date au plus d'une minute, et **Revérifier** la recalcule. Quand une nouvelle vérification échoue, la carte garde la dernière réponse et indique pourquoi en dessous.
 
-La carte ne nomme que ce que vous pouvez lire. Une politique d'astreinte, une règle, une page de statut ou un groupe de moniteurs que vous ne pouvez pas voir garde sa place sans son nom, et un incident ou une alerte privés que vous ne pourrez pas voir indiquent seulement qu'ils s'ouvrent et qu'ils sont privés. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
+La carte ne nomme que ce que vous pouvez lire. Une politique d'astreinte, une règle, une page de statut ou un groupe de moniteurs que vous ne pouvez pas voir garde sa place sans son nom. D'un incident, d'une alerte ou d'un épisode privés que vous ne pourrez pas voir, elle indique seulement qu'il s'ouvre, sa gravité et qu'il est privé, avec la règle de confidentialité qui le rend privé. Lorsqu'un propriétaire vient d'un équipement réseau, d'un hôte, d'un cluster ou d'un service que vous ne pouvez pas voir, la carte indique que des propriétaires que vous ne pouvez pas voir reçoivent aussi un e-mail, sans leurs noms.
 
 ## Ce qu'un incident ou une alerte conserve de la vérification
 

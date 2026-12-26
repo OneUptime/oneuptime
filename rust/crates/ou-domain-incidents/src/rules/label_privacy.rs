@@ -573,13 +573,21 @@ pub(crate) struct PrivacyRulePlan {
     pub(crate) by: PrivateBy,
 }
 
+/// An enabled privacy rule: which one it is, and what it asks.
+#[derive(Debug)]
+struct PrivacyRule {
+    id: Uuid,
+    name: String,
+    filter: LegacyRuleFilter,
+}
+
 /// A project's enabled privacy rules of one kind, in the order they were saved, to be matched
 /// against its records.
+#[derive(Debug)]
 pub(crate) struct PrivacyRules {
     project_id: Uuid,
     rule_table: &'static str,
-    /// Each rule's name and what it asks.
-    rules: Vec<(String, LegacyRuleFilter)>,
+    rules: Vec<PrivacyRule>,
 }
 
 impl PrivacyRules {
@@ -677,8 +685,11 @@ impl PrivacyRules {
                     monitor_description_pattern: text(row, "monitorDescriptionPattern"),
                     ..LegacyRuleFilter::default()
                 };
-                let name = text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string());
-                (name, filter)
+                PrivacyRule {
+                    id: rule_id,
+                    name: text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string()),
+                    filter,
+                }
             })
             .collect();
         Ok(Some(Self {
@@ -688,17 +699,36 @@ impl PrivacyRules {
         }))
     }
 
+    /// The rules that match `subject`, and those that may, as their patterns gave no answer.
+    fn part(&self, subject: &RuleSubject) -> (Vec<&PrivacyRule>, Vec<&PrivacyRule>) {
+        RuleEvaluation::of(self.rule_table, Some(self.project_id))
+            .part(&self.rules, |rule| ask_rule(&rule.filter, subject))
+    }
+
     /// Those that make `subject` private.
     pub(crate) fn ask(&self, subject: &RuleSubject) -> PrivateBy {
-        let (matching, unchecked) = RuleEvaluation::of(self.rule_table, Some(self.project_id))
-            .part(&self.rules, |(_, filter)| ask_rule(filter, subject));
-        let names = |rules: Vec<&(String, LegacyRuleFilter)>| {
-            rules.into_iter().map(|(name, _)| name.clone()).collect()
-        };
+        let (matching, unchecked) = self.part(subject);
+        let names =
+            |rules: Vec<&PrivacyRule>| rules.into_iter().map(|rule| rule.name.clone()).collect();
         PrivateBy {
             matching: names(matching),
             unchecked: names(unchecked),
         }
+    }
+
+    /// Those that the feed of `subject` names once it is private ([`PrivateBy::that_apply`]), each
+    /// by its id and name. None leaves it as it is.
+    pub(crate) fn that_apply_to(&self, subject: &RuleSubject) -> Vec<(Uuid, String)> {
+        let (matching, unchecked) = self.part(subject);
+        let apply = if matching.is_empty() {
+            unchecked
+        } else {
+            matching
+        };
+        apply
+            .into_iter()
+            .map(|rule| (rule.id, rule.name.clone()))
+            .collect()
     }
 }
 

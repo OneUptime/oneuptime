@@ -219,7 +219,7 @@ I proprietari che non ricevono email sono elencati dopo le interruzioni, ciascun
 
 La risposta ha al massimo un minuto, e **Ricontrolla** la ricalcola. Quando un nuovo controllo non riesce, la scheda mantiene l'ultima risposta e dice sotto perché.
 
-La scheda nomina solo ciò che puoi leggere. Una policy di reperibilità, una regola, una pagina di stato o un gruppo di monitor che non puoi vedere mantiene il suo posto senza il nome, e un incidente o un avviso privato che non potrai vedere dice solo che si apre e che è privato. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
+La scheda nomina solo ciò che puoi leggere. Una policy di reperibilità, una regola, una pagina di stato o un gruppo di monitor che non puoi vedere mantiene il suo posto senza il nome. Di un incidente, un avviso o un episodio privato che non potrai vedere dice solo che si apre, la sua gravità e che è privato, con la regola di privacy che lo rende privato. Quando un proprietario viene da un dispositivo di rete, un host, un cluster o un servizio che non puoi vedere, la scheda dice che ricevono un'email anche proprietari che non puoi vedere, senza i loro nomi.
 
 ## Che cosa conserva un incidente o un avviso del controllo
 
