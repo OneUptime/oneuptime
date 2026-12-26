@@ -1,26 +1,40 @@
 //! An incident declared from alerts. One of which an alert cannot be linked, handed over or
 //! acknowledged is made without an error, pages at once and has all that a new incident has, the
 //! other alerts too (#17513). It takes what linking and acknowledging each alert takes (#17697).
+//! The alerts are acknowledged behind the request, five of them at the same time, and one that
+//! cannot be yet keeps nobody waiting (#18565).
 
 use crate::alert_incident_rules_pg::refuse_rows;
 use crate::grouping_rule_episodes_pg::{create, execute, on_a_deep_stack, seed, service};
+use crate::quiet_alerts_pg::worker;
 use crate::rule_patterns_pg::{a_project, row};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgService, PlanType, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
+use ou_workers::queues::QueueName;
+use ou_workers::{JobProcessOutcome, PgQueueBackend};
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Longer than anything here takes that nobody holds up.
+const SOON: Duration = Duration::from_secs(60);
+
 /// A project with a rule that adds a team to its incidents and one that starts their SLA.
 struct World {
     pool: PgPool,
-    service: PgService,
+    service: Arc<PgService>,
     rows: HashMap<&'static str, Uuid>,
     acknowledged: Uuid,
     people: [Uuid; 3],
@@ -38,9 +52,38 @@ fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(ToString::to_string).collect()
 }
 
+/// The titles of the seven alerts, but for the one at `left_out`.
+fn seven_but(left_out: Option<usize>) -> Vec<String> {
+    (0..7)
+        .filter(|at| Some(*at) != left_out)
+        .map(|at| format!("Alert {}", at + 1))
+        .collect()
+}
+
+/// The connections of a server that has some to spare while others wait.
+async fn with_connections_to_spare(pool: &PgPool) -> TestResult<PgPool> {
+    let options = pool.connect_options().as_ref().clone();
+    let pool = PgPoolOptions::new().max_connections(20);
+    Ok(pool.connect_with(options).await?)
+}
+
+/// Somebody else, who holds what `sql` takes until this is dropped.
+async fn held(pool: &PgPool, sql: String) -> TestResult<Transaction<'static, Postgres>> {
+    let mut somebody = pool.begin().await?;
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(&mut *somebody)
+        .await?;
+    Ok(somebody)
+}
+
+/// Nobody writes a state of an alert while this is held. Everybody reads them.
+fn no_state_of_an_alert() -> String {
+    r#"LOCK TABLE "AlertStateTimeline" IN SHARE MODE"#.to_string()
+}
+
 impl World {
     async fn new(pool: &PgPool) -> TestResult<Self> {
-        let service = service(pool, &Default::default(), &Default::default())?;
+        let service = Arc::new(service(pool, &Default::default(), &Default::default())?);
         let rows = a_project(pool).await?;
         let project = rows.get("Project");
         let acknowledged = json!({ "color": "#ff0000", "order": 2, "isAcknowledgedState": true });
@@ -68,13 +111,17 @@ impl World {
         })
     }
 
+    async fn alert(&self, title: &str) -> TestResult<Uuid> {
+        let alert = json!({ "projectId": self.rows["Project"], "title": title,
+            "alertSeverityId": self.rows["AlertSeverity"] });
+        Ok(create(&self.service, "Alert", alert).await?.parse()?)
+    }
+
     /// Three new alerts, each owned by one person.
     async fn alerts(&self) -> TestResult<[Uuid; 3]> {
         let mut alerts = [Uuid::nil(); 3];
         for (at, title) in ["First", "Second", "Third"].into_iter().enumerate() {
-            let alert = json!({ "projectId": self.rows["Project"], "title": title,
-                "alertSeverityId": self.rows["AlertSeverity"] });
-            alerts[at] = create(&self.service, "Alert", alert).await?.parse()?;
+            alerts[at] = self.alert(title).await?;
             let owner = json!({ "alertId": alerts[at], "userId": self.people[at] });
             let project = self.rows.get("Project");
             row(&self.pool, "AlertOwnerUser", project, owner).await?;
@@ -82,21 +129,44 @@ impl World {
         Ok(alerts)
     }
 
-    /// Declares an incident from the alerts, asks for them to be acknowledged, and answers what
-    /// it has of them once it has all that every new incident has.
-    async fn declare_from(&self, alerts: &[Uuid; 3]) -> TestResult<OfAlerts> {
+    /// Seven new alerts, "Alert 1" to "Alert 7": more than are acknowledged at the same time.
+    async fn seven_alerts(&self) -> TestResult<Vec<Uuid>> {
+        let mut alerts = Vec::new();
+        for title in seven_but(None) {
+            alerts.push(self.alert(&title).await?);
+        }
+        Ok(alerts)
+    }
+
+    /// Creates an incident from the alerts, with `more` than every incident here has.
+    async fn incident_from(
+        &self,
+        who: &InteractionProps,
+        more: Value,
+        (alerts, acknowledge): (&[Uuid], bool),
+    ) -> Result<Map<String, Value>, DbError> {
+        let incident = json!({ "projectId": self.rows["Project"], "title": "Checkout is down",
+            "incidentSeverityId": self.rows["IncidentSeverity"] });
+        let incident = object(incident).into_iter().chain(object(more)).collect();
+        let mut declared = CreateBy::new(incident, who.clone());
+        declared.misc_data_props =
+            object(json!({ "alertIdsToLink": alerts, "acknowledgeAlertsToLink": acknowledge }));
+        let table = find_table("Incident").ok_or(DbError::NotFound(String::new()))?;
+        Ok(self.service.create_with(table, declared).await?.record)
+    }
+
+    /// Declares an incident from the alerts, and asks for them to be acknowledged. It has all that
+    /// every new incident has once whoever declared it has their answer.
+    async fn declare(&self, alerts: &[Uuid]) -> TestResult<Uuid> {
         let project = self.rows["Project"];
         let monitor = json!({ "monitorType": "Manual",
             "currentMonitorStatusId": self.rows["MonitorStatus"] });
         let monitor = row(&self.pool, "Monitor", Some(&project), monitor).await?;
-        let incident = json!({ "projectId": project, "title": "Checkout is down",
-            "incidentSeverityId": self.rows["IncidentSeverity"], "monitors": [monitor],
+        let more = json!({ "monitors": [monitor],
             "onCallDutyPolicies": [self.rows["OnCallDutyPolicy"]] });
-        let mut declared = CreateBy::new(object(incident), InteractionProps::root());
-        declared.misc_data_props =
-            object(json!({ "alertIdsToLink": alerts, "acknowledgeAlertsToLink": true }));
-        let table = find_table("Incident").ok_or("no table")?;
-        let created = self.service.create_with(table, declared).await?.record;
+        let created = self
+            .incident_from(&InteractionProps::root(), more, (alerts, true))
+            .await?;
         let incident: Uuid = created["_id"].as_str().ok_or("no id")?.parse()?;
 
         let has: (i64, i64, i64, bool) = sqlx::query_as(
@@ -116,7 +186,14 @@ impl World {
             (1, 1, 1, true),
             "a page, an SLA, a team, a paused monitor"
         );
+        Ok(incident)
+    }
 
+    /// Declares an incident from the alerts, and answers what it has of them once nothing goes on
+    /// behind it.
+    async fn declare_from(&self, alerts: &[Uuid; 3]) -> TestResult<OfAlerts> {
+        let incident = self.declare(alerts).await?;
+        on_their_way::finish().await;
         let linked = sqlx::query_scalar(
             r#"SELECT alert."title" FROM "IncidentAlert" link
                JOIN "Alert" alert ON alert."_id" = link."alertId"
@@ -142,6 +219,56 @@ impl World {
         );
         let titles = titles.bind(alerts).bind(self.acknowledged);
         Ok(titles.fetch_all(&self.pool).await?)
+    }
+
+    /// Why the alerts were acknowledged, each cause with how many of them were for it.
+    async fn causes(&self, alerts: &[Uuid]) -> TestResult<Vec<(String, i64)>> {
+        let causes = sqlx::query_as(
+            r#"SELECT COALESCE("rootCause", ''), COUNT(*) FROM "AlertStateTimeline"
+               WHERE "alertId" = ANY($1) AND "alertStateId" = $2 GROUP BY 1 ORDER BY 1"#,
+        );
+        let causes = causes.bind(alerts).bind(self.acknowledged);
+        Ok(causes.fetch_all(&self.pool).await?)
+    }
+
+    /// How many statements wait for what somebody else holds.
+    async fn held_up(&self) -> TestResult<i64> {
+        let sql = r#"SELECT COUNT(*) FROM "pg_stat_activity"
+                     WHERE "datname" = current_database() AND "wait_event_type" = 'Lock'"#;
+        Ok(sqlx::query_scalar(sql).fetch_one(&self.pool).await?)
+    }
+
+    /// How many jobs go on with the alerts of an incident.
+    async fn jobs(&self) -> TestResult<i64> {
+        let sql = r#"SELECT COUNT(*) FROM "ou_jobs"
+                     WHERE "status" = 'queued' AND "payload"->>'jobName' = 'DeclaredAlertsFollowUp'"#;
+        Ok(sqlx::query_scalar(sql).fetch_one(&self.pool).await?)
+    }
+
+    /// Another server takes such a job, and comes to its end.
+    async fn take_over(&self) -> TestResult {
+        for sql in [
+            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' <> 'DeclaredAlertsFollowUp'"#,
+            r#"UPDATE "ou_jobs" SET "available_at" = now()"#,
+        ] {
+            execute(&self.pool, sql).await?;
+        }
+        let queue = Arc::new(PgQueueBackend::new(self.pool.clone()));
+        let run_starter = RunStarterRelay::default();
+        let outcome = worker(&self.pool, &self.service, queue, run_starter)
+            .await?
+            .process_next_job(QueueName::RecordCreatedFollowUp)
+            .await
+            .map_err(|error| error.to_string())?;
+        let is_done = matches!(
+            outcome,
+            Some(JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            })
+        );
+        assert!(is_done, "{outcome:?}");
+        Ok(())
     }
 
     /// A private alert of this team's.
@@ -174,13 +301,10 @@ impl World {
         alerts: &[Uuid],
         acknowledge: bool,
     ) -> Result<(), DbError> {
-        let incident = json!({ "projectId": self.rows["Project"], "title": "Checkout is down",
-            "incidentSeverityId": self.rows["IncidentSeverity"] });
-        let mut declared = CreateBy::new(object(incident), who.clone());
-        declared.misc_data_props =
-            object(json!({ "alertIdsToLink": alerts, "acknowledgeAlertsToLink": acknowledge }));
-        let table = find_table("Incident").ok_or(DbError::NotFound(String::new()))?;
-        self.service.create_with(table, declared).await.map(drop)
+        let from = (alerts, acknowledge);
+        self.incident_from(who, json!({}), from).await?;
+        on_their_way::finish().await;
+        Ok(())
     }
 
     /// How many incidents the project has, and the last number it gave one.
@@ -352,5 +476,124 @@ async fn who_may_declare_from_alerts() -> TestResult {
     world.declare_as(&key, &alerts, true).await?;
     let all = names(&["First", "Second", "Third"]);
     assert_eq!(world.acknowledged_of(&alerts).await?, all);
+    Ok(())
+}
+
+#[test]
+fn the_answer_and_the_page_do_not_wait_until_the_alerts_are_acknowledged_pg() -> TestResult {
+    on_a_deep_stack(more_alerts_than_go_at_once)
+}
+
+async fn more_alerts_than_go_at_once() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&with_connections_to_spare(&pool).await?).await?;
+    let alerts = world.seven_alerts().await?;
+
+    let somebody = held(&pool, no_state_of_an_alert()).await?;
+    timeout(SOON, world.declare(&alerts)).await??;
+    let deadline = Instant::now() + SOON;
+    while world.held_up().await? < 5 {
+        assert!(Instant::now() < deadline, "fewer than five go at once");
+        sleep(Duration::from_millis(50)).await;
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.held_up().await?, 5);
+    assert_eq!(world.acknowledged_of(&alerts).await?, names(&[]));
+    // Should the server stop now, another one goes on with them.
+    assert_eq!(world.jobs().await?, 1);
+
+    somebody.rollback().await?;
+    on_their_way::finish().await;
+    assert_eq!(world.acknowledged_of(&alerts).await?, seven_but(None));
+    assert_eq!(world.jobs().await?, 0);
+    Ok(())
+}
+
+#[test]
+fn an_alert_that_cannot_be_acknowledged_yet_keeps_no_other_waiting_pg() -> TestResult {
+    on_a_deep_stack(one_alert_that_waits)
+}
+
+async fn one_alert_that_waits() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&with_connections_to_spare(&pool).await?).await?;
+
+    // Somebody is changing the third.
+    let alerts = world.seven_alerts().await?;
+    let third = alerts[2];
+    let changing = format!(r#"SELECT 1 FROM "Alert" WHERE "_id" = '{third}' FOR NO KEY UPDATE"#);
+    let somebody = held(&pool, changing).await?;
+    timeout(SOON, world.declare(&alerts)).await??;
+    let deadline = Instant::now() + SOON;
+    while world.acknowledged_of(&alerts).await? != seven_but(Some(2)) {
+        assert!(Instant::now() < deadline, "the others wait for the third");
+        sleep(Duration::from_millis(50)).await;
+    }
+    somebody.rollback().await?;
+    on_their_way::finish().await;
+    assert_eq!(world.acknowledged_of(&alerts).await?, seven_but(None));
+    assert_eq!(world.jobs().await?, 0);
+
+    // The database refuses to move the fifth: its job does it, once that is over.
+    let alerts = world.seven_alerts().await?;
+    let of_fifth = format!(r#"NEW."alertId" = '{}'"#, alerts[4]);
+    refuse_rows(&pool, "AlertStateTimeline", &of_fifth).await?;
+    world.declare(&alerts).await?;
+    on_their_way::finish().await;
+    assert_eq!(world.acknowledged_of(&alerts).await?, seven_but(Some(4)));
+    assert_eq!(world.jobs().await?, 1);
+    execute(&pool, r#"DROP TRIGGER is_busy ON "AlertStateTimeline""#).await?;
+    world.take_over().await?;
+    assert_eq!(world.acknowledged_of(&alerts).await?, seven_but(None));
+    assert_eq!(world.jobs().await?, 0);
+    Ok(())
+}
+
+#[test]
+fn alerts_follow_an_incident_declared_as_acknowledged_behind_the_request_pg() -> TestResult {
+    on_a_deep_stack(alerts_of_an_acknowledged_incident)
+}
+
+async fn alerts_of_an_acknowledged_incident() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&with_connections_to_spare(&pool).await?).await?;
+    let acknowledges = r#"UPDATE "Project" SET "incidentNumberPrefix" = 'INC-',
+                              "acknowledgeLinkedAlertsWhenIncidentAcknowledged" = true"#;
+    execute(&pool, acknowledges).await?;
+    let state = json!({ "color": "#ff0000", "order": 2, "isAcknowledgedState": true });
+    let state = row(&pool, "IncidentState", world.rows.get("Project"), state).await?;
+    let state = json!({ "currentIncidentStateId": state });
+    let root = InteractionProps::root();
+
+    // The incident moves them, whether or not whoever declares it asks for that.
+    for (number, asked) in [(1, false), (2, true)] {
+        let alerts = world.seven_alerts().await?;
+        let somebody = held(&pool, no_state_of_an_alert()).await?;
+        let declared = world.incident_from(&root, state.clone(), (&alerts, asked));
+        timeout(SOON, declared).await??;
+        assert_eq!(world.acknowledged_of(&alerts).await?, names(&[]));
+        somebody.rollback().await?;
+        on_their_way::finish().await;
+        let why = format!("Acknowledged because linked Incident INC-{number} was acknowledged.");
+        assert_eq!(world.causes(&alerts).await?, [(why, 7)]);
+        assert_eq!(world.jobs().await?, 0);
+    }
+
+    // One that somebody unlinked before its job runs stays as it is.
+    let alerts = world.seven_alerts().await?;
+    let unlinked = format!(r#""alertId" = '{}'"#, alerts[3]);
+    refuse_rows(&pool, "AlertStateTimeline", &format!("NEW.{unlinked}")).await?;
+    world.incident_from(&root, state, (&alerts, false)).await?;
+    on_their_way::finish().await;
+    assert_eq!(world.jobs().await?, 1);
+    let unlink = format!(r#"DELETE FROM "IncidentAlert" WHERE {unlinked}"#);
+    execute(&pool, &unlink).await?;
+    execute(&pool, r#"DROP TRIGGER is_busy ON "AlertStateTimeline""#).await?;
+    world.take_over().await?;
+    assert_eq!(world.acknowledged_of(&alerts).await?, seven_but(Some(3)));
+    assert_eq!(world.jobs().await?, 0);
     Ok(())
 }

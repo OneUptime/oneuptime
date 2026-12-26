@@ -1,6 +1,6 @@
 //! The follow-up queue of records (`QueueName::RecordCreatedFollowUp`, Node's
 //! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
-//! has answered. Five jobs:
+//! has answered. Six jobs:
 //!
 //! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
 //!   stopped, or a step of it failed; its on-call policies' pages; then its Slack, Microsoft Teams,
@@ -16,6 +16,8 @@
 //! - `RecordChangedPaging`: the on-call pages that a change of a record starts, and an incident's
 //!   SLA and a record's reminders by what it is now, where the server that wrote the change did not
 //!   get to all of them.
+//! - `DeclaredAlertsFollowUp`: the alerts an incident was declared from, acknowledged as whoever
+//!   declared it asked, where the server that did so did not get to all of them.
 
 use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -58,6 +60,8 @@ pub const RECORD_STATE_CHANGE_STEPS_JOB: &str = "RecordStateChangeSteps";
 pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
 /// Job name for the on-call pages that a change of a record starts, its SLA and its reminders.
 pub const RECORD_CHANGED_PAGING_JOB: &str = "RecordChangedPaging";
+/// Job name for the alerts an incident was declared from, which are acknowledged behind it.
+pub const DECLARED_ALERTS_FOLLOW_UP_JOB: &str = "DeclaredAlertsFollowUp";
 
 const STATE_CHANGE_LINE_PREFIX: &str = "record-state-change-follow-up:line:";
 const EPISODE_MEMBERS_LINE_PREFIX: &str = "episode-members-added-post:line:";
@@ -78,6 +82,8 @@ pub enum FollowUpHandlerKind {
     /// The on-call pages that a change of a record starts, its SLA and its reminders
     /// (`RecordChangedPaging`).
     RecordChanged,
+    /// The alerts an incident was declared from (`DeclaredAlertsFollowUp`).
+    DeclaredAlerts,
 }
 
 /// Queue consumer for `QueueName::RecordCreatedFollowUp`.
@@ -144,6 +150,13 @@ impl RecordCreatedFollowUpConsumer {
             }
             FollowUpHandlerKind::RecordChanged => match &self.deps.on_call_policy_starter {
                 Some(starter) => starter.page_for_change(data).await.map_err(failed),
+                None => Ok(()),
+            },
+            FollowUpHandlerKind::DeclaredAlerts => match &self.deps.on_call_policy_starter {
+                Some(starter) => {
+                    let moved = starter.go_on_with_declared_alerts(data).await;
+                    moved.map_err(failed)
+                }
                 None => Ok(()),
             },
         }

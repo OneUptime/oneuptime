@@ -353,7 +353,9 @@ impl ModelHooks for RecordHooks {
             add_member_roles(ctx, &record_id, &project_id, on_create).await;
         }
         if let Some(alerts) = carried_alerts {
-            apply_carried_incident_alerts(ctx, &self.feeds, &created, on_create, &alerts).await;
+            let pool = self.postgres.as_ref();
+            apply_carried_incident_alerts(ctx, pool, &self.feeds, &created, on_create, &alerts)
+                .await;
         }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = with_owners_of_device(self.postgres.as_ref(), &project_id, on_create).await;

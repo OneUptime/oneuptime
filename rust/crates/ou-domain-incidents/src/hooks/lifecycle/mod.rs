@@ -64,7 +64,8 @@ mod unsaved;
 
 pub(crate) use episode_members::{take_members_along, EpisodeMove, MembersAlong};
 pub(crate) use following::{follow_incident, go_on_with_those_along};
-use linked_alerts::{follow_as_linked, resolve_incidents_of};
+use linked_alerts::resolve_incidents_of;
+pub(crate) use linked_alerts::{follow_as_linked, takes_alerts_along};
 pub(crate) use model_hooks::*;
 pub(crate) use unsaved::{Part, Unsaved};
 
