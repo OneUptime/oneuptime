@@ -231,8 +231,8 @@ fn the_caller_is_told_which_policies_they_may_test() -> TestResult {
 /// The policies a drill tests, and how many its dialog says it pages.
 type Drill = (Vec<String>, usize);
 
-/// The drills of a monitor whose one alert pages the policy "own", when `rule` groups it.
-fn drills_of_a_grouped_alert(rule: Value) -> Result<Vec<Drill>, AnyError> {
+/// The drills of a monitor whose one alert pages the policies `own`, when `rule` groups it.
+fn drills_of_a_grouped_alert(own: &[Value], rule: Value) -> Result<Vec<Drill>, AnyError> {
     let result: WhoIsToldResult = serde_json::from_value(json!({
         "monitorId": "m",
         "monitorName": "Shop",
@@ -245,7 +245,7 @@ fn drills_of_a_grouped_alert(rule: Value) -> Result<Vec<Drill>, AnyError> {
                 "severityId": "critical",
                 "severityName": "Critical",
                 "title": "Shop is slow",
-                "policies": [policy("own")],
+                "policies": own,
                 "groupingRule": rule,
             }]
         }]
@@ -269,52 +269,109 @@ fn policy(id: &str) -> Value {
     json!({ "id": id, "name": id, "isHidden": false })
 }
 
+/// The one drill of a monitor, which tests `policies`.
+fn one_drill(policies: &[&str]) -> Vec<Drill> {
+    let tested: Vec<String> = policies.iter().map(|id| (*id).to_string()).collect();
+    vec![(tested, policies.len())]
+}
+
+/// An episode that pages `policies`, by a rule that waits for `alerts` of them when it does.
+fn episode(policies: &[&str], alerts: Option<i64>) -> Value {
+    let policies: Vec<Value> = policies.iter().map(|id| policy(id)).collect();
+    json!({ "rules": [], "policies": policies, "recordsToOpen": alerts })
+}
+
 #[test]
-fn a_drill_tests_the_policies_of_the_episode_that_an_alert_is_left_to() -> TestResult {
-    let episode = |policies: &[Value]| json!({ "rules": [], "policies": policies });
-    let of_episode = [policy("first"), policy("second")];
-
-    let instead = json!({ "notifiesOnEpisodeOnly": true, "episode": episode(&of_episode) });
-    let tested = vec!["first".to_string(), "second".to_string()];
-    assert_eq!(drills_of_a_grouped_alert(instead)?, vec![(tested, 2)]);
-    // Nobody is paged, so there is nothing to rehearse.
-    let silent = json!({ "notifiesOnEpisodeOnly": true, "episode": episode(&[]) });
-    assert_eq!(drills_of_a_grouped_alert(silent)?, vec![]);
-
-    // Its own policy pages it until the episode opens, or beside the episode.
-    let mut waits = json!({ "notifiesOnEpisodeOnly": true, "episode": episode(&of_episode) });
-    waits["episode"]["recordsToOpen"] = json!(3);
-    let each = json!({ "episode": episode(&of_episode) });
-    for rule in [waits, each, Value::Null] {
-        let own = vec![(vec!["own".to_string()], 1)];
-        assert_eq!(drills_of_a_grouped_alert(rule.clone())?, own, "{rule}");
+fn a_drill_tests_the_policies_of_an_alert_and_of_the_episode_it_opens_each_once() -> TestResult {
+    let own = [policy("own")];
+    let rule = json!({ "episode": episode(&["first", "OWN", "second"], None) });
+    assert_eq!(
+        drills_of_a_grouped_alert(&own, rule.clone())?,
+        one_drill(&["own", "first", "second"])
+    );
+    assert_eq!(
+        drills_of_a_grouped_alert(&[], rule)?,
+        one_drill(&["first", "OWN", "second"])
+    );
+    // An episode that pages nobody, and an alert that no rule groups.
+    for rule in [json!({ "episode": episode(&[], None) }), Value::Null] {
+        assert_eq!(
+            drills_of_a_grouped_alert(&own, rule.clone())?,
+            one_drill(&["own"]),
+            "{rule}"
+        );
+        assert_eq!(drills_of_a_grouped_alert(&[], rule)?, vec![]);
     }
     Ok(())
 }
 
 #[test]
-fn every_policy_of_the_episode_an_alert_is_left_to_must_be_the_caller_s_to_test() -> TestResult {
-    let alert: WhoIsToldEvent = serde_json::from_value(json!({
-        "kind": "Alert",
-        "severityId": "critical",
-        "severityName": "Critical",
-        "title": "Shop is slow",
-        "policies": [policy("own")],
-        "groupingRule": {
-            "notifiesOnEpisodeOnly": true,
-            "episode": { "policies": [policy("first"), policy("second")] }
-        },
-    }))?;
+fn a_drill_tests_no_policy_of_an_episode_that_one_alert_does_not_open() -> TestResult {
+    for instead in [false, true] {
+        let rule = json!({
+            "notifiesOnEpisodeOnly": instead,
+            "episode": episode(&["first"], Some(3)),
+        });
+        assert_eq!(
+            drills_of_a_grouped_alert(&[policy("own")], rule.clone())?,
+            one_drill(&["own"]),
+            "{rule}"
+        );
+        assert_eq!(drills_of_a_grouped_alert(&[], rule)?, vec![]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_drill_tests_the_policies_of_the_episode_that_an_alert_is_left_to() -> TestResult {
+    let own = [policy("own")];
+    let instead = json!({
+        "notifiesOnEpisodeOnly": true,
+        "episode": episode(&["first", "second"], None),
+    });
     assert_eq!(
-        assert_may_test_every_policy(&alert, &mut |id| id != "own"),
-        Ok(())
+        drills_of_a_grouped_alert(&own, instead)?,
+        one_drill(&["first", "second"])
     );
-    assert_eq!(
-        assert_may_test_every_policy(&alert, &mut |id| id != "second"),
-        Err(DomainError::NotAuthorized(
-            ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE.to_string()
-        ))
-    );
+    // Nobody is paged, so there is nothing to rehearse.
+    let silent = json!({ "notifiesOnEpisodeOnly": true, "episode": episode(&[], None) });
+    assert_eq!(drills_of_a_grouped_alert(&own, silent)?, vec![]);
+    Ok(())
+}
+
+/// Every policy that a drill tests must be the caller's to test, those of the episode too. The own
+/// policies of an alert that is left to its episode are not asked about.
+#[test]
+fn every_policy_of_an_alert_and_its_episode_must_be_the_caller_s_to_test() -> TestResult {
+    for (instead, asked) in [
+        (false, &["own", "first", "second"][..]),
+        (true, &["first", "second"][..]),
+    ] {
+        let alert: WhoIsToldEvent = serde_json::from_value(json!({
+            "kind": "Alert",
+            "severityId": "critical",
+            "severityName": "Critical",
+            "title": "Shop is slow",
+            "policies": [policy("own")],
+            "groupingRule": {
+                "notifiesOnEpisodeOnly": instead,
+                "episode": episode(&["first", "second"], None),
+            },
+        }))?;
+        assert_eq!(
+            assert_may_test_every_policy(&alert, &mut |id| asked.contains(&id)),
+            Ok(())
+        );
+        for not_theirs in asked {
+            assert_eq!(
+                assert_may_test_every_policy(&alert, &mut |id| id != *not_theirs),
+                Err(DomainError::NotAuthorized(
+                    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE.to_string()
+                )),
+                "{not_theirs}"
+            );
+        }
+    }
     Ok(())
 }
 

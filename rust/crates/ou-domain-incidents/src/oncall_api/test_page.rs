@@ -725,7 +725,7 @@ pub(super) async fn fire_drill_start(
     // is refused the rest.
     let to_test = failure.event.policies_to_test();
     let mut policies = Vec::with_capacity(to_test.len());
-    for pol_ref in to_test {
+    for pol_ref in &to_test {
         policies.push(
             policy_to_test(
                 &state,

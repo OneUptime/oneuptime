@@ -446,57 +446,107 @@ describe("Run Fire Drill on the When this goes down card", () => {
     expect(screen.queryByTestId("run-fire-drill")).not.toBeInTheDocument();
   });
 
+  // The keys of the drills of a failure that a grouping rule groups.
+  function drillsOf(data: {
+    kind: OnCallTestPageRecordKind;
+    own: Array<string>;
+    ofEpisode: Array<string>;
+    recordsToOpen: number;
+    notifiesOnEpisodeOnly?: boolean | undefined;
+  }): Array<string> {
+    const told: WhoIsToldResult = whoIsTold(data.own);
+    const event: WhoIsToldEvent = told.criteria[0]!.events[0]!;
+
+    event.kind = data.kind;
+    event.groupingRule = {
+      id: "grouping-rule-1",
+      name: "Checkout outages",
+      kind: data.kind,
+      episodePolicies: [],
+      notifiesOnEpisodeOnly: data.notifiesOnEpisodeOnly,
+      episode: {
+        rules: [],
+        policies: whoIsTold(data.ofEpisode).criteria[0]!.events[0]!.policies,
+        recordsToOpen: data.recordsToOpen,
+      },
+    };
+
+    return getOnCallFireDrillFailures(told).map(
+      (failure: OnCallFireDrillFailure): string => {
+        return failure.key;
+      },
+    );
+  }
+
+  /*
+   * A failure pages the policies of the episode its grouping rule opens with
+   * it beside its own (#19182).
+   */
+  test.each([
+    OnCallTestPageRecordKind.Incident,
+    OnCallTestPageRecordKind.Alert,
+  ])(
+    "of a grouped failure (%s), is offered where it or the episode it opens pages a policy",
+    (kind: OnCallTestPageRecordKind) => {
+      const offered: Array<string> = [`criteria-offline:${kind}:template-1:0`];
+
+      expect(
+        drillsOf({
+          kind: kind,
+          own: [],
+          ofEpisode: [PLATFORM],
+          recordsToOpen: 1,
+        }),
+      ).toEqual(offered);
+      expect(
+        drillsOf({
+          kind: kind,
+          own: [PRIMARY],
+          ofEpisode: [],
+          recordsToOpen: 1,
+        }),
+      ).toEqual(offered);
+      expect(
+        drillsOf({ kind: kind, own: [], ofEpisode: [], recordsToOpen: 1 }),
+      ).toEqual([]);
+      // One failure opens no episode of a rule that waits for more.
+      expect(
+        drillsOf({
+          kind: kind,
+          own: [],
+          ofEpisode: [PLATFORM],
+          recordsToOpen: 3,
+        }),
+      ).toEqual([]);
+    },
+  );
+
   /*
    * An alert whose grouping rule notifies on the episode instead of each
    * alert runs no policy of its own once it is in one (#18921).
    */
   test("of an alert left to its episode, is offered where the episode pages a policy, whatever the alert's own are", () => {
-    const failuresOf: (data: {
-      own: Array<string>;
-      ofEpisode: Array<string>;
-      alertsToOpen: number;
-    }) => Array<string> = (data: {
-      own: Array<string>;
-      ofEpisode: Array<string>;
-      alertsToOpen: number;
-    }): Array<string> => {
-      const told: WhoIsToldResult = whoIsTold(data.own);
-      const alert: WhoIsToldEvent = told.criteria[0]!.events[0]!;
-
-      alert.kind = OnCallTestPageRecordKind.Alert;
-      alert.groupingRule = {
-        id: "grouping-rule-1",
-        name: "Checkout outages",
-        kind: OnCallTestPageRecordKind.Alert,
-        episodePolicies: [],
-        notifiesOnEpisodeOnly: true,
-        episode: {
-          rules: [],
-          policies: whoIsTold(data.ofEpisode).criteria[0]!.events[0]!.policies,
-          recordsToOpen: data.alertsToOpen,
-        },
-      };
-
-      return getOnCallFireDrillFailures(told).map(
-        (failure: OnCallFireDrillFailure): string => {
-          return failure.key;
-        },
-      );
+    const left: {
+      kind: OnCallTestPageRecordKind;
+      notifiesOnEpisodeOnly: boolean;
+    } = {
+      kind: OnCallTestPageRecordKind.Alert,
+      notifiesOnEpisodeOnly: true,
     };
     const offered: Array<string> = ["criteria-offline:Alert:template-1:0"];
 
     expect(
-      failuresOf({ own: [], ofEpisode: [PLATFORM], alertsToOpen: 1 }),
+      drillsOf({ ...left, own: [], ofEpisode: [PLATFORM], recordsToOpen: 1 }),
     ).toEqual(offered);
     expect(
-      failuresOf({ own: [PRIMARY], ofEpisode: [], alertsToOpen: 1 }),
+      drillsOf({ ...left, own: [PRIMARY], ofEpisode: [], recordsToOpen: 1 }),
     ).toEqual([]);
     // Alerts that wait for an episode page their own policies meanwhile.
     expect(
-      failuresOf({ own: [PRIMARY], ofEpisode: [], alertsToOpen: 3 }),
+      drillsOf({ ...left, own: [PRIMARY], ofEpisode: [], recordsToOpen: 3 }),
     ).toEqual(offered);
     expect(
-      failuresOf({ own: [], ofEpisode: [PLATFORM], alertsToOpen: 3 }),
+      drillsOf({ ...left, own: [], ofEpisode: [PLATFORM], recordsToOpen: 3 }),
     ).toEqual([]);
   });
 
