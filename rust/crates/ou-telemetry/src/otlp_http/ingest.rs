@@ -561,6 +561,8 @@ impl OtlpIngestService {
         }
 
         rows.finish(&sidecars).await?;
+        self.keep_hidden(project_id, SecurityVaultSignal::Log, &sidecars)
+            .await;
         snapshots.stored();
         // Once the logs are stored, a project's first OpenStack logs give it OpenStack's default
         // drop filters and scrub rules (`OpenStackLogDefaults.ensureForProject`).
@@ -768,7 +770,29 @@ impl OtlpIngestService {
         }
 
         rows.finish(&sidecars).await?;
+        self.keep_hidden(project_id, SecurityVaultSignal::Trace, &sidecars)
+            .await;
         Ok(stats)
+    }
+
+    /// Keeps the addresses and users the scrub rules hid in a request's records for Security
+    /// Events, once the records are stored. What fails here fails nothing of the request: its
+    /// records hold the tokens.
+    async fn keep_hidden(
+        &self,
+        project_id: &str,
+        signal: SecurityVaultSignal,
+        hidden: &ScrubSidecars,
+    ) {
+        flush_security_vaults(
+            &*self.wal_writer,
+            self.service_resolver.pg_pool(),
+            project_id,
+            signal,
+            &hidden.address_vault,
+            &hidden.user_vault,
+        )
+        .await;
     }
 
     /// Processes and durably commits a typed [`OtlpMetricsRequest`] through reserved-name

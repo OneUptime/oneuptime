@@ -441,6 +441,8 @@ pub(super) const FLAG_EXPORT_TRACES: u8 = 0b010;
 pub(super) const FLAG_LOGS_INFO_ONLY: u8 = 0b100;
 pub(super) const DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS: usize = 16_384;
 pub(super) const NOTIFY_BATCH_THRESHOLD: usize = 64;
+/// How often at most the log tells of spans that were lost.
+const LOST_SPANS_TOLD_EVERY: Duration = Duration::from_secs(10);
 pub(super) const OWN_SPAN_ID_BIT: u64 = 1 << 63;
 
 pub(super) fn now_unix_nanos_string() -> String {
@@ -496,8 +498,24 @@ pub(super) fn level_to_otlp_severity(level: Level) -> (u8, &'static str) {
 pub(super) struct TelemetryQueues {
     pub(super) logs: VecDeque<OtlpLogRecord>,
     pub(super) spans: VecDeque<OtlpSpanRecord>,
-    pub(super) dropped_logs: u64,
-    pub(super) dropped_spans: u64,
+    /// The spans there was no room for that the log has not told of yet.
+    lost_spans: u64,
+    /// When it last told of any.
+    lost_spans_told_at: Option<Instant>,
+}
+
+impl TelemetryQueues {
+    /// The lost spans the log is to tell of at `now`, if any.
+    fn lost_spans_to_tell(&mut self, now: Instant) -> Option<u64> {
+        let told_lately = self
+            .lost_spans_told_at
+            .is_some_and(|at| now.saturating_duration_since(at) < LOST_SPANS_TOLD_EVERY);
+        if self.lost_spans == 0 || told_lately {
+            return None;
+        }
+        self.lost_spans_told_at = Some(now);
+        Some(std::mem::take(&mut self.lost_spans))
+    }
 }
 
 /// Shared bounded in-memory collector that captures `tracing` logs and spans whenever OTLP
@@ -695,7 +713,6 @@ impl OwnTelemetryCollector {
             let mut queues = self.queues.lock();
             let dropped = if queues.logs.len() >= capacity {
                 queues.logs.pop_front();
-                queues.dropped_logs = queues.dropped_logs.saturating_add(1);
                 true
             } else {
                 false
@@ -717,7 +734,7 @@ impl OwnTelemetryCollector {
             let mut queues = self.queues.lock();
             if queues.spans.len() >= DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
                 queues.spans.pop_front();
-                queues.dropped_spans = queues.dropped_spans.saturating_add(1);
+                queues.lost_spans = queues.lost_spans.saturating_add(1);
             }
             queues.spans.push_back(span);
             queues.spans.len() >= NOTIFY_BATCH_THRESHOLD
@@ -734,11 +751,25 @@ impl OwnTelemetryCollector {
         queues.logs.drain(..take).collect()
     }
 
-    /// Drains up to `max` buffered spans in FIFO order.
+    /// Drains up to `max` buffered spans in FIFO order, for whoever sends them. The log tells here
+    /// how many were lost, as nothing else explains the holes in their traces.
     pub fn drain_spans(&self, max: usize) -> Vec<OtlpSpanRecord> {
-        let mut queues = self.queues.lock();
-        let take = queues.spans.len().min(max);
-        queues.spans.drain(..take).collect()
+        let (spans, lost) = {
+            let mut queues = self.queues.lock();
+            let take = queues.spans.len().min(max);
+            let spans: Vec<OtlpSpanRecord> = queues.spans.drain(..take).collect();
+            (spans, queues.lost_spans_to_tell(Instant::now()))
+        };
+        if let Some(lost) = lost {
+            tracing::warn!(
+                target: OWN_TELEMETRY_INTERNAL_TARGET,
+                "OneUptime lost {lost} of its own spans: more ended than it could send, and no \
+                 more than {DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS} wait. Their traces are missing \
+                 those spans. Send a smaller share of the traces ({TRACES_SAMPLE_RATIO_SETTING}), \
+                 or find out why they are taken so slowly."
+            );
+        }
+        spans
     }
 
     /// Number of currently buffered log records.
@@ -749,12 +780,6 @@ impl OwnTelemetryCollector {
     /// Number of currently buffered spans.
     pub fn pending_spans(&self) -> usize {
         self.queues.lock().spans.len()
-    }
-
-    /// Counts of dropped `(logs, spans)` due to queue saturation.
-    pub fn dropped_counts(&self) -> (u64, u64) {
-        let queues = self.queues.lock();
-        (queues.dropped_logs, queues.dropped_spans)
     }
 
     pub(super) fn trace_sample_ratio(&self, is_ingest: bool) -> f64 {
@@ -1332,6 +1357,7 @@ mod tests {
         read_trace_sample_ratio, service_resource_attributes, DeltaTemporality, LogExportLimits,
         OtlpResourceAttribute, OtlpSignal, UnreadableHeader,
     };
+    use crate::testing::PrintedLog;
     use std::io::ErrorKind;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::Layer as _;
@@ -1460,6 +1486,55 @@ mod tests {
         Ok(())
     }
 
+    /// When more spans end than wait, the log says how many were lost: their traces have holes
+    /// that nothing else explains (#19306).
+    #[test]
+    fn the_log_says_how_many_of_its_own_spans_were_lost() {
+        let collector = OwnTelemetryCollector::new();
+        let span = OtlpSpanRecord {
+            trace_id: "1".repeat(32),
+            span_id: "2".repeat(16),
+            parent_span_id: None,
+            name: "s".to_string(),
+            kind: 1,
+            start_time_unix_nano: "1".to_string(),
+            end_time_unix_nano: "2".to_string(),
+            attributes: Vec::new(),
+            links: Vec::new(),
+            events: Vec::new(),
+            status: OtlpSpanStatus::Unset,
+        };
+        for _ in 0..DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS + 3 {
+            collector.push_span(span.clone());
+        }
+        let printed = PrintedLog::default();
+        let listening = printed.listen(None);
+        let sent = collector.drain_spans(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS + 3);
+        assert_eq!(sent.len(), DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS);
+        assert!(collector.drain_spans(1).is_empty());
+        drop(listening);
+        let said = printed.lines();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("OneUptime lost 3 of its own spans"),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn the_log_tells_of_lost_spans_at_most_every_ten_seconds() {
+        let mut queues = TelemetryQueues::default();
+        let start = Instant::now();
+        assert_eq!(queues.lost_spans_to_tell(start), None);
+        queues.lost_spans = 3;
+        assert_eq!(queues.lost_spans_to_tell(start), Some(3));
+        queues.lost_spans = 2;
+        let sooner = start + Duration::from_secs(9);
+        assert_eq!(queues.lost_spans_to_tell(sooner), None);
+        let later = start + Duration::from_secs(10);
+        assert_eq!(queues.lost_spans_to_tell(later), Some(2));
+    }
+
     #[test]
     fn the_lines_it_sends_hold_no_credential() -> Result<(), Box<dyn std::error::Error>> {
         let collector = OwnTelemetryCollector::new();
@@ -1533,12 +1608,11 @@ mod tests {
         );
         assert!(without_delta["resourceMetrics"].is_array());
 
-        // Collector default, capacity, flags, notify, dropped counts, noisy targets, TeeSubscriber.
+        // Collector default, capacity, flags, notify, noisy targets, TeeSubscriber.
         let collector = Arc::new(OwnTelemetryCollector::default());
         assert!(collector.log_queue_capacity() > 0);
         assert!(!collector.logs_info_only());
         let _notify = collector.notify_handle();
-        assert_eq!(collector.dropped_counts(), (0, 0));
 
         for noisy in [
             "h2::codec",
@@ -1587,25 +1661,8 @@ mod tests {
         let drained_logs = collector.drain_logs(100);
         assert!(!drained_logs.is_empty());
 
-        // Traces disabled path, non-owned span cloning, span queue saturation, and ingest ratio.
+        // Traces disabled path, non-owned span cloning, and ingest ratio.
         assert!((collector.trace_sample_ratio(true) - 1.0).abs() < f64::EPSILON);
-        for i in 0..=DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
-            collector.push_span(OtlpSpanRecord {
-                trace_id: format!("{i:032x}"),
-                span_id: format!("{i:016x}"),
-                parent_span_id: None,
-                name: "s".to_string(),
-                kind: 1,
-                start_time_unix_nano: "1".to_string(),
-                end_time_unix_nano: "2".to_string(),
-                attributes: Vec::new(),
-                links: Vec::new(),
-                events: Vec::new(),
-                status: OtlpSpanStatus::Unset,
-            });
-        }
-        assert!(collector.dropped_counts().1 >= 1);
-        let _ = collector.drain_spans(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS + 1);
 
         // Filtered inner subscriber (rejecting everything) exercises TeeSubscriber::enabled/register_callsite fallback branches.
         collector.configure(true, true, false, 1.0);

@@ -445,7 +445,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 ### 遥测摄取
 
-OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。 This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size, the publishes MQTT drops, those answered while ingestion is switched off and the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
+OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。解码后的大小是通过 HTTP 和 gRPC 收到的 OTLP 自身负载的大小。在被拒绝的内容中，计入的有：因密钥、预算或遥测队列而被拒绝的请求和批次，超出 OTLP 大小的请求和批次，MQTT 丢弃的消息，摄取关闭期间应答的请求，以及接收之后被 ClickHouse 拒绝的批次。等待写入的行是仍在内存中的行：写入磁盘上的 write-ahead log 之后，它们会计入等待中的字节数，直到写入 ClickHouse。`oneuptime.telemetry.body_store.operation.count`、`oneuptime.telemetry.body_store.operation.duration` 和 `oneuptime.telemetry.body_store.bytes` 保持为空：Rust 服务器在应答请求时就读取其负载，不会让任何负载在队列中等待。`oneuptime.telemetry.fanin.capacity_waiters` 也保持为空：缓冲区已满时，它会拒绝写入，而不是让写入等待。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -481,9 +481,9 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `oneuptime.telemetry.body_store.operation.count` | 计数器 | `1` | `operation`、`outcome` | 在队列中等待期间被存储、读取和删除的负载，按 `operation` 和 `outcome` 区分 |
 | `oneuptime.telemetry.body_store.operation.duration` | 直方图 | `ms` | `operation` | 每次所用的时间 |
 | `oneuptime.telemetry.body_store.bytes` | 计数器 | `By` | `operation` | 存储和读取的字节数，按 `operation` 区分 |
-| `oneuptime.telemetry.decode_budget.wait.duration` | 直方图 | `ms` | — | 任务等待内存以解码其负载的时间 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | 直方图 | `ms` | — | 请求等待内存以解码其负载的时间 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | 仪表 | `By` | — | 正在解码的负载当前占用的内存 |
-| `oneuptime.telemetry.decode_budget.waiting` | 仪表 | `1` | — | 当前正在等待这部分内存的任务 |
+| `oneuptime.telemetry.decode_budget.waiting` | 仪表 | `1` | — | 当前正在等待这部分内存的请求 |
 | `oneuptime.security.address_vault.write.count` | 计数器 | `1` | `oneuptime.telemetry.signal`、`oneuptime.security.address_vault.outcome` | 被清理规则隐藏、但为安全事件保留的地址，按结果区分 |
 | `oneuptime.security.user_vault.write.count` | 计数器 | `1` | `oneuptime.telemetry.signal`、`oneuptime.security.user_vault.outcome` | 被清理规则隐藏、但为安全事件保留的用户，按结果区分 |
 

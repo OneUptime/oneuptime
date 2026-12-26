@@ -227,7 +227,7 @@ pub static DECODE_BUDGET_WAIT_DURATION: Metric = histogram(
     "ms",
     &[],
     INGEST_DURATION_BUCKETS_IN_MS,
-    "Time worker jobs waited for memory admission in TelemetryDecodeByteBudget.",
+    "Time telemetry requests waited for memory admission in TelemetryDecodeByteBudget.",
 );
 pub static DECODE_BUDGET_INFLIGHT_BYTES: Metric = gauge(
     "oneuptime.telemetry.decode_budget.inflight_bytes",
@@ -239,7 +239,7 @@ pub static DECODE_BUDGET_WAITING: Metric = gauge(
     "oneuptime.telemetry.decode_budget.waiting",
     "1",
     &[],
-    "Number of telemetry decode jobs currently waiting for decode byte budget.",
+    "Number of telemetry requests currently waiting for decode byte budget.",
 );
 pub static ADDRESS_VAULT_WRITE_COUNT: Metric = counter(
     "oneuptime.security.address_vault.write.count",
@@ -304,20 +304,14 @@ pub static ALL: [&Metric; 37] = [
 /// Those this release does not record yet: none.
 pub static NOT_RECORDED: [&Metric; 0] = [];
 
-/// Those of what a Rust server does not have: Node's queue (it decodes each payload while it
-/// answers its request, and keeps none waiting, Node's `TelemetryBodyStore` and
-/// `TelemetryDecodeByteBudget`); a write held for room in the buffer (it refuses one when the
-/// buffer is full); and Security Events' vaults (it keeps no address or user a scrub rule hid).
-pub static NO_COUNTERPART: [&Metric; 9] = [
+/// Those of what a Rust server does not have: Node's queue, as it reads each payload while it
+/// answers its request and keeps none waiting (Node's `TelemetryBodyStore`), and a write held for
+/// room in the buffer, as it refuses one when the buffer is full.
+pub static NO_COUNTERPART: [&Metric; 4] = [
     &BODY_STORE_OPERATION_COUNT,
     &BODY_STORE_OPERATION_DURATION,
     &BODY_STORE_BYTES,
-    &DECODE_BUDGET_WAIT_DURATION,
-    &DECODE_BUDGET_INFLIGHT_BYTES,
-    &DECODE_BUDGET_WAITING,
     &FANIN_CAPACITY_WAITERS,
-    &ADDRESS_VAULT_WRITE_COUNT,
-    &USER_VAULT_WRITE_COUNT,
 ];
 
 /// The signal and surface a route's requests are counted under (Node's

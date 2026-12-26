@@ -18,7 +18,8 @@
 //! - one read of a connection waits or runs at a time, and of two that run all the same only one
 //!   ingests (#18679);
 //! - a batch packed in several gzip streams is read whole, and one that cannot be read is passed
-//!   over and logged (#18816).
+//!   over and logged (#18816);
+//! - each delivery is counted, timed and sized in OneUptime's own metrics (#19306).
 
 use super::cloud_savings_pg::mail_kept;
 use super::logged::logged_while;
@@ -48,6 +49,7 @@ use ou_domain_core::infra_jobs::connection_reads::enqueue_due_azure_event_hubs;
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_jobs::{ClaimedJob, PgJobQueue};
 use ou_notifications::email_service::MailService;
+use ou_runtime::app_metrics::telemetry_ingest;
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1405,6 +1407,32 @@ async fn a_refused_project_or_ingest_moves_no_offset() -> TestResult {
         (outcome.status, outcome.events),
         (StreamReadStatus::Read, 2)
     );
+    Ok(())
+}
+
+/// OneUptime's own metrics hold each delivery as they hold a request, one the ingest could not
+/// take as an error, with the size of its events (#19306).
+#[tokio::test]
+async fn each_delivery_is_counted_among_the_requests_taken_in() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    *w.ingest.refuse.lock() = true;
+    w.read().await;
+    *w.ingest.refuse.lock() = false;
+    w.read().await;
+
+    let signal = ("telemetry.signal", "logs");
+    let surface = ("telemetry.surface", "azure-event-hubs");
+    for outcome in ["accepted", "error"] {
+        let answered = [signal, surface, ("outcome", outcome)];
+        let count = telemetry_ingest::REQUEST_COUNT.sum_of(&answered);
+        assert_eq!(count, 1.0, "{outcome}");
+        let timed = telemetry_ingest::REQUEST_DURATION.count_of(&answered);
+        assert_eq!(timed, 1, "{outcome}");
+    }
+    let events = METRIC_EVENT.len() + LOG_EVENT.len();
+    let bytes = telemetry_ingest::BYTES.sum_of(&[signal, surface]);
+    assert_eq!(bytes, 2.0 * events as f64);
     Ok(())
 }
 

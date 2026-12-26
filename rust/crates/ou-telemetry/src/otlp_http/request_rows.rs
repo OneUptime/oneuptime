@@ -96,7 +96,7 @@ impl<'a> RequestRows<'a> {
         self.store().await
     }
 
-    /// Stores the rest, with what the scrub rules counted and hid.
+    /// Stores the rest, with what the scrub rules counted.
     pub(super) async fn finish(
         mut self,
         sidecars: &ScrubSidecars,
@@ -104,21 +104,7 @@ impl<'a> RequestRows<'a> {
         for count in &sidecars.value_counts {
             self.add(TABLE_SCRUB_RULE_VALUE_COUNT_V1, count)?;
         }
-        self.store().await?;
-
-        // Fail toward privacy: write Security Events address & user vaults AFTER signal rows are
-        // committed, never failing or delaying the batch if vault storage is unavailable.
-        if !sidecars.address_vault.is_empty() || !sidecars.user_vault.is_empty() {
-            flush_security_vaults(
-                &*self.service.wal_writer,
-                self.service.service_resolver.pg_pool(),
-                self.project_id,
-                &sidecars.address_vault,
-                &sidecars.user_vault,
-            )
-            .await;
-        }
-        Ok(())
+        self.store().await
     }
 
     async fn store(&mut self) -> Result<(), IngestProcessError> {

@@ -388,6 +388,7 @@ impl NamedLogProcessing {
             self.vaults.as_ref(),
             self.pg_pool.as_ref(),
             &self.project_id,
+            SecurityVaultSignal::Log,
             &address_rows,
             &user_rows,
         )
@@ -411,6 +412,7 @@ impl Drop for NamedLogProcessing {
             Arc::clone(&self.vaults),
             self.pg_pool.clone(),
             self.project_id.clone(),
+            SecurityVaultSignal::Log,
             address_rows,
             user_rows,
         );
