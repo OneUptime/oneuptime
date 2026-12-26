@@ -23,7 +23,7 @@ use crate::consumers::probe_ingest_queues::register_probe_ingest_queue_consumers
 use crate::consumers::probe_offline::{ProbeOfflineReportConsumer, PROBE_OFFLINE_REPORT_QUEUE};
 use crate::consumers::record_created_follow_up::{
     FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
-    RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+    RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use crate::consumers::telemetry::{
     TelemetryConsumer, PROCESS_TELEMETRY_JOB_NAME, TELEMETRY_HANDLER_NAME,
@@ -71,7 +71,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     );
     runtime.also_work(QueueName::AuditLogWrite);
 
-    // 3. RecordCreatedFollowUp (3 job types on one queue)
+    // 3. RecordCreatedFollowUp (4 job types on one queue)
     let follow_up_timeout = lock_timeout_ms(QueueName::RecordCreatedFollowUp);
     dict.register_handler(
         RECORD_CREATED_FOLLOW_UP_JOB,
@@ -95,6 +95,14 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         Arc::new(RecordCreatedFollowUpConsumer::new(
             deps.clone(),
             FollowUpHandlerKind::EpisodeMembersAdded,
+        )),
+    );
+    dict.register_handler(
+        RECORD_CHANGED_PAGING_JOB,
+        follow_up_timeout,
+        Arc::new(RecordCreatedFollowUpConsumer::new(
+            deps.clone(),
+            FollowUpHandlerKind::RecordChanged,
         )),
     );
     runtime.also_work(QueueName::RecordCreatedFollowUp);
