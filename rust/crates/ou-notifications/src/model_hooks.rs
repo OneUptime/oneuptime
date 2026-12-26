@@ -851,21 +851,29 @@ impl ModelHooks for VideoCallConnectionOAuthRevocationHooks {
                 continue;
             }
 
-            let still_used: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)
-                   FROM "VideoCallConnection"
-                   WHERE "provider" = $1
-                     AND "authMethod" = 'OAuth'
-                     AND "connectedAccountId" = $2
-                     AND "deletedAt" IS NULL"#,
+            let is_still_used: Result<bool, sqlx::Error> = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM "VideoCallConnection"
+                       WHERE "provider" = $1
+                         AND "authMethod" = 'OAuth'
+                         AND "connectedAccountId" = $2
+                         AND "deletedAt" IS NULL)"#,
             )
             .bind(&item.provider)
             .bind(&item.account_id)
             .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if still_used > 0 {
-                continue;
+            .await;
+            match is_still_used {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        provider = %item.provider,
+                        %error,
+                        "The sign-in of a deleted video call connection was not withdrawn: whether another connection uses it could not be read"
+                    );
+                    continue;
+                }
             }
 
             if let Err(err) = self.revoke_at_provider(&item.provider, &item.secrets).await {

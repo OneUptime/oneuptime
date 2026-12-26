@@ -1015,73 +1015,181 @@ async fn a_post_made_while_its_transcript_was_removed_is_taken_back_at_once() ->
     Ok(())
 }
 
+/// The incident's page of Ana, a member of the project.
+struct Page {
+    router: Router,
+    token: String,
+    project: Uuid,
+}
+
+impl Page {
+    fn of(w: &World) -> TestResult<Self> {
+        const SECRET: &str = "call-transcripts-test";
+        let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+        resolver.add_project(ProjectAuthState {
+            project_id: w.project.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            w.ana.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![w.project.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            w.ana.to_string(),
+            w.project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: w.ana.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let state = IncidentsDomainState::new(
+            resolver,
+            Arc::new(PgIncidentsStore::new(w.pool.clone())),
+            Arc::new(PgOnCallStore::new(w.pool.clone(), SECRET, None)),
+            Arc::new(ReferenceAiDraftProvider),
+            Arc::new(ReferenceTranscriptProvider::default()),
+            Arc::new(UndeliveredNotificationDispatcher),
+            SECRET,
+            Arc::new(SystemClock),
+            IncidentsSharedParts::in_process(),
+        );
+        state.set_call_transcripts(w.transcripts());
+        Ok(Self {
+            router: build_router(state),
+            token,
+            project: w.project,
+        })
+    }
+
+    /// Asks `path` of a call: the status, and what the answer says.
+    async fn send(
+        &self,
+        method: Method,
+        call_id: Uuid,
+        path: &str,
+        body: Value,
+    ) -> TestResult<(u16, Value)> {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/incident-video-call/{call_id}/{path}"))
+            .header("authorization", format!("Bearer {}", self.token))
+            .header(ou_wire::HEADER_TENANT_ID, self.project.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))?;
+        let response = self.router.clone().oneshot(request).await?;
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+}
+
+/// Dismissing a call's suggested root cause, undoing that and using it each keep the decision, who
+/// made it and when, and leave the rest of the call as it is: a title of 500 characters, and a
+/// transcript that is removed between the read and the write.
+#[tokio::test]
+async fn a_review_keeps_its_decision_and_changes_nothing_else_of_the_call() -> TestResult {
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let page = Page::of(&w)?;
+    let title = "Checkout ".repeat(56)[..500].to_string();
+    let call_id = w.call().await?;
+    sqlx::query(
+        r#"UPDATE "IncidentVideoCall" SET "title" = $2, "transcript" = $3,
+               "transcriptSource" = 'Upload', "transcriptAddedAt" = now(), "callSummary" = $4,
+               "callSummaryStatus" = 'Ready', "callSummaryUpdatedAt" = now(),
+               "rootCauseSuggestionStatus" = 'Suggested'
+           WHERE "_id" = $1"#,
+    )
+    .bind(call_id)
+    .bind(&title)
+    .bind(KEPT)
+    .bind(json!({ "findings": [], "rootCause": { "outcome": "Suggested", "summary": "The deploy." } }))
+    .execute(&w.pool)
+    .await?;
+    let without_review = |mut call: Value| {
+        for column in [
+            "rootCauseSuggestionStatus",
+            "rootCauseSuggestionReviewedAt",
+            "rootCauseSuggestionReviewedByUserId",
+            "updatedAt",
+            "version",
+        ] {
+            call[column] = Value::Null;
+        }
+        call
+    };
+    let review = |decision: &str| {
+        page.send(
+            Method::POST,
+            call_id,
+            "root-cause-suggestion",
+            json!({ "decision": decision, "rootCause": "The deploy of 10:30." }),
+        )
+    };
+
+    let before = w.read(call_id).await?;
+    assert_eq!(before["title"], title);
+    for decision in ["Dismissed", "Suggested", "Accepted"] {
+        let answer = json!({ "rootCauseSuggestionStatus": decision });
+        assert_eq!(review(decision).await?, (200, answer));
+        let call = w.read(call_id).await?;
+        assert_eq!(call["rootCauseSuggestionStatus"], decision);
+        let is_reviewed = decision != "Suggested";
+        let by = is_reviewed.then(|| w.ana.to_string());
+        assert_eq!(call["rootCauseSuggestionReviewedByUserId"], json!(by));
+        assert_eq!(
+            call["rootCauseSuggestionReviewedAt"].is_string(),
+            is_reviewed
+        );
+        assert_eq!(without_review(call), without_review(before.clone()));
+    }
+
+    // Somebody removes the transcript while the root cause is saved.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"CREATE FUNCTION remove_transcript() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               UPDATE "IncidentVideoCall" SET "transcript" = NULL, "callSummary" = NULL,
+                   "callSummaryStatus" = NULL, "rootCauseSuggestionStatus" = NULL,
+                   "rootCauseSuggestionReviewedAt" = NULL,
+                   "rootCauseSuggestionReviewedByUserId" = NULL
+               WHERE "_id" = '{call_id}';
+               RETURN NEW;
+           END $$;
+           CREATE TRIGGER remove_transcript AFTER UPDATE ON "Incident" FOR EACH ROW
+           EXECUTE FUNCTION remove_transcript();"#
+    )))
+    .execute(&w.pool)
+    .await?;
+    let (status, _) = review("Accepted").await?;
+    assert_eq!(status, 200);
+    let call = w.read(call_id).await?;
+    assert_eq!(call["transcript"], Value::Null);
+    assert_eq!(call["rootCauseSuggestionStatus"], Value::Null);
+    let (status, _) = review("Dismissed").await?;
+    assert_eq!(status, 400);
+    Ok(())
+}
+
 /// What an incident's page asks of a call's transcript, as a member of the project: each answer
 /// it reads, and what it did.
 #[tokio::test]
 async fn the_incidents_page_adds_gets_reads_again_and_removes_a_transcript() -> TestResult {
-    const SECRET: &str = "call-transcripts-test";
     let (_db, w) = ou_testkit::or_skip!(world().await?);
-    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
-    resolver.add_project(ProjectAuthState {
-        project_id: w.project.to_string(),
-        is_blocked: false,
-        current_plan: None,
-        is_subscription_unpaid: false,
-        requires_sso: false,
-    });
-    resolver.set_user_global_permissions(
-        w.ana.to_string(),
-        UserGlobalAccessPermission {
-            project_ids: vec![w.project.to_string()],
-            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
-        },
-    );
-    resolver.set_user_tenant_permissions(
-        w.ana.to_string(),
-        w.project.to_string(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectMember")],
-            is_sso_sign_in_awaited: false,
-        },
-        Vec::new(),
-    );
-    let token = resolver.sign_user_jwt(&UserSessionClaims {
-        user_id: w.ana.to_string(),
-        session_id: None,
-        is_master_admin: false,
-        exp: None,
-    })?;
-    let state = IncidentsDomainState::new(
-        resolver,
-        Arc::new(PgIncidentsStore::new(w.pool.clone())),
-        Arc::new(PgOnCallStore::new(w.pool.clone(), SECRET, None)),
-        Arc::new(ReferenceAiDraftProvider),
-        Arc::new(ReferenceTranscriptProvider::default()),
-        Arc::new(UndeliveredNotificationDispatcher),
-        SECRET,
-        Arc::new(SystemClock),
-        IncidentsSharedParts::in_process(),
-    );
-    state.set_call_transcripts(w.transcripts());
-    let router = build_router(state);
+    let page = Page::of(&w)?;
     let call_id = w.call().await?;
-    let send = |method: Method, path: &str, body: Value| {
-        let request = Request::builder()
-            .method(method)
-            .uri(format!("/incident-video-call/{call_id}/{path}"))
-            .header("authorization", format!("Bearer {token}"))
-            .header(ou_wire::HEADER_TENANT_ID, w.project.to_string())
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()));
-        let router = router.clone();
-        async move {
-            let response = router.oneshot(request?).await?;
-            let status = response.status().as_u16();
-            let body = response.into_body().collect().await?.to_bytes();
-            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-            TestResult::Ok((status, body))
-        }
-    };
+    let send =
+        |method: Method, path: &'static str, body: Value| page.send(method, call_id, path, body);
 
     let empty = json!({ "text": "WEBVTT\n\n" });
     let (status, answer) = send(Method::POST, "transcript", empty).await?;
