@@ -104,6 +104,7 @@ pub mod rule_matching;
 pub mod rule_patterns;
 pub mod rum_application;
 pub mod rum_pages;
+pub mod rum_questions;
 pub mod rum_saved_views;
 mod rum_session_erasure;
 pub mod rum_session_pin;

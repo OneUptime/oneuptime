@@ -8,7 +8,9 @@
 
 use crate::feed::columns;
 use crate::js;
-use crate::rum_pages;
+use crate::rum_questions::{
+    funnel_window, retention_period, EventRef, SegmentFilter, FUNNEL_STEPS, MAX_SEGMENT_FILTERS,
+};
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{self, read_into_id_column};
 use ou_db_pg::{
@@ -26,35 +28,6 @@ pub const MAX_NAME_LENGTH: usize = 100;
 /// The kinds of saved view (`ProductAnalyticsSavedViewType`).
 const FUNNEL: &str = "funnel";
 const RETENTION: &str = "retention";
-
-/// How long after a funnel's first step a person has to finish it, in milliseconds: an hour, a
-/// day (the default), a week, two weeks, 30 days.
-const FUNNEL_WINDOWS_MS: [i64; 5] = [
-    3_600_000,
-    86_400_000,
-    604_800_000,
-    1_209_600_000,
-    2_592_000_000,
-];
-const DEFAULT_FUNNEL_WINDOW_MS: i64 = 86_400_000;
-const FUNNEL_STEPS: std::ops::RangeInclusive<usize> = 2..=6;
-const RETENTION_PERIODS: [&str; 3] = ["day", "week", "month"];
-const MAX_SEGMENT_FILTERS: usize = 5;
-const MAX_FILTER_KEY_LENGTH: usize = 40;
-const MAX_FILTER_VALUE_LENGTH: usize = 200;
-
-/// What a segment filters by; the last two name a property by its key.
-const EVENT_FIELDS: [&str; 8] = [
-    "deviceType",
-    "browser",
-    "operatingSystem",
-    "country",
-    "appVersion",
-    "page",
-    "property",
-    "userProperty",
-];
-const KEYED_FIELDS: [&str; 2] = ["property", "userProperty"];
 
 /// Why a saved view cannot be kept (`PRODUCT_ANALYTICS_SAVED_VIEW_PROBLEMS`), in the words the
 /// read routes use for the same mistakes.
@@ -114,47 +87,20 @@ pub fn read_name(name: Option<&Value>) -> Result<String, DbError> {
     Ok(name.to_string())
 }
 
-/// An event as a definition names one: a kind and, but for a session's start, a name
-/// (`toProductAnalyticsEventRef`).
+/// An event as a definition keeps it.
 fn event_ref(value: Option<&Value>) -> Option<Value> {
-    let record = value?.as_object()?;
-    let kind = record.get("kind")?.as_str()?;
-    let name = || {
-        record
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    };
-    let name = match kind {
-        "session" => String::new(),
-        "page" => Some(rum_pages::page(name())).filter(|page| !page.is_empty())?,
-        "custom" => rum_pages::event_name(name())?,
-        _ => return None,
-    };
-    Some(json!({ "kind": kind, "name": name }))
+    EventRef::read(value).map(|event| json!({ "kind": event.kind, "name": event.name }))
 }
 
-/// A filter of a segment: events whose field equals a value (`toProductAnalyticsSegmentFilter`).
+/// A filter of a segment as a definition keeps it.
 fn segment_filter(value: &Value) -> Option<Value> {
-    let record = value.as_object()?;
-    let field = record
-        .get("field")?
-        .as_str()
-        .filter(|field| EVENT_FIELDS.contains(field))?;
-    let key = if KEYED_FIELDS.contains(&field) {
-        let key = js::trim(record.get("key")?.as_str()?);
-        Some(js::slice(key, MAX_FILTER_KEY_LENGTH)).filter(|key| !key.is_empty())?
-    } else {
-        ""
-    };
-    let kept = js::slice(record.get("value")?.as_str()?, MAX_FILTER_VALUE_LENGTH);
-    // A page as the events keep one, in its one spelling.
-    let value = if field == "page" {
-        js::slice(&rum_pages::page(kept), MAX_FILTER_VALUE_LENGTH).to_string()
-    } else {
-        kept.to_string()
-    };
-    Some(json!({ "field": field, "key": key, "value": value }))
+    SegmentFilter::read(value).map(|filter| {
+        json!({
+            "field": filter.field.name(),
+            "key": filter.field.key(),
+            "value": filter.value,
+        })
+    })
 }
 
 /// A segment's filters; none when it has none.
@@ -187,14 +133,7 @@ fn read_funnel(value: &Map<String, Value>) -> Result<Value, DbError> {
             None => refuse(problems::STEP),
         })
         .collect::<Result<Vec<Value>, DbError>>()?;
-    let window = match value.get("windowMs").filter(|window| !window.is_null()) {
-        None => Some(DEFAULT_FUNNEL_WINDOW_MS),
-        Some(Value::Number(window)) => FUNNEL_WINDOWS_MS
-            .into_iter()
-            .find(|offered| window.as_f64() == Some(*offered as f64)),
-        Some(_) => None,
-    };
-    let Some(window) = window else {
+    let Some(window) = funnel_window(value.get("windowMs")) else {
         return refuse(problems::WINDOW);
     };
     let filters = read_filters(value.get("filters"))?;
@@ -210,13 +149,7 @@ fn read_retention(value: &Map<String, Value>) -> Result<Value, DbError> {
     let Some(returns) = event_ref(value.get("returnEvent")) else {
         return refuse(problems::RETURN_EVENT);
     };
-    let period = match value.get("period").filter(|period| !period.is_null()) {
-        None => Some("week"),
-        Some(period) => period
-            .as_str()
-            .filter(|period| RETENTION_PERIODS.contains(period)),
-    };
-    let Some(period) = period else {
+    let Some(period) = retention_period(value.get("period")) else {
         return refuse(problems::PERIOD);
     };
     let filters = read_filters(value.get("filters"))?;
