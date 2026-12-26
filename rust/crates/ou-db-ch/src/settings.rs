@@ -264,9 +264,11 @@ pub struct QuerySettings {
     pub tier: Option<QueryGuardrailTier>,
     /// Omits the tier's `max_rows_to_read` for queries that stop early at LIMIT.
     pub stops_at_limit: bool,
-    /// Explicit override for `max_bytes_to_read` (`Some(0)` disables tier default).
+    /// Explicit override for `max_bytes_to_read`. `Some(0)` is no limit: not the tier's, and not
+    /// the one an operator set for reads (`CLICKHOUSE_READ_MAX_BYTES_TO_READ`).
     pub max_bytes_to_read: Option<u64>,
-    /// Explicit override for `max_rows_to_read` (`Some(0)` disables tier default).
+    /// Explicit override for `max_rows_to_read`. `Some(0)` is no limit: not the tier's, and not
+    /// the one an operator set for reads (`CLICKHOUSE_READ_MAX_ROWS_TO_READ`).
     pub max_rows_to_read: Option<u64>,
     /// Explicit override for `max_result_rows` (`Some(0)` disables tier default).
     pub max_result_rows: Option<u64>,
@@ -464,22 +466,26 @@ impl QuerySettings {
 
         let tier_limits = self.tier.map(QueryGuardrailTier::limits);
 
+        // A 0 of the read's own is written: where a statement names no limit, an operator's holds.
+        let of_tier = |limit: fn(QueryGuardrailLimits) -> u64| {
+            tier_limits.map(limit).filter(|&limit| limit > 0)
+        };
         let max_bytes = self
             .max_bytes_to_read
-            .or_else(|| tier_limits.map(|l| l.max_bytes_to_read));
+            .or_else(|| of_tier(|limits| limits.max_bytes_to_read));
         let max_rows = match self.max_rows_to_read {
             Some(v) => Some(v),
             None if self.stops_at_limit => None,
-            None => tier_limits.map(|l| l.max_rows_to_read),
+            None => of_tier(|limits| limits.max_rows_to_read),
         };
         let max_result = self
             .max_result_rows
             .or_else(|| tier_limits.map(|l| l.max_result_rows));
 
-        if let Some(v) = max_bytes.filter(|&v| v > 0) {
+        if let Some(v) = max_bytes {
             parts.push(format!("max_bytes_to_read = {v}"));
         }
-        if let Some(v) = max_rows.filter(|&v| v > 0) {
+        if let Some(v) = max_rows {
             parts.push(format!("max_rows_to_read = {v}"));
         }
         if let Some(v) = max_result.filter(|&v| v > 0) {
