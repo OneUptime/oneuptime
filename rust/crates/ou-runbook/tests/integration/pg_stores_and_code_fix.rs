@@ -1623,12 +1623,15 @@ async fn a_cluster_a_runner_names_first_is_added_once_and_told_on_its_feed() -> 
             .await?,
         id
     );
-    let clusters: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1"#)
-            .bind(project_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(clusters, 1);
+    // Its Runner names it: that is no sign of its telemetry, so its page says how to connect it.
+    let clusters: Vec<(String, bool, bool)> = sqlx::query_as(
+        r#"SELECT "name", "otelCollectorStatus" IS NOT DISTINCT FROM 'connected', "lastSeenAt" IS NOT NULL
+           FROM "KubernetesCluster" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(clusters, [("prod-eu".to_string(), false, false)]);
     // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it when an
     // agent's registration made one.
     let told: Vec<(String, String)> = sqlx::query_as(
