@@ -103,6 +103,7 @@ pub mod smpp_snpp;
 pub mod sms_or_call_auto_recharge;
 pub mod smtp_egress;
 pub mod subscriber_messages;
+pub mod team_invitation_email;
 pub mod teams;
 pub mod teams_message_markdown;
 pub mod telegram_polling;

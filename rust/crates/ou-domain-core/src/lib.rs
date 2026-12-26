@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod infra_hooks;
 pub mod infra_inventory;
 pub mod infra_jobs;
+mod invitation_email;
 mod js_pattern;
 pub mod kubernetes_views;
 pub mod live_clients;

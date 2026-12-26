@@ -1,25 +1,16 @@
 //! TeamMemberHooks and membership/invitation lifecycle.
 
+use super::invitation_emails::{
+    is_accepted, is_in_project, named_address, Invitee, PlannedInvitation,
+};
 use super::invited_name::name_unclaimed_account;
 use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
 use super::*;
 use ou_auth::joined_and_left::{joins_with, tell_who_left, Leaver, MemberJoined};
 use ou_model_hooks::state_changes::in_background;
 
-/// Set to `false` in the `miscDataProps` of OneUptime's own create of a pending membership: no
-/// invitation email goes. SCIM invites somebody into several teams, and mails them once
-/// (`ProjectSCIMAccountPolicy.addUserToTeam`).
-pub const SEND_INVITATION_EMAIL_KEY: &str = "sendInvitationEmail";
-
 /// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
 pub(crate) const SCIM_FEATURE: &str = "scim";
-
-/// Whether the membership `create_by` makes may be mailed about.
-pub(super) fn may_send_invitation_email(create_by: &CreateBy) -> bool {
-    let asked = create_by.misc_data_props.get(SEND_INVITATION_EMAIL_KEY);
-    !create_by.props.ignore_hooks
-        && !(create_by.props.is_root && asked == Some(&Value::Bool(false)))
-}
 
 /// `TeamMember`'s Community hooks (Node's `TeamMemberService`):
 /// - Resolves `miscDataProps.email` (or `inviteeEmail`) to an existing or newly
@@ -38,6 +29,7 @@ pub struct TeamMemberHooks {
     pub(super) permissions: PermissionRefreshRelay,
     pub(super) mail_service: Option<Arc<MailService>>,
     pub(super) message_limits: Option<Arc<MessageLimits>>,
+    pub(super) invitation_windows: Option<Arc<dyn ChallengeStore>>,
     pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     pub(super) public_note_approver_reconciler: PublicNoteApproverReconcilerRelay,
     pub(super) schedule_roster_refresher: ScheduleRosterRefresherRelay,
@@ -49,6 +41,7 @@ impl std::fmt::Debug for TeamMemberHooks {
             .field("billing_enabled", &self.billing_enabled)
             .field("has_mail_service", &self.mail_service.is_some())
             .field("has_message_limits", &self.message_limits.is_some())
+            .field("has_invitation_windows", &self.invitation_windows.is_some())
             .field(
                 "has_enterprise_features",
                 &self.enterprise_features.is_some(),
@@ -140,8 +133,9 @@ impl TeamMemberHooks {
     }
 }
 
+#[derive(Default)]
 pub(super) struct TeamMemberCreateCarry {
-    pub(super) permit: Option<InvitationPermit>,
+    invitation: Option<PlannedInvitation>,
     pub(super) phone: Option<InvitedPhone>,
     /// The name typed for an account that was there already.
     pub(super) name: Option<String>,
@@ -451,10 +445,7 @@ impl ModelHooks for TeamMemberHooks {
             .await?;
         }
 
-        let invited_email = extract_wrapped_text(create_by.misc_data_props.get("email"))
-            .or_else(|| extract_wrapped_text(create_by.data.get("inviteeEmail")))
-            .or_else(|| extract_wrapped_text(create_by.data.get("userEmail")))
-            .map(|e| e.to_ascii_lowercase());
+        let invited_email = named_address(&create_by);
 
         let invited_name = extract_wrapped_text(create_by.misc_data_props.get("name"));
         if let Some(ref name) = invited_name {
@@ -473,15 +464,10 @@ impl ModelHooks for TeamMemberHooks {
 
         // Look up existing user by email BEFORE seat-limit checks (so refused invites
         // never leave an orphan User row behind, matching `TeamMemberService.onBeforeCreate`).
-        let (mut target_user_id, invitation_address) =
-            resolve_invited_user_and_address(ctx, &create_by.data, invited_email.as_deref())
-                .await?;
+        let invitee = Invitee::read(&ctx, &create_by.data, invited_email.as_deref()).await?;
+        let mut target_user_id = invitee.user_id.clone();
 
-        let billing_enabled = self
-            .billing_enabled
-            .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
-
-        if billing_enabled {
+        if self.is_billing_enabled(&ctx) {
             if let Some(ref project_id) = project_id {
                 check_project_seat_limits(
                     ctx,
@@ -529,79 +515,55 @@ impl ModelHooks for TeamMemberHooks {
                 .data
                 .insert("hasAcceptedInvitation".to_string(), Value::Bool(false));
         }
-        if create_by.data.get("hasAcceptedInvitation") != Some(&Value::Bool(true)) {
-            if let (Some(ref pid), Some(ref uid)) = (&project_id, &target_user_id) {
-                let mut acc_q = Map::new();
-                acc_q.insert("projectId".to_string(), Value::String(pid.clone()));
-                acc_q.insert("userId".to_string(), Value::String(uid.clone()));
-                acc_q.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
-                let mut acc_sel = Map::new();
-                acc_sel.insert("_id".to_string(), Value::Bool(true));
-                let existing_accepted = ctx
-                    .service
-                    .find_by(
-                        ctx.table,
-                        acc_q,
-                        Some(&acc_sel),
-                        None,
-                        0,
-                        1,
-                        &InteractionProps::root(),
-                        false,
-                    )
-                    .await?;
-                if !existing_accepted.rows.is_empty() {
-                    create_by
-                        .data
-                        .insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
-                }
-            }
+        let is_member = match (&project_id, &target_user_id) {
+            (Some(project), Some(user)) => is_in_project(&ctx, project, user, false).await?,
+            _ => false,
+        };
+        if is_member {
+            create_by
+                .data
+                .insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
         }
 
         // Count the invitation BEFORE creating a placeholder User row, so a refused
         // invitation leaves no orphan account behind (`TeamMemberService.onBeforeCreate`).
-        let will_be_accepted =
-            create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
-        let invitation_permit = if !will_be_accepted && may_send_invitation_email(&create_by) {
-            if let (Some(ref limits), Some(ref pid), Some(ref addr)) =
-                (&self.message_limits, &project_id, &invitation_address)
-            {
-                Some(
-                    limits
-                        .assert_project_may_invite(pid, addr)
-                        .await
-                        .map_err(invitation_limit_refusal)?,
-                )
-            } else {
-                None
+        let mut is_emailed = false;
+        let mut invitation = None;
+        if let Some(project) = &project_id {
+            is_emailed = invitee
+                .is_emailed(&ctx, &create_by, project, is_member)
+                .await?;
+            if is_emailed {
+                invitation = self.plan_invitation(&create_by, project, &invitee).await?;
             }
-        } else {
-            None
-        };
+        }
 
         // Create a placeholder User account if invited by email and no account exists yet.
         let mut is_new_account = false;
         if target_user_id.is_none() {
             if let Some(ref email) = invited_email {
-                let invitee = NewAccount {
+                let account = NewAccount {
                     email,
                     name: invited_name.as_deref(),
                     phone: invited_phone.as_deref(),
                     invited_by: create_by.props.user_id.as_deref(),
                 };
-                match create_placeholder_invited_user(ctx, invitee).await {
+                match create_placeholder_invited_user(ctx, account).await {
                     Ok(created_id) => {
                         is_new_account = created_id.is_some();
                         target_user_id = created_id;
                     }
                     Err(err) => {
-                        if let (Some(ref limits), Some(permit)) =
-                            (&self.message_limits, invitation_permit)
-                        {
-                            limits.give_back_invitation(permit).await;
+                        if let Some(planned) = invitation {
+                            self.take_back(planned).await;
                         }
                         return Err(err);
                     }
+                }
+                if let (Some(planned), Some(project), Some(user)) =
+                    (&mut invitation, &project_id, &target_user_id)
+                {
+                    self.open_window(planned, project, user).await;
                 }
             }
         }
@@ -613,7 +575,8 @@ impl ModelHooks for TeamMemberHooks {
             create_by.data.remove("user");
         }
 
-        if create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
+        let is_accepted = is_accepted(&create_by);
+        if is_accepted
             && create_by
                 .data
                 .get("invitationAcceptedAt")
@@ -627,23 +590,20 @@ impl ModelHooks for TeamMemberHooks {
 
         // Keep the invited address on a pending membership (`TeamMemberService.onBeforeCreate`,
         // #10175) so pending invitees are identifiable by the address they were invited at.
-        let is_accepted = create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
-        if !is_accepted {
-            if let Some(ref email) = invited_email {
-                create_by
-                    .data
-                    .insert("inviteeEmail".to_string(), Value::String(email.clone()));
-            } else {
-                create_by.data.remove("inviteeEmail");
-            }
-        } else {
-            create_by.data.remove("inviteeEmail");
-        }
+        let invited_at = invitee
+            .address
+            .filter(|_| !is_accepted && (is_emailed || invited_email.is_some()));
+        match invited_at {
+            Some(address) => create_by
+                .data
+                .insert("inviteeEmail".to_string(), Value::String(address)),
+            None => create_by.data.remove("inviteeEmail"),
+        };
 
         Ok(OnCreate::with_carry_forward(
             create_by,
             CarryForward::new(TeamMemberCreateCarry {
-                permit: invitation_permit,
+                invitation,
                 phone: invited_phone.map(|number| InvitedPhone {
                     number,
                     is_new_account,
@@ -660,13 +620,11 @@ impl ModelHooks for TeamMemberHooks {
         on_create: Option<&mut OnCreate>,
         _statement: FailedStatement,
     ) {
-        if let Some(ref limits) = self.message_limits {
-            if let Some(permit) = on_create
-                .and_then(|c| c.carry_forward.take::<TeamMemberCreateCarry>())
-                .and_then(|carry| carry.permit)
-            {
-                limits.give_back_invitation(permit).await;
-            }
+        if let Some(planned) = on_create
+            .and_then(|create| create.carry_forward.take::<TeamMemberCreateCarry>())
+            .and_then(|carry| carry.invitation)
+        {
+            self.take_back(planned).await;
         }
     }
 
@@ -674,27 +632,21 @@ impl ModelHooks for TeamMemberHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        mut created: PgRow,
+        created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let (invitation_permit, invited_phone, invited_name) = on_create
+        let TeamMemberCreateCarry {
+            invitation,
+            phone: invited_phone,
+            name: invited_name,
+        } = on_create
             .carry_forward
             .take::<TeamMemberCreateCarry>()
-            .map_or((None, None, None), |carry| {
-                (carry.permit, carry.phone, carry.name)
-            });
+            .unwrap_or_default();
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
         let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
         let is_accepted = created.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
-
-        if (is_accepted || !may_send_invitation_email(&on_create.create_by))
-            && self.message_limits.is_some()
-        {
-            if let (Some(ref limits), Some(permit)) = (&self.message_limits, invitation_permit) {
-                limits.give_back_invitation(permit).await;
-            }
-        }
 
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
             let mut accepted_invitations = 0;
@@ -738,183 +690,14 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
-        // Send team invitation email when creating a pending (unaccepted) membership
-        // and a live mailer/PG pool is configured (`#14452` F1).
-        if !is_accepted && may_send_invitation_email(&on_create.create_by) {
-            let env = EnvSource::from_process_env().unwrap_or_default();
-            let home_url = hook_home_url(&env);
-            let billing_enabled = self
-                .billing_enabled
-                .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
-            let live_mail = self.mail_service.clone().or_else(|| {
-                ctx.service.primary_pool().map(|pool| {
-                    build_hook_mail_service(
-                        pool,
-                        ctx.service.encryption_secret(),
-                        billing_enabled,
-                        &env,
-                        &home_url,
-                    )
-                })
-            });
-
-            if let Some(mail) = live_mail {
-                let mut to_email = extract_wrapped_text(created.get("inviteeEmail"))
-                    .or_else(|| {
-                        extract_wrapped_text(on_create.create_by.misc_data_props.get("email"))
-                    })
-                    .map(|e| e.to_ascii_lowercase());
-                let mut is_registered = false;
-
-                if let (Some(uid_str), Some(user_table)) = (user_id.as_deref(), find_table("User"))
-                {
-                    if let Ok(uid) = Uuid::parse_str(uid_str) {
-                        let mut sel = Map::new();
-                        sel.insert("email".to_string(), Value::Bool(true));
-                        sel.insert("password".to_string(), Value::Bool(true));
-                        if let Ok(Some(user_row)) = ctx
-                            .service
-                            .find_one_by_id(user_table, uid, Some(&sel), &InteractionProps::root())
-                            .await
-                        {
-                            if to_email.is_none() {
-                                to_email = extract_wrapped_text(user_row.get("email"))
-                                    .map(|e| e.to_ascii_lowercase());
-                            }
-                            is_registered = user_row
-                                .get("password")
-                                .and_then(Value::as_str)
-                                .is_some_and(|p| !p.trim().is_empty());
-                        }
-                    }
+        if let Some(planned) = invitation {
+            match (project_id, user_id) {
+                (Some(project), Some(user)) => {
+                    let create_by = &on_create.create_by;
+                    self.send_invitation(&ctx, planned, create_by, project, user)
+                        .await;
                 }
-
-                let sent = if let Some(ref recipient) = to_email {
-                    let mut project_name = "OneUptime".to_string();
-                    if let (Some(pid_str), Some(project_table)) =
-                        (project_id.as_deref(), find_table("Project"))
-                    {
-                        if let Ok(pid) = Uuid::parse_str(pid_str) {
-                            let mut sel = Map::new();
-                            sel.insert("name".to_string(), Value::Bool(true));
-                            if let Ok(Some(proj_row)) = ctx
-                                .service
-                                .find_one_by_id(
-                                    project_table,
-                                    pid,
-                                    Some(&sel),
-                                    &InteractionProps::root(),
-                                )
-                                .await
-                            {
-                                if let Some(name) = extract_wrapped_text(proj_row.get("name")) {
-                                    project_name = name;
-                                }
-                            }
-                        }
-                    }
-
-                    let inviter_user_id = on_create.create_by.props.user_id.clone().or_else(|| {
-                        created
-                            .get("createdByUserId")
-                            .and_then(ou_db_pg::relation_id::read)
-                    });
-                    let mut invited_by_name: Option<String> = None;
-                    if let (Some(inviter_str), Some(user_table)) =
-                        (inviter_user_id.as_deref(), find_table("User"))
-                    {
-                        if let Ok(inviter_uid) = Uuid::parse_str(inviter_str) {
-                            let mut sel = Map::new();
-                            sel.insert("name".to_string(), Value::Bool(true));
-                            if let Ok(Some(inviter_row)) = ctx
-                                .service
-                                .find_one_by_id(
-                                    user_table,
-                                    inviter_uid,
-                                    Some(&sel),
-                                    &InteractionProps::root(),
-                                )
-                                .await
-                            {
-                                invited_by_name = extract_wrapped_text(inviter_row.get("name"));
-                            }
-                        }
-                    }
-
-                    let register_link = if is_registered {
-                        format!("{home_url}/accounts")
-                    } else {
-                        let token_uuid = Uuid::new_v4();
-                        let token = token_uuid.to_string();
-                        let expires_at =
-                            Utc::now() + ChronoDuration::days(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS);
-                        if let (Some(pool), Some(uid_str)) =
-                            (ctx.service.primary_pool(), user_id.as_deref())
-                        {
-                            if let Ok(uid) = Uuid::parse_str(uid_str) {
-                                let _ = sqlx::query(
-                                    r#"INSERT INTO "EmailVerificationToken"
-                                       ("_id", "userId", "email", "token", "expires", "version",
-                                        "createdByActorType", "createdAt", "updatedAt")
-                                       VALUES ($1, $2, $3, $4, $5, 1, 'System', now(), now())"#,
-                                )
-                                .bind(Uuid::new_v4())
-                                .bind(uid)
-                                .bind(recipient)
-                                .bind(token_uuid)
-                                .bind(expires_at)
-                                .execute(pool)
-                                .await;
-                            }
-                        }
-                        let expires_at_unix = expires_at.timestamp();
-                        let secret = ctx.service.encryption_secret();
-                        let signing_key = TokenSigningKey::from_encryption_secret(
-                            (!secret.is_empty()).then_some(secret),
-                        );
-                        let signature = sign_expiring_invitation_token(
-                            &signing_key,
-                            &token,
-                            project_id.as_deref().unwrap_or_default(),
-                            expires_at_unix,
-                        );
-                        let encoded_email = utf8_percent_encode(recipient, NON_ALPHANUMERIC);
-                        format!(
-                            "{home_url}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
-                        )
-                    };
-
-                    let options = EmailSendOptions {
-                        project_id: project_id.clone(),
-                        about: EmailAbout {
-                            user_id: user_id.clone(),
-                            ..EmailAbout::default()
-                        },
-                        ..EmailSendOptions::default()
-                    };
-                    let params = TeamInvitationEmail {
-                        to_email: recipient,
-                        project_name: &project_name,
-                        register_link: &register_link,
-                        home_url: &home_url,
-                        invited_by_name: invited_by_name.as_deref(),
-                    };
-                    match send_team_member_invitation(&mail, &params, &options).await {
-                        Ok(()) => true,
-                        Err(err) => {
-                            warn!(
-                                project_id = ?project_id,
-                                user_id = ?user_id,
-                                error = %err,
-                                "failed to send team member invitation email on TeamMember creation"
-                            );
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                created.insert("invitationEmailSent".to_string(), Value::Bool(sent));
+                _ => self.take_back(planned).await,
             }
         }
 
@@ -1141,6 +924,8 @@ impl ModelHooks for TeamMemberHooks {
             .into_iter()
             .filter(|member| deleted.contains(&member.id.to_ascii_lowercase()))
             .collect();
+
+        self.end_windows(&removed, &on_delete.delete_by.props).await;
 
         if let Some(pool) = ctx.service.primary_pool() {
             for member in &removed {
@@ -1690,65 +1475,6 @@ pub(super) async fn assert_teams_keep_required_member(
         }
     }
     Ok(())
-}
-
-async fn resolve_invited_user_and_address(
-    ctx: HookContext<'_>,
-    data: &Map<String, Value>,
-    invited_email: Option<&str>,
-) -> Result<(Option<String>, Option<String>), DbError> {
-    let mut target_user_id = data
-        .get("userId")
-        .and_then(ou_db_pg::relation_id::read)
-        .or_else(|| data.get("user").and_then(ou_db_pg::relation_id::read));
-
-    let mut invitation_address = invited_email.map(ToString::to_string);
-    if target_user_id.is_none() {
-        if let Some(email) = invited_email {
-            if let Some(user_table) = find_table("User") {
-                let mut uq = Map::new();
-                uq.insert("email".to_string(), Value::String(email.to_string()));
-                let mut uselect = Map::new();
-                uselect.insert("_id".to_string(), Value::Bool(true));
-                if let Some(user_row) = ctx
-                    .service
-                    .find_by(
-                        user_table,
-                        uq,
-                        Some(&uselect),
-                        None,
-                        0,
-                        1,
-                        &InteractionProps::root(),
-                        false,
-                    )
-                    .await?
-                    .rows
-                    .into_iter()
-                    .next()
-                {
-                    target_user_id = user_row.get("_id").and_then(ou_db_pg::relation_id::read);
-                }
-            }
-        }
-    } else if invitation_address.is_none() {
-        // A person picked by id is counted by their account's address, the same way.
-        if let (Some(uid_str), Some(user_table)) = (target_user_id.as_deref(), find_table("User")) {
-            if let Ok(uid) = Uuid::parse_str(uid_str) {
-                let mut uselect = Map::new();
-                uselect.insert("email".to_string(), Value::Bool(true));
-                if let Ok(Some(user_row)) = ctx
-                    .service
-                    .find_one_by_id(user_table, uid, Some(&uselect), &InteractionProps::root())
-                    .await
-                {
-                    invitation_address =
-                        extract_wrapped_text(user_row.get("email")).map(|e| e.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    Ok((target_user_id, invitation_address))
 }
 
 async fn check_project_seat_limits(
