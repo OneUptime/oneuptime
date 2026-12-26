@@ -106,6 +106,52 @@ func TestBoolKeepAfterCreate(t *testing.T) {
 	}
 }
 
+// A yes that is asked for: planned for a record that does not say so yet, and
+// kept by one that does.
+func TestBoolKeepOnceTrue(t *testing.T) {
+	yes, no, none, unknown := types.BoolValue(true), types.BoolValue(false), types.BoolNull(), types.BoolUnknown()
+	for _, c := range []struct {
+		name                string
+		state, config, want types.Bool
+	}{
+		{"asked for", no, yes, yes},
+		{"asked for, and the record has no value yet", none, yes, yes},
+		{"not known before the apply", no, unknown, unknown},
+		{"refused by the configuration", yes, no, yes},
+		{"left out of the configuration", yes, none, yes},
+		{"true either way", yes, unknown, yes},
+		{"false in both", no, no, no},
+		{"false, and left out", no, none, no},
+		{"no value yet, and false", none, no, no},
+	} {
+		req := planmodifier.BoolRequest{
+			State:       tfsdk.State{Raw: recordValue(false)},
+			Plan:        tfsdk.Plan{Raw: recordValue(false)},
+			StateValue:  c.state,
+			ConfigValue: c.config,
+			PlanValue:   c.config,
+		}
+		resp := &planmodifier.BoolResponse{PlanValue: req.PlanValue}
+		BoolKeepOnceTrue().PlanModifyBool(context.Background(), req, resp)
+		if !resp.PlanValue.Equal(c.want) {
+			t.Errorf("%s: the plan is %s, want %s", c.name, resp.PlanValue, c.want)
+		}
+	}
+
+	// A create plans the configuration's value, and a destroy is left alone.
+	for _, c := range keepAfterCreateCases {
+		if c.wantsState {
+			continue
+		}
+		req := planmodifier.BoolRequest{State: c.state(), Plan: c.plan(), StateValue: types.BoolValue(true), ConfigValue: no, PlanValue: no}
+		resp := &planmodifier.BoolResponse{PlanValue: req.PlanValue}
+		BoolKeepOnceTrue().PlanModifyBool(context.Background(), req, resp)
+		if !resp.PlanValue.Equal(no) {
+			t.Errorf("%s: the plan is %s, want %s", c.name, resp.PlanValue, no)
+		}
+	}
+}
+
 func TestNumberKeepAfterCreate(t *testing.T) {
 	for _, c := range keepAfterCreateCases {
 		state := types.NumberValue(big.NewFloat(7))

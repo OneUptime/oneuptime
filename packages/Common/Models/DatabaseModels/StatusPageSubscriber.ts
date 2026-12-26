@@ -603,7 +603,7 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Has subscriber confirmed their subscription? (for example, by clicking on a confirmation link in an email)",
     defaultValue: false,
-    serverOwned: ServerOwned.AfterCreate,
+    serverOwned: ServerOwned.OnceTrue,
   })
   public isSubscriptionConfirmed?: boolean = undefined;
 
@@ -665,7 +665,7 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Is Unsubscribed",
     description: "Is Subscriber Unsubscribed?",
     defaultValue: false,
-    serverOwned: ServerOwned.AfterCreate,
+    serverOwned: ServerOwned.OnceTrue,
   })
   public isUnsubscribed?: boolean = undefined;
 

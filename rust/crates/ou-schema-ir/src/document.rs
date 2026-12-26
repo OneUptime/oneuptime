@@ -287,7 +287,7 @@ pub struct SchemaIrPgColumn {
     pub can_read_on_relation_query: bool,
     /// Who reads this column through a relation (`"column-readers"` or `None`).
     pub relation_readers: Option<String>,
-    /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`).
+    /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`, `"once-true"`).
     pub server_owned: Option<String>,
     /// Backing FK column when this column relates many-to-one.
     pub many_to_one_relation_column: Option<String>,

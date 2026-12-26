@@ -16,8 +16,8 @@ import {
  * The fields OneUptime keeps once a record exists, as the Crossplane
  * generator hands them to the provider's configuration
  * (config/zz_server_owned.go, #9985): "always" ones are read only, so their
- * kinds have them in status.atProvider alone; "after-create" ones late
- * initialization never copies into spec.forProvider.
+ * kinds have them in status.atProvider alone; "after-create" and
+ * "once-true" ones late initialization never copies into spec.forProvider.
  */
 
 function resource(
@@ -47,6 +47,15 @@ describe("the fields OneUptime keeps, from the spec", () => {
           serverOwned: "always",
         },
       }),
+      resource("domain", {
+        id,
+        is_verified: {
+          type: "bool",
+          optional: true,
+          computed: true,
+          serverOwned: "once-true",
+        },
+      }),
       resource("label", { id, name: { type: "string", required: true } }),
     ]);
 
@@ -55,6 +64,7 @@ describe("the fields OneUptime keeps, from the spec", () => {
         current_monitor_status_id: "after-create",
         telemetry_monitor_last_monitor_at: "always",
       },
+      oneuptime_domain: { is_verified: "once-true" },
     });
   });
 
