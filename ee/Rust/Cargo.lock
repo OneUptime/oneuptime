@@ -4035,6 +4035,8 @@ dependencies = [
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
+ "data-encoding",
+ "memchr",
  "ou-config",
  "regex-automata",
  "serde_json",
@@ -4195,7 +4197,6 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "parking_lot",
- "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",
