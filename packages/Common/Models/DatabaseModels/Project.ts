@@ -5509,7 +5509,7 @@ export default class Project extends TenantModel {
     required: false,
     title: "Default Metric Cardinality Budget",
     description:
-      "Project-wide default max distinct series per metric. Services without a per-service override use this value.",
+      "Not enforced: OneUptime does not limit how many series a service sends of one metric. Use metric pipeline rules to remove an attribute that has too many values, or to drop a metric.",
   })
   public defaultMetricCardinalityBudget?: number = undefined;
 
@@ -5640,7 +5640,7 @@ export default class Project extends TenantModel {
     required: false,
     title: "Default Metric Downsampling Retention (days per tier)",
     description:
-      "Project-wide default retention for each downsampling tier (raw, 1m, 5m, 1h, 1d) in days.",
+      "Not enforced: every resolution of a metric (raw, 1m, 5m, 1h, 1d) is kept equally long. Use Telemetry Data Retention Overrides or Default Telemetry Data Retention (Days) to set how long.",
   })
   public defaultMetricDownsamplingRetentionDays?: MetricDownsamplingRetentionDays =
     undefined;
