@@ -15,14 +15,18 @@
 
 use crate::pg::{PgIncidentsStore, PgOnCallStore};
 use crate::state::{
-    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState, IncidentsSharedParts,
-    IncidentsStore, ManualClock, OnCallStore, RecordingNotificationDispatcher,
-    ReferenceAiDraftProvider, ReferenceTranscriptProvider, StatusPageSummary,
+    DomainError, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState,
+    IncidentsSharedParts, IncidentsStore, ManualClock, OnCallStore,
+    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    StatusPageSummary,
 };
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::AuthResolver;
+use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
 use ou_testkit::TestPgDatabase;
+use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -276,6 +280,53 @@ pub fn bundle(
         clock,
         members,
     )
+}
+
+/// What finds, with a caller's permissions, the on-call time logs of `project_id` and the people
+/// on them that Node's tables would answer them with: where the stores are in memory, which keep
+/// no such rows, a service over rows made of what they hold. `None` over Node's tables.
+pub(crate) async fn service_over_time_logs(
+    state: &IncidentsDomainState,
+    project_id: &str,
+) -> Result<Option<Arc<PgService>>, DomainError> {
+    if state.incidents_store.pg_pool().is_some() {
+        return Ok(None);
+    }
+    let store = &state.oncall_store;
+    let logs = store.list_time_logs(project_id).await?;
+    let people: BTreeSet<&String> = logs.iter().map(|log| &log.user_id).collect();
+    let people: Vec<String> = people.into_iter().cloned().collect();
+    let named = store.resolve_user_profiles(project_id, &people).await?;
+    let rows = InMemoryPgExecutor::new();
+    let add = |table: &str, row: Value| {
+        if let Value::Object(row) = row {
+            rows.seed_row(table, row);
+        }
+    };
+    for id in &people {
+        let person = named.get(id);
+        let row = json!({
+            "_id": id,
+            "name": person.and_then(|person| person.name.as_deref()),
+            "email": person.and_then(|person| person.email.as_deref()),
+            "profilePictureId": person.and_then(|person| person.profile_picture_id.as_deref()),
+        });
+        add("User", row);
+    }
+    let moment = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    for log in logs {
+        let row = json!({
+            "_id": log.id,
+            "projectId": log.project_id,
+            "userId": log.user_id,
+            "onCallDutyPolicyId": log.on_call_duty_policy_id,
+            "startsAt": moment(log.starts_at),
+            "endsAt": log.ends_at.map(moment),
+        });
+        add("OnCallDutyPolicyTimeLog", row);
+    }
+    let config = PgServiceConfig::without_key();
+    Ok(Some(Arc::new(PgService::new(Arc::new(rows), config))))
 }
 
 /// What a test's database is given before the test: the rows a row of this crate names
