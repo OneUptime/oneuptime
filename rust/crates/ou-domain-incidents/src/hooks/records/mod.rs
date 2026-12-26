@@ -61,7 +61,8 @@ use crate::record_on_call::{
     alert_owners_changed, leave_paging_to_episode, on_record_state_changed,
     reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
     run_incident_rules_again, schedule_on_call_policies_for_new_record,
-    schedule_on_call_policies_for_record, tell_on_call_rules, NewAlert, RecordStateChange,
+    schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
+    tell_on_call_rules, NewAlert, RecordStateChange, ScheduledRecordPolicies,
 };
 use crate::rule_entries::changed_in_words;
 use crate::rules::{
@@ -1215,7 +1216,7 @@ pub(super) fn run_feed<'a>(
 /// with an arrival timestamp `<= createdAt`, else `record_created`) for each immediately-scheduled
 /// policy run so the escalation worker that promotes `Scheduled` -> `Executing` times its first
 /// notifications from the true trigger (`OnCallPageTiming.runAsRecordIsCreated`).
-pub(super) async fn remember_created_record_runs_page_start(
+async fn remember_created_record_runs_page_start(
     cache: Option<&dyn CacheBackend>,
     created: &PgRow,
     immediate_run_ids: &[Uuid],
@@ -1234,4 +1235,21 @@ pub(super) async fn remember_created_record_runs_page_start(
     for run_id in immediate_run_ids {
         on_call_timing::remember_run_page_start(cache, &run_id.to_string(), moment).await;
     }
+}
+
+/// What follows once the runs of a record's on-call policies are written: its feed tells of them,
+/// and those that are due page at once. `created` is the new row that had them start.
+pub(super) async fn start_runs(
+    feed: PagingFeedDeps<'_>,
+    run_starter: &RunStarterRelay,
+    (kind, project_id, record_id): (TriggeredRecordKind, Uuid, Uuid),
+    created: &PgRow,
+    scheduled: &ScheduledRecordPolicies,
+) {
+    let due_now = &scheduled.immediate_execution_log_ids;
+    remember_created_record_runs_page_start(feed.cache, created, due_now).await;
+    let (record, did) = ((project_id, record_id), &scheduled.rules_did);
+    tell_on_call_rules(feed.pool, feed.service, kind, record, did).await;
+    tell_runs_created(feed, &scheduled.execution_log_ids).await;
+    run_starter.start_in_background(due_now.clone());
 }

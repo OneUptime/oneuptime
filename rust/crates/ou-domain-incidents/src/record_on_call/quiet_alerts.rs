@@ -2,7 +2,7 @@
 //! (`suppressAlertNotifications`): none of its own policies runs, and its feed says which rule
 //! skipped them (Node's `AlertService.executeAlertOnCallDutyPoliciesAsync` with a suppression).
 
-use super::schedule_on_call_policies_with_clock;
+use super::{schedule_on_call_policies_with_clock, Occasion};
 use crate::escalation::TriggeredRecordKind;
 use crate::pg::pg_err;
 use crate::state::{DomainError, SystemClock};
@@ -22,8 +22,10 @@ const NOTIFICATIONS_SUPPRESSED_FEED_TITLE: &str = "Alert notifications suppresse
 const UNNAMED_RULE: &str = "Alert Grouping Rule";
 
 /// The name of the grouping rule that put an alert in an episode and pages for the episode
-/// instead of the alert; `None` when no such rule did. Only grouping writes down which rule a
-/// membership is from, so an alert that a person added to such an episode is not one of these.
+/// instead of the alert; `None` when no such rule did, or when the episode was resolved before
+/// the alert joined it and could not be reopened: it pages nobody. Only grouping writes down which
+/// rule a membership is from, so an alert that a person added to such an episode is not one of
+/// these.
 async fn suppressing_rule(
     pool: &PgPool,
     project_id: Uuid,
@@ -33,8 +35,10 @@ async fn suppressing_rule(
         r#"SELECT COALESCE(NULLIF(rule."name", ''), $3)
            FROM "AlertEpisodeMember" member
            JOIN "AlertGroupingRule" rule ON rule."_id" = member."matchedRuleId"
+           JOIN "AlertEpisode" episode ON episode."_id" = member."alertEpisodeId"
            WHERE member."projectId" = $1 AND member."alertId" = $2 AND member."deletedAt" IS NULL
              AND rule."suppressAlertNotifications" AND rule."deletedAt" IS NULL
+             AND (episode."resolvedAt" IS NULL OR episode."resolvedAt" > member."addedAt")
            ORDER BY member."createdAt" ASC
            LIMIT 1"#,
     )
@@ -73,7 +77,7 @@ pub(crate) async fn leave_paging_to_episode(
         (project_id, alert_id),
         creator,
         Arc::new(SystemClock),
-        true,
+        Occasion::LeftToEpisode,
     )
     .await?;
     if left.responder_policy_ids.is_empty() && left.observer_policy_ids.is_empty() {
