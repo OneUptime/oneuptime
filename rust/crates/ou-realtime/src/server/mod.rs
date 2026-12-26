@@ -4,7 +4,7 @@
 
 pub(super) use crate::access::{
     AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, JoinRefusal,
-    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess,
+    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess, RealtimeReader,
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 pub(super) use crate::bus::{
@@ -26,6 +26,7 @@ pub(super) use crate::protocol::{
     DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
     ENGINE_IO_VERSION,
 };
+pub(super) use crate::provider::INCIDENT_TABLE;
 pub(super) use crate::rooms::{
     client_events, model_room_id, postmortem_document_room_id, project_usage_room_id,
     record_room_id, room_tenant_id, server_events, JoinAnswer, JoinOutcome,
@@ -478,6 +479,10 @@ pub struct RealtimeServer {
     /// and before the pages in the rooms are asked about: a page let into a room meanwhile sees
     /// that it has to be asked about too.
     access_changes: AtomicU64,
+    /// How many times incidents or their owners changed, each counted before the pages in their
+    /// postmortems are asked about: a page let in meanwhile sees that it has to be asked about
+    /// too.
+    incident_changes: AtomicU64,
     /// Where the connections it refuses and takes are counted.
     connection_counts: Mutex<Option<Arc<RealtimeConnectionCounts>>>,
 }
@@ -708,6 +713,7 @@ impl RealtimeServer {
             timer_generation: AtomicU64::new(0),
             master_api_key_invalidations: AtomicU64::new(0),
             access_changes: AtomicU64::new(0),
+            incident_changes: AtomicU64::new(0),
             connection_counts: Mutex::new(None),
         });
         // What it holds, read each time the metrics are sent (`registerRealtimeGauges`): the
@@ -1399,6 +1405,12 @@ impl RealtimeServer {
         event_type: ModelEventType,
         (model_ids, owner_ids, readers_before): (&[String], &HashMap<String, String>, Option<&str>),
     ) {
+        // First, so that nothing more of a postmortem goes to a page that may read it no more.
+        // A new record takes nothing away.
+        if event_type != ModelEventType::Create {
+            self.recheck_changed_postmortems(tenant_id, model_name, model_ids)
+                .await;
+        }
         let model_room = model_room_id(tenant_id, model_name, event_type);
         let Some(Listeners {
             sockets: candidate_sockets,

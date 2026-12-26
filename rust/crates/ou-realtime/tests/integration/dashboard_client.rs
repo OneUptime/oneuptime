@@ -133,13 +133,12 @@ async fn the_dashboard_s_own_client_hears_what_is_made_and_keeps_its_edits() -> 
         realtime_emitter: Some(Arc::new(RealtimeModelEventEmitter::new(&bus))),
         ..PgServiceConfig::default()
     };
-    let service = Arc::new(PgService::new(executor.clone(), config));
+    let service = Arc::new(PgService::new(executor, config));
     let provider = Arc::new(PgRealtimeAuthProvider::new(RealtimeAuthSources {
         signing_key: key,
         identities,
         resolver,
         service: service.clone(),
-        executor,
     }));
     let server = RealtimeServerBuilder::new(
         provider,
