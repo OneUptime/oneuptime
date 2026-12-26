@@ -1,7 +1,12 @@
-//! The alerts a poll brought in, as cases (`SecurityConnectionCases.recordImportedAlerts`): each
-//! finding at or above the connection's Open Cases From opens a case, or joins the open one about
-//! the same host, user or address, the most severe first. Sign-ins and other events stay events.
-//! Every alert, whatever its severity, adds to the risk of the user and host it names.
+//! The alerts a poll brought in, or a product sent, as cases
+//! (`SecurityConnectionCases.recordImportedAlerts`): each finding at or above the connection's
+//! Open Cases From opens a case, or joins the open one about the same host, user or address, the
+//! most severe first. Sign-ins and other events stay events. Every alert, whatever its severity,
+//! adds to the risk of the user and host it names.
+//!
+//! An alert is put in the line for its case ([`put_in_line`]) before its event is stored, and the
+//! cases are opened after that ([`open_cases`]): an alert that is stored is brought by no later
+//! poll, and is no longer lost when the server stops in between (#18795).
 
 use super::connection::Connection;
 use super::SecurityConnections;
@@ -22,21 +27,76 @@ use tokio::time::Instant;
 /// `IMPORTED_ALERT_CLASS_UIDS`).
 const RISK_CLASS_UIDS: [i32; 4] = [2002, 2003, 2004, 2005];
 
-/// Opens the cases of the alerts among `events`, stored as `rows`. They are stored already: a case
-/// that cannot be opened is logged, and never fails the poll.
-pub async fn record_alerts(
-    runs: &SecurityConnections,
+/// The line in which the alerts of `connection` wait for their cases.
+pub(super) fn line_of<'a>(
+    runs: &'a SecurityConnections,
+    connection: &Connection,
+) -> ThreatLine<'a> {
+    let source = ThreatSource::Connection(connection.id);
+    ThreatLine::of(&runs.deps, connection.project_id, source)
+}
+
+fn is_alert(event: &NormalizedEvent) -> bool {
+    IMPORTED_ALERT_CLASS_UIDS.contains(&event.class_uid)
+}
+
+/// Puts the alerts among `events`, which are about to be stored as `rows`, in the connection's
+/// `line` for their cases.
+///
+/// # Errors
+///
+/// When the line cannot be written: `events` must not be stored then, so that they come again.
+pub(super) async fn put_in_line(
+    line: &mut ThreatLine<'_>,
     connection: &Connection,
     definition: &ConnectorDefinition,
     events: &[NormalizedEvent],
     rows: &[Value],
-) {
-    let alerts: Vec<(&NormalizedEvent, &Value)> = events
+) -> Result<(), String> {
+    let Some(minimum) = case_minimum_severity(connection.case_minimum_severity.as_deref()) else {
+        return Ok(());
+    };
+    let source = source_of(connection, definition);
+    let (mut old, new): (Vec<_>, Vec<_>) = events
         .iter()
         .zip(rows)
-        .filter(|(event, _)| IMPORTED_ALERT_CLASS_UIDS.contains(&event.class_uid))
+        .filter(|(event, _)| is_alert(event) && is_at_least_severity(&event.severity_name, minimum))
+        .partition(|(event, _)| is_from_before(connection, definition, event));
+    old.sort_by_key(|(event, _)| Reverse(severity_rank(&event.severity_name)));
+    if old.len() > CASES_PER_RUN {
+        tracing::info!(connection_id = %connection.id, "SecurityConnectionCases: of {} alerts from before the connection was made, the {CASES_PER_RUN} most severe open cases", old.len());
+    }
+    let threats = old
+        .into_iter()
+        .take(CASES_PER_RUN)
+        .chain(new)
+        .map(|(event, row)| imported_alert_signal(source, event, row.as_object()))
         .collect();
-    let source = AlertSource {
+    line.add(threats).await
+}
+
+/// Opens the cases of the alerts in `line`, and records the risk that `events` add, now that they
+/// are stored. What cannot be opened now opens later, and never fails the poll.
+pub(super) async fn open_cases(
+    runs: &SecurityConnections,
+    line: &mut ThreatLine<'_>,
+    connection: &Connection,
+    definition: &ConnectorDefinition,
+    events: &[NormalizedEvent],
+) {
+    line.open_cases(Instant::now() + LONGEST_RUN).await;
+    // After the cases, so a risk that reaches the threshold joins theirs: every finding of the
+    // batch, as Node's `recordRisk` reads them, once it holds an alert.
+    if events.iter().any(is_alert) {
+        record_risk(runs, connection, definition, events).await;
+    }
+}
+
+fn source_of<'a>(
+    connection: &'a Connection,
+    definition: &'a ConnectorDefinition,
+) -> AlertSource<'a> {
+    AlertSource {
         project_id: connection.project_id,
         connection_id: connection.id,
         connection_name: if connection.name.is_empty() {
@@ -45,32 +105,6 @@ pub async fn record_alerts(
             &connection.name
         },
         product_name: definition.product_name,
-    };
-    if let Some(minimum) = case_minimum_severity(connection.case_minimum_severity.as_deref()) {
-        let (mut old, new): (Vec<_>, Vec<_>) = alerts
-            .iter()
-            .filter(|(event, _)| is_at_least_severity(&event.severity_name, minimum))
-            .partition(|(event, _)| is_from_before(connection, definition, event));
-        old.sort_by_key(|(event, _)| Reverse(severity_rank(&event.severity_name)));
-        if old.len() > CASES_PER_RUN {
-            tracing::info!(connection_id = %connection.id, "SecurityConnectionCases: of {} alerts from before the connection was made, the {CASES_PER_RUN} most severe open cases", old.len());
-        }
-        let threats = old
-            .into_iter()
-            .take(CASES_PER_RUN)
-            .chain(new)
-            .map(|(event, row)| imported_alert_signal(source, event, row.as_object()))
-            .collect();
-        let of_connection = ThreatSource::Connection(connection.id);
-        let mut line = ThreatLine::of(&runs.deps, connection.project_id, of_connection);
-        line.add(threats).await;
-        line.open_cases(Instant::now() + LONGEST_RUN).await;
-    }
-
-    // After the cases, so a risk that reaches the threshold joins theirs: every finding of the
-    // batch, as Node's `recordRisk` reads them, once it holds an alert.
-    if !alerts.is_empty() {
-        record_risk(runs, connection, definition, events).await;
     }
 }
 
@@ -99,16 +133,7 @@ pub async fn record_risk(
     definition: &ConnectorDefinition,
     events: &[NormalizedEvent],
 ) {
-    let source = AlertSource {
-        project_id: connection.project_id,
-        connection_id: connection.id,
-        connection_name: if connection.name.is_empty() {
-            definition.product_name
-        } else {
-            &connection.name
-        },
-        product_name: definition.product_name,
-    };
+    let source = source_of(connection, definition);
     let findings: Vec<&NormalizedEvent> = events
         .iter()
         .filter(|event| RISK_CLASS_UIDS.contains(&event.class_uid))

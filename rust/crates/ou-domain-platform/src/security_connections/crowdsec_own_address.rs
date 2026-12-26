@@ -4,11 +4,14 @@
 //! - As CrowdSec alerts arrive through [`super::pushed`], each active decision on an IP or range
 //!   (excluding simulated decisions, OneUptime's own bans, test alerts, and expired decisions) is
 //!   checked against everything the project protects except `LocalRange`.
+//!   Alerts whose decisions cannot be checked, since the project's addresses cannot be read, are
+//!   not taken: the product sends them again.
 //! - Findings that ban one of the project's own addresses are stamped BEFORE they are stored into
 //!   ClickHouse (`mark_findings`).
-//! - After the alerts are stored, each own-address ban opens (or joins) a High-severity case
-//!   regardless of the connection's Open Cases From setting, and emails the project's security
-//!   owners when a new case opens (`record_own_address_bans`).
+//! - Each own-address ban is put in the line of the connection before its alert is stored
+//!   (`signals_of_bans`, [`crate::security_threats_waiting`]). It opens (or joins) a High-severity
+//!   case regardless of the connection's Open Cases From setting, and emails the project's security
+//!   owners when a new case opens (`tell_owners`).
 //! - `POST /api/security-event-connection/:connectionId/crowdsec/lift-ban` ends every active
 //!   non-OneUptime decision on that own address through the connection's Local API and records the
 //!   action on the case's timeline (`lift_crowdsec_ban`).
@@ -17,9 +20,7 @@ use super::connection::Connection;
 use super::SecurityConnections;
 use crate::security_automatic_response::decide::worker_protected_addresses;
 use crate::security_automatic_response::owners;
-use crate::security_case_ingest::{
-    record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
-};
+use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
 use crate::security_data_hooks::network_address_block::{self, NetworkAddressBlock};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
@@ -29,6 +30,7 @@ use crate::security_protected_addresses::{
 };
 use crate::security_signals::entities::{SecurityEntity, ENTITY_IP_ADDRESS};
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
+use crate::security_signals::name_to_keep;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -42,6 +44,7 @@ use ou_security_connectors::catalog::BLOCK_INDICATORS_KEY;
 use ou_security_connectors::crowdsec::{CrowdSecLapiClient, CrowdSecScope};
 use ou_security_connectors::Provider;
 use ou_wire::ExceptionCode;
+use ou_workers::ExecutorDeps;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -292,13 +295,17 @@ impl CrowdSecEventDecision {
 }
 
 /// Finds active CrowdSec decisions in `events` that touch any of the project's own addresses
-/// (`CrowdSecOwnAddressBans.find`). Never fails: logs and returns empty when protections cannot
-/// be read.
+/// (`CrowdSecOwnAddressBans.find`).
+///
+/// # Errors
+///
+/// When what the project protects cannot be read. A ban of an own address must not pass for one
+/// of a stranger's, so the alerts are taken once it can be told.
 pub async fn find_own_address_bans(
     runs: &SecurityConnections,
     project_id: Uuid,
     events: &[NormalizedEvent],
-) -> Vec<CrowdSecOwnAddressBan> {
+) -> Result<Vec<CrowdSecOwnAddressBan>, String> {
     let mut held: Vec<(
         usize,
         CrowdSecEventDecision,
@@ -311,16 +318,12 @@ pub async fn find_own_address_bans(
         }
     }
     if held.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let protected = worker_protected_addresses(&runs.deps);
     let check = protected.feed_protection(project_id).await;
     if !check.is_readable {
-        tracing::warn!(
-            %project_id,
-            "CrowdSecOwnAddressBans: what the project protects could not be read, so CrowdSec's decisions were not checked against it."
-        );
-        return Vec::new();
+        return Err("The project's own addresses could not be read, so it could not be told whether CrowdSec banned one of them, and its alerts were not stored.".to_owned());
     }
 
     let mut bans = Vec::new();
@@ -345,7 +348,7 @@ pub async fn find_own_address_bans(
             reason,
         });
     }
-    bans
+    Ok(bans)
 }
 
 /// Stamps own-address ban attributes and message prefix on each affected finding BEFORE it is
@@ -423,13 +426,15 @@ pub fn to_signal(
             events: vec![kept],
             outcomes: BTreeMap::new(),
         });
+    let fingerprint = name_to_keep(format!(
+        "connection:{}:{}:own-address:{}",
+        connection.id, ban.event_uid, ban.value
+    ));
     SecurityDetectionSignal {
         project_id,
         source: SOURCE_CONNECTED_PRODUCT.to_owned(),
-        fingerprint: format!(
-            "connection:{}:{}:own-address:{}",
-            connection.id, ban.event_uid, ban.value
-        ),
+        firing_key: Some(fingerprint.clone()),
+        fingerprint,
         title: crowdsec_own_address_title(&ban.decision.decision_type, &ban.value),
         description: Some(
             crowdsec_own_address_markdown(ban, connection_name, can_lift).into_string(),
@@ -450,17 +455,15 @@ pub fn to_signal(
     }
 }
 
-/// Opens (or joins) a High-severity case for each own-address ban and emails security owners when
-/// a new case opens (`CrowdSecOwnAddressBans.record`). Returns how many cases opened. Never fails.
-pub async fn record_own_address_bans(
-    runs: &SecurityConnections,
-    project_id: Uuid,
+/// The detections that `bans` become, the alerts being about to be stored as `rows`
+/// (`CrowdSecOwnAddressBans.record`).
+pub(super) fn signals_of_bans(
     connection: &Connection,
     bans: &[CrowdSecOwnAddressBan],
     rows: &[Value],
-) -> u64 {
+) -> Vec<SecurityDetectionSignal> {
     if bans.is_empty() {
-        return 0;
+        return Vec::new();
     }
     let can_lift = connection.config_is_on(BLOCK_INDICATORS_KEY);
     let mut rows_by_uid: HashMap<&str, &Map<String, Value>> = HashMap::new();
@@ -471,33 +474,20 @@ pub async fn record_own_address_bans(
             }
         }
     }
-
-    let mut opened = 0u64;
-    for ban in bans {
-        let signal = to_signal(
-            project_id,
-            connection,
-            ban,
-            can_lift,
-            rows_by_uid.get(ban.event_uid.as_str()).copied(),
-        );
-        let fingerprint = signal.fingerprint.clone();
-        let result = record_detections(&runs.deps, vec![signal]).await;
-        if result.cases_opened > 0 {
-            opened += result.cases_opened;
-            tell_owners(runs, project_id, connection, ban, &fingerprint, can_lift).await;
-        }
-    }
-    opened
+    bans.iter()
+        .map(|ban| {
+            let row = rows_by_uid.get(ban.event_uid.as_str()).copied();
+            to_signal(connection.project_id, connection, ban, can_lift, row)
+        })
+        .collect()
 }
 
-async fn tell_owners(
-    runs: &SecurityConnections,
+/// Emails the project's security owners what the case of `ban`, a signal of [`signals_of_bans`],
+/// says of it, with the way there.
+pub(crate) async fn tell_owners(
+    deps: &ExecutorDeps,
     project_id: Uuid,
-    connection: &Connection,
-    ban: &CrowdSecOwnAddressBan,
-    fingerprint: &str,
-    can_lift: bool,
+    ban: &SecurityDetectionSignal,
 ) {
     let case_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "securityCaseId" FROM "SecurityDetection"
@@ -505,33 +495,22 @@ async fn tell_owners(
            ORDER BY "createdAt" DESC LIMIT 1"#,
     )
     .bind(project_id)
-    .bind(fingerprint)
-    .fetch_optional(&runs.deps.pool)
+    .bind(&ban.fingerprint)
+    .fetch_optional(&deps.pool)
     .await
     .ok()
     .flatten();
-
-    let connection_name = if connection.name.is_empty() {
-        "CrowdSec"
-    } else {
-        connection.name.as_str()
-    };
-    let body = crowdsec_own_address_markdown(ban, connection_name, can_lift);
+    let body = ban.description.clone().unwrap_or_default();
     let message = match case_id {
         Some(case_id) => {
-            let url = DashboardUrl::from_env(&runs.deps.env)
+            let url = DashboardUrl::from_env(&deps.env)
                 .add_route(&format!("/{project_id}/security-events/cases/{case_id}"));
             let link = FeedMarkdown::link(MarkdownArg::Text("Open the case"), &url);
-            FeedMarkdown::join(
-                &[MarkdownArg::Markdown(&link), MarkdownArg::Markdown(&body)],
-                "\n\n",
-            )
-            .into_string()
+            format!("{}\n\n{body}", link.into_string())
         }
-        None => body.into_string(),
+        None => body,
     };
-    let subject = crowdsec_own_address_title(&ban.decision.decision_type, &ban.value);
-    owners::tell(&runs.deps, project_id, &subject, &message).await;
+    owners::tell(deps, project_id, &ban.title, &message).await;
 }
 
 fn bad_data(message: impl Into<String>) -> PlatformError {
