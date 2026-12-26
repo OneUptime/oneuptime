@@ -2,6 +2,12 @@
 //! Microsoft Entra ID ask it, and checked by what the database holds afterwards (Node's `SCIM.ts`,
 //! `ProjectSCIMAccountPolicy`, `SCIMGroupMatch` and `SCIMBelowPlan`).
 
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
+#[path = "support/logged.rs"]
+mod logged;
+#[path = "support/new_accounts.rs"]
+mod new_accounts;
 #[path = "support/scim.rs"]
 mod scim;
 
@@ -9,7 +15,10 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
+use logged::Logged;
+use new_accounts::AccountHearers;
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::PgService;
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -79,18 +88,12 @@ impl Scene {
         .await?;
         let refreshed = Arc::new(Refreshed::default());
         let service = service(&pool, setup.is_hosted, refreshed.clone())?;
-        let state = PgScimApiState {
-            license: licensed(setup.is_hosted),
-            token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-people")),
-            public_url: "https://oneuptime.test".to_string(),
-            store: Arc::new(PgScimStore::new(pool.clone(), service, setup.is_hosted)),
-        };
         Ok(Some(Self {
             _db: db,
+            app: answering(&pool, service, setup.is_hosted),
             pool,
             project,
             connection,
-            app: build_pg_scim_identity_router(Arc::new(state)),
             refreshed,
         }))
     }
@@ -396,6 +399,17 @@ impl Scene {
         let built = self.refreshed.0.lock();
         built.contains(&(user.to_string(), self.project.to_string()))
     }
+}
+
+/// What answers an identity provider with the connections in `pool`, writing through `service`.
+fn answering(pool: &PgPool, service: Arc<PgService>, is_hosted: bool) -> Router {
+    let state = PgScimApiState {
+        license: licensed(is_hosted),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-people")),
+        public_url: "https://oneuptime.test".to_string(),
+        store: Arc::new(PgScimStore::new(pool.clone(), service, is_hosted)),
+    };
+    build_pg_scim_identity_router(Arc::new(state))
 }
 
 type LogRow = (String, String, i32, String);
@@ -2172,5 +2186,54 @@ async fn a_readers_home_address_is_not_the_one_they_sign_in_with() -> TestResult
                 .await?;
         assert_eq!(kept, address);
     }
+    Ok(())
+}
+
+/// An account the connection makes is told of as any other new one: the people who run the server
+/// read of it once, with the name and the number the identity provider gave, and it counts as a
+/// sign-up. Of somebody who had one nobody hears, nor of a person who is sent again. An account
+/// that nobody can be told of is made all the same, and the log says so (#18596).
+#[tokio::test]
+async fn an_account_the_connection_makes_is_told_of_once() -> TestResult {
+    let Some(mut scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let hearers = AccountHearers::default();
+    let records = hearers.records(&scene.pool, "secret").await?;
+    scene.app = answering(&scene.pool, records, false);
+    scene
+        .default_team(scene.team("Support", false).await?)
+        .await?;
+    scene.account("Grace Hopper", "grace@acme.test").await?;
+    scene
+        .created(json!({ "userName": "grace@acme.test" }))
+        .await?;
+    let ada = json!({ "userName": "ada@acme.test", "displayName": "Ada Lovelace",
+                      "phoneNumbers": [{ "value": "+14155550101", "type": "work" }] });
+    scene.created(ada.clone()).await?;
+    let (status, _) = scene.ask(Method::POST, "Users", Some(ada)).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    scene
+        .created(json!({ "userName": "bob@acme.test", "active": false }))
+        .await?;
+    let read = [
+        "*New OneUptime User:*\n*Email:* ada@acme.test\n*Name:* Ada Lovelace\n*Phone:* +14155550101\n*Company:* N/A",
+        "*New OneUptime User:*\n*Email:* bob@acme.test\n*Name:* N/A\n*Phone:* N/A\n*Company:* N/A",
+    ];
+    assert_eq!(hearers.read(2).await, read);
+    let signed_up = ["ada@acme.test", "bob@acme.test"];
+    assert_eq!(hearers.signed_up(2).await, signed_up);
+
+    let unread = PgPool::connect_lazy("postgres://127.0.0.1:1/none")?;
+    unread.close().await;
+    let records = service(&unread, false, scene.refreshed.clone())?;
+    scene.app = answering(&scene.pool, records, false);
+    let (logged, _guard) = Logged::start();
+    let eve = scene
+        .created(json!({ "userName": "eve@acme.test", "active": false }))
+        .await?;
+    assert_eq!(scene.address_of(eve).await?, "eve@acme.test");
+    let said = logged.with("Nobody could be told of the new account");
+    assert_eq!(said.len(), 1, "{said:?}");
     Ok(())
 }
