@@ -303,12 +303,15 @@ pub(crate) struct ProcessPrivilegeInfo {
     pub cap_eff: Option<u64>,
     /// Bounding capability mask (`CapBnd:`), if present.
     pub cap_bnd: Option<u64>,
+    /// `NoNewPrivs:`: a program this process starts gains no capability.
+    pub no_new_privs: bool,
 }
 
 impl ProcessPrivilegeInfo {
-    /// True when the process runs as a non-root user without effective `CAP_NET_RAW`.
-    pub(crate) fn is_non_root_without_effective_net_raw(self) -> bool {
-        self.effective_uid != 0 && !self.has_effective_net_raw()
+    /// True when the container has `CAP_NET_RAW`, and it does not reach this process, which runs
+    /// as a user other than root.
+    pub(crate) fn is_net_raw_out_of_reach(self) -> bool {
+        self.effective_uid != 0 && !self.has_effective_net_raw() && self.has_bounding_net_raw()
     }
 
     /// True when `CAP_NET_RAW` is set in `CapEff`.
@@ -318,19 +321,20 @@ impl ProcessPrivilegeInfo {
     }
 
     /// True when `CAP_NET_RAW` is set in `CapBnd`.
-    #[cfg(test)]
     pub(crate) fn has_bounding_net_raw(self) -> bool {
         self.cap_bnd
             .is_some_and(|mask| (mask & (1_u64 << CAP_NET_RAW_BIT)) != 0)
     }
 }
 
-/// Parses `Uid:`, `CapEff:`, and `CapBnd:` from Linux `/proc/self/status` text without `unsafe`.
+/// Parses `Uid:`, `CapEff:`, `CapBnd:` and `NoNewPrivs:` from Linux `/proc/self/status` text
+/// without `unsafe`.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_proc_status_privileges(status: &str) -> Option<ProcessPrivilegeInfo> {
     let mut effective_uid: Option<u32> = None;
     let mut cap_eff: Option<u64> = None;
     let mut cap_bnd: Option<u64> = None;
+    let mut no_new_privs = false;
 
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("Uid:") {
@@ -349,6 +353,8 @@ pub(crate) fn parse_proc_status_privileges(status: &str) -> Option<ProcessPrivil
                 .split_whitespace()
                 .next()
                 .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        } else if let Some(rest) = line.strip_prefix("NoNewPrivs:") {
+            no_new_privs = rest.trim() == "1";
         }
     }
 
@@ -356,6 +362,7 @@ pub(crate) fn parse_proc_status_privileges(status: &str) -> Option<ProcessPrivil
         effective_uid: effective_uid?,
         cap_eff,
         cap_bnd,
+        no_new_privs,
     })
 }
 
@@ -409,7 +416,7 @@ pub(crate) fn describe_capture_tool_failure_for_privileges(
         "you don't have",
         "operation not permitted",
     ]) {
-        if privileges.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw) {
+        if privileges.is_some_and(ProcessPrivilegeInfo::is_net_raw_out_of_reach) {
             return format!(
                 "The probe is not allowed to capture packets on {interface_name}. Run it with the NET_RAW capability and as root (--user root with Docker, user: root with Docker Compose, or securityContext.runAsUser: 0 with Kubernetes), as the packet capture docs show.{quoted}"
             );

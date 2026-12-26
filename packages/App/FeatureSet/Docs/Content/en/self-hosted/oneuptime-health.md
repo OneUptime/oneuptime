@@ -817,19 +817,21 @@ Raise `probes.<name>.monitorFetchLimit` (for example to `50`) and lower `probes.
 
 The probe cannot send native ICMP pings, so ping monitors fall back or fail. A probe needs the `NET_RAW` capability, or a `net.ipv4.ping_group_range` that includes its user.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime's probes `probe-1` and `probe-2` are given `NET_RAW`. A probe you run yourself: add `--cap-add NET_RAW` to its `docker run`, or `cap_add: [NET_RAW]` to its Compose service.
+OneUptime's probes `probe-1` and `probe-2` are given `NET_RAW`. If the finding names `no-new-privileges`, your Compose files are older than the probe's image: run `npm run update`, which brings both to the same release. A probe you run yourself: add `--cap-add NET_RAW` to its `docker run`, or `cap_add: [NET_RAW]` to its Compose service.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-The chart gives its probes `NET_RAW`. A Pod Security admission level or policy that drops it keeps pings from working: allow it for the probe's pods, or set the sysctl `net.ipv4.ping_group_range` to `0 2147483647` in their pod security context.
+The chart gives its probes `NET_RAW`, and sets the sysctl `net.ipv4.ping_group_range` to `0 2147483647` for their pods, so that they ping even where a policy takes the capability away. If a probe still cannot ping, add that sysctl to `probes.<name>.podSecurityContext.sysctls` in your Helm values: a list you set there replaces the chart's.
 :::
 
 ### Probe synthetic browser

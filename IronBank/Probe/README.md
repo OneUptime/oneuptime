@@ -20,7 +20,8 @@ The Dockerfile copies four things out of the release's image, which
 `hardening_manifest.yaml` pins by digest:
 - the probe, `/usr/local/bin/oneuptime`, one Rust binary;
 - its health check, `/usr/local/bin/oneuptime-healthcheck`;
-- `/usr/local/bin/oneuptime-open-port`, which opens ports below 1024 for it;
+- `/usr/local/bin/oneuptime-network-rights`, which starts the probe with the
+  rights to ping and to open ports below 1024;
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
@@ -30,15 +31,17 @@ The Dockerfile then installs the Debian packages the release keeps:
   with Windows Integrated Authentication (Kerberos);
 - `ca-certificates`, `libcap2-bin`.
 
-It sets the release's environment, entrypoint (`/usr/local/bin/oneuptime`), start
-command (`--role probe`) and health check. The source is
+It sets the release's environment, entrypoint (`oneuptime-network-rights`, which
+starts `/usr/local/bin/oneuptime`), start command (`--role probe`) and health
+check. The source is
 [IronBank/Probe](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Probe)
 in OneUptime's repository.
 
 The container runs as user and group 65532 (`nonroot`), as the release's does.
-`ping` keeps the `cap_net_raw` file capability, so ping monitors work without
-root. `oneuptime-open-port` keeps `cap_net_bind_service`, so the probe receives
-SNMP traps on UDP port 162.
+`oneuptime-network-rights` has the file capabilities `cap_net_raw` and
+`cap_net_bind_service` and hands them on to the probe, so ping monitors work
+without root and the probe receives SNMP traps on UDP port 162. No program in
+the image has the setuid or setgid bit.
 
 ## Running it
 
