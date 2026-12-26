@@ -4,6 +4,7 @@ import PersonColors, {
 } from "../OnCallScheduleLayer/LayerUserColors";
 import {
   ScheduleTimelineIntervalJson,
+  ScheduleTimelinePolicyShiftsJson,
   ScheduleTimelineResponse,
   ScheduleTimelineScheduleJson,
   ScheduleTimelineShiftJson,
@@ -43,6 +44,17 @@ export interface TimelineShift extends TimeInterval {
   override: TimelineOverride | null;
 }
 
+/*
+ * The shifts during which one of the policies that page the schedule pages
+ * somebody else than the row says, because of an override of its own. Drawn
+ * as a thin lane under the row.
+ */
+export interface TimelinePolicyLane {
+  policyId: string;
+  policyName: string;
+  shifts: Array<TimelineShift>;
+}
+
 export interface TimelineSchedule {
   id: string;
   name: string;
@@ -51,6 +63,8 @@ export interface TimelineSchedule {
   isCurrentUserOnRoster: boolean;
   truncated: boolean;
   shifts: Array<TimelineShift>;
+  // For a schedule that several policies page; see TimelinePolicyLane.
+  policyLanes?: Array<TimelinePolicyLane> | undefined;
   /*
    * Its on-call hours in the served window, for a schedule that covers only
    * its layers' active hours (#12654): nobody on call outside them is off
@@ -145,6 +159,34 @@ export interface TimelineSummary {
 // Holes shorter than this are rendering noise, not coverage gaps.
 export const MINIMUM_GAP_MILLISECONDS: number = 60 * 1000;
 
+function toTimelineShift(shift: ScheduleTimelineShiftJson): TimelineShift {
+  return {
+    key: shift.shiftKey,
+    userId: shift.userId,
+    userName: shift.userName,
+    start: new Date(shift.start),
+    end: new Date(shift.end),
+    layerName: shift.layerName,
+    override: shift.override
+      ? {
+          originalUserId: shift.override.originalUserId,
+          originalUserName: shift.override.originalUserName,
+          start: new Date(shift.override.overrideStartsAt),
+          end: new Date(shift.override.overrideEndsAt),
+          isPolicyScoped: Boolean(shift.override.onCallDutyPolicyId),
+          isSkip: shift.override.isSkip === true,
+        }
+      : null,
+  };
+}
+
+function isInWindow(shift: TimelineShift, window: TimeInterval): boolean {
+  return (
+    shift.end.getTime() > window.start.getTime() &&
+    shift.start.getTime() < window.end.getTime()
+  );
+}
+
 export default class TimelineModel {
   public static fromResponse(response: ScheduleTimelineResponse): TimelineData {
     const from: number = Date.parse(response.from);
@@ -173,27 +215,15 @@ export default class TimelineModel {
             offHoursUntil: schedule.offHoursUntil
               ? new Date(schedule.offHoursUntil)
               : null,
-            shifts: schedule.shifts.map(
-              (shift: ScheduleTimelineShiftJson): TimelineShift => {
+            shifts: schedule.shifts.map(toTimelineShift),
+            policyLanes: (schedule.policyShifts || []).map(
+              (
+                policy: ScheduleTimelinePolicyShiftsJson,
+              ): TimelinePolicyLane => {
                 return {
-                  key: shift.shiftKey,
-                  userId: shift.userId,
-                  userName: shift.userName,
-                  start: new Date(shift.start),
-                  end: new Date(shift.end),
-                  layerName: shift.layerName,
-                  override: shift.override
-                    ? {
-                        originalUserId: shift.override.originalUserId,
-                        originalUserName: shift.override.originalUserName,
-                        start: new Date(shift.override.overrideStartsAt),
-                        end: new Date(shift.override.overrideEndsAt),
-                        isPolicyScoped: Boolean(
-                          shift.override.onCallDutyPolicyId,
-                        ),
-                        isSkip: shift.override.isSkip === true,
-                      }
-                    : null,
+                  policyId: policy.policyId,
+                  policyName: policy.policyName,
+                  shifts: policy.shifts.map(toTimelineShift),
                 };
               },
             ),
@@ -288,6 +318,20 @@ export default class TimelineModel {
         gap.end.getTime() - gap.start.getTime() >= MINIMUM_GAP_MILLISECONDS
       );
     });
+  }
+
+  // Its own shifts, and those of the policies that page somebody else.
+  public static getEveryShift(
+    schedule: TimelineSchedule,
+  ): Array<TimelineShift> {
+    return [
+      ...schedule.shifts,
+      ...(schedule.policyLanes || []).flatMap(
+        (lane: TimelinePolicyLane): Array<TimelineShift> => {
+          return lane.shifts;
+        },
+      ),
+    ];
   }
 
   public static getOnCallNow(
@@ -415,9 +459,11 @@ export default class TimelineModel {
         }
       }
 
-      return schedule.shifts.some((shift: TimelineShift) => {
-        return shift.userName.toLowerCase().includes(search);
-      });
+      return TimelineModel.getEveryShift(schedule).some(
+        (shift: TimelineShift) => {
+          return shift.userName.toLowerCase().includes(search);
+        },
+      );
     });
   }
 
@@ -520,8 +566,9 @@ export default class TimelineModel {
    * colour). Every schedule loaded - not only those the filters show - so
    * a filter never repaints the people it leaves. By user id, since the
    * timeline cannot know when anyone joined a schedule. A schedule's people
-   * are one row; each shift's person and the next one's hand over, and so
-   * do a substitute and the person they cover, drawn one above the other.
+   * are one row; each shift's person and the next one's hand over, in the
+   * row and in each policy's lane, and so do a substitute and the person
+   * they cover, drawn one above the other.
    */
   public static getPersonColorRequest(
     schedules: Array<TimelineSchedule>,
@@ -532,26 +579,37 @@ export default class TimelineModel {
 
     for (const schedule of schedules) {
       const members: Set<string> = new Set<string>();
-      const shifts: Array<TimelineShift> = [...schedule.shifts].sort(
-        (a: TimelineShift, b: TimelineShift): number => {
-          return a.start.getTime() - b.start.getTime();
-        },
-      );
+      const lanes: Array<Array<TimelineShift>> = [
+        schedule.shifts,
+        ...(schedule.policyLanes || []).map(
+          (lane: TimelinePolicyLane): Array<TimelineShift> => {
+            return lane.shifts;
+          },
+        ),
+      ];
 
-      shifts.forEach((shift: TimelineShift, index: number) => {
-        members.add(shift.userId);
+      for (const lane of lanes) {
+        const shifts: Array<TimelineShift> = [...lane].sort(
+          (a: TimelineShift, b: TimelineShift): number => {
+            return a.start.getTime() - b.start.getTime();
+          },
+        );
 
-        const previous: TimelineShift | undefined = shifts[index - 1];
+        shifts.forEach((shift: TimelineShift, index: number) => {
+          members.add(shift.userId);
 
-        if (previous && previous.userId !== shift.userId) {
-          handOffs.push([previous.userId, shift.userId]);
-        }
+          const previous: TimelineShift | undefined = shifts[index - 1];
 
-        if (shift.override?.originalUserId) {
-          members.add(shift.override.originalUserId);
-          handOffs.push([shift.userId, shift.override.originalUserId]);
-        }
-      });
+          if (previous && previous.userId !== shift.userId) {
+            handOffs.push([previous.userId, shift.userId]);
+          }
+
+          if (shift.override?.originalUserId) {
+            members.add(shift.override.originalUserId);
+            handOffs.push([shift.userId, shift.override.originalUserId]);
+          }
+        });
+      }
 
       members.forEach((userId: string) => {
         people.push({ userId });
@@ -565,7 +623,9 @@ export default class TimelineModel {
 
   /*
    * Everyone with time on call inside `window`, heaviest load first (then by
-   * name), with the colour the page draws their bars in.
+   * name), with the colour the page draws their bars in. Whoever only one
+   * policy pages is on call too; time they are on call in the same schedule
+   * for more than one policy counts once.
    */
   public static collectPeople(data: {
     schedules: Array<TimelineSchedule>;
@@ -589,11 +649,10 @@ export default class TimelineModel {
     > = new Map();
 
     for (const schedule of data.schedules) {
-      for (const shift of schedule.shifts) {
-        if (
-          shift.end.getTime() <= window.start.getTime() ||
-          shift.start.getTime() >= window.end.getTime()
-        ) {
+      const ofSchedule: Map<string, Array<TimeInterval>> = new Map();
+
+      for (const shift of TimelineModel.getEveryShift(schedule)) {
+        if (!isInWindow(shift, window)) {
           continue;
         }
 
@@ -609,7 +668,10 @@ export default class TimelineModel {
           isOnCallNow: false,
         };
 
-        entry.intervals.push(shift);
+        ofSchedule.set(shift.userId, [
+          ...(ofSchedule.get(shift.userId) || []),
+          shift,
+        ]);
         entry.schedules.add(schedule.id);
         entry.isOnCallNow =
           entry.isOnCallNow ||
@@ -618,6 +680,10 @@ export default class TimelineModel {
 
         byUser.set(shift.userId, entry);
       }
+
+      ofSchedule.forEach((shifts: Array<TimeInterval>, userId: string) => {
+        byUser.get(userId)?.intervals.push(...ScheduleOnCallHours.join(shifts));
+      });
     }
 
     const people: Array<TimelinePerson> = [];
@@ -706,11 +772,8 @@ export default class TimelineModel {
 
     const userIds: Set<string> = new Set<string>();
 
-    for (const shift of schedule.shifts) {
-      if (
-        shift.end.getTime() > window.start.getTime() &&
-        shift.start.getTime() < window.end.getTime()
-      ) {
+    for (const shift of TimelineModel.getEveryShift(schedule)) {
+      if (isInWindow(shift, window)) {
         userIds.add(shift.userId);
       }
     }
@@ -727,11 +790,23 @@ export default class TimelineModel {
     }
 
     return schedule.shifts.some((shift: TimelineShift) => {
-      return (
-        shift.override !== null &&
-        shift.end.getTime() > window.start.getTime() &&
-        shift.start.getTime() < window.end.getTime()
-      );
+      return shift.override !== null && isInWindow(shift, window);
+    });
+  }
+
+  // Whether one of its policies pages somebody else inside the window.
+  public static hasPolicyShifts(
+    schedule: TimelineSchedule,
+    window: TimeInterval | null,
+  ): boolean {
+    if (!window) {
+      return false;
+    }
+
+    return (schedule.policyLanes || []).some((lane: TimelinePolicyLane) => {
+      return lane.shifts.some((shift: TimelineShift) => {
+        return isInWindow(shift, window);
+      });
     });
   }
 }

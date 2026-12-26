@@ -32,6 +32,7 @@ Et team eier en vaktplan når det står på vaktplanens side **Eiere**. Vaktplan
 | En stolpe | En vakt: hvem som har vakt, fra når til når. En person har samme farge i alle vaktplaner. |
 | En blek stolpe | En vakt i fortiden. |
 | En stolpe merket **⇄** | En overstyring: noen dekker en vakt. Den smale banen under den nevner personen hvis vakt dekkes, gjennomstreket. |
+| En tynn stolpe med navnet på en policy | Flere vaktpolicyer bruker denne vaktplanen, og den policyen har en egen overstyring: Den varsler denne personen, mens de andre varsler den som har vakt på raden. |
 | En skravert gul blokk | Et hull i dekningen: ingen har vakt. Et varsel som eskalerer til den vaktplanen, varsler da ingen. En vaktplan som bare dekker lagenes aktive timer, har hull bare innenfor de timene. |
 | Den røde streken | Nå. |
 | Linjen under navnet på en vaktplan | Hvem som har vakt nå, eller **Ingen på vakt nå**. En vaktplan utenfor [vakttidene](/docs/on-call/schedules#vakttider) sine viser **Utenfor vakttid**. |
@@ -61,7 +62,7 @@ Under rutenettet viser **På vakt denne uken** (**På vakt denne måneden** i m�
 | Gjelder | Regel |
 | --- | --- |
 | Tillatelser | De samme tillatelsene og etikettbegrensningene som **Vaktplaner**, pluss tillatelse til å lese lagene i vaktplaner. |
-| Overstyringer | Hvem sin vakt en overstyring dekker, vises bare for dem som kan lese brukeroverstyringer. Alle andre ser fortsatt hvem som varsles. |
+| Overstyringer | Hvem sin vakt en overstyring dekker, vises bare for dem som kan lese brukeroverstyringer. Den tynne stolpen til en policy krever også tillatelse til å lese den policyen. Alle andre ser fortsatt hvem som har vakt. |
 | Antall vaktplaner | Opptil 250 vaktplaner om gangen, sortert etter navn. Et teams side **Vaktplaner** snevrer det inn til vaktplanene teamet eier. |
 | Plan | På OneUptime Cloud krever tidslinjen planen **Growth**, som vaktplaner. |
 

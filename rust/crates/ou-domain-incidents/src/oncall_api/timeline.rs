@@ -1,7 +1,8 @@
 //! `OnCallScheduleTimelineAPI`.
 
 use super::*;
-use crate::schedule_math::SimulationCaps;
+use crate::policy_runs::resolved_shifts::resolve_shifts;
+use crate::state::PagingPolicy;
 
 // ============================================================================
 // 7. OnCallScheduleTimelineAPI
@@ -65,6 +66,16 @@ pub(super) struct ScheduleTimelineShiftJson {
     override_info: Option<ScheduleTimelineOverrideJson>,
 }
 
+/// The shifts during which one of the policies that page the schedule pages somebody else than the
+/// schedule has on call, because of an override of its own.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelinePolicyShiftsJson {
+    policy_id: String,
+    policy_name: String,
+    shifts: Vec<ScheduleTimelineShiftJson>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScheduleTimelineIntervalJson {
@@ -82,6 +93,8 @@ pub(super) struct ScheduleTimelineScheduleJson {
     is_current_user_on_roster: bool,
     truncated: bool,
     shifts: Vec<ScheduleTimelineShiftJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    policy_shifts: Vec<ScheduleTimelinePolicyShiftsJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     on_call_hours: Option<Vec<ScheduleTimelineIntervalJson>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,6 +363,8 @@ pub(super) struct ResolvedTimelineSchedule {
     is_current_user_on_roster: bool,
     truncated: bool,
     shifts: Vec<TimelineShift>,
+    /// Of each policy that pages somebody else than the schedule has on call, those shifts.
+    policy_shifts: Vec<(PagingPolicy, Vec<TimelineShift>)>,
     layer_names: HashMap<String, String>,
     on_call_hours: Option<Vec<ScheduleTimelineIntervalJson>>,
     off_hours_until: Option<String>,
@@ -433,7 +448,7 @@ pub(super) async fn get_schedule_timeline(
         )));
     }
 
-    let (_, readable) = CallerReach::of(&state, &props, &project_id, candidates).await?;
+    let (reach, readable) = CallerReach::of(&state, &props, &project_id, candidates).await?;
 
     if readable.is_empty() {
         return Ok(json_no_cache(&empty_timeline_response(
@@ -466,17 +481,23 @@ pub(super) async fn get_schedule_timeline(
         HashMap::new()
     };
 
-    let overrides: Vec<UserOverrideRecord> = if page_schedules.iter().any(|s| !s.layers.is_empty())
-    {
-        state
-            .oncall_store
-            .list_overrides(&project_id)
-            .await?
-            .into_iter()
-            .map(|o| o.record)
-            .collect()
+    let has_layers = page_schedules.iter().any(|s| !s.layers.is_empty());
+    let (overrides, paging) = if has_layers {
+        let ids: Vec<String> = page_schedules.iter().map(|s| s.id.clone()).collect();
+        (
+            state.oncall_store.list_overrides(&project_id).await?,
+            state
+                .oncall_store
+                .policies_paging_schedules(&project_id, &ids)
+                .await?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), HashMap::new())
+    };
+    let shown_policies = if include_overrides {
+        reach.policies_read(paging.values().flatten()).await?
+    } else {
+        BTreeSet::new()
     };
 
     let (cache_start, cache_end) = timeline_cache_window(window_from, window_to);
@@ -519,22 +540,31 @@ pub(super) async fn get_schedule_timeline(
             .escalation_engine
             .build_layer_inputs(&schedule)
             .await?;
-        let resolved = ScheduleResolution::resolve(
-            &layers,
-            &overrides,
-            None,
-            cache_start,
-            cache_end,
-            SimulationCaps::calendar_feed(),
-        );
+        let policies = paging
+            .get(&schedule.id.to_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let policy_ids: Vec<String> = policies.iter().map(|policy| policy.id.clone()).collect();
+        let resolved = resolve_shifts(&layers, &overrides, &policy_ids, cache_start, cache_end);
         any_truncated |= resolved.truncated;
-
-        let shifts: Vec<TimelineShift> = group_events_into_timeline_shifts(&resolved.events)
+        let is_shown = |shift: &TimelineShift| shift.end > window_from && shift.start < window_to;
+        let shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter(is_shown).collect();
+        let policy_shifts: Vec<(PagingPolicy, Vec<TimelineShift>)> = resolved
+            .by_policy
             .into_iter()
-            .filter(|shift| shift.end > window_from && shift.start < window_to)
+            .filter(|of_policy| shown_policies.contains(&of_policy.policy_id.to_lowercase()))
+            .filter_map(|of_policy| {
+                let policy = policies.iter().find(|p| p.id == of_policy.policy_id)?;
+                let shifts = of_policy.shifts.into_iter().map(|(shift, _)| shift);
+                let shifts: Vec<TimelineShift> = shifts.filter(is_shown).collect();
+                (!shifts.is_empty()).then(|| (policy.clone(), shifts))
+            })
             .collect();
-
-        for shift in &shifts {
+        for shift in policy_shifts
+            .iter()
+            .flat_map(|(_, shifts)| shifts)
+            .chain(&shifts)
+        {
             needed_user_ids.insert(shift.user_id.to_lowercase());
             if let Some(meta) = include_overrides
                 .then_some(shift.override_meta.as_ref())
@@ -562,6 +592,7 @@ pub(super) async fn get_schedule_timeline(
             is_current_user_on_roster,
             truncated: resolved.truncated,
             shifts,
+            policy_shifts,
             layer_names,
             on_call_hours,
             off_hours_until,
@@ -602,6 +633,43 @@ pub(super) async fn get_schedule_timeline(
     Ok(json_no_cache(&payload))
 }
 
+/// A shift as the timeline answers it, with its layer and its people named.
+fn shift_json(
+    shift_key: String,
+    shift: TimelineShift,
+    layer_names: &HashMap<String, String>,
+    user_names: &HashMap<String, String>,
+    include_overrides: bool,
+) -> ScheduleTimelineShiftJson {
+    let layer_name = shift
+        .layer_id
+        .as_deref()
+        .and_then(|lid| layer_names.get(&lid.to_lowercase()))
+        .filter(|name| !name.is_empty())
+        .cloned();
+    let override_info = shift
+        .override_meta
+        .filter(|_| include_overrides)
+        .map(|meta| ScheduleTimelineOverrideJson {
+            original_user_name: timeline_user_display_name(user_names, &meta.original_user_id),
+            original_user_id: meta.original_user_id,
+            override_starts_at: iso_millis(meta.override_starts_at.unwrap_or(shift.start)),
+            override_ends_at: iso_millis(meta.override_ends_at.unwrap_or(shift.end)),
+            on_call_duty_policy_id: meta.on_call_duty_policy_id,
+            is_skip: meta.is_skip.then_some(true),
+        });
+    ScheduleTimelineShiftJson {
+        shift_key,
+        user_name: timeline_user_display_name(user_names, &shift.user_id),
+        user_id: shift.user_id,
+        start: iso_millis(shift.start),
+        end: iso_millis(shift.end),
+        layer_id: shift.layer_id,
+        layer_name,
+        override_info,
+    }
+}
+
 fn serialize_timeline_schedules_and_teams(
     resolved_schedules: Vec<ResolvedTimelineSchedule>,
     user_names: &HashMap<String, String>,
@@ -625,54 +693,31 @@ fn serialize_timeline_schedules_and_teams(
                 .filter(|tz| !tz.is_empty())
                 .map(str::to_string);
 
-            let mut shifts_with_sort: Vec<(DateTime<Utc>, ScheduleTimelineShiftJson)> = item
-                .shifts
+            let shifts_json = |mut shifts: Vec<TimelineShift>, of_policy: Option<&str>| {
+                shifts.sort_by_key(|shift| shift.start);
+                shifts
+                    .into_iter()
+                    .map(|shift| {
+                        let started = shift.start.timestamp();
+                        let shift_key = match of_policy {
+                            Some(policy) => format!("{schedule_id}:{started}:{policy}"),
+                            None => format!("{schedule_id}:{started}"),
+                        };
+                        let layers = &item.layer_names;
+                        shift_json(shift_key, shift, layers, user_names, include_overrides)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let shifts = shifts_json(item.shifts, None);
+            let policy_shifts = item
+                .policy_shifts
                 .into_iter()
-                .map(|shift| {
-                    let shift_key = format!("{schedule_id}:{}", shift.start.timestamp());
-                    let layer_name = shift
-                        .layer_id
-                        .as_deref()
-                        .and_then(|lid| item.layer_names.get(&lid.to_lowercase()))
-                        .filter(|name| !name.is_empty())
-                        .cloned();
-                    let override_info = if include_overrides {
-                        shift
-                            .override_meta
-                            .map(|meta| ScheduleTimelineOverrideJson {
-                                original_user_name: timeline_user_display_name(
-                                    user_names,
-                                    &meta.original_user_id,
-                                ),
-                                original_user_id: meta.original_user_id,
-                                override_starts_at: iso_millis(
-                                    meta.override_starts_at.unwrap_or(shift.start),
-                                ),
-                                override_ends_at: iso_millis(
-                                    meta.override_ends_at.unwrap_or(shift.end),
-                                ),
-                                on_call_duty_policy_id: meta.on_call_duty_policy_id,
-                                is_skip: meta.is_skip.then_some(true),
-                            })
-                    } else {
-                        None
-                    };
-                    let start_dt = shift.start;
-                    let json_shift = ScheduleTimelineShiftJson {
-                        shift_key,
-                        user_name: timeline_user_display_name(user_names, &shift.user_id),
-                        user_id: shift.user_id,
-                        start: iso_millis(shift.start),
-                        end: iso_millis(shift.end),
-                        layer_id: shift.layer_id,
-                        layer_name,
-                        override_info,
-                    };
-                    (start_dt, json_shift)
+                .map(|(policy, shifts)| ScheduleTimelinePolicyShiftsJson {
+                    shifts: shifts_json(shifts, Some(&policy.id)),
+                    policy_id: policy.id,
+                    policy_name: policy.name,
                 })
                 .collect();
-            shifts_with_sort.sort_by_key(|a| a.0);
-            let shifts = shifts_with_sort.into_iter().map(|(_, s)| s).collect();
 
             ScheduleTimelineScheduleJson {
                 schedule_id,
@@ -682,6 +727,7 @@ fn serialize_timeline_schedules_and_teams(
                 is_current_user_on_roster: item.is_current_user_on_roster,
                 truncated: item.truncated,
                 shifts,
+                policy_shifts,
                 on_call_hours: item.on_call_hours,
                 off_hours_until: item.off_hours_until,
             }

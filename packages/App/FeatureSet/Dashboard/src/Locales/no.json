@@ -36353,6 +36353,7 @@
   "Paged as observers: their answer only says they've seen it": "Tilkalt som observatører: Svaret deres sier bare at de har sett det",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Varsles så snart denne policyen utløses. Du kan legge til flere eskaleringsnivåer senere.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Tilkalles automatisk når denne SLO-ens raske eller langsomme forbruksrateregler utløses. La stå tomt for å konfigurere tilkalling senere.",
+  "Paged by the named policy only, because of an override of its own": "Varsles bare av den nevnte policyen, på grunn av policyens egen overstyring",
   "Paged by {{policy}}": "Kalt opp av {{policy}}",
   "Paged directly": "Kalt opp direkte",
   "Paged first": "Tilkalles først",

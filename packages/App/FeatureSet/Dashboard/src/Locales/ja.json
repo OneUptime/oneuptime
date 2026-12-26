@@ -36353,6 +36353,7 @@
   "Paged as observers: their answer only says they've seen it": "オブザーバーとして呼び出し: 応答は見たことを伝えるだけです",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "このポリシーがトリガーされるとすぐに通知されます。エスカレーションレベルは後から追加できます。",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "このSLOの高速・低速バーンレートルールが発火した際に自動でページングします。後で設定する場合は空欄のままにしてください。",
+  "Paged by the named policy only, because of an override of its own": "表示されたポリシーのみが呼び出します（そのポリシー独自のオーバーライドのため）",
   "Paged by {{policy}}": "{{policy}} による呼び出し",
   "Paged directly": "直接呼び出し",
   "Paged first": "最初に呼び出す",
