@@ -73,6 +73,35 @@ pub fn is_same_server_redirect(origin: &Url, next: &Url) -> bool {
     origin.scheme() == "http" && p1 == Some(80) && next_scheme == "https" && p2 == Some(443)
 }
 
+/// Why a redirect to another server was not followed, in the words of Node's
+/// `RedirectOffServerError`. It names the servers alone: the rest of a redirect's address can
+/// carry anything.
+#[derive(Debug)]
+struct RedirectOffServer(String);
+
+impl RedirectOffServer {
+    fn new(from: &Url, to: &Url) -> Self {
+        let from = from.origin().ascii_serialization();
+        let kept = "so it was not sent on: a request that carries a key follows redirects only on the server it was sent to.";
+        Self(if to.origin().is_tuple() {
+            let to = to.origin().ascii_serialization();
+            format!("The request to {from} was redirected to {to}, another server, {kept} If the server is at {to}, set its address to that.")
+        } else {
+            format!(
+                "The request to {from} was redirected to an address that could not be read, {kept}"
+            )
+        })
+    }
+}
+
+impl std::fmt::Display for RedirectOffServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RedirectOffServer {}
+
 /// The release of this CLI.
 pub const CLI_VERSION: &str = match option_env!("ONEUPTIME_CLI_VERSION") {
     Some(version) if !version.is_empty() => version,
@@ -189,15 +218,14 @@ fn same_server_client(
             return attempt.error("Too many redirects");
         }
         // reqwest lists the original request URL first, so every hop is checked against it.
-        let same_server = attempt
+        let refused = attempt
             .previous()
             .first()
-            .is_some_and(|first| is_same_server_redirect(first, attempt.url()));
-        if same_server {
-            attempt.follow()
-        } else {
-            let host = attempt.url().host_str().unwrap_or("<unknown>").to_string();
-            attempt.error(format!("Refused redirect to different server: {host}"))
+            .filter(|first| !is_same_server_redirect(first, attempt.url()))
+            .map(|first| RedirectOffServer::new(first, attempt.url()));
+        match refused {
+            Some(refused) => attempt.error(refused),
+            None => attempt.follow(),
         }
     });
 
@@ -245,13 +273,17 @@ fn request_failed(error: &reqwest::Error) -> CliError {
 /// Why a request failed: what kind of failure it was, then the deepest cause in the chain
 /// of errors behind it, which says what the system saw (`failed to lookup address
 /// information`, `Connection refused`, `invalid peer certificate: UnknownIssuer`). Of a proxy
-/// that cannot be used, what is wrong with the setting that names it.
+/// that cannot be used, what is wrong with the setting that names it; of a redirect to another
+/// server, which one it is.
 pub fn describe_transport_error(error: &reqwest::Error) -> String {
     let mut causes: Vec<String> = Vec::new();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(problem) = cause.downcast_ref::<ProxySettingError>() {
             return problem.to_string();
+        }
+        if let Some(refused) = cause.downcast_ref::<RedirectOffServer>() {
+            return refused.to_string();
         }
         let text = cause.to_string();
         if !text.is_empty() && !causes.contains(&text) {
@@ -1019,24 +1051,24 @@ mod tests {
 
     /// Stand-in: OneUptime does not redirect its API; a proxy in front of it might.
     #[tokio::test]
-    async fn redirect_to_another_server_names_the_refused_host() -> TestResult {
+    async fn a_redirect_to_another_server_names_the_address_to_set() -> TestResult {
+        let away = [("location", "https://other.example/x?token=t")];
         let app = Router::new().route(
             "/api/away",
-            get(|| async { (StatusCode::FOUND, [("location", "https://evil.example/x")]) }),
+            get(move || async move { (StatusCode::FOUND, away) }),
         );
         let (base, server) = serve(app).await?;
         let client = ApiClient::new(&base, "")?;
-        let err = client
-            .http
-            .get(format!("{base}/api/away"))
-            .send()
-            .await
-            .err()
-            .ok_or("a cross-server redirect must fail")?;
-        let cause = std::error::Error::source(&err).map(ToString::to_string);
+        let sent = client.http.get(format!("{base}/api/away")).send().await;
+        let error = request_failed(&sent.err().ok_or("a cross-server redirect must fail")?);
         assert_eq!(
-            cause.as_deref(),
-            Some("Refused redirect to different server: evil.example")
+            error.message,
+            format!("Request failed to {base}/api/away. The request to {base} was redirected to https://other.example, another server, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to. If the server is at https://other.example, set its address to that.")
+        );
+        let unread = RedirectOffServer::new(&Url::parse(&base)?, &Url::parse("app://other/x")?);
+        assert_eq!(
+            unread.to_string(),
+            format!("The request to {base} was redirected to an address that could not be read, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to.")
         );
         server.abort();
         Ok(())

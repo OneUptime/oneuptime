@@ -5,8 +5,9 @@ use crate::js_value::array_index;
 use ou_config::EnvSource;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// Saved CLI connection context.
@@ -42,8 +43,8 @@ impl std::fmt::Debug for CliContext {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliConfig {
-    /// Name of the active context, or empty if none (`null` in the file is none).
-    #[serde(default, deserialize_with = "null_as_empty")]
+    /// Name of the active context, or empty if none (anything but a text in the file is none).
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub current_context: String,
     /// Saved contexts keyed by context name, in the order they were saved.
     #[serde(default)]
@@ -53,24 +54,58 @@ pub struct CliConfig {
     pub other: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A text that may be `null`, read as empty.
-fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+/// A text, or an empty one for anything else.
+fn text_or_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => text,
+        _ => String::new(),
+    })
+}
+
+/// What the file holds under a context's name.
+#[derive(Clone)]
+enum Saved {
+    Context(CliContext),
+    /// What cannot be read as a context, a field of the wrong kind in it for one: kept as the
+    /// file has it, and written back so.
+    Unreadable(Box<RawValue>),
+}
+
+impl PartialEq for Saved {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Context(one), Self::Context(other)) => one == other,
+            (Self::Unreadable(one), Self::Unreadable(other)) => one.get() == other.get(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Saved {}
+
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Context(context) => context.fmt(f),
+            // It may hold a key.
+            Self::Unreadable(_) => f.write_str("[UNREADABLE]"),
+        }
+    }
 }
 
 /// The saved contexts, as the JavaScript object Node's CLI kept them in: by name, in the
 /// order they were first saved (names that are array indexes first, in their order, as
 /// JavaScript orders an object's keys). The first is the one that becomes current when the
-/// current one is deleted.
+/// current one is deleted. One that cannot be read is kept, and is none of the contexts but
+/// for [`Contexts::unreadable`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Contexts(Vec<(String, CliContext)>);
+pub struct Contexts(Vec<(String, Saved)>);
 
 impl Contexts {
     /// The context named `name`.
     pub fn get(&self, name: &str) -> Option<&CliContext> {
-        self.0
-            .iter()
-            .find(|(key, _)| key == name)
+        self.iter()
+            .find(|(key, _)| *key == name)
             .map(|(_, context)| context)
     }
 
@@ -81,29 +116,50 @@ impl Contexts {
 
     /// Saves `context` as `name`: in its place when one was saved under the name already.
     pub fn insert(&mut self, name: String, context: CliContext) {
+        self.put(name, Saved::Context(context));
+    }
+
+    fn put(&mut self, name: String, entry: Saved) {
         match self.0.iter_mut().find(|(key, _)| *key == name) {
-            Some(saved) => saved.1 = context,
-            None => self.0.push((name, context)),
+            Some(saved) => saved.1 = entry,
+            None => self.0.push((name, entry)),
         }
     }
 
-    /// Takes the context named `name` out.
-    pub fn remove(&mut self, name: &str) -> Option<CliContext> {
-        let at = self.0.iter().position(|(key, _)| key == name)?;
-        Some(self.0.remove(at).1)
+    /// Takes out what is saved as `name`, whether it can be read or not, and says whether
+    /// something was.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(key, _)| key != name);
+        self.0.len() < before
     }
 
     /// Whether no context is saved.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.iter().next().is_none()
+    }
+
+    /// The names of what cannot be read as a context.
+    pub fn unreadable(&self) -> impl Iterator<Item = &String> {
+        self.entries()
+            .filter(|(_, entry)| matches!(entry, Saved::Unreadable(_)))
+            .map(|(key, _)| key)
     }
 
     /// The contexts in JavaScript's order of an object's keys.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &CliContext)> {
-        let mut entries: Vec<&(String, CliContext)> = self.0.iter().collect();
+        self.entries().filter_map(|(key, entry)| match entry {
+            Saved::Context(context) => Some((key, context)),
+            Saved::Unreadable(_) => None,
+        })
+    }
+
+    /// Everything saved, in that order.
+    fn entries(&self) -> impl Iterator<Item = &(String, Saved)> {
+        let mut entries: Vec<&(String, Saved)> = self.0.iter().collect();
         // A stable sort: array indexes first, by their value; every other name stays put.
         entries.sort_by_key(|(key, _)| array_index(key).map_or((1, 0), |index| (0, index)));
-        entries.into_iter().map(|(key, context)| (key, context))
+        entries.into_iter()
     }
 
     /// The names, in JavaScript's order.
@@ -120,8 +176,11 @@ impl Contexts {
 impl Serialize for Contexts {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (key, context) in self.iter() {
-            map.serialize_entry(key, context)?;
+        for (key, entry) in self.entries() {
+            match entry {
+                Saved::Context(context) => map.serialize_entry(key, context)?,
+                Saved::Unreadable(text) => map.serialize_entry(key, text)?,
+            }
         }
         map.end()
     }
@@ -144,8 +203,12 @@ impl<'de> Deserialize<'de> for Contexts {
             ) -> Result<Contexts, A::Error> {
                 let mut contexts = Contexts::default();
                 // `JSON.parse`: a name given twice keeps its first place and its last value.
-                while let Some((name, context)) = entries.next_entry::<String, CliContext>()? {
-                    contexts.insert(name, context);
+                while let Some((name, text)) = entries.next_entry::<String, Box<RawValue>>()? {
+                    let context = serde_json::from_str(text.get());
+                    contexts.put(
+                        name,
+                        context.map_or(Saved::Unreadable(text), Saved::Context),
+                    );
                 }
                 Ok(contexts)
             }
@@ -204,16 +267,36 @@ pub fn process_env() -> EnvSource {
     EnvSource::from_os_pairs(std::env::vars_os())
 }
 
+/// The variables that name a user's home folder, as Node's `os.homedir` reads them.
+const HOME_VARIABLES: &[&str] = if cfg!(windows) {
+    &["USERPROFILE", "HOME"]
+} else {
+    &["HOME"]
+};
+
+/// This user's home folder: the one `env` names, else the one the system knows for the user.
+fn home_folder(env: &EnvSource, of_the_system: fn() -> Option<PathBuf>) -> Option<PathBuf> {
+    HOME_VARIABLES
+        .iter()
+        .find_map(|name| env.get_non_empty(name))
+        .map(PathBuf::from)
+        .or_else(of_the_system)
+        .filter(|home| !home.as_os_str().is_empty())
+}
+
 /// Manages reading and writing `~/.oneuptime/config.json`.
 #[derive(Debug, Clone)]
 pub struct ConfigManager {
-    config_path: PathBuf,
+    /// The file, or nothing when the user has no home folder.
+    config_path: Option<PathBuf>,
 }
 
 impl ConfigManager {
     /// Constructs a `ConfigManager` targeting the given config file path.
     pub fn new(config_path: PathBuf) -> Self {
-        Self { config_path }
+        Self {
+            config_path: Some(config_path),
+        }
     }
 
     /// Constructs a `ConfigManager` rooted at `<home>/.oneuptime/config.json`.
@@ -221,85 +304,107 @@ impl ConfigManager {
         Self::new(home_dir.join(".oneuptime").join("config.json"))
     }
 
-    /// Resolves the home directory from `EnvSource` (`HOME` / `USERPROFILE`) or `std::env`.
+    /// The configuration in this user's home folder, as `env` names it or the system knows it.
+    /// Without a home folder there is no file: it holds API keys, and the current folder may be
+    /// one that others read.
     pub fn from_env(env: &EnvSource) -> Self {
-        let home = env
-            .get_non_empty("HOME")
-            .or_else(|| env.get_non_empty("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self::from_home(&home)
+        Self::in_home(home_folder(env, std::env::home_dir))
     }
 
-    /// Returns the absolute path of the config file.
-    pub fn path(&self) -> &Path {
-        &self.config_path
+    fn in_home(home: Option<PathBuf>) -> Self {
+        home.map_or(Self { config_path: None }, |home| Self::from_home(&home))
     }
 
-    /// Loads config from disk. Missing or malformed JSON returns an empty config
-    /// (matching `packages/CLI/Core/ConfigManager.ts`).
-    pub fn load(&self) -> CliConfig {
-        let Ok(raw) = fs::read_to_string(&self.config_path) else {
-            return CliConfig::default();
+    /// The path of the config file.
+    pub fn path(&self) -> Result<&Path, String> {
+        self.config_path.as_deref().ok_or_else(|| {
+            "There is no home folder to keep the CLI's contexts in. Set HOME, or set ONEUPTIME_API_KEY and ONEUPTIME_URL and go without a saved context.".to_string()
+        })
+    }
+
+    /// The saved configuration, an empty one when the file is missing or blank. A file that
+    /// cannot be read is an error, so that nothing is written over what it holds.
+    pub fn load(&self) -> Result<CliConfig, String> {
+        let path = self.path()?;
+        let unreadable = |why: String| {
+            format!(
+                "{} cannot be read: {why}. It is left as it is: correct it, or move it away and run `oneuptime login` again.",
+                path.display()
+            )
         };
-        serde_json::from_str::<CliConfig>(&raw).unwrap_or_default()
+        let text = match fs::read_to_string(path) {
+            Ok(text) if text.trim().is_empty() => return Ok(CliConfig::default()),
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CliConfig::default()),
+            Err(error) => return Err(unreadable(error.to_string())),
+        };
+        serde_json::from_str(&text).map_err(|error| {
+            // The error's own words may quote a key.
+            unreadable(format!(
+                "at line {}, column {} it is not what the CLI writes there",
+                error.line(),
+                error.column()
+            ))
+        })
     }
 
     /// Saves config to disk with `0600` permissions on Unix.
     pub fn save(&self, config: &CliConfig) -> Result<(), String> {
-        if let Some(parent) = self.config_path.parent() {
+        let path = self.path()?;
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
-        self.write_owner_only(config)
+        write_owner_only(path, config, write_config)
             .map_err(|e| format!("Failed to write CLI config: {e}"))
     }
 
-    /// Writes `config` as pretty JSON into a file only its owner can read (`packages/CLI`
-    /// writes it with `mode: 0o600`), so the API keys are never readable by others.
-    fn write_owner_only(&self, config: &CliConfig) -> std::io::Result<()> {
-        self.write_owner_only_with(config, write_config)
+    /// The context saved as `name` in `config`, if there is one. One that cannot be read is an
+    /// error.
+    pub fn saved_context<'c>(
+        &self,
+        config: &'c CliConfig,
+        name: &str,
+    ) -> Result<Option<&'c CliContext>, String> {
+        if config.contexts.unreadable().any(|saved| saved == name) {
+            return Err(cannot_be_read(name, self.path()?));
+        }
+        Ok(config.contexts.get(name))
     }
 
-    /// Writes the config with `write` into a new file beside it, created `0600`, which then
-    /// takes the config's place in one rename: an existing config, whatever its permissions,
-    /// is replaced by an owner-only file, and one that fails part way leaves the config as it
-    /// was rather than empty (which `load` reads as no contexts at all). A config that is a
-    /// link is written through to the file it names, as writing it in place would.
-    fn write_owner_only_with(
-        &self,
-        config: &CliConfig,
-        write: fn(&mut fs::File, &CliConfig) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        let target = fs::canonicalize(&self.config_path).unwrap_or(self.config_path.clone());
-        let name = target.file_name().ok_or(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the config path names no file",
-        ))?;
-        let mut staged_name = std::ffi::OsString::from(".");
-        staged_name.push(name);
-        staged_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-        let staged = target.with_file_name(staged_name);
+    /// What is wrong with the contexts of `config` that cannot be read, a sentence for each.
+    pub fn problems(&self, config: &CliConfig) -> Result<Vec<String>, String> {
+        let path = self.path()?;
+        let unreadable = config.contexts.unreadable();
+        Ok(unreadable.map(|name| cannot_be_read(name, path)).collect())
+    }
 
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&staged)?;
-        let written = write(&mut file, config);
-        drop(file);
-        let replaced = written.and_then(|()| fs::rename(&staged, &target));
-        if replaced.is_err() {
-            // Nothing took the config's place: what was staged for it goes.
-            let _ = fs::remove_file(&staged);
+    /// The context saved as `name`, which the user gave.
+    fn named_context<'c>(
+        &self,
+        config: &'c CliConfig,
+        name: &str,
+    ) -> Result<&'c CliContext, String> {
+        self.saved_context(config, name)?
+            .ok_or_else(|| does_not_exist(name))
+    }
+
+    /// The context `--context` names, else the current one, if there is one.
+    fn chosen_context<'c>(
+        &self,
+        config: &'c CliConfig,
+        flags: &CredentialFlags,
+    ) -> Result<Option<&'c CliContext>, String> {
+        match non_empty_opt(flags.context.as_deref()) {
+            Some(name) => self.named_context(config, &name).map(Some),
+            None => self.saved_context(config, &config.current_context),
         }
-        replaced
     }
 
     /// Adds or replaces a named context. Sets `current_context` only if it was empty.
     pub fn add_context(&self, mut ctx: CliContext) -> Result<CliConfig, String> {
         ctx.api_url = strip_trailing_slashes(&ctx.api_url);
-        let mut config = self.load();
+        let mut config = self.load()?;
         if config.current_context.is_empty() {
             config.current_context = ctx.name.clone();
         }
@@ -310,10 +415,8 @@ impl ConfigManager {
 
     /// Switches `current_context` to an existing context name.
     pub fn set_current_context(&self, name: &str) -> Result<CliConfig, String> {
-        let mut config = self.load();
-        if !config.contexts.contains_key(name) {
-            return Err(format!("Context \"{name}\" does not exist."));
-        }
+        let mut config = self.load()?;
+        self.named_context(&config, name)?;
         config.current_context = name.to_string();
         self.save(&config)?;
         Ok(config)
@@ -321,9 +424,9 @@ impl ConfigManager {
 
     /// Removes a saved context. If it was active, promotes the first remaining context (or empty).
     pub fn remove_context(&self, name: &str) -> Result<CliConfig, String> {
-        let mut config = self.load();
-        if config.contexts.remove(name).is_none() {
-            return Err(format!("Context \"{name}\" does not exist."));
+        let mut config = self.load()?;
+        if !config.contexts.remove(name) {
+            return Err(does_not_exist(name));
         }
         if config.current_context == name {
             config.current_context = config.contexts.keys().next().cloned().unwrap_or_default();
@@ -372,30 +475,17 @@ impl ConfigManager {
             });
         }
 
-        let config = self.load();
-
-        let base_ctx: Option<CliContext> =
-            if let Some(ctx_name) = non_empty_opt(flags.context.as_deref()) {
-                let found = config
-                    .contexts
-                    .get(&ctx_name)
-                    .cloned()
-                    .ok_or_else(|| format!("Context \"{ctx_name}\" does not exist."))?;
-                Some(found)
-            } else if !config.current_context.is_empty() {
-                config.contexts.get(&config.current_context).cloned()
-            } else {
-                None
-            };
-
-        if let Some(ctx) = base_ctx {
+        let config = self
+            .load()
+            .map_err(|problem| format!("No credentials found. {problem}"))?;
+        if let Some(ctx) = self.chosen_context(&config, flags)? {
             let api_url = flag_url
                 .or(env_url)
                 .unwrap_or_else(|| strip_trailing_slashes(&ctx.api_url));
             let api_key = flag_key.or(env_key).unwrap_or_else(|| ctx.api_key.clone());
             let matched_context =
                 if api_url == strip_trailing_slashes(&ctx.api_url) && api_key == ctx.api_key {
-                    Some(ctx.name)
+                    Some(ctx.name.clone())
                 } else {
                     None
                 };
@@ -425,11 +515,9 @@ impl ConfigManager {
     /// The context `--context` names, else the current one, when `api_url` and `api_key` are
     /// its own: `ctx && ctx.apiKey === creds.apiKey && ctx.apiUrl === creds.apiUrl`.
     fn context_of(&self, flags: &CredentialFlags, api_url: &str, api_key: &str) -> Option<String> {
-        let config = self.load();
-        let name = non_empty_opt(flags.context.as_deref()).unwrap_or(config.current_context);
-        config
-            .contexts
-            .get(&name)
+        let config = self.load().ok()?;
+        self.chosen_context(&config, flags)
+            .ok()?
             .filter(|ctx| ctx.api_key == api_key && strip_trailing_slashes(&ctx.api_url) == api_url)
             .map(|ctx| ctx.name.clone())
     }
@@ -447,15 +535,10 @@ impl ConfigManager {
         if let Some(u) = env.get_non_empty("ONEUPTIME_URL") {
             return Ok(strip_trailing_slashes(&u));
         }
-        let config = self.load();
-        if let Some(ctx_name) = non_empty_opt(flags.context.as_deref()) {
-            let ctx = config
-                .contexts
-                .get(&ctx_name)
-                .ok_or_else(|| format!("Context \"{ctx_name}\" does not exist."))?;
-            return Ok(strip_trailing_slashes(&ctx.api_url));
-        }
-        if let Some(ctx) = config.contexts.get(&config.current_context) {
+        let config = self
+            .load()
+            .map_err(|problem| format!("No OneUptime URL found. {problem}"))?;
+        if let Some(ctx) = self.chosen_context(&config, flags)? {
             return Ok(strip_trailing_slashes(&ctx.api_url));
         }
         Err(
@@ -477,6 +560,52 @@ impl ConfigManager {
                 .to_string(),
         )
     }
+}
+
+fn does_not_exist(name: &str) -> String {
+    format!("Context \"{name}\" does not exist.")
+}
+
+fn cannot_be_read(name: &str, file: &Path) -> String {
+    format!(
+        "Context \"{name}\" in {} cannot be read. Correct it there, or save it again with `oneuptime login --context-name {name}`.",
+        file.display()
+    )
+}
+
+/// Writes `config` with `write` into a new file beside `path`, which only its owner can read, and
+/// which then takes the place of `path` in one rename: an existing config, whatever its
+/// permissions, is replaced by an owner-only file, and one that fails part way leaves the config
+/// as it was. A config that is a link is written through to the file it names, as writing it in
+/// place would.
+fn write_owner_only(
+    path: &Path,
+    config: &CliConfig,
+    write: fn(&mut fs::File, &CliConfig) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    let name = target.file_name().ok_or(std::io::Error::new(
+        ErrorKind::InvalidInput,
+        "the config path names no file",
+    ))?;
+    let mut staged_name = std::ffi::OsString::from(".");
+    staged_name.push(name);
+    staged_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let staged = target.with_file_name(staged_name);
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&staged)?;
+    let written = write(&mut file, config);
+    drop(file);
+    let replaced = written.and_then(|()| fs::rename(&staged, &target));
+    if replaced.is_err() {
+        // Nothing took the config's place: what was staged for it goes.
+        let _ = fs::remove_file(&staged);
+    }
+    replaced
 }
 
 /// The config as JSON, two-space indented as `packages/CLI` writes it, and a line break.
@@ -639,10 +768,10 @@ mod tests {
         let mgr = ConfigManager::from_home(dir.path());
         fs::create_dir_all(dir.path().join(".oneuptime"))?;
         fs::write(
-            mgr.path(),
+            mgr.path()?,
             r#"{"currentContext":null,"contexts":{"zeta":{"name":"zeta","apiUrl":"https://z.example","apiKey":"z-key"},"alpha":{"name":"alpha","apiUrl":"https://a.example"}},"telemetry":{"seen":true}}"#,
         )?;
-        let cfg = mgr.load();
+        let cfg = mgr.load()?;
         assert_eq!(cfg.current_context, "");
         assert_eq!(
             cfg.contexts.keys().collect::<Vec<_>>(),
@@ -651,7 +780,7 @@ mod tests {
 
         // A login saves its context beside them, and the file keeps what else it held.
         mgr.add_context(context("prod"))?;
-        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(mgr.path())?)?;
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(mgr.path()?)?)?;
         assert_eq!(
             saved["contexts"].as_object().map(serde_json::Map::len),
             Some(3)
@@ -686,21 +815,168 @@ mod tests {
         Ok(())
     }
 
+    /// REGRESSION (#18515): without HOME the configuration, with its API keys, was the one in the
+    /// current folder.
     #[test]
-    fn from_env_falls_back_to_userprofile_without_home() {
-        let env = EnvSource::from_pairs([("USERPROFILE", "/users/alice")]);
+    fn the_home_folder_is_the_one_the_environment_or_the_system_names() {
+        let known: fn() -> Option<PathBuf> = || Some(PathBuf::from("/var/lib/ci"));
+        let unknown: fn() -> Option<PathBuf> = || None;
+        let empty: fn() -> Option<PathBuf> = || Some(PathBuf::new());
+        let home = ("HOME", "/home/alice");
+        // Outside Windows a Windows path would be a folder in the current one.
+        let profile = ("USERPROFILE", "/profiles/alice");
+        let of_the_profile = cfg!(windows).then_some("/profiles/alice");
+        for (set, of_the_system, expected) in [
+            (vec![home], known, Some("/home/alice")),
+            (
+                vec![home, profile],
+                known,
+                of_the_profile.or(Some("/home/alice")),
+            ),
+            (vec![profile], known, of_the_profile.or(Some("/var/lib/ci"))),
+            (vec![], known, Some("/var/lib/ci")),
+            (vec![("HOME", " ")], known, Some("/var/lib/ci")),
+            (vec![], unknown, None),
+            (vec![], empty, None),
+        ] {
+            let found = home_folder(&EnvSource::from_pairs(set.clone()), of_the_system);
+            assert_eq!(found, expected.map(PathBuf::from), "{set:?}");
+        }
+        let of_this_user = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
         assert_eq!(
-            ConfigManager::from_env(&env).path(),
-            Path::new("/users/alice/.oneuptime/config.json")
+            ConfigManager::from_env(&EnvSource::new()).config_path,
+            of_this_user.map(|home| home.join(".oneuptime").join("config.json"))
         );
     }
 
     #[test]
-    fn from_env_falls_back_to_the_working_directory() {
+    fn without_a_home_folder_nothing_is_saved_and_given_credentials_do() -> TestResult {
+        let mgr = ConfigManager::in_home(None);
+        let none = EnvSource::new();
+        let refused = "There is no home folder to keep the CLI's contexts in. Set HOME, or set ONEUPTIME_API_KEY and ONEUPTIME_URL and go without a saved context.";
+        assert_eq!(mgr.load(), Err(refused.to_string()));
+        assert_eq!(mgr.add_context(context("prod")), Err(refused.to_string()));
         assert_eq!(
-            ConfigManager::from_env(&EnvSource::new()).path(),
-            Path::new("./.oneuptime/config.json")
+            mgr.resolve_credentials(&CredentialFlags::default(), &none),
+            Err(format!("No credentials found. {refused}"))
         );
+        assert_eq!(
+            mgr.resolve_instance_url(&CredentialFlags::default(), &none),
+            Err(format!("No OneUptime URL found. {refused}"))
+        );
+        let given = EnvSource::from_pairs([
+            ("ONEUPTIME_API_KEY", "given-key"),
+            ("ONEUPTIME_URL", "https://given.example/"),
+        ]);
+        let credentials = mgr.resolve_credentials(&CredentialFlags::default(), &given)?;
+        assert_eq!(credentials.api_url, "https://given.example");
+        assert_eq!(credentials.context_name, None);
+        Ok(())
+    }
+
+    /// REGRESSION (#18515): one context with a field of the wrong kind hid all the others, and the
+    /// next `login` wrote the file without them.
+    #[test]
+    fn a_context_that_cannot_be_read_leaves_the_others_as_they_are() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        let file = mgr.path()?;
+        fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        let broken = r#"{"name":"broken","apiUrl":"https://b.example","apiKey":123456789012345678901234567890}"#;
+        let saved = format!(
+            r#"{{"currentContext":["zeta"],"contexts":{{"zeta":{{"name":"zeta","apiUrl":"https://z.example","apiKey":"z-key"}},"broken":{broken},"alpha":{{"name":"alpha"}}}}}}"#
+        );
+        let names = |config: CliConfig| config.contexts.keys().cloned().collect::<Vec<_>>();
+        fs::write(file, &saved)?;
+
+        let config = mgr.load()?;
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("1234567890"), "{shown}");
+        assert_eq!(config.current_context, "");
+        let problem = format!(
+            "Context \"broken\" in {} cannot be read. Correct it there, or save it again with `oneuptime login --context-name broken`.",
+            file.display()
+        );
+        assert_eq!(mgr.problems(&config)?, [problem.as_str()]);
+        assert_eq!(names(config), ["zeta", "alpha"]);
+
+        // A login saves its context beside them, and leaves what it cannot read as it stands.
+        assert_eq!(
+            names(mgr.add_context(context("prod"))?),
+            ["zeta", "alpha", "prod"]
+        );
+        let text = fs::read_to_string(file)?;
+        assert!(text.contains(&format!("\"broken\": {broken}")), "{text}");
+        assert_eq!(names(mgr.load()?), ["zeta", "alpha", "prod"]);
+
+        // Whoever asks for it is told, and it can be saved again or deleted.
+        let none = EnvSource::new();
+        let asked = CredentialFlags {
+            context: Some("broken".into()),
+            ..CredentialFlags::default()
+        };
+        assert_eq!(mgr.resolve_credentials(&asked, &none), Err(problem.clone()));
+        assert_eq!(
+            mgr.resolve_instance_url(&asked, &none),
+            Err(problem.clone())
+        );
+        assert_eq!(mgr.set_current_context("broken"), Err(problem.clone()));
+        assert_eq!(
+            names(mgr.add_context(context("broken"))?),
+            ["zeta", "broken", "alpha", "prod"]
+        );
+        fs::write(file, saved.replace(r#"["zeta"]"#, r#""broken""#))?;
+        assert_eq!(
+            mgr.resolve_credentials(&CredentialFlags::default(), &none),
+            Err(problem)
+        );
+        let left = mgr.remove_context("broken")?;
+        assert_eq!(left.current_context, "zeta");
+        assert_eq!(names(left), ["zeta", "alpha"]);
+        assert!(!fs::read_to_string(file)?.contains("broken"));
+        Ok(())
+    }
+
+    /// REGRESSION (#18515): a configuration that was no JSON read as an empty one, and the next
+    /// `login` wrote over it.
+    #[test]
+    fn a_configuration_that_cannot_be_read_is_kept() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        let file = mgr.path()?;
+        assert_eq!(mgr.load()?, CliConfig::default());
+        fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        fs::write(file, " \n")?;
+        assert_eq!(mgr.load()?, CliConfig::default());
+
+        for (held, why) in [
+            (&b"{not-json"[..], "at line 1, column "),
+            (
+                b"{\n  \"contexts\": \"secret-key-1\"\n}",
+                "at line 2, column ",
+            ),
+            (b"[\"secret-key-1\"]", "at line 1, column "),
+            (b"{\"contexts\": {}, \"note\": \"\xff\"}", "stream did not"),
+        ] {
+            fs::write(file, held)?;
+            let problem = mgr.load().err().ok_or("it was read")?;
+            let start = format!("{} cannot be read: {why}", file.display());
+            assert!(problem.starts_with(&start), "{problem}");
+            assert!(
+                problem.ends_with(
+                    ". It is left as it is: correct it, or move it away and run `oneuptime login` again."
+                ) && !problem.contains("secret"),
+                "{problem}"
+            );
+            assert_eq!(mgr.add_context(context("prod")), Err(problem.clone()));
+            assert_eq!(mgr.remove_context("prod"), Err(problem.clone()));
+            assert_eq!(
+                mgr.resolve_credentials(&CredentialFlags::default(), &EnvSource::new()),
+                Err(format!("No credentials found. {problem}"))
+            );
+            assert_eq!(fs::read(file)?, held);
+        }
+        Ok(())
     }
 
     #[test]
@@ -749,10 +1025,10 @@ mod tests {
         let mgr = ConfigManager::from_home(dir.path());
         let config = mgr.add_context(context("prod"))?;
         assert_eq!(
-            fs::read_to_string(mgr.path())?,
+            fs::read_to_string(mgr.path()?)?,
             format!("{}\n", serde_json::to_string_pretty(&config)?)
         );
-        assert_eq!(mgr.load(), config);
+        assert_eq!(mgr.load()?, config);
         Ok(())
     }
 
@@ -765,18 +1041,17 @@ mod tests {
         let mgr = ConfigManager::new(dir.path().join("config.json"));
         mgr.add_context(context("default"))?;
         let saved = mgr.add_context(context("prod"))?;
-        let saved_text = fs::read_to_string(mgr.path())?;
+        let saved_text = fs::read_to_string(mgr.path()?)?;
 
-        let err = mgr
-            .write_owner_only_with(&CliConfig::default(), |_, _| {
-                Err(std::io::Error::other("No space left on device"))
-            })
-            .err()
-            .ok_or("the write was made to fail")?;
+        let err = write_owner_only(mgr.path()?, &CliConfig::default(), |_, _| {
+            Err(std::io::Error::other("No space left on device"))
+        })
+        .err()
+        .ok_or("the write was made to fail")?;
 
         assert_eq!(err.to_string(), "No space left on device");
-        assert_eq!(fs::read_to_string(mgr.path())?, saved_text);
-        assert_eq!(mgr.load(), saved);
+        assert_eq!(fs::read_to_string(mgr.path()?)?, saved_text);
+        assert_eq!(mgr.load()?, saved);
         assert_eq!(file_names(dir.path())?, vec!["config.json"]);
         Ok(())
     }
@@ -800,12 +1075,12 @@ mod tests {
         let real = dotfiles.join("oneuptime.json");
         let mgr = ConfigManager::new(dir.path().join("config.json"));
         ConfigManager::new(real.clone()).add_context(context("default"))?;
-        std::os::unix::fs::symlink(&real, mgr.path())?;
+        std::os::unix::fs::symlink(&real, mgr.path()?)?;
 
         let saved = mgr.add_context(context("prod"))?;
 
-        assert_eq!(fs::read_link(mgr.path())?, real);
-        assert_eq!(ConfigManager::new(real).load(), saved);
+        assert_eq!(fs::read_link(mgr.path()?)?, real);
+        assert_eq!(ConfigManager::new(real).load()?, saved);
         assert_eq!(file_names(&dotfiles)?, vec!["oneuptime.json"]);
         Ok(())
     }
@@ -816,12 +1091,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir()?;
         let mgr = ConfigManager::from_home(dir.path());
-        fs::create_dir_all(mgr.path().parent().ok_or("no parent")?)?;
-        fs::write(mgr.path(), "{}")?;
-        fs::set_permissions(mgr.path(), fs::Permissions::from_mode(0o644))?;
+        fs::create_dir_all(mgr.path()?.parent().ok_or("no parent")?)?;
+        fs::write(mgr.path()?, "{}")?;
+        fs::set_permissions(mgr.path()?, fs::Permissions::from_mode(0o644))?;
         mgr.add_context(context("prod"))?;
         assert_eq!(
-            fs::metadata(mgr.path())?.permissions().mode() & 0o777,
+            fs::metadata(mgr.path()?)?.permissions().mode() & 0o777,
             0o600
         );
         Ok(())
@@ -859,16 +1134,10 @@ mod tests {
     }
 
     #[test]
-    fn config_crud_permissions_and_corrupt_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    fn config_crud_and_permissions() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let mgr = ConfigManager::from_home(dir.path());
-        assert!(mgr.path().ends_with(".oneuptime/config.json"));
-        assert_eq!(mgr.load(), CliConfig::default());
-
-        // Corrupt JSON silently falls back to empty config
-        fs::create_dir_all(mgr.path().parent().ok_or("no parent")?)?;
-        fs::write(mgr.path(), "{not-json")?;
-        assert_eq!(mgr.load(), CliConfig::default());
+        assert!(mgr.path()?.ends_with(".oneuptime/config.json"));
 
         // Add first context sets current_context automatically
         let cfg = mgr.add_context(CliContext {
@@ -886,7 +1155,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(mgr.path())?.permissions().mode() & 0o777;
+            let mode = fs::metadata(mgr.path()?)?.permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
 
@@ -913,7 +1182,7 @@ mod tests {
         // from_env picks HOME
         let env = EnvSource::from_pairs([("HOME", dir.path().to_str().ok_or("utf8")?)]);
         let mgr_env = ConfigManager::from_env(&env);
-        assert_eq!(mgr_env.path(), mgr.path());
+        assert_eq!(mgr_env.path()?, mgr.path()?);
 
         Ok(())
     }
