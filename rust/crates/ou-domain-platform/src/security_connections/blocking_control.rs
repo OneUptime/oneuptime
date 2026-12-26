@@ -16,7 +16,6 @@ use crate::security_data_hooks::common::table;
 use crate::security_data_hooks::security_blocklist_jobs::queue_reconcile;
 use crate::PlatformError;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
 use ou_security_connectors::cloudflare::{check_blocking_write_access, BlockingCheckResult};
 use ou_security_connectors::settings::merge_secrets;
@@ -300,10 +299,9 @@ pub async fn turn_on(
         removal_requested_at: None,
     };
     write_settings(runs, connection, &next).await?;
-    let cache = runs.deps.valkey.as_deref().map(|v| v as &dyn CacheBackend);
     queue_reconcile(
         Some(&runs.deps.pool),
-        cache,
+        Some(runs.deps.cache.as_ref()),
         &connection.project_id.to_string(),
     )
     .await;
@@ -338,10 +336,9 @@ pub async fn turn_off(
         removal_requested_at: remove_from_cloudflare.then(|| iso(now)),
     };
     write_settings(runs, connection, &next).await?;
-    let cache = runs.deps.valkey.as_deref().map(|v| v as &dyn CacheBackend);
     queue_reconcile(
         Some(&runs.deps.pool),
-        cache,
+        Some(runs.deps.cache.as_ref()),
         &connection.project_id.to_string(),
     )
     .await;
@@ -373,10 +370,9 @@ pub async fn put_back(
         settings.setup_zone_ids = Some(zone_ids);
     }
     write_settings(runs, connection, &settings).await?;
-    let cache = runs.deps.valkey.as_deref().map(|v| v as &dyn CacheBackend);
     queue_reconcile(
         Some(&runs.deps.pool),
-        cache,
+        Some(runs.deps.cache.as_ref()),
         &connection.project_id.to_string(),
     )
     .await;

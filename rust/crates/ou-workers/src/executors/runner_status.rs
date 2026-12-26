@@ -557,22 +557,12 @@ async fn tell_runner_owners(
 
 /// Whether the grace after OneUptime's own downtime has passed, so Runners may be marked offline
 /// (the probes' `ProbeConnectionDowntimeGrace` with the Runners' keys and the alive window as its
-/// length). Read once each tick: it is what records that the ticks are running. Without the
-/// shared cache, every tick may mark.
+/// length). Read once each tick: it is what records that the ticks are running.
 async fn can_mark_offline(deps: &ExecutorDeps) -> bool {
-    match &deps.valkey {
-        Some(valkey) => {
-            let grace_secs =
-                u64::try_from(RUNNER_ALIVE_WINDOW_IN_MINUTES.saturating_mul(60)).unwrap_or(300);
-            can_mark_disconnected_in_cache(
-                valkey.as_ref(),
-                RUNNER_DOWNTIME_GRACE_NAMESPACE,
-                grace_secs,
-            )
-            .await
-        }
-        None => true,
-    }
+    let grace_secs =
+        u64::try_from(RUNNER_ALIVE_WINDOW_IN_MINUTES.saturating_mul(60)).unwrap_or(300);
+    let cache = deps.cache.as_ref();
+    can_mark_disconnected_in_cache(cache, RUNNER_DOWNTIME_GRACE_NAMESPACE, grace_secs).await
 }
 
 /// Whether no Runner work runs on the server: Runbooks and Code are both switched off.
@@ -932,14 +922,9 @@ mod tests {
         )
         .await?;
 
-        // Prime downtime grace key so can_mark_offline = true!
-        cache
-            .set(
-                &format!("{RUNNER_DOWNTIME_GRACE_NAMESPACE}-ticked-recently"),
-                "1".to_string(),
-                std::time::Duration::from_secs(600),
-            )
-            .await?;
+        // The run above, with Runbooks and Code off, was the first after a downtime.
+        let wait = format!("{RUNNER_DOWNTIME_GRACE_NAMESPACE}-disconnect-grace");
+        cache.delete(&wait).await?;
 
         let run = update_runner_live_status(&deps, &JobDeadline::none()).await?;
         assert!(run.can_mark_offline);

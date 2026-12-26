@@ -4,7 +4,7 @@
 //! runbook/runner/certificates/hard-delete, owner notifications, and security /
 //! infrastructure sweeps.
 
-use crate::fixtures::{deps, run_job, TestResult};
+use crate::fixtures::{deps, has_been_up, run_job, TestResult};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -615,6 +615,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
             .records_processed,
         2
     );
+    has_been_up(&deps).await?;
     assert_eq!(
         run_job(&deps, "Probe:UpdateConnectionStatus", JobDeadline::none())
             .await?
