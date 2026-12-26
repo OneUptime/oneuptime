@@ -13,7 +13,7 @@ Pipelines finden Sie unter **Protokolle → Einstellungen → Pipelines**.
 
 ## So läuft eine Pipeline
 
-Pipelines laufen bei jedem Protokoll, das OneUptime aufnimmt – ob OpenTelemetry-Protokolle, Syslog oder Fluentd –, nach den Drop-Filtern und Scrub-Regeln und bevor das Protokoll gespeichert wird:
+Pipelines laufen bei jedem Protokoll, das OneUptime aufnimmt – ob OpenTelemetry-Protokolle, Syslog, Fluentd oder das Protokoll eines SNMP-Traps –, nach den Drop-Filtern und Scrub-Regeln und bevor das Protokoll gespeichert wird:
 
 ```mermaid title="Wo Pipelines laufen, während ein Protokoll aufgenommen wird"
 flowchart TB

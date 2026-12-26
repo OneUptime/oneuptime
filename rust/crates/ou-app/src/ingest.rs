@@ -108,6 +108,7 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::database::AppDatabase;
@@ -352,14 +353,17 @@ fn build_otlp_runtime_parts(
             .wal_writer
             .set_flush_observer(Arc::new(RealtimeWalFlushObserver(emitter)));
     }
-    // What the projects' drop filters discard is added to each filter's row, for its page
-    // (`DropFilterDropRecorder`): one recorder for the process.
-    if drop_filter_drops::installed().is_none() {
-        drop_filter_drops::install(Some(DropFilterDropRecorder::new(Arc::new(
-            PgDropCountWriter::new(datastores.postgres.clone()),
-        ))));
-    }
+    count_dropped_records(&datastores.postgres);
     Ok(runtime)
+}
+
+/// Has what the projects' drop filters discard in this process added to each filter's row, for its
+/// page (`DropFilterDropRecorder`): one recorder for the process.
+pub(crate) fn count_dropped_records(pool: &PgPool) {
+    if drop_filter_drops::installed().is_none() {
+        let writer = PgDropCountWriter::new(pool.clone());
+        drop_filter_drops::install(Some(DropFilterDropRecorder::new(Arc::new(writer))));
+    }
 }
 
 /// The ledger of lost telemetry, as the write-ahead log hands it what ClickHouse refused.

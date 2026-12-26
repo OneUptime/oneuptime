@@ -23,10 +23,12 @@ use crate::pipelines::{
     ScrubPatternType,
 };
 use crate::wal_writer::WalBatchWriter;
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::percent_decoded_text::PercentDecodedText;
 use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
+use ou_db_ch::ClickHouseClient;
 use ou_security::log_parsers::scrubbed::{
     find_all_hash_tokens, get_scrub_placeholder_kind, is_current_scrub_hash_token,
 };
@@ -37,6 +39,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -115,6 +118,70 @@ pub fn is_user_vault_user(user: &str) -> bool {
     !trimmed.is_empty()
         && user.len() <= MAX_USER_VAULT_USER_LENGTH
         && get_scrub_placeholder_kind(user).is_none()
+}
+
+/// Whether the addresses and the users that `rules` hash are kept for Security Events: where some
+/// rule hashes them, and Security Events reads the project's `signal`. `config_reads_signal` says
+/// so where there is no database to ask.
+pub(crate) async fn vault_capture_flags(
+    pool: Option<&PgPool>,
+    project_id: &str,
+    signal: SecurityVaultSignal,
+    rules: &[CompiledScrubRule],
+    config_reads_signal: bool,
+) -> (bool, bool) {
+    let want_addresses = hashes_ip_addresses(rules);
+    let want_users = hashes_users(rules);
+    if !want_addresses && !want_users {
+        return (false, false);
+    }
+    let reads = match pool {
+        Some(pool) => reads_project_telemetry(pool, project_id, signal).await,
+        None => config_reads_signal,
+    };
+    (reads && want_addresses, reads && want_users)
+}
+
+/// Where the rows of the vaults are written.
+#[async_trait]
+pub(crate) trait VaultStore: Send + Sync + fmt::Debug {
+    /// Writes the lines of each table, which are all of `project_id`.
+    async fn write(
+        &self,
+        project_id: &str,
+        tables: Vec<(String, Vec<u8>, usize)>,
+    ) -> Result<(), String>;
+}
+
+#[async_trait]
+impl VaultStore for WalBatchWriter {
+    async fn write(
+        &self,
+        project_id: &str,
+        tables: Vec<(String, Vec<u8>, usize)>,
+    ) -> Result<(), String> {
+        self.commit_request_batches_for_project(project_id, tables)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// A server that takes no telemetry has no write-ahead log.
+#[async_trait]
+impl VaultStore for ClickHouseClient {
+    async fn write(
+        &self,
+        _project_id: &str,
+        tables: Vec<(String, Vec<u8>, usize)>,
+    ) -> Result<(), String> {
+        for (table, lines, _) in tables {
+            self.insert_json_each_row_bytes(&table, &lines)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 struct TimedBoolCache {
@@ -560,13 +627,13 @@ fn encode_ndjson<T: serde::Serialize>(rows: &[T]) -> Result<Vec<u8>, String> {
 }
 
 /// Best-effort, fail-toward-privacy flush of `SecurityAddressVaultV1` and `SecurityUserVaultV1`
-/// rows through `wal_writer`, deduplicating against the 15-minute recently-written cache and
-/// filtering out erased user tokens fail-closed against PostgreSQL.
+/// rows into `store`, deduplicating against the 15-minute recently-written cache and filtering out
+/// erased user tokens fail-closed against PostgreSQL.
 ///
 /// Never returns an error to the caller: vault write failures are logged while the already-stored
 /// telemetry rows remain safely scrubbed with their `[HASHED:...]` tokens.
-pub async fn flush_security_vaults(
-    wal_writer: &WalBatchWriter,
+pub(crate) async fn flush_security_vaults(
+    store: &dyn VaultStore,
     pg_pool: Option<&PgPool>,
     project_id: &str,
     address_rows: &[SecurityAddressVaultV1],
@@ -660,11 +727,8 @@ pub async fn flush_security_vaults(
         return;
     }
 
-    match wal_writer
-        .commit_request_batches_for_project(project_id, batches)
-        .await
-    {
-        Ok(_) => {
+    match store.write(project_id, batches).await {
+        Ok(()) => {
             let committed_at = Instant::now();
             if !pending_addresses.is_empty() {
                 let mut recent = RECENT_ADDRESS_WRITES.lock();
@@ -695,7 +759,7 @@ pub async fn flush_security_vaults(
 /// [`crate::named_logs::NamedLogProcessing`] on drop). Drops excess writes past
 /// [`MAX_VAULT_WRITES_IN_FLIGHT`] rather than piling memory up behind a slow ClickHouse.
 pub(crate) fn spawn_bounded_vault_flush(
-    wal_writer: Arc<WalBatchWriter>,
+    store: Arc<dyn VaultStore>,
     pg_pool: Option<PgPool>,
     project_id: String,
     address_rows: Vec<SecurityAddressVaultV1>,
@@ -726,7 +790,7 @@ pub(crate) fn spawn_bounded_vault_flush(
         }
         let _guard = InFlightGuard;
         flush_security_vaults(
-            wal_writer.as_ref(),
+            store.as_ref(),
             pg_pool.as_ref(),
             &project_id,
             &address_rows,
@@ -934,22 +998,23 @@ mod tests {
         ];
 
         // Fail-closed with pg_pool = None skips users, writes only addresses.
-        flush_security_vaults(wal.as_ref(), None, &pid, &addr_rows, &user_rows).await;
+        flush_security_vaults(&*wal, None, &pid, &addr_rows, &user_rows).await;
         // Now with live pg_pool: addr is already deduped, erased_tok skipped, kept_tok written.
-        flush_security_vaults(wal.as_ref(), Some(&pool), &pid, &addr_rows, &user_rows).await;
+        flush_security_vaults(&*wal, Some(&pool), &pid, &addr_rows, &user_rows).await;
         // Repeat flush is fully deduplicated.
-        flush_security_vaults(wal.as_ref(), Some(&pool), &pid, &addr_rows, &user_rows).await;
+        flush_security_vaults(&*wal, Some(&pool), &pid, &addr_rows, &user_rows).await;
 
         // Exercise spawn_bounded_vault_flush (empty short-circuit + real spawn).
+        let store: Arc<dyn VaultStore> = wal.clone();
         spawn_bounded_vault_flush(
-            Arc::clone(&wal),
+            Arc::clone(&store),
             Some(pool.clone()),
             pid.clone(),
             vec![],
             vec![],
         );
         clear_vault_caches();
-        spawn_bounded_vault_flush(Arc::clone(&wal), Some(pool), pid, addr_rows, user_rows);
+        spawn_bounded_vault_flush(store, Some(pool), pid, addr_rows, user_rows);
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert!(wal.wal().buffered_bytes() > 0);
         Ok(())

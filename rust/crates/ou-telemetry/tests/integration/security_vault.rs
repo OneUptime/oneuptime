@@ -9,6 +9,7 @@ use ou_telemetry::auth::{
     InMemoryQueueShedder, InMemoryRpmLimiter, TelemetryIngestionKeyPolicy,
     TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
+use ou_telemetry::named_logs::NamedLogFiler;
 use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys};
 use ou_telemetry::otlp_http::{
     OtlpIngestService, DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES, DEFAULT_HTTP_MAX_WIRE_BYTES,
@@ -508,12 +509,12 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
 
     let syslog_ip = "198.51.100.99";
     let expected_syslog_ip_tok = scrub_hash_token(TEST_SECRET, &project_erased, syslog_ip);
-    let named_service = service
-        .service_resolver
-        .telemetry_service_from_name(&project_erased, "edge-syslog", Utc::now())
+    let filer = NamedLogFiler::of(&service);
+    let named_service = filer
+        .service(&project_erased, "edge-syslog", Utc::now())
         .await?;
-    let processing = service.named_log_processing(&project_erased).await?;
-    let mut syslog_row = LogItemV3 {
+    let processing = filer.processing(&project_erased).await?;
+    let syslog_row = LogItemV3 {
         id: Uuid::new_v4().to_string(),
         created_at: "2026-01-01 00:00:00".to_string(),
         project_id: project_erased.clone(),
@@ -539,10 +540,15 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
         flags: None,
         session_id: String::new(),
     };
-    named_service.file(&mut syslog_row);
     let mut named_sidecars = ScrubSidecars::default();
-    let kept = service
-        .process_named_log(&processing, syslog_row, Utc::now(), &mut named_sidecars)
+    let kept = processing
+        .file(
+            syslog_row,
+            &named_service,
+            "edge",
+            Utc::now(),
+            &mut named_sidecars,
+        )
         .ok_or("expected syslog row to be kept")?;
     assert!(kept
         .body

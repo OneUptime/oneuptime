@@ -13,7 +13,7 @@ Las canalizaciones están en **Registros → Ajustes → Canalizaciones**.
 
 ## Cómo se ejecuta una canalización
 
-Las canalizaciones se ejecutan sobre cada registro que OneUptime ingiere, ya sean registros de OpenTelemetry, syslog o Fluentd, después de los filtros de descarte y las reglas de depuración, y antes de guardar el registro:
+Las canalizaciones se ejecutan sobre cada registro que OneUptime ingiere, ya sean registros de OpenTelemetry, syslog, Fluentd o el registro de un trap SNMP, después de los filtros de descarte y las reglas de depuración, y antes de guardar el registro:
 
 ```mermaid title="Dónde se ejecutan las canalizaciones mientras se ingiere un registro"
 flowchart TB

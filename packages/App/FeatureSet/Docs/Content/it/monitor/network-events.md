@@ -248,7 +248,7 @@ Una pipeline appartiene al suo progetto. Per usarne una in un altro progetto, cr
 
 - **Syslog su TLS** (RFC 5425). La sonda accetta UDP e TCP in chiaro; mantieni il percorso tra i dispositivi e la sonda su una rete di cui ti fidi.
 - **Condivisione dei parser tra progetti.** Una pipeline non si può ancora esportare e importare.
-- **Eventi da trap SNMP diversi dai quattro standard.** I trap propri di un fornitore vengono salvati come log, e gli avvisi su di essi si creano con il criterio **Trap SNMP ricevuta (OID della trap)** del [monitor dispositivi di rete](/docs/monitor/network-device-monitor).
+- **Eventi da trap SNMP diversi dai quattro standard.** I trap propri di un fornitore vengono salvati come log, e gli avvisi su di essi si creano con il criterio **Trap SNMP ricevuta (OID della trap)** del [monitor dispositivi di rete](/docs/monitor/network-device-monitor). Per avere una trap del genere nelle pagine degli eventi, date un nome al suo evento in una [pipeline dei log](/docs/telemetry/log-pipelines) il cui filtro corrisponda a `attributes.snmpTrap.oid`.
 - **Switch Cambium cnMatrix, mobility controller Aruba e FortiGate in modalità CEF.** I loro messaggi vengono salvati e si possono cercare; non se ne ricavano ancora eventi.
 - **Una visualizzazione in tempo reale.** La pagina Eventi mostra ciò che era arrivato quando è stata aperta; usa il suo pulsante di aggiornamento, o la visualizzazione in tempo reale di **Log**.
 

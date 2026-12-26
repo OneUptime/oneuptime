@@ -61,12 +61,15 @@ fn cluster_of(deps: &ExecutorDeps) -> String {
 /// for 15 days, become logs of the services named as the devices that sent them, kept as long as
 /// their projects keep such logs.
 async fn file_snmp_traps_under_their_services(deps: &ExecutorDeps) -> Result<(), String> {
+    let clickhouse = clickhouse_of(deps)?;
     let filer = NamedLogFiler::new(
         deps.pool.clone(),
         deps.valkey.clone(),
+        clickhouse.clone(),
+        deps.env.encryption_secret_or_default(),
         DashboardUrl::from_env(&deps.env),
     );
-    let traps = SnmpTrapHistory::new(clickhouse_of(deps)?.clone(), filer)
+    let traps = SnmpTrapHistory::new(clickhouse.clone(), filer)
         .file_again(&deps.pool, &cluster_of(deps))
         .await?;
     tracing::info!(
