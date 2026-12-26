@@ -12,7 +12,8 @@
 //!
 //! Once saved, it is compared with what its scope costs, so its page says how far it is at
 //! once: the hook queues `Cloud:EvaluateCloudBudgets` for it (Node's `evaluateSoon`), which the
-//! worker checks without making the write wait.
+//! worker checks without making the write wait. The same run resolves the alerts of a budget that
+//! was turned off or deleted.
 
 use super::budget::{read_monthly_plan, BudgetPeriod, BudgetScope, PlanSplit};
 use super::evaluator::EVALUATE_BUDGETS_JOB;
@@ -21,7 +22,9 @@ use super::rules::{read_rules, rules_json};
 use crate::live_clients::WORKER_QUEUE_NAME;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{is_present, read_into_id_column, stamp};
-use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::budgets::{normalize_amount, normalize_thresholds};
 use ou_model_hooks::js;
@@ -314,7 +317,8 @@ pub struct CloudBudgetHooks;
 
 /// `evaluateSoon`: the budget compared with what its scope costs right after the write,
 /// without making the write wait - queued for the worker's `Cloud:EvaluateCloudBudgets`, which
-/// checks only it. A queue that cannot be written is logged: the hourly check catches up.
+/// checks only it, or resolves its alerts when it is off or gone. A queue that cannot be written is
+/// logged: the hourly check catches up.
 pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
     // One job a write: a change made while the budget's last check still runs is checked too.
     let job = EnqueueJob::new(
@@ -326,7 +330,7 @@ pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
     );
     if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
         tracing::error!(
-            "Cloud budget {budget_id} could not be checked after it was saved: {error}"
+            "Cloud budget {budget_id} is not checked before the next hourly check: {error}"
         );
     }
 }
@@ -531,6 +535,20 @@ impl ModelHooks for CloudBudgetHooks {
     ) -> Result<(), DbError> {
         if let Some(pool) = ctx.service.primary_pool() {
             for id in updated_ids {
+                evaluate_soon(pool, *id).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(pool) = ctx.service.primary_pool() {
+            for id in deleted_ids {
                 evaluate_soon(pool, *id).await;
             }
         }

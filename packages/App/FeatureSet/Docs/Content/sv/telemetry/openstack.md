@@ -611,7 +611,7 @@ Om molnet kör [CloudKitty](https://github.com/openstack/cloudkitty) ersätter d
 
 ### Budgetar
 
-En budget säger vad ett projekt, eller ett helt moln, får uppgå till på en månad, i valutan för dina priser. Som med [ett anslutet moln budgetar](/docs/telemetry/cloud-costs) ger den ett larm första gången i en månad som uppskattningen passerar varje andel av den (80 % och 100 % om du inte säger något annat), och ett när det som hålls nu skulle passera den innan månaden är slut. En ny månad börjar från noll, och förra månadens larm löses. En budget larmar bara: den stoppar ingenting. Utan priser eller CloudKitty finns inget att jämföra med, så den förblir tyst och dess rad säger att den inte har kontrollerats.
+En budget säger vad ett projekt, eller ett helt moln, får uppgå till på en månad, i valutan för dina priser. Som med [ett anslutet moln budgetar](/docs/telemetry/cloud-costs) ger den ett larm första gången i en månad som uppskattningen passerar varje andel av den (80 % och 100 % om du inte säger något annat), och ett när det som hålls nu skulle passera den innan månaden är slut. En ny månad börjar från noll, och förra månadens larm löses. Att stänga av eller ta bort en budget löser också dess larm. En budget larmar bara: den stoppar ingenting. Utan priser eller CloudKitty finns inget att jämföra med, så den förblir tyst och dess rad säger att den inte har kontrollerats.
 
 ### Vad som kan återtas
 
