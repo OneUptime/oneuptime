@@ -603,7 +603,7 @@ Clique em **Revisar resultados** na varredura, escolha os hosts a importar e cli
 | Campo | Descrição | Obrigatório |
 | --- | --- | --- |
 | Alvo da varredura | Os endereços a varrer, em [notação CIDR ou de faixas de octetos](#notação-do-alvo-da-varredura). | Sim |
-| Sonda | A sonda que executa a varredura. Ela precisa alcançar a faixa diretamente. Um projeto com exatamente uma sonda personalizada começa com ela. Um projeto sem sonda própria é avisado disso, com **Adicionar uma sonda** ao lado do campo. | Sim |
+| Sonda | A sonda que executa a varredura. Ela precisa alcançar a faixa diretamente. No OneUptime Cloud, precisa ser uma sonda própria: as sondas da OneUptime na internet não executam varreduras. Um projeto com exatamente uma sonda personalizada começa com ela. Um projeto sem sonda própria é avisado disso, com **Adicionar uma sonda** ao lado do campo. | Sim |
 | Método de varredura | **ICMP (ping)** envia ping a cada endereço da faixa e lista o que responde, sem credenciais: uma [varredura ICMP](#varreduras-icmp). **SNMP** também envia ping e depois pergunta a cada host que responde o nome e o fabricante. Uma varredura nova começa em **ICMP (ping)**; **Editar** muda isso depois, e a varredura roda de novo. | Sim |
 | Credenciais a tentar | A segunda etapa de uma varredura SNMP: os conjuntos de credenciais a testar, em ordem. Cada host é consultado com cada conjunto até um responder, então adicione um conjunto por grupo de dispositivos que compartilham versão e community ou usuário v3. **Adicionar mais credenciais** adiciona um. | Quando o método é SNMP |
 

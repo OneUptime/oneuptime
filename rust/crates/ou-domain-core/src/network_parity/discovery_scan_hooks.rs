@@ -3,7 +3,7 @@
 //! - `on_before_create`: validates scan target (`cidr`) via `ScanTargetUtil` (including the
 //!   32,768-host ceiling), normalizes/validates optional `name`, nulls empty numeric strings,
 //!   validates/normalizes/mirrors `snmpConfigs`, checks `probeId` belongs to the project or is
-//!   global, and clears SNMP columns for ICMP-only scans.
+//!   global and no probe that OneUptime hosts, and clears SNMP columns for ICMP-only scans.
 //! - `on_create_success`: wakes the scan's probe (`ProbePendingWorkHints.markPending`,
 //!   `discoveryScans`).
 //! - `on_before_update`: validates `cidr`, `name`, `snmpConfigs`, probe ownership, and
@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::device_address_scope::{seen_from, DeviceAt, ProbeReach, SeenAt};
+use crate::infra_inventory::is_hosted_probe;
 use crate::infra_jobs::discovery_scans::MINIMUM_RESCAN_INTERVAL_IN_MINUTES;
 use crate::network_rules::scan_targets::{self, MAX_SCAN_HOSTS};
 use crate::probe_pending_work::{self, feature};
@@ -788,6 +789,11 @@ fn reconcile_legacy_snmp_update(data: &PgRow, scan: &PgRow) -> Result<bool, DbEr
     Ok(true)
 }
 
+/// What a scan on a probe that OneUptime hosts is refused with, and what one that is on such a
+/// probe already says: those probes sweep no range for any project. The Dashboard has the sentence in
+/// every language (`DiscoveryScanRun.ts`).
+pub(crate) const HOSTED_PROBE_RUNS_NO_SCAN: &str = "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.";
+
 async fn validate_probe_is_usable(
     ctx: &HookContext<'_>,
     data: &PgRow,
@@ -814,6 +820,7 @@ async fn validate_probe_is_usable(
     let select = Map::from_iter([
         ("_id".to_string(), Value::Bool(true)),
         ("projectId".to_string(), Value::Bool(true)),
+        ("isGlobalProbe".to_string(), Value::Bool(true)),
     ]);
     let found = ctx
         .service
@@ -835,15 +842,28 @@ async fn validate_probe_is_usable(
                 .to_string(),
         ));
     };
+    let is_billing_enabled = ctx.service.rbac().is_billing_enabled;
+    let is_global = probe.get("isGlobalProbe").and_then(Value::as_bool);
+    if is_hosted_probe(
+        is_global,
+        json_uuid_field(probe, "projectId"),
+        is_billing_enabled,
+    ) {
+        return Err(DbError::BadData(HOSTED_PROBE_RUNS_NO_SCAN.to_string()));
+    }
     if let Some(probe_project_id) = probe.get("projectId").and_then(relation_id::read) {
         if !probe_project_id
             .trim()
             .eq_ignore_ascii_case(project_id.trim())
         {
-            return Err(DbError::BadData(
-                "That probe belongs to another project. Pick one of this project's probes, or a global probe."
-                    .to_string(),
-            ));
+            let or_global = if is_billing_enabled {
+                ""
+            } else {
+                ", or a global probe"
+            };
+            return Err(DbError::BadData(format!(
+                "That probe belongs to another project. Pick one of this project's probes{or_global}."
+            )));
         }
     }
     Ok(())

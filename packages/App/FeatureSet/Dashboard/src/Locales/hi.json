@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "OneUptime के journald ऑपरेटर",
   "OneUptime's memory limits": "OneUptime की मेमोरी सीमाएँ",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "दुनिया भर में OneUptime के प्रोब। ये वह जाँचते हैं जो इंटरनेट से पहुँचा जा सके।",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "इंटरनेट पर मौजूद OneUptime के प्रोब डिस्कवरी स्कैन नहीं चलाते। अपने किसी प्रोब को चुनें, जो उस नेटवर्क पर हो जिसे आप स्कैन करना चाहते हैं।",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "OneUptime की रीडिंग: CPU 95% समय {{p95}} या उससे कम, कभी {{max}} से ऊपर नहीं।",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "OneUptime की रीडिंग: CPU 95% समय {{p95}} या उससे कम, कभी {{max}} से ऊपर नहीं, मेमोरी अधिकतम {{memory}}, जैसा इसके होस्ट {{host}} ने पढ़ा।",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "OneUptime की रीडिंग: CPU 95% समय {{p95}} या उससे कम, कभी {{max}} से ऊपर नहीं, मेमोरी अधिकतम {{memory}}।",

@@ -6,6 +6,7 @@
 //! (`DiscoveryScanRun.ts`).
 
 use super::*;
+use crate::network_parity::HOSTED_PROBE_RUNS_NO_SCAN;
 use crate::probe_pending_work::{self, feature};
 
 const DISCOVERY_SCAN: &str = "NetworkDeviceDiscoveryScan";
@@ -20,6 +21,9 @@ const IS_QUEUED: &str = "This scan is already queued to run. It starts when its 
 const IS_RUNNING: &str = "This scan is already running. Run it again once this run finishes.";
 const PROBE_IS_GONE: &str =
     "This scan's probe no longer exists, so the scan cannot run. Pick another probe in Edit.";
+
+/// The scan's probe: its name, how it is connected, whether it is a global one, and its project.
+type ProbeOfScan = (Option<String>, Option<String>, Option<bool>, Option<Uuid>);
 
 /// Queued for a probe that is away, the scan would wait with its last results out of reach.
 fn probe_is_away(name: Option<&str>) -> String {
@@ -63,6 +67,7 @@ pub(super) async fn network_discovery_scan_run(
             scan,
             project,
             asked_at,
+            is_billing_enabled: state.config.billing_enabled,
             // An API key is no person.
             asked_by: props
                 .user_id
@@ -91,6 +96,7 @@ struct AskedRun {
     scan: Uuid,
     project: Uuid,
     asked_at: DateTime<Utc>,
+    is_billing_enabled: bool,
     asked_by: Option<Uuid>,
 }
 
@@ -119,8 +125,8 @@ impl AskedRun {
             _ => return Err(DomainError::BadData(IS_RUNNING.to_string())),
         }
 
-        let seen: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "connectionStatus" FROM "Probe"
+        let seen: Option<ProbeOfScan> = sqlx::query_as(
+            r#"SELECT "name", "connectionStatus", "isGlobalProbe", "projectId" FROM "Probe"
                WHERE "_id" = $1 AND ("projectId" IS NULL OR "projectId" = $2)
                  AND "deletedAt" IS NULL"#,
         )
@@ -129,9 +135,12 @@ impl AskedRun {
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;
-        let Some((name, connection)) = seen else {
+        let Some((name, connection, is_global, project)) = seen else {
             return Err(DomainError::BadData(PROBE_IS_GONE.to_string()));
         };
+        if infra_inventory::is_hosted_probe(is_global, project, self.is_billing_enabled) {
+            return Err(DomainError::BadData(HOSTED_PROBE_RUNS_NO_SCAN.to_string()));
+        }
         if connection.as_deref() != Some("connected") {
             return Err(DomainError::BadData(probe_is_away(name.as_deref())));
         }

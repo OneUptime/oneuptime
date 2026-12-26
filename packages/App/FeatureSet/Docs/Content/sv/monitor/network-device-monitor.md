@@ -603,7 +603,7 @@ Klicka på **Granska resultat** på skanningen, välj de värdar som ska importe
 | Fält | Beskrivning | Obligatoriskt |
 | --- | --- | --- |
 | Skanningsmål | Adresserna som ska skannas, i [CIDR- eller oktettintervallnotation](#notation-för-skanningsmål). | Ja |
-| Sond | Sonden som kör skanningen. Den måste nå intervallet direkt. Ett projekt med exakt en anpassad sond börjar med den. Ett projekt utan egen sond får veta det, med **Lägg till en sond** bredvid fältet. | Ja |
+| Sond | Sonden som kör skanningen. Den måste nå intervallet direkt. På OneUptime Cloud måste det vara en egen sond: OneUptimes sonder på internet kör inga skanningar. Ett projekt med exakt en anpassad sond börjar med den. Ett projekt utan egen sond får veta det, med **Lägg till en sond** bredvid fältet. | Ja |
 | Skanningsmetod | **ICMP (ping)** pingar varje adress i intervallet och listar det som svarar, utan autentiseringsuppgifter: en [ICMP-skanning](#icmp-skanningar). **SNMP** pingar också och frågar sedan varje värd som svarar om dess namn och tillverkare. En ny skanning börjar på **ICMP (ping)**; **Redigera** ändrar det senare, och skanningen körs igen. | Ja |
 | Autentiseringsuppgifter att prova | Det andra steget i en SNMP-skanning: de uppsättningar autentiseringsuppgifter som ska provas, i ordning. Varje värd tillfrågas med varje uppsättning tills en svarar, så lägg till en uppsättning per grupp av enheter som delar version och community eller v3-användare. **Lägg till fler autentiseringsuppgifter** lägger till en. | När metoden är SNMP |
 

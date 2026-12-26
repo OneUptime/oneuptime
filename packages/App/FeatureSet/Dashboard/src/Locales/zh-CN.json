@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "OneUptime 的 journald operator",
   "OneUptime's memory limits": "OneUptime 的内存限制",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "OneUptime 分布在全球的探测器，用于检查可从互联网访问的目标。",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "位于互联网的 OneUptime 探测器不执行发现扫描。请选择你自己的探测器，它应位于你要扫描的网络中。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "OneUptime 的读数：CPU 95% 的时间不超过 {{p95}}，从未超过 {{max}}。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "OneUptime 的读数：CPU 95% 的时间不超过 {{p95}}，从未超过 {{max}}，内存最高 {{memory}}（由主机 {{host}} 读取）。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "OneUptime 的读数：CPU 95% 的时间不超过 {{p95}}，从未超过 {{max}}，内存最高 {{memory}}。",

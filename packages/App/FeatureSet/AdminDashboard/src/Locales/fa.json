@@ -1253,6 +1253,7 @@
   "People without an account": "افراد بدون حساب",
   "Get one on their first sign-in": "در نخستین ورود یک حساب می‌گیرند",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "آن‌ها به پروژه‌های متصل به این ارائه‌دهنده می‌پیوندند. اگر پروژه‌ای متصل نباشد، باید ابتدا دعوت شوند.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "پراب‌های OneUptime روی اینترنت اسکن کشف اجرا نمی‌کنند. یکی از پراب‌های خودتان را در شبکه‌ای که می‌خواهید اسکن کنید انتخاب کنید.",
   "Must be invited first": "باید ابتدا دعوت شوند",
   "They are turned away until someone invites them to a project.": "تا وقتی کسی آن‌ها را به پروژه‌ای دعوت نکند، ورودشان رد می‌شود.",
   "Connection": "اتصال",

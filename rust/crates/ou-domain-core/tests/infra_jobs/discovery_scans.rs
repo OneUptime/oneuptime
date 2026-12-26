@@ -1,6 +1,7 @@
 //! Keeping subnet discovery scans honest (`NetworkDeviceDiscovery:RequeueRecurringScans`), as
 //! Node's job pins it: a scan its probe went silent on mid-sweep is failed, a due recurring
-//! scan is queued again and its probe told, and a scan no probe claims says why.
+//! scan is queued again and its probe told, and a scan no probe claims says why. A scan on a probe
+//! that OneUptime hosts, which runs none, ends and says that.
 
 use crate::support::{deps, keyless, run_job, TestResult};
 use ou_domain_core::infra_jobs::discovery_scans::{
@@ -279,5 +280,74 @@ async fn a_scan_no_probe_claims_says_why_once() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(after < before, "an unchanged sentence is not written again");
+    Ok(())
+}
+
+/// On a server that bills its projects, a scan that waits on a probe that OneUptime hosts, and a
+/// repeating one whose next run is due there, ends and says which probes run scans. It keeps the
+/// hosts it last found, and has no next run until it has another probe. On a self-hosted server
+/// the global probes are its owner's: there both are queued for them, as ever.
+#[tokio::test]
+async fn a_scan_on_a_probe_that_oneuptime_hosts_ends_and_says_so() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut conn = keyless(&db).await?;
+    let project = project(&mut conn).await?;
+    let own = insert_probe(&mut conn, project, "Office", true, Some(0)).await?;
+    let global = insert_probe(&mut conn, project, "Europe", true, Some(0)).await?;
+    sqlx::query(
+        r#"UPDATE "Probe" SET "projectId" = NULL, "isGlobalProbe" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(global)
+    .execute(&mut conn)
+    .await?;
+    for (is_billing_enabled, probe, runs) in [
+        (false, global, true),
+        (true, own, true),
+        (true, global, false),
+    ] {
+        let case = format!("billing {is_billing_enabled}, {probe}");
+        let waiting =
+            insert_scan(&mut conn, project, probe, "Pending", None, 1, None, false).await?;
+        let due = insert_scan(
+            &mut conn,
+            project,
+            probe,
+            "Completed",
+            Some(70),
+            61,
+            Some("Found 1 host."),
+            true,
+        )
+        .await?;
+        let once = insert_scan(
+            &mut conn,
+            project,
+            probe,
+            "Completed",
+            Some(70),
+            61,
+            Some("Found 1 host."),
+            false,
+        )
+        .await?;
+        let deps = deps(&pool).with_billing_enabled(is_billing_enabled);
+        run_job(&deps, REQUEUE_RECURRING_SCANS).await??;
+        for scan in [waiting, due] {
+            let row = scan_row(&pool, scan).await?;
+            let (status, message) = if runs {
+                ("Pending", Value::Null)
+            } else {
+                ("Failed", json!("OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan."))
+            };
+            assert_eq!(row["status"], status, "{case}");
+            assert_eq!(row["statusMessage"], message, "{case}");
+            assert_eq!(row["completedAt"], !runs, "{case}");
+            assert_eq!(row["nextScanAt"], false, "{case}");
+            assert_eq!(row["hosts"], json!([{"ipAddress": "10.0.0.5"}]), "{case}");
+        }
+        // A scan that has run and does not repeat waits for nobody.
+        let once = scan_row(&pool, once).await?;
+        assert_eq!(once["statusMessage"], "Found 1 host.", "{case}");
+    }
     Ok(())
 }

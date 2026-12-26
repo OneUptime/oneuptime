@@ -603,7 +603,7 @@ Klikk på **Se gjennom resultater** på skanningen, velg vertene som skal import
 | Felt | Beskrivelse | Påkrevd |
 | --- | --- | --- |
 | Skannemål | Adressene som skal skannes, i [CIDR- eller oktettområdenotasjon](#notasjon-for-skannemål). | Ja |
-| Sonde | Sonden som kjører skanningen. Den må nå området direkte. Et prosjekt med nøyaktig én egendefinert sonde starter med den. Et prosjekt uten egen sonde får beskjed om det, med **Legg til en sonde** ved siden av feltet. | Ja |
+| Sonde | Sonden som kjører skanningen. Den må nå området direkte. På OneUptime Cloud må det være en av dine egne: OneUptimes sonder på internett kjører ikke skanninger. Et prosjekt med nøyaktig én egendefinert sonde starter med den. Et prosjekt uten egen sonde får beskjed om det, med **Legg til en sonde** ved siden av feltet. | Ja |
 | Skannemetode | **ICMP (ping)** pinger hver adresse i området og viser det som svarer, uten påloggingsinformasjon: en [ICMP-skanning](#icmp-skanninger). **SNMP** pinger også og spør deretter hver vert som svarer om navn og produsent. En ny skanning starter på **ICMP (ping)**; **Rediger** endrer det senere, og skanningen kjører på nytt. | Ja |
 | Påloggingsinformasjon som skal prøves | Det andre trinnet i en SNMP-skanning: settene med påloggingsinformasjon som skal prøves, i rekkefølge. Hver vert spørres med hvert sett til ett svarer, så legg til ett sett per gruppe enheter som deler versjon og community eller v3-bruker. **Legg til mer påloggingsinformasjon** legger til ett. | Når metoden er SNMP |
 

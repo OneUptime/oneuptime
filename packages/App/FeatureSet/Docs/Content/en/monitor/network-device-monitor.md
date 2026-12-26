@@ -603,7 +603,7 @@ Click **Review Results** on the scan, pick the hosts to import, and click **Next
 | Field | Description | Required |
 | --- | --- | --- |
 | Scan Target | The addresses to scan, in [CIDR or octet-range notation](#scan-target-notation). | Yes |
-| Probe | The probe that runs the sweep. It must reach the range directly. A project with exactly one custom probe starts on that one. A project with no probe of its own is told so, with **Add a probe** beside the field. | Yes |
+| Probe | The probe that runs the sweep. It must reach the range directly. On OneUptime Cloud it has to be one of your own: OneUptime's probes on the internet do not run scans. A project with exactly one custom probe starts on that one. A project with no probe of its own is told so, with **Add a probe** beside the field. | Yes |
 | Scan method | **ICMP (ping)** pings every address in the range and lists what answers, with no credentials: an [ICMP scan](#icmp-scans). **SNMP** pings too, then asks each host that answers for its name and vendor. A new scan starts on **ICMP (ping)**; **Edit** changes it later, and the scan runs again. | Yes |
 | Credentials to try | The second step of an SNMP scan: the credential sets to try, in order. Each host is asked with each set until one answers, so add one set per group of devices that share a version and community or v3 user. **Add more credentials** adds one. | When the method is SNMP |
 

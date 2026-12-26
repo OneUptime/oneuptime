@@ -177,7 +177,8 @@ const DiscoveryScanStatusMessage: FunctionComponent<ComponentProps> = (
         id={messageId}
         className={`break-words text-xs leading-5 text-gray-600 ${isExpanded ? "" : "line-clamp-2"}`}
       >
-        {props.message}
+        {/* What the server says itself has a translation; a probe's words have none. */}
+        {translator.translateText(props.message) || props.message}
       </p>
       {isTruncatable && (
         <button
