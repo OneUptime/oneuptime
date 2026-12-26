@@ -29,7 +29,6 @@ use crate::ask_ai::page_context::utf16_prefix;
 use crate::ask_ai::tools::all_tools;
 use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
-use crate::insights_api::flatten_summary;
 use crate::investigation_recording::{InvestigationRecorder, RecordedToolOutcome};
 use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
 use crate::llm::{
@@ -38,6 +37,7 @@ use crate::llm::{
 };
 use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::report_text::flatten_summary;
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::tool_frame::{fit_to_frame, frame};
 

@@ -29,9 +29,7 @@ use crate::code_task::{
 };
 use crate::daily_usage::AiDailyUsageCounter;
 use crate::evidence_for_viewer::{run_for_viewer, ViewerScopedToolExecutor};
-use crate::insights_api::{
-    build_insight_highlights, find_accessible_insight, flatten_summary, summary_section,
-};
+use crate::insights_api::{build_insight_highlights, find_accessible_insight};
 use crate::investigation_card::{
     assert_subject_readable, bad_data, database, displayed_run_id, investigation_wait,
     posted_report_of, refuse_while_product_off, row_uuid, subject_of_body, viewer, SubjectKind,
@@ -39,6 +37,7 @@ use crate::investigation_card::{
 };
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{build_app_pipelines_router, AiState};
+use crate::report_text::{flatten_summary, summary_section};
 use crate::store::pg::PgAiStore;
 use crate::store::{AiInsightHighlightRow, PgAiPipelinesStore};
 use crate::usage::AiUsage;
@@ -798,7 +797,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         PgServiceConfig::default(),
     ));
 
-    // Pure insights_api helpers: summary_section, flatten_summary, build_insight_highlights
+    // Pure helpers: summary_section, flatten_summary, build_insight_highlights
     assert!(
         summary_section("## Summary\n- Pool hit 100%\n- Retries spiked\n## Details\nMore")
             .is_some()

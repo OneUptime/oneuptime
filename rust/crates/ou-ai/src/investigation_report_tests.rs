@@ -344,3 +344,17 @@ fn a_report_s_lead_stands_between_its_heading_and_the_analysis() {
         "{told}"
     );
 }
+
+#[test]
+fn the_analysis_of_a_report_stands_under_oneuptime_s_heading() {
+    // The first reports had no emoji in it.
+    for opening in ["## 🧠 AI", "## AI"] {
+        let report = format!(
+            "{opening} — Automated Root Cause Analysis\n\nThe disk is full.\n\n---\n*Investigated automatically by OneUptime AI — read-only.*"
+        );
+        assert_eq!(analysis_of(&report), "The disk is full.");
+    }
+    // A heading of the model's own is a part of what it wrote.
+    let report = "## AI models\n\nThe model server is down.";
+    assert_eq!(analysis_of(report), report);
+}
