@@ -1,7 +1,10 @@
 //! Security Playbook approval adapter (`SecurityPlaybookApprovalAdapter`, `#16118`): lists
 //! `SecurityPlaybookRun` rows waiting for approval and decides them through
-//! [`ou_domain_platform::security_playbook_decision::decide_step`].
+//! [`ou_domain_platform::security_playbook_decision::decide_step`]. A run is decided here by
+//! whoever may decide it on its case's page, and the list says so of each by the same rule
+//! ([`changeable_playbook_runs`]).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,7 +18,9 @@ use ou_ai::AiError;
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{find_table, DatabaseRequestType, PgService};
-use ou_domain_platform::security_playbook_decision::{decide_step, StepDecision};
+use ou_domain_platform::security_playbook_decision::{
+    changeable_playbook_runs, decide_step, StepDecision, RUN_CHANGE_REFUSED_MESSAGE,
+};
 use ou_domain_platform::PlatformError;
 use ou_notifications::playbook_approval::{action_title, acts_on_entities, targets_digest};
 use serde_json::{json, Map, Value};
@@ -26,6 +31,7 @@ const RUN_TABLE: &str = "SecurityPlaybookRun";
 const WAITING_FOR_APPROVAL: &str = "Waiting for Approval";
 const PROPOSED_TARGET_STATE: &str = "Proposed";
 const INVALID_RUN_ID_MESSAGE: &str = "A valid security playbook run ID is required.";
+const INVALID_PROJECT_ID_MESSAGE: &str = "A valid project ID is required.";
 const DECIDE_PERMISSION_DENIED_MESSAGE: &str =
     "Approving or rejecting a playbook step takes a role that can run playbooks.";
 
@@ -119,6 +125,40 @@ impl SecurityPlaybookApprovals {
             .await?;
         Ok(found.rows)
     }
+
+    /// `runs` as the list shows them: the step each waits on, and whether the caller may decide
+    /// it, which the decision itself asks the same way.
+    async fn shown(
+        &self,
+        context: &ApprovalContext,
+        runs: &[Map<String, Value>],
+    ) -> Result<Vec<UnifiedApprovalItem>, ApprovalError> {
+        let id_of = |run: &Map<String, Value>| Uuid::parse_str(&row_text(run, "_id")?).ok();
+        let may_decide = Self::can_decide(context);
+        let mut decided_by_them = HashSet::new();
+        if may_decide {
+            let project_id = Uuid::parse_str(context.project_id.trim())
+                .map_err(|_| ApprovalError::bad_data(INVALID_PROJECT_ID_MESSAGE))?;
+            let ids: Vec<Uuid> = runs.iter().filter_map(id_of).collect();
+            decided_by_them =
+                changeable_playbook_runs(&self.service, project_id, &ids, &context.props)
+                    .await
+                    .map_err(map_platform_error)?;
+        }
+        Ok(runs
+            .iter()
+            .filter_map(|run| {
+                let refusal = if !may_decide {
+                    Some(DECIDE_PERMISSION_DENIED_MESSAGE)
+                } else if id_of(run).is_some_and(|id| decided_by_them.contains(&id)) {
+                    None
+                } else {
+                    Some(RUN_CHANGE_REFUSED_MESSAGE)
+                };
+                normalize_run(run, context, refusal)
+            })
+            .collect())
+    }
 }
 
 struct WaitingStepInfo {
@@ -181,9 +221,12 @@ fn extract_waiting_step(row: &Map<String, Value>) -> Option<WaitingStepInfo> {
     })
 }
 
+/// The run `row` as the list shows it, with `refusal`: why the caller may not decide its step, if
+/// they may not.
 fn normalize_run(
     row: &Map<String, Value>,
     context: &ApprovalContext,
+    refusal: Option<&str>,
 ) -> Option<UnifiedApprovalItem> {
     if row_text(row, "status").as_deref() != Some(WAITING_FOR_APPROVAL) {
         return None;
@@ -268,12 +311,7 @@ fn normalize_run(
     item.requires_dismiss_reason = false;
     item.metadata = Some(metadata);
 
-    let has_permission = SecurityPlaybookApprovals::can_decide(context);
-    item.set_eligibility(
-        context,
-        Some(has_permission),
-        Some(DECIDE_PERMISSION_DENIED_MESSAGE),
-    );
+    item.set_eligibility(context, Some(refusal.is_none()), refusal);
     Some(item)
 }
 
@@ -311,10 +349,7 @@ impl ApprovalSource for SecurityPlaybookApprovals {
         let rows = self
             .read_rows(context, query, u32::try_from(limit).unwrap_or(u32::MAX))
             .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| normalize_run(row, context))
-            .collect())
+        self.shown(context, &rows).await
     }
 
     async fn find(
@@ -328,10 +363,8 @@ impl ApprovalSource for SecurityPlaybookApprovals {
         let mut query = Map::new();
         query.insert("_id".to_string(), json!(source_record_id.trim()));
         query.insert("projectId".to_string(), json!(context.project_id));
-        let Some(row) = self.read_rows(context, query, 1).await?.into_iter().next() else {
-            return Ok(None);
-        };
-        Ok(normalize_run(&row, context))
+        let rows = self.read_rows(context, query, 1).await?;
+        Ok(self.shown(context, &rows).await?.pop())
     }
 
     async fn decide(
@@ -349,7 +382,7 @@ impl ApprovalSource for SecurityPlaybookApprovals {
         let run_id = Uuid::parse_str(source_record_id.trim())
             .map_err(|_| ApprovalError::bad_data(INVALID_RUN_ID_MESSAGE))?;
         let project_id = Uuid::parse_str(context.project_id.trim())
-            .map_err(|_| ApprovalError::bad_data("A valid project ID is required."))?;
+            .map_err(|_| ApprovalError::bad_data(INVALID_PROJECT_ID_MESSAGE))?;
         let user_id = Uuid::parse_str(context.user_id.trim())
             .map_err(|_| ApprovalError::bad_data("A valid user ID is required."))?;
 
@@ -473,7 +506,9 @@ mod tests {
         let ctx =
             ApprovalContext::new(&project_id, &user_id, &InteractionProps::root(), Utc::now());
         let non_waiting = json!({ "_id": Uuid::new_v4().to_string(), "status": "Running" });
-        assert!(normalize_run(non_waiting.as_object().unwrap_or(&Map::new()), &ctx).is_none());
+        assert!(
+            normalize_run(non_waiting.as_object().unwrap_or(&Map::new()), &ctx, None).is_none()
+        );
 
         let waiting_empty = json!({
             "_id": Uuid::new_v4().to_string(),
@@ -483,10 +518,18 @@ mod tests {
             "steps": [{ "id": "st-1", "action": "notify" }],
             "stepResults": [{ "stepId": "st-1", "targets": [] }]
         });
-        let item_empty = normalize_run(waiting_empty.as_object().unwrap_or(&Map::new()), &ctx)
-            .ok_or("expected normalized waiting playbook")?;
+        let run = waiting_empty.as_object().ok_or("a run")?;
+        let item_empty =
+            normalize_run(run, &ctx, None).ok_or("expected normalized waiting playbook")?;
         assert_eq!(item_empty.risk_level, UnifiedApprovalRiskLevel::High);
         assert!(item_empty.summary.contains("is waiting for approval"));
+        assert!(item_empty.can_current_user_approve);
+        let refused = normalize_run(run, &ctx, Some(RUN_CHANGE_REFUSED_MESSAGE)).ok_or("listed")?;
+        assert!(!refused.can_current_user_approve);
+        assert_eq!(
+            refused.cannot_approve_reason.as_deref(),
+            Some(RUN_CHANGE_REFUSED_MESSAGE)
+        );
 
         // Guards without permission & invalid IDs
         let no_perm_ctx = ApprovalContext::new(
