@@ -1,12 +1,15 @@
 //! What an AI step of a runbook sends, and to which LLM provider: to the one it pins or to nobody
 //! (#16986), and only what its switches say (#16987). What its tools tell it, everyone who may
 //! open the runbook's runs may read (#17974). What it says when its provider refuses it (#17045).
+//! How far it goes with its tools, and where its calls are logged (#19216).
 
 use super::tests::ai_step;
 use super::*;
 use chrono::Utc;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMToolCall, LlmError, StopReason};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
@@ -138,7 +141,17 @@ impl Run {
     }
 
     async fn step(&self, config: Value) -> RunnerJobResult {
-        let run = AiStepExecutionContext {
+        self.step_in(&self.context(), config).await
+    }
+
+    async fn step_in(&self, run: &AiStepExecutionContext<'_>, config: Value) -> RunnerJobResult {
+        self.executor
+            .execute_ai_step_with_context(run, &ai_step(config), &Map::new())
+            .await
+    }
+
+    fn context(&self) -> AiStepExecutionContext<'_> {
+        AiStepExecutionContext {
             project_id: self.project,
             runbook_id: Uuid::new_v4(),
             execution_id: Uuid::new_v4(),
@@ -148,10 +161,7 @@ impl Run {
             scheduled_maintenance_id: None,
             triggered_by_user_id: Some(self.person),
             previous_steps: &self.before,
-        };
-        self.executor
-            .execute_ai_step_with_context(&run, &ai_step(config), &Map::new())
-            .await
+        }
     }
 }
 
@@ -166,6 +176,12 @@ fn executor(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let mcp_servers = PgExternalMcpServerStore::new(
+        pool.clone(),
+        Arc::clone(&service),
+        ["runbook", "step", "tests"].join("-"),
+        None,
+    );
     let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
     let ai = AiService::new(
         store.clone(),
@@ -185,7 +201,14 @@ fn executor(
         pool: pool.clone(),
         service,
         clickhouse,
-        external_mcp: None,
+        external_mcp: Some(ExternalMcpAccess {
+            store: Arc::new(mcp_servers),
+            settings: ExternalMcpSettings::default(),
+        }),
+        run_limits: Arc::new(
+            PgAiRunLimitsReader::new(pool.clone())
+                .with_dashboard_url(Some("https://oneuptime.example/dashboard".to_string())),
+        ),
     })
 }
 
@@ -219,6 +242,20 @@ async fn a_provider(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// An MCP server of the project, which is on for OneUptime AI or off.
+async fn an_mcp_server(pool: &PgPool, project: Uuid, name: &str, is_on: bool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" ("version", "projectId", "name", "url", "isEnabled")
+           VALUES (1, $1, $2, 'https://mcp.example.com/mcp', $3)"#,
+    )
+    .bind(project)
+    .bind(name)
+    .bind(is_on)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -342,6 +379,110 @@ async fn a_step_that_comes_first_is_told_so() -> TestResult {
     assert!(result.success, "{result:?}");
     let (_, sent) = run.providers.take()?.pop().ok_or("nothing was sent")?;
     assert!(sent.contains("No steps ran before this one."), "{sent}");
+    Ok(())
+}
+
+/// A model that calls a tool in each of its first `looks` answers, then says what to do.
+#[derive(Debug)]
+struct Thorough {
+    looks: usize,
+    times_asked: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl LlmCompletionBackend for Thorough {
+    async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        let look = self.times_asked.fetch_add(1, Ordering::SeqCst);
+        // Each look tells it something new: that there is no server of this name.
+        let server = json!({ "server": format!("server {look}") });
+        let calls = (look < self.looks && request.tools.is_some()).then(|| {
+            vec![LLMToolCall {
+                id: format!("look-{look}"),
+                name: "list_mcp_tools".to_string(),
+                arguments: server.as_object().cloned().unwrap_or_default(),
+                arguments_parse_error: None,
+            }]
+        });
+        Ok(LLMCompletionResponse {
+            content: "Restart it.".to_string(),
+            stop_reason: Some(match &calls {
+                Some(_) => StopReason::ToolUse,
+                None => StopReason::Stop,
+            }),
+            tool_calls: calls,
+            usage: None,
+            model_name: None,
+            reasoning: None,
+        })
+    }
+}
+
+/// What holds a step that reads with the project's MCP servers is the project's own limits per
+/// run, and its answer names the one it reached; without one it reads until it is done.
+#[tokio::test]
+async fn a_step_keeps_to_the_projects_limits_per_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut run = Run::new(pool).await?;
+    let project = run.project;
+    a_provider(&run.pool, "the project's", Some(project), true).await?;
+    an_mcp_server(&run.pool, project, "kagent", true).await?;
+    let stopped = format!("Restart it.\n\n_This run stopped at this project's limit of 3 tool calls per run. Change it in [Project Settings → AI → AI Features → More settings → Limits per run](https://oneuptime.example/dashboard/{project}/settings/ai-features#LimitsPerRun)._");
+    for (limit, times_asked, output) in [(None, 13, "Restart it."), (Some(3), 4, stopped.as_str())]
+    {
+        sqlx::query(r#"UPDATE "Project" SET "aiRunMaxToolCalls" = $2 WHERE "_id" = $1"#)
+            .bind(project)
+            .bind(limit)
+            .execute(&run.pool)
+            .await?;
+        let model = Arc::new(Thorough {
+            looks: 12,
+            times_asked: AtomicUsize::new(0),
+        });
+        run.executor = executor(&run.pool, Arc::clone(&model) as _, None);
+        let result = run.step(json!({ "prompt": "What now?" })).await;
+        assert!(result.success, "{limit:?}: {result:?}");
+        assert_eq!(result.output, output, "{limit:?}");
+        let asked = model.times_asked.load(Ordering::SeqCst);
+        assert_eq!(asked, times_asked, "{limit:?}");
+    }
+    Ok(())
+}
+
+/// The AI Logs of a maintenance event hold what a step of its runbook asked.
+#[tokio::test]
+async fn what_a_step_asked_is_in_the_ai_logs_of_its_maintenance_event() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let run = Run::new(pool).await?;
+    let project = run.project;
+    a_provider(&run.pool, "the project's", Some(project), true).await?;
+    let [state, maintenance] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "ScheduledMaintenanceState" ("_id", version, "projectId", name, slug, color, "order")
+           VALUES ('{state}', 1, '{project}', 'Scheduled', 'scheduled', '#ff0000', 1);
+           INSERT INTO "ScheduledMaintenance" ("_id", version, "projectId", title, slug, "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+           VALUES ('{maintenance}', 1, '{project}', 'Database upgrade', 'upgrade', '{state}', now(), now() + INTERVAL '2 hours');"##
+    )))
+    .execute(&run.pool)
+    .await?;
+    let of_maintenance = AiStepExecutionContext {
+        incident_id: None,
+        scheduled_maintenance_id: Some(maintenance),
+        ..run.context()
+    };
+    let result = run
+        .step_in(&of_maintenance, json!({ "prompt": "What now?" }))
+        .await;
+    assert!(result.success, "{result:?}");
+    let logged: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "scheduledMaintenanceId" FROM "LlmLog" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&run.pool)
+    .await?;
+    assert_eq!(logged, [Some(maintenance)]);
     Ok(())
 }
 

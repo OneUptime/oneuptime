@@ -17,7 +17,7 @@ use ou_ai::run_readers::RunReaders;
 use ou_ai::service::PINNED_LLM_PROVIDER_GONE_MESSAGE;
 use ou_ai::store::parse_uuid;
 use ou_ai::toolbox::build_full_toolbox_definitions;
-use ou_ai::READ_TOOL_OUTPUT_TOOL_NAME;
+use ou_ai::{AiRunLimitsSource, PgAiRunLimitsReader, READ_TOOL_OUTPUT_TOOL_NAME};
 use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::{PgService, ReadAudienceSubject};
 use ou_http_kit::SsrfPolicy;
@@ -58,6 +58,8 @@ pub(crate) struct RunbookAiRuntime {
     service: Arc<PgService>,
     clickhouse: Option<Arc<dyn ou_ai::ClickHouseQueryClient>>,
     external_mcp: Option<ExternalMcpAccess>,
+    /// The project's limits per run, which a step with tools keeps to.
+    run_limits: Arc<dyn AiRunLimitsSource>,
 }
 
 impl std::fmt::Debug for RunbookAiRuntime {
@@ -413,14 +415,16 @@ impl AiBackedRunbookStepExecutor {
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .map(|v| v.clamp(1, 20));
-        let has_tools = enable_toolbox || !mcp_extra_tools.is_empty();
+        // One that reads with MCP servers alone goes on until it is done, within the project's
+        // limits per run and the time of a step.
         let max_steps =
-            explicit_max_steps.or_else(|| has_tools.then_some(DEFAULT_AGENTIC_MAX_STEPS));
+            explicit_max_steps.or_else(|| enable_toolbox.then_some(DEFAULT_AGENTIC_MAX_STEPS));
 
         let mut call_ctx = ProjectLlmCallContext::new(ctx.project_id, RUNBOOK_AI_STEP_FEATURE);
         call_ctx.user_id = ctx.triggered_by_user_id;
         call_ctx.incident_id = ctx.incident_id;
         call_ctx.alert_id = ctx.alert_id;
+        call_ctx.scheduled_maintenance_id = ctx.scheduled_maintenance_id;
         call_ctx.llm_provider_id = pinned_provider_id;
         call_ctx.is_llm_provider_pinned = true;
         // G8: prompts embed trigger context and earlier step outputs — never store previews.
@@ -438,6 +442,9 @@ impl AiBackedRunbookStepExecutor {
         let cancellation = self.resolve_cancellation_probe(ctx.execution_id);
 
         let mut runner = AgenticStepRunner::new(llm_backend, observability);
+        if let Some(runtime) = &self.runtime {
+            runner = runner.with_run_limits_source(Arc::clone(&runtime.run_limits));
+        }
         if let Some(toolkit) = mcp_toolkit {
             runner = runner.with_external_mcp(Arc::new(RunbookMcpExecutor {
                 toolkit,
@@ -764,6 +771,10 @@ pub(crate) fn runbook_step_executor(
             parts.datastores,
             parts.database,
         )),
+        run_limits: Arc::new(
+            PgAiRunLimitsReader::new(parts.datastores.postgres.clone())
+                .with_dashboard_url(Some(parts.dashboard_url())),
+        ),
     };
     Arc::new(
         AiBackedRunbookStepExecutor::new(ai_service)
@@ -1692,6 +1703,7 @@ mod tests {
             service: pg_service,
             clickhouse: None,
             external_mcp: None,
+            run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
         };
 
         let llm = Arc::new(ScriptedProjectLlm::with_replies(vec![
