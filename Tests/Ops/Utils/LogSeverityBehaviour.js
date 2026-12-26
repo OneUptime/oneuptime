@@ -23,9 +23,10 @@
  *                                 filter/telemetry for --min-severity)
  *   check <cases.json> <exported> <collector.log> [--min-severity LEVEL]
  *                                 what the collector sent, case by case:
- *                                 each record at its case's level, and
- *                                 at the number the one table of level
- *                                 words names for the text it carries
+ *                                 each record with the text its container
+ *                                 wrote, at its case's level, and at the
+ *                                 number the one table of level words names
+ *                                 for the text it carries
  *
  * and of its --throughput run (issue #12463), which measures how fast the
  * node collector reads pod log lines at the DaemonSet's CPU limit:
@@ -46,8 +47,9 @@
  *   throughput-summary <runs>     the median of each config's runs
  *
  * Layouts: "pods" is a Kubernetes node's /var/log/pods (CRI lines, as
- * containerd writes them), "docker" Docker's json-file logs, "podman"
- * Podman's k8s-file logs.
+ * containerd writes them), "pods-docker" the same on a node that runs Docker
+ * (Docker's JSON lines), "docker" Docker's json-file logs, "podman" Podman's
+ * k8s-file logs.
  */
 
 const fs = require("fs");
@@ -115,6 +117,140 @@ function allRecords(withExtraOperators = false) {
   ];
 }
 
+/** The bytes of a line that a runtime writes at once: a longer one is written in parts. */
+const PART_SIZE = {
+  pods: 16 * 1024,
+  "pods-docker": 16 * 1024,
+  docker: 16 * 1024,
+  podman: 8 * 1024,
+};
+
+const LONG_TEXT = "item ".repeat(8000);
+
+const STACK_TRACE = [
+  "Error: no connection",
+  "    at connect (db.js:12:5)",
+  "    at order (shop.js:40:9)",
+  "    at next (router.js:7:3)",
+].join("\n");
+
+/**
+ * What a runtime writes in parts (issue #20568), beside the corpus. `beside`
+ * is what the container writes to its other stream meanwhile: the two take
+ * turns in its log. One that is `unended` is the last thing a program wrote,
+ * with no line break after it. Each starts in a way of its own: the collector
+ * takes two files with the same first 1000 bytes for one.
+ */
+const LONG_LINES = [
+  {
+    name: "a long JSON line on stdout",
+    stream: "stdout",
+    body: JSON.stringify({ level: "error", order: LONG_TEXT, end: "here" }),
+    severity: "Error",
+  },
+  {
+    name: "a long line on stderr",
+    stream: "stderr",
+    body: `[WARN] ${LONG_TEXT}and the end`,
+    severity: "Warning",
+  },
+  {
+    name: "a long line with a space where its second part starts",
+    stream: "stdout",
+    body: `${"[INFO] ".padEnd(16 * 1024, "x")} and the end`,
+    severity: "Information",
+  },
+  {
+    name: "a long line on stdout with a stack trace on stderr in between",
+    stream: "stdout",
+    body: `[WARN] on stdout: ${LONG_TEXT}and the end`,
+    severity: "Warning",
+    beside: { stream: "stderr", body: STACK_TRACE, severity: "Error" },
+  },
+  {
+    name: "a stack trace on stderr with lines on stdout in between",
+    stream: "stderr",
+    body: STACK_TRACE,
+    severity: "Error",
+    beside: {
+      stream: "stdout",
+      body: '{\n  "level": "info",\n  "path": "/orders"\n}',
+      severity: "Information",
+    },
+  },
+  {
+    name: "a line that ends in spaces",
+    stream: "stdout",
+    body: "[WARN] disk nearly full \t  ",
+    severity: "Warning",
+  },
+  {
+    name: "a short line without a line break",
+    stream: "stderr",
+    body: "[ERROR] stopped",
+    severity: "Error",
+    unended: true,
+  },
+];
+
+/** What the runtime writes for a record, in order, each part of a line by itself. */
+function partsOf(layout, { stream, body, unended }) {
+  const size = PART_SIZE[layout];
+  const parts = body.split("\n").flatMap((line) => {
+    return Array.from(
+      { length: Math.max(1, Math.ceil(line.length / size)) },
+      (_unused, part) => {
+        return {
+          stream,
+          text: line.slice(part * size, (part + 1) * size),
+          isEnd: (part + 1) * size >= line.length,
+        };
+      },
+    );
+  });
+
+  if (unended) {
+    parts[parts.length - 1].isEnd = false;
+  }
+
+  return parts;
+}
+
+/** The parts of a container's two streams, as they take turns in its log. */
+function takingTurns(first, second) {
+  return Array.from(
+    { length: Math.max(first.length, second.length) },
+    (_unused, turn) => {
+      return [...first.slice(turn, turn + 1), ...second.slice(turn, turn + 1)];
+    },
+  ).flat();
+}
+
+/** A part as its runtime writes it into the log file. */
+function writtenLine(layout, { stream, text, isEnd }, time) {
+  // Docker keeps each line's line break in `log`.
+  return layout === "docker" || layout === "pods-docker"
+    ? `${JSON.stringify({ log: isEnd ? `${text}\n` : text, stream, time })}\n`
+    : `${time} ${stream} ${isEnd ? "F" : "P"} ${text}\n`;
+}
+
+/**
+ * A record's text as it leaves the collector. The Docker agents send a line as
+ * Docker keeps it, with its line break; elsewhere the spaces at a line's end go.
+ */
+function sentText(layout, { body, unended }) {
+  if (layout === "docker") {
+    return unended ? body : `${body}\n`;
+  }
+
+  return body
+    .split("\n")
+    .map((line) => {
+      return line.trimEnd();
+    })
+    .join("\n");
+}
+
 /**
  * The hosts Podman's logs are written on: Podman writes a line's time as its
  * host's clock shows it, with the offset from UTC in numbers, on a host in
@@ -162,61 +298,54 @@ function writeFile(file, text) {
 }
 
 function fixtures(layout, dir, withExtraOperators = false) {
-  const cases = allRecords(withExtraOperators).map((record, index) => {
-    const lines = record.body.split("\n");
-    let id;
+  if (!PART_SIZE[layout]) {
+    throw new Error(`unknown layout ${layout}`);
+  }
 
-    if (layout === "pods") {
-      // /var/log/pods/<namespace>_<pod>_<uid>/<container>/<restart>.log; the
-      // chart's filelog receiver reads the pod's name off the path.
-      id = `case-${index}`;
+  const cases = [...allRecords(withExtraOperators), ...LONG_LINES].map(
+    (record, index) => {
+      const isPod = layout.startsWith("pods");
+      const id = isPod ? `case-${index}` : hexId(index);
       const uid = `00000000-0000-0000-0000-${index.toString(16).padStart(12, "0")}`;
+      const parts = takingTurns(
+        partsOf(layout, record),
+        record.beside ? partsOf(layout, record.beside) : [],
+      );
 
       writeFile(
-        path.join(dir, `severity_${id}_${uid}`, "app", "0.log"),
-        lines
-          .map((line, n) => {
-            return `${timestamp(layout, index, n)} ${record.stream} F ${line}\n`;
+        // /var/log/pods/<namespace>_<pod>_<uid>/<container>/<restart>.log; the
+        // chart's filelog receiver reads the pod's name off the path.
+        // /var/lib/docker/containers/<id>/<id>-json.log.
+        // /var/lib/containers/storage/overlay-containers/<id>/userdata/ctr.log.
+        isPod
+          ? path.join(dir, `severity_${id}_${uid}`, "app", "0.log")
+          : layout === "docker"
+            ? path.join(dir, id, `${id}-json.log`)
+            : path.join(dir, id, "userdata", "ctr.log"),
+        parts
+          .map((part, n) => {
+            return writtenLine(layout, part, timestamp(layout, index, n));
           })
           .join(""),
       );
-    } else if (layout === "docker") {
-      // /var/lib/docker/containers/<id>/<id>-json.log; json-file keeps each
-      // line's newline in `log`.
-      id = hexId(index);
 
-      writeFile(
-        path.join(dir, id, `${id}-json.log`),
-        lines
-          .map((line, n) => {
-            return `${JSON.stringify({ log: `${line}\n`, stream: record.stream, time: timestamp(layout, index, n) })}\n`;
-          })
-          .join(""),
-      );
-    } else if (layout === "podman") {
-      // /var/lib/containers/storage/overlay-containers/<id>/userdata/ctr.log
-      id = hexId(index);
+      const wanted = (entry) => {
+        return {
+          ...entry,
+          text: sentText(layout, entry),
+          times: parts.flatMap((part, n) => {
+            return part.stream === entry.stream ? [unixNano(index, n)] : [];
+          }),
+        };
+      };
 
-      writeFile(
-        path.join(dir, id, "userdata", "ctr.log"),
-        lines
-          .map((line, n) => {
-            return `${timestamp(layout, index, n)} ${record.stream} F ${line}\n`;
-          })
-          .join(""),
-      );
-    } else {
-      throw new Error(`unknown layout ${layout}`);
-    }
-
-    return {
-      ...record,
-      id,
-      times: lines.map((_line, n) => {
-        return unixNano(index, n);
-      }),
-    };
-  });
+      return {
+        ...wanted(record),
+        id,
+        ...(record.beside ? { beside: wanted(record.beside) } : {}),
+      };
+    },
+  );
 
   writeFile(path.join(dir, "..", "cases.json"), JSON.stringify(cases, null, 2));
 }
@@ -629,17 +758,41 @@ function keptBy(minSeverity, severity) {
   return SEVERITY_RANK[severity] >= MIN_SEVERITY_RANK[minSeverity];
 }
 
+/** An exported record's attribute of this name, a text. */
+function attributeOf(record, name) {
+  const found = (record.attributes || []).find((attribute) => {
+    return attribute.key === name;
+  });
+
+  return found && found.value.stringValue;
+}
+
 function check(casesFile, exportedFile, collectorLog, minSeverity) {
   // Loaded here rather than at the top: it transpiles Common's table, and
   // `count` runs once a second while the script waits for the collector.
   const { namedNumber } = require("./LogSeverityTable.js");
-  const cases = JSON.parse(fs.readFileSync(casesFile, "utf8"));
+  const cases = JSON.parse(fs.readFileSync(casesFile, "utf8")).flatMap(
+    ({ beside, ...entry }) => {
+      return beside
+        ? [
+            entry,
+            {
+              ...beside,
+              id: entry.id,
+              name: `${entry.name} (${beside.stream})`,
+            },
+          ]
+        : [entry];
+    },
+  );
   const got = exported(exportedFile);
   const failures = [];
   let kept = 0;
 
   for (const entry of cases) {
-    const records = got.get(entry.id) || [];
+    const records = (got.get(entry.id) || []).filter((record) => {
+      return attributeOf(record, "log.iostream") === entry.stream;
+    });
     const shouldKeep = keptBy(minSeverity, entry.severity);
 
     if (!shouldKeep) {
@@ -670,11 +823,16 @@ function check(casesFile, exportedFile, collectorLog, minSeverity) {
     }
 
     const severity = severityOf(record);
-    const scratch = (record.attributes || []).find((attribute) => {
-      return attribute.key === "severity_text";
+    const text = record.body && record.body.stringValue;
+    const scratch = ["severity_text", "entry_source"].find((name) => {
+      return attributeOf(record, name) !== undefined;
     });
 
-    if (severity !== entry.severity) {
+    if (text !== entry.text) {
+      failures.push(
+        `${entry.name}: it is not the text the container wrote: ${JSON.stringify(text).slice(0, 200)}`,
+      );
+    } else if (severity !== entry.severity) {
       failures.push(
         `${entry.name}: ${severity} (${record.severityText || "no text"}), wanted ${entry.severity}`,
       );
@@ -684,7 +842,7 @@ function check(casesFile, exportedFile, collectorLog, minSeverity) {
       );
     } else if (scratch) {
       failures.push(
-        `${entry.name}: still carries the scratch severity_text attribute`,
+        `${entry.name}: still carries the scratch ${scratch} attribute`,
       );
     } else if (
       record.severityText &&
@@ -843,6 +1001,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  LONG_LINES,
   THROUGHPUT_FILES,
   allRecords,
   check,

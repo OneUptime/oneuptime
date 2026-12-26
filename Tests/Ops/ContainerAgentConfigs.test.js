@@ -225,6 +225,13 @@ describe.each(AGENTS)("%s: every receiver has a source", (agent) => {
       enabled: true,
       num_consumers: 4,
       queue_size: 512,
+      // Only splits what is larger: with no smallest size, nothing waits.
+      batch: {
+        flush_timeout: "1s",
+        min_size: 0,
+        max_size: 32 * 1024 * 1024,
+        sizer: "bytes",
+      },
     });
     expect(config.exporters.otlphttp.retry_on_failure).toEqual({
       enabled: true,

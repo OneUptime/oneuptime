@@ -1,0 +1,57 @@
+# What a container writes as one line is one log in OneUptime. A container
+# runtime writes a long line into its log file in parts, and the lines of stdout
+# and stderr in the order in which they came: the agent puts each stream's parts
+# together, then its stack traces, and reads the level after that. That the real
+# collector does so is shown by Tests/Ops/agent-log-severity-behaviour.sh.
+suite: a long line of a pod is one log
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/configmap-daemonset.yaml
+set:
+  clusterName: prod-us
+tests:
+  - it: puts a long line together, then a stack trace, and reads the level after that
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'id: extract-metadata-from-filepath\n(?:[^\n]*\n)*?      - type: add\n        id: name-entry-source\n(?:[^\n]*\n)*?        id: join-long-line\n(?:[^\n]*\n)*?        id: trim-line-end\n(?:[^\n]*\n)*?        id: recombine-multiline\n(?:[^\n]*\n)*?        id: remove-entry-source\n(?:[^\n]*\n)*?        id: severity-router\n'
+
+  - it: joins the parts the runtime marked P with nothing between them, not even a space that a part ended in
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n    preserve_trailing_whitespaces: true\n    operators:\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'id: join-long-line\n        combine_field: body\n        combine_with: ""\n        is_last_entry: ''attributes\.logtag != "P"''\n        source_identifier: attributes\.entry_source\n'
+
+  - it: puts the lines of a container's two streams together each on its own
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'id: name-entry-source\n        field: attributes\.entry_source\n        value: ''EXPR\(attributes\["log\.file\.path"\] \+ attributes\.stream\)''\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'id: recombine-multiline\n(?:        [a-z][^\n]*\n)*        source_identifier: attributes\.entry_source\n'
+
+  - it: sends many long lines at once in requests no larger than OneUptime takes
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n    sending_queue:\n(?:      [^\n]*\n)*?      batch:\n        flush_timeout: 1s\n        min_size: 0\n        max_size: 33554432\n        sizer: bytes\n'
+
+  - it: leaves that setting out on a collector that does not know it
+    set:
+      image.tag: 0.96.0
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n    sending_queue:\n      enabled: true\n      num_consumers: 5\n      queue_size: 256\n    retry_on_failure:\n'
+
+  - it: marks a part in the log of a node with Docker as containerd does
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'id: mark-docker-part\n        if: ''not \(attributes\.log endsWith "\\n"\) and len\(attributes\.log\) >= 4096''\n        field: attributes\.logtag\n        value: P\n        output: extract-metadata-from-filepath\n'

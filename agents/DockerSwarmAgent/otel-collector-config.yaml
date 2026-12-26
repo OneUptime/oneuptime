@@ -91,14 +91,40 @@ receivers:
       - type: move
         from: attributes.stream
         to: attributes["log.iostream"]
+      # A container writes to stdout and stderr at once, so the lines of each are
+      # put together on their own. This says which of the two a line is of, and
+      # max_sources is twice its default for it.
+      - type: add
+        id: name-entry-source
+        field: attributes.entry_source
+        value: 'EXPR(attributes["log.file.path"] + attributes["log.iostream"])'
+      # Docker writes a line longer than 16 KB in parts, and only the last part
+      # ends in a line break. They are put together first, so that one line is
+      # one log with the level it names (issue #20568). A short text without a
+      # line break is no part: a program wrote it last, before it ended.
+      - type: recombine
+        id: join-long-line
+        combine_field: body
+        combine_with: ""
+        is_last_entry: 'body endsWith "\n" or len(body) < 4096'
+        source_identifier: attributes.entry_source
+        max_sources: 2000
+        force_flush_period: 5s
+        max_log_size: 1048576
+      # A stack trace is one log too. Each of its lines still ends in the line
+      # break Docker keeps, so none is put between them.
       - type: recombine
         id: recombine-multiline
         combine_field: body
-        combine_with: "\n"
+        combine_with: ""
         is_first_entry: 'body matches "^[^\\s\\}\\)\\]]"'
-        source_identifier: attributes["log.file.path"]
+        source_identifier: attributes.entry_source
+        max_sources: 2000
         force_flush_period: 5s
         max_log_size: 1048576
+      - type: remove
+        id: remove-entry-source
+        field: attributes.entry_source
       # Operators of your own (issue #11225), for a format the readers below
       # do not know: up to five, each one stanza operator, as JSON, in
       # ONEUPTIME_LOG_OPERATOR_1 to ONEUPTIME_LOG_OPERATOR_5. They run on
@@ -730,6 +756,14 @@ exporters:
       enabled: true
       num_consumers: 4
       queue_size: 512
+      # OneUptime takes a request of up to 64 MB. What the batch processor put
+      # together leaves in several requests when it is larger, as many long
+      # lines at once can be; anything smaller leaves at once, as it is.
+      batch:
+        flush_timeout: 1s
+        min_size: 0
+        max_size: 33554432
+        sizer: bytes
 
 service:
   pipelines:
