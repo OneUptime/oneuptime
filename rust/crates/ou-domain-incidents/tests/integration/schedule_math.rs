@@ -2553,3 +2553,39 @@ fn a_turn_of_active_hours_is_kept_between_its_windows_and_ends_with_its_last() -
     ));
     Ok(())
 }
+
+/// The Node.js server began a turn one second after its hand-off: the turn it kept is the same one
+/// for this server, so an upgrade between two windows of a turn tells nobody that they are on call
+/// again, nor that their shift ended.
+#[test]
+fn a_turn_kept_by_the_nodejs_server_goes_on_after_the_upgrade() {
+    let monday = 1_797_930_000_000_i64;
+    let of = |person: &str, begun_ms: i64| format!("{person}||layer|{begun_ms}");
+    let kept = of("ana", monday + 1_000);
+    let ours = of("ana", monday);
+    assert!(is_turn_resuming(None, Some(&kept), Some(&ours)));
+    assert!(is_turn_pausing(Some("ana"), Some(&kept), None, Some(&ours)));
+    // Between the windows it is kept on, by this server's own key from now on.
+    assert_eq!(
+        roster_turn_key(Some(&kept), None, Some(&ours)).as_deref(),
+        Some(ours.as_str())
+    );
+
+    // Another turn of the same person, another person's, or a key that names none is another turn.
+    let week = 7 * 24 * 3_600_000;
+    for other in [
+        of("ana", monday + week),
+        of("bob", monday),
+        "ana".to_owned(),
+    ] {
+        assert!(
+            !is_turn_resuming(None, Some(&kept), Some(&other)),
+            "{other}"
+        );
+        assert!(
+            !is_turn_pausing(Some("ana"), Some(&kept), None, Some(&other)),
+            "{other}"
+        );
+        assert_eq!(roster_turn_key(Some(&kept), None, Some(&other)), None);
+    }
+}
