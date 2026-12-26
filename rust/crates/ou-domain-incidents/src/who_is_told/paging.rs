@@ -5,12 +5,12 @@
 //! severity reaches each of them.
 //!
 //! What is read once per resolve is kept here, so a policy's levels and a person's rules are
-//! read once however many monitors and criteria reach them. Whether each policy pages at once,
-//! and by what a person's first notifications go out (`pagesAtOnce`, `channelsAtOnce`), are
-//! not worked out: only who an owner's Created email leaves out reads them, which a resolve for
-//! breaks only does not say.
+//! read once however many monitors and criteria reach them. Whether each policy pages at once
+//! (`pagesAtOnce`) is worked out only when it is asked for ([`Paging::telling_when`]): a card says
+//! it, and no break does.
 
 use super::context::{ProjectContext, ServerSettings};
+use super::episodes::EpisodeRule;
 use super::levels::{
     later_levels_of, read_escalation_rules, read_first_level, EscalationRuleRow, FirstLevel,
     LaterLevel, Level, LevelReader,
@@ -22,11 +22,13 @@ use super::people::{
     allows_unverified_admin_phones, page_rule_type, read_fallback_channels, read_person_preview,
     readiness_methods, FallbackChannels, PageOf, PersonPreview, ReadinessMethods,
 };
+use super::record_rules::RecordRule;
 use crate::readiness::{self, PersonReadiness};
-use crate::state::{DomainError, IncidentsDomainState};
+use crate::state::{DomainError, IncidentsDomainState, OnCallRuleKind, OnCallRuleWhenToPage};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// An on-call rule that matched what opens and runs policies (`PagingRule`): of incidents,
@@ -40,6 +42,40 @@ pub struct PagingRule {
     /// The policies it runs, by id, in its order.
     pub policy_ids: Vec<String>,
 }
+
+impl From<&RecordRule> for PagingRule {
+    fn from(rule: &RecordRule) -> Self {
+        Self {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            policy_ids: rule.policy_ids.clone(),
+        }
+    }
+}
+
+impl From<&EpisodeRule> for PagingRule {
+    fn from(rule: &EpisodeRule) -> Self {
+        Self {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            policy_ids: rule.policy_ids.clone(),
+        }
+    }
+}
+
+/// What has a policy run for what opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RunBy {
+    /// The criteria names it.
+    is_named_by_criteria: bool,
+    /// The on-call rules that add it, by id.
+    rule_ids: Vec<String>,
+    /// Whether it pages as what opens is created, rather than when the rules that hold it let it.
+    pages_at_once: bool,
+}
+
+/// The on-call rules of one kind of page that start their policies now, by lower-cased id.
+type RulesPagingNow = Arc<HashSet<String>>;
 
 /// What a page runs (`ResolvedPaging`): the matched rules, and its policies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,6 +92,7 @@ pub struct Paging<'a> {
     state: &'a IncidentsDomainState,
     context: &'a ProjectContext,
     now: DateTime<Utc>,
+    tells_when: bool,
     levels: LevelReader<'a>,
     allow_unverified_admin_phones: Option<bool>,
     server: ServerSettings,
@@ -66,6 +103,7 @@ pub struct Paging<'a> {
     previews: HashMap<String, PersonPreview>,
     readiness: HashMap<String, ReadinessMethods>,
     fallback_channels: HashMap<String, FallbackChannels>,
+    rules_paging_now: Vec<(OnCallRuleKind, RulesPagingNow)>,
 }
 
 impl std::fmt::Debug for Paging<'_> {
@@ -91,6 +129,7 @@ impl<'a> Paging<'a> {
             state,
             context,
             now,
+            tells_when: false,
             levels: LevelReader::new(pool, state, context.project_id, now),
             allow_unverified_admin_phones: None,
             server: server.clone(),
@@ -101,7 +140,63 @@ impl<'a> Paging<'a> {
             previews: HashMap::new(),
             readiness: HashMap::new(),
             fallback_channels: HashMap::new(),
+            rules_paging_now: Vec::new(),
         }
+    }
+
+    /// Also works out whether each policy pages as what opens is created (`pagesAtOnce`).
+    pub fn telling_when(mut self) -> Self {
+        self.tells_when = true;
+        self
+    }
+
+    /// The on-call rules for this kind of page that start their policies now
+    /// (`OnCallRulePagingHoldUtil.isPagingNow`), as the engine that runs them holds them, read
+    /// once. One set to page after OneUptime AI never does: whether AI may answer first is known
+    /// only once the record is there. None when nobody asks when a policy pages.
+    async fn rules_paging_now(
+        &mut self,
+        kind: RecordKind,
+        is_episode: bool,
+    ) -> Result<RulesPagingNow, DomainError> {
+        if !self.tells_when {
+            return Ok(RulesPagingNow::default());
+        }
+        let rule_kind = match (kind, is_episode) {
+            (RecordKind::Incident, false) => OnCallRuleKind::Incident,
+            (RecordKind::Alert, false) => OnCallRuleKind::Alert,
+            (RecordKind::Incident, true) => OnCallRuleKind::IncidentEpisode,
+            (RecordKind::Alert, true) => OnCallRuleKind::AlertEpisode,
+        };
+        if let Some((_, known)) = self
+            .rules_paging_now
+            .iter()
+            .find(|(known, _)| *known == rule_kind)
+        {
+            return Ok(Arc::clone(known));
+        }
+        let rules = self
+            .state
+            .oncall_store
+            .list_on_call_rules(&self.context.project_id.to_string(), rule_kind)
+            .await?;
+        let mut paging_now = HashSet::new();
+        for rule in rules.iter().filter(|rule| rule.is_enabled) {
+            let holds = rule.when_to_page == OnCallRuleWhenToPage::AfterOneUptimeAi
+                || self
+                    .state
+                    .escalation_engine
+                    .compute_rule_paging_hold(rule, self.now)
+                    .await?
+                    .is_some();
+            if !holds {
+                paging_now.insert(rule.id.to_lowercase());
+            }
+        }
+        let paging_now = Arc::new(paging_now);
+        self.rules_paging_now
+            .push((rule_kind, Arc::clone(&paging_now)));
+        Ok(paging_now)
     }
 
     /// Keeps what a person's Readiness says of their methods (`keepReadiness`): the project's
@@ -179,38 +274,28 @@ impl<'a> Paging<'a> {
         Ok(level)
     }
 
-    /// A policy's levels after the first, read once (`readLaterLevels`): none, said in the log,
-    /// when they cannot be read.
-    async fn later_levels(&mut self, policy_id: &str) -> Vec<LaterLevel> {
+    /// A policy's levels after the first, read once (`readLaterLevels`).
+    async fn later_levels(&mut self, policy_id: &str) -> Result<Vec<LaterLevel>, DomainError> {
         if let Some(known) = self.later_levels.get(policy_id) {
-            return known.clone();
+            return Ok(known.clone());
         }
-        let read: Result<Vec<LaterLevel>, DomainError> = async {
-            let policy = Uuid::parse_str(policy_id)
-                .map_err(|error| DomainError::Internal(error.to_string()))?;
+        let mut levels = Vec::new();
+        if let Ok(policy) = Uuid::parse_str(policy_id) {
             let rules = self.escalation_rules(policy).await?;
-            let mut levels = Vec::new();
-            for (rule_id, order) in later_levels_of(&rules) {
-                let Ok(rule) = Uuid::parse_str(&rule_id) else {
+            for later in later_levels_of(&rules) {
+                let Ok(rule) = Uuid::parse_str(&later.id) else {
                     continue;
                 };
                 levels.push(LaterLevel {
-                    order,
-                    level: self.levels.read_level(policy, rule).await?,
+                    order: later.order,
+                    escalate_after_in_minutes: later.escalate_after_in_minutes,
+                    level: self.levels.read_level(policy, rule, later.order).await?,
                 });
             }
-            Ok(levels)
         }
-        .await;
-        let levels = read.unwrap_or_else(|error| {
-            tracing::debug!(
-                "WhoIsTold: could not read later escalation levels for policy {policy_id}: {error}"
-            );
-            Vec::new()
-        });
         self.later_levels
             .insert(policy_id.to_string(), levels.clone());
-        levels
+        Ok(levels)
     }
 
     /// How a page of `kind` and severity reaches one person (`resolvePerson`): by their rules
@@ -299,7 +384,9 @@ impl<'a> Paging<'a> {
         let person = Person {
             user_id: user_id.to_string(),
             name: preview.user_name.clone(),
+            reached_through: None,
             channels: reach.channels,
+            channels_at_once: reach.channels_at_once,
             is_fallback: reach.is_fallback,
             is_reachable: reach.is_reachable,
             problem: reach.problem,
@@ -308,7 +395,7 @@ impl<'a> Paging<'a> {
         Ok(person)
     }
 
-    /// Who one level reaches, person by person.
+    /// Who one level reaches, person by person, each with what brings the page to them.
     async fn people_of(
         &mut self,
         level: &Level,
@@ -316,26 +403,33 @@ impl<'a> Paging<'a> {
         severity: Uuid,
         is_episode: bool,
     ) -> Result<Vec<Person>, DomainError> {
-        self.read_readiness(&level.targets).await?;
+        let user_ids: Vec<String> = level
+            .targets
+            .iter()
+            .map(|target| target.user_id.clone())
+            .collect();
+        self.read_readiness(&user_ids).await?;
         let mut people = Vec::with_capacity(level.targets.len());
         for target in &level.targets {
-            people.push(
-                self.resolve_person(target, kind, severity, is_episode)
-                    .await?,
-            );
+            let person = self
+                .resolve_person(&target.user_id, kind, severity, is_episode)
+                .await?;
+            people.push(Person {
+                reached_through: target.reached_through.clone(),
+                ..person
+            });
         }
         Ok(people)
     }
 
     /// A policy (`resolvePolicy`): its levels, and who each reaches by a page of this severity
     /// - an episode's page by their rules for episodes (#12124).
-    pub async fn resolve_policy(
+    async fn resolve_policy(
         &mut self,
         policy_id: &str,
         kind: RecordKind,
         severity: Uuid,
-        is_named_by_criteria: bool,
-        rule_ids: Vec<String>,
+        run_by: RunBy,
         is_episode: bool,
     ) -> Result<Policy, DomainError> {
         let first = self.first_level(policy_id).await?;
@@ -347,12 +441,13 @@ impl<'a> Paging<'a> {
         };
         let mut later_levels = Vec::new();
         if first.level_count > 1 {
-            for later in self.later_levels(policy_id).await {
+            for later in self.later_levels(policy_id).await? {
                 let people = self
                     .people_of(&later.level, kind, severity, is_episode)
                     .await?;
                 later_levels.push(EscalationLevel {
                     order: later.order,
+                    escalate_after_in_minutes: later.escalate_after_in_minutes,
                     people,
                     not_paged: later.level.not_paged.clone(),
                 });
@@ -366,8 +461,9 @@ impl<'a> Paging<'a> {
                 .get(policy_id)
                 .cloned()
                 .unwrap_or_default(),
-            is_named_by_criteria,
-            rule_ids,
+            is_named_by_criteria: run_by.is_named_by_criteria,
+            rule_ids: run_by.rule_ids,
+            pages_at_once: run_by.pages_at_once,
             level_count: first.level_count,
             people,
             not_paged: if first.level_count > 0 {
@@ -383,7 +479,8 @@ impl<'a> Paging<'a> {
     /// The policies a page runs, and whom each reaches (`resolvePaging`): those named for it -
     /// by the criteria for what opens, by the grouping rule for the episode it opens - then each
     /// matched rule's, each once, and only the project's own. A policy that is gone, or another
-    /// project's, is never paged.
+    /// project's, is never paged. One that is named pages as what opens is created, and so does
+    /// one that any of its rules does not hold (`isPolicyPagedAtOnce`).
     pub async fn resolve_paging(
         &mut self,
         kind: RecordKind,
@@ -428,19 +525,26 @@ impl<'a> Paging<'a> {
                     .push(rule_id.clone());
             }
         }
+        let paging_now = if rule_ids_by_policy.is_empty() {
+            RulesPagingNow::default()
+        } else {
+            self.rules_paging_now(kind, is_episode).await?
+        };
         let mut policies = Vec::with_capacity(order.len());
         for policy_id in &order {
             let is_named = named.contains(policy_id);
+            let rule_ids = rule_ids_by_policy.remove(policy_id).unwrap_or_default();
+            let run_by = RunBy {
+                is_named_by_criteria: is_named && is_named_by_criteria,
+                pages_at_once: is_named
+                    || rule_ids
+                        .iter()
+                        .any(|id| paging_now.contains(&id.to_lowercase())),
+                rule_ids,
+            };
             policies.push(
-                self.resolve_policy(
-                    policy_id,
-                    kind,
-                    severity,
-                    is_named && is_named_by_criteria,
-                    rule_ids_by_policy.remove(policy_id).unwrap_or_default(),
-                    is_episode,
-                )
-                .await?,
+                self.resolve_policy(policy_id, kind, severity, run_by, is_episode)
+                    .await?,
             );
         }
         Ok(ResolvedPaging {
