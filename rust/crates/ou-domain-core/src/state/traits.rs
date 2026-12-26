@@ -75,16 +75,6 @@ pub trait ProjectStore: Send + Sync {
         project_id: &str,
         user_id: &str,
     ) -> Result<bool, DomainError>;
-    /// Records a `DeletedProject` snapshot when a project is deleted (#14264, #13889).
-    async fn record_deleted_project(
-        &self,
-        project: &ProjectRecord,
-        deletion_reason: Option<&str>,
-        deleted_by_user_id: Option<&str>,
-    ) -> Result<(), DomainError> {
-        let _ = (project, deletion_reason, deleted_by_user_id);
-        Ok(())
-    }
     /// Updates a local `BillingInvoice` row's status (e.g. `"void"`) after provider mutation.
     async fn update_billing_invoice_status(
         &self,
@@ -2145,9 +2135,7 @@ mod coverage_push_tests {
         let props = InteractionProps::root();
 
         let proj = ProjectRecord::new(pid, "Bare Project");
-        bare.upsert_project(proj.clone()).await?;
-        bare.record_deleted_project(&proj, Some("cleanup"), Some(uid))
-            .await?;
+        bare.upsert_project(proj).await?;
 
         let user = UserRecord::new(uid, "Bare@Example.com", "Bare User");
         bare.upsert_user(user).await?;
