@@ -8,6 +8,7 @@ import {
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
+  WhoIsToldOwnerNotReached,
   WhoIsToldOwnerProblem,
   WhoIsToldOwnersSource,
   WhoIsToldPagingState,
@@ -31,6 +32,7 @@ import {
   redactWhoIsTold,
   canWhoIsToldChannelSendNow,
   getWhoIsToldOwnersAsTold,
+  getWhoIsToldOwnersNotReached,
   isWhoIsToldLeftToEpisode,
   isWhoIsToldPersonPagedAtOnce,
 } from "../../../Types/Monitor/WhoIsTold";
@@ -3069,6 +3071,82 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
       expect(cut.ownerRules).toEqual([{ id: ownerRuleId, name: "" }]);
       expect(cut.workspaceRules).toEqual([
         { ...chatRule, name: "", channelNames: [] },
+      ]);
+    });
+
+    test("an owner no email reaches is told with the rule that names them, by the reader's right to that rule (#20122)", () => {
+      const episodeOwnerRuleId: string = "6810bbbb-0000-4000-8000-000000000016";
+      const alertOwnerRuleId: string = "6810bbbb-0000-4000-8000-000000000017";
+      const inGroupingRule: WhoIsToldOwnerNotReached = {
+        kind: WhoIsToldOwnerKind.User,
+        id: BEN,
+        name: "",
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+        rule: { id: GROUPING_RULE_ID, name: "Checkout outages" },
+      };
+      const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = {
+        kind: WhoIsToldOwnerKind.Team,
+        id: "6810cccc-0000-4000-8000-000000000018",
+        name: "Night shift",
+        problem: WhoIsToldOwnerProblem.TeamHasNobodyInProject,
+        addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+        rule: { id: episodeOwnerRuleId, name: "Owners of episodes" },
+      };
+      const ofTheAlert: WhoIsToldOwnerNotReached = {
+        ...inGroupingRule,
+        addedBy: WhoIsToldOwnerAddedBy.OwnerRule,
+        rule: { id: alertOwnerRuleId, name: "Owners of alerts" },
+      };
+      const opened: WhoIsToldEvent = grouped({
+        episode: episode({
+          owners: {
+            source: WhoIsToldOwnersSource.ProjectOwners,
+            userNames: [],
+            teamNames: [],
+            notReached: [inGroupingRule, byEpisodeOwnerRule],
+          },
+        }),
+      });
+      opened.owners = { ...opened.owners, notReached: [ofTheAlert] };
+
+      // The alert's own first, then its episode's.
+      expect(getWhoIsToldOwnersNotReached(opened)).toEqual([
+        ofTheAlert,
+        inGroupingRule,
+        byEpisodeOwnerRule,
+      ]);
+      expect(getWhoIsToldOwnersNotReached(event())).toEqual([]);
+
+      const seen: (
+        readable: Parameters<typeof redacted>[0],
+      ) => Array<WhoIsToldOwnerNotReached> = (
+        readable: Parameters<typeof redacted>[0],
+      ): Array<WhoIsToldOwnerNotReached> => {
+        return getWhoIsToldOwnersNotReached(
+          redacted(readable, opened).criteria[0]!.events[0]!,
+        );
+      };
+
+      expect(
+        seen({
+          groupingRules: [GROUPING_RULE_ID],
+          ownerRules: [episodeOwnerRuleId, alertOwnerRuleId],
+        }),
+      ).toEqual([ofTheAlert, inGroupingRule, byEpisodeOwnerRule]);
+
+      // A grouping rule's name goes by who may read grouping rules, not owner rules.
+      expect(seen({ groupingRules: [GROUPING_RULE_ID] })).toEqual([
+        { ...ofTheAlert, rule: { id: alertOwnerRuleId, name: "" } },
+        inGroupingRule,
+        { ...byEpisodeOwnerRule, rule: { id: episodeOwnerRuleId, name: "" } },
+      ]);
+      expect(
+        seen({ ownerRules: [GROUPING_RULE_ID, episodeOwnerRuleId] }),
+      ).toEqual([
+        { ...ofTheAlert, rule: { id: alertOwnerRuleId, name: "" } },
+        { ...inGroupingRule, rule: { id: GROUPING_RULE_ID, name: "" } },
+        byEpisodeOwnerRule,
       ]);
     });
   });

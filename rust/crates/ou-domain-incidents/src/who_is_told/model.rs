@@ -460,6 +460,10 @@ text_enum! {
         NetworkDevice => "NetworkDevice",
         /// An owner rule.
         OwnerRule => "OwnerRule",
+        /// The Episode Owners of the grouping rule that opens the episode.
+        GroupingRule => "GroupingRule",
+        /// An owner rule for episodes.
+        EpisodeOwnerRule => "EpisodeOwnerRule",
     }
 }
 
@@ -485,7 +489,7 @@ pub struct OwnerNotReached {
     pub problem: OwnerProblem,
     /// What named them.
     pub added_by: OwnerAddedBy,
-    /// The owner rule that adds them.
+    /// The rule that names them: an owner rule, or the grouping rule that opens the episode.
     pub rule: Option<Rule>,
     /// The network device whose owner they are.
     pub network_device_id: Option<String>,
@@ -506,6 +510,8 @@ pub struct OwnerIds {
 pub struct Episode {
     /// The policies it pages, each once.
     pub policies: Vec<Policy>,
+    /// Its owners that its Created email never reaches.
+    pub owners_not_reached: Vec<OwnerNotReached>,
 }
 
 /// The grouping rule that groups what opens into an episode (`WhoIsToldGroupingRule`).
@@ -568,14 +574,26 @@ impl Event {
         }
     }
 
+    /// The episode a grouping rule opens for it.
+    fn episode(&self) -> Option<&Episode> {
+        self.grouping_rule.as_ref()?.episode.as_ref()
+    }
+
     /// The policies the episode a grouping rule opens for it pages
     /// (`getWhoIsToldEpisodePolicies`).
     pub fn episode_policies(&self) -> &[Policy] {
-        self.grouping_rule
-            .as_ref()
-            .and_then(|rule| rule.episode.as_ref())
+        self.episode()
             .map(|episode| episode.policies.as_slice())
             .unwrap_or_default()
+    }
+
+    /// The owners that no Created email reaches: its own, then those of the episode a grouping
+    /// rule opens for it (`getWhoIsToldOwnersNotReached`).
+    pub fn all_owners_not_reached(&self) -> impl Iterator<Item = &OwnerNotReached> {
+        let of_episode = self.episode().into_iter();
+        self.owners_not_reached
+            .iter()
+            .chain(of_episode.flat_map(|episode| &episode.owners_not_reached))
     }
 
     /// Every policy it runs: its own, then its episode's (`getWhoIsToldPagedPolicies`).
@@ -1968,6 +1986,7 @@ mod tests {
                 id: "group".to_string(),
                 episode: Some(Episode {
                     policies: episode_policies,
+                    ..Episode::default()
                 }),
                 ..rule
             }),

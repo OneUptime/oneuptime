@@ -3,12 +3,13 @@
 //! project; and whom a monitor that is not saved yet would tell.
 
 use crate::on_call_world::{
-    policies_json, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
+    policies_json, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, FAY,
     PROJECT,
 };
 use crate::who_is_told_pg::{add_monitor, object_id};
 use crate::who_is_told_readers_pg::{opens, Site, PREVIEW, START};
 use axum::http::{Method, StatusCode};
+use ou_domain_incidents::who_is_told::for_model::describe_for_model;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -65,6 +66,29 @@ async fn add_rule(
     asks["name"] = json!(name);
     asks["isEnabled"] = json!(true);
     world.create_row(table, asks).await
+}
+
+/// Names `owners`, each a "User" or a "Team", in the Episode Owners of a grouping rule on `kind`.
+async fn name_episode_owners(
+    world: &OnCallWorld,
+    kind: Kind,
+    rule: Uuid,
+    owners: [(&str, Uuid); 2],
+) -> TestResult {
+    let (of, column) = (kind.table(), kind.table().to_lowercase());
+    for (owner, id) in owners {
+        let owner_column = owner.to_lowercase();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{of}GroupingRuleEpisodeOwner{owner}"
+                   ("{column}GroupingRuleId", "{owner_column}Id")
+               VALUES ($1, $2)"#
+        )))
+        .bind(rule)
+        .bind(id)
+        .execute(&world.pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// A criteria as the Dashboard saves it: the status it sets, and what it opens.
@@ -853,7 +877,7 @@ async fn the_card_says_whom_an_episode_emails_and_which_chats_post_it() -> TestR
         ),
         (Kind::Alert, shop.groups_alerts, "/criteria/1/events/0"),
     ] {
-        let (of, column) = (kind.table(), kind.table().to_lowercase());
+        let of = kind.table();
         world
             .change(
                 &format!("{of}GroupingRule"),
@@ -861,18 +885,8 @@ async fn the_card_says_whom_an_episode_emails_and_which_chats_post_it() -> TestR
                 json!({ "episodeTitleTemplate": "Trouble with {{monitorName}}" }),
             )
             .await?;
-        for (owners, owner_column, owner) in [("User", "userId", BOB), ("Team", "teamId", support)]
-        {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO "{of}GroupingRuleEpisodeOwner{owners}"
-                       ("{column}GroupingRuleId", "{owner_column}")
-                   VALUES ($1, $2)"#
-            )))
-            .bind(grouping)
-            .bind(owner)
-            .execute(&world.pool)
-            .await?;
-        }
+        let owners = [("User", BOB), ("Team", support)];
+        name_episode_owners(world, kind, grouping, owners).await?;
         let owner_rules = format!("{of}EpisodeOwnerRule");
         let of_trouble =
             json!({ "episodeTitlePattern": "trouble", "ownerUsers": [{ "_id": DAN }] });
@@ -960,6 +974,161 @@ async fn the_card_says_whom_an_episode_emails_and_which_chats_post_it() -> TestR
     expected["policies"] = json!([]);
     expected["owners"] = emailed;
     assert_eq!(card.pointer(place), Some(&*expected));
+    Ok(())
+}
+
+/// Each owner of an episode whom no email reaches is named as an incident's or an alert's is: why,
+/// and the rule that names them, which is the grouping rule or an owner rule for episodes. A rule
+/// that the reader may not read keeps its place without its name. Setup Health and the words for
+/// OneUptime AI say the same.
+#[tokio::test]
+async fn an_episode_s_owners_whom_no_email_reaches_are_named_with_the_rules_that_name_them(
+) -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let world = &shop.site.world;
+    let ghosts = world.team("Ghosts", &[]).await?;
+    let (elsewhere, theirs) = (Uuid::new_v4(), Uuid::new_v4());
+    run(
+        &world.pool,
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Elsewhere', 'elsewhere')"#,
+        &[elsewhere],
+    )
+    .await?;
+    run(
+        &world.pool,
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Theirs', 'theirs')"#,
+        &[theirs, elsewhere],
+    )
+    .await?;
+    let ghost = ("Ghosts", "TeamHasNobodyInProject");
+    let stranger = ("", "TeamOfAnotherProject");
+    let mut episodes = Vec::new();
+    for (kind, grouping, grouping_name, event, team, (team_name, why)) in [
+        (
+            Kind::Incident,
+            shop.groups_incidents,
+            "Incidents together",
+            "/criteria/0/events/0",
+            ghosts,
+            ghost,
+        ),
+        (
+            Kind::Alert,
+            shop.groups_alerts,
+            "Alerts together",
+            "/criteria/1/events/0",
+            theirs,
+            stranger,
+        ),
+    ] {
+        name_episode_owners(world, kind, grouping, [("User", FAY), ("Team", team)]).await?;
+        let owner_rules = format!("{}EpisodeOwnerRule", kind.table());
+        let adds = json!({ "ownerUsers": [{ "_id": FAY }] });
+        let adds = add_rule(world, &owner_rules, "Fay's", adds).await?;
+        let groups = json!({ "id": grouping, "name": grouping_name });
+        episodes.push((
+            format!("{event}/groupingRule/episode"),
+            json!([
+                {
+                    "kind": "User", "id": FAY, "name": "", "problem": "NotInProject",
+                    "addedBy": "GroupingRule", "rule": groups
+                },
+                {
+                    "kind": "Team", "id": team, "name": team_name, "problem": why,
+                    "addedBy": "GroupingRule", "rule": groups
+                },
+                {
+                    "kind": "User", "id": FAY, "name": "", "problem": "NotInProject",
+                    "addedBy": "EpisodeOwnerRule", "rule": { "id": adds, "name": "Fay's" }
+                }
+            ]),
+        ));
+    }
+    world.leave_project(FAY).await?;
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    let card = shop.site.card(&reader, shop.monitor).await?;
+    for (place, not_reached) in &episodes {
+        let mut owners = project_owners();
+        owners["notReached"] = not_reached.clone();
+        let told = card.pointer(place).ok_or("no episode")?;
+        assert_eq!(told["owners"], owners, "{place}");
+        assert_eq!(told["ownerRules"], json!([]), "{place}");
+    }
+    let words = describe_for_model(&card);
+    for told in [
+        "    - not emailed, as no Created email can reach them: a person who is not a member of the project (named as an episode owner in grouping rule \"Incidents together\"); team \"Ghosts\", which has nobody in it who is a member of the project (named as an episode owner in grouping rule \"Incidents together\"); a person who is not a member of the project (added by episode owner rule \"Fay's\")",
+        "    - not emailed, as no Created email can reach them: a person who is not a member of the project (named as an episode owner in grouping rule \"Alerts together\"); a team of another project (named as an episode owner in grouping rule \"Alerts together\"); a person who is not a member of the project (added by episode owner rule \"Fay's\")",
+    ] {
+        assert!(words.contains(told), "{words}");
+    }
+
+    // A rule that its reader may not read.
+    let of_monitors = shop.site.with(BOB, "ReadProjectMonitor")?;
+    let card = shop.site.card(&of_monitors, shop.monitor).await?;
+    for (place, not_reached) in &episodes {
+        let mut unnamed = not_reached.clone();
+        for owner in unnamed.as_array_mut().into_iter().flatten() {
+            owner["rule"]["name"] = json!("");
+        }
+        let told = card.pointer(place).ok_or("no episode")?;
+        assert_eq!(told["owners"]["notReached"], unnamed, "{place}");
+    }
+
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    let (status, health) = shop
+        .site
+        .ask(&reader, Method::GET, "/setup-health?refresh=true", None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    let findings = health["findings"].as_array().into_iter().flatten();
+    let mut said: Vec<[&str; 3]> = findings
+        .filter(|finding| finding["check"] == json!("owner_not_emailed"))
+        .map(|finding| {
+            let words = [
+                &finding["record"]["kind"],
+                &finding["fix"],
+                &finding["sentence"],
+            ];
+            words.map(|word| word.as_str().unwrap_or_default())
+        })
+        .collect();
+    said.sort_unstable();
+    assert_eq!(
+        said,
+        [
+            [
+                "AlertEpisodeOwnerRule",
+                "AlertEpisodeOwnerRules",
+                "Episode owner rule Fay's adds someone who isn't a member of this project as an owner, so they aren't emailed."
+            ],
+            [
+                "AlertGroupingRule",
+                "AlertGroupingRules",
+                "Grouping rule Alerts together names a team of another project as an episode owner, so nobody is emailed through it."
+            ],
+            [
+                "AlertGroupingRule",
+                "AlertGroupingRules",
+                "Grouping rule Alerts together names someone who isn't a member of this project as an episode owner, so they aren't emailed."
+            ],
+            [
+                "IncidentEpisodeOwnerRule",
+                "IncidentEpisodeOwnerRules",
+                "Episode owner rule Fay's adds someone who isn't a member of this project as an owner, so they aren't emailed."
+            ],
+            [
+                "IncidentGroupingRule",
+                "IncidentGroupingRules",
+                "Grouping rule Incidents together names someone who isn't a member of this project as an episode owner, so they aren't emailed."
+            ],
+            [
+                "Team",
+                "TeamMembers",
+                "Team Ghosts has nobody in it who is a member of this project, so nobody is emailed through it."
+            ],
+        ]
+    );
     Ok(())
 }
 

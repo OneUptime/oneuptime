@@ -8,12 +8,14 @@ import {
   CUSTOM_SMTP_CONFIGS_PLACE,
   TWILIO_CONFIG_PLACE,
 } from "../NotificationMethods/OwnSendersFold";
+import { EPISODE_RULES_TAB_QUERY } from "../Rules/EpisodeRulesTabQuery";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import {
   getNumberLocale,
   withDateDisplayLanguage,
 } from "Common/Types/DateLanguage";
+import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
@@ -243,7 +245,8 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.CreateMonitor]: translationKey("Create Monitor"),
   [SetupHealthFix.IncidentOnCallRules]: translationKey("Set Up Paging"),
   [SetupHealthFix.AlertOnCallRules]: translationKey("Set Up Paging"),
-  [SetupHealthFix.AlertGroupingRules]: translationKey("Open Grouping Rules"),
+  [SetupHealthFix.IncidentGroupingRules]: OWNER_FIX_WORDS.groupingRules,
+  [SetupHealthFix.AlertGroupingRules]: OWNER_FIX_WORDS.groupingRules,
   [SetupHealthFix.OnCallGuidedSetup]: translationKey("Set Up Paging"),
   [SetupHealthFix.OnCallPolicy]: translationKey("Open On-Call Policy"),
   [SetupHealthFix.OnCallSchedule]: translationKey("Open On-Call Schedule"),
@@ -277,6 +280,8 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.NetworkDeviceOwners]: OWNER_FIX_WORDS.networkDevice,
   [SetupHealthFix.IncidentOwnerRules]: OWNER_FIX_WORDS.ownerRules,
   [SetupHealthFix.AlertOwnerRules]: OWNER_FIX_WORDS.ownerRules,
+  [SetupHealthFix.IncidentEpisodeOwnerRules]: OWNER_FIX_WORDS.ownerRules,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: OWNER_FIX_WORDS.ownerRules,
   // Fleet runtimes and connections (#11670).
   [SetupHealthFix.ProbeOverview]: translationKey("Open Probe"),
   [SetupHealthFix.RunnerOverview]: translationKey("Open Runner"),
@@ -309,6 +314,8 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.IncidentOnCallRules]:
     PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES,
   [SetupHealthFix.AlertOnCallRules]: PageMap.ALERTS_SETTINGS_ON_CALL_RULES,
+  [SetupHealthFix.IncidentGroupingRules]:
+    PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
   [SetupHealthFix.AlertGroupingRules]: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
   [SetupHealthFix.OnCallGuidedSetup]: PageMap.ON_CALL_DUTY_GUIDED_SETUP,
   [SetupHealthFix.OnCallPolicy]: PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION,
@@ -333,6 +340,9 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.NetworkDeviceOwners]: PageMap.NETWORK_DEVICE_VIEW_OWNERS,
   [SetupHealthFix.IncidentOwnerRules]: PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
   [SetupHealthFix.AlertOwnerRules]: PageMap.ALERTS_SETTINGS_OWNER_RULES,
+  [SetupHealthFix.IncidentEpisodeOwnerRules]:
+    PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: PageMap.ALERTS_SETTINGS_OWNER_RULES,
   // Fleet runtimes and connections (#11670).
   [SetupHealthFix.ProbeOverview]: PageMap.MONITORS_SETTINGS_PROBE_VIEW,
   [SetupHealthFix.RunnerOverview]: PageMap.RUNBOOKS_RUNNER_VIEW,
@@ -360,6 +370,14 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
 const FIX_PLACES: Readonly<Partial<Record<SetupHealthFix, string>>> = {
   [SetupHealthFix.ProjectTwilioConfigs]: TWILIO_CONFIG_PLACE,
   [SetupHealthFix.ProjectSmtpConfigs]: CUSTOM_SMTP_CONFIGS_PLACE,
+};
+
+// The tab of its page a fix opens, where the page keeps two kinds of rules.
+const FIX_QUERIES: Readonly<
+  Partial<Record<SetupHealthFix, Dictionary<string>>>
+> = {
+  [SetupHealthFix.IncidentEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
@@ -415,15 +433,15 @@ export function getSetupHealthFixLink(data: {
     return null;
   }
 
-  const route: Route = RouteMap[pageMap] as Route;
   const text: string = FIX_WORDS[fix];
   const place: string | undefined = FIX_PLACES[fix];
 
-  const page: Route = data.finding.fixRecordId
-    ? RouteUtil.populateRouteParams(route, {
-        modelId: new ObjectID(data.finding.fixRecordId),
-      })
-    : RouteUtil.populateRouteParams(route);
+  const page: Route = RouteUtil.getPageRoute(pageMap, {
+    modelId: data.finding.fixRecordId
+      ? new ObjectID(data.finding.fixRecordId)
+      : undefined,
+    query: FIX_QUERIES[fix],
+  });
 
   return {
     route: place ? getRouteToPageAnchor(page, place) : page,

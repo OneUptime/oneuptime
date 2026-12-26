@@ -21,6 +21,7 @@ pub fn fix_page(fix: Fix) -> &'static str {
         Fix::CreateMonitor => "Monitors > Create Monitor",
         Fix::IncidentOnCallRules => "Incidents > Rules > On-Call Rules",
         Fix::AlertOnCallRules => "Alerts > Rules > On-Call Rules",
+        Fix::IncidentGroupingRules => "Incidents > Rules > Grouping Rules",
         Fix::AlertGroupingRules => "Alerts > Rules > Grouping Rules",
         // No menu has the guided setup: the finding's own Set Up Paging opens it.
         Fix::OnCallGuidedSetup => "the on-call guided setup, which the finding's Set Up Paging button on Setup Health opens: it makes the project's first on-call policy with the rules that page it for every new incident and alert",
@@ -63,6 +64,8 @@ pub fn fix_page(fix: Fix) -> &'static str {
         Fix::NetworkDeviceOwners => "the network device's Owners page",
         Fix::IncidentOwnerRules => "Incidents > Rules > Owner Rules",
         Fix::AlertOwnerRules => "Alerts > Rules > Owner Rules",
+        Fix::IncidentEpisodeOwnerRules => "Incidents > Rules > Owner Rules > Episode Rules",
+        Fix::AlertEpisodeOwnerRules => "Alerts > Rules > Owner Rules > Episode Rules",
         Fix::ProbeOverview => "Monitors > Settings > Custom Probes (the probe's page)",
         Fix::RunnerOverview => "Runbooks > Runners (the runner's page)",
         Fix::HostOverview => "Hosts (the host's page)",

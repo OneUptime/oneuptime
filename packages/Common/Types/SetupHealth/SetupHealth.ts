@@ -26,6 +26,7 @@ import {
   WhoIsToldResult,
   WhoIsToldServerChannel,
   getWhoIsToldBreaksForReader,
+  getWhoIsToldOwnersNotReached,
   getWhoIsToldPagedPolicies,
   hasWhoIsToldHiddenEvent,
 } from "../Monitor/WhoIsTold";
@@ -266,6 +267,14 @@ export enum SetupHealthRecordKind {
   // An owner rule that adds someone no Created email reaches (#9371).
   IncidentOwnerRule = "IncidentOwnerRule",
   AlertOwnerRule = "AlertOwnerRule",
+  /*
+   * A rule that gives an episode an owner no Created email reaches (#20122):
+   * the grouping rule that opens it, or an owner rule for episodes.
+   */
+  IncidentGroupingRule = "IncidentGroupingRule",
+  AlertGroupingRule = "AlertGroupingRule",
+  IncidentEpisodeOwnerRule = "IncidentEpisodeOwnerRule",
+  AlertEpisodeOwnerRule = "AlertEpisodeOwnerRule",
   // Fleet runtimes and connections (#11670).
   Probe = "Probe",
   Runner = "Runner",
@@ -292,6 +301,7 @@ export enum SetupHealthFix {
   CreateMonitor = "CreateMonitor",
   IncidentOnCallRules = "IncidentOnCallRules",
   AlertOnCallRules = "AlertOnCallRules",
+  IncidentGroupingRules = "IncidentGroupingRules",
   AlertGroupingRules = "AlertGroupingRules",
   // No on-call policy yet: the on-call guided setup makes the first (#7369).
   OnCallGuidedSetup = "OnCallGuidedSetup",
@@ -327,12 +337,15 @@ export enum SetupHealthFix {
   /*
    * Where an owner no Created email reaches is put right (#9371), as the
    * When this goes down card links it: a team's members, the network
-   * device's owners, the incident or alert owner rules.
+   * device's owners, the incident or alert owner rules, and those for
+   * episodes (#20122).
    */
   TeamMembers = "TeamMembers",
   NetworkDeviceOwners = "NetworkDeviceOwners",
   IncidentOwnerRules = "IncidentOwnerRules",
   AlertOwnerRules = "AlertOwnerRules",
+  IncidentEpisodeOwnerRules = "IncidentEpisodeOwnerRules",
+  AlertEpisodeOwnerRules = "AlertEpisodeOwnerRules",
   // Fleet runtimes and connections (#11670).
   ProbeOverview = "ProbeOverview",
   RunnerOverview = "RunnerOverview",
@@ -430,7 +443,10 @@ export enum SetupHealthCertificateEndingReason {
  *   - somebody who isn't a member of the project, or a team of another
  *     project, named in a monitor's criteria (Open Criteria), owning the
  *     network device a monitor watches (Open Network Device), or added by
- *     an owner rule (Open Owner Rules).
+ *     an owner rule (Open Owner Rules);
+ *   - the same of an episode's owners (#20122): named in the Episode Owners
+ *     of the grouping rule that opens it (Open Grouping Rules), or added by
+ *     an owner rule for episodes (Open Owner Rules).
  *
  * The values are kept in dismissals (getSetupHealthDismissalId), so they
  * are never renamed.
@@ -443,6 +459,10 @@ export enum SetupHealthOwnerSubject {
   NetworkDeviceTeamOfAnotherProject = "network_device_team_of_another_project",
   OwnerRuleNotInProject = "owner_rule_not_in_project",
   OwnerRuleTeamOfAnotherProject = "owner_rule_team_of_another_project",
+  GroupingRuleNotInProject = "grouping_rule_not_in_project",
+  GroupingRuleTeamOfAnotherProject = "grouping_rule_team_of_another_project",
+  EpisodeOwnerRuleNotInProject = "episode_owner_rule_not_in_project",
+  EpisodeOwnerRuleTeamOfAnotherProject = "episode_owner_rule_team_of_another_project",
 }
 
 // Which records an incident or an alert has the on-call rules of.
@@ -698,6 +718,19 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthOwnerSubject.OwnerRuleTeamOfAnotherProject]: translationKey(
       "Owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
     ),
+    [SetupHealthOwnerSubject.GroupingRuleNotInProject]: translationKey(
+      "Grouping rule {{rule}} names someone who isn't a member of this project as an episode owner, so they aren't emailed.",
+    ),
+    [SetupHealthOwnerSubject.GroupingRuleTeamOfAnotherProject]: translationKey(
+      "Grouping rule {{rule}} names a team of another project as an episode owner, so nobody is emailed through it.",
+    ),
+    [SetupHealthOwnerSubject.EpisodeOwnerRuleNotInProject]: translationKey(
+      "Episode owner rule {{rule}} adds someone who isn't a member of this project as an owner, so they aren't emailed.",
+    ),
+    [SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject]:
+      translationKey(
+        "Episode owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
+      ),
   },
   policyNotRun: translationKey(
     "On-call policy {{policy}} pages nobody: no on-call rule and no monitor runs it.",
@@ -1450,12 +1483,64 @@ function getOwnerSubject(
       return isPerson
         ? SetupHealthOwnerSubject.OwnerRuleNotInProject
         : SetupHealthOwnerSubject.OwnerRuleTeamOfAnotherProject;
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      return isPerson
+        ? SetupHealthOwnerSubject.GroupingRuleNotInProject
+        : SetupHealthOwnerSubject.GroupingRuleTeamOfAnotherProject;
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      return isPerson
+        ? SetupHealthOwnerSubject.EpisodeOwnerRuleNotInProject
+        : SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject;
     default:
       return isPerson
         ? SetupHealthOwnerSubject.CriteriaNotInProject
         : SetupHealthOwnerSubject.CriteriaTeamOfAnotherProject;
   }
 }
+
+// A rule that names owners, as a finding's record and the page that changes it.
+interface NamingRule {
+  kind: SetupHealthRecordKind;
+  fix: SetupHealthFix;
+}
+
+// The rules that name owners, for an incident or its episode, and for an alert.
+const NAMING_RULES: Readonly<
+  Partial<
+    Record<WhoIsToldOwnerAddedBy, { incident: NamingRule; alert: NamingRule }>
+  >
+> = {
+  [WhoIsToldOwnerAddedBy.OwnerRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentOwnerRule,
+      fix: SetupHealthFix.IncidentOwnerRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertOwnerRule,
+      fix: SetupHealthFix.AlertOwnerRules,
+    },
+  },
+  [WhoIsToldOwnerAddedBy.GroupingRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentGroupingRule,
+      fix: SetupHealthFix.IncidentGroupingRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertGroupingRule,
+      fix: SetupHealthFix.AlertGroupingRules,
+    },
+  },
+  [WhoIsToldOwnerAddedBy.EpisodeOwnerRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentEpisodeOwnerRule,
+      fix: SetupHealthFix.IncidentEpisodeOwnerRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertEpisodeOwnerRule,
+      fix: SetupHealthFix.AlertEpisodeOwnerRules,
+    },
+  },
+};
 
 /*
  * ONE OWNER NO CREATED EMAIL REACHES, AS A FINDING (#9371), about the
@@ -1467,12 +1552,13 @@ function getOwnerSubject(
  *   - named in a monitor's criteria, or owning the network device a
  *     monitor watches: that monitor, with its criteria or the device's
  *     owners as its fix;
- *   - added by an owner rule: the rule, with the incident's or alert's
- *     owner rules as its fix, affecting the monitors whose records it
- *     adds them to.
+ *   - named by a rule - an owner rule, or for an episode the grouping rule
+ *     that opens it or an owner rule for episodes (#20122): the rule, with
+ *     the page of its kind of rules as its fix, affecting the monitors
+ *     whose records it gives them to.
  *
  * Null for an owner the card links no page for: a device's owner with no
- * device, an owner rule's with no rule.
+ * device, a rule's with no rule.
  */
 function getOwnerNotEmailedFinding(data: {
   chain: WhoIsToldResult;
@@ -1502,28 +1588,27 @@ function getOwnerNotEmailedFinding(data: {
     });
   }
 
-  if (owner.addedBy === WhoIsToldOwnerAddedBy.OwnerRule) {
+  const namingRule: NamingRule | undefined =
+    NAMING_RULES[owner.addedBy]?.[
+      event.kind === OnCallTestPageRecordKind.Alert ? "alert" : "incident"
+    ];
+
+  if (namingRule) {
     if (!owner.rule?.id) {
       return null;
     }
-
-    const isAlert: boolean = event.kind === OnCallTestPageRecordKind.Alert;
 
     return makeSetupHealthFinding({
       check: SetupHealthCheck.OwnerNotEmailed,
       level: SetupHealthLevel.WorthFixing,
       record: {
-        kind: isAlert
-          ? SetupHealthRecordKind.AlertOwnerRule
-          : SetupHealthRecordKind.IncidentOwnerRule,
+        kind: namingRule.kind,
         id: owner.rule.id,
         name: owner.rule.name,
       },
       subject: subject,
       related: [monitor],
-      fix: isAlert
-        ? SetupHealthFix.AlertOwnerRules
-        : SetupHealthFix.IncidentOwnerRules,
+      fix: namingRule.fix,
       words: words,
       values: { rule: owner.rule.name },
     });
@@ -1560,7 +1645,7 @@ function getOwnerNotEmailedFinding(data: {
 
 /*
  * THE OWNERS NO CREATED EMAIL REACHES (#9371): every owner the chains'
- * incidents and alerts name that their Created email can't reach
+ * incidents, alerts and episodes name that their Created email can't reach
  * (WhoIsToldOwners.notReached, the card's "Owners who aren't emailed"),
  * each as a finding about what puts it right. Worth fixing, not a page
  * that won't arrive: the email still goes out, to the owners it reaches or
@@ -1575,7 +1660,7 @@ export function getOwnerNotEmailedFindings(
 
   for (const chain of facts.chains) {
     for (const event of getVisibleEvents(chain)) {
-      for (const owner of event.owners.notReached || []) {
+      for (const owner of getWhoIsToldOwnersNotReached(event)) {
         const finding: SetupHealthFinding | null = getOwnerNotEmailedFinding({
           chain: chain,
           event: event,
@@ -3795,12 +3880,16 @@ export interface SetupHealthReadable {
   // The caller may read the project's on-call policies (and so Readiness).
   canReadResponders: boolean;
   /*
-   * The teams and owner rules an owner no Created email reaches is about
-   * (#9371): none when not said.
+   * The teams and rules an owner no Created email reaches is about (#9371,
+   * #20122): none when not said.
    */
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  incidentGroupingRuleIds?: ReadonlySet<string> | undefined;
+  alertGroupingRuleIds?: ReadonlySet<string> | undefined;
+  incidentEpisodeOwnerRuleIds?: ReadonlySet<string> | undefined;
+  alertEpisodeOwnerRuleIds?: ReadonlySet<string> | undefined;
   // A project's own Twilio configs and mail servers (#12937): none when not said.
   projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
   projectSmtpConfigIds?: ReadonlySet<string> | undefined;
@@ -3873,6 +3962,14 @@ function isRecordReadable(
       return Boolean(readable.incidentOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.AlertOwnerRule:
       return Boolean(readable.alertOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.IncidentGroupingRule:
+      return Boolean(readable.incidentGroupingRuleIds?.has(record.id));
+    case SetupHealthRecordKind.AlertGroupingRule:
+      return Boolean(readable.alertGroupingRuleIds?.has(record.id));
+    case SetupHealthRecordKind.IncidentEpisodeOwnerRule:
+      return Boolean(readable.incidentEpisodeOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.AlertEpisodeOwnerRule:
+      return Boolean(readable.alertEpisodeOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.Probe:
       return Boolean(readable.probeIds?.has(record.id));
     case SetupHealthRecordKind.Runner:
