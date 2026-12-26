@@ -9,6 +9,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
 };
+use std::io;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -56,6 +57,11 @@ pub(super) async fn connect(
     let name = ServerName::try_from(host.to_string()).map_err(tls_error)?;
     let connector = TlsConnector::from(Arc::new(config));
     Ok(Box::new(connector.connect(name, server).await?))
+}
+
+/// Whether `error` is one of TLS, and not of the network.
+pub(super) fn is_of_tls(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|error| error.is::<rustls::Error>())
 }
 
 /// Checks the certificate a server shows as far as [`Check`] says.

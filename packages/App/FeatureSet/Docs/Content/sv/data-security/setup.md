@@ -187,6 +187,8 @@ Datasäkerhet provtar PostgreSQL-, MySQL- och SQL Server-databaser, och Elastics
 - **Från OneUptimes workers.** I datalagrets **Inställningar** sätter du **Anslutningssträng** till en som bara kan läsa, som `postgresql://reader:password@db.internal:5432/app`, eller `https://reader:password@search.internal:9200` för ett sökkluster. Den krypteras i vila och returneras aldrig av API:t. Ge den en användare som kan läsa och inget annat. I OneUptime Cloud når dess workers bara adresser på internet.
 - **Från en sond i ditt nätverk.** Välj sonden under **Skanna från sond**, och ange i **Anslutningsvariabel för sond** namnet på den miljövariabel på sonden som innehåller anslutningssträngen. Sonden läser datalagret inifrån ditt nätverk och skickar bara tillbaka det den hittade: anslutningssträngen når aldrig OneUptime. Se [Anpassade sonder](/docs/probe/custom-probe) för att köra en sond. En sond från en tidigare version får bara databaser: Uppdatera den så att den skannar ett sökkluster.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### Ett sökklusters anslutningssträng
 
 Elasticsearch och OpenSearch har ingen egen anslutningssträng, så OneUptime tar klustrets adress, så som curl når det, med en användare med enbart läsbehörighet i den, eller en Elasticsearch-API-nyckel efter den, skriven som `id:key` eller som det kodade värde som Elasticsearch lämnar ut:

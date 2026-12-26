@@ -187,6 +187,8 @@ Sicurezza dei dati campiona i database PostgreSQL, MySQL e SQL Server, e i clust
 - **Dai worker di OneUptime.** Nelle **Impostazioni** dell'archivio, imposta **Stringa di connessione** su una che possa solo leggere, come `postgresql://reader:password@db.internal:5432/app`, o `https://reader:password@search.internal:9200` per un cluster di ricerca. Viene cifrata a riposo e mai restituita dall'API. Assegnale un utente che possa leggere e nient'altro. Su OneUptime Cloud, i worker raggiungono solo indirizzi su Internet.
 - **Da una sonda nella tua rete.** Scegli la sonda in **Scansiona dalla sonda**, e inserisci in **Variabile di connessione della sonda** il nome della variabile d'ambiente su quella sonda che contiene la stringa di connessione. La sonda legge l'archivio dall'interno della tua rete e rimanda solo ciò che ha trovato: la stringa di connessione non raggiunge mai OneUptime. Vedi [Sonde personalizzate](/docs/probe/custom-probe) per eseguire una sonda. A una sonda di una versione precedente vengono affidati solo database: aggiornala perché scansioni un cluster di ricerca.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### La stringa di connessione di un cluster di ricerca
 
 Elasticsearch e OpenSearch non hanno una stringa di connessione propria, quindi OneUptime prende l'indirizzo del cluster, così come lo raggiunge curl, con un utente di sola lettura al suo interno, o una chiave API di Elasticsearch dopo di esso, scritta `id:key` o come il valore codificato che Elasticsearch fornisce:
