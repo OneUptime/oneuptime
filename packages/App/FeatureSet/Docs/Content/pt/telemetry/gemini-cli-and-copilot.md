@@ -70,7 +70,7 @@ Abra **Produtos → IA / LLM → Chamadas**: as chamadas aparecem sob o serviço
 Três configurações desse bloco importam mais que as outras:
 
 - `otlpProtocol: "http"`. Sem indicação, o Gemini CLI usa gRPC. Via HTTP, ele acrescenta sozinho `/v1/traces`, `/v1/metrics` e `/v1/logs` à URL base. O OneUptime também aceita gRPC na porta 443 (veja [OTLP sobre gRPC](/docs/telemetry/open-telemetry#otlp-sobre-grpc)), mas HTTP é mais simples.
-- `traces: true`. Vem desativado por padrão, e sem ele os spans do Gemini CLI não trazem nem modelo nem contagem de tokens, então nada pode ser precificado. O Gemini CLI também não envia uma métrica de custo: ative os traces para ver quanto custam as chamadas dele.
+- `traces: true`. Vem desativado por padrão, e sem ele os spans do Gemini CLI não trazem nem modelo nem contagem de tokens, então nada pode ser precificado. O Gemini CLI também não envia uma métrica de custo: ative os traces para ver quanto custam as chamadas dele. Esse custo é uma estimativa pelos preços de tabela do Google: as chamadas do Gemini CLI não dizem quantos tokens vieram do cache de prompts, que por isso contam pelo preço cheio, nem quantos foram usados no raciocínio, que ficam de fora.
 - `logPrompts: false`. Leia o aviso abaixo.
 
 > [!WARNING]

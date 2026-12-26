@@ -70,7 +70,7 @@ Gemini CLI は起動時に設定を読み込むので、再起動してプロン
 このブロックの設定のうち、特に重要なのは次の 3 つです。
 
 - `otlpProtocol: "http"`。Gemini CLI は、指定しない限り gRPC を使います。HTTP では、ベース URL に `/v1/traces`、 `/v1/metrics`、 `/v1/logs` を自分で付け加えます。OneUptime はポート 443 で gRPC も受け付けますが ( [gRPC 経由の OTLP](/docs/telemetry/open-telemetry#grpc-上の-otlp) を参照)、HTTP のほうが簡単です。
-- `traces: true`。既定ではオフで、これがないと Gemini CLI のスパンにはモデルもトークン数も載らないため、料金を算出できません。Gemini CLI はコストのメトリクスも送りません。呼び出しのコストを見るにはトレースをオンにしてください。
+- `traces: true`。既定ではオフで、これがないと Gemini CLI のスパンにはモデルもトークン数も載らないため、料金を算出できません。Gemini CLI はコストのメトリクスも送りません。呼び出しのコストを見るにはトレースをオンにしてください。このコストは Google の定価による見積もりです。Gemini CLI の呼び出しは、プロンプトキャッシュから読まれたトークンの数も思考に使われたトークンの数も伝えないため、前者は通常の単価で数えられ、後者は含まれません。
 - `logPrompts: false`。下の警告を読んでください。
 
 > [!WARNING]

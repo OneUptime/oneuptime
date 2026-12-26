@@ -70,7 +70,7 @@ Gemini CLI 在启动时读取设置，所以请重新启动它并运行一个提
 这个块中有三项设置比其他的更重要：
 
 - `otlpProtocol: "http"`。除非另行指定，Gemini CLI 使用 gRPC。通过 HTTP 时，它会自己在基础 URL 后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。OneUptime 也在 443 端口接受 gRPC（参见 [基于 gRPC 的 OTLP](/docs/telemetry/open-telemetry#基于-grpc-的-otlp)），但 HTTP 更简单。
-- `traces: true`。它默认关闭，没有它，Gemini CLI 的 span 既不带模型也不带 token 计数，就无法计价。Gemini CLI 也不发送成本指标：要看到它的调用花了多少钱，请打开追踪。
+- `traces: true`。它默认关闭，没有它，Gemini CLI 的 span 既不带模型也不带 token 计数，就无法计价。Gemini CLI 也不发送成本指标：要看到它的调用花了多少钱，请打开追踪。这个费用是按 Google 标价的估算：Gemini CLI 的调用不说明有多少 token 来自提示缓存，因此它们按全价计算，也不说明有多少 token 用于思考，因此它们不计入。
 - `logPrompts: false`。请阅读下面的警告。
 
 > [!WARNING]
