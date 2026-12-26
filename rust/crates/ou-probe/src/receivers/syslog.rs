@@ -11,7 +11,8 @@ use crate::receivers::{
     DroppedInAWindow, ForwardFailure, RateLimiter,
 };
 use crate::wire::SyslogMessage;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
+use ou_network_events::syslog::message::time_without_a_year;
 use ou_network_events::syslog::normalizer::normalize as normalize_syslog;
 use ou_network_events::syslog::vendor::SyslogParseInput;
 use ou_runtime::ShutdownSignal;
@@ -218,8 +219,7 @@ fn parse_rfc3164(
         return None;
     }
     let time = NaiveTime::parse_from_str(rest.get(7..15)?, "%H:%M:%S").ok()?;
-    let date = NaiveDate::from_ymd_opt(received_at.year(), month, day)?;
-    let timestamp = DateTime::<Utc>::from_naive_utc_and_offset(NaiveDateTime::new(date, time), Utc);
+    let timestamp = time_without_a_year(month, day, time, received_at)?;
 
     let after_ts = rest.get(15..)?.trim_start();
     let (hostname, after_host) = match after_ts.split_once(' ') {
@@ -758,6 +758,24 @@ mod tests {
 
         let got = received.lock().clone();
         assert_eq!(got.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_time_without_a_year_is_in_the_year_nearest_to_when_the_probe_received_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (written, received_at, year) in [
+            ("Dec 31 23:59:58", "2027-01-01T00:00:03Z", 2026),
+            ("Jan  1 00:01:00", "2026-12-31T23:59:30Z", 2027),
+            ("Jan  1 00:01:00", "2027-01-01T00:01:02Z", 2027),
+            ("Feb 29 23:59:59", "2028-03-01T00:00:01Z", 2028),
+        ] {
+            let line = format!("<14>{written} fw-1 app: text");
+            let read =
+                parse_syslog_line(&line, "10.0.0.1", received_at.parse()?).ok_or("not read")?;
+            let time = read.timestamp.format("%Y %b %e %H:%M:%S").to_string();
+            assert_eq!(time, format!("{year} {written}"), "{received_at}");
+        }
         Ok(())
     }
 

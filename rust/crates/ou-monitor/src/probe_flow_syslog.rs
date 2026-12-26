@@ -13,7 +13,7 @@ use crate::snmp_trap_routing::{canonicalize_ip_or_host, SenderSearch, TrapCandid
 use crate::syslog_device_matcher::{
     attribute_from_source, project_device_index, HeardBy, ProjectDeviceIndex, SyslogDeviceMatchKind,
 };
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_network_events::syslog::message::syslog_structured_data_attribute_key;
 use ou_network_events::syslog::normalizer::{
@@ -724,11 +724,8 @@ fn probe_syslog_attributes(
             put(key.to_string(), value.to_string());
         }
     }
-    if let Some(device_time) = log_time.device_time {
-        put(
-            "syslog.deviceTime".to_string(),
-            device_time.to_rfc3339_opts(SecondsFormat::Millis, true),
-        );
+    if let Some((key, device_time)) = log_time.device_time_attribute() {
+        put(key, device_time);
     }
     for key in [
         "networkDevice.id",

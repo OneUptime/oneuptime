@@ -1,4 +1,6 @@
 use super::*;
+use chrono::{NaiveDateTime, SecondsFormat, TimeDelta};
+use ou_network_events::syslog::message::parse_syslog_message_received_at;
 
 fn otlp_attribute(record: &OtlpLogRecord, key: &str) -> Option<String> {
     record
@@ -9,6 +11,15 @@ fn otlp_attribute(record: &OtlpLogRecord, key: &str) -> Option<String> {
             AnyValue::String(text) => Some(text.clone()),
             _ => None,
         })
+}
+
+fn at(time: &str) -> DateTime<Utc> {
+    time.parse().unwrap_or_default()
+}
+
+/// When the lines of these tests came in.
+fn received() -> DateTime<Utc> {
+    at("2026-12-11T22:14:20Z")
 }
 
 fn row_attribute(row: &Value, key: &str) -> Option<String> {
@@ -57,7 +68,7 @@ fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
     );
     let row = syslog_to_log_row("project-1", &msg);
     let (service, _, record) =
-        syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
+        syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, received());
     let expected = [
         ("syslog.raw", RFC5424_LINE),
         ("syslog.hostname", "mymachine.example.com"),
@@ -115,18 +126,18 @@ fn a_posted_syslog_line_takes_its_service_as_node_named_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let named = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
     let reading = SyslogReading::without_device(&named);
-    let (service, _, _) = syslog_to_otlp_record(&named, &reading, Some("billing"), 1);
+    let (service, _, _) = syslog_to_otlp_record(&named, &reading, Some("billing"), received());
     assert_eq!(service, "billing");
     let host_only = parse_syslog_message("<13>1 2026-12-11T22:14:15Z edge-router - - - link up")
         .ok_or("the line is read")?;
     let reading = SyslogReading::without_device(&host_only);
     assert_eq!(
-        syslog_to_otlp_record(&host_only, &reading, None, 1).0,
+        syslog_to_otlp_record(&host_only, &reading, None, received()).0,
         "edge-router"
     );
     let bare = parse_syslog_message("just words").ok_or("the line is read")?;
     let reading = SyslogReading::without_device(&bare);
-    let (service, _, record) = syslog_to_otlp_record(&bare, &reading, None, 1);
+    let (service, _, record) = syslog_to_otlp_record(&bare, &reading, None, received());
     assert_eq!(service, "Syslog");
     // A line with no priority says no severity: Unspecified, as Node stored it.
     assert_eq!(
@@ -192,7 +203,8 @@ fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
         "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
     ).ok_or("the line is read")?;
     let row = syslog_to_log_row("project-1", &msg);
-    let (_, _, record) = syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
+    let (_, _, record) =
+        syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, received());
     for (key, value) in [
         ("event.domain", "network"),
         ("event.name", "interface.down"),
@@ -248,13 +260,79 @@ fn an_sshd_line_names_who_failed_to_sign_in_and_from_where(
     Ok(())
 }
 
+/// The time a device wrote as `written` in `year`.
+fn device_time(year: i32, written: &str) -> DateTime<Utc> {
+    NaiveDateTime::parse_from_str(&format!("{year} {written}"), "%Y %b %e %H:%M:%S")
+        .map(|time| time.and_utc())
+        .unwrap_or_default()
+}
+
+/// A time that names no zone is believed only near the time the line came in (#18804).
+#[test]
+fn a_posted_line_is_stored_at_its_own_time_or_when_it_came_in(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let stored = |line: &str, received_at: DateTime<Utc>| {
+        let msg = parse_syslog_message_received_at(line, received_at).ok_or("not read")?;
+        let reading = SyslogReading::without_device(&msg);
+        let (_, _, record) = syslog_to_otlp_record(&msg, &reading, None, received_at);
+        let beside = otlp_attribute(&record, "syslog.deviceTime");
+        Ok::<_, &str>((record.time_unix_nano, beside))
+    };
+    let line = |written: &str| format!("<14>{written} fw-1 app: the link is down");
+    // Up to five minutes apart, also across a new year and the end of a leap day.
+    for (written, received_at, year) in [
+        ("Dec 31 23:59:58", "2027-01-01T00:00:03Z", 2026),
+        ("Jan  1 00:01:00", "2026-12-31T23:59:30Z", 2027),
+        ("Feb 29 23:58:00", "2028-03-01T00:01:00Z", 2028),
+        ("Feb  5 17:32:18", "2026-02-05T17:37:18Z", 2026),
+    ] {
+        let own = datetime_to_unix_nano(device_time(year, written));
+        let stored = stored(&line(written), at(received_at))?;
+        assert_eq!(stored, (own, None), "{written} at {received_at}");
+    }
+    // Further apart: a clock that is wrong, and local times east and west of UTC.
+    for (written, received_at, year) in [
+        ("Feb  5 17:32:18", "2026-02-05T17:37:19Z", 2026),
+        ("Jan  1 08:15:00", "2026-12-31T23:15:02Z", 2027),
+        ("Dec 31 16:00:05", "2027-01-01T00:00:06Z", 2026),
+    ] {
+        let beside = device_time(year, written).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let received_at = at(received_at);
+        let stored = stored(&line(written), received_at)?;
+        let expected = (datetime_to_unix_nano(received_at), Some(beside));
+        assert_eq!(stored, expected, "{written} at {received_at}");
+    }
+    // A time that names its zone is the line's own, however long the line was held back. A line
+    // without a time has the one it came in at.
+    let received_at = at("2027-01-03T00:00:00Z");
+    for (header, time) in [
+        ("1 2026-12-31T21:00:00+09:00", at("2026-12-31T12:00:00Z")),
+        ("1 -", received_at),
+    ] {
+        let line = format!("<14>{header} fw-1 app - - - the link is down");
+        let expected = (datetime_to_unix_nano(time), None);
+        assert_eq!(stored(&line, received_at)?, expected, "{line}");
+    }
+    // The row a listener stores says the same.
+    let ahead = Utc::now() + TimeDelta::hours(9);
+    let msg = parse_syslog_message(&line(&ahead.format("%b %e %H:%M:%S").to_string()));
+    let row = syslog_to_log_row("project-1", &msg.ok_or("not read")?);
+    let beside = ahead.format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+    assert_eq!(row_attribute(&row, "syslog.deviceTime"), Some(beside));
+    Ok(())
+}
+
 #[test]
 fn a_cef_severity_counts_only_for_a_line_without_a_priority(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
         .ok_or("the line is read")?;
-    let (_, _, record) =
-        syslog_to_otlp_record(&bare, &SyslogReading::without_device(&bare), None, 1);
+    let (_, _, record) = syslog_to_otlp_record(
+        &bare,
+        &SyslogReading::without_device(&bare),
+        None,
+        received(),
+    );
     // CEF 8 is an error (syslog 3).
     assert_eq!(record.severity_number, 17);
     assert_eq!(
@@ -285,7 +363,7 @@ fn a_cef_severity_counts_only_for_a_line_without_a_priority(
         &with_priority,
         &SyslogReading::without_device(&with_priority),
         None,
-        1,
+        received(),
     );
     assert_eq!(record.severity_number, 9);
     Ok(())

@@ -27,6 +27,7 @@ use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, PgMonitorKeys};
 use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_ingest::probe_work::{DevicePollCapabilities, PgProbeWorkStore};
+use ou_ingest::secondary;
 use ou_jobs::PgJobQueue;
 use ou_monitor::edge::EdgeKeys;
 use ou_monitor::evaluator::{
@@ -585,6 +586,64 @@ async fn a_log_monitor_on_errors_opens_an_incident_for_a_line_pushed_the_loki_wa
             .evaluate_monitor(monitor, sent + ChronoDuration::seconds(1))
             .await?;
         assert_eq!(project.incidents().await?, incidents, "{line}");
+    }
+    Ok(())
+}
+
+/// A log monitor counts a syslog message in the check after it arrived, whatever the clock of its
+/// device is set to: the message names no time zone (#18804).
+#[tokio::test]
+async fn a_log_monitor_counts_the_syslog_of_a_device_that_is_not_on_utc() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3", "MonitorLogV4"]).await?);
+    for hours in [9, -8] {
+        let project = Project::new(pool.clone()).await?;
+        let monitor = project
+            .monitor(
+                "Logs",
+                json!({ "logMonitor": { "severityTexts": ["Error"], "lastXSecondsOfLogs": 60 } }),
+                json!([{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 }]),
+            )
+            .await?;
+        let evaluator = TelemetryMonitorEvaluator::new(
+            pool.clone(),
+            clickhouse.clone(),
+            project.evaluator.clone(),
+        );
+        let (state, store, stored, _, _) = TelemetryState::in_memory();
+        store.upsert_key(TelemetryKeyPolicy::server(
+            "key",
+            project.id.to_string(),
+            "syslog-key",
+        ));
+
+        let written = Utc::now() + ChronoDuration::hours(hours);
+        let line = format!(
+            "<131>{} fw-1 app: the link is down",
+            written.format("%b %e %H:%M:%S")
+        );
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/syslog/v1/logs")
+            .header("x-oneuptime-token", "syslog-key")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "messages": [line] }).to_string()))?;
+        let app = secondary::router(state);
+        assert_eq!(answered(&app, request).await?, StatusCode::OK);
+        let row = stored
+            .rows_for_table("LogItemV3")
+            .pop()
+            .ok_or("the log is stored")?;
+        let device_time = written.format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+        assert_eq!(row["attributes"]["syslog.deviceTime"], device_time);
+        clickhouse
+            .insert_json_each_row_bytes("LogItemV3", row.to_string().as_bytes())
+            .await?;
+        evaluator
+            .evaluate_monitor(monitor, Utc::now() + ChronoDuration::seconds(1))
+            .await?;
+        assert_eq!(project.incidents().await?, 1, "{hours} hours from UTC");
     }
     Ok(())
 }
