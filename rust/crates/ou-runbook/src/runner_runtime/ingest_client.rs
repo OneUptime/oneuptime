@@ -1,7 +1,7 @@
 //! Runner ingest HTTP client, OTLP exporter, heartbeat/claim/result delivery, and backoff helpers.
 
 use super::*;
-use crate::code_agent::is_same_server_redirect;
+use crate::code_agent::{is_same_server_redirect, request_failure_text};
 use crate::governance::{redact_secrets, RunbookStepType, RunnerJobOrigin, RunnerJobResult};
 use crate::server_api::RunnerCapabilitySet;
 use axum::http::StatusCode;
@@ -195,7 +195,7 @@ fn explain_refusal(status: u16, answer: &Value, key: &str) -> String {
 
 /// A request to OneUptime that got no usable answer.
 fn ingest_error(err: reqwest::Error) -> RunnerRuntimeError {
-    RunnerRuntimeError::Ingest(err.to_string())
+    RunnerRuntimeError::Ingest(request_failure_text(&err))
 }
 
 /// Why one attempt at delivering a result failed, and how long the server
@@ -209,7 +209,7 @@ struct DeliveryFailure {
 impl DeliveryFailure {
     fn unanswered(err: reqwest::Error) -> Self {
         Self {
-            message: err.to_string(),
+            message: request_failure_text(&err),
             retry_after: None,
         }
     }
@@ -534,7 +534,7 @@ impl RunnerOtlpExporter {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| request_failure_text(&e))?;
         if !resp.status().is_success() {
             return Err(format!(
                 "OTLP metrics endpoint answered HTTP {}",
@@ -609,7 +609,7 @@ impl RunnerOtlpExporter {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| request_failure_text(&e))?;
         if !resp.status().is_success() {
             return Err(format!(
                 "OTLP traces endpoint answered HTTP {}",
@@ -638,7 +638,7 @@ impl RunnerOtlpExporter {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| request_failure_text(&e))?;
         if !resp.status().is_success() {
             return Err(format!(
                 "OTLP logs endpoint answered HTTP {}",
@@ -706,7 +706,7 @@ impl RunnerOtlpExporter {
                     .json(&payload)
                     .send()
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| request_failure_text(&e))?;
                 if !resp.status().is_success() {
                     return Err(format!(
                         "OTLP traces endpoint answered HTTP {}",
@@ -968,8 +968,7 @@ impl RunnerIngestClient {
             .send()
             .await
             .map_err(|err| KubernetesAgentRegistrationError {
-                message: err
-                    .to_string()
+                message: request_failure_text(&err)
                     .replace(ingestion_key, "[redacted ingestion key]"),
                 status: None,
                 reason: None,
@@ -1174,7 +1173,7 @@ impl RunnerIngestClient {
             .send()
             .await
             .map_err(|err| ClaimFailure {
-                message: err.to_string(),
+                message: request_failure_text(&err),
                 retry_after: None,
                 non_retryable: false,
             })?;
