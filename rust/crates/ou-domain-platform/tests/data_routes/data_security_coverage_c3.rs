@@ -1639,27 +1639,41 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
     .map_err(|e| e.to_string())?;
     assert!(matches!(nothing, PlanOutcome::Nothing(_)));
 
+    let log_issue = ScrubIssueContext {
+        project_id,
+        issue_id: issue_log,
+        check_id: SENSITIVE_DATA_IN_TELEMETRY,
+        issue_title: Some("PII in Auth Logs"),
+        data_store_id: log_store,
+        store_name: "Auth Logs",
+        store_kind: kind::TELEMETRY_LOGS,
+        store_service_id: Some(svc_id),
+        store_key: None,
+        namer: &namer,
+        llm_provider_id: "",
+        now,
+    };
+
+    // What somebody dismissed for this issue cannot be read: no rule is planned (#18860).
+    let dismissed_and_unreadable = format!(
+        r#"INSERT INTO "DataSecurityAiProposal" ("_id", "version", "projectId", "kind", "work",
+               "safety", "status", "title", "plan", "planKey", "planFingerprint", "riskScore",
+               "autonomy", "dataSecurityIssueId")
+           VALUES (gen_random_uuid(), 1, '{{project}}', 'ScrubTelemetry', 'Contain',
+               'StopsStoringData', 'Dismissed', 'Scrub', '{{"places": 1e999}}'::jsonb,
+               'dismissed', '0000000000000000', 0, 'Suggest', '{issue_log}')"#
+    );
+    platform.run(&[&dismissed_and_unreadable]).await?;
+    let unread = plan_scrub_telemetry(&deps, llm.as_ref(), &log_issue).await;
+    assert!(unread.is_err(), "{unread:?}");
+    platform
+        .run(&[r#"DELETE FROM "DataSecurityAiProposal" WHERE "planKey" = 'dismissed'"#])
+        .await?;
+
     // Plan + Apply + ContainmentNotice + Undo on Log findings
-    let planned_log = plan_scrub_telemetry(
-        &deps,
-        llm.as_ref(),
-        &ScrubIssueContext {
-            project_id,
-            issue_id: issue_log,
-            check_id: SENSITIVE_DATA_IN_TELEMETRY,
-            issue_title: Some("PII in Auth Logs"),
-            data_store_id: log_store,
-            store_name: "Auth Logs",
-            store_kind: kind::TELEMETRY_LOGS,
-            store_service_id: Some(svc_id),
-            store_key: None,
-            namer: &namer,
-            llm_provider_id: "",
-            now,
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let planned_log = plan_scrub_telemetry(&deps, llm.as_ref(), &log_issue)
+        .await
+        .map_err(|e| e.to_string())?;
     let PlanOutcome::Planned(log_changes) = planned_log else {
         return Err(format!("expected Planned for log scrub, got {planned_log:?}").into());
     };

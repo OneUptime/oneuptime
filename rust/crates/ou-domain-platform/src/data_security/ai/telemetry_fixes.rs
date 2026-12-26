@@ -569,10 +569,15 @@ pub async fn propose_telemetry_fixes_for_project(
     let category_of = if rules.is_empty() {
         HashMap::new()
     } else {
-        read_data_types(pool, project_id)
-            .await
-            .map(|(_, c)| c)
-            .unwrap_or_default()
+        match read_data_types(pool, project_id).await {
+            Ok((_, categories)) => categories,
+            Err(error) => {
+                tracing::error!(
+                    "DataSecurity AI: could not propose the telemetry fixes of project {project_id}: {error}"
+                );
+                return 0;
+            }
+        }
     };
 
     let mut opened_this_run: HashMap<Uuid, i64> = HashMap::new();
@@ -611,11 +616,18 @@ pub async fn propose_telemetry_fixes_for_project(
 
         for plan in plans {
             if let Some(repo) = plan.repository.as_ref() {
-                if find_fix_on_its_way(pool, project_id, &plan.service_id, &repo.id.to_string())
-                    .await
-                    .is_some()
+                let repository_id = repo.id.to_string();
+                match find_fix_on_its_way(pool, project_id, &plan.service_id, &repository_id).await
                 {
-                    continue;
+                    Ok(None) => {}
+                    Ok(Some(_)) => continue,
+                    Err(error) => {
+                        tracing::error!(
+                            "DataSecurity AI: could not read whether a telemetry fix of service {} is on its way: {error}",
+                            service.service_id
+                        );
+                        continue;
+                    }
                 }
             }
             let Ok(riskiest_issue_uuid) = Uuid::parse_str(&plan.riskiest_issue_id) else {
@@ -636,9 +648,16 @@ pub async fn propose_telemetry_fixes_for_project(
             };
 
             let changes_this_hour = if work.autonomy == Autonomy::WithoutAsking {
-                count_changes_without_asking_this_hour(pool, project_id, now)
-                    .await
-                    .unwrap_or(0)
+                match count_changes_without_asking_this_hour(pool, project_id, now).await {
+                    Ok(changes) => changes,
+                    Err(error) => {
+                        tracing::error!(
+                            "DataSecurity AI: could not count the changes of this hour for a telemetry fix of service {}: {error}",
+                            service.service_id
+                        );
+                        continue;
+                    }
+                }
             } else {
                 0
             };

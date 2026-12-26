@@ -7,6 +7,7 @@ mod common;
 
 mod ai_docs_types;
 mod ai_input;
+mod ai_limits_unread;
 mod ai_proposals;
 mod alert_explanation;
 mod alerts;

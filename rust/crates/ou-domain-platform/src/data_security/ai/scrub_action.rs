@@ -308,8 +308,8 @@ async fn read_taken_back_places(
     pool: &PgPool,
     project_id: Uuid,
     issue_id: Uuid,
-) -> HashSet<String> {
-    let rows: Result<Vec<Option<Value>>, sqlx::Error> = sqlx::query_scalar(
+) -> Result<HashSet<String>, sqlx::Error> {
+    let plans: Vec<Option<Value>> = sqlx::query_scalar(
         r#"SELECT "plan" FROM "DataSecurityAiProposal"
            WHERE "projectId" = $1 AND "dataSecurityIssueId" = $2
              AND "kind" = 'ScrubTelemetry'
@@ -321,19 +321,17 @@ async fn read_taken_back_places(
     .bind(project_id)
     .bind(issue_id)
     .fetch_all(pool)
-    .await;
+    .await?;
 
     let mut keys = HashSet::new();
-    if let Ok(rows) = rows {
-        for plan_val in rows.into_iter().flatten() {
-            if let Some(plan) = read_scrub_plan(Some(&plan_val)) {
-                for place in plan.places {
-                    keys.insert(place_key(&place.data_type_id, &place.location));
-                }
+    for plan in plans {
+        if let Some(plan) = read_scrub_plan(plan.as_ref()) {
+            for place in plan.places {
+                keys.insert(place_key(&place.data_type_id, &place.location));
             }
         }
     }
-    keys
+    Ok(keys)
 }
 
 /// Counts readers returned by [`find_scrub_rule_readers_with_service`] (`countReaders`).
@@ -1101,7 +1099,9 @@ pub async fn plan_scrub_telemetry(
         read_finding_service_id(ctx.store_kind, ctx.store_service_id, ctx.store_key)
             .or(ctx.store_service_id);
     let service_id_str = service_id_uuid.map(|id| id.to_string());
-    let taken_back = read_taken_back_places(&deps.pool, ctx.project_id, ctx.issue_id).await;
+    let taken_back = read_taken_back_places(&deps.pool, ctx.project_id, ctx.issue_id)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut planned: Vec<PlannedPlace> = Vec::new();
     let mut for_ai: Vec<(ScrubPlace, ScrubTarget, TelemetryFindingRow)> = Vec::new();
