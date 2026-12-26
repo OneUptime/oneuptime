@@ -32,6 +32,11 @@ export enum DataSecurityIssueFeedEventType {
   AcceptanceExpired = "AcceptanceExpired",
   AssigneeChanged = "AssigneeChanged",
   RecheckRequested = "RecheckRequested",
+  /*
+   * Its check could not tell any more, as OneUptime could not read what it
+   * needs: the issue stays as it is, and this says what could not be read.
+   */
+  CouldNotBeChecked = "CouldNotBeChecked",
   SecurityCaseOpened = "SecurityCaseOpened",
   AlertRaised = "AlertRaised",
   // The alert raised for it, resolved once the issue was no longer open.

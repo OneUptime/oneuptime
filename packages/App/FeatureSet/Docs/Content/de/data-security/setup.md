@@ -309,7 +309,7 @@ Der Scan sagt, warum: „Das Scannen von Inhalten erfordert die Inhaltsberechtig
 :::
 
 :::details Eine Prüfung meldet, dass sie es nicht sagen kann
-Eine Tatsache, die der Leser nicht lesen konnte - eine Berechtigung, die die Rolle nicht hat, eine API, die nicht eingeschaltet ist - ist unbekannt, nie geraten. Ihre Prüfung meldet, dass sie es nicht sagen kann, und ein Problem, das sie eröffnet hat, bleibt offen: Niemand darf schließen, ein Mangel sei behoben, nur weil OneUptime nicht nachsehen konnte. Die Warnhinweise beim Lesen der Konfiguration sagen, was nicht gelesen werden konnte. Führen Sie den Befehl der Verbindung erneut aus, um zu gewähren, was fehlt.
+Eine Tatsache, die der Leser nicht lesen konnte - eine Berechtigung, die die Rolle nicht hat, eine API, die nicht eingeschaltet ist - ist unbekannt, nie geraten. Ihre Prüfung meldet, dass sie es nicht sagen kann, und ein Problem, das sie eröffnet hat, bleibt offen: Niemand darf schließen, ein Mangel sei behoben, nur weil OneUptime nicht nachsehen konnte. Die Warnhinweise beim Lesen der Konfiguration sagen, was nicht gelesen werden konnte, und die **Zeitachse** des Problems ebenso. Führen Sie den Befehl der Verbindung erneut aus, um zu gewähren, was fehlt.
 :::
 
 :::details Die Exponierung eines Datenspeichers zeigt Nicht prüfbar

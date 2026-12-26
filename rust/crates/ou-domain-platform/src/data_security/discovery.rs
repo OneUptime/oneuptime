@@ -12,7 +12,8 @@
 //! overwritten. A store whose source is gone is archived with its history, never deleted, and
 //! its issues resolve with it; one found again is restored.
 
-use super::access::{sync_read_access, AccessEntry};
+use super::access::{sync_read_access, AccessEntry, FoundAccess, UnreadAccess};
+use super::cloud::note_read_in_part;
 use super::declared_stores::Declare;
 use super::feed::{write_store_event, StoreEvent};
 use super::integrations::dashboard_of;
@@ -24,6 +25,7 @@ use super::kinds::{
     traced_database_store_key, DATA_STORE_KINDS, DECLARED_KINDS, SWEEP_STORE_SOURCES,
     TELEMETRY_KINDS,
 };
+use super::posture::{access_uses_of, Fact, Posture, ACCESS};
 use super::reconciler::Reconciler;
 use super::row_changes::{changed_columns, is_seen_since};
 use crate::data_observability::watched_tables::stop_judging_tables;
@@ -932,14 +934,16 @@ pub struct CloudStoreRead {
     pub name: String,
     /// The account, subscription or project it is in.
     pub account_number: String,
-    /// Its region.
+    /// Its region; none when the read could not tell, and what is known of it stays.
     pub region: Option<String>,
-    /// Its tags or labels.
-    pub tags: Map<String, Value>,
+    /// Its tags or labels; none when the read could not tell, and what is known of them stays.
+    pub tags: Option<Map<String, Value>>,
     /// Its configuration's facts.
     pub posture: Map<String, Value>,
     /// Who can reach it.
     pub access: Vec<AccessEntry>,
+    /// What the read could not ask about who can reach it.
+    pub unread_access: UnreadAccess,
     /// Its size.
     pub size_in_bytes: Option<i64>,
     /// How many objects it holds.
@@ -960,20 +964,32 @@ fn store_of_read(
     posture
         .entry("readAt".to_string())
         .or_insert_with(|| iso(now));
+    if !read.unread_access.granted_via.is_empty() {
+        note_read_in_part(&mut posture, ACCESS);
+    }
+    for principal_type in &read.unread_access.uses_of {
+        note_read_in_part(&mut posture, &access_uses_of(principal_type));
+    }
     let mut columns = object(json!({
         "providerResourceId": cut(&read.provider_resource_id, 500),
         "cloudAccountNumber": cut(&read.account_number, 100),
-        "region": cut(read.region.as_deref().unwrap_or_default(), 100),
         "cloudConnectionId": connection_id.to_string(),
-        "cloudTags": read.tags,
         "posture": posture,
-        "environment": infer_environment(&read.name, &read.tags),
+        "environment": infer_environment(
+            &read.name,
+            read.tags.as_ref().unwrap_or(&Map::new()),
+        ),
     }));
     let mut keep = |key: &str, value: Option<Value>| {
         if let Some(value) = value {
             columns.insert(key.to_string(), value);
         }
     };
+    keep(
+        "region",
+        read.region.as_deref().map(|region| json!(cut(region, 100))),
+    );
+    keep("cloudTags", read.tags.clone().map(Value::Object));
     keep(
         "cloudAccountId",
         accounts
@@ -991,6 +1007,19 @@ fn store_of_read(
         columns,
         posture_is_full: true,
         configuration_read_at: Some(now),
+    }
+}
+
+/// Who `read` found can reach the store it became.
+fn found_access(store_id: Uuid, store: &DiscoveredStore, read: &CloudStoreRead) -> FoundAccess {
+    let posture = Posture::of(store.columns.get("posture"));
+    let is_not = |key: &str| posture.fact(key) == Fact::Is(false);
+    FoundAccess {
+        data_store_id: store_id,
+        entries: read.access.clone(),
+        unread: read.unread_access.clone(),
+        is_whole: posture.is_whole(ACCESS),
+        is_not_public: is_not("publicRead") && is_not("publicWrite"),
     }
 }
 
@@ -1028,7 +1057,7 @@ pub async fn record_cloud_reads(
         .collect();
     let keys: Vec<String> = found.keys().cloned().collect();
     let existing = read_by_key(pool, project_id, &keys).await.map_err(failed)?;
-    let mut recorded: Vec<(Uuid, Vec<AccessEntry>)> = Vec::new();
+    let mut recorded: Vec<FoundAccess> = Vec::new();
     for (key, (store, read)) in &found {
         match discovery.upsert(store, existing.get(key)).await {
             Ok(outcome) => {
@@ -1049,7 +1078,7 @@ pub async fn record_cloud_reads(
                         continue;
                     }
                 }
-                recorded.push((outcome.id, read.access.clone()));
+                recorded.push(found_access(outcome.id, store, read));
             }
             Err(error) => {
                 tracing::error!(

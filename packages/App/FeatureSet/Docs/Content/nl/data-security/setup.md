@@ -309,7 +309,7 @@ De scan zegt waarom: "Het scannen van inhoud vereist de inhoudsmachtiging van de
 :::
 
 :::details Een controle zegt dat ze het niet kan bepalen
-Een feit dat de lezer niet kon lezen - een machtiging die de rol niet heeft, een API die niet is aangezet - is onbekend, en wordt nooit geraden. De controle meldt dat ze het niet kan bepalen, en een probleem dat ze opende, blijft open: niemand mag concluderen dat een probleem is opgelost omdat OneUptime niet kon kijken. De waarschuwingen van het uitlezen van de configuratie zeggen wat niet kon worden gelezen. Voer de opdracht van de koppeling opnieuw uit om te geven wat ontbreekt.
+Een feit dat de lezer niet kon lezen - een machtiging die de rol niet heeft, een API die niet is aangezet - is onbekend, en wordt nooit geraden. De controle meldt dat ze het niet kan bepalen, en een probleem dat ze opende, blijft open: niemand mag concluderen dat een probleem is opgelost omdat OneUptime niet kon kijken. De waarschuwingen van het uitlezen van de configuratie zeggen wat niet kon worden gelezen, en de **Tijdlijn** van het probleem ook. Voer de opdracht van de koppeling opnieuw uit om te geven wat ontbreekt.
 :::
 
 :::details De blootstelling van een opslag staat op Niet te controleren

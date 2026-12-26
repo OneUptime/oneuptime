@@ -309,7 +309,7 @@ A varredura diz por quê: "A varredura de conteúdo precisa da permissão de con
 :::
 
 :::details Uma verificação diz que não consegue determinar
-Um fato que o leitor não conseguiu ler - uma permissão que a função não tem, uma API que não está ativada - é desconhecido, nunca presumido. A verificação dele informa que não consegue determinar, e um problema que ela abriu continua aberto: ninguém pode concluir que um problema foi corrigido porque o OneUptime não conseguiu olhar. Os avisos da leitura da configuração dizem o que ela não conseguiu ler. Execute o comando da conexão de novo para conceder o que falta.
+Um fato que o leitor não conseguiu ler - uma permissão que a função não tem, uma API que não está ativada - é desconhecido, nunca presumido. A verificação dele informa que não consegue determinar, e um problema que ela abriu continua aberto: ninguém pode concluir que um problema foi corrigido porque o OneUptime não conseguiu olhar. Os avisos da leitura da configuração dizem o que ela não conseguiu ler, e a **Linha do tempo** do problema também. Execute o comando da conexão de novo para conceder o que falta.
 :::
 
 :::details A exposição de um repositório indica Não verificável

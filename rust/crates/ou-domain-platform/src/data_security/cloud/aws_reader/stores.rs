@@ -3,7 +3,8 @@
 use super::*;
 use crate::data_security::access::{level, AccessEntry};
 use crate::data_security::cloud::{
-    fact_all_of, fact_any_of, principal_type, set_fact, set_string_list, unique_sorted,
+    fact_all_of, fact_any_of, found_or_unknown, principal_type, set_fact, set_string_list,
+    unique_sorted,
 };
 use crate::data_security::discovery::CloudStoreRead;
 use crate::data_security::kinds::kind;
@@ -62,6 +63,11 @@ pub(super) const CLUSTER_SNAPSHOTS: SnapshotApi = SnapshotApi {
     attributes_id_param: "DBClusterSnapshotIdentifier",
     attribute_tag: "DBClusterSnapshotAttribute",
 };
+
+/// How what a snapshot open to everyone grants is named: this, and the snapshot.
+const PUBLIC_SNAPSHOT: &str = "Public snapshot ";
+/// How what a snapshot shared with an account grants is named: this, and the snapshot.
+const SHARED_SNAPSHOT: &str = "Shared snapshot ";
 
 pub(super) struct SnapshotRead {
     pub(super) id: String,
@@ -171,7 +177,11 @@ pub(super) fn add_snapshot_access(
     if snapshot.is_public == Some(true) {
         add_access(
             store,
-            public_entry(format!("Public snapshot {}", snapshot.id), level::READ, "*"),
+            public_entry(
+                format!("{PUBLIC_SNAPSHOT}{}", snapshot.id),
+                level::READ,
+                "*",
+            ),
         );
     }
     for account in &snapshot.shared_with {
@@ -182,13 +192,20 @@ pub(super) fn add_snapshot_access(
                 principal_name: None,
                 principal_type: principal_type::ACCOUNT.to_string(),
                 access_level: level::READ.to_string(),
-                granted_via: format!("Shared snapshot {}", snapshot.id),
+                granted_via: format!("{SHARED_SNAPSHOT}{}", snapshot.id),
                 is_external: !ctx.internal.contains(account),
                 is_public: false,
                 last_used_at: None,
                 is_unused: false,
             },
         );
+    }
+    if snapshot.shares_unread.is_some() {
+        for begins in [PUBLIC_SNAPSHOT, SHARED_SNAPSHOT] {
+            store
+                .unread_access
+                .add(&[format!("{begins}{}", snapshot.id).as_str()]);
+        }
     }
 }
 
@@ -200,13 +217,25 @@ pub(super) fn apply_snapshots(
     list_action: &str,
     attributes_action: &str,
 ) {
-    let Ok(listed) = listing else {
-        set_fact(&mut store.posture, "snapshotPublic", None);
-        if let Err(unread) = listing {
+    let listed = match listing {
+        Ok(listed) => listed,
+        Err(unread) => {
+            set_fact(&mut store.posture, "snapshotPublic", None);
+            for list in ["snapshotSharedWith", "sharedSnapshotIds", SNAPSHOT_IDS_FACT] {
+                set_string_list(&mut store.posture, list, None);
+            }
+            store.unread_access.add(&[PUBLIC_SNAPSHOT, SHARED_SNAPSHOT]);
             add_store_warning(store, ctx.notes.describe(unread, list_action));
+            return;
         }
-        return;
     };
+    if !listed.complete {
+        store.unread_access.add(&[PUBLIC_SNAPSHOT, SHARED_SNAPSHOT]);
+        add_store_warning(
+            store,
+            format!("Its region has more snapshots than one read takes: the first {AWS_DATA_SECURITY_MAX_SNAPSHOTS_PER_REGION} were read."),
+        );
+    }
 
     let own: Vec<&SnapshotRead> = listed
         .snapshots
@@ -232,9 +261,11 @@ pub(super) fn apply_snapshots(
             is_public
         },
     );
-    if all_read || !external.is_empty() {
-        set_string_list(&mut store.posture, "snapshotSharedWith", Some(external));
-    }
+    set_string_list(
+        &mut store.posture,
+        "snapshotSharedWith",
+        found_or_unknown(external, all_read),
+    );
     let shared_ids: Vec<String> = own
         .iter()
         .filter(|s| {
@@ -287,9 +318,11 @@ pub(super) async fn snapshot_store(
         .collect();
 
     set_fact(&mut store.posture, "snapshotPublic", snapshot.is_public);
-    if snapshot.is_public.is_some() || !external.is_empty() {
-        set_string_list(&mut store.posture, "snapshotSharedWith", Some(external));
-    }
+    set_string_list(
+        &mut store.posture,
+        "snapshotSharedWith",
+        found_or_unknown(external, snapshot.is_public.is_some()),
+    );
     set_fact(&mut store.posture, "encryptedAtRest", snapshot.encrypted);
     let cmk = customer_key_fact(ctx, region, snapshot.encrypted, &snapshot.key_id).await;
     set_fact(&mut store.posture, "customerManagedKey", cmk);
@@ -423,7 +456,7 @@ pub(super) async fn read_rds(
                 "replicationRegions",
                 Some(other_regions(region, &replica_arns)),
             );
-            store.tags = read_xml_tag_set(&xml_field(item, "TagList"));
+            store.tags = Some(read_xml_tag_set(&xml_field(item, "TagList")));
             apply_snapshots(
                 ctx,
                 &mut store,
@@ -510,7 +543,7 @@ pub(super) async fn read_rds(
                 "replicationRegions",
                 Some(other_regions(region, &replicas)),
             );
-            store.tags = read_xml_tag_set(&xml_field(item, "TagList"));
+            store.tags = Some(read_xml_tag_set(&xml_field(item, "TagList")));
             apply_snapshots(
                 ctx,
                 &mut store,
@@ -708,6 +741,7 @@ pub(super) async fn read_dynamodb(
             Err(unread) => {
                 set_fact(&mut store.posture, "customerManagedKey", None);
                 set_fact(&mut store.posture, "deletionProtection", None);
+                set_string_list(&mut store.posture, "replicationRegions", None);
                 add_store_warning(
                     &mut store,
                     ctx.notes.describe(&unread, "dynamodb:DescribeTable"),
@@ -734,6 +768,7 @@ pub(super) async fn read_dynamodb(
             }
             Err(unread) => {
                 set_fact(&mut store.posture, "pointInTimeRecovery", None);
+                set_opt_number(&mut store.posture, "backupRetentionDays", None);
                 add_store_warning(
                     &mut store,
                     ctx.notes
@@ -836,7 +871,7 @@ pub(super) async fn read_redshift(
             Vec::new()
         };
         set_string_list(&mut store.posture, "replicationRegions", Some(repl));
-        store.tags = read_xml_tag_set(&xml_field(&item, "Tags"));
+        store.tags = Some(read_xml_tag_set(&xml_field(&item, "Tags")));
 
         match logging {
             Ok(flag) => set_fact(&mut store.posture, "accessLogging", flag),
@@ -857,6 +892,9 @@ pub(super) async fn read_redshift(
 // ---------------------------------------------------------------------
 // OpenSearch Service
 // ---------------------------------------------------------------------
+
+/// What a search domain's access policy grants is named so.
+const ACCESS_POLICY: &str = "Access policy";
 
 pub(super) fn tls_of_policy(policy: &str) -> String {
     let upper = policy.to_uppercase();
@@ -890,13 +928,29 @@ pub(super) async fn read_opensearch_domain(
         Some(region.to_string()),
     );
     let Some(status) = status else {
-        set_fact(&mut store.posture, "publicRead", None);
-        set_fact(&mut store.posture, "publicNetworkAccess", None);
-        set_fact(&mut store.posture, "encryptedAtRest", None);
-        set_fact(&mut store.posture, "encryptionInTransitEnforced", None);
-        if let Some(u) = unread {
-            add_store_warning(&mut store, ctx.notes.describe(u, "es:DescribeDomains"));
+        for fact in [
+            "publicRead",
+            "publicWrite",
+            "publicNetworkAccess",
+            "encryptedAtRest",
+            "customerManagedKey",
+            "encryptionInTransitEnforced",
+            "accessLogging",
+        ] {
+            set_fact(&mut store.posture, fact, None);
         }
+        set_string_list(&mut store.posture, "sharedWithExternal", None);
+        store
+            .posture
+            .insert("minimumTlsVersion".to_string(), Value::Null);
+        store.unread_access.add(&[ACCESS_POLICY]);
+        add_store_warning(
+            &mut store,
+            unread.map_or_else(
+                || "AWS listed the domain, but did not say how it is set up.".to_string(),
+                |unread| ctx.notes.describe(unread, "es:DescribeDomains"),
+            ),
+        );
         return store;
     };
 
@@ -953,24 +1007,26 @@ pub(super) async fn read_opensearch_domain(
             );
         }
     }
-    if policy.is_none() {
-        add_store_warning(
-            &mut store,
-            "The access policy is not JSON OneUptime can read.".to_string(),
-        );
-    }
+    set_string_list(
+        &mut store.posture,
+        "sharedWithExternal",
+        policy
+            .as_ref()
+            .map(|p| unique_sorted(external_principals(&p.grants))),
+    );
     if let Some(ref p) = policy {
-        set_string_list(
-            &mut store.posture,
-            "sharedWithExternal",
-            Some(unique_sorted(external_principals(&p.grants))),
-        );
         for grant in &p.grants {
             if grant.is_public && !reachable {
                 continue;
             }
-            add_access(&mut store, grant_entry(grant, "Access policy"));
+            add_access(&mut store, grant_entry(grant, ACCESS_POLICY));
         }
+    } else {
+        store.unread_access.add(&[ACCESS_POLICY]);
+        add_store_warning(
+            &mut store,
+            "The access policy is not JSON OneUptime can read.".to_string(),
+        );
     }
 
     set_fact(&mut store.posture, "encryptedAtRest", encrypted);
@@ -1302,7 +1358,7 @@ pub(super) async fn read_efs(
             .and_then(Value::as_object)
             .and_then(|o| json_number(o.get("Value")))
             .map(|n| n as i64);
-        store.tags = read_json_tag_set(fs.get("Tags"));
+        store.tags = Some(read_json_tag_set(fs.get("Tags")));
         stores.push(store);
     }
     Ok(stores)

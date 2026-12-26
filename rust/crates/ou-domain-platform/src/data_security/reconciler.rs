@@ -6,10 +6,10 @@
 //!
 //! - a failing check with a severity opens an issue, or updates the open one; a resolved issue
 //!   whose check fails again opens again, and so does an accepted one whose acceptance ran out;
-//! - a passing check - or one that no longer applies, or was turned off - resolves its open or
-//!   accepted issue, saying how;
-//! - a check that cannot tell leaves its issue as it is: nobody may conclude a problem is fixed
-//!   because OneUptime could not look;
+//! - a passing check resolves its open or accepted issue, saying how; one that no longer
+//!   applies, or was turned off, resolves it as no longer checked;
+//! - a check that cannot tell leaves its issue as it is, and the issue says once what could not
+//!   be read: nobody may conclude a problem is fixed because OneUptime could not look;
 //! - "Not an issue" is a person's verdict and stays.
 //!
 //! What changes is written to the issue's timeline. Unchanged issues are touched only to note
@@ -18,7 +18,7 @@
 
 use super::checks::{CheckResult, EvaluatedCheck};
 use super::feed::{
-    write_issue_line, IssueLine, GRAY_500, GREEN_500, ORANGE_500, RED_500, YELLOW_500,
+    write_issue_line, IssueLine, GRAY_500, GREEN_500, ISSUE_FEED, ORANGE_500, RED_500, YELLOW_500,
 };
 use super::issue_alerts::{settle_proposals, ClosedIssue};
 use super::opened_issues::OwedElsewhere;
@@ -32,6 +32,7 @@ use ou_db_pg::hooks::{CreateBy, UpdateBy};
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::{create_feed_item, FeedItem};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,10 @@ const MAX_ISSUES_PER_STORE: i64 = 100;
 const MAX_EVIDENCE_LENGTH: usize = 500;
 /// The most data types an issue keeps.
 const MAX_ISSUE_DATA_TYPES: usize = 50;
+/// The most lines of what could not be read that an issue's timeline repeats.
+const MAX_UNREAD_NAMED: usize = 5;
+/// The timeline's entry for an open issue whose check cannot tell any more.
+const COULD_NOT_BE_CHECKED: &str = "CouldNotBeChecked";
 
 /// What an issue's status may be (`DataSecurityIssueStatus`).
 pub mod status {
@@ -137,6 +142,8 @@ pub struct ReconcileInput<'a> {
     pub data_type_ids: &'a [String],
     /// Every check that ran on it.
     pub checks: &'a [EvaluatedCheck],
+    /// What could not be read of its configuration, in sentences (its posture's warnings).
+    pub unread: &'a [String],
     /// Its issues.
     pub existing: &'a [ExistingIssue],
     /// The telemetry checks whose data a scrub rule hides at ingest: one of them passing
@@ -258,6 +265,7 @@ impl Reconciler<'_> {
             .map(|issue| (issue.check_id.as_str(), issue))
             .collect();
         let mut evaluated_ids: HashSet<&str> = HashSet::new();
+        let mut not_checked: Vec<&ExistingIssue> = Vec::new();
         for evaluated in input.checks {
             let check_id = evaluated.check.id;
             evaluated_ids.insert(check_id);
@@ -274,9 +282,17 @@ impl Reconciler<'_> {
                             Severity::parse(&issue.severity),
                             i64::from(issue.risk_score),
                         );
+                        not_checked.push(issue);
                     }
                     Ok(())
                 }
+                (CheckResult::NotApplicable, _) => match issue {
+                    Some(issue) => {
+                        let how = resolved::NO_LONGER_CHECKED;
+                        self.resolve(input, issue, how, None, &mut output).await
+                    }
+                    None => Ok(()),
+                },
                 _ => match issue {
                     Some(issue) => self.when_passing(input, issue, &mut output).await,
                     None => Ok(()),
@@ -289,7 +305,13 @@ impl Reconciler<'_> {
                 );
             }
         }
-        // Issues of checks that no longer run on this store: off, or not applicable.
+        if let Err(error) = self.say_not_checked(input, &not_checked).await {
+            tracing::error!(
+                "DataSecurity: could not say on the issues of store {} what could not be read: {error}",
+                input.data_store_id
+            );
+        }
+        // Issues of checks that no longer run on this store: turned off, or not for its kind.
         for issue in input
             .existing
             .iter()
@@ -307,6 +329,54 @@ impl Reconciler<'_> {
             }
         }
         output
+    }
+
+    /// Tells on the timeline of each of `issues`, which are open while their checks cannot tell,
+    /// what could not be read: once, until the check sees the problem again.
+    async fn say_not_checked(
+        &self,
+        input: &ReconcileInput<'_>,
+        issues: &[&ExistingIssue],
+    ) -> Result<(), sqlx::Error> {
+        if issues.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = issues.iter().map(|issue| issue.id).collect();
+        let told: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "dataSecurityIssueId", MAX("postedAt") FROM "DataSecurityIssueFeed"
+               WHERE "dataSecurityIssueId" = ANY($1) AND "dataSecurityIssueFeedEventType" = $2
+                 AND "postedAt" IS NOT NULL AND "deletedAt" IS NULL
+               GROUP BY "dataSecurityIssueId""#,
+        )
+        .bind(&ids)
+        .bind(COULD_NOT_BE_CHECKED)
+        .fetch_all(self.pool)
+        .await?;
+        let told: HashMap<Uuid, DateTime<Utc>> = told.into_iter().collect();
+        let line = not_checked_line(input.unread);
+        for issue in issues {
+            let is_told = told
+                .get(&issue.id)
+                .is_some_and(|at| issue.last_detected_at.is_none_or(|seen| *at >= seen));
+            if is_told {
+                continue;
+            }
+            create_feed_item(
+                self.service,
+                ISSUE_FEED,
+                FeedItem {
+                    record_id: issue.id.to_string(),
+                    project_id: input.project_id.to_string(),
+                    event_type: COULD_NOT_BE_CHECKED.to_string(),
+                    feed_info_in_markdown: line.as_str().to_string(),
+                    display_color: Some(YELLOW_500.to_string()),
+                    posted_at: Some(input.now.to_rfc3339()),
+                    ..FeedItem::default()
+                },
+            )
+            .await;
+        }
+        Ok(())
     }
 
     async fn update(&self, issue_id: Uuid, data: Value) -> Result<(), String> {
@@ -568,9 +638,9 @@ impl Reconciler<'_> {
             .map_err(|error| error.to_string())
     }
 
-    /// A passing check, or one that no longer applies: an open or accepted issue resolves,
-    /// saying how. A leak that came back after a verified fix is the exception: it opens again
-    /// even while a scrub rule hides it, and a rule hiding it never closes it.
+    /// A passing check: an open or accepted issue resolves, saying how. A leak that came back
+    /// after a verified fix is the exception: it opens again even while a scrub rule hides it,
+    /// and a rule hiding it never closes it.
     async fn when_passing(
         &self,
         input: &ReconcileInput<'_>,
@@ -817,6 +887,24 @@ fn resolved_entry(
             plain("Resolved: the check passes now."),
         ),
     }
+}
+
+/// What the timeline says of an open issue whose check cannot tell any more: `unread` is what
+/// could not be read of its store, in sentences.
+fn not_checked_line(unread: &[String]) -> MarkdownText {
+    const STAYS: &str = "OneUptime could not check this again, so the issue stays as it is. ";
+    if unread.is_empty() {
+        let line = format!("{STAYS}What its check needs could not be read.");
+        return FeedMarkdown::template(&[&line], &[]);
+    }
+    let named = unread[..unread.len().min(MAX_UNREAD_NAMED)].join(" ");
+    let more = unread.len().saturating_sub(MAX_UNREAD_NAMED);
+    let rest = if more > 0 {
+        format!(" The store's configuration names {more} more.")
+    } else {
+        String::new()
+    };
+    FeedMarkdown::template(&[STAYS, &rest], &[MarkdownArg::Text(&named)])
 }
 
 /// `getReopenedLine`: what the timeline says of a resolved issue whose check failed again.

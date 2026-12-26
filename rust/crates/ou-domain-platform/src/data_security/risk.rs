@@ -335,6 +335,13 @@ pub fn rule_covers_store(rule: &ResidencyRule, store: &ResidencyStore) -> bool {
                 .any(|country| rule.subject_countries.contains(country)))
 }
 
+/// Whether a residency rule of `rules` covers `store`, so that it matters where its data is.
+pub fn is_residency_judged(rules: &[ResidencyRule], store: &ResidencyStore) -> bool {
+    rules
+        .iter()
+        .any(|rule| !rule.allowed_regions.is_empty() && rule_covers_store(rule, store))
+}
+
 /// `getResidencyViolations`.
 pub fn residency_violations(
     rules: &[ResidencyRule],

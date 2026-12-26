@@ -4,8 +4,8 @@ use super::posture::*;
 use super::*;
 use crate::data_security::access::{level, AccessEntry};
 use crate::data_security::cloud::{
-    add_posture_warning, principal_type, set_fact, set_string_list, unique_in_order,
-    CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS,
+    add_posture_warning, found_or_unknown, keep_entries, principal_type, set_fact, set_string_list,
+    unique_in_order, CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS,
 };
 use chrono::SecondsFormat;
 use futures::stream::{self, StreamExt};
@@ -22,6 +22,13 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+
+// How what grants access to a store begins to be named ([`AccessEntry::granted_via`]).
+const ANONYMOUS_ACCESS: &str = "Anonymous access: ";
+const ROLE_ASSIGNMENT: &str = "Role assignment: ";
+const COSMOS_DATA_ROLE: &str = "Cosmos DB data role: ";
+const ENTRA_ADMIN: &str = "Microsoft Entra admin ";
+const SQL_ADMIN_LOGIN: &str = "SQL administrator login ";
 
 fn collect_external_network_shares(draft: &AzureStoreDraft, ours: &HashSet<String>) -> Vec<String> {
     let mut external: Vec<String> = Vec::new();
@@ -93,16 +100,20 @@ fn apply_storage_public_containers(draft: &mut AzureStoreDraft, entries: &mut Ve
         == Some(true);
     if is_file_storage(&draft.row) || blocked {
         set_fact(&mut draft.read.posture, "publicRead", Some(false));
-    } else if let Some(Some(ref containers)) = draft.containers {
+    } else if let Some(ref containers) = draft.containers {
         let open: Vec<&AzureContainer> = containers
+            .items
             .iter()
             .filter(|c| is_public_container_access(&c.public_access))
             .collect();
         set_fact(
             &mut draft.read.posture,
             "publicRead",
-            Some(!open.is_empty()),
+            (!open.is_empty() || containers.is_whole).then_some(!open.is_empty()),
         );
+        if !containers.is_whole {
+            draft.read.unread_access.add(&[ANONYMOUS_ACCESS]);
+        }
         if !open.is_empty() {
             let named: Vec<String> = open
                 .iter()
@@ -129,7 +140,7 @@ fn apply_storage_public_containers(draft: &mut AzureStoreDraft, entries: &mut Ve
                     principal_type: principal_type::PUBLIC.to_string(),
                     access_level: level::READ.to_string(),
                     granted_via: format!(
-                        "Anonymous access: container {} ({})",
+                        "{ANONYMOUS_ACCESS}container {} ({})",
                         c.name, c.public_access
                     ),
                     is_external: true,
@@ -141,81 +152,94 @@ fn apply_storage_public_containers(draft: &mut AzureStoreDraft, entries: &mut Ve
         }
     } else {
         set_fact(&mut draft.read.posture, "publicRead", None);
+        draft.read.unread_access.add(&[ANONYMOUS_ACCESS]);
     }
 }
 
+/// Adds whom roles and a database's administrators let reach the store. Returns whether that
+/// could be read of everybody who may be from outside.
 fn apply_rbac_and_database_access(
     draft: &mut AzureStoreDraft,
-    assignments_by_sub: &HashMap<String, Option<Vec<AzureRoleAssignment>>>,
+    assignments_by_sub: &HashMap<String, Option<Listed<AzureRoleAssignment>>>,
     principal_types: &HashMap<String, String>,
     entries: &mut Vec<AccessEntry>,
     external: &mut Vec<String>,
-) {
+) -> bool {
+    let mut is_everybody_known = true;
     if draft.resource_type == STORAGE_TYPE || draft.resource_type == COSMOS_TYPE {
-        match assignments_by_sub.get(&draft.subscription_id.to_lowercase()) {
-            Some(Some(assignments)) => {
-                let keys_usable = draft
-                    .read
-                    .posture
-                    .get("sharedKeyAccess")
-                    .and_then(Value::as_bool)
-                    != Some(false);
-                for a in assignments {
-                    let Some(role) = azure_data_role(&a.role_id) else {
-                        continue;
-                    };
-                    if role.kind != draft.read.kind || (role.through_keys && !keys_usable) {
-                        continue;
+        let listed = assignments_by_sub
+            .get(&draft.subscription_id.to_lowercase())
+            .and_then(Option::as_ref);
+        if listed.is_none_or(|assignments| !assignments.is_whole) {
+            is_everybody_known = false;
+            draft.read.unread_access.add(&[ROLE_ASSIGNMENT]);
+            let line = match listed {
+                Some(_) => warning_of_part(ROLE_ASSIGNMENTS_API),
+                None => format!("Could not read its {}.", ROLE_ASSIGNMENTS_API.what),
+            };
+            add_posture_warning(&mut draft.read.posture, line, None);
+        }
+        if let Some(assignments) = listed {
+            let keys_usable = draft
+                .read
+                .posture
+                .get("sharedKeyAccess")
+                .and_then(Value::as_bool)
+                != Some(false);
+            for a in &assignments.items {
+                let Some(role) = azure_data_role(&a.role_id) else {
+                    continue;
+                };
+                if role.kind != draft.read.kind || (role.through_keys && !keys_usable) {
+                    continue;
+                }
+                let Some(rel) = scope_relation(&draft.id_key, &a.scope_key) else {
+                    continue;
+                };
+                let where_text = match rel {
+                    ScopeRelation::At => String::new(),
+                    ScopeRelation::Above => {
+                        format!(" (inherited from {})", describe_scope(&a.scope))
                     }
-                    let Some(rel) = scope_relation(&draft.id_key, &a.scope_key) else {
-                        continue;
-                    };
-                    let where_text = match rel {
-                        ScopeRelation::At => String::new(),
-                        ScopeRelation::Above => {
-                            format!(" (inherited from {})", describe_scope(&a.scope))
+                    ScopeRelation::Below => format!(" (on {})", describe_scope(&a.scope)),
+                };
+                let foreign = a.principal_type.eq_ignore_ascii_case("foreigngroup");
+                entries.push(AccessEntry {
+                    principal: a.principal_id.clone(),
+                    principal_name: None,
+                    principal_type: principal_type_of(&a.principal_type).to_string(),
+                    access_level: role.level.to_string(),
+                    granted_via: format!(
+                        "{ROLE_ASSIGNMENT}{}{where_text}{}",
+                        role.name,
+                        if role.through_keys {
+                            ", through the account keys"
+                        } else {
+                            ""
                         }
-                        ScopeRelation::Below => format!(" (on {})", describe_scope(&a.scope)),
-                    };
-                    let foreign = a.principal_type.eq_ignore_ascii_case("foreigngroup");
-                    entries.push(AccessEntry {
-                        principal: a.principal_id.clone(),
-                        principal_name: None,
-                        principal_type: principal_type_of(&a.principal_type).to_string(),
-                        access_level: role.level.to_string(),
-                        granted_via: format!(
-                            "Role assignment: {}{where_text}{}",
-                            role.name,
-                            if role.through_keys {
-                                ", through the account keys"
-                            } else {
-                                ""
-                            }
-                        ),
-                        is_external: foreign,
-                        is_public: false,
-                        last_used_at: None,
-                        is_unused: false,
-                    });
-                    if foreign {
-                        external.push(format!("group {} of another tenant", a.principal_id));
-                    }
+                    ),
+                    is_external: foreign,
+                    is_public: false,
+                    last_used_at: None,
+                    is_unused: false,
+                });
+                if foreign {
+                    external.push(format!("group {} of another tenant", a.principal_id));
                 }
             }
-            Some(None) => {
-                add_posture_warning(
-                    &mut draft.read.posture,
-                    format!("Could not read its {}.", ROLE_ASSIGNMENTS_API.what),
-                    None,
-                );
-            }
-            None => {}
         }
     }
 
     if draft.resource_type == COSMOS_TYPE {
-        if let Some(Some(ref cosmos_roles)) = draft.cosmos_roles {
-            for a in cosmos_roles {
+        let is_whole = draft
+            .cosmos_roles
+            .as_ref()
+            .is_some_and(|roles| roles.is_whole);
+        if has_cosmos_data_roles(&draft.row) && !is_whole {
+            draft.read.unread_access.add(&[COSMOS_DATA_ROLE]);
+        }
+        if let Some(ref cosmos_roles) = draft.cosmos_roles {
+            for a in &cosmos_roles.items {
                 let known = cosmos_data_role(&a.role_id);
                 let where_text = if a
                     .scope
@@ -236,7 +260,7 @@ fn apply_rbac_and_database_access(
                     principal_type: principal_type_of(ptype).to_string(),
                     access_level: known.map_or(level::READ, |(_, l)| l).to_string(),
                     granted_via: format!(
-                        "Cosmos DB data role: {}{where_text}",
+                        "{COSMOS_DATA_ROLE}{}{where_text}",
                         known
                             .map(|(n, _)| n.to_string())
                             .unwrap_or_else(|| format!("custom role {}", a.role_id))
@@ -279,7 +303,7 @@ fn apply_rbac_and_database_access(
                     principal_name: (!login.is_empty()).then_some(login),
                     principal_type: ptype.to_string(),
                     access_level: level::ADMIN.to_string(),
-                    granted_via: format!("Microsoft Entra admin of server {server_name}"),
+                    granted_via: format!("{ENTRA_ADMIN}of server {server_name}"),
                     is_external: foreign,
                     is_public: false,
                     last_used_at: None,
@@ -298,13 +322,19 @@ fn apply_rbac_and_database_access(
                     principal_name: Some(sql_login),
                     principal_type: principal_type::USER.to_string(),
                     access_level: level::ADMIN.to_string(),
-                    granted_via: format!("SQL administrator login of server {server_name}"),
+                    granted_via: format!("{SQL_ADMIN_LOGIN}of server {server_name}"),
                     is_external: false,
                     is_public: false,
                     last_used_at: None,
                     is_unused: false,
                 });
             }
+        } else {
+            is_everybody_known = false;
+            draft
+                .read
+                .unread_access
+                .add(&[ENTRA_ADMIN, SQL_ADMIN_LOGIN]);
         }
     }
 
@@ -326,18 +356,19 @@ fn apply_rbac_and_database_access(
             });
         }
     }
+    is_everybody_known
 }
 
 pub(super) fn compose_store(
     draft: &mut AzureStoreDraft,
-    assignments_by_sub: &HashMap<String, Option<Vec<AzureRoleAssignment>>>,
+    assignments_by_sub: &HashMap<String, Option<Listed<AzureRoleAssignment>>>,
     principal_types: &HashMap<String, String>,
     ours: &HashSet<String>,
 ) {
     let mut entries: Vec<AccessEntry> = Vec::new();
     let mut external = collect_external_network_shares(draft, ours);
     apply_storage_public_containers(draft, &mut entries);
-    apply_rbac_and_database_access(
+    let is_everybody_known = apply_rbac_and_database_access(
         draft,
         assignments_by_sub,
         principal_types,
@@ -345,26 +376,26 @@ pub(super) fn compose_store(
         &mut external,
     );
 
-    draft.read.access = keep_entries(entries);
+    draft.read.access = keep_entries(&mut draft.read.posture, entries, AccessEntry::key);
     set_string_list(
         &mut draft.read.posture,
         "sharedWithExternal",
-        Some(unique_in_order(external)),
+        found_or_unknown(unique_in_order(external), is_everybody_known),
     );
 }
 
 enum AzureDetailUpdate {
-    Containers(usize, Option<Vec<AzureContainer>>, Option<String>),
+    Containers(usize, Option<Listed<AzureContainer>>, Option<String>),
     BlobService(usize, Option<(bool, bool)>, Option<String>),
     SqlEncryption(usize, Option<bool>, Option<String>),
     FlexFirewall(usize, Option<bool>, Option<String>),
     CosmosRoles(
         usize,
-        Option<Vec<AzureCosmosRoleAssignment>>,
+        Option<Listed<AzureCosmosRoleAssignment>>,
         Option<String>,
     ),
     SqlServerFirewall(Vec<usize>, Option<bool>),
-    RoleAssignments(String, Option<Vec<AzureRoleAssignment>>),
+    RoleAssignments(String, Option<Listed<AzureRoleAssignment>>),
 }
 
 enum AzureDetailSpec {
@@ -486,6 +517,11 @@ fn detail_warning_for(api: AzureReadApi, budget_spent: bool) -> String {
     }
 }
 
+/// The warning of a store that a list is longer of than one read follows.
+fn warning_of_part(api: AzureReadApi) -> String {
+    format!("Could not read all of its {}.", api.what)
+}
+
 async fn run_azure_detail_specs(
     arm: &ArmClient<'_>,
     issues: &AzureReadIssues,
@@ -500,7 +536,10 @@ async fn run_azure_detail_specs(
                     })
                     .await?
                     {
-                        Attempted::Ok(v) => Ok(AzureDetailUpdate::Containers(idx, Some(v), None)),
+                        Attempted::Ok(v) => {
+                            let warning = (!v.is_whole).then(|| warning_of_part(CONTAINERS_API));
+                            Ok(AzureDetailUpdate::Containers(idx, Some(v), warning))
+                        }
                         Attempted::Failed { budget_spent } => Ok(AzureDetailUpdate::Containers(
                             idx,
                             None,
@@ -544,7 +583,10 @@ async fn run_azure_detail_specs(
                     })
                     .await?
                     {
-                        Attempted::Ok(v) => Ok(AzureDetailUpdate::FlexFirewall(idx, Some(v), None)),
+                        Attempted::Ok(v) => {
+                            let warning = v.is_none().then(|| warning_of_part(api));
+                            Ok(AzureDetailUpdate::FlexFirewall(idx, v, warning))
+                        }
                         Attempted::Failed { budget_spent } => Ok(AzureDetailUpdate::FlexFirewall(
                             idx,
                             None,
@@ -558,7 +600,10 @@ async fn run_azure_detail_specs(
                     })
                     .await?
                     {
-                        Attempted::Ok(v) => Ok(AzureDetailUpdate::CosmosRoles(idx, Some(v), None)),
+                        Attempted::Ok(v) => {
+                            let warning = (!v.is_whole).then(|| warning_of_part(COSMOS_ROLES_API));
+                            Ok(AzureDetailUpdate::CosmosRoles(idx, Some(v), warning))
+                        }
                         Attempted::Failed { budget_spent } => Ok(AzureDetailUpdate::CosmosRoles(
                             idx,
                             None,
@@ -572,9 +617,7 @@ async fn run_azure_detail_specs(
                     })
                     .await?
                     {
-                        Attempted::Ok(v) => {
-                            Ok(AzureDetailUpdate::SqlServerFirewall(indices, Some(v)))
-                        }
+                        Attempted::Ok(v) => Ok(AzureDetailUpdate::SqlServerFirewall(indices, v)),
                         Attempted::Failed { .. } => {
                             Ok(AzureDetailUpdate::SqlServerFirewall(indices, None))
                         }
@@ -607,13 +650,13 @@ async fn run_azure_detail_specs(
 fn apply_azure_detail_updates(
     drafts: &mut [AzureStoreDraft],
     updates: Vec<Result<AzureDetailUpdate, CloudError>>,
-) -> Result<HashMap<String, Option<Vec<AzureRoleAssignment>>>, CloudError> {
-    let mut assignments_by_sub: HashMap<String, Option<Vec<AzureRoleAssignment>>> = HashMap::new();
+) -> Result<HashMap<String, Option<Listed<AzureRoleAssignment>>>, CloudError> {
+    let mut assignments_by_sub = HashMap::new();
     for res in updates {
         let update = res?;
         match update {
             AzureDetailUpdate::Containers(idx, val, warn) => {
-                drafts[idx].containers = Some(val);
+                drafts[idx].containers = val;
                 if let Some(w) = warn {
                     add_posture_warning(&mut drafts[idx].read.posture, w, None);
                 }
@@ -656,7 +699,7 @@ fn apply_azure_detail_updates(
                 }
             }
             AzureDetailUpdate::CosmosRoles(idx, val, warn) => {
-                drafts[idx].cosmos_roles = Some(val);
+                drafts[idx].cosmos_roles = val;
                 if let Some(w) = warn {
                     add_posture_warning(&mut drafts[idx].read.posture, w, None);
                 }
@@ -896,8 +939,8 @@ pub(super) async fn read_stores(
     let assignments_by_sub = apply_azure_detail_updates(&mut drafts, updates)?;
 
     let mut principal_types: HashMap<String, String> = HashMap::new();
-    for list in assignments_by_sub.values().flatten() {
-        for a in list {
+    for listed in assignments_by_sub.values().flatten() {
+        for a in &listed.items {
             if !a.principal_type.is_empty() {
                 principal_types.insert(a.principal_id.to_lowercase(), a.principal_type.clone());
             }

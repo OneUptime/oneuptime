@@ -6,8 +6,10 @@
 //! per principal, level and grant. An entry is compared with its row and only what changed is
 //! written: a new one made, a changed one updated, one its source no longer reports removed -
 //! a cloud's read never removes the traces' own, nor the traces a cloud's - and one seen again
-//! as it is only marked seen, twice a day.
+//! as it is only marked seen, twice a day. A grant its source could not be asked for is kept, as
+//! last seen: that it was not found then says nothing.
 
+use super::checks::FINDING_FRESHNESS_IN_DAYS;
 use super::row_changes::is_seen_since;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::utf16_prefix;
@@ -96,6 +98,68 @@ impl AccessEntry {
             granted_via: cut(&self.granted_via),
             ..self.clone()
         }
+    }
+}
+
+/// What a cloud's read could not ask about who can reach a store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnreadAccess {
+    /// What grants the access it could not ask for, by how [`AccessEntry::granted_via`] begins:
+    /// "Bucket policy", "IAM policy ".
+    pub granted_via: Vec<String>,
+    /// Of which identities ([`AccessEntry::principal_type`]) it could not read when they last
+    /// used their access.
+    pub uses_of: Vec<&'static str>,
+}
+
+impl UnreadAccess {
+    /// Adds what the read could not ask for, by how what grants it begins.
+    pub fn add(&mut self, granted_via: &[&str]) {
+        for begins in granted_via {
+            if !self.granted_via.iter().any(|known| known == begins) {
+                self.granted_via.push((*begins).to_string());
+            }
+        }
+    }
+}
+
+/// Who a cloud's read found can reach a store.
+#[derive(Debug, Clone)]
+pub struct FoundAccess {
+    /// The store.
+    pub data_store_id: Uuid,
+    /// The grants it found.
+    pub entries: Vec<AccessEntry>,
+    /// What it could not ask for.
+    pub unread: UnreadAccess,
+    /// Whether the grants it found are all there are.
+    pub is_whole: bool,
+    /// Whether the store's configuration says that nobody reaches it without signing in.
+    pub is_not_public: bool,
+}
+
+impl FoundAccess {
+    /// What a read that could ask for everything found.
+    pub fn whole(data_store_id: Uuid, entries: Vec<AccessEntry>) -> Self {
+        Self {
+            data_store_id,
+            entries,
+            unread: UnreadAccess::default(),
+            is_whole: true,
+            is_not_public: false,
+        }
+    }
+
+    /// Whether `row`, which the read did not find, may still be so: what grants it could not be
+    /// asked, and it was seen since `known_since`.
+    fn may_still_have(&self, row: &AccessRow, known_since: DateTime<Utc>) -> bool {
+        let granted_via = row.granted_via.as_deref().unwrap_or_default();
+        self.unread
+            .granted_via
+            .iter()
+            .any(|begins| granted_via.starts_with(begins.as_str()))
+            && !(row.is_public && self.is_not_public)
+            && is_seen_since(row.last_seen_at, known_since)
     }
 }
 
@@ -237,25 +301,39 @@ struct Writes {
 }
 
 /// `planAccessWrites`: what makes a batch of stores' entries say what a cloud's read found. An
-/// entry the traces saw stays: they are its source.
-fn plan_read(
-    stores: &[(Uuid, Vec<AccessEntry>)],
-    current: &[AccessRow],
-    not_seen_since: DateTime<Utc>,
-) -> Writes {
+/// entry the traces saw stays: they are its source. So does one the read could not ask for,
+/// until nobody saw it for as long as a finding counts.
+fn plan_read(stores: &[FoundAccess], current: &[AccessRow], now: DateTime<Utc>) -> Writes {
+    let known_since = now - Duration::days(FINDING_FRESHNESS_IN_DAYS);
     let mut writes = Writes::default();
-    for (store_id, entries) in stores {
+    for store in stores {
         let rows: HashMap<&str, &AccessRow> = current
             .iter()
-            .filter(|row| row.data_store_id == *store_id)
+            .filter(|row| row.data_store_id == store.data_store_id)
             .map(|row| (row.access_key.as_str(), row))
             .collect();
+        // Beside grants that were not asked for again, each says itself that it was.
+        let not_seen_since = if store.is_whole {
+            now - ACCESS_SEEN_REFRESH
+        } else {
+            now
+        };
+        let entries = &store.entries;
         let wanted = merge_entries(&entries[..entries.len().min(MAX_ACCESS_ENTRIES_PER_STORE)]);
         for (key, entry) in &wanted {
-            let entry = entry.as_stored();
+            let mut entry = entry.as_stored();
             match rows.get(key.as_str()) {
-                None => writes.creates.push((*store_id, key.clone(), entry)),
+                None => writes
+                    .creates
+                    .push((store.data_store_id, key.clone(), entry)),
                 Some(row) => {
+                    if store
+                        .unread
+                        .uses_of
+                        .contains(&entry.principal_type.as_str())
+                    {
+                        entry.is_unused = row.is_unused;
+                    }
                     let used_the_same = entry.last_used_at.is_none()
                         || millis(entry.last_used_at) == millis(row.last_used_at);
                     if !says_the_same(row, &entry, true) || !used_the_same {
@@ -269,6 +347,7 @@ fn plan_read(
         writes.removed.extend(
             rows.values()
                 .filter(|row| !row.is_seen_in_traces && !wanted.contains_key(&row.access_key))
+                .filter(|row| !store.may_still_have(row, known_since))
                 .map(|row| row.id),
         );
     }
@@ -456,25 +535,23 @@ async fn write(
     Ok(())
 }
 
-/// `DataStoreAccessService.markSeen`: entries seen again as they are, unless they were marked
-/// lately.
+/// `DataStoreAccessService.markSeen`: entries seen again as they are, unless they were seen
+/// later still.
 async fn mark_seen(
     pool: &PgPool,
     project_id: Uuid,
     ids: &[Uuid],
     now: DateTime<Utc>,
-    not_seen_since: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     for chunk in ids.chunks(1000) {
         sqlx::query(
             r#"UPDATE "DataStoreAccess" SET "lastSeenAt" = $3
                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
-                 AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $4)"#,
+                 AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $3)"#,
         )
         .bind(project_id)
         .bind(chunk)
         .bind(now)
-        .bind(not_seen_since)
         .execute(pool)
         .await?;
     }
@@ -484,10 +561,10 @@ async fn mark_seen(
 async fn sync_stores(
     pool: &PgPool,
     project_id: Uuid,
-    stores: &[(Uuid, Vec<AccessEntry>)],
+    stores: &[FoundAccess],
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let ids: Vec<Uuid> = stores.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<Uuid> = stores.iter().map(|store| store.data_store_id).collect();
     let sql = format!(
         r#"SELECT {ACCESS_COLUMNS} FROM "DataStoreAccess"
            WHERE "projectId" = $1 AND "dataStoreId" = ANY($2) AND "deletedAt" IS NULL"#
@@ -497,18 +574,18 @@ async fn sync_stores(
         .bind(&ids)
         .fetch_all(pool)
         .await?;
-    let writes = plan_read(stores, &current, now - ACCESS_SEEN_REFRESH);
+    let writes = plan_read(stores, &current, now);
     write(pool, project_id, &writes, false, now).await?;
     Ok(writes.seen)
 }
 
-/// `syncAccess`: each read store's access entries, replaced by what the read found, a hundred
-/// stores at a time; a batch that fails is tried again a store at a time. How many stores'
-/// entries were recorded.
+/// `syncAccess`: each read store's access entries, replaced by what the read found - all but
+/// those it could not ask for - a hundred stores at a time; a batch that fails is tried again a
+/// store at a time. How many stores' entries were recorded.
 pub async fn sync_read_access(
     pool: &PgPool,
     project_id: Uuid,
-    stores: &[(Uuid, Vec<AccessEntry>)],
+    stores: &[FoundAccess],
     now: DateTime<Utc>,
 ) -> usize {
     let mut seen = Vec::new();
@@ -528,14 +605,14 @@ pub async fn sync_read_access(
                         }
                         Err(error) => tracing::error!(
                             "DataSecurity: could not record the access of store {}: {error}",
-                            store.0
+                            store.data_store_id
                         ),
                     }
                 }
             }
         }
     }
-    if let Err(error) = mark_seen(pool, project_id, &seen, now, now - ACCESS_SEEN_REFRESH).await {
+    if let Err(error) = mark_seen(pool, project_id, &seen, now).await {
         tracing::error!(
             "DataSecurity: could not mark the access entries of project {project_id} seen: {error}"
         );
@@ -563,11 +640,12 @@ pub async fn sync_traced_access(
     let not_seen_since = now - ACCESS_SEEN_REFRESH;
     let writes = plan_traced(uses, &current, not_seen_since);
     write(pool, project_id, &writes, true, now).await?;
-    mark_seen(pool, project_id, &writes.seen, now, not_seen_since).await
+    mark_seen(pool, project_id, &writes.seen, now).await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::cloud::principal_type;
     use super::*;
 
     fn at(hours: i64) -> DateTime<Utc> {
@@ -638,7 +716,7 @@ mod tests {
             is_seen_in_traces: true,
             ..row(store, &entry("traced"), at(-1))
         };
-        let read = vec![(
+        let read = FoundAccess::whole(
             store,
             vec![
                 entry("same"),
@@ -649,15 +727,91 @@ mod tests {
                 },
                 entry("new"),
             ],
-        )];
+        );
         let rows = [same, stale.clone(), changed.clone(), gone.clone(), traced];
-        let writes = plan_read(&read, &rows, at(-12));
+        let writes = plan_read(&[read], &rows, at(0));
         assert_eq!(writes.seen, vec![stale.id]);
         assert_eq!(writes.updates.len(), 1);
         assert_eq!(writes.updates[0].0, changed.id);
         assert_eq!(writes.creates.len(), 1);
         assert_eq!(writes.creates[0].2.principal, "new");
         assert_eq!(writes.removed, vec![gone.id]);
+    }
+
+    #[test]
+    fn a_grant_that_could_not_be_asked_for_is_kept_as_it_was_last_seen() {
+        let store = Uuid::new_v4();
+        let via = |principal: &str, granted_via: &str| AccessEntry {
+            granted_via: granted_via.to_string(),
+            ..entry(principal)
+        };
+        let policy = row(store, &via("role/a", "Bucket policy"), at(-1));
+        let old_policy = row(store, &via("role/b", "Bucket policy"), at(-31 * 24));
+        let everyone = AccessEntry {
+            is_public: true,
+            ..via("*", "Bucket policy")
+        };
+        let everyone = row(store, &everyone, at(-1));
+        let acl = row(store, &via("role/c", "ACL"), at(-1));
+        let found = via("role/d", "IAM policy Read");
+        let seen_again = row(store, &found, at(-1));
+        let rows = [&policy, &old_policy, &everyone, &acl, &seen_again].map(Clone::clone);
+        let mut unread = UnreadAccess::default();
+        unread.add(&["Bucket policy", "Bucket policy"]);
+        assert_eq!(unread.granted_via, ["Bucket policy"]);
+        let read = FoundAccess {
+            unread,
+            is_whole: false,
+            ..FoundAccess::whole(store, vec![found])
+        };
+        let removed = |read: &FoundAccess| {
+            let mut removed = plan_read(std::slice::from_ref(read), &rows, at(0)).removed;
+            removed.sort();
+            removed
+        };
+        let sorted = |mut ids: Vec<Uuid>| {
+            ids.sort();
+            ids
+        };
+        // The bucket policy could not be read: what it granted stays, for a while.
+        assert_eq!(removed(&read), sorted(vec![old_policy.id, acl.id]));
+        // Of a read in part, what it found says itself that it was found now.
+        let writes = plan_read(std::slice::from_ref(&read), &rows, at(0));
+        assert_eq!(writes.seen, vec![seen_again.id]);
+        // The bucket is known not to be public: whoever its policy lets in, it is not everyone.
+        let not_public = FoundAccess {
+            is_not_public: true,
+            ..read
+        };
+        assert_eq!(
+            removed(&not_public),
+            sorted(vec![old_policy.id, everyone.id, acl.id])
+        );
+    }
+
+    #[test]
+    fn a_user_stays_unused_while_nobody_could_read_when_it_was_used() {
+        let store = Uuid::new_v4();
+        let user = AccessEntry {
+            principal_type: principal_type::USER.to_string(),
+            ..entry("user/a")
+        };
+        let known = |entry: &AccessEntry| {
+            let unused = AccessEntry {
+                is_unused: true,
+                ..entry.clone()
+            };
+            row(store, &unused, at(-1))
+        };
+        let rows = [known(&user), known(&entry("role/b"))];
+        let mut read = FoundAccess::whole(store, vec![user, entry("role/b")]);
+        let planned = plan_read(std::slice::from_ref(&read), &rows, at(0));
+        assert_eq!(planned.updates.len(), 2);
+        // The last use of roles comes with the roles; that of users is a report of its own.
+        read.unread.uses_of = vec![principal_type::USER];
+        let writes = plan_read(&[read], &rows, at(0));
+        assert_eq!(writes.updates.len(), 1);
+        assert_eq!(writes.updates[0].0, rows[1].id);
     }
 
     #[test]

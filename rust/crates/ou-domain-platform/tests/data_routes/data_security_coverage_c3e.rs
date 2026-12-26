@@ -1524,6 +1524,7 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
             has_recent_security_activity: false,
             data_type_ids: &[],
             checks: &checks,
+            unread: &[],
             existing: &existing,
             contained_check_ids: &HashSet::new(),
             now,

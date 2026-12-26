@@ -438,11 +438,16 @@ async fn revoke_sharing(
         } else {
             &store.name
         };
+        let is_unread = ["snapshotPublic", "snapshotSharedWith"]
+            .iter()
+            .any(|fact| store.posture.get(fact).is_some_and(Value::is_null));
         return Ok(ResponseOutcome {
             changed: false,
-            summary: format!(
-                "No manual snapshot of {name} was shared when its configuration was last read; nothing changed."
-            ),
+            summary: if is_unread {
+                format!("OneUptime could not read which snapshots of {name} are shared when it last read its configuration; nothing changed.")
+            } else {
+                format!("No manual snapshot of {name} was shared when its configuration was last read; nothing changed.")
+            },
         });
     }
 

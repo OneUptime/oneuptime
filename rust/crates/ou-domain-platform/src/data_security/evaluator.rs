@@ -20,9 +20,10 @@
 use super::access::{read_access, AccessRow};
 use super::ai::jobs::queue_telemetry_fixes;
 use super::checks::{
-    custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckedFinding,
-    FINDING_FRESHNESS_IN_DAYS,
+    custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckResult,
+    CheckedFinding, EvaluatedCheck, FINDING_FRESHNESS_IN_DAYS,
 };
+use super::cloud::principal_type;
 use super::entity_criticality::list_sensitive_stores;
 use super::flows::{compute_project_flows, flow_kind};
 use super::identities::{build_identities, write_identities, IdentityStore};
@@ -33,14 +34,15 @@ use super::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use super::jobs::queue_issue_grouping;
 use super::kinds::{data_store_entity_value, family, kind_info};
 use super::opened_issues;
-use super::posture::exposure_of;
+use super::posture::{access_uses_of, exposure, exposure_of, Posture, ACCESS};
 use super::reconciler::{
-    ExistingIssue, ReconcileInput, ReconcileOutput, Reconciler, ISSUE_COLUMNS,
+    status, ExistingIssue, ReconcileInput, ReconcileOutput, Reconciler, ISSUE_COLUMNS,
 };
 use super::risk::{
-    residency_violations, store_sensitivity, subject_countries, ResidencyRule, ResidencyStore,
-    Sensitivity, SensitivityFinding, Severity, StoreSensitivity,
+    is_residency_judged, residency_violations, store_sensitivity, subject_countries, ResidencyRule,
+    ResidencyStore, Sensitivity, SensitivityFinding, Severity, StoreSensitivity,
 };
+use super::row_changes::is_seen_since;
 use super::settings::settings_of;
 use super::store::{read_stores, Store, MAX_STORES_PER_EVALUATION};
 use crate::data_observability::personal_data_columns::read_new_personal_data_columns;
@@ -68,8 +70,12 @@ struct StoreFacts {
     contained: BTreeSet<String>,
     has_owner: bool,
     readers: HashSet<String>,
+    /// Whether these are all of them.
+    is_every_reader_known: bool,
     /// The readers not used in 90 days, by the name people know them by.
     unused_readers: BTreeMap<String, String>,
+    /// Of which types of identities it is not known when they last used their access.
+    unread_uses_of: Vec<&'static str>,
     copied_from: Option<String>,
     ai_providers: Vec<String>,
     has_recent_security_activity: bool,
@@ -144,7 +150,7 @@ pub async fn evaluate_project(
     read_owners(pool, project_id, &mut facts)
         .await
         .map_err(failed)?;
-    let grants = read_grants(pool, project_id, &mut facts)
+    let grants = read_grants(pool, project_id, &stores, &mut facts)
         .await
         .map_err(failed)?;
     read_flows(pool, project_id, &stores, &mut facts)
@@ -267,15 +273,17 @@ impl StoreEvaluation<'_> {
         // Who can reach it was read only by a cloud's own API.
         let is_access_read = posture.is_from_cloud_api();
         let countries = subject_countries(&computed.data_type_ids);
-        let violations = residency_violations(
-            self.residency,
-            &ResidencyStore {
-                region: store.region.clone(),
-                replication_regions: posture.list("replicationRegions").unwrap_or_default(),
-                data_categories: computed.data_categories.clone(),
-                subject_countries: countries.clone(),
-            },
-        );
+        let placed = ResidencyStore {
+            region: store.region.clone(),
+            replication_regions: posture.list("replicationRegions").unwrap_or_default(),
+            data_categories: computed.data_categories.clone(),
+            subject_countries: countries.clone(),
+        };
+        let is_placed = store
+            .region
+            .as_ref()
+            .is_some_and(|region| !region.is_empty())
+            && posture.is_whole("replicationRegions");
         let is_telemetry =
             kind_info(&store.kind).is_some_and(|info| info.family == family::TELEMETRY);
         let input = CheckInput {
@@ -288,11 +296,13 @@ impl StoreEvaluation<'_> {
             has_owner: facts.has_owner,
             last_activity_at: store.last_activity_at,
             reader_count: is_access_read.then_some(facts.readers.len()),
+            is_every_reader_known: facts.is_every_reader_known,
             unused_reader_names: is_access_read.then(|| {
                 let mut names: Vec<String> = facts.unused_readers.values().cloned().collect();
                 names.sort();
                 names
             }),
+            is_every_use_known: facts.unread_uses_of.is_empty(),
             copied_from_production_store_name: facts.copied_from.as_deref(),
             unscrubbed_data_type_ids: if is_telemetry {
                 facts.unscrubbed.iter().cloned().collect()
@@ -302,7 +312,8 @@ impl StoreEvaluation<'_> {
             data_type_names: self.names,
             ai_providers_reached: facts.ai_providers.clone(),
             is_ai_data: store.is_ai_data,
-            residency_violations: violations,
+            residency_violations: residency_violations(self.residency, &placed),
+            is_every_region_known: is_placed || !is_residency_judged(self.residency, &placed),
             plaintext_password_fields: plaintext_password_fields(store),
             // Only a store whose tables are collected can say: the others have no columns to
             // judge.
@@ -314,7 +325,11 @@ impl StoreEvaluation<'_> {
             }),
             now,
         };
-        let checks = evaluate_checks(&input, &self.checks.disabled, &self.checks.overrides);
+        let mut checks = evaluate_checks(&input, &self.checks.disabled, &self.checks.overrides);
+        if exposure == exposure::UNKNOWN {
+            keep_severity_of_exposure(&mut checks, &facts.issues, &self.checks.overrides);
+        }
+        let unread = posture.list("readWarnings").unwrap_or_default();
         // A telemetry check whose data only a scrub rule hides is contained, not fixed.
         let contained: HashSet<&'static str> = if is_telemetry {
             facts
@@ -340,6 +355,7 @@ impl StoreEvaluation<'_> {
                 has_recent_security_activity: facts.has_recent_security_activity,
                 data_type_ids: &computed.data_type_ids,
                 checks: &checks,
+                unread: &unread,
                 existing: &facts.issues,
                 contained_check_ids: &contained,
                 now,
@@ -369,6 +385,31 @@ impl StoreEvaluation<'_> {
             opened_issues::start(&deps.pool, store.id).await;
         }
         Ok((output, sensitivity, computed))
+    }
+}
+
+/// Secrets weigh more in a store that others can reach. While nobody could read whether they can,
+/// an open issue about them keeps the severity it had, unless the project set its own.
+fn keep_severity_of_exposure(
+    checks: &mut [EvaluatedCheck],
+    issues: &[ExistingIssue],
+    overrides: &HashMap<String, Severity>,
+) {
+    const CHECK: &str = "secrets-stored";
+    let known = issues
+        .iter()
+        .find(|issue| issue.check_id == CHECK && issue.status == status::OPEN)
+        .and_then(|issue| Severity::parse(&issue.severity));
+    if overrides.contains_key(CHECK) {
+        return;
+    }
+    for checked in checks
+        .iter_mut()
+        .filter(|checked| checked.check.id == CHECK)
+    {
+        if matches!(checked.result, CheckResult::Fail { .. }) {
+            checked.severity = checked.severity.max(known);
+        }
     }
 }
 
@@ -515,14 +556,38 @@ async fn read_owners(
     Ok(())
 }
 
+/// The most grants one evaluation reads.
+const MAX_GRANTS_PER_EVALUATION: i64 = MAX_STORES_PER_EVALUATION * 20;
+
 /// `readAccess`: the identities that read each store, and the ones of them not used in 90 days,
-/// for its checks - and every grant of a store this evaluation reads, for the identities.
+/// for its checks - and every grant of a store this evaluation reads, for the identities. A
+/// grant the store's last read could not ask for is known, but not counted: whether it is still
+/// so is what nobody could tell.
 async fn read_grants(
     pool: &PgPool,
     project_id: Uuid,
+    stores: &[Store],
     facts: &mut Facts,
 ) -> Result<Vec<AccessRow>, sqlx::Error> {
-    let rows = read_access(pool, project_id, MAX_STORES_PER_EVALUATION * 20).await?;
+    let rows = read_access(pool, project_id, MAX_GRANTS_PER_EVALUATION).await?;
+    let is_every_row_read =
+        i64::try_from(rows.len()).unwrap_or(i64::MAX) < MAX_GRANTS_PER_EVALUATION;
+    // Since when a store's grants must have been seen to count, where not all were asked for.
+    let mut counted_since: HashMap<Uuid, DateTime<Utc>> = HashMap::new();
+    for store in stores {
+        let posture = store.facts();
+        if let Some(facts) = facts.get_mut(&store.id) {
+            let is_whole = posture.is_whole(ACCESS);
+            facts.is_every_reader_known = is_whole && is_every_row_read;
+            facts.unread_uses_of = [principal_type::USER, principal_type::ROLE]
+                .into_iter()
+                .filter(|principal_type| !posture.is_whole(&access_uses_of(principal_type)))
+                .collect();
+            if let Some(read_at) = read_at(&posture).filter(|_| !is_whole) {
+                counted_since.insert(store.id, read_at);
+            }
+        }
+    }
     let mut grants = Vec::new();
     for row in rows {
         let Some(facts) = facts.get_mut(&row.data_store_id) else {
@@ -531,9 +596,17 @@ async fn read_grants(
         if row.principal.is_empty() {
             continue;
         }
-        if !row.is_public {
+        let is_counted = row.is_seen_in_traces
+            || counted_since
+                .get(&row.data_store_id)
+                .is_none_or(|since| is_seen_since(row.last_seen_at, *since));
+        if !row.is_public && is_counted {
             facts.readers.insert(row.principal.clone());
-            if row.is_unused {
+            let is_use_known = row
+                .principal_type
+                .as_deref()
+                .is_none_or(|principal_type| !facts.unread_uses_of.contains(&principal_type));
+            if row.is_unused && is_use_known {
                 let name = row
                     .principal_name
                     .clone()
@@ -545,6 +618,13 @@ async fn read_grants(
         grants.push(row);
     }
     Ok(grants)
+}
+
+/// When a store's posture was read.
+fn read_at(posture: &Posture) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(posture.text("readAt")?)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
 }
 
 async fn read_flows(

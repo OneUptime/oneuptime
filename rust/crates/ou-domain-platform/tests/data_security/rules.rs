@@ -14,7 +14,7 @@ use ou_domain_platform::data_security::grouping::{
     group_issues, CommonWords, GroupIssue, GroupStore,
 };
 use ou_domain_platform::data_security::kinds::{
-    exposure_check_of, infer_environment, ExposureCheck,
+    exposure_check_of, infer_environment, kind, ExposureCheck, DATA_STORE_KINDS,
 };
 use ou_domain_platform::data_security::posture::{exposure_of, Posture};
 use ou_domain_platform::data_security::risk::{
@@ -112,14 +112,17 @@ fn a_store_is_judged_as_node_judges_it() -> TestResult {
                 reader_count: input["readerCount"]
                     .as_u64()
                     .and_then(|count| usize::try_from(count).ok()),
+                is_every_reader_known: true,
                 unused_reader_names: (!input["unusedReaderNames"].is_null())
                     .then(|| strings(&input["unusedReaderNames"])),
+                is_every_use_known: true,
                 copied_from_production_store_name: input["copiedFromProductionStoreName"].as_str(),
                 unscrubbed_data_type_ids: strings(&input["unscrubbedDataTypeIds"]),
                 data_type_names: &names,
                 ai_providers_reached: strings(&input["aiProvidersReached"]),
                 is_ai_data: input["isAiData"] == json!(true),
                 residency_violations: violations(&input["residencyViolations"]),
+                is_every_region_known: true,
                 plaintext_password_fields: strings(&input["plaintextPasswordFields"]),
                 new_personal_data_columns: input.get("newPersonalDataColumns").map(strings),
                 now,
@@ -145,10 +148,149 @@ fn a_store_is_judged_as_node_judges_it() -> TestResult {
                 }
             })
             .collect();
-        assert_eq!(json!(ours), case["results"], "{input}");
+        let mut expected = case["results"].clone();
+        // Backups nobody could read are not backups that are there, as Node took them.
+        if posture.is_null("backupsEnabled") {
+            for result in expected.as_array_mut().into_iter().flatten() {
+                if *result == json!("no-backups Pass") {
+                    *result = json!("no-backups Unknown");
+                }
+            }
+        }
+        assert_eq!(json!(ours), expected, "{input}");
     }
     assert!(failures > 400, "{failures}");
     Ok(())
+}
+
+/// A production store of Restricted data, of which everything was read and nothing is wrong
+/// but what `posture` says.
+fn read_whole<'a>(
+    kind: &'a str,
+    posture: &'a Posture,
+    names: &'a HashMap<String, String>,
+) -> CheckInput<'a> {
+    CheckInput {
+        kind,
+        environment: "Production",
+        sensitivity: Sensitivity::Restricted,
+        data_type_ids: &[],
+        posture,
+        is_public_by_design: false,
+        has_owner: true,
+        last_activity_at: None,
+        reader_count: Some(0),
+        is_every_reader_known: true,
+        unused_reader_names: Some(Vec::new()),
+        is_every_use_known: true,
+        copied_from_production_store_name: None,
+        unscrubbed_data_type_ids: Vec::new(),
+        data_type_names: names,
+        ai_providers_reached: Vec::new(),
+        is_ai_data: false,
+        residency_violations: Vec::new(),
+        is_every_region_known: true,
+        plaintext_password_fields: Vec::new(),
+        new_personal_data_columns: None,
+        now: at("2026-12-17T08:00:00.000Z"),
+    }
+}
+
+/// What `check` finds in `input`.
+fn found(check: &str, input: &CheckInput<'_>) -> Option<CheckResult> {
+    evaluate_checks(input, &HashSet::new(), &HashMap::new())
+        .into_iter()
+        .find(|evaluated| evaluated.check.id == check)
+        .map(|evaluated| evaluated.result)
+}
+
+#[test]
+fn no_check_answers_from_what_could_not_be_read() {
+    let posture = Posture::of(Some(&json!({
+        "readAt": "2026-12-17T07:00:00.000Z",
+        "publicRead": null, "publicWrite": null, "blockPublicAccess": null,
+        "publicNetworkAccess": null, "openToAllAddresses": null,
+        "anonymousRead": null, "anonymousWrite": null,
+        "sharedWithExternal": null, "snapshotPublic": null, "snapshotSharedWith": null,
+        "encryptedAtRest": null, "customerManagedKey": null,
+        "encryptionInTransitEnforced": null, "minimumTlsVersion": null,
+        "backupsEnabled": null, "backupRetentionDays": null, "pointInTimeRecovery": null,
+        "deletionProtection": null, "versioning": null, "softDelete": null,
+        "accessLogging": null, "sharedKeyAccess": null, "uniformAccess": null
+    })));
+    // What was found in the store, who owns it and what its telemetry holds are no part of its
+    // configuration.
+    let answered = [
+        "secrets-stored",
+        "card-security-codes-stored",
+        "card-numbers-readable",
+        "plaintext-passwords",
+        "production-data-in-non-production",
+        "new-personal-data-column",
+        "no-owner",
+        "sensitive-data-in-telemetry",
+        "secrets-in-telemetry",
+        "sensitive-data-to-ai",
+        "sensitive-data-in-ai-store",
+    ];
+    let names = HashMap::new();
+    let mut seen = HashSet::new();
+    for info in DATA_STORE_KINDS {
+        let mut input = read_whole(info.kind, &posture, &names);
+        input.is_every_reader_known = false;
+        input.is_every_use_known = false;
+        input.is_every_region_known = false;
+        for evaluated in evaluate_checks(&input, &HashSet::new(), &HashMap::new()) {
+            seen.insert(evaluated.check.id);
+            assert_eq!(
+                evaluated.result != CheckResult::Unknown,
+                answered.contains(&evaluated.check.id),
+                "{} of {}: {:?}",
+                evaluated.check.id,
+                info.kind,
+                evaluated.result
+            );
+        }
+    }
+    assert_eq!(seen.len(), DATA_SECURITY_CHECKS.len());
+}
+
+#[test]
+fn a_part_of_who_can_reach_a_store_is_never_told_as_all_of_them() {
+    let posture = Posture::default();
+    let names = HashMap::new();
+    let mut input = read_whole(kind::AWS_S3_BUCKET, &posture, &names);
+    let many = |input: &CheckInput<'_>| found("many-readers", input);
+    let unused = |input: &CheckInput<'_>| found("unused-access", input);
+    let fails = |evidence: &str| {
+        Some(CheckResult::Fail {
+            evidence: evidence.to_string(),
+            severity: None,
+        })
+    };
+    assert_eq!(many(&input), Some(CheckResult::Pass));
+    assert_eq!(unused(&input), Some(CheckResult::Pass));
+
+    // Three were read, and there may be more.
+    input.reader_count = Some(3);
+    input.is_every_reader_known = false;
+    assert_eq!(many(&input), Some(CheckResult::Unknown));
+    assert_eq!(unused(&input), Some(CheckResult::Unknown));
+    // More than there should be were read already.
+    input.reader_count = Some(26);
+    input.unused_reader_names = Some(vec!["old-app".to_string()]);
+    assert_eq!(many(&input), fails("At least 26 identities can read it."));
+    assert_eq!(
+        unused(&input),
+        fails("At least 1 identity not used in 90 days can reach it: old-app.")
+    );
+
+    // All of them were read, but not of each when it was last used.
+    input.is_every_reader_known = true;
+    input.is_every_use_known = false;
+    input.unused_reader_names = Some(Vec::new());
+    assert_eq!(many(&input), fails("26 identities can read it."));
+    assert_eq!(unused(&input), Some(CheckResult::Unknown));
 }
 
 #[test]

@@ -44,6 +44,9 @@ export const getDataSecurityIssueFeedKind: GetDataSecurityIssueFeedKindFunction 
         return { icon: IconProp.User, tone: FeedTone.People };
       case DataSecurityIssueFeedEventType.RecheckRequested:
         return { icon: IconProp.Refresh, tone: FeedTone.Info };
+      // What its check needs could not be read: the issue stays as it is.
+      case DataSecurityIssueFeedEventType.CouldNotBeChecked:
+        return { icon: IconProp.QuestionMarkCircle, tone: FeedTone.Warning };
       // A security case opened for it.
       case DataSecurityIssueFeedEventType.SecurityCaseOpened:
         return { icon: IconProp.ShieldExclamation, tone: FeedTone.Warning };

@@ -10,14 +10,18 @@ pub mod azure_reader;
 pub mod gcp_reader;
 pub mod runner;
 
+use super::access::AccessEntry;
 use super::discovery::CloudStoreRead;
+use super::posture::{ACCESS, READ_IN_PART};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The most warnings a single cloud configuration read keeps (`MAX_WARNINGS`).
 pub const MAX_WARNINGS: usize = 50;
 /// The most read warnings kept on a single store (`MAX_STORE_WARNINGS`).
 pub const MAX_STORE_WARNINGS: usize = 20;
+/// The most access entries of one store kept from a read of Google Cloud or Azure.
+const MAX_ACCESS_ENTRIES: usize = 500;
 /// Maximum flattened error message length (`MAX_MESSAGE_LENGTH`).
 pub const MAX_MESSAGE_LENGTH: usize = 300;
 /// Default request budget for a configuration read (`DEFAULT_MAX_REQUESTS`).
@@ -164,13 +168,56 @@ pub fn set_fact(posture: &mut Map<String, Value>, key: &str, value: Option<bool>
     posture.insert(key.to_string(), json_val);
 }
 
-/// Inserts an optional string list into a posture map only when `Some`.
+/// Inserts a list into a posture map, or `null` when the reader could not tell what is on it. A
+/// kind without such a setting gets neither.
 pub fn set_string_list(posture: &mut Map<String, Value>, key: &str, values: Option<Vec<String>>) {
-    if let Some(list) = values {
-        posture.insert(
-            key.to_string(),
-            Value::Array(list.into_iter().map(Value::String).collect()),
+    let fact = values.map_or(Value::Null, |list| {
+        Value::Array(list.into_iter().map(Value::String).collect())
+    });
+    posture.insert(key.to_string(), fact);
+}
+
+/// What a reader found of a list it may not have seen all of: what is on it, and nobody only when
+/// it `is_whole`.
+pub fn found_or_unknown(found: Vec<String>, is_whole: bool) -> Option<Vec<String>> {
+    (is_whole || !found.is_empty()).then_some(found)
+}
+
+/// The first entry of each `key_of`, and no more than a store of Google Cloud or Azure keeps:
+/// where that leaves some out, `posture` says so.
+pub fn keep_entries(
+    posture: &mut Map<String, Value>,
+    entries: Vec<AccessEntry>,
+    key_of: impl Fn(&AccessEntry) -> String,
+) -> Vec<AccessEntry> {
+    let mut seen = HashSet::new();
+    let mut kept: Vec<AccessEntry> = entries
+        .into_iter()
+        .filter(|entry| seen.insert(key_of(entry)))
+        .collect();
+    if kept.len() > MAX_ACCESS_ENTRIES {
+        kept.truncate(MAX_ACCESS_ENTRIES);
+        note_read_in_part(posture, ACCESS);
+        let line = format!(
+            "More identities reach it than one read lists: the first {MAX_ACCESS_ENTRIES} are listed."
         );
+        add_posture_warning(posture, line, Some(MAX_STORE_WARNINGS));
+    }
+    kept
+}
+
+/// The warning of a store whose copies are not all in a region the read could tell.
+pub const COPIES_REGION_UNREAD: &str = "Could not tell the region of every copy of it.";
+
+/// Notes that the reader saw only a part of what is under `key` ([`READ_IN_PART`]).
+pub fn note_read_in_part(posture: &mut Map<String, Value>, key: &str) {
+    let entry = posture
+        .entry(READ_IN_PART.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(keys) = entry.as_array_mut() {
+        if !keys.iter().any(|known| known.as_str() == Some(key)) {
+            keys.push(Value::String(key.to_string()));
+        }
     }
 }
 
@@ -244,6 +291,24 @@ pub fn is_valid_gcp_project_id(project_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_list_that_could_not_be_read_is_null_and_one_read_in_part_is_named() {
+        let mut posture = Map::new();
+        let names = || vec!["111122223333".to_string()];
+        set_string_list(&mut posture, "none", found_or_unknown(Vec::new(), true));
+        set_string_list(&mut posture, "unread", found_or_unknown(Vec::new(), false));
+        set_string_list(&mut posture, "some", found_or_unknown(names(), false));
+        note_read_in_part(&mut posture, "some");
+        note_read_in_part(&mut posture, "some");
+        assert_eq!(
+            Value::Object(posture),
+            json!({
+                "none": [], "unread": null, "some": ["111122223333"], "factsReadInPart": ["some"]
+            })
+        );
+    }
 
     #[test]
     fn validates_canonical_aws_regions_across_all_partitions() {

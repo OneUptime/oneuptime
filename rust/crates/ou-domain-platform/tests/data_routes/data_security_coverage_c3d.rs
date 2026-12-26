@@ -26,7 +26,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_domain_platform::data_security::access::{sync_read_access, AccessEntry};
+use ou_domain_platform::data_security::access::{sync_read_access, AccessEntry, FoundAccess};
 use ou_domain_platform::data_security::actions::findings::{
     check_judge_finding, check_scrub_finding, execute_judge_finding, execute_scrub_finding,
     judge_finding_always_asks, prepare_judge_finding, prepare_scrub_finding,
@@ -938,7 +938,10 @@ async fn ai_proposals_auto_apply_engine_access_reconciler_alerts_and_evaluator()
         sync_read_access(
             &platform.pool,
             project_id,
-            &[(s3_id, vec![e_upd.clone(), e_used.clone(), e_drop])],
+            &[FoundAccess::whole(
+                s3_id,
+                vec![e_upd.clone(), e_used.clone(), e_drop]
+            )],
             now - Duration::hours(24),
         )
         .await,
@@ -952,7 +955,7 @@ async fn ai_proposals_auto_apply_engine_access_reconciler_alerts_and_evaluator()
         sync_read_access(
             &platform.pool,
             project_id,
-            &[(s3_id, vec![e_upd2, e_used2])],
+            &[FoundAccess::whole(s3_id, vec![e_upd2, e_used2])],
             now
         )
         .await,
@@ -1329,6 +1332,7 @@ async fn ai_proposals_auto_apply_engine_access_reconciler_alerts_and_evaluator()
             has_recent_security_activity: true,
             data_type_ids: &["email-address".to_string()],
             checks: &checks,
+            unread: &[],
             existing: &existing,
             contained_check_ids: &contained,
             now,
