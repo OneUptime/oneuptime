@@ -230,7 +230,7 @@ El valor de cada atributo de Group By es una [variable de plantilla](/docs/monit
 - Hasta 10 atributos. Cada combinación distinta de sus valores es un grupo.
 - Un registro que no lleva un atributo de Group By se cuenta con un **valor vacío** para él, así que los registros sin el atributo forman su propio grupo, cuya alerta no nombra ningún valor para él. Si todas las alertas llegan sin valor de grupo, comprueba la clave del atributo: una canalización de registros con un prefijo de destino guarda `con_name` como `sophos.con_name`.
 - Los valores de grupo de más de 256 caracteres se recortan a 256.
-- Se evalúan como mucho **100 grupos** por comprobación: los 100 con más registros. Cuando coinciden más, el resto se omite en esa comprobación y se registra una advertencia; acota los filtros del monitor para cubrirlos.
+- **Cada grupo se evalúa en cada comprobación**, hasta 10.000 grupos. Cuando coinciden más, la comprobación toma primero los grupos con una alerta o un incidente abierto y luego los que tienen más registros. Para el resto, en esa comprobación nada se abre ni se resuelve, y el registro del monitor dice cuántos son. Entonces acota los filtros del monitor o agrupa por atributos con menos valores.
 
 ### La evaluación de los criterios es distinta
 

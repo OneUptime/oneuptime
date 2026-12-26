@@ -230,7 +230,7 @@ Værdien af hver Group By-attribut er en [skabelonvariabel](/docs/monitor/incide
 - Op til 10 attributter. Hver særskilt kombination af deres værdier er en gruppe.
 - En log, der mangler en Group By-attribut, tælles med en **tom værdi** for den, så logs uden attributten danner deres egen gruppe, hvis advarsel ikke nævner nogen værdi for den. Kommer alle advarsler uden gruppeværdi, så tjek attributtens nøgle: en logpipeline med et målpræfiks gemmer `con_name` som `sophos.con_name`.
 - Gruppeværdier på over 256 tegn afkortes til 256.
-- Højst **100 grupper** evalueres pr. tjek: de 100 med flest logs. Matcher flere grupper, springes resten over i det tjek, og der logges en advarsel; indsnævr monitorens filtre for at dække dem.
+- **Hver gruppe evalueres ved hvert tjek**, op til 10.000 grupper. Matcher flere, tager tjekket først grupperne med en åben advarsel eller hændelse og derefter dem med flest logs. For resten åbnes eller løses intet ved det tjek, og monitorens log siger, hvor mange de er. Indsnævr så monitorens filtre, eller gruppér efter attributter med færre værdier.
 
 ### Evalueringen af kriterier er anderledes
 

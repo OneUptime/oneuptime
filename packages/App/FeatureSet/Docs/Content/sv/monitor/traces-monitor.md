@@ -107,7 +107,7 @@ Med **Gruppera efter attribut** angivet räknar monitorn de matchande spansen pe
 
 En enhet som slutar skicka spans lämnar ingen span i fönstret att bilda en grupp av. Därför räknar en grupperad monitor vars regel kan matcha när det inte finns några spans, till exempel **Färre än** `1`, också som 0 varje grupp som skickade spans veckan före fönstret men inga i det. En grupp som har varit tyst längre än den veckan faller bort, och dess larm löses.
 
-När ingen av grupperna skickar en span har hela appen tystnat, inte en enhet: ingen grupp larmar, och de öppna larmen förblir öppna tills det kommer spans. En ogrupperad monitor, till exempel **App Stopped Reporting**, larmar om det. Högst 100 grupper bedöms i en kontroll, de tysta först.
+När ingen av grupperna skickar en span har hela appen tystnat, inte en enhet: ingen grupp larmar, och de öppna larmen förblir öppna tills det kommer spans. En ogrupperad monitor, till exempel **App Stopped Reporting**, larmar om det. Varje grupp bedöms vid varje kontroll, upp till 10 000 som har skickat spans och 10 000 som har tystnat. Är de fler öppnas eller löses inget för resten vid den kontrollen, och monitorns logg säger hur många de är: begränsa monitorns filter, eller gruppera efter attribut med färre värden.
 
 ## Kriterier
 
