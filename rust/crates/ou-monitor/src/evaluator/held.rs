@@ -379,6 +379,26 @@ impl PgMonitorEvaluator {
                 return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
             }
         }
+        let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
+        let only_check =
+            request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
+        let is_judged =
+            monitor.pause_reason.is_none() && !self.is_project_blocked(monitor.project_id).await?;
+        // Kept for a paused monitor and in a blocked project too: once the monitor is checked
+        // again, silence is counted from the last request that came.
+        let wrote_latest_request = is_incoming
+            && !only_check
+            && truthy(request.get("incomingRequestReceivedAt"))
+            && self
+                .keep_arrived_request(
+                    &monitor,
+                    monitor_id,
+                    request,
+                    skipped.is_some(),
+                    is_judged,
+                    now,
+                )
+                .await?;
         if let Some(reason) = monitor.pause_reason {
             self.record_not_evaluated(NotEvaluatedRecord {
                 project_id: monitor.project_id,
@@ -397,24 +417,11 @@ impl PgMonitorEvaluator {
             project_id: monitor.project_id.to_string(),
             ..Evaluation::default()
         };
-        let is_blocked = self.is_project_blocked(monitor.project_id).await?;
-        let only_check =
-            request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
-        if !only_check && !is_blocked {
-            self.stamp_first_measured(&monitor, monitor_id, now).await;
-        }
-        let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
-        // Before the request is judged, so a monitor whose criteria are not judged here still has
-        // its latest request.
-        let wrote_latest_request = is_incoming
-            && !only_check
-            && truthy(request.get("incomingRequestReceivedAt"))
-            && self
-                .keep_arrived_request(&monitor, monitor_id, request, skipped.is_some(), now)
-                .await?;
-        // Once the project is unblocked, silence is counted from the last request that came.
-        if is_blocked {
+        if !is_judged {
             return Ok(evaluation);
+        }
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
         }
         let result = self
             .judge_check_with_options(JudgeCheckRequest {
@@ -891,18 +898,25 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         request: &Value,
         stands_for_others: bool,
+        is_judged: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, EvaluationError> {
         let keep_content = monitor.keep_response_content;
+        let checked_at = is_judged.then_some(now);
         let Some(state) = &self.heartbeat_state else {
-            self.keep_latest_request(monitor_id, request, keep_content, now)
+            self.keep_latest_request(monitor_id, request, keep_content, checked_at)
                 .await?;
             return Ok(true);
         };
         let received_at =
             parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
         state.record_incoming_request(monitor_id, received_at).await;
-        let says = MonitorHeartbeatState::get_incoming_request_fingerprint(request, &monitor.steps);
+        let mut says =
+            MonitorHeartbeatState::get_incoming_request_fingerprint(request, &monitor.steps);
+        if !is_judged {
+            // The first that is judged again is written at once, with what comes of it.
+            says.push_str(" not judged");
+        }
         let write = HeartbeatWrite::IncomingRequest;
         if !stands_for_others && !state.is_write_due(monitor_id, write, Some(&says)).await {
             tracing::debug!(
@@ -910,7 +924,7 @@ impl PgMonitorEvaluator {
             );
             return Ok(false);
         }
-        self.keep_latest_request(monitor_id, request, keep_content, now)
+        self.keep_latest_request(monitor_id, request, keep_content, checked_at)
             .await?;
         let every = MonitorHeartbeatState::get_incoming_request_write_every_seconds(&monitor.steps);
         state
@@ -920,7 +934,7 @@ impl PgMonitorEvaluator {
     }
 
     /// Writes down a request as the monitor's latest
-    /// (`persistLatestMonitorPayload`): when it was checked, the copy the
+    /// (`persistLatestMonitorPayload`): when it was checked, if it is, the copy the
     /// monitor's readers see ([`readers_copy_for`], honoring `keep_response_content`)
     /// and the request as it arrived, which the heartbeat sweep judges again.
     pub(super) async fn keep_latest_request(
@@ -928,18 +942,19 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         request: &Value,
         keep_response_content: bool,
-        now: DateTime<Utc>,
+        checked_at: Option<DateTime<Utc>>,
     ) -> Result<(), EvaluationError> {
         let as_received = to_storable_json(request);
         let stored_readers_copy = readers_copy_for(&as_received, keep_response_content);
         sqlx::query(
-            r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" = $2,
+            r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" =
+                          COALESCE($2, "incomingRequestMonitorHeartbeatCheckedAt"),
                       "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
                       "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $1"#,
         )
         .bind(monitor_id)
-        .bind(now)
+        .bind(checked_at)
         .bind(stored_readers_copy)
         .bind(&as_received)
         .execute(&self.pool)

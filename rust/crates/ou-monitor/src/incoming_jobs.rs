@@ -20,9 +20,7 @@
 use crate::criteria::{check_on, filter_type};
 use crate::edge::KnownKeys;
 use crate::evaluation_summary::SkippedIncomingRequestsNote;
-use crate::evaluator::{
-    id_in, refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
-};
+use crate::evaluator::{id_in, refusals, Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::grouping::steps_configure_grouping;
 use crate::heartbeat_state::{
     HeartbeatArrivalKind, HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite,
@@ -275,7 +273,7 @@ impl IncomingRequestJob {
     }
 
     /// Judges one request at `now`: `Ok(None)` when it is refused by its project's secret policy,
-    /// or listed as not evaluated for a paused monitor.
+    /// or kept and listed as not evaluated for a paused monitor.
     async fn judge_one(
         &self,
         data: &Value,
@@ -355,25 +353,6 @@ impl IncomingRequestJob {
             received_via_probe_id: job.received_via_probe(),
             answered_verification: job.answered_verification(),
         };
-        if let Some(reason) = monitor.pause_reason {
-            tracing::debug!(
-                "Incoming request received for monitor {}, which is not being checked ({}): listed as not evaluated.",
-                monitor.monitor_id,
-                reason.as_str()
-            );
-            self.evaluator
-                .record_not_evaluated(NotEvaluatedRecord {
-                    project_id: monitor.project_id,
-                    monitor_id: monitor.monitor_id,
-                    monitor_type: INCOMING_REQUEST,
-                    keep_response_content: monitor.keep_response_content,
-                    check_payload: &request.to_json(),
-                    reason,
-                    now,
-                })
-                .await;
-            return Ok(None);
-        }
         let presented = PresentedKey {
             column,
             key: &job.secret_key,
