@@ -54,6 +54,34 @@ import type { Mock } from "jest-mock";
  */
 
 const mockTranslations: Record<string, string> = {};
+const mockGrantableSet: Set<Permission> = new Set<Permission>();
+let mockEnforceGrantableOverride: boolean | null = null;
+
+jest.mock("../../../UI/Utils/GrantablePermission", () => {
+  return {
+    __esModule: true,
+    default: {
+      canCurrentUserGrant: (permission: Permission): boolean => {
+        if (mockEnforceGrantableOverride === false) {
+          return true;
+        }
+
+        return mockGrantableSet.has(permission);
+      },
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/PermissionGate", () => {
+  return {
+    __esModule: true,
+    default: {
+      hasPermissionSnapshot: (): boolean => {
+        return mockEnforceGrantableOverride === true;
+      },
+    },
+  };
+});
 
 jest.mock("../../../UI/Utils/Translation", () => {
   return {
@@ -202,6 +230,8 @@ function title(permission: Permission): string {
 
 beforeEach(() => {
   picks = [];
+  mockGrantableSet.clear();
+  mockEnforceGrantableOverride = null;
   for (const key of Object.keys(mockTranslations)) {
     delete mockTranslations[key];
   }
@@ -1299,5 +1329,147 @@ describe("the form field every Add Role uses", () => {
 
     expect(screen.getByTestId(ROLE_PICKER_TEST_ID)).toBeInTheDocument();
     expect(screen.queryByTestId("role-picker-room")).toBeNull();
+  });
+});
+
+describe("multi-select mode", () => {
+  test("toggles multiple whole-project roles, updates chips bar, removes chips, and clears all", () => {
+    const multiChanges: Array<Array<Permission>> = [];
+    const singleChanges: Array<Permission | null> = [];
+
+    render(
+      <RolePicker
+        isMultiSelect={true}
+        enforceGrantCeiling={false}
+        onChange={(value: Permission | null): void => {
+          singleChanges.push(value);
+        }}
+        onMultiChange={(values: Array<Permission>): void => {
+          multiChanges.push(values);
+        }}
+      />,
+    );
+
+    fireEvent.click(roleRow(Permission.ProjectMember));
+    fireEvent.click(roleRow(Permission.Viewer));
+
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ]);
+    expect(singleChanges[singleChanges.length - 1]).toBe(
+      Permission.ProjectMember,
+    );
+    expect(screen.getByTestId("role-picker-selected-bar")).toHaveTextContent(
+      "2 roles selected",
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`role-picker-selected-${Permission.ProjectMember}`),
+    );
+    expect(multiChanges[multiChanges.length - 1]).toEqual([Permission.Viewer]);
+    expect(screen.getByTestId("role-picker-selected-bar")).toHaveTextContent(
+      "1 role selected",
+    );
+
+    fireEvent.click(screen.getByTestId("role-picker-clear-all"));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([]);
+    expect(singleChanges[singleChanges.length - 1]).toBeNull();
+    expect(screen.queryByTestId("role-picker-selected-bar")).toBeNull();
+  });
+
+  test("selects multiple area roles, changes level in place, toggles off, and preserves selection across Whole project and One area", () => {
+    const multiChanges: Array<Array<Permission>> = [];
+
+    render(
+      <RolePicker
+        isMultiSelect={true}
+        startOn={RoleReach.OneArea}
+        enforceGrantCeiling={false}
+        onChange={(): void => {}}
+        onMultiChange={(values: Array<Permission>): void => {
+          multiChanges.push(values);
+        }}
+      />,
+    );
+
+    fireEvent.click(areaTile(RoleAreaId.Incidents));
+    fireEvent.click(areaTile(RoleAreaId.Monitors));
+
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentMember,
+      Permission.MonitorMember,
+    ]);
+
+    // Change focused area (Monitors) level to Admin.
+    fireEvent.click(levelButton(RoleLevel.Admin));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentMember,
+      Permission.MonitorAdmin,
+    ]);
+
+    // Switch to Whole project and add Viewer without losing area picks.
+    fireEvent.click(reachButton(RoleReach.WholeProject));
+    expect(screen.getByTestId("role-picker-selected-bar")).toHaveTextContent(
+      "2 roles selected",
+    );
+    fireEvent.click(roleRow(Permission.Viewer));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentMember,
+      Permission.MonitorAdmin,
+      Permission.Viewer,
+    ]);
+
+    // Switch back to One area and click the already-focused Monitors tile to toggle it off.
+    fireEvent.click(reachButton(RoleReach.OneArea));
+    fireEvent.click(areaTile(RoleAreaId.Monitors));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentMember,
+      Permission.Viewer,
+    ]);
+  });
+
+  test("toggles roles from search results and enforces grant ceiling when enabled", () => {
+    mockGrantableSet.add(Permission.IncidentViewer);
+    mockGrantableSet.add(Permission.AlertMember);
+
+    const multiChanges: Array<Array<Permission>> = [];
+
+    render(
+      <RolePicker
+        isMultiSelect={true}
+        enforceGrantCeiling={true}
+        onChange={(): void => {}}
+        onMultiChange={(values: Array<Permission>): void => {
+          multiChanges.push(values);
+        }}
+      />,
+    );
+
+    typeSearch("incident");
+    expect(
+      screen.getByTestId(`role-picker-locked-${Permission.IncidentAdmin}`),
+    ).toBeInTheDocument();
+
+    fireEvent.click(roleRow(Permission.IncidentAdmin));
+    expect(multiChanges).toEqual([]);
+
+    fireEvent.click(roleRow(Permission.IncidentViewer));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentViewer,
+    ]);
+
+    typeSearch("alert member");
+    fireEvent.click(roleRow(Permission.AlertMember));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentViewer,
+      Permission.AlertMember,
+    ]);
+
+    // Clicking the already-selected match removes it.
+    fireEvent.click(roleRow(Permission.AlertMember));
+    expect(multiChanges[multiChanges.length - 1]).toEqual([
+      Permission.IncidentViewer,
+    ]);
   });
 });

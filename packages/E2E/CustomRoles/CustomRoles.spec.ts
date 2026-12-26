@@ -1057,7 +1057,7 @@ test.describe("a role's page", () => {
       "Add Permission",
     );
     await expect(form).toContainText(
-      "A single permission, for exactly what the role needs.",
+      "Pick one or more permissions for exactly what the role needs.",
     );
     // Not the API's description, in code names.
     await expect(form).not.toContainText("IncidentMember");

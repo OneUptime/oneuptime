@@ -25,11 +25,14 @@ import {
 } from "./RolePickerOptions";
 import IconProp from "Common/Types/Icon/IconProp";
 import Permission from "Common/Types/Permission";
+import { BUTTON_DISABLED_CLASS_NAME } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ViewSwitch, {
   ViewSwitchOption,
 } from "Common/UI/Components/ViewSwitch/ViewSwitch";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import GrantablePermission from "Common/UI/Utils/GrantablePermission";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -93,6 +96,12 @@ export interface ComponentProps {
   // The role picked, or nothing.
   value?: Permission | string | null | undefined;
   onChange: (value: Permission | null) => void;
+  // Multi-select mode (#20360): lets users add or block several roles at once.
+  isMultiSelect?: boolean | undefined;
+  selectedRoles?: ReadonlyArray<Permission> | undefined;
+  onMultiChange?: ((values: Array<Permission>) => void) | undefined;
+  // Enforce GrantablePermission ceiling inline (defaults to snapshot presence in multi-select).
+  enforceGrantCeiling?: boolean | undefined;
   // Roles not offered: a custom role leaves out Project Owner.
   excludeRoles?: ReadonlyArray<Permission> | undefined;
   /*
@@ -113,6 +122,10 @@ export interface ComponentProps {
   keepsMoreFieldsRoom?: boolean | undefined;
   dataTestId?: string | undefined;
 }
+
+const ROLE_NOT_GRANTABLE_REASON: string = translationKey(
+  "Only someone who holds this role, or a Project Owner, can grant it.",
+);
 
 // The switch's test id, and its two buttons': `${id}-${RoleReach}`.
 export const ROLE_PICKER_REACH_TEST_ID: string = "role-picker-reach";
@@ -225,6 +238,27 @@ const RolePicker: FunctionComponent<ComponentProps> = (
 
   const initialRole: RolePickerRole | null = findRole(props.value);
 
+  const isMultiSelect: boolean = Boolean(props.isMultiSelect);
+  const shouldEnforceGrantCeiling: boolean = isMultiSelect
+    ? props.enforceGrantCeiling ?? PermissionGate.hasPermissionSnapshot()
+    : Boolean(props.enforceGrantCeiling);
+
+  const [selectedList, setSelectedList] = useState<Array<Permission>>(
+    (): Array<Permission> => {
+      if (props.selectedRoles) {
+        return [...props.selectedRoles];
+      }
+
+      return initialRole ? [initialRole.permission] : [];
+    },
+  );
+
+  useEffect(() => {
+    if (props.selectedRoles) {
+      setSelectedList([...props.selectedRoles]);
+    }
+  }, [props.selectedRoles]);
+
   const [reach, setReach] = useState<RoleReach>((): RoleReach => {
     if (initialRole) {
       return isWholeProjectRole(initialRole)
@@ -256,12 +290,58 @@ const RolePicker: FunctionComponent<ComponentProps> = (
 
   const [search, setSearch] = useState<string>("");
 
+  const isRoleGrantable: (permission: Permission) => boolean = (
+    permission: Permission,
+  ): boolean => {
+    if (!shouldEnforceGrantCeiling) {
+      return true;
+    }
+
+    if (permission === props.value) {
+      return true;
+    }
+
+    if (isMultiSelect && selectedList.includes(permission)) {
+      return true;
+    }
+
+    return GrantablePermission.canCurrentUserGrant(permission);
+  };
+
+  const commitMultiSelection: (next: Array<Permission>) => void = (
+    next: Array<Permission>,
+  ): void => {
+    setSelectedList(next);
+    props.onMultiChange?.(next);
+    props.onChange(next[0] || null);
+  };
+
+  const findSelectedRoleForArea: (
+    targetAreaId: RoleAreaId,
+  ) => RolePickerRole | null = (
+    targetAreaId: RoleAreaId,
+  ): RolePickerRole | null => {
+    for (const permission of selectedList) {
+      const match: RolePickerRole | null = findRole(permission);
+
+      if (match?.place?.area?.id === targetAreaId) {
+        return match;
+      }
+    }
+
+    return null;
+  };
+
   /*
    * A value set from outside - Edit opening on a row's role - shows where
    * it lives. An empty value changes nothing: it is what an answer with no
    * pick hands back.
    */
   useEffect(() => {
+    if (isMultiSelect) {
+      return;
+    }
+
     const role: RolePickerRole | null = findRole(props.value);
 
     if (!role) {
@@ -277,7 +357,7 @@ const RolePicker: FunctionComponent<ComponentProps> = (
     setReach(RoleReach.OneArea);
     setAreaId(role.place?.area?.id || null);
     setLevel(role.place?.level || DEFAULT_ROLE_LEVEL);
-  }, [props.value, roles]);
+  }, [props.value, roles, isMultiSelect]);
 
   const pickedArea: RolePickerArea | null =
     areas.find((entry: RolePickerArea): boolean => {
@@ -308,13 +388,32 @@ const RolePicker: FunctionComponent<ComponentProps> = (
   const pickReach: (answer: RoleReach) => void = (answer: RoleReach): void => {
     setReach(answer);
     setSearch("");
-    props.onChange(getPickOf(answer));
+
+    if (!isMultiSelect) {
+      props.onChange(getPickOf(answer));
+    }
   };
 
   const pickWholeProjectRole: (permission: Permission) => void = (
     permission: Permission,
   ): void => {
+    if (!isRoleGrantable(permission)) {
+      return;
+    }
+
     setReach(RoleReach.WholeProject);
+
+    if (isMultiSelect) {
+      const exists: boolean = selectedList.includes(permission);
+      const next: Array<Permission> = exists
+        ? selectedList.filter((item: Permission): boolean => {
+            return item !== permission;
+          })
+        : [...selectedList, permission];
+      commitMultiSelection(next);
+      return;
+    }
+
     setWholeProjectPick(permission);
     props.onChange(permission);
   };
@@ -322,10 +421,47 @@ const RolePicker: FunctionComponent<ComponentProps> = (
   const pickArea: (entry: RolePickerArea) => void = (
     entry: RolePickerArea,
   ): void => {
+    if (isMultiSelect) {
+      const existingRole: RolePickerRole | null = findSelectedRoleForArea(
+        entry.area.id,
+      );
+
+      if (existingRole) {
+        if (entry.area.id === areaId) {
+          const next: Array<Permission> = selectedList.filter(
+            (item: Permission): boolean => {
+              return item !== existingRole.permission;
+            },
+          );
+          setAreaId(null);
+          commitMultiSelection(next);
+          return;
+        }
+
+        setReach(RoleReach.OneArea);
+        setAreaId(entry.area.id);
+        setLevel(existingRole.place?.level || DEFAULT_ROLE_LEVEL);
+        return;
+      }
+
+      const pick: { permission: Permission; level: RoleLevel } | null =
+        getAreaRoleAtLevel(entry, level);
+
+      if (!pick || !isRoleGrantable(pick.permission)) {
+        return;
+      }
+
+      setReach(RoleReach.OneArea);
+      setAreaId(entry.area.id);
+      setLevel(pick.level);
+      commitMultiSelection([...selectedList, pick.permission]);
+      return;
+    }
+
     const pick: { permission: Permission; level: RoleLevel } | null =
       getAreaRoleAtLevel(entry, level);
 
-    if (!pick) {
+    if (!pick || !isRoleGrantable(pick.permission)) {
       return;
     }
 
@@ -350,6 +486,42 @@ const RolePicker: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    if (isMultiSelect) {
+      const existingRole: RolePickerRole | null = findSelectedRoleForArea(
+        pickedArea.area.id,
+      );
+
+      if (existingRole) {
+        if (
+          existingRole.permission !== pick.permission &&
+          !isRoleGrantable(pick.permission)
+        ) {
+          return;
+        }
+
+        const next: Array<Permission> = selectedList.map(
+          (item: Permission): Permission => {
+            return item === existingRole.permission ? pick.permission : item;
+          },
+        );
+        setLevel(pick.level);
+        commitMultiSelection(next);
+        return;
+      }
+
+      if (!isRoleGrantable(pick.permission)) {
+        return;
+      }
+
+      setLevel(pick.level);
+      commitMultiSelection([...selectedList, pick.permission]);
+      return;
+    }
+
+    if (!isRoleGrantable(pick.permission)) {
+      return;
+    }
+
     setLevel(pick.level);
     props.onChange(pick.permission);
   };
@@ -358,8 +530,44 @@ const RolePicker: FunctionComponent<ComponentProps> = (
   const pickRole: (role: RolePickerRole) => void = (
     role: RolePickerRole,
   ): void => {
+    if (!isRoleGrantable(role.permission)) {
+      return;
+    }
+
     if (isWholeProjectRole(role)) {
       pickWholeProjectRole(role.permission);
+      return;
+    }
+
+    if (isMultiSelect) {
+      const exists: boolean = selectedList.includes(role.permission);
+
+      if (exists) {
+        const next: Array<Permission> = selectedList.filter(
+          (item: Permission): boolean => {
+            return item !== role.permission;
+          },
+        );
+        commitMultiSelection(next);
+        return;
+      }
+
+      const targetAreaId: RoleAreaId | undefined = role.place?.area?.id;
+      const existingAreaRole: RolePickerRole | null = targetAreaId
+        ? findSelectedRoleForArea(targetAreaId)
+        : null;
+      const next: Array<Permission> = existingAreaRole
+        ? selectedList.map((item: Permission): Permission => {
+            return item === existingAreaRole.permission
+              ? role.permission
+              : item;
+          })
+        : [...selectedList, role.permission];
+
+      setReach(RoleReach.OneArea);
+      setAreaId(targetAreaId || null);
+      setLevel(role.place?.level || DEFAULT_ROLE_LEVEL);
+      commitMultiSelection(next);
       return;
     }
 
@@ -367,6 +575,23 @@ const RolePicker: FunctionComponent<ComponentProps> = (
     setAreaId(role.place?.area?.id || null);
     setLevel(role.place?.level || DEFAULT_ROLE_LEVEL);
     props.onChange(role.permission);
+  };
+
+  const removeMultiRole: (permission: Permission) => void = (
+    permission: Permission,
+  ): void => {
+    const next: Array<Permission> = selectedList.filter(
+      (item: Permission): boolean => {
+        return item !== permission;
+      },
+    );
+    commitMultiSelection(next);
+  };
+
+  const clearAllMultiRoles: () => void = (): void => {
+    setWholeProjectPick(null);
+    setAreaId(null);
+    commitMultiSelection([]);
   };
 
   const clearSearch: () => void = (): void => {
@@ -537,9 +762,154 @@ const RolePicker: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const renderMultiRoleRow: (
+    role: RolePickerRole,
+    groupName: string,
+    onPick: (role: RolePickerRole) => void,
+  ) => ReactElement = (
+    role: RolePickerRole,
+    groupName: string,
+    onPick: (role: RolePickerRole) => void,
+  ): ReactElement => {
+    const isChecked: boolean = selectedList.includes(role.permission);
+    const isGrantable: boolean = isRoleGrantable(role.permission);
+    const titleId: string = `${groupName}-${role.permission}-title`;
+    const summaryId: string = `${groupName}-${role.permission}-summary`;
+
+    return (
+      <label
+        key={role.permission}
+        data-testid={getRolePickerRoleTestId(role.permission)}
+        data-checked={isChecked ? "true" : "false"}
+        aria-disabled={!isGrantable}
+        className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150 ${FOCUS_RING} ${
+          !isGrantable
+            ? `${BUTTON_DISABLED_CLASS_NAME} border-gray-200 bg-gray-50 text-gray-500`
+            : isChecked
+              ? `cursor-pointer ${CHOICE_PICKED}`
+              : `cursor-pointer ${CHOICE_AT_REST}`
+        }`}
+      >
+        <input
+          type="checkbox"
+          className="sr-only"
+          name={groupName}
+          value={role.permission}
+          checked={isChecked}
+          disabled={!isGrantable}
+          aria-labelledby={titleId}
+          aria-describedby={summaryId}
+          onChange={() => {
+            onPick(role);
+          }}
+          onFocus={(event: React.FocusEvent<HTMLInputElement>) => {
+            const row: HTMLElement | null =
+              event.currentTarget.closest("label");
+
+            if (row && typeof row.scrollIntoView === "function") {
+              row.scrollIntoView({ block: "nearest" });
+            }
+          }}
+        />
+        <span
+          aria-hidden="true"
+          className={`mt-1.5 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${
+            isChecked
+              ? "border-indigo-600 bg-indigo-600 text-white"
+              : !isGrantable
+                ? "border-gray-300 bg-gray-100"
+                : "border-gray-300 bg-white"
+          }`}
+        >
+          {isChecked ? (
+            <Icon icon={IconProp.Check} className="h-3 w-3" />
+          ) : (
+            <></>
+          )}
+        </span>
+        <div
+          className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md ${
+            isChecked ? "bg-indigo-100" : "bg-gray-100"
+          }`}
+        >
+          <Icon
+            icon={role.icon}
+            className={`h-4 w-4 ${
+              isChecked ? "text-indigo-600" : "text-gray-600"
+            }`}
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <span
+            id={titleId}
+            className={`block break-words text-sm font-medium ${
+              !isGrantable ? "text-gray-500" : "text-gray-900"
+            }`}
+          >
+            {translate(role.title)}
+          </span>
+          <span
+            id={summaryId}
+            className="mt-0.5 block break-words text-sm text-gray-500"
+          >
+            {translate(role.summary)}
+          </span>
+          {!isGrantable ? (
+            <span
+              className="mt-1 inline-flex items-center gap-1 text-xs text-gray-500"
+              data-testid={`role-picker-locked-${role.permission}`}
+            >
+              <Icon
+                icon={IconProp.Lock}
+                className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
+              />
+              <span>{translate(ROLE_NOT_GRANTABLE_REASON)}</span>
+            </span>
+          ) : (
+            <></>
+          )}
+        </div>
+        <div
+          className="h-5 w-5 flex-shrink-0"
+          data-testid="role-picker-role-check"
+        >
+          {isChecked ? (
+            <Icon
+              icon={IconProp.CheckCircle}
+              className="h-5 w-5 text-indigo-500"
+            />
+          ) : (
+            <></>
+          )}
+        </div>
+      </label>
+    );
+  };
+
   const renderWholeProject: (isGhost?: boolean) => ReactElement = (
     isGhost?: boolean,
   ): ReactElement => {
+    if (isMultiSelect && !isGhost) {
+      return (
+        <div
+          role="group"
+          aria-label={translate(ROLE_REACH_TITLES[RoleReach.WholeProject])}
+          className="space-y-2"
+          data-testid="role-picker-whole-project"
+        >
+          {wholeProjectRoles.map((role: RolePickerRole): ReactElement => {
+            return renderMultiRoleRow(
+              role,
+              `${baseId}-whole-project`,
+              (picked: RolePickerRole): void => {
+                pickWholeProjectRole(picked.permission);
+              },
+            );
+          })}
+        </div>
+      );
+    }
+
     return (
       <div
         role={isGhost ? undefined : "radiogroup"}
@@ -725,11 +1095,12 @@ const RolePicker: FunctionComponent<ComponentProps> = (
     isGhost?: boolean,
   ): ReactElement => {
     const groupName: string = `${baseId}-areas`;
+    const useMulti: boolean = isMultiSelect && !isGhost;
 
     return (
       <div>
         <div
-          role={isGhost ? undefined : "radiogroup"}
+          role={isGhost ? undefined : useMulti ? "group" : "radiogroup"}
           aria-label={
             isGhost
               ? undefined
@@ -739,6 +1110,79 @@ const RolePicker: FunctionComponent<ComponentProps> = (
           data-testid={isGhost ? undefined : "role-picker-areas"}
         >
           {areas.map((entry: RolePickerArea): ReactElement => {
+            if (useMulti) {
+              const selectedForArea: RolePickerRole | null =
+                findSelectedRoleForArea(entry.area.id);
+              const isChecked: boolean = Boolean(selectedForArea);
+              const targetPick: {
+                permission: Permission;
+                level: RoleLevel;
+              } | null = getAreaRoleAtLevel(entry, level);
+              const isGrantable: boolean =
+                isChecked ||
+                Boolean(targetPick && isRoleGrantable(targetPick.permission));
+              const levelLabel: string | null = selectedForArea?.place?.level
+                ? translate(ROLE_LEVEL_TITLES[selectedForArea.place.level])
+                : null;
+
+              return (
+                <label
+                  key={entry.area.id}
+                  data-testid={getRolePickerAreaTestId(entry.area.id)}
+                  data-checked={isChecked ? "true" : "false"}
+                  aria-disabled={!isGrantable}
+                  className={`flex min-h-[44px] items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors duration-150 ${FOCUS_RING} ${
+                    !isGrantable
+                      ? `${BUTTON_DISABLED_CLASS_NAME} border-gray-200 bg-gray-50 text-gray-500`
+                      : isChecked
+                        ? `cursor-pointer ${CHOICE_PICKED}`
+                        : `cursor-pointer ${CHOICE_AT_REST}`
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="sr-only"
+                    name={groupName}
+                    value={entry.area.id}
+                    checked={isChecked}
+                    disabled={!isGrantable}
+                    onChange={() => {
+                      pickArea(entry);
+                    }}
+                  />
+                  <Icon
+                    icon={entry.area.icon}
+                    className={`h-5 w-5 flex-shrink-0 ${
+                      isChecked ? "text-indigo-600" : "text-gray-400"
+                    }`}
+                  />
+                  <span className="min-w-0 flex-1 break-words text-sm font-medium text-gray-900">
+                    {translate(entry.area.title)}
+                    {levelLabel ? (
+                      <span className="block text-xs font-normal text-indigo-600">
+                        {levelLabel}
+                      </span>
+                    ) : (
+                      <></>
+                    )}
+                  </span>
+                  {isChecked ? (
+                    <Icon
+                      icon={IconProp.Check}
+                      className="h-4 w-4 flex-shrink-0 text-indigo-600"
+                    />
+                  ) : !isGrantable ? (
+                    <Icon
+                      icon={IconProp.Lock}
+                      className="h-3.5 w-3.5 flex-shrink-0 text-gray-400"
+                    />
+                  ) : (
+                    <></>
+                  )}
+                </label>
+              );
+            }
+
             const isChecked: boolean = !isGhost && entry.area.id === areaId;
 
             return (
@@ -820,6 +1264,22 @@ const RolePicker: FunctionComponent<ComponentProps> = (
           >
             {translate("Clear search")}
           </button>
+        </div>
+      );
+    }
+
+    if (isMultiSelect) {
+      return (
+        <div
+          ref={resultsRef}
+          role="group"
+          aria-label={translate(ROLE_PICKER_SEARCH_PLACEHOLDER)}
+          className="space-y-2"
+          data-testid="role-picker-results"
+        >
+          {searchResults.map((role: RolePickerRole): ReactElement => {
+            return renderMultiRoleRow(role, `${baseId}-results`, pickRole);
+          })}
         </div>
       );
     }
@@ -916,6 +1376,62 @@ const RolePicker: FunctionComponent<ComponentProps> = (
           )}
         </div>
       </div>
+
+      {isMultiSelect && selectedList.length > 0 ? (
+        <div
+          className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5"
+          data-testid="role-picker-selected-bar"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-gray-900">
+              {translator.translatePlural(
+                {
+                  one: "{{count}} role selected",
+                  other: "{{count}} roles selected",
+                },
+                selectedList.length,
+              )}
+            </span>
+            <button
+              type="button"
+              className="rounded-sm text-xs font-medium text-indigo-600 hover:text-indigo-500 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              data-testid="role-picker-clear-all"
+              onClick={clearAllMultiRoles}
+            >
+              {translate("Clear all")}
+            </button>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {selectedList.map((permission: Permission): ReactElement => {
+              const matched: RolePickerRole | null = findRole(permission);
+              const roleTitle: string = translate(matched?.title || permission);
+
+              return (
+                <button
+                  key={permission}
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-xs font-medium text-indigo-600 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  aria-label={translator.translateTemplate("Remove {{name}}", {
+                    name: roleTitle,
+                  })}
+                  data-testid={`role-picker-selected-${permission}`}
+                  onClick={() => {
+                    removeMultiRole(permission);
+                  }}
+                >
+                  <span>{roleTitle}</span>
+                  <Icon
+                    icon={IconProp.Close}
+                    className="h-3 w-3 text-indigo-500"
+                  />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <></>
+      )}
 
       {/*
        * The body is one cell: the answer on screen - or the search's
