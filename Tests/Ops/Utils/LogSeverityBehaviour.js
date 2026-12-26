@@ -115,11 +115,41 @@ function allRecords(withExtraOperators = false) {
   ];
 }
 
-function timestamp(index, line) {
-  // A distinct, increasing time for each line; containerd writes nanoseconds.
-  const nanos = String(index * 1000 + line).padStart(9, "0");
+/**
+ * The hosts Podman's logs are written on: Podman writes a line's time as its
+ * host's clock shows it, with the offset from UTC in numbers, on a host in
+ * UTC too. Each case's container is on the next one of these.
+ */
+const PODMAN_HOST_OFFSETS = [
+  { text: "+00:00", minutes: 0 },
+  { text: "-03:30", minutes: -210 },
+  { text: "+05:45", minutes: 345 },
+];
 
-  return `2026-11-26T04:02:18.${nanos}Z`;
+/** The second that every line of the corpus is written in. */
+const WRITTEN_AT = Date.UTC(2026, 10, 26, 4, 2, 18);
+
+/** A distinct, increasing time for each line, to the nanosecond. */
+function nanosOf(index, line) {
+  return String(index * 1000 + line).padStart(9, "0");
+}
+
+/** The time of a line as its runtime writes it into the log file. */
+function timestamp(layout, index, line) {
+  const offset =
+    layout === "podman"
+      ? PODMAN_HOST_OFFSETS[index % PODMAN_HOST_OFFSETS.length]
+      : { text: "Z", minutes: 0 };
+  const second = new Date(WRITTEN_AT + offset.minutes * 60 * 1000)
+    .toISOString()
+    .slice(0, 19);
+
+  return `${second}.${nanosOf(index, line)}${offset.text}`;
+}
+
+/** The same time as the collector sends it, in nanoseconds since 1970. */
+function unixNano(index, line) {
+  return `${WRITTEN_AT / 1000}${nanosOf(index, line)}`;
 }
 
 function hexId(index) {
@@ -146,7 +176,7 @@ function fixtures(layout, dir, withExtraOperators = false) {
         path.join(dir, `severity_${id}_${uid}`, "app", "0.log"),
         lines
           .map((line, n) => {
-            return `${timestamp(index, n)} ${record.stream} F ${line}\n`;
+            return `${timestamp(layout, index, n)} ${record.stream} F ${line}\n`;
           })
           .join(""),
       );
@@ -159,7 +189,7 @@ function fixtures(layout, dir, withExtraOperators = false) {
         path.join(dir, id, `${id}-json.log`),
         lines
           .map((line, n) => {
-            return `${JSON.stringify({ log: `${line}\n`, stream: record.stream, time: timestamp(index, n) })}\n`;
+            return `${JSON.stringify({ log: `${line}\n`, stream: record.stream, time: timestamp(layout, index, n) })}\n`;
           })
           .join(""),
       );
@@ -171,7 +201,7 @@ function fixtures(layout, dir, withExtraOperators = false) {
         path.join(dir, id, "userdata", "ctr.log"),
         lines
           .map((line, n) => {
-            return `${timestamp(index, n)} ${record.stream} F ${line}\n`;
+            return `${timestamp(layout, index, n)} ${record.stream} F ${line}\n`;
           })
           .join(""),
       );
@@ -179,7 +209,13 @@ function fixtures(layout, dir, withExtraOperators = false) {
       throw new Error(`unknown layout ${layout}`);
     }
 
-    return { ...record, id };
+    return {
+      ...record,
+      id,
+      times: lines.map((_line, n) => {
+        return unixNano(index, n);
+      }),
+    };
   });
 
   writeFile(path.join(dir, "..", "cases.json"), JSON.stringify(cases, null, 2));
@@ -623,6 +659,16 @@ function check(casesFile, exportedFile, collectorLog, minSeverity) {
     kept++;
 
     const record = records[0];
+
+    // A record of several lines has the time of its first line, or of its
+    // last on the older collector.
+    if (!entry.times.includes(String(record.timeUnixNano))) {
+      failures.push(
+        `${entry.name}: its time is ${record.timeUnixNano || "not read"}, and it was written at ${entry.times[0]}`,
+      );
+      continue;
+    }
+
     const severity = severityOf(record);
     const scratch = (record.attributes || []).find((attribute) => {
       return attribute.key === "severity_text";
@@ -652,19 +698,21 @@ function check(casesFile, exportedFile, collectorLog, minSeverity) {
     }
   }
 
-  // An operator of the chain that fails logs an error for the record and
-  // sends it on unread (a route admitting what its parser cannot parse, a
-  // remove of a field that is not there). None may.
+  // An operator that fails logs an error for the record and sends it on
+  // unread (a time in another form than its layout, a route admitting what
+  // its parser cannot parse, a remove of a field that is not there). None may.
   const chainErrors = fs
     .readFileSync(collectorLog, "utf8")
     .split("\n")
     .filter((line) => {
       return (
-        /severity|recombine|regex pattern does not match|field does not exist/.test(
+        /Failed to process entry|severity|recombine|regex pattern does not match|field does not exist/.test(
           line,
         ) && /error/i.test(line)
       );
     });
+
+  const failedCases = failures.length;
 
   for (const line of chainErrors.slice(0, 5)) {
     failures.push(`the collector logged: ${line.slice(0, 300)}`);
@@ -679,7 +727,7 @@ function check(casesFile, exportedFile, collectorLog, minSeverity) {
   }
 
   console.log(
-    `    ${cases.length - failures.length} of ${cases.length} cases as they should be; ${kept} records kept`,
+    `    ${cases.length - failedCases} of ${cases.length} cases as they should be; ${kept} records kept`,
   );
 
   return failures.length === 0;
