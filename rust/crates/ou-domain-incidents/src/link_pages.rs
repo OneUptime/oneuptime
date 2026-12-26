@@ -353,7 +353,10 @@ async fn read_record_context(
         let item_ack_at = item.acknowledged_at;
         let ack_at = run_ack_at.or(item_ack_at);
         let ack_by = run_ack_by.or_else(|| item_ack_at.map(|_| item.user_id.clone()));
-        let acked = record_acknowledged || run_ack_at.is_some() || item_ack_at.is_some();
+        // Somebody acknowledging the record ends no page that goes on until it is answered.
+        let is_over_with_record =
+            record_acknowledged && !run.is_some_and(ExecutionLogRecord::ends_only_by_answer);
+        let acked = is_over_with_record || run_ack_at.is_some() || item_ack_at.is_some();
         (acked, ack_by, ack_at)
     };
 

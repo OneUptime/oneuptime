@@ -1871,6 +1871,8 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await?;
     oncall_store

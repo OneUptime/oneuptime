@@ -1125,6 +1125,8 @@ async fn link_pages_acknowledge_pass_on_observer_test_page_html_and_json_matrix(
                     is_observer_page: is_observer,
                     triggered_by_workflow_id: None,
                     triggered_by_workflow_name: None,
+                    triggered_by_user_id: None,
+                    page_again_number: 0,
                 })
                 .await?;
             state
