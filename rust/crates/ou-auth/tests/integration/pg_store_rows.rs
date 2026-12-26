@@ -20,14 +20,14 @@ use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
+    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink, PrivateUserRecord,
     SamlProviderConfig, SessionRenewal, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -710,6 +710,178 @@ async fn a_private_users_password_is_stored_again_as_node_stores_it() -> TestRes
         assert_eq!(
             private_password_row(&pool, table, visitor).await?,
             stored_again
+        );
+    }
+    Ok(())
+}
+
+/// What `table` holds of the private user `id`, but for what every write renews.
+async fn reader_row(
+    pool: &PgPool,
+    table: &str,
+    id: Uuid,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let sql = format!(
+        r#"SELECT to_jsonb(u) - 'version' - 'updatedAt' FROM "{table}" u WHERE "_id" = $1"#
+    );
+    let row = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(id);
+    Ok(row.fetch_one(pool).await?)
+}
+
+/// The columns in which `after` differs from `before`, by the alphabet.
+fn changed_columns(before: &Value, after: &Value) -> Vec<String> {
+    (after.as_object().into_iter().flatten())
+        .filter(|(column, value)| before.get(column.as_str()) != Some(value))
+        .map(|(column, _)| column.clone())
+        .collect()
+}
+
+/// Waits until somebody waits for a row the transaction of `held` has written.
+async fn until_somebody_waits(held: &mut PgConnection) -> TestResult {
+    let sql = r#"SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND "transactionid" = pg_current_xact_id()::xid)"#;
+    for _ in 0..500 {
+        let waits = sqlx::query_scalar::<_, bool>(sql);
+        if waits.fetch_one(&mut *held).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Err("nobody waited for the row".into())
+}
+
+/// A link made for a private user is written alone: a password somebody sets at that moment
+/// stays. Their new password is written with the links it ends and nothing else, one for each
+/// link; and nobody is sent a link who was deleted meanwhile.
+#[tokio::test]
+async fn a_private_users_links_and_new_password_are_written_alone() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    let in_a_day = Utc::now() + Duration::days(1);
+    for (kind, table) in PRIVATE_USERS {
+        let is_status_page = kind == PrivateResourceKind::StatusPage;
+        let resource = private_resource(&store, kind).await?;
+        let visitor = private_user(&store, kind, &resource, "ada@example.com").await?;
+        let id = visitor.to_string();
+        let set = |columns: &str| {
+            sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{table}" SET {columns} WHERE "_id" = '{visitor}'"#
+            ))
+        };
+        if !is_status_page {
+            // Invited, and without a password so far.
+            let none = set(r#""password" = NULL, "hasPassword" = false"#);
+            sqlx::raw_sql(none).execute(&pool).await?;
+        }
+        let at_first = reader_row(&pool, table, visitor).await?;
+
+        // Only a status page signs its readers in with a link.
+        let link = PrivateUserLink::SignIn;
+        let asked = store.keep_private_user_link(kind, &id, link, NODE_REFRESH_HASH, in_a_day);
+        assert_eq!(asked.await?.is_some(), is_status_page, "{table}");
+        let mut written: Vec<&str> = Vec::new();
+        if is_status_page {
+            written.extend(["magicLinkExpires", "magicLinkToken"]);
+        }
+        let linked = reader_row(&pool, table, visitor).await?;
+        assert_eq!(changed_columns(&at_first, &linked), written, "{table}");
+
+        // A teammate's new password is saved while a reset link is being made.
+        let mut teammate = pool.begin().await?;
+        let new_password = set(r#""password" = 'the-teammates'"#);
+        sqlx::raw_sql(new_password).execute(&mut *teammate).await?;
+        let link = PrivateUserLink::ResetPassword;
+        let asked = store.keep_private_user_link(kind, &id, link, NODE_RESET_HASH, in_a_day);
+        let saved = async {
+            until_somebody_waits(&mut teammate).await?;
+            teammate.commit().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (asked, saved) = tokio::join!(asked, saved);
+        saved?;
+        let read = asked?.ok_or("nobody to send the link to")?;
+        assert_eq!(read.password_hash, "the-teammates", "{table}");
+        written.extend(["password", "resetPasswordExpires", "resetPasswordToken"]);
+        let linked = reader_row(&pool, table, visitor).await?;
+        assert_eq!(changed_columns(&at_first, &linked), written, "{table}");
+
+        // The address is corrected before the link is answered.
+        let corrected = set(r#""email" = 'ada@example.org'"#);
+        sqlx::raw_sql(corrected).execute(&pool).await?;
+        let reset = store.reset_private_user_password(&read, NODE_PASSWORD_HASH, SALT);
+        let reset = reset.await?.ok_or("the link set no password")?;
+        assert_eq!(reset.email, "ada@example.org", "{table}");
+        let after = reader_row(&pool, table, visitor).await?;
+        let mut written = vec!["email", "password", "passwordSalt"];
+        if !is_status_page {
+            written.insert(1, "hasPassword");
+        }
+        assert_eq!(changed_columns(&at_first, &after), written, "{table}");
+        let again = store.reset_private_user_password(&read, NODE_BARE_HASH, SALT);
+        assert!(again.await?.is_none(), "{table}");
+        assert_eq!(reader_row(&pool, table, visitor).await?, after, "{table}");
+
+        let deleted = set(r#""deletedAt" = now()"#);
+        sqlx::raw_sql(deleted).execute(&pool).await?;
+        let asked = store.keep_private_user_link(kind, &id, link, NODE_RESET_HASH, in_a_day);
+        assert!(asked.await?.is_none(), "{table}");
+    }
+    Ok(())
+}
+
+/// A private user's new password is kept only with the sessions of the old one ended, and the
+/// link that sets it is spent only then.
+#[tokio::test]
+async fn a_private_users_new_password_is_kept_only_with_their_sessions_ended() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    let refusal = r#"CREATE FUNCTION no_session_ends() RETURNS trigger LANGUAGE plpgsql
+                     AS $$ BEGIN RAISE EXCEPTION 'No session can end.'; END $$"#;
+    sqlx::raw_sql(refusal).execute(&pool).await?;
+    let in_a_day = Utc::now() + Duration::days(1);
+    for (kind, table) in PRIVATE_USERS {
+        let resource = private_resource(&store, kind).await?;
+        let visitor = private_user(&store, kind, &resource, "ada@example.com").await?;
+        let id = visitor.to_string();
+        store.create_private_session(kind, &resource, &id).await?;
+        let link = PrivateUserLink::ResetPassword;
+        let read = store.keep_private_user_link(kind, &id, link, NODE_RESET_HASH, in_a_day);
+        let read = read.await?.ok_or("nobody to send the link to")?;
+        let kept = || async {
+            let live = format!(r#"SELECT count(*) FROM "{table}Session" WHERE NOT "isRevoked""#);
+            let live = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(live));
+            let live = live.fetch_one(&pool).await?;
+            Ok::<_, Box<dyn std::error::Error>>((reader_row(&pool, table, visitor).await?, live))
+        };
+        let (before, _) = kept().await?;
+
+        let refuse = format!(
+            r#"CREATE TRIGGER no_session_ends BEFORE UPDATE ON "{table}Session"
+               FOR EACH ROW EXECUTE FUNCTION no_session_ends()"#
+        );
+        let refuse = sqlx::raw_sql(sqlx::AssertSqlSafe(refuse));
+        refuse.execute(&pool).await?;
+        let reset = store.reset_private_user_password(&read, NODE_PASSWORD_HASH, SALT);
+        assert!(
+            matches!(reset.await, Err(AuthError::ServiceUnavailable(_))),
+            "{table}"
+        );
+        assert_eq!(kept().await?, (before, 1), "{table}");
+
+        let allow = format!(r#"DROP TRIGGER no_session_ends ON "{table}Session""#);
+        let allow = sqlx::raw_sql(sqlx::AssertSqlSafe(allow));
+        allow.execute(&pool).await?;
+        let reset = store.reset_private_user_password(&read, NODE_PASSWORD_HASH, SALT);
+        assert!(reset.await?.is_some(), "{table}");
+        let (after, live) = kept().await?;
+        assert_eq!(
+            (&after["password"], live),
+            (&json!(NODE_PASSWORD_HASH), 0),
+            "{table}"
         );
     }
     Ok(())

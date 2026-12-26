@@ -776,7 +776,7 @@ pub(super) async fn private_forgot_password_common(
         let (state, origin) = (Arc::clone(state), meta.origin.clone());
         let after_answer = state.after_answer.clone();
         after_answer.run(async move {
-            let sent = email_private_password_link(&state, kind, &details, user, &origin).await;
+            let sent = email_private_password_link(&state, kind, &details, &user.id, &origin).await;
             sent.unwrap_or_else(|error| {
                 tracing::error!(%error, "A private user's password link was not sent.");
             });
@@ -785,26 +785,27 @@ pub(super) async fn private_forgot_password_common(
     Ok(empty_success())
 }
 
-/// Emails the private user of `details`' page the link to choose a password,
-/// asked for from `origin`.
+/// Emails the private user `user_id` of `details`' page the link to choose a
+/// password, asked for from `origin`.
 pub(super) async fn email_private_password_link(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     details: &PrivateResourceDetails,
-    user: PrivateUserRecord,
+    user_id: &str,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
-    // Read again: the whole record is written back, and another link may have been made for it
-    // since the answer.
-    let Some(mut user) = state.store.find_private_user_by_id(kind, &user.id).await? else {
-        return Ok(());
-    };
     let resource = &details.config;
     let token = Uuid::new_v4().to_string();
-    let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
-    user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
-    user.reset_password_expires_at = Some(Utc::now() + lifetime);
-    let user = state.store.upsert_private_user(user).await?;
+    let token_hash = hash_link_token(&token, &state.config.encryption_secret);
+    let expires_at = Utc::now() + ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
+    let link = PrivateUserLink::ResetPassword;
+    let kept = state
+        .store
+        .keep_private_user_link(kind, user_id, link, &token_hash, expires_at)
+        .await?;
+    let Some(user) = kept else {
+        return Ok(());
+    };
     let base = resource.public_url.trim_end_matches('/');
     let (ext_kind, link) = match kind {
         PrivateResourceKind::StatusPage => (
@@ -849,9 +850,10 @@ pub(super) async fn email_private_password_link(
 }
 
 /// A new password from a reset link of `kind`'s `resource_id`, while the
-/// link works: enforces `NewPasswordRule`, clears both reset and magic-link
-/// tokens, revokes all active private sessions, ends any status-page
-/// invitation email window, and emails `"Password Changed."` (#13939).
+/// link works: enforces `NewPasswordRule`, stores the password with both
+/// links cleared and all sessions ended, or nothing of it, ends any
+/// status-page invitation email window, and emails `"Password Changed."`
+/// (#13939).
 pub(super) async fn private_reset_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -873,11 +875,12 @@ pub(super) async fn private_reset_password_common(
     let details = password_resource(state, kind, resource_id, meta).await?;
     let resource = &details.config;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
-    let mut user = state
+    let link_is_invalid = || AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string());
+    let user = state
         .store
         .find_private_user_by_reset_token(kind, resource_id, &token_hash)
         .await?
-        .ok_or_else(|| AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()))?;
+        .ok_or_else(link_is_invalid)?;
     let expires_at = user.reset_password_expires_at;
     if expires_at.is_none_or(|at| has_expired(at, Utc::now())) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
@@ -886,17 +889,12 @@ pub(super) async fn private_reset_password_common(
         return Err(AuthError::BadData(error.to_string()));
     }
     let salt = PasswordHash::generate_salt();
-    user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    user.password_salt = Some(salt);
-    user.reset_password_token = None;
-    user.reset_password_expires_at = None;
-    user.magic_link_token = None;
-    user.magic_link_expires_at = None;
-    let user = state.store.upsert_private_user(user).await?;
-    let _ = state
+    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
+    let user = state
         .store
-        .revoke_all_private_sessions(kind, &user.id, "Password changed")
-        .await?;
+        .reset_private_user_password(&user, &hash, &salt)
+        .await?
+        .ok_or_else(link_is_invalid)?;
     if kind == PrivateResourceKind::StatusPage {
         InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
             .await;
@@ -1139,7 +1137,8 @@ pub(super) async fn handle_sp_send_magic_link(
     if let Some(user) = user {
         let after_answer = state.after_answer.clone();
         after_answer.run(async move {
-            let sent = email_status_page_sign_in_link(&state, &details, user, &meta.origin).await;
+            let sent =
+                email_status_page_sign_in_link(&state, &details, &user.id, &meta.origin).await;
             sent.unwrap_or_else(|error| {
                 tracing::error!(%error, "A private user's sign-in link was not sent.");
             });
@@ -1148,26 +1147,26 @@ pub(super) async fn handle_sp_send_magic_link(
     Ok(empty_success())
 }
 
-/// Emails the private user of `details`' status page a link that signs them
-/// in, asked for from `origin`.
+/// Emails the private user `user_id` of `details`' status page a link that
+/// signs them in, asked for from `origin`.
 pub(super) async fn email_status_page_sign_in_link(
     state: &IdentityAppState,
     details: &PrivateResourceDetails,
-    user: PrivateUserRecord,
+    user_id: &str,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
-    // Read again: the whole record is written back, and another link may have been made for it
-    // since the answer.
-    let kind = PrivateResourceKind::StatusPage;
-    let Some(mut user) = state.store.find_private_user_by_id(kind, &user.id).await? else {
-        return Ok(());
-    };
     let page = &details.config;
     let token = Uuid::new_v4().to_string();
-    let lifetime = ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);
-    user.magic_link_token = Some(hash_link_token(&token, &state.config.encryption_secret));
-    user.magic_link_expires_at = Some(Utc::now() + lifetime);
-    let user = state.store.upsert_private_user(user).await?;
+    let token_hash = hash_link_token(&token, &state.config.encryption_secret);
+    let expires_at = Utc::now() + ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);
+    let (kind, link) = (PrivateResourceKind::StatusPage, PrivateUserLink::SignIn);
+    let kept = state
+        .store
+        .keep_private_user_link(kind, user_id, link, &token_hash, expires_at)
+        .await?;
+    let Some(user) = kept else {
+        return Ok(());
+    };
     let base = page.public_url.trim_end_matches('/');
     let link = format!("{base}/magic-link-login/{token}");
     let subject = format!("Sign in to {}", page.name);

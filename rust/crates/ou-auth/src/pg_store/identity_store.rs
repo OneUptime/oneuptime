@@ -1691,6 +1691,27 @@ impl IdentityStore for PgIdentityStore {
         self.pg_upsert_private_user(user).await
     }
 
+    async fn keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_keep_private_user_link(kind, user_id, link, token_hash, expires_at)
+            .await
+    }
+
+    async fn reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_reset_private_user_password(read, hash, salt).await
+    }
+
     async fn upgrade_private_user_password_hash(
         &self,
         kind: PrivateResourceKind,
@@ -1766,16 +1787,6 @@ impl IdentityStore for PgIdentityStore {
         reason: &str,
     ) -> Result<(), AuthError> {
         self.pg_end_private_session(kind, session_id, reason).await
-    }
-
-    async fn revoke_all_private_sessions(
-        &self,
-        kind: PrivateResourceKind,
-        private_user_id: &str,
-        reason: &str,
-    ) -> Result<usize, AuthError> {
-        self.pg_revoke_all_private_sessions(kind, private_user_id, reason)
-            .await
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

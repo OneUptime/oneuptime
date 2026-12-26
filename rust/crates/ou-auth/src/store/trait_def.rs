@@ -552,10 +552,35 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    /// Saves a whole private user: a new one. A route that changes one says what it changes,
+    /// with [`IdentityStore::keep_private_user_link`] or
+    /// [`IdentityStore::reset_private_user_password`].
     async fn upsert_private_user(
         &self,
         user: PrivateUserRecord,
     ) -> Result<PrivateUserRecord, AuthError>;
+    /// Keeps the hash of the token of a `link` made for the private user `user_id` of `kind`,
+    /// in place of the last such link, and answers them as they are now. Nothing else is
+    /// written: a password they set meanwhile stays. `None` when they were deleted meanwhile.
+    async fn keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    /// Gives the private user `read` the password their reset link sets, stored as `hash` with
+    /// `salt`. The link they were found by (`reset_password_token`) is spent with it, a sign-in
+    /// link sent before it no longer works, and all their sessions end: all of it is written,
+    /// or after an error nothing. Answers them as they are now; `None`, with nothing written,
+    /// when the link was used or replaced meanwhile.
+    async fn reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
     /// [`IdentityStore::upgrade_password_hash`] for the private user
     /// `user_id` of `kind`, whose table keeps no `isPasswordGenerated`.
     async fn upgrade_private_user_password_hash(
@@ -618,16 +643,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         reason: &str,
     ) -> Result<(), AuthError>;
-    /// Ends all active private sessions of `private_user_id` for `kind` with
-    /// `reason` (`revokeAllSessionsByPrivateUserId`, #13939).
-    async fn revoke_all_private_sessions(
-        &self,
-        _kind: PrivateResourceKind,
-        _private_user_id: &str,
-        _reason: &str,
-    ) -> Result<usize, AuthError> {
-        Ok(0)
-    }
     /// Ends live private session `session_id`, as a sign-out ends it;
     /// `false` when there was no such live session.
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
