@@ -4,7 +4,7 @@
 //! and `Common/Types/InstanceCapacity/*`).
 //!
 //! Runs every 5 minutes on `WorkerCritical`:
-//! 1. Takes a single-writer distributed lease (`instance-health-job-lease-oneuptime:instance-health:instance-capacity`, 20m TTL).
+//! 1. Takes a single-writer lease in PostgreSQL ([`run_with_instance_health_lease`]).
 //! 2. Reads the latest `InstanceHealthLog` per check and partner stream (`toldElsewhere` dedupe).
 //! 3. Reads all 6 capacity checks with 10s per-datastore fail-open timeouts:
 //!    - `valkey-memory` (`ValkeyCapacityNotification`)
@@ -34,10 +34,10 @@ pub use readers::*;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::health_record::run_with_instance_health_lease;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
-use ou_cache::AtomicCacheBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -45,11 +45,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Distributed lease key (`instance-health-job-lease-oneuptime:instance-health:instance-capacity`).
-pub const INSTANCE_CAPACITY_LEASE_KEY: &str =
-    "instance-health-job-lease-oneuptime:instance-health:instance-capacity";
-/// Lease TTL: 20 minutes (exceeds 15-minute job timeout).
-pub(super) const INSTANCE_CAPACITY_LEASE_TTL: Duration = Duration::from_secs(20 * 60);
+/// `InstanceHealth:EvaluateInstanceCapacity`'s lease.
+const INSTANCE_CAPACITY_LEASE: &str = "oneuptime:instance-health:instance-capacity";
 
 /// Dead-man's-switch key matching Node's `OwnCheckRuns.record(OwnCheck.InstanceCapacity)`.
 pub const OWN_CHECK_INSTANCE_CAPACITY_KEY: &str = ou_admin::own_work::INSTANCE_CAPACITY_RUN_KEY;
@@ -307,71 +304,17 @@ pub async fn evaluate_instance_capacity(
         return Ok(CapacityEvaluationSummary::default());
     }
 
-    let now = Utc::now();
-    let holder_token = Uuid::new_v4().to_string();
-
-    // 1. Acquire single-writer lease across replicas.
-    if let Some(ref valkey) = deps.valkey {
-        match valkey
-            .set_if_absent(
-                INSTANCE_CAPACITY_LEASE_KEY,
-                holder_token.clone(),
-                INSTANCE_CAPACITY_LEASE_TTL,
-            )
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                tracing::debug!(
-                    "Instance capacity evaluation skipped: lease held by another worker"
-                );
-                return Ok(CapacityEvaluationSummary {
-                    skipped_lease: true,
-                    ..CapacityEvaluationSummary::default()
-                });
-            }
-            Err(err) => {
-                return Err(HandlerError::Failed(format!(
-                    "Failed to acquire instance capacity lease in Valkey: {err}"
-                )));
-            }
+    let summary = run_with_instance_health_lease(deps, INSTANCE_CAPACITY_LEASE, || {
+        run_capacity_evaluation_under_lease(deps, deadline, Utc::now())
+    })
+    .await?;
+    Ok(summary.unwrap_or_else(|| {
+        tracing::debug!("Instance capacity evaluation skipped: lease held by another worker");
+        CapacityEvaluationSummary {
+            skipped_lease: true,
+            ..CapacityEvaluationSummary::default()
         }
-    } else {
-        if deps
-            .cache
-            .get(INSTANCE_CAPACITY_LEASE_KEY)
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            return Ok(CapacityEvaluationSummary {
-                skipped_lease: true,
-                ..CapacityEvaluationSummary::default()
-            });
-        }
-        let _ = deps
-            .cache
-            .set(
-                INSTANCE_CAPACITY_LEASE_KEY,
-                holder_token.clone(),
-                INSTANCE_CAPACITY_LEASE_TTL,
-            )
-            .await;
-    }
-
-    let result = run_capacity_evaluation_under_lease(deps, deadline, now).await;
-
-    // Always release lease on exit (compare-and-delete on Valkey).
-    if let Some(ref valkey) = deps.valkey {
-        let _ = valkey
-            .delete_if_value(INSTANCE_CAPACITY_LEASE_KEY, &holder_token)
-            .await;
-    } else {
-        let _ = deps.cache.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
-    }
-
-    result
+    }))
 }
 
 pub(super) async fn run_capacity_evaluation_under_lease(
