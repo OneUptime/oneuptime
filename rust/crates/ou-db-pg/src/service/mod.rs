@@ -61,6 +61,7 @@ mod slug_and_errors;
 mod tests;
 mod uniqueness;
 mod updates_with_create;
+mod workflow_changes;
 mod write;
 
 pub use aggregate::{AggregateBy, NamedSql};
@@ -85,12 +86,13 @@ pub use slug_and_errors::{
     compute_move_in_list, parse_list_changes, ListChange, ListChanges, MoveInListResult, MovedRow,
     PgDriverErrorInfo, PostgresErrorTranslator, Slug, SLUG_SUFFIX_LENGTH,
 };
+pub use workflow_changes::{WorkflowChange, WORKFLOWS_OF_CHANGE_JOB};
 
 use emitters::{is_record_being_created, CreateInProgressGuard};
 use events_and_diff::{
     enforce_tenant_relation_matches_scalar, extract_m2m_writes, fill_id_columns_from_relations,
     is_row_changing_before_write, valid_row_write_sql_columns, PreparedRowUpdate, RowUpdateChange,
-    UpdateDiffSnapshot, UpdateWriteSpec, WorkflowUpdateMeta,
+    UpdateDiffSnapshot, UpdateWriteSpec,
 };
 use executor::{
     check_emptied_fields, check_required_fields, check_required_lists, compiled_sql,

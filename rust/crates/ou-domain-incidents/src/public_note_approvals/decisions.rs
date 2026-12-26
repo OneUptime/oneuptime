@@ -13,7 +13,9 @@ use super::waiting::{
 use super::{table_of, writes, AskError, PublicNoteAsks};
 use crate::state::{assert_authenticated_user, DomainError};
 use chrono::{DateTime, Utc};
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::hooks::UpdateBy;
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::{DatabaseRequestType, InteractionProps, WorkflowChange};
 use ou_markdown::MarkdownText;
 use ou_model_hooks::note_entries::NoteTable;
 use ou_notifications::public_note_approval::{PublicNoteKind, PUBLIC_NOTE_REJECT_REASON_REQUIRED};
@@ -264,11 +266,11 @@ impl PublicNoteAsks {
         round.rejection = None;
         if position.is_final {
             round.published_at = Some(now);
-            self.write(&note, writes::published(&note, Some(&round), now))
-                .await?;
+            let written = writes::published(&note, Some(&round), now);
+            let created = self.publish(&note, written).await?;
             self.tell_sender(&note, &round, user_id, None);
             self.write_turn(&note, Turn::Approved, None, props).await;
-            self.announce(&note, &round, props).await;
+            self.announce(&note, &round, created.as_ref(), props).await;
             return Ok(Decided {
                 outcome: note.left(NoteState::Published),
                 next: None,
@@ -313,8 +315,8 @@ impl PublicNoteAsks {
         let now = Utc::now();
         let project_id = note.project_id.to_string();
         if !is_approval_required(&self.0.service, kind, &project_id).await? {
-            self.write(&note, writes::published(&note, None, now))
-                .await?;
+            let written = writes::published(&note, None, now);
+            let created = self.publish(&note, written).await?;
             self.write_turn(&note, Turn::PublishedWithoutApproval, None, props)
                 .await;
             // Some of its steps may have approved it: that is not what published it.
@@ -322,7 +324,8 @@ impl PublicNoteAsks {
                 approvals: Vec::new(),
                 ..note.round_since(now)
             };
-            self.announce(&note, &unapproved, props).await;
+            self.announce(&note, &unapproved, created.as_ref(), props)
+                .await;
             return Ok(note.left(NoteState::Published));
         }
         if !note.state.is_rejected() {
@@ -410,21 +413,52 @@ impl PublicNoteAsks {
             .ok_or_else(not_found)
     }
 
+    /// [`Self::write`], for a note, or its edit, that is published. To its workflows a new note is
+    /// created now: where one waits for it, the job that starts them is written with it, and what
+    /// they wait for is returned.
+    async fn publish(
+        &self,
+        note: &Note,
+        written: Map<String, Value>,
+    ) -> Result<Option<WorkflowChange>, DomainError> {
+        let mut created = None;
+        if !note.is_edit {
+            let (table, project_id) = (table_of(note.kind)?, note.project_id.to_string());
+            let service = &self.0.service;
+            created = service
+                .awaited_create(table, note.id, Some(project_id))
+                .await;
+        }
+        let job = created.as_ref().map(WorkflowChange::job);
+        self.write_with(note, written, job).await?;
+        Ok(created)
+    }
+
     /// Writes the note's approval while the note is at the version it was read at. As OneUptime,
     /// with no hooks: theirs are for edits. Whoever it waits for now is then asked, and the chat
     /// messages that asked about it say what became of it.
     async fn write(&self, note: &Note, written: Map<String, Value>) -> Result<(), DomainError> {
+        self.write_with(note, written, None).await
+    }
+
+    /// [`Self::write`], with a job that is queued as the note is written.
+    async fn write_with(
+        &self,
+        note: &Note,
+        written: Map<String, Value>,
+        job: Option<JobWithRecord>,
+    ) -> Result<(), DomainError> {
         let version = note.version.ok_or_else(|| refused(DECIDED_MEANWHILE))?;
         let as_it_was = Map::from_iter([
             ("_id".to_string(), json!(note.id)),
             ("version".to_string(), json!(version)),
         ]);
         let props = InteractionProps::root_no_hooks();
-        let count = self
-            .0
-            .service
-            .update_one_by(table_of(note.kind)?, as_it_was, written, &props)
-            .await?;
+        let mut update = UpdateBy::new(as_it_was, written, props);
+        update.limit = 1;
+        update.jobs.extend(job.map(|job| (note.id, job)));
+        let service = &self.0.service;
+        let count = service.update_by(table_of(note.kind)?, update).await?;
         if count == 0 {
             return Err(refused(DECIDED_MEANWHILE));
         }
@@ -440,9 +474,15 @@ impl PublicNoteAsks {
 
     /// What was held back while the note, or its edit, waited happens now that it is published:
     /// its entry in its record's feed and channels, with who approved it in `round`, and for a
-    /// new note the workflows that start when one is created. Its subscribers and its record's
+    /// new note, `created` now, the workflows that wait for one. Its subscribers and its record's
     /// owners are told by their jobs.
-    async fn announce(&self, note: &Note, round: &Round, props: &InteractionProps) {
+    async fn announce(
+        &self,
+        note: &Note,
+        round: &Round,
+        created: Option<&WorkflowChange>,
+        props: &InteractionProps,
+    ) {
         let ids: Vec<Uuid> = round.approvals.iter().map(|given| given.user_id).collect();
         let approved_by: Vec<String> = match self.names_in_project(note.project_id, &ids).await {
             Ok(names) => ids.iter().filter_map(|id| names.get(id)).cloned().collect(),
@@ -468,7 +508,7 @@ impl PublicNoteAsks {
                 .await;
             return;
         }
-        let published = async {
+        let posted = async {
             let table = table_of(note.kind)?;
             let root = InteractionProps::root();
             let row = service.find_one_by_id(table, note.id, None, &root).await?;
@@ -477,16 +517,13 @@ impl PublicNoteAsks {
                     .tell_note_posted(service, of, row, &approved_by, props)
                     .await;
             }
-            Ok::<_, AskError>(table)
+            Ok::<_, AskError>(())
         };
-        match published.await {
-            Ok(table) => {
-                let project_id = Some(note.project_id.to_string());
-                service
-                    .start_workflows_of_create(table, note.id, project_id)
-                    .await;
-            }
-            Err(error) => log(note, &error),
+        if let Err(error) = posted.await {
+            log(note, &error);
+        }
+        if let Some(created) = created {
+            service.start_awaited_workflows(created).await;
         }
     }
 }

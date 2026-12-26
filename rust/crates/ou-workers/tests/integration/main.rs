@@ -19,4 +19,5 @@ mod queues_and_config;
 mod run_history;
 mod scheduled_run_outcomes;
 mod unknown_jobs;
+mod workflows_of_change;
 mod xcp_ng_probe_events;

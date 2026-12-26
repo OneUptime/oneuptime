@@ -7,7 +7,7 @@ use ou_db_pg::{
     FailedStatement, FindBy, HookContext, HookRegistryError, InMemoryPgExecutor, InteractionProps,
     ModelHooks, MovedRow, OnCreate, OnDelete, OnFind, OnUpdate, OneRowOfWrite, PgDriverErrorInfo,
     PgHookRegistry, PgHooks, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent,
-    RealtimeEventEmitter, UpdateBy, UserPermission, UserTenantAccessPermission,
+    RealtimeEventEmitter, UpdateBy, UserPermission, UserTenantAccessPermission, WorkflowChange,
     WorkflowTriggerEmitter, WorkflowTriggerEvent, WriteStep,
 };
 use ou_schema_ir::PgTableDescriptor;
@@ -823,7 +823,8 @@ async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
     Ok(())
 }
 
-/// An emitter that starts no workflow of a new record while it is told to fail.
+/// An emitter that starts no workflow of a new record while it is told to fail, and says when it
+/// is left to it to start them later.
 struct FailsToStart {
     log: Arc<Log>,
     failure: Mutex<Option<DbError>>,
@@ -832,22 +833,23 @@ struct FailsToStart {
 #[async_trait]
 impl WorkflowTriggerEmitter for FailsToStart {
     async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
-        self.log.push(format!("workflow:{}", event.trigger));
+        self.log.push(format!("later:{}", event.trigger));
     }
 
-    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
+    async fn emit_change(&self, change: &WorkflowChange) -> Result<(), DbError> {
         let failure = self.failure.lock().clone();
         if let Some(failure) = failure {
             self.log.push("no workflow started");
             return Err(failure);
         }
-        self.emit_workflow(event).await;
+        self.log.push(format!("workflow:{}", change.event.trigger));
         Ok(())
     }
 }
 
 /// Workflows that cannot be started for now are a step their record's create leaves: its last hook
-/// hears of it, and who goes on with the create starts them, or says that it could not either.
+/// hears of it, and who goes on with the create starts them, or says that it could not either. As
+/// not every create is gone on with, they are left to the emitter as well.
 #[tokio::test]
 async fn a_new_records_workflows_that_do_not_start_are_a_step_left() -> TestResult {
     let incident = table("Incident")?;
@@ -869,6 +871,7 @@ async fn a_new_records_workflows_that_do_not_start_are_a_step_left() -> TestResu
     let failed = [
         "after_create_owners",
         "no workflow started",
+        "later:on-create",
         "create_end: steps left",
     ];
     assert_eq!(log.take()[1..], failed);

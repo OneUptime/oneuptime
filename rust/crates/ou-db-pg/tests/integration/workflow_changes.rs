@@ -1,0 +1,322 @@
+//! What a write leaves for the workflows that wait for it (`WorkflowChange`), with `PgService` over
+//! a real PostgreSQL (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): a
+//! job that is written together with it, until they are started, and nothing where none waits.
+
+use async_trait::async_trait;
+use ou_db_pg::{
+    find_table, make_update, DbError, InteractionProps, OwnUpdate, PgService, PgServiceConfig,
+    SqlxPgExecutor, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    WORKFLOWS_OF_CHANGE_JOB,
+};
+use ou_schema_ir::PgTableDescriptor;
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const ACME: Uuid = Uuid::from_u128(0x11111111_1111_4111_8111_111111111111);
+
+const NONE: [WorkflowChange; 0] = [];
+
+/// What starts workflows: as if one waited for every write, or none for any, and with a while in
+/// which it can start none.
+#[derive(Default)]
+struct Workflows {
+    is_nobody_waiting: AtomicBool,
+    is_away: AtomicBool,
+    started: Mutex<Vec<WorkflowChange>>,
+}
+
+impl Workflows {
+    /// What it started since it was last asked.
+    fn take(&self) -> Vec<WorkflowChange> {
+        std::mem::take(&mut *self.started.lock())
+    }
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for Workflows {
+    async fn emit_workflow(&self, _event: WorkflowTriggerEvent) {}
+
+    async fn emit_change(&self, change: &WorkflowChange) -> Result<(), DbError> {
+        if self.is_away.load(Ordering::SeqCst) {
+            return Err(DbError::Database("no connection".to_string()));
+        }
+        self.started.lock().push(change.clone());
+        Ok(())
+    }
+
+    async fn is_awaited(&self, _event: &WorkflowTriggerEvent) -> bool {
+        !self.is_nobody_waiting.load(Ordering::SeqCst)
+    }
+}
+
+struct World {
+    pool: PgPool,
+    service: PgService,
+    workflows: Arc<Workflows>,
+    labels: &'static PgTableDescriptor,
+}
+
+impl World {
+    async fn new(pool: PgPool) -> TestResult<Self> {
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Acme', 'acme')"#,
+        )
+        .bind(ACME)
+        .execute(&pool)
+        .await?;
+        let workflows = Arc::new(Workflows::default());
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                workflow_emitter: Some(workflows.clone()),
+                ..PgServiceConfig::default()
+            },
+        );
+        Ok(Self {
+            pool,
+            service,
+            workflows,
+            labels: find_table("Label").ok_or("Label")?,
+        })
+    }
+
+    async fn label(&self, name: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r##"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+                VALUES ($1, 1, $2, $3, $4, '#ffffff')"##,
+        )
+        .bind(id)
+        .bind(ACME)
+        .bind(name)
+        .bind(format!("label-{id}"))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    async fn update(&self, label: Uuid, written: Value) -> Result<u64, DbError> {
+        let written = written.as_object().cloned().unwrap_or_default();
+        let root = InteractionProps::root();
+        self.service
+            .update_one_by_id(self.labels, label, written, None, &root)
+            .await
+    }
+
+    async fn name_of(&self, label: Uuid) -> TestResult<String> {
+        let name = sqlx::query_scalar(r#"SELECT name FROM "Label" WHERE _id = $1"#)
+            .bind(label)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(name)
+    }
+
+    /// The changes whose jobs wait, the first queued first.
+    async fn waiting(&self) -> TestResult<Vec<WorkflowChange>> {
+        let jobs: Vec<Value> = sqlx::query_scalar(
+            r#"SELECT payload FROM "ou_jobs"
+               WHERE queue = 'RecordCreatedFollowUp' AND status = 'queued' ORDER BY id"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let changes = jobs.iter().map(|job| {
+            assert_eq!(job["jobName"], json!(WORKFLOWS_OF_CHANGE_JOB));
+            WorkflowChange::deserialize(&job["data"])
+        });
+        Ok(changes.collect::<Result<_, _>>()?)
+    }
+}
+
+fn told(change: &WorkflowChange) -> (String, String, Value) {
+    let WorkflowTriggerEvent {
+        trigger,
+        record_id,
+        data,
+        ..
+    } = change.event.clone();
+    (trigger, record_id, Value::Object(data))
+}
+
+/// While the workflows that wait for a change cannot be started, its job waits with what the change
+/// wrote, whatever is written to the record since. Once they are started, no job is left.
+#[tokio::test]
+async fn a_change_leaves_a_job_until_its_workflows_are_started() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let label = world.label("Staging").await?;
+
+    world.workflows.is_away.store(true, Ordering::SeqCst);
+    world.update(label, json!({ "name": "Production" })).await?;
+    world.workflows.is_away.store(false, Ordering::SeqCst);
+    let changed = json!({ "name": "Live", "description": "What customers use" });
+    world.update(label, changed.clone()).await?;
+
+    let started = world.workflows.take();
+    let id = label.to_string();
+    let update = "on-update".to_string();
+    assert_eq!(
+        started.iter().map(told).collect::<Vec<_>>(),
+        [(update.clone(), id.clone(), changed)]
+    );
+    let waiting = world.waiting().await?;
+    let first = (update, id.clone(), json!({ "name": "Production" }));
+    assert_eq!(waiting.iter().map(told).collect::<Vec<_>>(), [first]);
+    assert_eq!(waiting[0].event.tenant_id, Some(ACME.to_string()));
+    world.service.start_workflows_of_change(&waiting[0]).await?;
+    assert_eq!(world.workflows.take(), waiting);
+
+    // A row that holds it all already does not change.
+    world.update(label, json!({ "name": "Live" })).await?;
+    assert_eq!(world.workflows.take(), NONE);
+
+    // A delete is known by its record.
+    world.workflows.is_away.store(true, Ordering::SeqCst);
+    let root = InteractionProps::root();
+    (world.service)
+        .delete_one_by_id(world.labels, label, false, &root)
+        .await?;
+    let waiting = world.waiting().await?;
+    let deleted = waiting.last().ok_or("the delete's job")?;
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert_eq!(deleted.id, id);
+    assert_eq!(told(deleted).0, "on-delete");
+    Ok(())
+}
+
+/// A change that no workflow waits for leaves nothing, and asks nothing to start.
+#[tokio::test]
+async fn a_change_that_nobody_waits_for_leaves_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let label = world.label("Staging").await?;
+    let is_nobody_waiting = &world.workflows.is_nobody_waiting;
+    is_nobody_waiting.store(true, Ordering::SeqCst);
+
+    world.update(label, json!({ "name": "Production" })).await?;
+    assert_eq!(world.name_of(label).await?, "Production");
+    let root = InteractionProps::root();
+    (world.service)
+        .delete_one_by_id(world.labels, label, false, &root)
+        .await?;
+    assert_eq!(world.workflows.take(), NONE);
+    assert_eq!(world.waiting().await?, NONE);
+    Ok(())
+}
+
+/// The change and its job are written together, or neither is.
+#[tokio::test]
+async fn a_change_whose_job_cannot_be_written_is_not_made() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let label = world.label("Staging").await?;
+    sqlx::query(r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_none" CHECK (FALSE) NOT VALID"#)
+        .execute(&world.pool)
+        .await?;
+
+    let refused = world.update(label, json!({ "name": "Production" })).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let refused = make_update(
+        Some(&world.service),
+        &world.pool,
+        renaming(label),
+        move |conn| {
+            Box::pin(async move {
+                let renamed =
+                    sqlx::query(r#"UPDATE "Label" SET name = 'Production' WHERE _id = $1"#)
+                        .bind(label)
+                        .execute(conn)
+                        .await?;
+                Ok(renamed.rows_affected() > 0)
+            })
+        },
+    );
+    assert!(refused.await.is_err());
+    assert_eq!(world.name_of(label).await?, "Staging");
+    assert_eq!(world.workflows.take(), NONE);
+
+    // Nobody waits for it: it has no job that could stand in its way.
+    let is_nobody_waiting = &world.workflows.is_nobody_waiting;
+    is_nobody_waiting.store(true, Ordering::SeqCst);
+    world.update(label, json!({ "name": "Production" })).await?;
+    assert_eq!(world.name_of(label).await?, "Production");
+    Ok(())
+}
+
+/// A new name for a label, which OneUptime writes with a statement of its own.
+fn renaming(label: Uuid) -> OwnUpdate<'static> {
+    OwnUpdate {
+        table_name: "Label",
+        id: label,
+        project_id: None,
+        columns: &["name"],
+        is_bookkeeping: false,
+    }
+}
+
+/// An update that OneUptime makes with a statement of its own is told of as one through the
+/// service is: with what it left in the columns it names, in the row's project, and with its job
+/// until the workflows are started. One that changes no row is none.
+#[tokio::test]
+async fn an_update_with_a_statement_of_its_own_is_told_of_too() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let label = world.label("Staging").await?;
+    let rename = async |update: OwnUpdate<'static>, name: &'static str| {
+        let id = update.id;
+        make_update(Some(&world.service), &world.pool, update, move |conn| {
+            Box::pin(async move {
+                let renamed = sqlx::query(
+                    r#"UPDATE "Label" SET name = $2
+                       WHERE _id = $1 AND name IS DISTINCT FROM $2"#,
+                )
+                .bind(id)
+                .bind(name)
+                .execute(conn)
+                .await?;
+                Ok(renamed.rows_affected() > 0)
+            })
+        })
+        .await
+    };
+
+    assert!(rename(renaming(label), "Production").await?);
+    let bookkeeping = OwnUpdate {
+        project_id: Some(ACME),
+        is_bookkeeping: true,
+        ..renaming(label)
+    };
+    assert!(rename(bookkeeping, "Live").await?);
+    let started = world.workflows.take();
+    let expected = ["Production", "Live"].map(|name| {
+        let data = json!({ "name": name });
+        ("on-update".to_string(), label.to_string(), data)
+    });
+    assert_eq!(started.iter().map(told).collect::<Vec<_>>(), expected);
+    for (change, is_bookkeeping) in started.iter().zip([false, true]) {
+        assert_eq!(change.event.tenant_id, Some(ACME.to_string()));
+        assert_eq!(change.event.heard_only_where_watched, is_bookkeeping);
+    }
+    assert_eq!(world.waiting().await?, NONE);
+
+    // It holds that name already, and the other is no label.
+    assert!(!rename(renaming(label), "Live").await?);
+    assert!(!rename(renaming(Uuid::new_v4()), "Live").await?);
+    assert_eq!(world.workflows.take(), NONE);
+    assert_eq!(world.waiting().await?, NONE);
+
+    world.workflows.is_away.store(true, Ordering::SeqCst);
+    assert!(rename(renaming(label), "Staging").await?);
+    let waiting = world.waiting().await?;
+    let [change] = waiting.as_slice() else {
+        return Err(format!("one job, not {waiting:?}").into());
+    };
+    assert_eq!(told(change).2, json!({ "name": "Staging" }));
+    Ok(())
+}

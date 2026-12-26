@@ -1,6 +1,6 @@
 //! Lifecycle hooks (`PgHooks`) and Audit, Workflow, and Realtime event emitters.
 
-use super::PgRow;
+use super::{PgRow, WorkflowChange};
 use crate::metadata::find_column;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, WorkflowRunAsAudit};
 use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
@@ -444,6 +444,29 @@ pub struct WorkflowTriggerEvent {
     pub updated_custom_fields: Option<Vec<String>>,
 }
 
+impl WorkflowTriggerEvent {
+    /// The event of a write of the record `record_id` of `table`, in `tenant_id`, that tells
+    /// `data` of it.
+    pub(super) fn of_write(
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+        data: PgRow,
+    ) -> Self {
+        Self {
+            table_name: table.table_name.to_string(),
+            trigger: format!("on-{}", op.verb()),
+            record_id: record_id.to_string(),
+            tenant_id,
+            data,
+            is_part_of_create: false,
+            heard_only_where_watched: false,
+            updated_custom_fields: None,
+        }
+    }
+}
+
 /// Process-wide tracker of records whose create is still in progress (from INSERT until after
 /// `on-create` workflow emission), matching Node's `RecordsBeingCreated.ts`.
 fn records_being_created() -> &'static Mutex<HashMap<String, usize>> {
@@ -490,19 +513,27 @@ impl Drop for CreateInProgressGuard {
 /// Async workflow trigger emitter trait.
 #[async_trait]
 pub trait WorkflowTriggerEmitter: Send + Sync {
-    /// Enqueues a workflow trigger event.
+    /// Starts the workflows that wait for `event`. The write it tells of is done, and nobody asks
+    /// again: what cannot be started for now, the emitter starts later.
     async fn emit_workflow(&self, event: WorkflowTriggerEvent);
 
-    /// Starts the workflows that listen for the new record of `event`, each once, however often it
-    /// is asked to: a create asks, and so does whoever goes on with it
-    /// ([`super::PgService::finish_create`]).
+    /// Starts the workflows that wait for `change`, each once, however often it is asked to:
+    /// whoever makes the write asks, and so does the job that was queued with it, or whoever goes
+    /// on with a create ([`super::PgService::finish_create`]).
     ///
     /// # Errors
     ///
     /// When the workflows cannot be read, or one of them cannot be started, for now.
-    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
-        self.emit_workflow(event).await;
+    async fn emit_change(&self, change: &WorkflowChange) -> Result<(), DbError> {
+        self.emit_workflow(change.event.clone()).await;
         Ok(())
+    }
+
+    /// Whether a workflow waits for `event`, a write that is still to be made: an update names
+    /// each column it may change, without what it writes there. True when that cannot be told for
+    /// now.
+    async fn is_awaited(&self, _event: &WorkflowTriggerEvent) -> bool {
+        true
     }
 }
 
@@ -532,10 +563,10 @@ impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
 /// Fail-closed privacy helper for callers that only hold an in-memory row snapshot: returns
 /// `true` ONLY when `table` has no `isPrivate` column or `row.isPrivate` is explicitly `false`.
 ///
-/// `PgService::emit_workflow` reports every workflow-enabled create, update, and soft-delete event
-/// directly to its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`),
-/// which decides privacy fail-closed from PostgreSQL so updates and soft deletes of public
-/// incidents, alerts, and episodes start their workflows as on Node (#14145).
+/// `PgService` reports every workflow-enabled create, update, and soft-delete event directly to
+/// its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`), which decides
+/// privacy fail-closed from PostgreSQL so updates and soft deletes of public incidents, alerts,
+/// and episodes start their workflows as on Node (#14145).
 pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
     if find_column(table, "isPrivate").is_none() {
         return true;
