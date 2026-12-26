@@ -16,6 +16,7 @@ fn node(fp: &str, source: CorrelatorSource, severity: &str, start: Option<i64>) 
         severity: severity.to_string(),
         source,
         insight_id: Some(format!("id-{fp}")),
+        read_through: Some("svc-1".to_string()),
         service_id: "svc-1".to_string(),
         service_name: "checkout".to_string(),
         display_service_name: "Checkout".to_string(),
@@ -91,6 +92,12 @@ fn correlator_helpers_cover_truncation_service_extraction_merge_and_episode_disa
     let m1 = merge_duplicate_nodes(&open, &cand);
     assert_eq!(m1.source, CorrelatorSource::Candidate);
     assert_eq!(m1.window_start_ms, Some(1000));
+
+    // Read by the same people, or as nobody knows by whom.
+    assert_eq!(m1.read_through.as_deref(), Some("svc-1"));
+    let mut elsewhere = open.clone();
+    elsewhere.read_through = Some("svc-2".to_string());
+    assert_eq!(merge_duplicate_nodes(&elsewhere, &cand).read_through, None);
 
     let low = node("fp-a", CorrelatorSource::Candidate, "Low", Some(3000));
     let m2 = merge_duplicate_nodes(&low, &cand);

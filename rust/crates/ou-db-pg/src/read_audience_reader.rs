@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -211,13 +212,23 @@ pub async fn for_subject(
         owned_only_permissions: narrowing.owned_only_permissions,
         labelled_permissions: narrowing.labelled_permissions,
         named,
-        telemetry_blocked_ids: Vec::new(),
+        ..ReadAudience::default()
     };
-    // A project that narrows nobody sets no resource apart: nothing to look up.
-    if options.with_telemetry && !audience.narrows_nobody() {
-        audience.telemetry_blocked_ids = read_telemetry_blocked_ids(pool, &audience).await?;
+    if options.with_telemetry {
+        look_up_set_apart(pool, &mut audience).await?;
     }
     Ok(audience)
+}
+
+/// Fills in the resources whose telemetry `audience` leaves out. A project that narrows nobody
+/// sets none apart: nothing to look up.
+async fn look_up_set_apart(pool: &PgPool, audience: &mut ReadAudience) -> Result<(), DbError> {
+    if audience.narrows_nobody() {
+        return Ok(());
+    }
+    audience.telemetry_blocked_ids = read_telemetry_blocked_ids(pool, audience).await?;
+    audience.cloud_account_blocked_ids = read_cloud_account_blocked_ids(pool, audience).await?;
+    Ok(())
 }
 
 /// THE PERMISSIONS THAT NARROW SOMEBODY'S READS in the project (`readNarrowingPermissions`):
@@ -627,7 +638,7 @@ async fn read_affected_resources(
     let Some(table) = find_table(table_name) else {
         return Ok(Vec::new());
     };
-    let alive = |alias: &str, of: &ou_schema_ir::PgTableDescriptor| {
+    let alive = |alias: &str, of: &PgTableDescriptor| {
         if find_column(of, "deletedAt").is_some() {
             format!(r#" AND {alias}."deletedAt" IS NULL"#)
         } else {
@@ -811,12 +822,32 @@ pub async fn read_telemetry_blocked_ids(
     pool: &PgPool,
     audience: &ReadAudience,
 ) -> Result<Vec<String>, DbError> {
-    let mut blocked: BTreeSet<String> = BTreeSet::new();
     let kinds: Vec<_> = OwnerTableRegistry::ALL
         .iter()
         .filter_map(|entry| find_table(entry.table_name))
         .collect();
-    for table in &kinds {
+    read_resources_set_apart(pool, audience, &kinds).await
+}
+
+/// The cloud accounts the audience leaves out, as [`read_telemetry_blocked_ids`] leaves out a
+/// service: an account carries labels and has no owners of its own.
+pub async fn read_cloud_account_blocked_ids(
+    pool: &PgPool,
+    audience: &ReadAudience,
+) -> Result<Vec<String>, DbError> {
+    let kinds: Vec<_> = find_table("CloudAccount").into_iter().collect();
+    read_resources_set_apart(pool, audience, &kinds).await
+}
+
+/// Of `kinds`, the resources set apart from somebody the audience reads for, the deleted ones
+/// among them.
+async fn read_resources_set_apart(
+    pool: &PgPool,
+    audience: &ReadAudience,
+    kinds: &[&'static PgTableDescriptor],
+) -> Result<Vec<String>, DbError> {
+    let mut blocked: BTreeSet<String> = BTreeSet::new();
+    for table in kinds {
         let Some(set_apart) = audience.set_apart_condition(table, NarrowedThrough::default())
         else {
             continue;
@@ -838,7 +869,7 @@ pub async fn read_telemetry_blocked_ids(
             }
         }
     }
-    let deleted = audience.kinds_set_apart_when_deleted(&kinds, NarrowedThrough::default());
+    let deleted = audience.kinds_set_apart_when_deleted(kinds, NarrowedThrough::default());
     let deleted = read_set_apart(pool, audience.project_id, &deleted)
         .await
         .map_err(|error| read_error("the deleted resources set apart", &error))?;
@@ -867,9 +898,19 @@ pub async fn for_project(pool: &PgPool, project_id: Uuid) -> Result<ReadAudience
         project_id,
         owned_only_permissions: narrowing.owned_only_permissions,
         labelled_permissions: narrowing.labelled_permissions,
-        named: BTreeMap::new(),
-        telemetry_blocked_ids: Vec::new(),
+        ..ReadAudience::default()
     })
+}
+
+/// [`for_project`] with the telemetry it leaves out looked up: for what OneUptime finds in a whole
+/// project and writes where everybody in it reads.
+pub async fn for_project_with_telemetry(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<ReadAudience, DbError> {
+    let mut audience = for_project(pool, project_id).await?;
+    look_up_set_apart(pool, &mut audience).await?;
+    Ok(audience)
 }
 
 #[cfg(test)]

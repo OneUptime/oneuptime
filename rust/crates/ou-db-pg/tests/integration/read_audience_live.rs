@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ou_db_pg::read_audience_reader::{
-    for_subject, read_named, read_narrowing_permissions, read_narrowing_rows, read_readable_ids,
-    read_telemetry_blocked_ids,
+    for_project_with_telemetry, for_subject, read_named, read_narrowing_permissions,
+    read_narrowing_rows, read_readable_ids, read_telemetry_blocked_ids,
 };
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, ReadAudience, ReadAudienceOptions,
@@ -381,6 +381,58 @@ async fn what_a_label_sets_apart_stays_so_once_its_service_is_deleted() -> TestR
     .await?;
     assert!(of_services(&audience).await?.is_empty());
     assert_eq!(kept(&db, &audience, "TelemetryException").await?, both);
+    Ok(())
+}
+
+/// A cloud account that a label sets apart is told on its own: a change made in it names the
+/// account and no resource (#18873). It stays so once the account is deleted.
+#[tokio::test]
+async fn a_cloud_account_set_apart_by_a_label_is_told_on_its_own() -> TestResult {
+    const OPEN_ACCOUNT: &str = "7a110000-0000-4000-8000-000000000401";
+    const LABELLED_ACCOUNT: &str = "7a110000-0000-4000-8000-000000000402";
+    const LABELLED_PERMISSION: &str = "7a110000-0000-4000-8000-000000000403";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    run(
+        &pool,
+        format!(
+            r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId")
+               VALUES ('{OPEN_ACCOUNT}', 1, '{PROJECT}', 'Shop', 'AWS', '111122223333'),
+                      ('{LABELLED_ACCOUNT}', 1, '{PROJECT}', 'Payroll', 'AWS', '444455556666');
+               INSERT INTO "CloudAccountLabel" ("cloudAccountId", "labelId") VALUES ('{LABELLED_ACCOUNT}', '{LABEL}');"#
+        ),
+    )
+    .await?;
+    let project = id(PROJECT)?;
+
+    // Nobody's reads are limited: nothing is set apart.
+    let whole = for_project_with_telemetry(&pool, project).await?;
+    assert!(whole.narrows_nobody());
+    assert!(whole.cloud_account_blocked_ids.is_empty());
+
+    run(
+        &pool,
+        format!(
+            r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "scope", "isBlockPermission", "version")
+               VALUES ('{LABELLED_PERMISSION}', '{PROJECT}', '{OPS_TEAM}', 'ReadCloudResource', 'All', false, 1);
+               INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ('{LABELLED_PERMISSION}', '{LABEL}');"#
+        ),
+    )
+    .await?;
+    let db = service(&pool);
+    for is_deleted in [false, true] {
+        if is_deleted {
+            for gone in [OPEN_ACCOUNT, LABELLED_ACCOUNT] {
+                let as_oneuptime = InteractionProps::root();
+                db.delete_one_by_id(table("CloudAccount")?, id(gone)?, false, &as_oneuptime)
+                    .await?;
+            }
+        }
+        let audience = for_project_with_telemetry(&pool, project).await?;
+        assert_eq!(audience.cloud_account_blocked_ids, [LABELLED_ACCOUNT]);
+        // The private incident is left out for everybody, and no account is among these.
+        assert_eq!(audience.telemetry_blocked_ids, [PRIVATE_INCIDENT]);
+    }
     Ok(())
 }
 
