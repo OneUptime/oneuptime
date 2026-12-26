@@ -53,7 +53,7 @@ Skriv det du skulle berätta för någon som precis har börjat i teamet:
 En AI-regel kan ha egna anteckningar om de incidenter eller larm den matchar: tjänsterna i en produkt, vem som äger dem, var deras loggar finns. Skriv dem i regelns **AI-kontext** under **Fler fält**, efter **LLM-leverantör**. En regel som bara kör sina runbooks varje gång frågar inte OneUptime AI om något och har därför ingen AI-kontext att skriva.
 
 - En utredning läser projektets anteckningar och sedan anteckningarna från varje aktiverad AI-regel som utreder och matchar incidenten eller larmet, i ordning efter reglernas namn.
-- En åtgärd läser projektets anteckningar och sedan sin egen regels.
+- En åtgärd läser projektets anteckningar och sedan sin egen regels. En åtgärd genom AI-agenten på ett kluster eller en värd läser anteckningarna från varje matchande regel som åtgärdar med OneUptime AI, i ordning efter reglernas namn.
 - Samtalet om en incident eller ett larm läser samma anteckningar som dess utredning.
 
 ## Vad som läser den

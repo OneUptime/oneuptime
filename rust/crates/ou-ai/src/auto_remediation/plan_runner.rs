@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{McpPurpose, McpRunToolkit, McpServerAllowance};
+use crate::fix_rules::FixAllowance;
 use crate::governance::{untrusted_line, AI_REMEDIATION_PLANNING_FEATURE};
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
 use crate::investigation_engine::{RunTool, INVESTIGATION_PERSONA, INVESTIGATION_QUESTION};
@@ -46,8 +47,6 @@ use crate::run_readers::RunReaders;
 
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
-use super::lasting_fix::repositories_of_rule;
-use super::mcp_fix_runner::{allowance_of, rule_mcp_servers};
 use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
 use super::runbook_start::{start_runbook, RunbookStart, StartRefusal};
@@ -362,7 +361,8 @@ pub(crate) async fn execute_plan(
     // The project's MCP servers the fix's rule allows (every one for the project's own pick),
     // read-only: the pick may check what is outside OneUptime before it picks. A failure leaves
     // it with OneUptime's own tools.
-    let mcp = mcp_servers(services, project_id, fix.auto_remediation_rule_id).await;
+    let allowance = FixAllowance::of(pool, fix).await;
+    let mcp = mcp_servers(services, project_id, &allowance.mcp_servers).await;
     let additional_instructions = mcp.iter().map(McpRunToolkit::addendum).collect();
     let run = FixRun {
         run_id,
@@ -374,15 +374,14 @@ pub(crate) async fn execute_plan(
         question: INVESTIGATION_QUESTION.to_string(),
         brief,
         additional_instructions,
-        ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
+        ai_context_rules: allowance.ai_context_rules,
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
         reach: CommandReach::default(),
         run_shared: Arc::default(),
         mcp,
         mcp_call_tool: None,
         preferred_provider,
-        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
-            .await,
+        code_repositories: allowance.code_repositories,
     };
     let candidate_ids: HashSet<Uuid> = candidates.iter().map(|candidate| candidate.id).collect();
     let settling = remediation.clone();
@@ -804,65 +803,15 @@ pub(super) async fn signal_brief(
     Ok(())
 }
 
-/// The AI context of the fix's rule, read after the project's (`AiContextReader.forRule`).
-pub(super) async fn rule_ai_context(
-    pool: &PgPool,
-    project_id: Uuid,
-    rule_id: Option<Uuid>,
-) -> Vec<crate::ai_context::AiContextRule> {
-    let Some(rule_id) = rule_id else {
-        return Vec::new();
-    };
-    let row = sqlx::query(
-        r#"SELECT "name", "aiContext" FROM "AutoRemediationRule"
-            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(rule_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await;
-    match row {
-        Ok(Some(row)) => {
-            let name: Option<String> = row.try_get("name").unwrap_or_default();
-            let ai_context: Option<String> = row.try_get("aiContext").unwrap_or_default();
-            match crate::ai_context::read_ai_context(ai_context.as_deref()) {
-                Some(_) => vec![crate::ai_context::AiContextRule {
-                    id: rule_id,
-                    name: name.unwrap_or_default(),
-                    ai_context: ai_context.unwrap_or_default(),
-                }],
-                None => Vec::new(),
-            }
-        }
-        Ok(None) => Vec::new(),
-        Err(error) => {
-            tracing::error!(%rule_id, "AI: could not read the AI context of an AI rule; fixing with the project's AI context alone: {error}");
-            Vec::new()
-        }
-    }
-}
-
 /// The project's MCP servers a fix's run may read (`McpInvestigationTools.forRemediationRule`):
-/// those its rule names - every enabled one when it names none - or every one for a fix no rule
-/// made. None when the rule cannot be read, or the servers cannot be offered.
+/// those that are on, of what its rules allow. None when they cannot be offered.
 pub(super) async fn mcp_servers(
     services: &QueuedRunServices,
     project_id: Uuid,
-    rule_id: Option<Uuid>,
+    allowance: &McpServerAllowance,
 ) -> Option<McpRunToolkit> {
     let access = services.external_mcp.clone()?;
-    let allowance = match rule_id {
-        None => McpServerAllowance::Every,
-        Some(rule_id) => match rule_mcp_servers(&services.pool, project_id, rule_id).await {
-            Ok(Some(named)) => allowance_of(named),
-            Ok(None) => return None,
-            Err(error) => {
-                tracing::error!(%rule_id, "AI: could not read which MCP servers an AI rule allows; the fix's run uses none: {error}");
-                return None;
-            }
-        },
-    };
-    McpRunToolkit::for_run(access, project_id, &allowance, McpPurpose::Investigation)
+    McpRunToolkit::for_run(access, project_id, allowance, McpPurpose::Investigation)
         .await
         .unwrap_or_else(|error| {
             tracing::error!(%project_id, "AI: could not offer the project's MCP servers to a fix's run; it runs without them: {error}");
@@ -1767,7 +1716,7 @@ mod tests {
             .try_get::<Option<Uuid>, _>("runbookExecutionId")?
             .is_some());
 
-        // 10. Cover mcp_servers (both rule_id=None, rule_id=Some(existing), rule_id=Some(deleted))
+        // 10. Cover mcp_servers without a server
         //     plus feed markdown variants (no-rule proposed w/ & w/o note, no-rule started, rule none-applies).
         let mcp_access = ExternalMcpAccess {
             store: Arc::new(EmptyMcpStore),
@@ -1775,14 +1724,8 @@ mod tests {
         };
         let mut services_with_mcp = services.clone();
         services_with_mcp.external_mcp = Some(mcp_access);
-        assert!(mcp_servers(&services_with_mcp, project_id, None)
-            .await
-            .is_none());
-        assert!(mcp_servers(&services_with_mcp, project_id, Some(auto_rule))
-            .await
-            .is_none());
         assert!(
-            mcp_servers(&services_with_mcp, project_id, Some(Uuid::new_v4()))
+            mcp_servers(&services_with_mcp, project_id, &McpServerAllowance::Every)
                 .await
                 .is_none()
         );

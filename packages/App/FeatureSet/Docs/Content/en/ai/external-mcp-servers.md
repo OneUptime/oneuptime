@@ -133,7 +133,7 @@ Each AI rule can name the MCP servers OneUptime AI may use for what it matches. 
 - **None picked** — all of the project's servers that are on.
 - **Some picked** — only those. On an AI rule that fixes without asking, naming its servers is also what lets OneUptime AI make their changes without asking.
 
-When several rules that investigate match, OneUptime AI may use every server any of them allows; if the rules cannot be read, the investigation uses no MCP server at all. An investigation someone starts on an incident or alert that no rule matches may use all of them. Each matching rule that fixes works out its own fix through its servers, and the rules that name none share one fix through all of them.
+When several rules that investigate match, OneUptime AI may use every server any of them allows; if the rules cannot be read, the investigation uses no MCP server at all. An investigation someone starts on an incident or alert that no rule matches may use all of them. Each matching rule that fixes works out its own fix through its servers, and the rules that name none share one fix through all of them. A fix through the AI agent on a cluster or host may read through every server that a matching rule that fixes with OneUptime AI allows.
 
 ## Safety
 

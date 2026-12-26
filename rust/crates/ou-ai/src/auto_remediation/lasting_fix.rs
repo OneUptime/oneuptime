@@ -27,16 +27,13 @@ use std::collections::HashSet;
 use std::time::Duration as StdDuration;
 
 use chrono::Utc;
-use ou_code_host::allowance::{
-    get_code_repository_allowance, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
-    NO_CODE_REPOSITORY,
-};
+use ou_code_host::allowance::CodeRepositoryAllowance;
 use ou_code_host::declared_code::{DeclaredCodeOwnerCandidate, DeclaredCodeOwnerReason};
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::server_products::ProductKey;
 use ou_jobs::lock::SharedLock;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -64,6 +61,7 @@ use crate::code_fix::automatic_pull_requests::{
 use crate::code_fix::fix_from_incident::project_switches;
 use crate::code_fix::telemetry_ai_routing::pull_request_cap;
 use crate::code_task::{CodeTaskApiState, DECLARED_CODE_ROLLED_BACK_MESSAGE};
+use crate::fix_rules::FixAllowance;
 
 /// The lock a fix's lasting pull request is decided under (`LOCK_NAMESPACE`).
 const LOCK_NAMESPACE: &str = "GitOpsLastingFixTrigger";
@@ -587,7 +585,7 @@ async fn decide_under_lock(
     };
     let allowance = match &policy {
         Some(policy) if policy.blocker.is_none() => policy.repositories.clone(),
-        _ => repositories_of_rule(pool, project_id, suggestion.auto_remediation_rule_id).await,
+        _ => FixAllowance::of(pool, suggestion).await.code_repositories,
     };
     let allowed = allowed_ids(&allowance);
     if allowed.as_ref().is_some_and(HashSet::is_empty) {
@@ -968,42 +966,6 @@ async fn is_ai_on(pool: &PgPool, project_id: Uuid) -> Result<Option<bool>, sqlx:
     .bind(project_id)
     .fetch_optional(pool)
     .await
-}
-
-/// `RemediationCodeRepositories.forRule`: the repositories the fix's rule names - every one when
-/// it names none, or no rule made the fix - failing closed to none when the rule is gone or
-/// cannot be read.
-pub(super) async fn repositories_of_rule(
-    pool: &PgPool,
-    project_id: Uuid,
-    rule_id: Option<Uuid>,
-) -> CodeRepositoryAllowance {
-    let Some(rule_id) = rule_id else {
-        return EVERY_CODE_REPOSITORY;
-    };
-    let read: Result<Option<Vec<Uuid>>, sqlx::Error> = sqlx::query_scalar(
-        r#"SELECT ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
-                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
-                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
-                         ORDER BY c."_id")
-             FROM "AutoRemediationRule" r
-            WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
-    )
-    .bind(rule_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await;
-    match read {
-        Ok(Some(ids)) => {
-            let named = json!(ids.iter().map(ToString::to_string).collect::<Vec<_>>());
-            get_code_repository_allowance(true, &[Some(&named)])
-        }
-        Ok(None) => NO_CODE_REPOSITORY,
-        Err(error) => {
-            tracing::error!(%rule_id, %error, "AI: could not read which code repositories an AI rule allows; fixing without code");
-            NO_CODE_REPOSITORY
-        }
-    }
 }
 
 /// `getPrivateRecordFailClosed`: the kind of the fix's record when it is private - or when it

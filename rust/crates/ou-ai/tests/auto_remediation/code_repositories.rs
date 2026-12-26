@@ -9,11 +9,11 @@ use crate::mcp_round::FakeServer;
 use crate::plan::{Answer, ScriptedModel};
 use crate::support::{TestResult, World};
 
-const REPOSITORIES: [&str; 2] = ["checkout-code", "payroll-code"];
+pub(crate) const REPOSITORIES: [&str; 2] = ["checkout-code", "payroll-code"];
 
 impl World {
     /// Connects [`REPOSITORIES`], and has the rule name the first; the rule may be none.
-    async fn code_repositories(&self, rule: Option<Uuid>) -> TestResult {
+    pub(crate) async fn code_repositories(&self, rule: Option<Uuid>) -> TestResult {
         let mut first = None;
         for name in REPOSITORIES {
             let id: Uuid = sqlx::query_scalar(

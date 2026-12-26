@@ -53,7 +53,7 @@ Skriv det, du ville fortælle en, der lige er startet på teamet:
 En AI-regel kan have sine egne noter om de hændelser eller advarsler, den matcher: ét produkts tjenester, hvem der ejer dem, hvor deres logs ligger. Skriv dem i reglens **AI-kontekst** under **Flere felter**, efter **LLM-udbyder**. En regel, der kun kører sine runbooks hver gang, spørger ikke OneUptime AI om noget og har derfor ingen AI-kontekst at skrive.
 
 - En undersøgelse læser projektets noter og derefter noterne fra hver aktiveret AI-regel, der undersøger og matcher hændelsen eller advarslen, i rækkefølge efter reglernes navne.
-- En rettelse læser projektets noter og derefter sin egen regels.
+- En rettelse læser projektets noter og derefter sin egen regels. En rettelse gennem AI-agenten på et cluster eller en vært læser noterne fra hver matchende regel, der retter med OneUptime AI, i rækkefølge efter reglernes navne.
 - Samtalen om en hændelse eller en advarsel læser de samme noter som dens undersøgelse.
 
 ## Hvad der læser den

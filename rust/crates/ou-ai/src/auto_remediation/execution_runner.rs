@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use crate::ai_memory::MemorySubjectKind;
 use crate::external_mcp::toolkit::McpRunToolkit;
+use crate::fix_rules::FixAllowance;
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
 use crate::investigation_context::{changes_before_fix, RunSubject};
@@ -64,11 +65,11 @@ use super::command_tools::{
 use super::earlier_fixes::{add_track_records, describe_earlier_fixes, Target};
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
-use super::lasting_fix::{self, repositories_of_rule};
+use super::lasting_fix;
 use super::plan_feed::{describe_fix_that_ran_for_feed, describe_proposed_plan_for_feed, Proposer};
 use super::plan_runner::{
-    complete_quietly, end_as_error, executed, is_over_by_now, mcp_servers, retry, rule_ai_context,
-    signal_brief, PlanningFix,
+    complete_quietly, end_as_error, executed, is_over_by_now, mcp_servers, retry, signal_brief,
+    PlanningFix,
 };
 use super::previous_rounds::describe_previous_rounds;
 use super::read_audience::fix_readers;
@@ -229,8 +230,8 @@ pub(super) async fn execute_command_plan(
     };
 
     // Optional read-only external MCP servers for additional diagnostic evidence.
-    let mcp = mcp_servers(services, project_id, fix.auto_remediation_rule_id).await;
-    let ai_context_rules = rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await;
+    let allowance = FixAllowance::of(pool, &fix).await;
+    let mcp = mcp_servers(services, project_id, &allowance.mcp_servers).await;
 
     let mut run_tools = prepared.toolkit.run_tools();
     run_tools.push(Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>);
@@ -253,15 +254,14 @@ pub(super) async fn execute_command_plan(
         question: prepared.instructions.question,
         brief: prepared.brief,
         additional_instructions,
-        ai_context_rules,
+        ai_context_rules: allowance.ai_context_rules,
         run_tools,
         reach: prepared.toolkit.reach(),
         run_shared: Arc::clone(prepared.toolkit.run_shared()),
         mcp,
         mcp_call_tool: None,
         preferred_provider,
-        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
-            .await,
+        code_repositories: allowance.code_repositories,
     };
 
     match run_fix(services, fix_run, attempt, move |analysis| async move {
