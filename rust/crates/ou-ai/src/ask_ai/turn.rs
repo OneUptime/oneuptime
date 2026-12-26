@@ -55,6 +55,7 @@ use crate::setup_actions::{
     order_for_run, ActionOutcome, ConversationSoFar, PlannedCall, SetupAction, SetupActionContext,
 };
 use crate::tokens::{count, AiTokenUsageSum};
+use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
 use crate::toolbox::TOOL_CREATES_NOT_WIRED_MESSAGE;
 use crate::workflow_draft::seen::see_workflow;
@@ -596,7 +597,6 @@ impl ObservabilityToolExecutor for TurnTools {
                 .await);
         }
         // The reads a workflow is built and changed with are Ask AI's own, read as the person.
-        let is_workflow_read = is_workflow_read(tool_name);
         let workflow_read = self.run_workflow_read(tool_name, arguments).await;
         let incidents_read = self.run_incidents_read(tool_name, &tool_arguments).await;
         let code_read = if incidents_read.is_none() && workflow_read.is_none() {
@@ -656,19 +656,8 @@ impl ObservabilityToolExecutor for TurnTools {
         };
 
         // Redacted before it is cut, so a cut never leaves half a secret; what the model is
-        // shown is what the egress line counts. The Builder's own catalog, with the project's
-        // custom field names, holds no secret: an example read as `[redacted-ip]` helps no one.
-        let redacted = if is_workflow_read {
-            crate::redaction::RedactionResult {
-                text: outcome.text.clone(),
-                redaction_count: 0,
-            }
-        } else {
-            ToolResultSerializer::redact_and_omit_embedded_data(
-                &outcome.text,
-                RedactionOptions::default(),
-            )
-        };
+        // shown is what the egress line counts.
+        let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
         let record_seen = match steps_shown {
             Some(shown) => self.workflow_seen(&shown).await,
