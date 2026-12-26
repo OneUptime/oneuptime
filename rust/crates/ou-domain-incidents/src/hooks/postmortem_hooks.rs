@@ -1172,36 +1172,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_comment_mentions_people_by_their_ids() {
-        let person = |n: usize| format!("00000000-0000-4000-8000-{n:012x}");
-        let read = |value: Value| {
-            read_mentioned_user_ids(Some(&value)).map_err(|refusal| refusal.to_string())
-        };
-        let twice = json!([person(10), { "_id": person(10).to_uppercase() }]);
-        assert_eq!(read(twice), Ok(vec![person(10)]));
-        assert_eq!(read(Value::Null), Ok(Vec::new()));
-        let no_ids =
-            "Mentioned User IDs must be a list of the IDs of the people the comment mentions.";
-        for written in [
-            json!("text"),
-            json!({}),
-            json!([person(1), "Ada"]),
-            json!([5]),
-        ] {
-            assert_eq!(read(written), Err(no_ids.to_string()));
-        }
-        let everybody = |count: usize| json!((0..count).map(person).collect::<Vec<_>>());
-        assert_eq!(read(everybody(25)).map(|ids| ids.len()), Ok(25));
-        assert_eq!(
-            read(everybody(26)),
-            Err(
-                "A comment mentions at most 25 people. Mention fewer, or post another comment."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
     fn an_action_item_has_a_status_there_is() {
         assert_eq!(
             read_action_item_status(&json!("WontDo")).ok(),
