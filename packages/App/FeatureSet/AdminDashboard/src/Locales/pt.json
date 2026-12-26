@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "A autenticação de dois fatores está ativada, então digite também um código do seu app autenticador, ou use sua chave de segurança ou um código de backup.",
   "That password is not right. Check it and try again.": "Essa senha não está correta. Verifique-a e tente novamente.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Esse código não está correto. Digite o código de 6 dígitos que seu app autenticador mostra agora.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Esse código já foi usado. Espere seu app autenticador mostrar o próximo e digite-o.",
   "That backup code is not right, or it was already used. Each backup code works once.": "Esse código de backup não está correto ou já foi usado. Cada código de backup funciona uma única vez.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "Sua chave de segurança não foi aceita. Tente novamente ou confirme que é você de outra forma.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "Sua chave de acesso não foi aceita. Tente novamente ou confirme que é você de outra forma.",

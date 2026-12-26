@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "该预算周期已经过去，用量已回到上限以下；这是最近一次耗尽的记录，而不是当前正在发生的耗尽。如果预计还会有同样的流量，请调高预算。",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "该代码不正确。请输入身份验证器应用当前显示的 6 位验证码。",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "该验证码不正确。请输入我们最近发送的消息中的验证码，或发送新验证码。",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "该代码已被使用。请等身份验证器应用显示下一个验证码，然后输入它。",
   "That counts as down, so an incident opens.": "这会被视为宕机，因此会创建事件。",
   "That counts as down, so its status changes to Offline.": "这会被视为宕机，因此其状态会变为离线。",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",
