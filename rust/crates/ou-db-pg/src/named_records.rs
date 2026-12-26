@@ -713,8 +713,8 @@ impl PgService {
     }
 
     /// Whether the caller's read of `listed` reaches every record of it in the project (Node's
-    /// `CreatePermission.readsEveryParent`).
-    fn reads_every_record(
+    /// `CreatePermission.readsEveryParent`). Refused when they may read none.
+    pub fn reads_every_record(
         &self,
         listed: &PgTableDescriptor,
         props: &InteractionProps,
@@ -741,7 +741,8 @@ impl PgService {
         }))
     }
 
-    async fn ids_found(
+    /// The ids of the records of `listed` that `find` finds.
+    pub(crate) async fn ids_found(
         &self,
         listed: &'static PgTableDescriptor,
         mut find: FindBy,

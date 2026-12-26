@@ -2,8 +2,8 @@
 //! `NetworkDiscoveredDeviceAPI`): the devices a project's switches, routers and network
 //! controllers have seen, which of them OneUptime monitors, and which the network map leaves out.
 //!
-//! Every route acts as the person who asks, so none takes an API key. Adding a device to
-//! monitoring is an import (`network_import`).
+//! Every route acts as the person who asks, so none takes an API key, and tells them of the devices
+//! that they may read. Adding a device to monitoring is an import (`network_import`).
 
 mod map;
 mod request;
@@ -36,6 +36,9 @@ use statements::{Device, Scope};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Where the devices are kept.
+const DEVICES: &str = "NetworkEndpoint";
 
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
@@ -240,11 +243,13 @@ async fn list(
         return answer(List::default());
     };
     let project = id_of_path(&project_id)?;
+    let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
+    let read = reads.ids(DEVICES).await?;
     let scope = Scope {
         project,
         now: now_of(&state),
         site: asked.site,
-        ids: None,
+        ids: read.as_deref(),
     };
     let page = statements::page(&scope, &asked, asked.limit, asked.skip);
     let (counts, mut rows, retention_in_days) = tokio::try_join!(
@@ -252,7 +257,6 @@ async fn list(
         read_devices(pool, page),
         read_retention(pool, project)
     )?;
-    let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
     add_names(&reads, &mut rows).await?;
     answer(List {
         rows,
@@ -269,15 +273,17 @@ async fn ids(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, asked) = read_request(&state, &headers, qp, &body).await?;
+    let (project_id, props, asked) = read_request(&state, &headers, qp, &body).await?;
     let Some(pool) = state.store.pg_pool() else {
         return answer(Selection::default());
     };
+    let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
+    let read = reads.ids(DEVICES).await?;
     let scope = Scope {
         project: id_of_path(&project_id)?,
         now: now_of(&state),
         site: asked.site,
-        ids: None,
+        ids: read.as_deref(),
     };
     let every_one = statements::page(&scope, &asked, MAX_HOSTS_PER_IMPORT as i64, 0);
     let (counts, devices) = tokio::try_join!(
@@ -326,11 +332,13 @@ async fn change_map(
     let Some(pool) = state.store.pg_pool() else {
         return answer(MapChange::of(&ids, &[], &HashSet::new(), is_hiding));
     };
+    let reads = ProjectReads::of_caller(state, pool, &project_id, &props).await?;
+    let read = reads.ids_among(DEVICES, &ids).await?;
     let scope = Scope {
         project: id_of_path(&project_id)?,
         now: now_of(state),
         site: None,
-        ids: Some(&ids),
+        ids: Some(&read),
     };
     let devices = read_devices(pool, statements::devices(&scope)).await?;
     let map = ProjectMap::new(state, pool, scope.project, &props)?;

@@ -11,15 +11,17 @@
 //! POST /cloud-savings/schedule/:id/preview    what a schedule picks now
 //! ```
 //!
-//! A route lets in whoever may read the project's savings, or ask for one; who may
-//! approve, dismiss or undo a change - an owner of its resource - is decided from the
-//! change itself ([`super::actions`]). Every route that changes something is refused while
-//! the server has Cloud switched off, and the pull request while Code is.
+//! A route lets in whoever may read the project's savings, or ask for one, for a saving or a
+//! schedule that they read themselves; who may approve, dismiss or undo a change - an owner of
+//! its resource - is decided from the change itself ([`super::actions`]). Every route that
+//! changes something is refused while the server has Cloud switched off, and the pull request
+//! while Code is.
 
-use super::actions::{self, Ask};
+use super::actions::{self, Ask, SAVING_NOT_FOUND};
 use super::code_fix;
 use super::runner::Engine;
-use super::summary;
+use super::summary::{self, SCHEDULE_NOT_FOUND};
+use crate::network_inventory::{assert_caller_may_read_row, enriched_props, pg_service_for};
 use crate::shown_image_access::build_pg_service;
 use crate::state::CoreDomainState;
 use crate::{
@@ -168,6 +170,21 @@ impl Entered {
             code_tasks: state.cloud_savings_code_tasks.as_deref(),
         }
     }
+
+    /// The saving the body names, which whoever asks reads: one that the page lists for them.
+    async fn read_saving(&self, state: &CoreDomainState) -> Result<Uuid, DomainError> {
+        let saving = read_id(self.body.get("cloudCostRecommendationId"), "saving")?;
+        assert_caller_may_read_row(
+            state,
+            "CloudCostRecommendation",
+            &saving.to_string(),
+            &self.project,
+            &self.props,
+            SAVING_NOT_FOUND,
+        )
+        .await?;
+        Ok(saving)
+    }
 }
 
 /// Lets a request in as Node's route does: someone signed in, the products it needs on,
@@ -242,7 +259,7 @@ async fn offer(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let entered = enter(&state, &headers, qp, &body, READS).await?;
-    let saving = read_id(entered.body.get("cloudCostRecommendationId"), "saving")?;
+    let saving = entered.read_saving(&state).await?;
     Ok(Json(actions::offer(entered.ask(&state), saving).await?))
 }
 
@@ -253,7 +270,7 @@ async fn apply(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let entered = enter(&state, &headers, qp, &body, REQUESTS).await?;
-    let saving = read_id(entered.body.get("cloudCostRecommendationId"), "saving")?;
+    let saving = entered.read_saving(&state).await?;
     // Only an unticked box (false) leaves the final snapshot out.
     let final_snapshot = entered.body.get("finalSnapshot") != Some(&Value::Bool(false));
     let engine = engine_of(&state, &entered.pool)?;
@@ -313,7 +330,7 @@ async fn fix_in_code(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let entered = enter(&state, &headers, qp, &body, STARTS_CODE_WORK).await?;
-    let saving = read_id(entered.body.get("cloudCostRecommendationId"), "saving")?;
+    let saving = entered.read_saving(&state).await?;
     Ok(Json(
         code_fix::fix_in_code(
             entered.ask(&state),
@@ -352,8 +369,27 @@ async fn schedule_preview(
 ) -> Result<Json<Value>, DomainError> {
     let entered = enter(&state, &headers, qp, &body, READS).await?;
     let schedule = read_id(Some(&Value::String(schedule_id)), "schedule")?;
+    let (pool, project) = (&entered.pool, &entered.project);
+    assert_caller_may_read_row(
+        &state,
+        "CloudOffHoursSchedule",
+        &schedule.to_string(),
+        project,
+        &entered.props,
+        SCHEDULE_NOT_FOUND,
+    )
+    .await?;
+    let service = pg_service_for(&state, pool);
+    let reader = enriched_props(pool, &entered.props, project).await?;
     Ok(Json(
-        summary::preview(&entered.pool, entered.project_id, schedule, entered.now).await?,
+        summary::preview(
+            pool,
+            (&service, &reader),
+            entered.project_id,
+            schedule,
+            entered.now,
+        )
+        .await?,
     ))
 }
 

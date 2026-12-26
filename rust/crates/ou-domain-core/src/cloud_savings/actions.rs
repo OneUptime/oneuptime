@@ -45,6 +45,10 @@ pub const DISMISS_REASON_REQUIRED: &str =
 pub const MAY_NOT_REQUEST: &str =
     "You may not act on this project's savings: it takes permission to edit its cloud resources.";
 
+/// What a saving that is not there answers, and one that whoever asks does not read.
+pub(super) const SAVING_NOT_FOUND: &str =
+    "This saving was not found: the recommender may no longer make it. Refresh the page.";
+
 const NO_LONGER_PROPOSED: &str =
     "This change is no longer waiting for an approval. Refresh the page.";
 const SOMEONE_ELSE_ACTED: &str =
@@ -234,10 +238,7 @@ pub async fn read_saving(
     .await
     .map_err(read_failed)?
     else {
-        return Err(DomainError::NotFound(
-            "This saving was not found: the recommender may no longer make it. Refresh the page."
-                .to_string(),
-        ));
+        return Err(DomainError::NotFound(SAVING_NOT_FOUND.to_string()));
     };
     let recommendation = Recommendation::from_row(&row).map_err(read_failed)?;
     let mut accounts = HashMap::new();

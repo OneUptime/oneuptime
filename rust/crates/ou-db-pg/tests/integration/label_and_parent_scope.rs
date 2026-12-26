@@ -36,6 +36,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{find_pg_table, permission_display_title, PgTableDescriptor};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -357,6 +358,7 @@ async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestRes
     a_record_of_no_parent_is_the_whole_projects(service).await?;
     a_change_of_labels_keeps_to_its_editors_permission(service).await?;
     a_row_is_weighed_by_the_records_its_plain_ids_name(service).await?;
+    the_ids_a_caller_reaches_are_those_their_list_finds(service).await?;
     a_row_of_a_list_is_moved_only_by_who_may_change_it(service, audit).await?;
     a_read_across_projects_keeps_to_what_each_project_lets_through(service).await
 }
@@ -1106,6 +1108,60 @@ async fn a_row_is_weighed_by_the_records_its_plain_ids_name(service: &PgService)
     Ok(())
 }
 
+/// What reads or changes records with a statement of its own asks for the ids that the caller
+/// reaches: the same ones that the table's list finds for them, and, for an action with
+/// permissions of its own, those that their grants of these reach as well.
+async fn the_ids_a_caller_reaches_are_those_their_list_finds(service: &PgService) -> TestResult {
+    let items = table("InventoryItem")?;
+    let (payments, search, plain) = (uuid(PAYMENTS_ITEM)?, uuid(SEARCH_ITEM)?, uuid(PLAIN_ITEM)?);
+    let all = [plain, search, payments];
+    let (read, edit) = ("ReadTelemetryService", "EditTelemetryService");
+
+    let everything = reader(vec![grant(read)]);
+    assert_eq!(service.ids_read(items, &everything).await?, None);
+    assert_eq!(service.ids_read_among(items, &all, &everything).await?, all);
+    for (held, found) in [
+        (vec![on_payments(read)], [plain, payments]),
+        (
+            vec![grant(read), blocked_on_payments(read)],
+            [plain, search],
+        ),
+    ] {
+        let props = reader(held);
+        let mut ids = service.ids_read(items, &props).await?.unwrap_or_default();
+        ids.sort_unstable_by(|one, other| other.cmp(one));
+        assert_eq!(ids, found);
+        assert_eq!(service.ids_read_among(items, &all, &props).await?, found);
+    }
+    let of_incidents = reader(reading());
+    let refused = service.ids_read(items, &of_incidents).await;
+    assert!(
+        matches!(refused, Err(DbError::NotAuthorized(_))),
+        "{refused:?}"
+    );
+
+    let none: [Uuid; 0] = [];
+    for (held, reached) in [
+        (vec![grant(read), grant(edit)], &all[..]),
+        (vec![grant(read), on_payments(edit)], &[plain, payments]),
+        (vec![on_payments(read), grant(edit)], &[plain, payments]),
+        (vec![grant(read)], &none),
+        // Who holds no read of them, and only what the action asks for.
+        (vec![grant(edit)], &all),
+        (vec![on_payments(edit)], &[plain, payments]),
+        (
+            vec![grant(edit), blocked_on_payments(read)],
+            &[plain, search],
+        ),
+        (vec![grant(edit), UserPermission::block(read)], &none),
+    ] {
+        let props = reader(held.clone());
+        let ids = service.ids_reached_by(items, &all, &props, &[edit]).await?;
+        assert_eq!(ids, reached, "{held:?}");
+    }
+    Ok(())
+}
+
 /// The order of the resources of `page`, by id.
 async fn resource_orders(
     service: &PgService,
@@ -1358,4 +1414,25 @@ async fn parts_and_labelled_records_are_held_to_nodes_label_and_parent_rules_on_
     let audit = Arc::new(RecordingAuditEmitter::default());
     let service = service(Arc::new(SqlxPgExecutor::new(pool, None)), &audit);
     scenario(&service, &audit).await
+}
+
+/// More records than one read takes are all found.
+#[tokio::test]
+async fn every_id_a_caller_reads_is_found_however_many_there_are() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), &audit);
+    seed(&service).await?;
+    let written = sqlx::query(
+        r#"INSERT INTO "InventoryItem" (version, "projectId", "entityType", "entityKey")
+           SELECT 1, $1, 'service', 'service-' || n FROM generate_series(1, 20001) n"#,
+    )
+    .bind(uuid(PROJECT)?)
+    .execute(&pool)
+    .await?;
+    let props = reader(vec![on_payments("ReadTelemetryService")]);
+    let ids = service.ids_read(table("InventoryItem")?, &props).await?;
+    let ids: HashSet<Uuid> = ids.unwrap_or_default().into_iter().collect();
+    assert_eq!((written.rows_affected(), ids.len()), (20_001, 20_001));
+    Ok(())
 }

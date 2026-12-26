@@ -14,7 +14,7 @@ use crate::device_monitors::is_device_template_type;
 use crate::network_alert_policy_engine::MonitorPlanCheck;
 use crate::network_inventory::{
     assert_can_create_devices, assert_can_create_monitors, assert_can_read_devices,
-    assert_can_read_discovered_devices,
+    assert_can_read_discovered_devices, SEE_DISCOVERED_DEVICES_REFUSED_MESSAGE,
 };
 use crate::network_rules::DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL;
 use crate::DomainError;
@@ -312,12 +312,26 @@ impl Asker<'_> {
         .await
     }
 
-    /// The list's rows `ids` as an import keeps them, in their order
-    /// (`hostsFromDiscoveredDevices`), with how many of them the list has.
+    /// The rows `ids` that the person's list has, as an import keeps them, in their order
+    /// (`hostsFromDiscoveredDevices`), with how many of them it has.
     pub async fn endpoint_hosts(
         &self,
         ids: &[Uuid],
     ) -> Result<(Vec<DiscoveredHost>, usize), ImportError> {
+        let table = find_table("NetworkEndpoint").ok_or_else(|| {
+            ImportError::Server("No discovered devices are kept here.".to_string())
+        })?;
+        let ids = self
+            .service
+            .ids_read_among(table, ids, self.props)
+            .await
+            .map_err(|err| {
+                if is_refusal(&err) {
+                    ImportError::NotAuthorized(SEE_DISCOVERED_DEVICES_REFUSED_MESSAGE.to_string())
+                } else {
+                    ImportError::Server(err.to_string())
+                }
+            })?;
         let rows = sqlx::query(
             r#"SELECT e."_id", e."macAddress", e."ipAddress", e."hostname", e."vendor",
                       e."classification", e."siteId", d."probeId"
@@ -327,7 +341,7 @@ impl Asker<'_> {
                WHERE e."projectId" = $1 AND e."_id" = ANY($2) AND e."deletedAt" IS NULL"#,
         )
         .bind(self.project_id)
-        .bind(ids)
+        .bind(&ids)
         .fetch_all(self.pool)
         .await?;
         let mut by_id: HashMap<Uuid, DiscoveredHost> = HashMap::new();
