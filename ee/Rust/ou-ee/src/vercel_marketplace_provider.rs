@@ -1193,6 +1193,7 @@ impl VercelProvider {
             return Err(VercelRefusal::conflict("This resource was deleted."));
         };
         let mut details = ResourceDetails::read(&purchase);
+        let mut new_name = None;
         if !body["name"].is_null() {
             let name = body["name"].as_str().unwrap_or_default().trim();
             if name.is_empty() || name.chars().count() > MAX_RESOURCE_NAME_LENGTH {
@@ -1202,7 +1203,10 @@ impl VercelProvider {
                     vec![("name", says)],
                 ));
             }
-            details.name = name.to_string();
+            if details.name != name {
+                details.name = name.to_string();
+                new_name = Some(name);
+            }
         }
         let plan = match body["billingPlanId"].as_str() {
             Some(plan) => Some(find_vercel_plan(&self.plans, plan).ok_or_else(|| {
@@ -1220,8 +1224,7 @@ impl VercelProvider {
         let new_plan = plan.filter(|plan| {
             purchase.external_plan_id.as_deref() != Some(vercel_plan_id(plan).as_str())
         });
-        self.change_project(project_id, &details.name, new_plan)
-            .await?;
+        self.change_project(project_id, new_name, new_plan).await?;
         self.save(&purchase, &details, plan.map(vercel_plan_id))
             .await?;
         let updated = self.resource(installation, resource).await?;
@@ -1236,14 +1239,19 @@ impl VercelProvider {
         Ok(self.describe(&updated))
     }
 
-    /// The project takes the name, and the plan if the team chose another: people hear of that
-    /// as of one changed in the Dashboard (`ProjectService.changePlan`).
+    /// The project takes the resource's new name, if it was given one, and the plan if the team
+    /// chose another: people hear of that as of one changed in the Dashboard
+    /// (`ProjectService.changePlan`). Without a new name the project keeps its own, which may be
+    /// one it was given in OneUptime.
     async fn change_project(
         &self,
         project_id: Uuid,
-        name: &str,
+        name: Option<&str>,
         plan: Option<&SubscriptionPlan>,
     ) -> Result<(), sqlx::Error> {
+        if name.is_none() && plan.is_none() {
+            return Ok(());
+        }
         let new_plan_id = plan.and_then(SubscriptionPlan::monthly_plan_id);
         let before: Option<(Option<String>, i64)> = sqlx::query_as(
             r#"WITH before AS (
@@ -1251,7 +1259,7 @@ impl VercelProvider {
                    WHERE _id = $1 AND "deletedAt" IS NULL FOR UPDATE
                )
                UPDATE "Project" project
-               SET name = $2,
+               SET name = COALESCE($2, project.name),
                    "paymentProviderPlanId" = COALESCE($3, project."paymentProviderPlanId"),
                    "planName" = COALESCE($4, project."planName"), "updatedAt" = NOW(),
                    version = project.version + 1

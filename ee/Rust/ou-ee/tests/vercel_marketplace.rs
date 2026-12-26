@@ -1952,6 +1952,62 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     Ok(())
 }
 
+/// A project renamed in OneUptime keeps its name while its plan or a setting is changed in Vercel,
+/// also when Vercel sends the name the resource has. A resource that gets another name in Vercel
+/// renames its project (#18594).
+#[tokio::test]
+async fn a_project_renamed_in_oneuptime_is_renamed_only_with_its_resource() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let path = format!(
+        "installations/{INSTALLATION}/resources/{}",
+        shop["id"].as_str().ok_or("a resource")?
+    );
+    cloud
+        .change(r#"UPDATE "Project" SET name = 'Storefront'"#)
+        .await?;
+
+    let no_monitors = json!({ "metadata": { "monitorProductionDomains": false } });
+    for (sent, resource, project, plan) in [
+        (
+            json!({ "billingPlanId": "scale" }),
+            "Shop",
+            "Storefront",
+            "Scale",
+        ),
+        (no_monitors, "Shop", "Storefront", "Scale"),
+        (
+            json!({ "name": "Shop", "billingPlanId": "growth" }),
+            "Shop",
+            "Storefront",
+            "Growth",
+        ),
+        (
+            json!({ "name": "Acme Store" }),
+            "Acme Store",
+            "Acme Store",
+            "Growth",
+        ),
+    ] {
+        let (status, answer) = cloud
+            .call(&adas(), Method::PATCH, &path, sent.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{sent}: {answer}");
+        assert_eq!(answer["name"], json!(resource), "{sent}");
+        let row = cloud.row("Project", "TRUE").await?;
+        assert_eq!(row["name"], json!(project), "{sent}");
+        assert_eq!(row["planName"], json!(plan), "{sent}");
+    }
+    let purchase = cloud.purchase(&shop).await?;
+    let settings = &purchase["details"]["metadata"];
+    assert_eq!(settings["monitorProductionDomains"], json!(false));
+    Ok(())
+}
+
 /// A team that does not pay an invoice has its projects suspended until it does, and a server goes
 /// by that from a project's next request, though it remembers each for a minute (#17594).
 #[tokio::test]
