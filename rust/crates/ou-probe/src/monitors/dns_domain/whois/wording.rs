@@ -22,10 +22,11 @@ const QUESTIONS: &[(&str, &str)] = &[
 /// Endings whose registry is IANA itself.
 const KEPT_BY_IANA: &[&str] = &["arpa", "int"];
 
-/// Headings that stand on a line of their own without a colon.
+/// Headings that stand on a line of their own without a colon. Those of [`ASIDES`] may, too.
 pub(super) const HEADINGS_WITHOUT_COLON: &[&str] = &[
-    "nameservers", // .dk .it
-    "registrar",   // .it
+    "dns servers",    // .tn
+    "domain details", // .im
+    "nameservers",    // .ax .dk .fi .it
 ];
 
 /// Headings of what an answer says about the WHOIS server itself, the time of its data for one.
@@ -34,28 +35,65 @@ pub(super) const HEADINGS_OF_THE_SERVER: &[&str] = &[
     "whois server", // .tr
 ];
 
-/// Facts that a registry writes as a sentence: the words before the date are the name.
-pub(super) const SENTENCES: &[&str] = &[
-    "registered on", // .gg .je
+/// Headings of what an answer says about the contacts of a domain, its registrar and its set of
+/// name servers. The dates and states there are not those of the domain.
+pub(super) const ASIDES: &[&str] = &[
+    "admin contact",          // .it
+    "administrative contact", // .am .ee .im .kz .mx .uz
+    "billing contact",        // .im .mx .uz
+    "holder",                 // .ax .fi .lv
+    "name servers",           // .ee
+    "registrant",             // .dk .ee .it .kz .mx .uz
+    "technical contact",      // .am .ee .im .mx .uz
+    "technical contacts",     // .it
 ];
 
-/// Where an answer names the registrar.
+/// The same where the heading has a value of its own: `contact: EXAMPLE-1` stands first in a
+/// paragraph about that contact.
+pub(super) const ASIDES_WITH_VALUE: &[&str] = &[
+    "contact",           // .ar .cz .ls .mk .mw .tz
+    "domain registrant", // .sk
+    "keyset",            // .cz
+    "nic-hdl",           // .fr
+    "nsset",             // .cz .mk .mw .tz
+    "person",            // .ua
+    "personname",        // .at
+    "registrar",         // .ax .ee .fi .fr .it .lv .sk .ua
+];
+
+/// Facts that a registry writes as a sentence: the words before the date are the name.
+pub(super) const SENTENCES: &[&str] = &[
+    "record created on", // .xn--kprw13d
+    "record expires on", // .xn--kprw13d
+    "registered on",     // .gg .je
+];
+
+/// Where an answer names the registrar, the name before a handle of the registry's.
 pub(super) const REGISTRAR: &[&str] = &[
-    "registrar",
-    "registrar >",                   // .aw .gg .je
+    "registrar > organization",      // .it .sk .ua
     "registrar > name",              // .be .ee .eu .lv
-    "registrar > organization",      // .it
     "registrar > organization name", // .tr
+    "registrar",
+    "registrar >",                   // .aw .gg .je .pl
     "registrar name",                // .ae .cl .il
+    "registrar-name",                // .lu
+    "authorized agency",             // .kr
+    "current registrar",             // .kz
+    "registration service provider", // .xn--kprw13d
     "sponsoring registrar",          // .cn .pe
 ];
 
 /// Where an answer names the registrar's page.
 pub(super) const REGISTRAR_URL: &[&str] = &[
     "registrar url",
-    "registrar > web",     // .it
-    "registrar > website", // .be .eu
-    "referral url",        // .ro
+    "registrar-url",            // .lu
+    "registrar website",        // .lt
+    "registrar > web",          // .it
+    "registrar > website",      // .be .eu .fr
+    "registrar > www",          // .ax
+    "referral url",             // .ro
+    "registration service url", // .xn--kprw13d
+    "url",                      // .ee .mx .ua
 ];
 
 /// Where an answer says when the domain was registered.
@@ -65,21 +103,35 @@ pub(super) const CREATED: &[&str] = &[
     "created",
     "created on",        // .jp .mx .tr
     "registered",        // .am .at .ax .be .dk .ee .lt .mk .mw
+    "registered date",   // .kr
     "registered on",     // .gg .je .md .ro
+    "registration date", // .rs
     "registration time", // .cn
     "domain registration date",
-    "record created",    // .hu
-    "fecha de registro", // .bo
+    "domain created",          // .kz
+    "domain record activated", // .edu
+    "record created",          // .hu
+    "record created on",       // .xn--kprw13d
+    "activation date",         // .bd
+    "assigned",                // .il
+    "fecha de registro",       // .bo
 ];
 
 /// Where an answer says when the registration was last changed.
 pub(super) const UPDATED: &[&str] = &[
     "updated date",
-    "last update",   // .it
-    "last updated",  // .jp
-    "last modified", // .am .kz
-    "modified",      // .ax .nu .se
-    "changed",       // .at .de .ee .mk .mw
+    "updated",                    // .sk
+    "update date",                // .by
+    "last update",                // .it
+    "last-update",                // .fr
+    "last updated",               // .jp
+    "last updated date",          // .kr
+    "last updated on",            // .mx
+    "last modified",              // .am .kz
+    "modified",                   // .ax .nu .se
+    "modification date",          // .rs
+    "changed",                    // .at .de .ee .mk .mw
+    "domain record last updated", // .edu
 ];
 
 /// Where a registrar says when the registration ends. It goes before the registry's date, which
@@ -89,16 +141,22 @@ pub(super) const EXPIRES_AT_REGISTRAR: &[&str] = &["registrar registration expir
 /// Where a registry says when the registration ends.
 pub(super) const EXPIRES: &[&str] = &[
     "registry expiry date",
+    "expiry",      // .tm
     "expiry date", // .bd .im
     "expiration date",
+    "exp date",        // .th
     "expiration time", // .cn
+    "expire",          // .ee .mk .mw
     "expire date",     // .it
     "expires",
     "expires date",
-    "expires on", // .jp .md .tr
-    "paid-till",  // .ru .su
+    "expires on",        // .jp .md .tr
+    "domain expires",    // .edu
+    "paid-till",         // .ru .su
+    "record expires on", // .xn--kprw13d
     "renewal date",
     "valid until",          // .sk
+    "validity",             // .il
     "fecha de vencimiento", // .bo
 ];
 
@@ -106,27 +164,53 @@ pub(super) const EXPIRES: &[&str] = &[
 pub(super) const NAME_SERVERS: &[&str] = &[
     "name server",
     "name servers",
-    "name servers >", // .edu .eu .gg .je
+    "name servers >",     // .edu .eu .gg .je
+    "name servers > dns", // .mx
+    "nameserver",         // .lt .md .ro .sk
     "nameservers",
-    "nameservers >",             // .be .it
-    "nserver",                   // .at .de .ee .ir .lu .lv .mk .mw .nu .ru .se .su
-    "name server information >", // .bg
+    "nameservers >",                    // .be .it
+    "nameservers > hostname",           // .dk
+    "nserver",                          // .at .de .ee .ir .lu .lv .mk .mw .nu .ru .se .su
+    "domain nameservers >",             // .aw
+    "domain servers >",                 // .tr
+    "domain servers in listed order >", // .xn--kprw13d
+    "dns servers >",                    // .am
+    "dns servers > name",               // .tn
+    "ns 1",                             // .tm
+    "ns 2",                             // .tm
+    "ns 3",                             // .tm
+    "ns 4",                             // .tm
+    "name server information >",        // .bg
+    "host name",                        // .kr
+    "dns",                              // .rs
+    "primary dns",                      // .bd
+    "secondary dns",                    // .bd
+    "tertiary dns",                     // .bd
 ];
+
+/// What stands where a name server is missing.
+pub(super) const NO_NAME_SERVER: &str = "not.defined"; // .uz
 
 /// Where an answer names the state of the domain.
 pub(super) const STATUS: &[&str] = &[
     "domain status",
     "domain status >", // .gg .je
+    "domain state",    // .md
+    "domaintype",      // .lu
+    "eppstatus",       // .fr
     "status",
     "state",               // .nu .ru .se .su
     "registration status", // .bg
     "lock status",         // .jp
+    "flags >",             // .be
 ];
 
 /// Where an answer says whether the domain is signed. In the answers of .it, `DNSSEC` is about
 /// the registrar and stands below `Signed`.
 pub(super) const DNSSEC: &[&str] = &[
-    "dnssec", "signed", // .it
+    "dnssec",
+    "dnssec signed", // .rs
+    "signed",        // .it
 ];
 
 /// States in which nobody holds the domain: small letters and digits only.

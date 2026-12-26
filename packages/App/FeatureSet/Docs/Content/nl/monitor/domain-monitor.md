@@ -183,7 +183,7 @@ RDAP loopt via de proxy-instellingen van de sonde, WHOIS niet. Sta uitgaande TCP
 :::
 
 :::details De vervaldatum is leeg, en de vervalcriteria gaan nooit af
-De registry publiceert geen vervaldatum, of een in een vorm die niet kan worden ingelezen. Vervalcriteria kunnen zonder datum niet beslissen, dus ze blijven stil. **Is online** vertelt u nog steeds of de registratie kan worden gelezen.
+De registry publiceert geen vervaldatum, of een in een vorm die niet kan worden ingelezen. De registry's van `.at`, `.be`, `.de` en `.eu` publiceren er bijvoorbeeld geen. Vervalcriteria kunnen zonder datum niet beslissen, dus ze blijven stil. **Is online** vertelt u nog steeds of de registratie kan worden gelezen.
 :::
 
 ## Volgende stappen
