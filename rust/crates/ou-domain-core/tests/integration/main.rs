@@ -117,6 +117,7 @@ mod setup_checklist_pg;
 mod sign_in_again_pg;
 mod sign_in_management_pg;
 mod sign_in_settings_cleared_pg;
+mod site_tree_pg;
 mod sso_provider_writes;
 mod team_grant_ceiling;
 mod team_member_invitation_limits;
