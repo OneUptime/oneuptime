@@ -66,6 +66,8 @@ struct RegionOutcome {
     listed_types: Vec<String>,
     refused_types: Vec<String>,
     failed_types: Vec<(String, String)>,
+    /// Types it got no answer for, those it says nothing of included.
+    types_not_listed: Vec<String>,
     budget_spent: bool,
 }
 
@@ -278,6 +280,13 @@ async fn list_region(
             Ok((resources, complete)) => {
                 if complete {
                     outcome.listed_types.push(candidate.type_name.to_string());
+                } else if candidate.parent.is_some_and(|(parent_type, _)| {
+                    let not_listed = &outcome.types_not_listed;
+                    not_listed.iter().any(|name| name == parent_type)
+                }) {
+                    // Nobody said which parents there are.
+                    let child = candidate.type_name.to_string();
+                    outcome.types_not_listed.push(child);
                 }
                 let item_context = match candidate.metrics_region {
                     Some(metrics_region) => AwsContext {
@@ -310,11 +319,13 @@ async fn list_region(
                 if !candidate.quiet_when_refused {
                     outcome.refused_types.push(candidate.type_name.to_string());
                 }
+                let refused = candidate.type_name.to_string();
+                outcome.types_not_listed.push(refused);
             }
             Err(ReadError::Cloud(error)) => {
-                outcome
-                    .failed_types
-                    .push((candidate.type_name.to_string(), error.message));
+                let failed = candidate.type_name.to_string();
+                outcome.failed_types.push((failed.clone(), error.message));
+                outcome.types_not_listed.push(failed);
             }
         }
     }
@@ -395,6 +406,8 @@ pub struct AwsInventoryOutcome {
     pub items: Vec<InventoryItem>,
     /// Per Region read, the types it listed to their last page (no plumbing).
     pub completely_listed: Vec<(String, Vec<String>)>,
+    /// The types a Region gave no answer for.
+    pub types_not_listed: BTreeSet<String>,
     pub warnings: Vec<String>,
     pub complete: bool,
 }
@@ -455,6 +468,9 @@ pub async fn read_account_regions(
         };
         outcome.items.extend(region_outcome.items);
         refused.extend(region_outcome.refused_types);
+        outcome
+            .types_not_listed
+            .extend(region_outcome.types_not_listed);
         for (type_name, message) in region_outcome.failed_types {
             outcome
                 .warnings
@@ -597,10 +613,13 @@ async fn read_account_inventory(
             Err(ReadError::Cloud(error)) => return Err(error),
         }
     };
+    let complete = outcome.complete && !budget.is_spent();
     Ok(InventoryResult {
         accounts: vec![InventoryAccount {
             account_id: account_id.clone(),
             name: (!alias.is_empty()).then_some(alias),
+            complete,
+            types_not_listed: outcome.types_not_listed.into_iter().collect(),
         }],
         items: outcome.items,
         // Per Region: a Region the listing did not read keeps what it holds.
@@ -614,7 +633,7 @@ async fn read_account_inventory(
             })
             .collect(),
         warnings: outcome.warnings,
-        complete: outcome.complete && !budget.is_spent(),
+        complete,
     })
 }
 
@@ -685,10 +704,10 @@ pub async fn read_inventory(
                     .accounts
                     .extend(listed.accounts.into_iter().map(|account| {
                         InventoryAccount {
-                            account_id: account.account_id,
                             name: Some(name.clone())
                                 .filter(|name| !name.is_empty())
                                 .or(account.name),
+                            ..account
                         }
                     }));
                 result.items.extend(listed.items);
@@ -711,6 +730,7 @@ pub async fn read_inventory(
                 result.accounts.push(InventoryAccount {
                     account_id: id.clone(),
                     name: Some(name.clone()).filter(|name| !name.is_empty()),
+                    ..InventoryAccount::default()
                 });
                 if !matches!(
                     error.kind,

@@ -26,6 +26,7 @@ use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::discovery::cloud_account_reads::account_reads_of;
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
@@ -692,6 +693,22 @@ async fn an_inventory_keeps_every_resource_of_the_regions_it_reads() -> TestResu
         )),
         "{warnings}"
     );
+
+    // For the clean-up (#18849) the account was read and listed, but for what the role may not
+    // list, said or not.
+    let told = account_reads_of(pulled.state.as_object().ok_or("no read state")?);
+    let told = told.get(ACCOUNT).ok_or("nothing is known of the account")?;
+    assert_eq!((told.read_at, told.listed_at), (Some(now), Some(now)));
+    for refused in [
+        "aws::lambda::function",
+        "aws::sagemaker::endpoint",
+        "aws::ec2::eip",
+    ] {
+        let not_listed = &told.types_not_listed;
+        assert!(not_listed.iter().any(|name| name == refused), "{told:?}");
+    }
+    let listed = |name: &str| !told.types_not_listed.iter().any(|kept| kept == name);
+    assert!(listed("aws::ec2::instance"), "{told:?}");
 
     // The account is named by its alias, and listed in full now.
     let account = sqlx::query(
