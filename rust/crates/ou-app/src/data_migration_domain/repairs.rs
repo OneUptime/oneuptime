@@ -19,6 +19,7 @@ use ou_model_hooks::rum_application::{put_page_paths_right, SETTINGS_WITH_PAGE_P
 use ou_model_hooks::{link_older_monitors, DashboardUrl};
 use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
 use ou_monitor::telemetry_monitor::repair_former_telemetry_queries;
+use ou_setup::migrations_18x::scope_template_variables_passed_over;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::ExecutorDeps;
 use serde_json::{Map, Value};
@@ -85,6 +86,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:MetricsOfPrivateRecordsSayNoneOfTheirFields" => {
             Some(private_metrics::leave_what_they_tell(deps).await)
+        }
+        "Repair:InfrastructureDashboardsHaveTheirResourceType" => {
+            Some(scope_template_variables_passed_over(&deps.pool).await)
         }
         "Repair:NothingUnwatchedStaysOpen" => Some(close_what_is_unwatched(deps).await),
         "Repair:TablesNobodyReadsAreNotJudged" => Some(

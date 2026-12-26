@@ -11,6 +11,7 @@ pub(crate) mod postgres_simple;
 pub(crate) mod postgres_working_hours;
 
 pub use clickhouse::ClickHouseMigrationContext;
+pub use postgres_dashboards::scope_template_variables_passed_over;
 
 use sqlx::PgPool;
 

@@ -7,14 +7,16 @@ use super::postgres_working_hours::{
     can_fall_on_day_in_some_timezone, describe_windows, move_onto_day, read_stored_hours,
     DayOfWeek, StoredWindowState,
 };
-use super::{run_18x_data_migration, ClickHouseMigrationContext};
+use super::{
+    run_18x_data_migration, scope_template_variables_passed_over, ClickHouseMigrationContext,
+};
 use crate::data_migrations::{
     run_data_migrations, DataMigrationReport, DataMigrationStep, GlobalConfigUpdate,
 };
 use crate::global_config::CapacitySeed;
 use crate::run_record::RunRecorder;
 use crate::test_support::{allow, migrated, refuse, TestResult};
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use ou_db_ch::{ClickHouseBaseline, ClusterTarget};
 use ou_tz::Tz;
 use serde_json::{json, Value};
@@ -393,7 +395,7 @@ async fn seed_18x_core_entities(
     Ok((project_id, user_a, user_b, user_c, team_id))
 }
 
-async fn seed_18x_hosts_and_dashboards(pool: &PgPool, project_id: Uuid) -> Result<(), sqlx::Error> {
+async fn seed_18x_hosts_and_dashboards(pool: &PgPool, project_id: Uuid) -> TestResult {
     let k8s_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
@@ -484,61 +486,89 @@ async fn seed_18x_hosts_and_dashboards(pool: &PgPool, project_id: Uuid) -> Resul
     .await?;
 
     // Dashboards for ScopeTemplateDashboardVariablesToTheirResources & GroupHostsDashboardChartsByHost
-    let k8s_cfg = json!({
-        "variables": [{
-            "type": "TelemetryAttribute",
-            "name": "cluster",
-            "attributeKey": "resource.k8s.cluster.name"
-        }],
-        "components": [{
-            "componentType": "Chart",
-            "arguments": {
-                "chartTitle": "Pod CPU Cores Over Time",
-                "metricQueryConfig": {
-                    "metricQueryData": {
-                        "filterData": { "metricName": "k8s.pod.cpu.usage" }
-                    }
-                }
-            }
-        }]
-    });
-    let hosts_cfg = json!({
-        "variables": [{
-            "type": "TelemetryAttribute",
-            "name": "host",
-            "attributeKey": "resource.host.name"
-        }],
-        "components": [{
-            "componentType": "Chart",
-            "arguments": {
-                "chartTitle": "CPU Utilization by Host",
-                "metricQueryConfig": {
-                    "metricQueryData": {
-                        "filterData": { "metricName": "system.cpu.utilization" },
-                        "groupByAttributeKeys": ["host.name"]
-                    }
-                }
-            }
-        }]
-    });
-    for (name, slug, cfg) in [
-        ("K8sDash", "k8s-dash", k8s_cfg),
-        ("HostsDash", "hosts-dash", hosts_cfg),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "Dashboard" ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig")
-               VALUES ($1, 1, $2, $3, $4, $5::jsonb)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(cfg)
-        .execute(pool)
-        .await?;
+    for (template, older, _) in dashboards_of_older_releases()? {
+        insert_dashboard(pool, project_id, template, &older, Utc::now()).await?;
     }
 
     Ok(())
+}
+
+/// A template, the dashboard that an older release made of it and the one that it makes now.
+type OlderDashboard = (&'static str, Value, Value);
+
+/// The dashboard that a release before variables had a Resource Type made of each template whose
+/// variable has one, called as the template, and the one that the template makes now.
+pub(super) fn dashboards_of_older_releases(
+) -> Result<Vec<OlderDashboard>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut templates: Value = serde_json::from_str(include_str!(
+        "../../../ou-model-hooks/src/dashboard_templates.json"
+    ))?;
+    let mut dashboards = Vec::new();
+    for template in [
+        "Kubernetes",
+        "KubernetesCost",
+        "Host",
+        "DockerSwarm",
+        "Proxmox",
+        "VMware",
+        "XcpNg",
+        "OpenStack",
+        "Ceph",
+        "StorageArray",
+    ] {
+        let now = templates[template].take();
+        let mut older = now.clone();
+        let mut types = 0;
+        for variable in older["variables"].as_array_mut().ok_or(template)? {
+            let variable = variable.as_object_mut().ok_or(template)?;
+            types += usize::from(variable.remove("resourceScope").is_some());
+        }
+        assert_eq!(types, 1, "{template}");
+        for widget in older["components"].as_array_mut().ok_or(template)? {
+            let query = widget.pointer_mut("/arguments/metricQueryConfig/metricQueryData");
+            let keys = query.and_then(|query| query.get_mut("groupByAttributeKeys"));
+            if let Some(keys) = keys.filter(|keys| **keys == json!(["resource.host.name"])) {
+                *keys = json!(["host.name"]);
+            }
+        }
+        dashboards.push((template, older, now));
+    }
+    Ok(dashboards)
+}
+
+async fn insert_dashboard(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    config: &Value,
+    made_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig", "createdAt")
+           VALUES ($1, 1, $2, $3, $3, $4::jsonb, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(name)
+    .bind(config)
+    .bind(made_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn stored_dashboard(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "projectId" = $1 AND "name" = $2"#,
+    )
+    .bind(project_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
 }
 
 async fn seed_18x_working_hours_and_simple(
@@ -973,6 +1003,63 @@ async fn seed_18x_working_hours_and_simple(
     Ok((mon_id, policy_alert_id, budget_id, sp_domain_id))
 }
 
+/// An earlier build of this server passed over every dashboard (#20430). A second run is for those
+/// that were there then, and for none where the Node release had run the step.
+#[tokio::test]
+async fn dashboards_that_were_passed_over_get_their_resource_type_in_a_second_run() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+    let (project_id, ..) = seed_18x_core_entities(&pool).await?;
+    let ran_at = Utc::now() - chrono::Duration::hours(1);
+    let ran = r#"UPDATE "DataMigrations" SET "executedAt" = $1
+                 WHERE "name" = 'ScopeTemplateDashboardVariablesToTheirResources'"#;
+    let ran = sqlx::query(ran).bind(ran_at).execute(&pool).await?;
+    assert_eq!(ran.rows_affected(), 1);
+    let dashboards = dashboards_of_older_releases()?;
+    for (template, older, _) in &dashboards {
+        let (before, since) = (ran_at - chrono::Duration::days(1), Utc::now());
+        insert_dashboard(&pool, project_id, template, older, before).await?;
+        let name = format!("{template} since");
+        insert_dashboard(&pool, project_id, &name, older, since).await?;
+    }
+
+    // Which releases migrated the database, and how many minutes after the step.
+    for (releases, is_for_them) in [
+        // The Node release ran it: before 18.5 it did not record its version.
+        (vec![("18.8.0", 30)], false),
+        (vec![("18.7.6", -1), ("18.8.0", 30)], false),
+        (vec![("18.8.0", -1), ("18.8.1", 30)], true),
+    ] {
+        sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" LIKE 'MigratedBy:%'"#)
+            .execute(&pool)
+            .await?;
+        for (version, minutes) in &releases {
+            sqlx::query(
+                r#"INSERT INTO "DataMigrations" ("version", "name", "executed", "executedAt")
+                   VALUES (1, $1, true, $2)"#,
+            )
+            .bind(format!("MigratedBy:1809357400000:{version}"))
+            .bind(ran_at + chrono::Duration::minutes(*minutes))
+            .execute(&pool)
+            .await?;
+        }
+        scope_template_variables_passed_over(&pool).await?;
+        for (template, older, now) in &dashboards {
+            let mut expected = older.clone();
+            if is_for_them {
+                expected["variables"] = now["variables"].clone();
+            }
+            let stored = stored_dashboard(&pool, project_id, template).await?;
+            assert_eq!(stored, expected, "{template} after {releases:?}");
+            let since = format!("{template} since");
+            let stored = stored_dashboard(&pool, project_id, &since).await?;
+            assert_eq!(&stored, older, "{since} after {releases:?}");
+        }
+    }
+    pool.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn postgres_18x_migrations_execute_end_to_end_and_idempotently() -> TestResult {
     ou_testkit::trace_everything();
@@ -1037,27 +1124,10 @@ async fn postgres_18x_migrations_execute_end_to_end_and_idempotently() -> TestRe
     .await?;
     assert_eq!(real_rt, None);
 
-    let k8s_scope: Value = sqlx::query_scalar(
-        r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "projectId" = $1 AND "slug" = 'k8s-dash'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        k8s_scope["variables"][0]["resourceScope"],
-        json!("KubernetesCluster")
-    );
-    let hosts_grp: Value = sqlx::query_scalar(
-        r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "projectId" = $1 AND "slug" = 'hosts-dash'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        hosts_grp["components"][0]["arguments"]["metricQueryConfig"]["metricQueryData"]
-            ["groupByAttributeKeys"],
-        json!(["resource.host.name"])
-    );
+    for (template, _, now) in dashboards_of_older_releases()? {
+        let stored = stored_dashboard(&pool, project_id, template).await?;
+        assert_eq!(stored, now, "{template}");
+    }
 
     let released_policy: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "releasedFromNetworkAlertPolicyId" FROM "Monitor" WHERE "_id" = $1"#,
@@ -1211,8 +1281,8 @@ async fn postgres_18x_edge_cases_and_refusal_paths() -> TestResult {
     let mixed_dash = json!({
         "variables": [
             "not-an-obj",
-            { "type": "TelemetryAttribute", "name": "host", "attributeKey": "resource.host.name", "resourceScope": "Host" },
-            { "type": "TelemetryAttribute", "name": "host", "attributeKey": "resource.host.name" }
+            { "type": "Telemetry Attribute", "name": "host", "attributeKey": "resource.host.name", "resourceScope": "Host" },
+            { "type": "Telemetry Attribute", "name": "host", "attributeKey": "resource.host.name" }
         ],
         "components": [
             "not-an-obj",
