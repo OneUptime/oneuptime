@@ -655,6 +655,23 @@ pub(super) fn to_roster_shift(
     }
 }
 
+/// Whether two turn keys name one turn: the same person's in the same layer, begun within a
+/// second of each other. The Node.js server began every turn but a layer's first one second after
+/// its hand-off, and the turn it kept still stands in a schedule's roster after the upgrade.
+fn is_same_turn(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let read = |key: &str| {
+        let (turn, begun_ms) = key.rsplit_once('|')?;
+        Some((turn.to_owned(), begun_ms.parse::<i64>().ok()?))
+    };
+    match (read(a), read(b)) {
+        (Some((a, a_begun)), Some((b, b_begun))) => a == b && a_begun.abs_diff(b_begun) <= 1_000,
+        _ => false,
+    }
+}
+
 /// The turn the roster is in, as it stores it (Node's `ScheduleRoster.getRosterTurnKey`):
 /// somebody on call - the turn of their shift; nobody on call between two windows of the
 /// turn it was in - the next shift is of that turn - still that turn; nobody on call
@@ -668,8 +685,8 @@ pub fn roster_turn_key(
         return (!current.is_empty()).then(|| current.to_string());
     }
     match (previous_turn_key, next_turn_key) {
-        (Some(previous), Some(next)) if !previous.is_empty() && next == previous => {
-            Some(previous.to_string())
+        (Some(previous), Some(next)) if !previous.is_empty() && is_same_turn(previous, next) => {
+            Some(next.to_string())
         }
         _ => None,
     }
@@ -686,7 +703,9 @@ pub fn is_turn_resuming(
 ) -> bool {
     previous_user_id.is_none_or(str::is_empty)
         && previous_turn_key
-            .is_some_and(|previous| !previous.is_empty() && current_turn_key == Some(previous))
+            .filter(|previous| !previous.is_empty())
+            .zip(current_turn_key)
+            .is_some_and(|(previous, current)| is_same_turn(previous, current))
 }
 
 /// Whether the person who was on call is only between two windows of their turn (Node's
@@ -701,7 +720,9 @@ pub fn is_turn_pausing(
     previous_user_id.is_some_and(|user| !user.is_empty())
         && current_turn_key.is_none()
         && previous_turn_key
-            .is_some_and(|previous| !previous.is_empty() && next_turn_key == Some(previous))
+            .filter(|previous| !previous.is_empty())
+            .zip(next_turn_key)
+            .is_some_and(|(previous, next)| is_same_turn(previous, next))
 }
 
 /// Who comes after whoever is on call in a schedule ([`ScheduleResolution::next_in_rotation`]).
