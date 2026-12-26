@@ -52,6 +52,7 @@ mod callback_gateway_handlers;
 mod email_event_refusals;
 mod email_handlers;
 pub mod incoming_call;
+mod mattermost_connect;
 mod message_senders;
 mod messaging_handlers;
 mod project_choice;
@@ -104,6 +105,7 @@ pub use incoming_call::{
     DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE, INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
     INCOMING_CALL_POLICY_OFF_MESSAGE,
 };
+pub use mattermost_connect::connect_prompt_in_mattermost;
 pub use push_relay::{
     read_push_relay_server_enabled, PushRelayRateLimits, RelayRateLimiter, RelayRouteRateLimit,
     MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST, PUSH_RELAY_NOT_SERVED_MESSAGE,
@@ -118,9 +120,7 @@ pub use stores::{
 pub use twilio_callbacks::{
     TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
-pub use workspace_common::{
-    add_chat_record_note, assert_may_add_chat_record_note, CHAT_AI_NOT_AVAILABLE,
-};
+pub use workspace_common::{add_private_note, CHAT_AI_NOT_AVAILABLE};
 
 use callback_gateway_handlers::{
     handle_call_amd_callback, handle_call_and_sms_gateway_send, handle_call_and_sms_gateway_test,

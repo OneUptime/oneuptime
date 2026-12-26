@@ -323,7 +323,11 @@ impl ConnectLink {
 }
 
 /// The page of the Dashboard where a member connects their account.
-fn settings_page(dashboard_url: &str, project_id: &str, workspace: WorkspaceType) -> String {
+pub(crate) fn settings_page(
+    dashboard_url: &str,
+    project_id: &str,
+    workspace: WorkspaceType,
+) -> String {
     format!(
         "{}/{project_id}/user-settings/{}",
         dashboard_url.trim_end_matches('/'),

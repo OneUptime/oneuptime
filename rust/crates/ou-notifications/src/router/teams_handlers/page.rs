@@ -11,11 +11,13 @@ use uuid::Uuid;
 
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
+use super::{teams_action_of, value_of_press};
 use crate::chat_members::{ChatMember, ChatRefusal};
 use crate::chat_pages::{
     ChatPage, ChatPages, ChoiceKind, MentionedMember, MentionedPerson, PageAsked, PageForm,
-    PagePlace, PageText, SubmittedPage, OBSERVERS, RESPONDERS,
+    PagePlace, PageText, SubmittedPage, OBSERVERS, RESPONDERS, SUBMIT_PAGE_ABOUT_INCIDENT,
 };
+use crate::chat_record_forms::Opened;
 use crate::router::workspace_common::chat_pages_of;
 use crate::router::NotificationRouterState;
 use crate::teams::answer_card::card_of;
@@ -31,6 +33,14 @@ const WHO: &str = "pageTargets";
 const MESSAGE: &str = "pageMessage";
 const PAGE_AS: &str = "pageAs";
 const ABOUT: &str = "pageAbout";
+
+/// Whom to page, the message and what they are paged as, on the card that Node posted from an
+/// incident's.
+const FIELDS_ABOUT_INCIDENT: [&str; 3] = [
+    "incidentPageTargets",
+    "incidentPageMessage",
+    "incidentPageAs",
+];
 
 /// Pages whom the message names, or posts the card that asks for what is missing.
 pub(super) async fn run_command(
@@ -61,15 +71,36 @@ pub(super) async fn run_command(
             };
             page_and_answer(message, &pages, place, page).await
         }
-        PageAsked::Form(form) => {
-            let posted = place.post_form(PageForm::TITLE, |size| card_of_form(&form, size));
-            posted.await.map_err(|error| {
-                tracing::warn!(%error, "Microsoft Teams did not take the card to page someone.");
-                ChatRefusal::Said(
-                    "Sorry, Microsoft Teams did not accept the form to page someone. @mention the people to page them at once."
-                        .to_owned(),
-                )
-            })
+        PageAsked::Form(form) => post_form(place, &form).await,
+    }
+}
+
+async fn post_form(place: &TeamsPlace<'_>, form: &PageForm) -> Result<(), ChatRefusal> {
+    let posted = place.post_form(PageForm::TITLE, |size| card_of_form(form, size));
+    posted.await.map_err(|error| {
+        tracing::warn!(%error, "Microsoft Teams did not take the card to page someone.");
+        ChatRefusal::Said(
+            "Sorry, Microsoft Teams did not accept the form to page someone. @mention the people to page them at once."
+                .to_owned(),
+        )
+    })
+}
+
+/// Posts the card that pages people about an incident, asked for on the incident's own card.
+pub(super) async fn open_about_incident(
+    state: &NotificationRouterState,
+    member: &ChatMember,
+    place: &TeamsPlace<'_>,
+    id: Uuid,
+) -> Result<(), ChatRefusal> {
+    let Some(pages) = chat_pages_of(state, member, WorkspaceType::MicrosoftTeams) else {
+        return Ok(());
+    };
+    match pages.form_about_incident(id).await? {
+        Opened::Form(form) => post_form(place, &form).await,
+        Opened::Answer(answer) => {
+            place.answer(&answer, &[]).await;
+            Ok(())
         }
     }
 }
@@ -110,9 +141,16 @@ pub(super) async fn submit_form(
 /// The card's fields as Teams sends them. What was picked comes as "a,b,c".
 fn submitted_page(sent: &Map<String, Value>) -> SubmittedPage {
     let field = |name: &str| sent.get(name).and_then(Value::as_str).unwrap_or_default();
-    let picked = match sent.get(WHO) {
+    let ([who, message, page_as], value) =
+        if teams_action_of(sent) == Some(SUBMIT_PAGE_ABOUT_INCIDENT) {
+            let about = format!("incident:{}", value_of_press(sent));
+            (FIELDS_ABOUT_INCIDENT, about)
+        } else {
+            ([WHO, MESSAGE, PAGE_AS], field(ABOUT).to_owned())
+        };
+    let picked = match sent.get(who) {
         Some(Value::Array(picked)) => picked.iter().filter_map(Value::as_str).collect(),
-        _ => field(WHO).split(',').collect::<Vec<_>>(),
+        _ => field(who).split(',').collect::<Vec<_>>(),
     };
     SubmittedPage {
         picked: picked
@@ -120,9 +158,9 @@ fn submitted_page(sent: &Map<String, Value>) -> SubmittedPage {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .collect(),
-        message: field(MESSAGE).to_owned(),
-        as_observers: field(PAGE_AS) == OBSERVERS.0,
-        value: field(ABOUT).to_owned(),
+        message: field(message).to_owned(),
+        as_observers: field(page_as) == OBSERVERS.0,
+        value,
     }
 }
 

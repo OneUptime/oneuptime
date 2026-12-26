@@ -40,6 +40,7 @@ mod validations_and_guards;
 use auto_remediation_rule::AutoRemediationRuleHooks;
 use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
+pub use custom_field_mapping::is_custom_field_value_empty;
 use custom_field_mapping::{
     backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
     validate_custom_field_mapping_on_update, CustomFieldMappingTargetHooks,
@@ -47,6 +48,9 @@ use custom_field_mapping::{
 };
 pub(crate) use custom_field_mapping::{fields_that_copy, rename_copied_monitor_field};
 pub(crate) use custom_field_value_validator::quote_str;
+pub use custom_field_value_validator::{
+    validate_custom_field_values, CustomFieldDefinition, CustomFieldValueValidationError,
+};
 use incoming_request_secret::IncomingRequestSecretHooks;
 pub use incoming_request_secret::{
     incoming_request_secret_policy_cache_key, INCOMING_REQUEST_SECRET_POLICY_NAMESPACE,

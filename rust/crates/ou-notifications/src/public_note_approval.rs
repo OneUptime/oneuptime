@@ -156,6 +156,14 @@ pub trait PublicNoteApprovalPresses: Send + Sync + fmt::Debug {
         value: &PublicNoteApprovalValue,
         press: PublicNotePress<'_>,
     ) -> Result<PublicNotePressed, ChatRefusal>;
+
+    /// Whether the project asks for its public notes of `kind` to be approved, for a form to say
+    /// so before one is sent. No when that cannot be read.
+    async fn is_approval_required(&self, project_id: Uuid, kind: PublicNoteKind) -> bool;
+
+    /// Whom a note that was sent waits for: "It waits for step 1 of 2 (Support): Bob, Platform."
+    /// None when it waits for nobody, or that cannot be read.
+    async fn waits_for(&self, kind: PublicNoteKind, note_id: Uuid) -> Option<MarkdownText>;
 }
 
 /// Hands a press to what decides public notes. Notification Logs say who decided a note, and

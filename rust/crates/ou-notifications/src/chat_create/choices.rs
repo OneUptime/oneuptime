@@ -13,7 +13,7 @@ use crate::chat_shared_names::{details, has_twins, label, Reader, DESCRIPTION_LE
 
 /// The lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListKind {
+pub(crate) enum ListKind {
     IncidentSeverities,
     Monitors,
     MonitorStatuses,
@@ -64,7 +64,7 @@ impl ListKind {
 
 impl ChatReader<'_> {
     /// A list, with only what the member may read in it. One they may not read at all is empty.
-    pub(super) async fn choices(&self, kind: ListKind) -> Result<ChoiceList, DbError> {
+    pub(crate) async fn choices(&self, kind: ListKind) -> Result<ChoiceList, DbError> {
         let (table, order, limit) = kind.source();
         let select: &[&str] = if kind.may_share_a_name() {
             &["_id", "name", "description", "createdAt"]

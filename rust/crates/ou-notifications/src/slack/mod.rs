@@ -118,6 +118,8 @@ pub enum SlackBlockInput {
     Context(Vec<String>),
     /// Interactive buttons (`<= 5` inline buttons; overflow menu for `> 5` buttons!).
     Buttons(Vec<SlackButton>),
+    /// An overflow menu, at the end of the row of buttons before it.
+    Menu(Vec<SlackButton>),
     /// Horizontal divider.
     Divider,
     /// Uploaded Slack private image block (`slack_file.id`).
@@ -175,6 +177,74 @@ fn button_value(button: &SlackButton) -> Option<&String> {
     button.value.as_ref().filter(|v| !v.is_empty())
 }
 
+/// What Slack reports the choice of an overflow menu's option under (`SLACK_OVERFLOW_MENU_ACTION_ID`).
+const MORE_ACTIONS: &str = "MoreActions";
+
+/// The same in messages that this server posted before it had [`MORE_ACTIONS`].
+const MORE_ACTIONS_BEFORE: &str = "oneuptime_overflow_actions";
+
+/// The most options Slack takes in an overflow menu.
+const MAX_MENU_OPTIONS: usize = 5;
+
+/// An overflow menu (⋯). It is one element with one action id, so each option's value says which
+/// button it stands for: its action, and that action's value (Node's `SlackOverflowMenu`).
+fn menu_element(entries: &[SlackButton]) -> Value {
+    let options: Vec<Value> = entries
+        .iter()
+        .take(MAX_MENU_OPTIONS)
+        .map(|entry| {
+            let label = fit_text_to_length(&entry.title, 75, TRUNCATED_NAME_NOTE);
+            let value = button_value(entry).map_or("", String::as_str);
+            let mut option = json!({
+                "text": { "type": "plain_text", "text": label, "emoji": true },
+                "value": format!("{}:{value}", entry.action_id),
+            });
+            if let Some(url) = &entry.url {
+                option["url"] = json!(url);
+            }
+            option
+        })
+        .collect();
+    json!({ "type": "overflow", "action_id": MORE_ACTIONS, "options": options })
+}
+
+/// What was pressed in a message, as the button's action id and value: an option of an overflow
+/// menu is read back as the button it stands for.
+pub(crate) fn pressed_action(action: &Value) -> (&str, &str) {
+    let text = |pointer: &str| action.pointer(pointer).and_then(Value::as_str);
+    let action_id = text("/action_id").unwrap_or_default();
+    let option = text("/selected_option/value");
+    if matches!(action_id, MORE_ACTIONS | MORE_ACTIONS_BEFORE) {
+        let chosen = option.and_then(|option| option.split_once(':'));
+        if let Some(chosen) = chosen.filter(|(action_id, _)| !action_id.is_empty()) {
+            return chosen;
+        }
+    }
+    (action_id, text("/value").or(option).unwrap_or_default())
+}
+
+/// The buttons that only open a page (`SlackActionType`).
+const LINKS: [&str; 10] = [
+    "ViewIncident",
+    "ViewAlert",
+    "ViewIncidentEpisode",
+    "ViewAlertEpisode",
+    "ViewScheduledMaintenance",
+    "ViewMonitor",
+    "ViewOnCallPolicy",
+    "JoinVideoCall",
+    "ConnectSlackAccount",
+    "OpenInOneUptime",
+];
+
+/// Whether a press opened the page of a link, and asks nothing: Slack tells of those too.
+pub(crate) fn opens_a_page(action: &Value) -> bool {
+    let has_link = |at: &str| action.pointer(at).is_some_and(Value::is_string);
+    has_link("/url")
+        || has_link("/selected_option/url")
+        || LINKS.contains(&pressed_action(action).0)
+}
+
 /// An `actions` block of `buttons`: up to five inline, or four and an overflow menu of
 /// the next five.
 fn buttons_block(buttons: &[SlackButton]) -> Value {
@@ -207,31 +277,7 @@ fn buttons_block(buttons: &[SlackButton]) -> Value {
         elements.push(Value::Object(el));
     }
     if buttons.len() > 5 {
-        let options: Vec<Value> = buttons[inline_limit..]
-            .iter()
-            .take(5)
-            .map(|btn| {
-                let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
-                let mut opt = Map::new();
-                opt.insert(
-                    "text".to_owned(),
-                    json!({ "type": "plain_text", "text": label, "emoji": true }),
-                );
-                opt.insert(
-                    "value".to_owned(),
-                    json!(button_value(btn).unwrap_or(&btn.action_id)),
-                );
-                if let Some(u) = &btn.url {
-                    opt.insert("url".to_owned(), json!(u));
-                }
-                Value::Object(opt)
-            })
-            .collect();
-        elements.push(json!({
-            "type": "overflow",
-            "action_id": "oneuptime_overflow_actions",
-            "options": options
-        }));
+        elements.push(menu_element(&buttons[inline_limit..]));
     }
     json!({ "type": "actions", "elements": elements })
 }
@@ -841,6 +887,24 @@ fn slack_blocks(
             SlackBlockInput::Buttons(buttons) => {
                 if !buttons.is_empty() {
                     pending.push(PendingBlock::Rendered(buttons_block(buttons)));
+                }
+            }
+            SlackBlockInput::Menu(entries) => {
+                if entries.is_empty() {
+                    continue;
+                }
+                let menu = menu_element(entries);
+                let row = match pending.last_mut() {
+                    Some(PendingBlock::Rendered(block)) if block["type"] == "actions" => {
+                        block["elements"].as_array_mut()
+                    }
+                    _ => None,
+                };
+                match row {
+                    Some(elements) => elements.push(menu),
+                    None => pending.push(PendingBlock::Rendered(
+                        json!({ "type": "actions", "elements": [menu] }),
+                    )),
                 }
             }
             SlackBlockInput::Image { file_id, alt_text } => {

@@ -84,11 +84,15 @@ impl RecordMove {
         let (kind, button) = match action_id {
             "AcknowledgeIncident" => (Kind::Incident, Button::Acknowledge),
             "ResolveIncident" => (Kind::Incident, Button::Resolve),
-            "AcknowledgeAlert" => (Kind::Alert, Button::Acknowledge),
+            "AcknowledgeAlert" | "AckAlert" => (Kind::Alert, Button::Acknowledge),
             "ResolveAlert" => (Kind::Alert, Button::Resolve),
-            "AcknowledgeIncidentEpisode" => (Kind::IncidentEpisode, Button::Acknowledge),
+            "AcknowledgeIncidentEpisode" | "AckIncidentEpisode" => {
+                (Kind::IncidentEpisode, Button::Acknowledge)
+            }
             "ResolveIncidentEpisode" => (Kind::IncidentEpisode, Button::Resolve),
-            "AcknowledgeAlertEpisode" => (Kind::AlertEpisode, Button::Acknowledge),
+            "AcknowledgeAlertEpisode" | "AckAlertEpisode" => {
+                (Kind::AlertEpisode, Button::Acknowledge)
+            }
             "ResolveAlertEpisode" => (Kind::AlertEpisode, Button::Resolve),
             "MarkAsOngoing" | "MarkScheduledMaintenanceAsOngoing" => {
                 (Kind::ScheduledMaintenance, Button::MarkAsOngoing)

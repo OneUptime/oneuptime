@@ -15,17 +15,22 @@ const MAX_LISTED_OPTIONS: usize = 10;
 
 /// Minimal project custom-field definition needed for value validation.
 #[derive(Debug, Clone)]
-pub(super) struct CustomFieldDefinition {
-    pub(super) name: String,
-    pub(super) custom_field_type: Option<String>,
-    pub(super) dropdown_options: Option<String>,
+pub struct CustomFieldDefinition {
+    /// Its name, which its values are kept under.
+    pub name: String,
+    /// Its type; text without one.
+    pub custom_field_type: Option<String>,
+    /// The options it offers, as they are kept.
+    pub dropdown_options: Option<String>,
 }
 
 /// One validation error for a single custom field key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CustomFieldValueValidationError {
-    pub(super) field_name: String,
-    pub(super) message: String,
+pub struct CustomFieldValueValidationError {
+    /// The field.
+    pub field_name: String,
+    /// What is wrong with its value.
+    pub message: String,
 }
 
 fn quote_value(value: &Value) -> String {
@@ -323,7 +328,7 @@ fn validate_one_value(
 }
 
 /// Validates every changed custom field value in `custom_fields` against `definitions`.
-pub(super) fn validate_custom_field_values(
+pub fn validate_custom_field_values(
     definitions: &[CustomFieldDefinition],
     custom_fields: &Value,
     stored_custom_fields: Option<&Value>,

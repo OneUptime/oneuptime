@@ -287,6 +287,11 @@ async fn an_incident_is_shown_by_its_number_and_in_its_channel() -> TestResult {
                 "✅ Resolve Incident",
                 "📄 Add Note",
                 "🔗 View Incident",
+                "⚠️ Change Severity",
+                "➡️ Change Incident State",
+                "👤 Assign Role",
+                "📟 Page Someone",
+                "📝 Edit Custom Fields",
             ]
         );
     }

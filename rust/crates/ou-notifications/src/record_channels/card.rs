@@ -1,10 +1,8 @@
-//! What follows a record's Created message in its channels: who is on it, the state it is in, and
-//! its buttons (Node's `*WorkspaceMessages.get*CreateMessageBlocks` and
-//! `WorkspaceRecordAnnouncementCard`).
+//! What follows a record's Created message in its channels: who is on it, the state it is in, its
+//! buttons, and a menu of what fewer people need (Node's
+//! `*WorkspaceMessages.get*CreateMessageBlocks` and `WorkspaceRecordAnnouncementCard`).
 //!
-//! Only buttons this server answers are drawn across Slack, Microsoft Teams, Mattermost, and
-//! Matrix: Acknowledge/Resolve/Mark as Ongoing/Mark as Completed, Add Note (for incidents and
-//! alerts), and the dashboard View link.
+//! What a button or an entry does is in `chat_record_moves` and `chat_record_forms`.
 
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -14,6 +12,8 @@ use uuid::Uuid;
 
 use super::card_lines::CardLines;
 use super::record::{dashboard_link, state_columns};
+use crate::chat_pages::VIEW_PAGE_ABOUT_INCIDENT;
+use crate::mattermost_record_forms::MattermostForm;
 use crate::workspace_bot_posts::{PostBlock, PostButton};
 
 /// The state a record's Created card shows, as its last edit was told it
@@ -169,30 +169,31 @@ fn buttons_of(event_type: WorkspaceEventType) -> Buttons {
         WorkspaceEventType::Incident => Buttons {
             start: Some(("👀 Acknowledge Incident", "AcknowledgeIncident")),
             finish: Some(("✅ Resolve Incident", "ResolveIncident")),
-            add_note: Some("AddIncidentNote"),
+            add_note: Some("ViewAddIncidentNote"),
             view: ("🔗 View Incident", "ViewIncident"),
         },
         WorkspaceEventType::Alert => Buttons {
             start: Some(("👀 Acknowledge Alert", "AcknowledgeAlert")),
             finish: Some(("✅ Resolve Alert", "ResolveAlert")),
-            add_note: Some("AddAlertNote"),
+            add_note: Some("ViewAddAlertNote"),
             view: ("🔗 View Alert", "ViewAlert"),
         },
         WorkspaceEventType::IncidentEpisode => Buttons {
             start: Some(("👀 Acknowledge Episode", "AcknowledgeIncidentEpisode")),
             finish: Some(("✅ Resolve Episode", "ResolveIncidentEpisode")),
-            add_note: None,
+            add_note: Some("ViewAddIncidentEpisodeNote"),
             view: ("🔗 View Episode", "ViewIncidentEpisode"),
         },
         WorkspaceEventType::AlertEpisode => Buttons {
             start: Some(("👀 Acknowledge Episode", "AcknowledgeAlertEpisode")),
             finish: Some(("✅ Resolve Episode", "ResolveAlertEpisode")),
-            add_note: None,
+            add_note: Some("ViewAddAlertEpisodeNote"),
             view: ("🔗 View Episode", "ViewAlertEpisode"),
         },
         WorkspaceEventType::ScheduledMaintenance => Buttons {
-            start: Some(("⌛ Mark as Ongoing", "MarkAsOngoing")),
-            finish: Some(("✅ Mark as Completed", "MarkAsComplete")),
+            start: Some(("⌛ Mark as Ongoing", "MarkScheduledMaintenanceAsOngoing")),
+            finish: Some(("✅ Mark as Completed", "MarkScheduledMaintenanceAsComplete")),
+            // It is in the menu.
             add_note: None,
             view: ("🔗 View Event", "ViewScheduledMaintenance"),
         },
@@ -203,14 +204,64 @@ fn buttons_of(event_type: WorkspaceEventType) -> Buttons {
     }
 }
 
-/// A record's buttons in a workspace: what moves it on first, as the next thing to press, and
-/// nothing that is done already.
-pub(crate) fn buttons(
-    _workspace: WorkspaceType,
-    record: &WorkspaceRecord,
-    state: &CardState,
-    base_url: &str,
-) -> Vec<PostButton> {
+/// The menu of a kind of record's card: how each entry is titled, and what choosing it asks for.
+const fn menu_of(event_type: WorkspaceEventType) -> &'static [(&'static str, &'static str)] {
+    match event_type {
+        WorkspaceEventType::Incident => &[
+            ("⚠️ Change Severity", "ViewChangeIncidentSeverity"),
+            ("➡️ Change Incident State", "ViewChangeIncidentState"),
+            ("👤 Assign Role", "ViewAssignIncidentRole"),
+            ("📟 Page Someone", VIEW_PAGE_ABOUT_INCIDENT),
+            ("📝 Edit Custom Fields", "ViewEditIncidentCustomFields"),
+        ],
+        WorkspaceEventType::Alert => &[
+            ("📞 Execute On-Call Policy", "ViewExecuteAlertOnCallPolicy"),
+            ("➡️ Change Alert State", "ViewChangeAlertState"),
+        ],
+        WorkspaceEventType::IncidentEpisode => &[
+            (
+                "📞 Execute On-Call Policy",
+                "ViewExecuteIncidentEpisodeOnCallPolicy",
+            ),
+            ("➡️ Change Episode State", "ViewChangeIncidentEpisodeState"),
+        ],
+        WorkspaceEventType::AlertEpisode => &[
+            (
+                "📞 Execute On-Call Policy",
+                "ViewExecuteAlertEpisodeOnCallPolicy",
+            ),
+            ("➡️ Change Episode State", "ViewChangeAlertEpisodeState"),
+        ],
+        WorkspaceEventType::ScheduledMaintenance => &[
+            ("📄 Add Note", "ViewAddScheduledMaintenanceNote"),
+            ("➡️ Change State", "ViewChangeScheduledMaintenanceState"),
+        ],
+        _ => &[],
+    }
+}
+
+/// What a record's menu offers in a workspace: in Mattermost, no form that its dialogs have no
+/// fields for.
+fn menu(workspace: WorkspaceType, record: &WorkspaceRecord) -> Vec<PostButton> {
+    let is_drawn = |action_id: &str| {
+        workspace != WorkspaceType::Mattermost || MattermostForm::opened_by(action_id).is_some()
+    };
+    menu_of(record.event_type)
+        .iter()
+        .filter(|(_, action_id)| is_drawn(action_id))
+        .map(|(title, action_id)| PostButton {
+            title: (*title).to_string(),
+            action_id: (*action_id).to_string(),
+            value: record.id.clone(),
+            url: None,
+            is_primary: false,
+        })
+        .collect()
+}
+
+/// A record's buttons: what moves it on first, as the next thing to press, nothing that is done
+/// already, and the link to its page where the server knows its own address.
+fn buttons(record: &WorkspaceRecord, state: &CardState, base_url: Option<&str>) -> Vec<PostButton> {
     let of = buttons_of(record.event_type);
     let button = |(title, action_id): (&str, &str), is_primary: bool| PostButton {
         title: title.to_string(),
@@ -229,14 +280,31 @@ pub(crate) fn buttons(
     if let Some(add_note) = of.add_note {
         buttons.push(button(("📄 Add Note", add_note), false));
     }
-    let mut view = button(of.view, false);
-    view.url = Some(dashboard_link(base_url, record));
-    buttons.push(view);
+    if let Some(base_url) = base_url {
+        let mut view = button(of.view, false);
+        view.url = Some(dashboard_link(base_url, record));
+        buttons.push(view);
+    }
     buttons
 }
 
+/// What somebody can do from a message about a record: its buttons, and its menu after them.
+pub(crate) fn actions(
+    workspace: WorkspaceType,
+    record: &WorkspaceRecord,
+    state: &CardState,
+    base_url: Option<&str>,
+) -> Vec<PostBlock> {
+    let mut blocks = vec![PostBlock::Buttons(buttons(record, state, base_url))];
+    let menu = menu(workspace, record);
+    if !menu.is_empty() {
+        blocks.push(PostBlock::Menu(menu));
+    }
+    blocks
+}
+
 /// What follows a record's Created message in a workspace: a line, the state it is in, who is on
-/// it, and its buttons.
+/// it, its buttons and its menu.
 pub(crate) fn blocks(
     workspace: WorkspaceType,
     record: &WorkspaceRecord,
@@ -254,33 +322,34 @@ pub(crate) fn blocks(
         ));
     }
     blocks.extend(lines.lines.iter().cloned().map(PostBlock::Context));
-    blocks.push(PostBlock::Buttons(buttons(
-        workspace, record, state, base_url,
-    )));
+    blocks.extend(actions(workspace, record, state, Some(base_url)));
     blocks
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat_answers::pressed_button;
+    use crate::connect_requests::WorkspaceConnectRequestAgainKind as Again;
 
-    fn titles(
-        workspace: WorkspaceType,
-        kind: WorkspaceEventType,
-        state: &CardState,
-    ) -> Vec<String> {
-        buttons(
-            workspace,
-            &WorkspaceRecord::new("p", kind, "r"),
-            state,
-            "https://ou.test",
-        )
-        .into_iter()
-        .map(|button| {
-            let primary = if button.is_primary { "*" } else { "" };
-            format!("{primary}{}", button.title)
-        })
-        .collect()
+    /// What is under a message in a chat: "*" marks the next step, "⋯" what is in the menu.
+    fn drawn(workspace: WorkspaceType, kind: WorkspaceEventType, state: &CardState) -> Vec<String> {
+        let record = WorkspaceRecord::new("p", kind, "r");
+        let drawn = actions(workspace, &record, state, Some("https://ou.test"));
+        let mut titles = Vec::new();
+        for block in drawn {
+            let (buttons, mark) = match block {
+                PostBlock::Buttons(buttons) => (buttons, ""),
+                PostBlock::Menu(entries) => (entries, "⋯"),
+                _ => continue,
+            };
+            for button in buttons {
+                assert_eq!(button.value, "r", "{}", button.title);
+                let mark = if button.is_primary { "*" } else { mark };
+                titles.push(format!("{mark}{}", button.title));
+            }
+        }
+        titles
     }
 
     #[test]
@@ -295,75 +364,108 @@ mod tests {
             is_over: true,
             ..CardState::default()
         };
-        let incident =
-            |state: &CardState| titles(WorkspaceType::Slack, WorkspaceEventType::Incident, state);
-        assert_eq!(
-            incident(&new),
-            [
-                "*👀 Acknowledge Incident",
-                "✅ Resolve Incident",
-                "📄 Add Note",
-                "🔗 View Incident"
-            ]
-        );
-        assert_eq!(
-            incident(&under_way),
-            ["*✅ Resolve Incident", "📄 Add Note", "🔗 View Incident"]
-        );
-        assert_eq!(incident(&over), ["📄 Add Note", "🔗 View Incident"]);
-        assert_eq!(
-            titles(
-                WorkspaceType::MicrosoftTeams,
-                WorkspaceEventType::ScheduledMaintenance,
-                &under_way
+        let menu = ["⋯📞 Execute On-Call Policy", "⋯➡️ Change Alert State"];
+        for (state, buttons) in [
+            (
+                &new,
+                &[
+                    "*👀 Acknowledge Alert",
+                    "✅ Resolve Alert",
+                    "📄 Add Note",
+                    "🔗 View Alert",
+                ][..],
             ),
-            ["*✅ Mark as Completed", "🔗 View Event"]
-        );
-        // Add Note in Microsoft Teams too, whose press opens the note card there.
-        assert_eq!(
-            titles(
-                WorkspaceType::MicrosoftTeams,
-                WorkspaceEventType::Incident,
-                &new
+            (
+                &under_way,
+                &["*✅ Resolve Alert", "📄 Add Note", "🔗 View Alert"],
             ),
-            [
-                "*👀 Acknowledge Incident",
-                "✅ Resolve Incident",
-                "📄 Add Note",
-                "🔗 View Incident"
-            ]
-        );
-        assert_eq!(
-            titles(
-                WorkspaceType::MicrosoftTeams,
-                WorkspaceEventType::Alert,
-                &over
-            ),
-            ["📄 Add Note", "🔗 View Alert"]
-        );
-        // Mattermost and Matrix cards keep interactive actions (Mattermost posts signed
-        // integration buttons; Matrix renders links and supports Appservice commands).
-        assert_eq!(
-            titles(
-                WorkspaceType::Mattermost,
-                WorkspaceEventType::Incident,
-                &new
-            ),
-            [
-                "*👀 Acknowledge Incident",
-                "✅ Resolve Incident",
-                "📄 Add Note",
-                "🔗 View Incident"
-            ]
-        );
-        assert_eq!(
-            titles(WorkspaceType::Matrix, WorkspaceEventType::Alert, &under_way),
-            ["*✅ Resolve Alert", "📄 Add Note", "🔗 View Alert"]
-        );
-        assert_eq!(
-            titles(WorkspaceType::Slack, WorkspaceEventType::Monitor, &new),
-            ["🔗 View Monitor"]
-        );
+            (&over, &["📄 Add Note", "🔗 View Alert"]),
+        ] {
+            let shown = drawn(WorkspaceType::Slack, WorkspaceEventType::Alert, state);
+            assert_eq!(shown, [buttons, &menu].concat());
+        }
+        // A server that does not know its own address has no page to open.
+        let record = WorkspaceRecord::new("p", WorkspaceEventType::Alert, "r");
+        let without_a_page = actions(WorkspaceType::Slack, &record, &over, None);
+        assert!(matches!(
+            &without_a_page[0],
+            PostBlock::Buttons(buttons) if buttons.len() == 1 && buttons[0].title == "📄 Add Note"
+        ));
+    }
+
+    #[test]
+    fn every_kind_of_card_has_node_s_buttons_and_menu() {
+        let new = CardState::default();
+        let under = |workspace, kind| drawn(workspace, kind, &new);
+        let incident = [
+            "*👀 Acknowledge Incident",
+            "✅ Resolve Incident",
+            "📄 Add Note",
+            "🔗 View Incident",
+            "⋯⚠️ Change Severity",
+            "⋯➡️ Change Incident State",
+            "⋯👤 Assign Role",
+            "⋯📟 Page Someone",
+            "⋯📝 Edit Custom Fields",
+        ];
+        let episode = [
+            "*👀 Acknowledge Episode",
+            "✅ Resolve Episode",
+            "📄 Add Note",
+            "🔗 View Episode",
+            "⋯📞 Execute On-Call Policy",
+            "⋯➡️ Change Episode State",
+        ];
+        let maintenance = [
+            "*⌛ Mark as Ongoing",
+            "✅ Mark as Completed",
+            "🔗 View Event",
+            "⋯📄 Add Note",
+            "⋯➡️ Change State",
+        ];
+        use WorkspaceEventType as Kind;
+        for chat in [
+            WorkspaceType::Slack,
+            WorkspaceType::MicrosoftTeams,
+            WorkspaceType::Mattermost,
+        ] {
+            // A dialog of Mattermost has no fields for the last three.
+            let shown = match chat {
+                WorkspaceType::Mattermost => &incident[..6],
+                _ => &incident[..],
+            };
+            assert_eq!(under(chat, Kind::Incident), shown);
+            assert_eq!(under(chat, Kind::IncidentEpisode), episode);
+            assert_eq!(under(chat, Kind::AlertEpisode), episode);
+            assert_eq!(under(chat, Kind::ScheduledMaintenance), maintenance);
+            assert_eq!(under(chat, Kind::Monitor), ["🔗 View Monitor"]);
+            assert_eq!(
+                under(chat, Kind::OnCallDutyPolicy),
+                ["🔗 View On-Call Policy"]
+            );
+        }
+    }
+
+    /// Whoever has to connect their account first is told what to press again, as the card has it.
+    #[test]
+    fn a_form_is_called_as_the_card_calls_what_opens_it() {
+        for kind in [
+            WorkspaceEventType::Incident,
+            WorkspaceEventType::Alert,
+            WorkspaceEventType::IncidentEpisode,
+            WorkspaceEventType::AlertEpisode,
+            WorkspaceEventType::ScheduledMaintenance,
+        ] {
+            let add_note = buttons_of(kind).add_note.map(|id| ("📄 Add Note", id));
+            let buttons = add_note.into_iter().map(|button| (button, Again::Button));
+            let menu = menu_of(kind).iter().map(|entry| (*entry, Again::MenuItem));
+            for ((title, action_id), found_in) in buttons.chain(menu) {
+                let again = pressed_button(action_id, "", None, "OneUptime").again;
+                let again = again.map(|again| (again.kind, again.label.unwrap_or_default()));
+                let (_, title) = title.split_once(' ').unwrap_or_default();
+                assert_eq!(again, Some((found_in, title.to_string())), "{action_id}");
+            }
+        }
     }
 
     #[test]
@@ -395,7 +497,8 @@ mod tests {
             PostBlock::Context("👥 Owners: **Ana**".to_string())
         );
         assert!(matches!(drawn[3], PostBlock::Buttons(_)));
-        assert_eq!(drawn.len(), 4);
+        assert!(matches!(drawn[4], PostBlock::Menu(_)));
+        assert_eq!(drawn.len(), 5);
         let new = blocks(
             WorkspaceType::Slack,
             &record,
@@ -403,7 +506,7 @@ mod tests {
             &CardLines::default(),
             "https://ou.test",
         );
-        assert_eq!(new.len(), 2, "a line and the buttons");
+        assert_eq!(new.len(), 3, "a line, the buttons and the menu");
     }
 
     #[test]
@@ -450,27 +553,5 @@ mod tests {
             ..first
         };
         assert_eq!(later.shown(false), later);
-    }
-
-    #[test]
-    fn card_buttons_cover_every_workspace_event_type() {
-        let fresh = CardState::default();
-        for (kind, expected_view) in [
-            (WorkspaceEventType::Alert, "🔗 View Alert"),
-            (WorkspaceEventType::IncidentEpisode, "🔗 View Episode"),
-            (WorkspaceEventType::AlertEpisode, "🔗 View Episode"),
-            (WorkspaceEventType::ScheduledMaintenance, "🔗 View Event"),
-            (
-                WorkspaceEventType::OnCallDutyPolicy,
-                "🔗 View On-Call Policy",
-            ),
-            (WorkspaceEventType::Monitor, "🔗 View Monitor"),
-        ] {
-            let btns = titles(WorkspaceType::Slack, kind, &fresh);
-            assert!(
-                btns.iter().any(|t| t.contains(expected_view)),
-                "{kind:?}: {btns:?}"
-            );
-        }
     }
 }

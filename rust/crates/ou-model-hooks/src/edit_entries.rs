@@ -703,7 +703,7 @@ fn is_empty_value(value: &Value) -> bool {
 }
 
 /// A custom field's value as plain words (`customFieldValueToText`).
-fn value_text(value: &Value) -> String {
+pub fn value_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
@@ -734,7 +734,7 @@ fn moment(value: &Value) -> Option<DateTime<Utc>> {
 
 /// The day a date field holds (`formatCustomFieldCalendarDate`): the one written, or of the moment
 /// a browser wrote for the start of one in its own time zone.
-fn calendar_day(value: &Value) -> String {
+pub fn calendar_day(value: &Value) -> String {
     let text = value.as_str().map(str::trim).unwrap_or_default();
     if let Some(at) = moment(value) {
         return (at + Duration::hours(13)).format("%Y-%m-%d").to_string();

@@ -25,7 +25,7 @@ use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::connect_requests::WorkspacePendingActionKind;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::matrix_markdown::matrix_text;
-use ou_notifications::router::add_chat_record_note;
+use ou_notifications::router::add_private_note;
 use ou_notifications::webhook_target::MATRIX_HOMESERVER_ADDRESS;
 use ou_notifications::workspace_message_time;
 use ou_runtime::requests::answer_unexplained;
@@ -582,9 +582,9 @@ async fn execute_matrix_appservice_command(
                     "Note text is too long (maximum {MATRIX_MAX_NOTE_LENGTH} characters)."
                 )))
             } else {
-                add_chat_record_note(pool, &service, &member, kind, record_id, false, note)
+                add_private_note(pool, &service, &member, kind, record_id, note)
                     .await
-                    .map(|_| done_for("Added internal note to this ", noun, sender))
+                    .map(|()| done_for("Added internal note to this ", noun, sender))
             }
         }
         MatrixCommand::Help => return FeedMarkdown::as_markdown(MATRIX_COMMANDS),

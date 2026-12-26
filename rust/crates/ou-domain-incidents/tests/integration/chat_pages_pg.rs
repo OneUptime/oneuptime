@@ -329,6 +329,7 @@ impl Chat {
         let state = NotificationRouterState {
             cache: Some(shared),
             chat_ai,
+            public_note_approvals: Some(Arc::new(on_call.public_note_asks())),
             server_products: Some(products),
             slack_client: Some(Arc::new(client)),
             slack_signing_secret: Some(SIGNING_SECRET.to_string()),
