@@ -171,6 +171,11 @@ impl WorkspaceToolRuntime {
             Ok(done) => {
                 self.narration = done.narration;
                 let redacted = self.redactor.redact(&done.output, &[]);
+                // These two show a window, which keeps to its size by itself and says where it
+                // ends. Shortened as well, it would lose its middle.
+                if matches!(name, "read_file" | "read_tool_output") {
+                    return (redacted, false);
+                }
                 // As Node: a long output shows its start and its end; the whole of it is
                 // kept for read_tool_output.
                 let id = format!("out-{}", self.saved_outputs.len() + 1);
