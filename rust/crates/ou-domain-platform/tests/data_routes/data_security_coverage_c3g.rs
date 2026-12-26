@@ -1014,6 +1014,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             force: false,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -1069,6 +1070,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             force: false,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -1084,7 +1086,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
     ] {
         let blocked_llm = ScriptedLlm::blocked(blocker);
         let run_out =
-            run_record_drafts_for_project(&deps, blocked_llm.as_ref(), project_id, now).await;
+            run_record_drafts_for_project(&deps, blocked_llm.as_ref(), None, project_id, now).await;
         assert!(run_out.stopped_because.is_some());
     }
 

@@ -32,6 +32,7 @@ use crate::data_security::record_of_processing::{
 use crate::data_security::risk::is_personal_data_category;
 use crate::data_security::store_telemetry_retention::telemetry_retention_signal;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::ProjectLlm;
 use ou_db_pg::{DbError, PgService};
@@ -441,6 +442,8 @@ pub struct RecordDraftRequest<'a> {
     pub llm_provider_id: &'a str,
     /// Pre-read data type namer (optional, avoids re-reading per store in daily runs).
     pub namer: Option<&'a DataTypeNamer>,
+    /// Reads the connected repositories for the code that declares the store.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
     /// Now.
     pub now: DateTime<Utc>,
 }
@@ -576,7 +579,7 @@ async fn draft_store_record_inner(
     let current = read_record_columns(pool, req.project_id, req.data_store_id).await?;
     let drafts = read_store_record_drafts(current.record_drafts.as_ref());
     let language = language_of_caller(pool, req.project_id, req.user_id).await;
-    let dossier = read_record_dossier(pool, req.project_id, &store).await;
+    let dossier = read_record_dossier(pool, req.code_tasks, req.project_id, &store).await;
     let owned_namer = if req.namer.is_none() {
         Some(
             read_data_types(pool, req.project_id)
@@ -751,11 +754,13 @@ const STOPS_THE_RUN: [RecordDraftSkip; 3] = [
 pub async fn run_record_drafts_for_project(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> RecordDraftRunOutcome {
     let mut outcome = RecordDraftRunOutcome::default();
-    if let Err(error) = run_record_drafts_into(deps, llm, project_id, now, &mut outcome).await {
+    let run = run_record_drafts_into(deps, llm, code_tasks, project_id, now, &mut outcome);
+    if let Err(error) = run.await {
         tracing::error!(
             "DataSecurity AI: could not draft the record of processing of project {project_id}: {error}"
         );
@@ -766,6 +771,7 @@ pub async fn run_record_drafts_for_project(
 async fn run_record_drafts_into(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     now: DateTime<Utc>,
     outcome: &mut RecordDraftRunOutcome,
@@ -959,6 +965,7 @@ async fn run_record_drafts_into(
                 force: false,
                 llm_provider_id: &llm_provider_id,
                 namer: Some(&namer),
+                code_tasks,
                 now,
             },
         )
