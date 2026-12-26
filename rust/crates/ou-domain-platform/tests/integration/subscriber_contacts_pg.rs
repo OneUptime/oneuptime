@@ -52,18 +52,18 @@ const CONTACTS: [(&str, [&str; 2]); 5] = [
 ];
 
 /// A status page that takes every kind of contact, and what its subscribers are sent.
-struct Page {
-    pool: PgPool,
-    router: Router,
+pub(crate) struct Page {
+    pub(crate) pool: PgPool,
+    pub(crate) router: Router,
     notifier: Arc<RecordingSubscriberNotifier>,
     /// What the team adds subscribers through.
-    team: Arc<PgService>,
-    project: Uuid,
-    id: Uuid,
+    pub(crate) team: Arc<PgService>,
+    pub(crate) project: Uuid,
+    pub(crate) id: Uuid,
     _database: ou_testkit::TestPgDatabase,
 }
 
-async fn page() -> TestResult<Option<Page>> {
+pub(crate) async fn page() -> TestResult<Option<Page>> {
     let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -158,7 +158,7 @@ impl Page {
 }
 
 /// The words an answer refuses with, and in how many seconds it may be asked again.
-fn told(answer: &HttpResponse) -> TestResult<(StatusCode, String, Option<u64>)> {
+pub(crate) fn told(answer: &HttpResponse) -> TestResult<(StatusCode, String, Option<u64>)> {
     let message = answer.json()?["message"].as_str().map(str::to_string);
     let wait = answer.header("retry-after").map(str::parse).transpose()?;
     Ok((answer.status, message.ok_or("no words")?, wait))

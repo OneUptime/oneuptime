@@ -40,7 +40,7 @@ use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1004,12 +1004,12 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn validate_status_page_resource_ids(
+    async fn resources_shown_to_visitors(
         &self,
         status_page_id: &str,
         resource_ids: &[String],
-    ) -> StoreResult<bool> {
-        self.pg_validate_status_page_resource_ids(status_page_id, resource_ids)
+    ) -> StoreResult<HashSet<String>> {
+        self.pg_resources_shown_to_visitors(status_page_id, resource_ids)
             .await
     }
 

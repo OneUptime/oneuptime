@@ -10,7 +10,9 @@ use chrono::{DateTime, Duration, Utc};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{AuditEvent, RealtimeEvent, WorkflowTriggerEvent};
 use ou_http_kit::{OutboundTarget, SsrfPolicy};
-use ou_model_hooks::resource_defaults::{confirmation_link_sent_message, subscriber_phone};
+use ou_model_hooks::resource_defaults::{
+    confirmation_link_sent_message, refused_resources_message, subscriber_phone,
+};
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_security::{
@@ -19,6 +21,7 @@ use ou_security::{
 };
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -874,6 +877,38 @@ pub(super) async fn enforce_subscriber_rate_limit(
             Ok(SubscriberRateLimitPermit::none())
         }
     }
+}
+
+/// Refuses the resources that a visitor picks and the status page does not show them, all in one
+/// answer and in the words the team gets. What their subscription `held` before it keeps: the page
+/// sends every pick back with each change, and a resource may have left the page since.
+pub(super) async fn check_resources_picked(
+    state: &PlatformDomainState,
+    status_page_id: &str,
+    picked: &[String],
+    held: &[String],
+) -> Result<(), PlatformError> {
+    let held: HashSet<String> = held.iter().map(|id| id.to_lowercase()).collect();
+    let added: Vec<String> = picked
+        .iter()
+        .map(|id| js_trim(id).to_string())
+        .filter(|id| !held.contains(&id.to_lowercase()))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let shown = state
+        .store
+        .resources_shown_to_visitors(status_page_id, &added)
+        .await?;
+    let refused: Vec<&String> = added
+        .iter()
+        .filter(|id| !shown.contains(&id.to_lowercase()))
+        .collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformError::BadData(refused_resources_message(refused)))
 }
 
 pub(super) fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
