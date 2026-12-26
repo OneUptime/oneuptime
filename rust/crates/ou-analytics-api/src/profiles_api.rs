@@ -30,8 +30,8 @@ use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use futures::{StreamExt, TryStreamExt};
 use ou_db_ch::{
-    format_clickhouse_datetime, parse_datetime_value, rows_with_attribute, ChParamType,
-    ParamOptions, QuerySettings, Statement,
+    append_attribute_filters, format_clickhouse_datetime, parse_datetime_value,
+    rows_with_attribute, ChParamType, ParamOptions, QuerySettings, Statement,
 };
 use ou_telemetry::profile_frames::ProfileFrame;
 use ou_telemetry::profile_functions::{
@@ -866,25 +866,19 @@ pub(crate) async fn profile_types_of(
     Ok(json!({ "profileTypes": types }))
 }
 
-fn extract_profile_attribute_filters(body: &Map<String, Value>) -> Vec<(String, String)> {
-    let Some(obj) = body.get("attributes").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut filters = Vec::new();
-    for (k, v) in obj {
-        let key = k.trim();
-        if key.is_empty() || validate_attribute_key(key).is_err() {
-            continue;
-        }
-        let val = match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            _ => continue,
-        };
-        filters.push((key.to_string(), val));
-    }
-    filters
+/// The conditions of the filters on attributes that a Profile monitor is saved with, which its own
+/// check holds a profile to: a bare value is "is", and any other operator is an object.
+fn profile_attribute_conditions(body: &Map<String, Value>) -> Result<Statement, AnalyticsApiError> {
+    let asked = body.get("attributes").and_then(Value::as_object);
+    let filters: Map<String, Value> = asked
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !key.trim().is_empty())
+        .map(|(key, filter)| (key.trim().to_string(), filter.clone()))
+        .collect();
+    let mut conditions = Statement::new();
+    append_attribute_filters(&mut conditions, &filters, validate_attribute_key)?;
+    Ok(conditions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -895,7 +889,7 @@ fn append_profile_monitor_where(
     end: DateTime<Utc>,
     service_filter: &TelemetryServiceFilter,
     entity_keys: &[String],
-    attr_filters: &[(String, String)],
+    attribute_conditions: &Statement,
     singular_profile_type: Option<&str>,
     profile_types: &[String],
 ) {
@@ -912,14 +906,7 @@ fn append_profile_monitor_where(
         stmt.push_text_array_param(entity_keys, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    for (k, v) in attr_filters {
-        stmt.push_sql(" AND ");
-        stmt.append(&rows_with_attribute(k));
-        stmt.push_sql(" AND attributes[");
-        stmt.push_text_param(k, ParamOptions::plain());
-        stmt.push_sql("] = ");
-        stmt.push_text_param(v, ParamOptions::plain());
-    }
+    stmt.append(attribute_conditions);
     if let Some(search_pt) = singular_profile_type {
         stmt.push_sql(" AND positionCaseInsensitiveUTF8(profileType, ");
         stmt.push_text_param(search_pt, ParamOptions::plain());
@@ -952,7 +939,7 @@ pub async fn profiles_monitor_preview(
         .or_else(|| extract_opt_string_vec(&body, "serviceIds"));
     let service_filter = scope.to_service_filter(requested.as_deref(), None);
     let entity_keys = extract_opt_string_vec(&body, "entityKeys").unwrap_or_default();
-    let attr_filters = extract_profile_attribute_filters(&body);
+    let attribute_conditions = profile_attribute_conditions(&body)?;
     let singular_profile_type = opt_non_empty_str(&body, "profileType");
     let profile_types = extract_opt_string_vec(&body, "profileTypes").unwrap_or_default();
     let function_name =
@@ -968,7 +955,7 @@ pub async fn profiles_monitor_preview(
         end,
         &service_filter,
         &entity_keys,
-        &attr_filters,
+        &attribute_conditions,
         singular_profile_type.as_deref(),
         &profile_types,
     );
@@ -996,7 +983,7 @@ pub async fn profiles_monitor_preview(
             end,
             &service_filter,
             &entity_keys,
-            &attr_filters,
+            &attribute_conditions,
             singular_profile_type.as_deref(),
             &profile_types,
         );
@@ -1068,7 +1055,7 @@ pub async fn profiles_monitor_preview(
             end,
             &service_filter,
             &entity_keys,
-            &attr_filters,
+            &attribute_conditions,
             share_type_text,
             share_types,
         );
