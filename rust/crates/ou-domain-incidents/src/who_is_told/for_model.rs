@@ -337,6 +337,15 @@ fn describe_workspace_rule(rule: &Value) -> String {
     format!("{workspace} rule \"{name}\"{destination}")
 }
 
+/// The chat notification rules that post, each with where.
+fn describe_workspace_rules(rules: &[Value]) -> String {
+    rules
+        .iter()
+        .map(describe_workspace_rule)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A grouping rule and the policies its episode is routed to (`describeGroupingRule`).
 fn describe_grouping_rule(rule: &Value) -> String {
     let name = match text(rule, "name") {
@@ -371,7 +380,8 @@ fn is_left_to_episode(rule: &Value) -> bool {
     flag(rule, "notifiesOnEpisodeOnly") && !waits
 }
 
-/// The episode a grouping rule opens and whom it pages (`describeEpisode`, #12124).
+/// The episode a grouping rule opens, whom it pages (`describeEpisode`, #12124) and emails, and
+/// where it is posted.
 fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     let Some(episode) = rule.get("episode").filter(|episode| episode.is_object()) else {
         return Vec::new();
@@ -393,6 +403,16 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     if flag(rule, "notifiesOnEpisodeOnly") && !is_left_to_episode(rule) {
         lines.push(format!(
             "{indent}    - notifies instead of its alerts: once it is open, no alert in it pages through its own policies, emails its owners or posts in chat"
+        ));
+    }
+    if let Some(owners) = episode.get("owners").filter(|owners| owners.is_object()) {
+        lines.push(format!("{indent}    - emails {}", describe_owners(owners)));
+    }
+    let owner_rules = list(episode, "ownerRules");
+    if !owner_rules.is_empty() {
+        lines.push(format!(
+            "{indent}    - episode owner rules that add its owners: {}",
+            describe_owner_rules(owner_rules)
         ));
     }
     lines.push(if rules.is_empty() {
@@ -424,6 +444,13 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
         lines.push(format!(
             "{indent}    - pages {}",
             describe_policy(policy, rules, Some(rule))
+        ));
+    }
+    let workspace_rules = list(episode, "workspaceRules");
+    if !workspace_rules.is_empty() {
+        lines.push(format!(
+            "{indent}    - posts to chat channels: {}",
+            describe_workspace_rules(workspace_rules)
         ));
     }
     lines
@@ -635,11 +662,7 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
     if !workspace_rules.is_empty() {
         lines.push(format!(
             "{indent}    - posts to chat channels: {}",
-            workspace_rules
-                .iter()
-                .map(describe_workspace_rule)
-                .collect::<Vec<_>>()
-                .join(", ")
+            describe_workspace_rules(workspace_rules)
         ));
     }
     if let Some(rule) = grouping_rule {
@@ -719,11 +742,7 @@ pub fn describe_for_model(result: &Value) -> String {
         if !status_rules.is_empty() {
             lines.push(format!(
                 "  - status change posts to chat channels: {}",
-                status_rules
-                    .iter()
-                    .map(describe_workspace_rule)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                describe_workspace_rules(status_rules)
             ));
         }
     }
@@ -1162,6 +1181,52 @@ mod tests {
                 "    - the episode it opens:",
                 "        - no episode on-call rule matches",
                 "        - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn an_episode_is_told_with_whom_it_emails_and_the_chats_that_post_it() {
+        assert_eq!(
+            told_of_a_grouped_alert(
+                json!({}),
+                json!({
+                    "episodePolicies": [],
+                    "episode": {
+                        "rules": [],
+                        "policies": [],
+                        "owners": {
+                            "source": "Named",
+                            "userNames": ["Ben Ito"],
+                            "teamNames": ["Platform"]
+                        },
+                        "ownerRules": [
+                            { "id": "r1", "name": "Owner of the shop" },
+                            { "id": "r2", "name": "" }
+                        ],
+                        "workspaceRules": [{
+                            "id": "w1",
+                            "name": "Episodes",
+                            "workspaceType": "Slack",
+                            "channelNames": ["ops"],
+                            "createsNewChannel": false,
+                            "eventKind": "AlertEpisode"
+                        }]
+                    }
+                })
+            ),
+            [
+                "  - opens an alert (Critical) titled \"Shop is slow\"; emails its owners",
+                "    - no on-call rule matches",
+                "    - pages nobody: no on-call rule runs a policy for it",
+                "    - matched by grouping rule: \"Alerts together\" (groups into an episode)",
+                "    - the episode it opens:",
+                "        - emails its owners (Ben Ito, team Platform)",
+                "        - episode owner rules that add its owners: \"Owner of the shop\", an owner rule the person may not read",
+                "        - no episode on-call rule matches",
+                "        - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it",
+                "        - posts to chat channels: Slack rule \"Episodes\" (#ops)",
             ]
             .join("\n")
         );

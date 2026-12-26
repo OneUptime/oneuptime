@@ -3,7 +3,8 @@
 //! project; and whom a monitor that is not saved yet would tell.
 
 use crate::on_call_world::{
-    policies_json, Kind, Level, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
+    policies_json, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
+    PROJECT,
 };
 use crate::who_is_told_pg::{add_monitor, object_id};
 use crate::who_is_told_readers_pg::{opens, Site, PREVIEW, START};
@@ -51,6 +52,19 @@ async fn run(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {
     }
     query.execute(pool).await?;
     Ok(())
+}
+
+/// Makes a rule of `table` that is on.
+async fn add_rule(
+    world: &OnCallWorld,
+    table: &str,
+    name: &str,
+    mut asks: Value,
+) -> TestResult<Uuid> {
+    asks["projectId"] = json!(PROJECT);
+    asks["name"] = json!(name);
+    asks["isEnabled"] = json!(true);
+    world.create_row(table, asks).await
 }
 
 /// A criteria as the Dashboard saves it: the status it sets, and what it opens.
@@ -196,12 +210,7 @@ impl Shop {
         )
         .await?;
 
-        let rule = |table: &'static str, name: &'static str, mut asks: Value| async move {
-            asks["projectId"] = json!(PROJECT);
-            asks["name"] = json!(name);
-            asks["isEnabled"] = json!(true);
-            world.create_row(table, asks).await
-        };
+        let rule = |table, name, asks| add_rule(world, table, name, asks);
         let pages = policies_json(&[by_rule]);
         let down_incidents = rule(
             "IncidentOnCallRule",
@@ -326,7 +335,8 @@ impl Shop {
         one_level(self.by_rule, "By rule", rules, person(BOB, "Bob Kahn"))
     }
 
-    /// The episode that the grouping rule `rule` opens, and whom it pages.
+    /// The episode that the grouping rule `rule` opens, whom it pages, and whom it emails while
+    /// it has no owner of its own.
     fn episode(&self, kind: &str, rule: Uuid, name: &str) -> Value {
         json!({
             "id": rule,
@@ -335,7 +345,9 @@ impl Shop {
             "episodePolicies": [{ "id": self.of_episodes, "name": "Episodes" }],
             "episode": {
                 "rules": [],
-                "policies": [one_level(self.of_episodes, "Episodes", &[], person(CAT, "Cat Stevens"))]
+                "policies": [one_level(self.of_episodes, "Episodes", &[], person(CAT, "Cat Stevens"))],
+                "owners": project_owners(),
+                "ownerRules": []
             }
         })
     }
@@ -365,6 +377,32 @@ impl Shop {
         )
         .await
     }
+
+    /// Adds a rule that posts in the Slack channel "ops" what `event_type` names, when it is all
+    /// that `filters` ask.
+    async fn chat_rule(&self, name: &str, event_type: &str, filters: Value) -> TestResult<Uuid> {
+        let id = sqlx::query_scalar(
+            r#"INSERT INTO "WorkspaceNotificationRule" ("version", "projectId", "name", "eventType",
+                   "workspaceType", "notificationRule")
+               VALUES (1, $1, $2, $3, 'Slack', $4)
+               RETURNING "_id""#,
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(event_type)
+        .bind(json!({
+            "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
+            "filterCondition": "All", "filters": filters,
+        }))
+        .fetch_one(&self.site.world.pool)
+        .await?;
+        Ok(id)
+    }
+}
+
+/// The project's owners, who are emailed of what has no owner.
+fn project_owners() -> Value {
+    json!({ "source": "ProjectOwners", "userNames": ["Ada Lovelace"], "teamNames": [] })
 }
 
 /// Somebody a policy emails as the record opens.
@@ -409,9 +447,6 @@ async fn the_card_says_whom_each_record_tells_when_and_through_whom() -> TestRes
     );
     let rule = |id: Uuid, name: &str| json!({ "id": id, "name": name });
     let every_incident = rule(shop.every_incident, "Every incident");
-    let project_owners = json!({
-        "source": "ProjectOwners", "userNames": ["Ada Lovelace"], "teamNames": []
-    });
     let of_operations = json!({
         "source": "OwnerRules", "userNames": [], "teamNames": ["Operations"]
     });
@@ -449,7 +484,7 @@ async fn the_card_says_whom_each_record_tells_when_and_through_whom() -> TestRes
                 "severityId": Kind::Incident.severity(Severity::Low),
                 "title": "Quiet one",
                 "severityName": "Low",
-                "owners": project_owners,
+                "owners": project_owners(),
                 "ownerRules": [],
                 "rules": [every_incident],
                 "policies": [shop.policy_of_rules(&[shop.every_incident])],
@@ -480,7 +515,7 @@ async fn the_card_says_whom_each_record_tells_when_and_through_whom() -> TestRes
                         "severityId": incident,
                         "title": "Shop is slow",
                         "severityName": "Critical",
-                        "owners": project_owners,
+                        "owners": project_owners(),
                         "ownerRules": [],
                         "rules": [every_incident],
                         "policies": [shop.policy_of_rules(&[shop.every_incident])],
@@ -673,22 +708,11 @@ async fn an_alert_left_to_its_episode_is_told_and_drilled_by_whom_the_episode_pa
 {
     let shop = ou_testkit::or_skip!(Shop::new().await?);
     let reader = shop.site.with(ADA, "ProjectOwner")?;
-    sqlx::query(
-        r#"INSERT INTO "WorkspaceNotificationRule" ("version", "projectId", "name", "eventType",
-               "workspaceType", "notificationRule")
-           VALUES (1, $1, 'Slowness', 'Alert', 'Slack', $2)"#,
-    )
-    .bind(PROJECT)
-    .bind(json!({
-        "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
-        "filterCondition": "All",
-        "filters": [{
-            "checkOn": "Alert State", "conditionType": "Contains Any",
-            "value": [Kind::Alert.state(State::Created)],
-        }],
-    }))
-    .execute(&shop.site.world.pool)
-    .await?;
+    let opened = json!([{
+        "checkOn": "Alert State", "conditionType": "Contains Any",
+        "value": [Kind::Alert.state(State::Created)],
+    }]);
+    shop.chat_rule("Slowness", "Alert", opened).await?;
     let card = || shop.site.card(&reader, shop.monitor);
     let each = card().await?;
     let slow = |card: &Value| card["criteria"][1]["events"][0].clone();
@@ -777,6 +801,135 @@ async fn alerts_tell_people_themselves_until_the_episode_that_notifies_instead_o
         json!([shop.critical_policy()])
     );
     assert_eq!(breaks_of_records(&card), [SILENT_EPISODE]);
+    Ok(())
+}
+
+/// An episode emails owners of its own: those its grouping rule names, and those that the owner
+/// rules for episodes add, which see it before its label rules do. The chat rules for episodes see
+/// it after. The card says both, of an episode that pages nobody too, and a rule that its reader
+/// may not read keeps its place without its name.
+#[tokio::test]
+async fn the_card_says_whom_an_episode_emails_and_which_chats_post_it() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let world = &shop.site.world;
+    let urgent = shop.site.new_label("urgent").await?;
+    let support = world.team("Support", &[CAT]).await?;
+    let mut episodes = Vec::new();
+    for (kind, grouping, event) in [
+        (
+            Kind::Incident,
+            shop.groups_incidents,
+            "/criteria/0/events/0",
+        ),
+        (Kind::Alert, shop.groups_alerts, "/criteria/1/events/0"),
+    ] {
+        let (of, column) = (kind.table(), kind.table().to_lowercase());
+        world
+            .change(
+                &format!("{of}GroupingRule"),
+                grouping,
+                json!({ "episodeTitleTemplate": "Trouble with {{monitorName}}" }),
+            )
+            .await?;
+        for (owners, owner_column, owner) in [("User", "userId", BOB), ("Team", "teamId", support)]
+        {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{of}GroupingRuleEpisodeOwner{owners}"
+                       ("{column}GroupingRuleId", "{owner_column}")
+                   VALUES ($1, $2)"#
+            )))
+            .bind(grouping)
+            .bind(owner)
+            .execute(&world.pool)
+            .await?;
+        }
+        let owner_rules = format!("{of}EpisodeOwnerRule");
+        let of_trouble =
+            json!({ "episodeTitlePattern": "trouble", "ownerUsers": [{ "_id": DAN }] });
+        let of_trouble = add_rule(world, &owner_rules, "Owner of trouble", of_trouble).await?;
+        let of_urgent =
+            json!({ "episodeLabels": [{ "_id": urgent }], "ownerUsers": [{ "_id": ADA }] });
+        add_rule(world, &owner_rules, "Owner of urgent", of_urgent).await?;
+        let labels = json!({ "labelsToAdd": [{ "_id": urgent }] });
+        add_rule(world, &format!("{of}EpisodeLabelRule"), "Urgent", labels).await?;
+
+        let episode = format!("{of} Episode");
+        let asks = |what: &str, condition: &str, value: Value| {
+            json!({
+                "checkOn": format!("{episode} {what}"), "conditionType": condition, "value": value
+            })
+        };
+        let filters = json!([
+            asks("Title", "Starts With", json!("Trouble with Shop")),
+            asks("State", "Contains Any", json!([kind.state(State::Created)])),
+            asks(
+                "Severity",
+                "Contains Any",
+                json!([kind.severity(Severity::Critical)])
+            ),
+            asks("Labels", "Contains Any", json!([urgent])),
+            asks("Owner", "Contains All", json!([BOB, DAN, support])),
+        ]);
+        let trouble = shop.chat_rule("Trouble", &episode, filters).await?;
+        let of_ada = json!([asks("Owner", "Contains Any", json!([ADA]))]);
+        shop.chat_rule("Ada's", &episode, of_ada).await?;
+        episodes.push((
+            format!("{event}/groupingRule/episode"),
+            json!({
+                "rules": [],
+                "policies": [
+                    one_level(shop.of_episodes, "Episodes", &[], person(CAT, "Cat Stevens"))
+                ],
+                // Its page reaches Cat first, and Support is nobody else.
+                "owners": {
+                    "source": "Named",
+                    "userNames": ["Bob Kahn", "Dan Rather"],
+                    "teamNames": [],
+                    "pagedOwners": [{ "userId": CAT, "name": "Cat Stevens" }]
+                },
+                "ownerRules": [{ "id": of_trouble, "name": "Owner of trouble" }],
+                "workspaceRules": [{
+                    "id": trouble,
+                    "name": "Trouble",
+                    "workspaceType": "Slack",
+                    "channelNames": ["ops"],
+                    "createsNewChannel": false,
+                    "eventKind": format!("{of}Episode")
+                }]
+            }),
+        ));
+    }
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    let card = shop.site.card(&reader, shop.monitor).await?;
+    for (place, expected) in &episodes {
+        assert_eq!(card.pointer(place), Some(expected), "{place}");
+    }
+
+    // Nothing says to who may not read a policy whom it pages.
+    let emailed = json!({
+        "source": "Named", "userNames": ["Bob Kahn", "Dan Rather"], "teamNames": ["Support"]
+    });
+    let of_monitors = shop.site.with(BOB, "ReadProjectMonitor")?;
+    let card = shop.site.card(&of_monitors, shop.monitor).await?;
+    for (place, expected) in &episodes {
+        let told = card.pointer(place).ok_or("no episode")?;
+        let mut expected = expected.clone();
+        expected["ownerRules"][0]["name"] = json!("");
+        expected["workspaceRules"][0]["name"] = json!("");
+        expected["workspaceRules"][0]["channelNames"] = json!([]);
+        assert_eq!(told["owners"], emailed, "{place}");
+        for rules in ["ownerRules", "workspaceRules"] {
+            assert_eq!(told[rules], expected[rules], "{place} {rules}");
+        }
+    }
+
+    // An episode of alerts that pages nobody.
+    shop.page_no_alert_episode().await?;
+    let card = shop.site.card(&reader, shop.monitor).await?;
+    let (place, expected) = &mut episodes[1];
+    expected["policies"] = json!([]);
+    expected["owners"] = emailed;
+    assert_eq!(card.pointer(place), Some(&*expected));
     Ok(())
 }
 

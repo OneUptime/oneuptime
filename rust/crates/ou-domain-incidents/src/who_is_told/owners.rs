@@ -469,7 +469,8 @@ async fn owner_rows(
 pub struct NamedOwners {
     pub user_ids: Vec<String>,
     pub team_ids: Vec<String>,
-    /// What named them; `None` for the alert's owners an incident takes, said on the alert.
+    /// What named them, for those no email reaches. `None` where they are not said: the alert's
+    /// owners an incident takes are said on the alert, and an episode's not at all.
     pub added_by: Option<OwnerAddedBy>,
 }
 

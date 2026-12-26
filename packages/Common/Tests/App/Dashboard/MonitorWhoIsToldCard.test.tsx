@@ -102,6 +102,7 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkspaceEventKind,
   getWhoIsToldBreaks,
   makeWhoIsToldBreak,
 } from "../../../Types/Monitor/WhoIsTold";
@@ -2663,7 +2664,7 @@ describe("what the record's own rules make of it", () => {
       );
     });
 
-    test("an episode that pages nobody adds nothing: the alert pages nobody, and the grouping rule shows as before", async () => {
+    test("an older server's episode that pages nobody adds nothing: the alert pages nobody, and the grouping rule shows as before", async () => {
       const alone: WhoIsToldEvent = groupedAlert({
         episode: episode({ rules: [], policies: [] }),
       });
@@ -2804,6 +2805,130 @@ describe("what the record's own rules make of it", () => {
         // The count kept on the line of the word it counts.
         `OneUptime opens an alert (High). It emails the Project Owners (Owner One). If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
       );
+    });
+
+    /*
+     * AN EPISODE'S OWN EMAILS AND CHAT POSTS (#19183): it has owners of its
+     * own, and chat rules for episodes post it, whether it pages or not.
+     */
+    describe("whom it emails and which chats post it (#19183)", () => {
+      const PROJECT_OWNERS: WhoIsToldEpisode["owners"] = {
+        source: WhoIsToldOwnersSource.ProjectOwners,
+        userNames: ["Owner Two"],
+        teamNames: [],
+      };
+
+      async function episodeRows(
+        item: WhoIsToldEvent,
+      ): Promise<{ chain: HTMLElement; shown: HTMLElement }> {
+        renderWith(result([offline({ events: [item] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        return {
+          chain: chain,
+          shown: within(chain).getByTestId("who-is-told-episode"),
+        };
+      }
+
+      test("the chain says both under the grouping rule, with the owner rules that add its owners and who is paged first", async () => {
+        const { shown } = await episodeRows(
+          groupedAlert({
+            notifiesOnEpisodeOnly: true,
+            episode: episode({
+              owners: {
+                source: WhoIsToldOwnersSource.Named,
+                userNames: ["Ben Ito"],
+                teamNames: ["Platform"],
+                pagedOwners: [{ userId: ANA, name: "Ana Lopez" }],
+              },
+              ownerRules: [
+                {
+                  id: "68102222-0000-4000-8000-0000000000c4",
+                  name: "Owners of checkout",
+                },
+                { id: "68102222-0000-4000-8000-0000000000c5", name: "" },
+              ],
+              workspaceRules: [
+                {
+                  id: "68102222-0000-4000-8000-0000000000c6",
+                  name: "Checkout episodes",
+                  workspaceType: "Slack",
+                  channelNames: ["checkout"],
+                  createsNewChannel: true,
+                  eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+                },
+                {
+                  id: "68102222-0000-4000-8000-0000000000c7",
+                  name: "",
+                  workspaceType: "MicrosoftTeams",
+                  channelNames: [],
+                  createsNewChannel: false,
+                  eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+                },
+              ],
+            }),
+          }),
+        );
+
+        const emails: HTMLElement = within(shown).getByTestId(
+          "who-is-told-episode-emails",
+        );
+
+        expect(emails).toHaveTextContent("Ben Ito, Platform");
+        expect(emails).toHaveTextContent(
+          "Ana Lopez is paged, so isn't emailed as an owner too.",
+        );
+        expect(
+          within(shown).getByTestId("who-is-told-episode-owner-rules"),
+        ).toHaveTextContent("Owners of checkout, A rule you can't see");
+        expect(
+          within(shown).getByTestId("who-is-told-episode-policies"),
+        ).toHaveTextContent("Checkout on-call");
+
+        const chats: HTMLElement = within(shown).getByTestId(
+          "who-is-told-episode-workspace-rules",
+        );
+
+        expect(chats).toHaveTextContent("Slack: #checkout and a new channel");
+        expect(chats).toHaveTextContent(
+          "A Microsoft Teams notification rule you can't see",
+        );
+      });
+
+      test("an episode that pages nobody says whom it emails, and shows no policy as missing", async () => {
+        const { chain, shown } = await episodeRows(
+          event({
+            groupingRule: groupingRule({
+              kind: OnCallTestPageRecordKind.Incident,
+              episode: episode({
+                rules: [],
+                policies: [],
+                recordsToOpen: 2,
+                owners: PROJECT_OWNERS,
+                ownerRules: [],
+              }),
+            }),
+          }),
+        );
+
+        expect(
+          within(shown).getByTestId("who-is-told-episode-emails"),
+        ).toHaveTextContent("Owner Two");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(
+          "The episode opens only once 2 matching incidents are ongoing.",
+        );
+
+        for (const row of ["owner-rules", "policies", "workspace-rules"]) {
+          expect(
+            within(shown).queryByTestId(`who-is-told-episode-${row}`),
+          ).not.toBeInTheDocument();
+        }
+
+        expect(chain).not.toHaveTextContent("nobody is paged");
+      });
     });
 
     /*
