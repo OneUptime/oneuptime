@@ -6,6 +6,7 @@
 //! A rule is read once ([`RuleQuestions::of`]) and asked of as many records as there are. Each
 //! question is a rule with one column set, which the engine answers as it answers any rule.
 
+use crate::rule_evaluation::answered;
 use crate::{js, rule_criteria, rule_patterns};
 use ou_db_pg::PgRow;
 use rule_criteria::operator;
@@ -80,7 +81,8 @@ impl RuleQuestions {
 
     /// Whether the rule matches the record `matches` speaks for: it answers whether a rule with
     /// the columns it is handed matches the record, or `None` where Node throws. A condition
-    /// Node throws on is not met; columns it throws on are no answer.
+    /// Node throws on is not met; columns it throws on are no answer. A condition on a text whose
+    /// pattern gave no answer is not met either, whether its answer is turned round or not.
     pub fn matches(&self, matches: &dyn Fn(&PgRow) -> Option<bool>) -> Option<bool> {
         match &self.0 {
             Asks::Columns(rule) => matches(rule),
@@ -139,7 +141,14 @@ impl Question {
     fn is_met(&self, matches: &dyn Fn(&PgRow) -> Option<bool>) -> bool {
         match self {
             Self::Unknown => false,
-            Self::Text { rule, negated } => matches(rule).is_some_and(|met| met != *negated),
+            Self::Text { rule, negated } => {
+                let mut met = None;
+                let is_known = answered(|| {
+                    met = matches(rule);
+                    met == Some(true)
+                });
+                is_known.is_some() && met.is_some_and(|met| met != *negated)
+            }
             Self::AnyOf(rule) => matches(rule) == Some(true),
             Self::Each { rules, must } => rules.iter().all(|rule| matches(rule) == Some(*must)),
         }

@@ -2,6 +2,7 @@ use super::*;
 use crate::pg::pg_err;
 use crate::rules::{PrivacyOfNew, PrivacyRules, RuleSubject};
 use crate::state::StateDefinition;
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 
 /// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or
 /// `Alert`, returning `(outcome, suppress_record_notifications)` (`#14089`, `#14419` F7).
@@ -145,9 +146,9 @@ pub async fn group_record_in_postgres_with_grouping_options(
     }
 
     // 3. Load full rule subject & extra grouping dimensions for the incoming record.
-    let rule_kind = match kind {
-        EpisodeKind::Incident => RuleRecordKind::Incident,
-        EpisodeKind::Alert => RuleRecordKind::Alert,
+    let (rule_kind, rule_table) = match kind {
+        EpisodeKind::Incident => (RuleRecordKind::Incident, "IncidentGroupingRule"),
+        EpisodeKind::Alert => (RuleRecordKind::Alert, "AlertGroupingRule"),
     };
     let Some(subject) = load_rule_subject(pool, rule_kind, project_id, record_id).await? else {
         locks.release().await;
@@ -160,9 +161,10 @@ pub async fn group_record_in_postgres_with_grouping_options(
     };
 
     // 4. Match first enabled rule by priority ASC.
+    let evaluation = RuleEvaluation::of(rule_table, Some(project_id));
     let first_match = rules
         .iter()
-        .find(|rule| matches_rule(&rule.filter, &subject));
+        .find(|rule| evaluation.matches(|| matches_rule(&rule.filter, &subject)));
     let Some(rule) = first_match else {
         locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
@@ -1165,9 +1167,9 @@ async fn create_pg_episode_in_tx(
         podman_host_ids: Vec::new(),
         service_ids: Vec::new(),
     };
-    let matching = |rules: Option<PrivacyRules>| rules.map(|rules| rules.matching(&episode));
-    let names = privacy_rules.map(|rules| matching(rules).unwrap_or_default());
-    let privacy = PrivacyOfNew::of(names, project_id);
+    let ask = |rules: Option<PrivacyRules>| rules.map(|rules| rules.ask(&episode));
+    let by = privacy_rules.map(|rules| ask(rules).unwrap_or_default());
+    let privacy = PrivacyOfNew::of(by, project_id);
     let is_private = privacy.is_private();
 
     match kind {

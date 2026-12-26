@@ -15,7 +15,8 @@
 //! The patterns are read as every rule of the server reads them, as Node's
 //! `RulePatternMatchUtil` did (`ou_model_hooks::rule_patterns`): JavaScript's regular
 //! expressions, without regard to case, on the linear-time matcher. A pattern it cannot run
-//! matches nothing.
+//! matches nothing. A rule whose pattern gave no answer ([`RuleEvaluation`]) does nothing, but for
+//! what it may restrict: what it may keep out stays out, and what it may have asked first is.
 
 use std::collections::HashSet;
 
@@ -23,6 +24,7 @@ use ou_code_host::allowance::{
     get_code_repository_allowance, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
     NO_CODE_REPOSITORY,
 };
+use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use ou_model_hooks::{rule_matching, rule_patterns};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -94,6 +96,8 @@ pub struct SubjectMonitor {
 /// What an incident or an alert is matched on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSubject {
+    /// Its project.
+    pub project_id: Uuid,
     /// Which of the two it is.
     pub entity: RuleEntity,
     /// Its title.
@@ -171,6 +175,7 @@ impl RuleSubject {
             }
         }
         Ok(Some(Self {
+            project_id,
             entity,
             title: row
                 .try_get::<Option<String>, _>("title")?
@@ -603,7 +608,9 @@ fn holds(condition: &Condition<'_>, fields: &dyn Fields) -> bool {
             if text.is_empty() {
                 *is_negated
             } else {
-                text_matches(operator, text, expected) != *is_negated
+                // Without an answer it holds neither way.
+                answered(|| text_matches(operator, text, expected))
+                    .is_some_and(|matches| matches != *is_negated)
             }
         }
     }
@@ -669,8 +676,10 @@ pub async fn postmortem_plan(
     if rules.is_empty() {
         return Ok(Some(PostmortemPlan::default()));
     }
+    let evaluation = RuleEvaluation::of(POSTMORTEM_RULES.name, Some(project_id));
     for rule in &rules {
-        if RuleConditions::of_row(rule)?.matches(&incident) {
+        let conditions = RuleConditions::of_row(rule)?;
+        if evaluation.matches(|| conditions.matches(&incident)) {
             return Ok(Some(PostmortemPlan {
                 rule_name: Some(rule.try_get("name")?),
                 llm_provider_id: rule.try_get("llmProviderId")?,
@@ -738,6 +747,8 @@ impl RuleFix {
 /// An AI rule about the problems of one product's telemetry (`TelemetryAiRuleFacts`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TelemetryRule {
+    /// Its project.
+    project_id: Uuid,
     /// Whether what it matches is investigated.
     pub investigates: bool,
     /// Whether what it matches is fixed, and how.
@@ -861,6 +872,7 @@ pub async fn telemetry_rules(
                 Ok(row.try_get::<Vec<Uuid>, _>(column)?.into_iter().collect())
             };
             Ok(TelemetryRule {
+                project_id,
                 investigates: row.try_get::<Option<bool>, _>("investigates")? == Some(true),
                 fix: RuleFix::of_columns(
                     row.try_get("fixes")?,
@@ -891,8 +903,9 @@ pub async fn telemetry_rules(
 /// fixed without asking in any repository while the product's fix switch is on (`is_fix_on`).
 /// Otherwise the matching rules decide: one that investigates has them investigated, and -
 /// only while the switch is on - those that fix have them fixed, asking first when one of them
-/// asks. An investigation reads the repositories and uses the MCP servers that the investigating
-/// rules name, and a fix opens in the repositories that the fixing ones name.
+/// asks, or one that may match. An investigation reads the repositories and uses the MCP servers
+/// that the investigating rules name, and a fix opens in the repositories that the fixing ones
+/// name.
 pub fn telemetry_work(
     rules: &[TelemetryRule],
     service: &RuleService,
@@ -917,7 +930,9 @@ pub fn telemetry_work(
             },
         });
     }
-    let matching: Vec<&TelemetryRule> = rules.iter().filter(|rule| rule.matches(service)).collect();
+    let project_id = rules.first().map(|rule| rule.project_id);
+    let (matching, left_out) = RuleEvaluation::of(AI_RULES.name, project_id)
+        .part(rules, |rule| answered(|| rule.matches(service)));
     let fixing: Vec<&TelemetryRule> = matching
         .iter()
         .copied()
@@ -925,7 +940,11 @@ pub fn telemetry_work(
         .collect();
     let fix = if fixing.is_empty() {
         RuleFix::DoNotFix
-    } else if fixing.iter().any(|rule| rule.fix == RuleFix::AskFirst) {
+    } else if fixing
+        .iter()
+        .chain(&left_out)
+        .any(|rule| rule.fix == RuleFix::AskFirst)
+    {
         RuleFix::AskFirst
     } else {
         RuleFix::WithoutAsking
@@ -1071,6 +1090,16 @@ pub async fn investigation_rules(
     Ok(rules)
 }
 
+/// Those of `rules` that match the incident or alert, and those that may: their patterns gave no
+/// answer.
+pub(crate) fn matching_rules<'r>(
+    rules: &'r [InvestigationRule],
+    subject: &RuleSubject,
+) -> (Vec<&'r InvestigationRule>, Vec<&'r InvestigationRule>) {
+    RuleEvaluation::of(AI_RULES.name, Some(subject.project_id))
+        .part(rules, |rule| answered(|| rule.conditions.matches(subject)))
+}
+
 /// What the rules say of the incident or alert (`InvestigationRules.getScope`): with no rule,
 /// everything is in scope; else what matches at least one of them is, after the shortest wait
 /// of those it matches.
@@ -1081,10 +1110,7 @@ pub fn investigation_scope(
     if rules.is_empty() {
         return InvestigationScope::without_rules();
     }
-    let matching: Vec<&InvestigationRule> = rules
-        .iter()
-        .filter(|rule| rule.conditions.matches(subject))
-        .collect();
+    let (matching, _) = matching_rules(rules, subject);
     InvestigationScope {
         is_in_scope: !matching.is_empty(),
         rules_checked: rules.len(),
@@ -1111,11 +1137,12 @@ pub async fn picked_llm_provider_id(
             return Ok(None);
         };
         let rules = investigation_rules(pool, project_id, entity).await?;
+        let evaluation = RuleEvaluation::of(AI_RULES.name, Some(project_id));
         Ok::<_, sqlx::Error>(
             rules
                 .iter()
                 .filter(|rule| rule.llm_provider_id.is_some())
-                .find(|rule| rule.conditions.matches(&subject))
+                .find(|rule| evaluation.matches(|| rule.conditions.matches(&subject)))
                 .and_then(|rule| rule.llm_provider_id),
         )
     };
@@ -1140,10 +1167,12 @@ pub async fn ai_context_rules(
             return Ok(Vec::new());
         };
         let rules = investigation_rules(pool, project_id, entity).await?;
+        let evaluation = RuleEvaluation::of(AI_RULES.name, Some(project_id));
         Ok::<_, sqlx::Error>(
             rules
                 .into_iter()
-                .filter(|rule| rule.ai_context.is_some() && rule.conditions.matches(&subject))
+                .filter(|rule| rule.ai_context.is_some())
+                .filter(|rule| evaluation.matches(|| rule.conditions.matches(&subject)))
                 .map(|rule| AiContextRule {
                     id: rule.id,
                     name: rule.name,
@@ -1160,16 +1189,14 @@ pub async fn ai_context_rules(
 
 /// The external MCP servers an investigation of the incident or alert may use
 /// (`getIncidentMcpServerAllowance`): with no rule, no matching rule or a matching one that
-/// names none, all of the project's; else those the matching rules name.
+/// names none, all of the project's; else those the matching rules name. None when no rule
+/// matches and one may: it might keep a server out.
 fn mcp_servers_of(rules: &[InvestigationRule], subject: &RuleSubject) -> McpServerAllowance {
-    let mut matching = rules
-        .iter()
-        .filter(|rule| rule.conditions.matches(subject))
-        .peekable();
-    if matching.peek().is_none() {
+    let (matching, left_out) = matching_rules(rules, subject);
+    if matching.is_empty() && left_out.is_empty() {
         return McpServerAllowance::Every;
     }
-    mcp_servers_named(matching.map(|rule| &rule.external_mcp_server_ids))
+    mcp_servers_named(matching.iter().map(|rule| &rule.external_mcp_server_ids))
 }
 
 /// [`mcp_servers_of`] the project's rules, for an incident or alert. Rules that cannot be read
@@ -1216,19 +1243,16 @@ impl InvestigationAllowance {
 /// The code repositories an investigation of the incident or alert may read
 /// (`getIncidentCodeRepositoryAllowance`): those the matching rules name, or every connected one
 /// where one of them names none. With no rule, and with none that matches - a person started the
-/// investigation - every connected one too.
+/// investigation - every connected one too, but none when a rule may match: it might keep one out.
 fn code_repositories_of(
     rules: &[InvestigationRule],
     subject: &RuleSubject,
 ) -> CodeRepositoryAllowance {
-    let mut matching = rules
-        .iter()
-        .filter(|rule| rule.conditions.matches(subject))
-        .peekable();
-    if matching.peek().is_none() {
+    let (matching, left_out) = matching_rules(rules, subject);
+    if matching.is_empty() && left_out.is_empty() {
         return EVERY_CODE_REPOSITORY;
     }
-    repositories_named(matching.map(|rule| &rule.code_repository_ids))
+    repositories_named(matching.iter().map(|rule| &rule.code_repository_ids))
 }
 
 /// [`code_repositories_of`] the project's rules, for an incident or alert
@@ -1324,10 +1348,12 @@ pub async fn pull_request_rules(
             return Ok(None);
         };
         let mut matching_rules = Vec::new();
+        let evaluation = RuleEvaluation::of(AI_RULES.name, Some(project_id));
         for row in &rows {
             // A rule fixes unless it was saved as one that does not (`doesAiRuleFix`).
             let fixes = row.try_get::<Option<bool>, _>("fixes")? != Some(false);
-            if !fixes || !RuleConditions::of_row(row)?.matches(&subject) {
+            let conditions = RuleConditions::of_row(row)?;
+            if !fixes || !evaluation.matches(|| conditions.matches(&subject)) {
                 continue;
             }
             matching_rules.push(PullRequestRule {
@@ -1373,6 +1399,7 @@ mod tests {
     /// An incident of two monitors: 11 (labels 21, 22) and 12 (label 23).
     fn incident() -> RuleSubject {
         RuleSubject {
+            project_id: id(9),
             entity: RuleEntity::Incident,
             title: "Checkout API is down".to_string(),
             description: "5xx from eu-west-1".to_string(),
@@ -1739,6 +1766,56 @@ mod tests {
             code_repositories_of(&[rule("checkout", &["shop"]), rule("down", &[])], &subject),
             EVERY_CODE_REPOSITORY
         );
+    }
+
+    /// Such a rule does nothing, but what it may restrict stays restricted.
+    #[test]
+    fn a_rule_without_an_answer_keeps_out_what_it_may_restrict() {
+        // A pattern that takes longer on this text than a pattern may.
+        let (slow, text) = ("b(?=a)(?:a?){900}", format!("b{}", "a".repeat(6_000)));
+        let subject = RuleSubject {
+            description: text.clone(),
+            ..incident()
+        };
+        for operator in ["MatchesPattern", "DoesNotMatchPattern"] {
+            let filters = json!([filter("descriptionPattern", operator, json!(slow))]);
+            let conditions = with_criteria("All", filters);
+            assert!(!conditions.matches(&subject), "{operator}");
+        }
+        let rules = [InvestigationRule {
+            conditions: RuleConditions {
+                description_pattern: Some(slow.to_string()),
+                ..RuleConditions::default()
+            },
+            ..InvestigationRule::default()
+        }];
+        assert!(!investigation_scope(&rules, &subject).is_in_scope);
+        assert_eq!(
+            mcp_servers_of(&rules, &subject),
+            McpServerAllowance::Only(HashSet::new())
+        );
+        assert_eq!(code_repositories_of(&rules, &subject), NO_CODE_REPOSITORY);
+
+        let service = RuleService {
+            id: Some(id(1)),
+            name: text,
+            label_ids: HashSet::new(),
+        };
+        let unattended = TelemetryRule {
+            fix: RuleFix::WithoutAsking,
+            ..TelemetryRule::default()
+        };
+        let asking = TelemetryRule {
+            fix: RuleFix::AskFirst,
+            service_name_pattern: Some(slow.to_string()),
+            ..TelemetryRule::default()
+        };
+        let rules = [unattended, asking];
+        let fix =
+            |rules: &[TelemetryRule]| telemetry_work(rules, &service, true).map(|work| work.fix);
+        assert_eq!(fix(&rules[..1]), Some(RuleFix::WithoutAsking));
+        assert_eq!(fix(&rules), Some(RuleFix::AskFirst));
+        assert_eq!(fix(&rules[1..]), None);
     }
 
     #[test]

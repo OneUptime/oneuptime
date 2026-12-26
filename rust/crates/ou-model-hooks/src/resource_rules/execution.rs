@@ -1,5 +1,6 @@
 use super::queued::{end_job, RulesJobHooks};
 use super::*;
+use crate::rule_evaluation::RuleEvaluation;
 use ou_db_pg::hooks::and_failed;
 
 // ============================================================================
@@ -143,8 +144,10 @@ pub(super) async fn apply_label_rules(
     let mut wanted: Vec<String> = Vec::new();
     let mut credited: Vec<String> = Vec::new();
     let mut matched_any = false;
+    let rule_table = kind.rule_table(ResourceRuleAction::AddLabels);
+    let evaluation = RuleEvaluation::of(&rule_table, Some(scope.project_id));
     for rule in rules {
-        if !matches_rule(kind, rule, &resource) {
+        if !evaluation.matches(|| matches_rule(kind, rule, &resource)) {
             continue;
         }
         matched_any = true;
@@ -406,8 +409,10 @@ pub(super) async fn apply_owner_rules(
     // The rules that matched and name an owner.
     let mut matched: Vec<&PgRow> = Vec::new();
     let mut matched_any = false;
+    let rule_table = kind.rule_table(ResourceRuleAction::AddOwners);
+    let evaluation = RuleEvaluation::of(&rule_table, Some(scope.project_id));
     for rule in rules {
-        if !matches_rule(kind, rule, &resource) {
+        if !evaluation.matches(|| matches_rule(kind, rule, &resource)) {
             continue;
         }
         matched_any = true;

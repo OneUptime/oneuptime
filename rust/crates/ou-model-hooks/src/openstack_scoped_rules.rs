@@ -27,6 +27,7 @@ use crate::resource_rules::{
     read_resource, ruled_resource, table, OwnerAdd, OwnerNotAdded, OwnersAdded, ResourceRuleAction,
     NOT_IN_PROJECT,
 };
+use crate::rule_evaluation::RuleEvaluation;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -259,9 +260,11 @@ async fn scoped_rules_for_cloud(
     let Some(cloud) = read_resource(service, kind, cloud_id).await? else {
         return Ok(Vec::new());
     };
+    let rule_table = kind.rule_table(action);
+    let evaluation = RuleEvaluation::of(&rule_table, Some(project_id));
     Ok(rules
         .into_iter()
-        .filter(|rule| matches_rule_conditions(kind, rule, &cloud))
+        .filter(|rule| evaluation.matches(|| matches_rule_conditions(kind, rule, &cloud)))
         .collect())
 }
 

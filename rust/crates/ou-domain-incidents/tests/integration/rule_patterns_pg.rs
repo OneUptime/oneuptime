@@ -363,7 +363,8 @@ async fn every_rule_reads_a_pattern_as_javascript() -> TestResult {
 }
 
 /// A pattern that is stopped, as one built to take longer than a pattern may, leaves a record
-/// private and does nothing else: nobody is shown what its author meant to hide.
+/// private and does nothing else: nobody is shown what its author meant to hide. The record's feed
+/// says why.
 #[test]
 fn a_pattern_that_is_stopped_hides_the_record_and_does_nothing_else_pg() -> TestResult {
     on_a_deep_stack(a_stopped_pattern)
@@ -381,6 +382,15 @@ async fn a_stopped_pattern() -> TestResult {
     let long = format!("b{}", "a".repeat(6_000));
     let hidden = add_record(&service, &project, kind, ("ba", &long), json!({})).await?;
     assert_eq!(did(&pool, (kind, rules), &hidden).await?, ["Privacy"]);
+    let told: String = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1::uuid AND "incidentFeedEventType" = 'PrivacyRuleExecuted'"#,
+    )
+    .bind(&hidden)
+    .fetch_one(&pool)
+    .await?;
+    let why = "🔒 **Incident Privacy Rule not checked in full:** **Privacy**. Its patterns needed";
+    assert!(told.starts_with(why), "{told}");
     // One it is read on to the end.
     let read = add_record(&service, &project, kind, ("ba", "ba"), json!({})).await?;
     assert_eq!(did(&pool, (kind, rules), &read).await?, rules);

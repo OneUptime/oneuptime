@@ -24,6 +24,7 @@ use crate::network_rules::naming::{
 use crate::network_site_assignment::{load_site_rules, pick_site, SiteRule, SiteTarget};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::js;
+use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -87,7 +88,7 @@ fn subject(value: Option<&str>) -> Option<&str> {
 }
 
 /// `matchesTextCondition`: whether one of `values` meets the condition; a condition on what a
-/// value is not holds when none of them is.
+/// value is not holds when none of them is. One whose pattern gave no answer holds neither way.
 fn text_matches(values: &[&str], filter: &RuleCriteriaFilter) -> bool {
     let expected = filter.value_text();
     let wanted = expected.to_lowercase();
@@ -102,7 +103,7 @@ fn text_matches(values: &[&str], filter: &RuleCriteriaFilter) -> bool {
         RuleCriteriaOperator::StartsWith => lower(&|value| value.starts_with(&wanted)),
         RuleCriteriaOperator::EndsWith => lower(&|value| value.ends_with(&wanted)),
         RuleCriteriaOperator::MatchesPattern => any(&pattern),
-        RuleCriteriaOperator::DoesNotMatchPattern => !any(&pattern),
+        RuleCriteriaOperator::DoesNotMatchPattern => answered(|| any(&pattern)) == Some(false),
         _ => false,
     }
 }
@@ -319,6 +320,7 @@ impl NameRegistry {
 /// The rules of a project at work on its devices' names (`DeviceNamingSession`).
 #[derive(Debug, Clone)]
 pub struct NamingSession {
+    project_id: Uuid,
     rules: Vec<NamingRule>,
     registry: NameRegistry,
     next_numbers: HashMap<RenderedName, u32>,
@@ -329,9 +331,10 @@ fn fits(name: &str) -> bool {
 }
 
 impl NamingSession {
-    /// The rules at work, with the names `registry` holds taken.
-    pub fn new(rules: Vec<NamingRule>, registry: NameRegistry) -> Self {
+    /// The project's rules at work, with the names `registry` holds taken.
+    pub fn new(project_id: Uuid, rules: Vec<NamingRule>, registry: NameRegistry) -> Self {
         Self {
+            project_id,
             rules,
             registry,
             next_numbers: HashMap::new(),
@@ -347,8 +350,9 @@ impl NamingSession {
         current_name: &str,
     ) -> NamingResult {
         let mut first_missing = None;
+        let evaluation = RuleEvaluation::of("NetworkDeviceNamingRule", Some(self.project_id));
         for rule in &self.rules {
-            if !rule.matches(facts) {
+            if !evaluation.matches(|| rule.matches(facts)) {
                 continue;
             }
             let rule_of = || Some((rule.id, rule.name.clone()));
@@ -549,7 +553,7 @@ pub async fn load_context(
         registry.add(&name.unwrap_or_default(), Some(device));
     }
     Ok(Some(NamingContext {
-        session: NamingSession::new(rules, registry),
+        session: NamingSession::new(project_id, rules, registry),
         sites,
         site_rules: load_site_rules(pool, project_id).await?,
     }))
@@ -1065,6 +1069,7 @@ mod tests {
     #[test]
     fn each_device_gets_the_lowest_free_number() {
         let mut session = NamingSession::new(
+            Uuid::nil(),
             vec![rule(1, "AP-{nn}", None)],
             registry(&[("ap-01", 1), ("AP-03", 3)]),
         );
@@ -1102,7 +1107,7 @@ mod tests {
             rule(1, "{site.code}-{nn}", None),
             rule(2, "HQ-{ip.4}", Some(in_range)),
         ];
-        let mut session = NamingSession::new(rules, registry(&[("hq-9", 1)]));
+        let mut session = NamingSession::new(Uuid::nil(), rules, registry(&[("hq-9", 1)]));
         let taken = session.name(&facts("10.0.0.9"), None, "");
         assert_eq!(taken.outcome, NamingOutcome::NameTaken);
         assert_eq!(taken.taken_name.as_deref(), Some("hq-9"));
@@ -1183,7 +1188,7 @@ mod tests {
             old_rule.vendor_pattern = vendor.to_string();
             [rule(1, "{vendor}-{nn}", Some(by_vendor)), old_rule].map(|rule| {
                 let mut context = NamingContext {
-                    session: NamingSession::new(vec![rule], NameRegistry::default()),
+                    session: NamingSession::new(Uuid::nil(), vec![rule], NameRegistry::default()),
                     sites: HashMap::new(),
                     site_rules: Vec::new(),
                 };

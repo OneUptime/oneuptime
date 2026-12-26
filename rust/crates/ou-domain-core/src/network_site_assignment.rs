@@ -6,6 +6,7 @@ use crate::network_rule_matching::{
     criteria_matches, hostname_matches_wildcard, RuleCriteriaFilter, RuleCriteriaOperator,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -104,9 +105,13 @@ impl SiteRule {
     }
 }
 
-/// The site of the first rule about the device: `rules` come in the order they win in.
+/// The site of the first rule about the device: `rules` come in the order they win in. Their
+/// patterns are checked in the time that they share ([`RuleEvaluation`]), and none is left out after
+/// it: which names one is about is asked of its wildcards, which take none of that time.
 pub fn pick_site(rules: &[SiteRule], target: &SiteTarget<'_>) -> Option<Uuid> {
-    rules.iter().find(|rule| rule.matches(target))?.site_id
+    RuleEvaluation::of("NetworkSiteAssignmentRule", None)
+        .work(|| rules.iter().find(|rule| rule.matches(target)))?
+        .site_id
 }
 
 /// The project's rules, the highest priority first, the oldest of two alike.

@@ -656,7 +656,7 @@ impl AutoImporter<'_> {
         for host in scan.hosts.iter().filter(|host| has_usable_address(host)) {
             result.hosts_evaluated += 1;
             let facts = DiscoveredHostFacts::of(&Value::Object(host.clone()));
-            let matched = match evaluate_auto_import_host(&candidates, &facts) {
+            let matched = match evaluate_auto_import_host(scan.project_id, &candidates, &facts) {
                 AutoImportHostEvaluation::Excluded(_) => {
                     result.hosts_excluded += 1;
                     continue;

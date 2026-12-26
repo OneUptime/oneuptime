@@ -16,9 +16,10 @@
 //! so "Monitor type is Website" never held there (#15374).
 
 use super::model::{RecordKind, Rule};
-use crate::rules::{columns_match, is_of_monitor_type, texts_meet, wanted_monitor_type};
+use crate::rules::{all, any, columns_match, is_of_monitor_type, texts_meet, wanted_monitor_type};
 use crate::state::DomainError;
 use ou_model_hooks::rule_criteria::validation_error;
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -439,54 +440,56 @@ fn any_of(rule: &[String], record: &[String]) -> bool {
 }
 
 /// Whether a rule's columns match the record (`doesIncidentMatchLegacyRule`,
-/// `doesAlertMatchLegacyRule`).
-pub fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> bool {
+/// `doesAlertMatchLegacyRule`); `None` when a pattern without an answer leaves it open.
+fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> Option<bool> {
     if !columns.monitors.is_empty() && !columns.monitors.contains(&record.monitor.id) {
-        return false;
+        return Some(false);
     }
     if !columns.severities.is_empty()
         && (record.severity_id.is_empty()
             || !columns.severities.iter().any(|id| id == record.severity_id))
     {
-        return false;
+        return Some(false);
     }
     if !columns.labels.is_empty() && !any_of(&columns.labels, record.label_ids) {
-        return false;
+        return Some(false);
     }
     let monitor_type = wanted_monitor_type(columns.monitor_type.as_deref());
     let has_monitor_criteria = !columns.monitor_labels.is_empty()
         || set(&columns.monitor_name_pattern).is_some()
         || set(&columns.monitor_description_pattern).is_some()
         || monitor_type.is_some();
+    let mut its_texts_match = Some(true);
     if has_monitor_criteria {
         let monitor = record.monitor;
         if monitor.id.is_empty() {
-            return false;
+            return Some(false);
         }
         // An alert grouping rule's monitor type, as its engine compares it.
         if monitor_type.is_some_and(|wanted| !is_of_monitor_type(&monitor.monitor_type, wanted)) {
-            return false;
+            return Some(false);
         }
         if !columns.monitor_labels.is_empty()
             && !any_of(&columns.monitor_labels, &monitor.label_ids)
         {
-            return false;
+            return Some(false);
         }
-        let its_texts_match = columns_match([
+        its_texts_match = columns_match([
             (&monitor.name, set(&columns.monitor_name_pattern)),
             (
                 &monitor.description,
                 set(&columns.monitor_description_pattern),
             ),
         ]);
-        if its_texts_match != Some(true) {
-            return false;
+        if its_texts_match == Some(false) {
+            return Some(false);
         }
     }
-    columns_match([
+    let texts_match = columns_match([
         (record.title, set(&columns.title_pattern)),
         (record.description, set(&columns.description_pattern)),
-    ]) == Some(true)
+    ]);
+    all([its_texts_match, texts_match])
 }
 
 /// What a condition asks: the ids of one column of a rule (`cloneRuleForFilter`), or a text of the
@@ -626,8 +629,9 @@ fn monitor_type_condition<'v>(
 /// Whether one condition holds of the record (`matchesLegacyFilter`): one on what the record
 /// holds that no column does - who owns an alert - asked of the record; one on a column the
 /// rules do not have never holds; a list asked by a rule with its values, all of them or each
-/// alone; a text by a rule with the pattern it stands for, turned round for a negated one.
-fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -> bool {
+/// alone; a text by a rule with the pattern it stands for, turned round for a negated one - `None`
+/// when that gave no answer.
+fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -> Option<bool> {
     let field = filter
         .get("field")
         .and_then(Value::as_str)
@@ -636,17 +640,17 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
     if let (RecordKind::Alert, ALERT_OWNERS_FIELD, Some(owner_ids)) =
         (kind, field, record.owner_ids)
     {
-        return matches_owner_condition(operator, value, owner_ids);
+        return Some(matches_owner_condition(operator, value, owner_ids));
     }
     let Some(column) = column_of(kind, field) else {
-        return false;
+        return Some(false);
     };
     // A list set on a text column is no pattern a text matches.
     let with_ids = |ids: Vec<String>| match &column {
         Column::Ids(get) => {
             let mut columns = RuleColumns::default();
             *get(&mut columns) = ids;
-            matches_columns(&columns, record)
+            matches_columns(&columns, record) == Some(true)
         }
         Column::Text(_) => false,
     };
@@ -661,28 +665,33 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
                     .unwrap_or_else(|| id.to_string())
             })
             .collect();
-        return match operator {
+        return Some(match operator {
             "HasAnyOf" => !values.is_empty() && with_ids(values),
             "HasAllOf" => values.into_iter().all(|id| with_ids(vec![id])),
             _ => !values.into_iter().any(|id| with_ids(vec![id])),
-        };
+        });
     }
     let Column::Text(text_of) = column else {
         // A text asked of a list column: the list is the pattern itself, which no id is.
-        return false;
+        return Some(false);
     };
-    texts_meet(operator, text_of(record).as_slice(), value) == Some(true)
+    texts_meet(operator, text_of(record).as_slice(), value)
 }
 
 /// Whether a rule matches the record (`doesIncidentMatchRule`, `doesAlertMatchRule`): by its
 /// conditions when it has any - valid ones, all or any of them as it says, every record when
 /// they are an empty list - else by its columns.
 pub fn rule_matches(rule: &RecordRule, record: &DraftRecord<'_>) -> bool {
+    ask_rule(rule, record) == Some(true)
+}
+
+/// [`rule_matches`], `None` for a rule that may match: one of its patterns gave no answer.
+pub(super) fn ask_rule(rule: &RecordRule, record: &DraftRecord<'_>) -> Option<bool> {
     let Some(criteria) = rule.criteria.as_ref() else {
         return matches_columns(&rule.columns, record);
     };
     if validation_error(criteria).is_some() {
-        return false;
+        return Some(false);
     }
     let filters = criteria
         .get("filters")
@@ -690,27 +699,36 @@ pub fn rule_matches(rule: &RecordRule, record: &DraftRecord<'_>) -> bool {
         .map(Vec::as_slice)
         .unwrap_or_default();
     if filters.is_empty() {
-        return true;
+        return Some(true);
     }
-    let all = criteria.get("filterCondition").and_then(Value::as_str) == Some("All");
-    for filter in filters {
-        let holds = match monitor_type_condition(rule, filter) {
+    let holds = filters
+        .iter()
+        .map(|filter| match monitor_type_condition(rule, filter) {
             Some((operator, value)) => {
                 let monitor_types: Vec<&str> = if record.monitor.id.is_empty() {
                     Vec::new()
                 } else {
                     vec![record.monitor.monitor_type.as_str()]
                 };
-                texts_meet(operator, &monitor_types, value) == Some(true)
+                texts_meet(operator, &monitor_types, value)
             }
             None => condition_holds(record.kind, filter, record),
-        };
-        // One that fails "all of them", or holds for "any of them", decides.
-        if holds != all {
-            return holds;
-        }
+        });
+    if criteria.get("filterCondition").and_then(Value::as_str) == Some("All") {
+        all(holds)
+    } else {
+        any(holds)
     }
-    all
+}
+
+/// One evaluation of rules of one kind at a record, or its episode, that nobody has opened yet. It
+/// has the time that the rules have once it is opened, and leaves out the same ones.
+pub(super) fn previewed(kind: RecordKind) -> RuleEvaluation<'static> {
+    let rules = match kind {
+        RecordKind::Incident => "a kind of incident rules, in a preview",
+        RecordKind::Alert => "a kind of alert rules, in a preview",
+    };
+    RuleEvaluation::of(rules, None)
 }
 
 /// The on-call rules that match the record and page a policy, in the order they were read
@@ -719,9 +737,11 @@ pub fn matching_on_call_rules<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
 ) -> Vec<&'a RecordRule> {
+    let evaluation = previewed(record.kind);
     rules
         .iter()
-        .filter(|rule| !rule.policy_ids.is_empty() && rule_matches(rule, record))
+        .filter(|rule| !rule.policy_ids.is_empty())
+        .filter(|rule| evaluation.matches(|| rule_matches(rule, record)))
         .collect()
 }
 
@@ -731,7 +751,10 @@ pub fn first_matching_rule<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
 ) -> Option<&'a RecordRule> {
-    rules.iter().find(|rule| rule_matches(rule, record))
+    let evaluation = previewed(record.kind);
+    rules
+        .iter()
+        .find(|rule| evaluation.matches(|| rule_matches(rule, record)))
 }
 
 /// The rules that match the record, in the order they were read (`planRules`).
@@ -739,9 +762,10 @@ pub fn matching_rules<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
 ) -> Vec<&'a RecordRule> {
+    let evaluation = previewed(record.kind);
     rules
         .iter()
-        .filter(|rule| rule_matches(rule, record))
+        .filter(|rule| evaluation.matches(|| rule_matches(rule, record)))
         .collect()
 }
 

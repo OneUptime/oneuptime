@@ -336,18 +336,14 @@ async fn mark_private(
         true,
     )
     .await?;
-    let Some(PrivacyRulePlan {
-        is_private,
-        matched,
-    }) = plan.filter(|plan| !plan.matched.is_empty())
-    else {
+    let Some(PrivacyRulePlan { is_private, by }) = plan.filter(|plan| !plan.by.is_empty()) else {
         return Ok(RuleOutcome::default());
     };
     let applied = RuleOutcome {
         matched: true,
         ..RuleOutcome::default()
     };
-    let Some((table, feed_markdown)) = privacy_rule_record(kind, &matched) else {
+    let Some((table, feed_markdown)) = privacy_rule_record(kind, &by) else {
         return Ok(applied);
     };
     let Some(descriptor) = find_table(table).filter(|_| !is_private) else {

@@ -508,8 +508,8 @@ async fn decide_fix_work(
     rules: &[PgRow],
     category_of: &HashMap<String, String>,
 ) -> Result<Option<(WorkDecision, String)>, sqlx::Error> {
-    let matching = if rules.is_empty() {
-        Vec::new()
+    let rules = if rules.is_empty() {
+        Some(RulesRead::default())
     } else {
         let facts = read_rule_subject(
             pool,
@@ -529,15 +529,12 @@ async fn decide_fix_work(
             category_of,
         )
         .await?;
-        match_rules(rules, &facts)
+        match_rules(project_id, rules, &facts)
     };
     let plan = decide_work(
         true,
         true,
-        Some(RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching,
-        }),
+        rules,
         (!service.issue_severity.is_empty()).then_some(service.issue_severity.as_str()),
     );
     if plan.skip.is_some() {

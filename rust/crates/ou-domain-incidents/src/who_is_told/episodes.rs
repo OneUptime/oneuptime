@@ -7,7 +7,7 @@
 
 use super::model::{RecordKind, Rule};
 use super::owners::{owner_rule_additions, OwnerRuleAdditions};
-use super::record_rules::RecordRule;
+use super::record_rules::{previewed, RecordRule};
 use crate::grouping::{EpisodeTemplates, EpisodeTexts, NamedAfter};
 use crate::rules::{columns_match, texts_meet};
 use crate::state::{DomainError, EpisodeKind};
@@ -371,8 +371,9 @@ pub fn add_rule_labels(
         .collect();
     let mut added: Vec<String> = Vec::new();
     let mut adding: Vec<Rule> = Vec::new();
+    let evaluation = previewed(kind);
     for rule in label_rules {
-        if !episode_rule_matches(kind, rule, episode) {
+        if !evaluation.matches(|| episode_rule_matches(kind, rule, episode)) {
             continue;
         }
         let mut lacked = rule
@@ -400,10 +401,11 @@ pub fn matching_episode_rules<'a>(
     episode: &PlannedEpisode,
     on_call_rules: &'a [EpisodeRule],
 ) -> Vec<&'a EpisodeRule> {
+    let evaluation = previewed(kind);
     on_call_rules
         .iter()
         .filter(|rule| !rule.policy_ids.is_empty())
-        .filter(|rule| episode_rule_matches(kind, rule, episode))
+        .filter(|rule| evaluation.matches(|| episode_rule_matches(kind, rule, episode)))
         .collect()
 }
 
@@ -415,9 +417,10 @@ pub fn episode_owner_additions(
     episode: &PlannedEpisode,
     owner_rules: &[EpisodeRule],
 ) -> OwnerRuleAdditions {
+    let evaluation = previewed(kind);
     let matched: Vec<RecordRule> = owner_rules
         .iter()
-        .filter(|rule| episode_rule_matches(kind, rule, episode))
+        .filter(|rule| evaluation.matches(|| episode_rule_matches(kind, rule, episode)))
         .map(|rule| RecordRule {
             id: rule.id.clone(),
             name: rule.name.clone(),

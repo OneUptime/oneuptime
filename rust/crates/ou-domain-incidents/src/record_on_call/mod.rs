@@ -54,6 +54,7 @@ use ou_ai::ai_rules::RuleEntity;
 use ou_ai::{ai_hold_time, FirstResponder};
 use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::{PgService, StepsLeft};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use ou_runtime::app_metrics::notification::{count_policy_start_failure, TriggerType};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -534,8 +535,11 @@ async fn collect_policies_for_record(
     occasion: Occasion<'_>,
 ) -> Result<CollectedRecordPolicies, DomainError> {
     let mut matched_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
-    matched_rules
-        .retain(|rule| !rule.policy_ids.is_empty() && rule_matches_record(rule, ctx.snapshot));
+    let evaluation = RuleEvaluation::of(ctx.spec.rule_table, Some(ctx.project_id));
+    matched_rules.retain(|rule| {
+        !rule.policy_ids.is_empty()
+            && evaluation.matches(|| rule_matches_record(rule, ctx.snapshot))
+    });
 
     // 1. The record's own policies.
     let direct_policies = direct_policies_of_record(ctx, occasion, &matched_rules).await?;
@@ -1288,6 +1292,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
     // Policies whose matching rules page right now (`getPoliciesPagingNow`), along with those
     // rules' names in rule evaluation order.
     let mut paging_now: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let evaluation = RuleEvaluation::of(spec.rule_table, Some(project_id));
     for rule in &loaded_rules {
         if rule.policy_ids.is_empty() {
             continue;
@@ -1303,7 +1308,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
         if hold.is_some() {
             continue;
         }
-        if !rule_matches_record(rule, &snapshot) {
+        if !evaluation.matches(|| rule_matches_record(rule, &snapshot)) {
             continue;
         }
         for &pid in &rule.policy_ids {
@@ -1437,12 +1442,13 @@ async fn run_rules_on_change(
     let mut observer_seen: HashSet<Uuid> = HashSet::new();
     let mut observer_ids: Vec<Uuid> = Vec::new();
     let mut holds = PolicyHolds::default();
+    let evaluation = RuleEvaluation::of(spec.rule_table, Some(project_id));
 
     for rule in rules {
         if rule.policy_ids.is_empty() {
             continue;
         }
-        if !rule_matches_record(rule, &snapshot) {
+        if !evaluation.matches(|| rule_matches_record(rule, &snapshot)) {
             continue;
         }
         matched.push(rule);
@@ -1634,8 +1640,9 @@ pub async fn release_ai_holds_on_record_change(
         //    its held policies.
         let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
         let mut ai_matching_policies: HashSet<Uuid> = HashSet::new();
+        let evaluation = RuleEvaluation::of(spec.rule_table, Some(project_id));
         for rule in &loaded_rules {
-            if rule.is_after_ai() && rule_matches_record(rule, &snapshot) {
+            if rule.is_after_ai() && evaluation.matches(|| rule_matches_record(rule, &snapshot)) {
                 ai_matching_policies.extend(rule.policy_ids.iter().copied());
             }
         }

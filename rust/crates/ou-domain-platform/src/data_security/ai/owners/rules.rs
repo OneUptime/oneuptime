@@ -33,6 +33,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::{js_trim, utf16_prefix};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::resource_rules::{matches_rule, ruled_resource};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -369,6 +370,7 @@ pub async fn stores_matching_rule(
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
     .await?;
+    let evaluation = RuleEvaluation::of("a data store rule, in a preview", Some(project_id));
     Ok(stores
         .into_iter()
         .filter(|(_, name, description, tags)| {
@@ -382,7 +384,7 @@ pub async fn stores_matching_rule(
             if let Some(tags) = tags {
                 resource.insert("cloudTags".to_string(), tags.clone());
             }
-            matches_rule(kind, &rule, &resource)
+            evaluation.matches(|| matches_rule(kind, &rule, &resource))
         })
         .map(|(id, name, _, _)| (id, name.unwrap_or_default()))
         .collect())

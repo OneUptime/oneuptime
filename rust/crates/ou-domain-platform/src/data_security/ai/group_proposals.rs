@@ -192,8 +192,8 @@ async fn decide_fix_work(
     category_of: &HashMap<String, String>,
 ) -> Option<WorkDecision> {
     let rules = rules?;
-    let matching = if rules.is_empty() {
-        Vec::new()
+    let rules = if rules.is_empty() {
+        Some(RulesRead::default())
     } else {
         let rule_issue = read_rule_subject(
             pool,
@@ -214,17 +214,9 @@ async fn decide_fix_work(
         )
         .await
         .ok()?;
-        match_rules(rules, &rule_issue)
+        match_rules(project_id, rules, &rule_issue)
     };
-    let plan = decide_work(
-        true,
-        true,
-        Some(RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching,
-        }),
-        Some(&member.severity),
-    );
+    let plan = decide_work(true, true, rules, Some(&member.severity));
     if plan.skip.is_some() {
         None
     } else {

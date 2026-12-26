@@ -430,9 +430,10 @@ async fn plan_owner_rules(
     let mut inherit_notify: Option<bool> = None;
     let mut inherited_sources = [false; 6];
     let mut matched: Vec<(&OwnerRuleRow, Vec<Uuid>)> = Vec::new();
+    let evaluation = RuleEvaluation::of(spec.rule_table, Some(subject.project_id));
 
     for rule in rules {
-        if !matches_rule(&rule.filter, subject) {
+        if !evaluation.matches(|| matches_rule(&rule.filter, subject)) {
             continue;
         }
         plan.any_rule_matched = true;
@@ -915,6 +916,7 @@ pub async fn apply_runbook_rules(
 
     let mut runbooks_to_start: Vec<Uuid> = Vec::new();
     let mut seen_runbooks: HashSet<Uuid> = HashSet::new();
+    let evaluation = RuleEvaluation::of("RunbookRule", Some(project_id));
 
     for row in rows {
         let rule_id: Uuid = row
@@ -959,7 +961,7 @@ pub async fn apply_runbook_rules(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if !matches_rule(&filter, &subject) {
+        if !evaluation.matches(|| matches_rule(&filter, &subject)) {
             continue;
         }
         for &rb_id in rb_ids {
