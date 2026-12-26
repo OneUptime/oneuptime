@@ -2455,6 +2455,7 @@ async fn wave_i_account_mailer_colors_mailgun_sip_bot_posts_teams_matrix_and_man
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             })
             .await;
     }

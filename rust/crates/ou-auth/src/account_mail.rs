@@ -170,6 +170,8 @@ pub struct ExtendedAccountMail {
     pub sso_projects: Vec<SsoSignInProjectLink>,
     /// Whether the user belongs to more SSO projects than the 20-project cap.
     pub has_more_sso_projects: bool,
+    /// The language its person reads, for an email that is written in it.
+    pub language: Option<String>,
 }
 
 impl std::fmt::Debug for ExtendedAccountMail {
@@ -186,6 +188,7 @@ impl std::fmt::Debug for ExtendedAccountMail {
             .field("status_page_delivery", &self.status_page_delivery)
             .field("sso_projects_count", &self.sso_projects.len())
             .field("has_more_sso_projects", &self.has_more_sso_projects)
+            .field("language", &self.language)
             .finish()
     }
 }
@@ -591,6 +594,7 @@ mod tests {
             status_page_delivery: None,
             sso_projects: vec![],
             has_more_sso_projects: false,
+            language: None,
         };
         let debug_text = format!("{ext:?}");
         assert!(!debug_text.contains("secret.example"), "{debug_text}");
