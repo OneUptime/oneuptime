@@ -12,7 +12,7 @@
 //! (`currentActiveAlertId`): whoever opens it opens the same one, and only once.
 
 use super::{db, ProjectStatus, SiteForRollup, SiteRollupWriter};
-use crate::cloud_budgets::alerts::{alert_states, try_resolve_alert};
+use crate::cloud_budgets::alerts::{is_open, try_resolve_alert};
 use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::reads_with_delete::ReadsWithDelete;
@@ -374,25 +374,6 @@ async fn has_been_opened(pool: &PgPool, alert_id: Uuid) -> Result<bool, DbError>
         .fetch_one(pool)
         .await
         .map_err(db)
-}
-
-/// Whether the alert is there and not resolved.
-async fn is_open(pool: &PgPool, project_id: Uuid, alert_id: Uuid) -> Result<bool, DbError> {
-    let state: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(alert_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db)?;
-    Ok(match state {
-        None => false,
-        Some(None) => true,
-        Some(Some(state)) => alert_states(pool, project_id)
-            .await?
-            .unresolved
-            .contains(&state),
-    })
 }
 
 /// Has the site name no alert any more, as none is opened for it.

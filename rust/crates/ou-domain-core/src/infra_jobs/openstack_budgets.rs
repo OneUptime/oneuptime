@@ -15,7 +15,7 @@
 //! `OpenStackScopedRules`).
 
 use crate::cloud_budgets::alerts::{
-    create_alert, open_alert, resolve_alert, severity_id, NewAlert,
+    create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert,
 };
 use crate::cloud_budgets::decide::{decide, AlertKind, AlertState, DecideInput, Spend};
 use crate::cloud_budgets::words::{format_amount as format_currency_amount, to_fixed};
@@ -303,18 +303,11 @@ async fn evaluate(
         window_key: &month,
     });
 
-    for alert_id in &decision.resolve_alert_ids {
-        if let Ok(alert_id) = Uuid::parse_str(alert_id) {
-            resolve_alert(
-                deps,
-                budget.project_id,
-                alert_id,
-                MONTH_OVER,
-                "OpenStack budget",
-            )
-            .await;
-        }
-    }
+    let over: Vec<OverAlert> = decision
+        .resolve_alert_ids
+        .iter()
+        .filter_map(|alert_id| OverAlert::named(budget.project_id, alert_id, MONTH_OVER))
+        .collect();
 
     let scope = budget_scope(
         budget.open_stack_project_id.as_deref(),
@@ -323,10 +316,8 @@ async fn evaluate(
     );
     for kind in decision.raise.clone() {
         let fingerprint = budget_fingerprint(&budget.id.to_string(), &decision.state.month, &kind);
-        if open_alert(&deps.pool, budget.project_id, &fingerprint)
-            .await?
-            .is_some()
-        {
+        if let Some(open) = keep_open(&deps.pool, budget.project_id, &fingerprint).await? {
+            decision.state.alert_ids.push(open.to_string());
             continue;
         }
         let Some(severity_id) =
@@ -413,7 +404,7 @@ async fn evaluate(
         }
     }
 
-    sqlx::query(
+    let write = sqlx::query(
         r#"UPDATE "OpenStackBudget"
            SET "spentThisMonth" = $2::float8::numeric,
                "projectedThisMonth" = $3::float8::numeric,
@@ -427,11 +418,10 @@ async fn evaluate(
     .bind(is_known.then_some(as_spend.spent))
     .bind(is_known.then_some(as_spend.projected))
     .bind(is_known.then_some(now))
-    .bind(decision.state.to_json())
-    .execute(&deps.pool)
-    .await
-    .map_err(|error| DbError::Database(error.to_string()))?;
-    Ok(())
+    .bind(decision.state.to_json());
+    write_and_resolve(deps, write, &over)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))
 }
 
 #[cfg(test)]
