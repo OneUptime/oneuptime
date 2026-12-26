@@ -625,33 +625,61 @@ impl TwilioClient {
         voicemail_callback_url: Option<&str>,
     ) -> Result<String, TelephonyError> {
         let attempts = build_speech_attempts(language, preferred_voice, record_number_prefixes);
-        let mut last_err: Option<TelephonyError> = None;
-        for (idx, attempt) in attempts.iter().enumerate() {
-            let twiml = build_twiml_for_call_with_speech(steps, attempt);
-            match self
+        let ways = attempts.into_iter().map(|speech| ((), steps, speech));
+        let ways = ways.collect();
+        self.call_in_a_way_it_takes(to, ways, status_callback_url, voicemail_callback_url)
+            .await
+            .map(|(sid, ())| sid)
+    }
+
+    /// Places `call` in the first of its ways that Twilio takes ([`SpokenCall::otherwise`]): the
+    /// call's ID, and how it is said.
+    pub async fn place<'a>(
+        &self,
+        to: &str,
+        call: &'a SpokenCall,
+        status_callback_url: Option<&str>,
+        voicemail_callback_url: Option<&str>,
+    ) -> Result<(String, &'a SpokenCall), TelephonyError> {
+        let ways = call
+            .each_way()
+            .map(|(said, speech)| (said, said.steps.as_slice(), speech))
+            .collect();
+        self.call_in_a_way_it_takes(to, ways, status_callback_url, voicemail_callback_url)
+            .await
+    }
+
+    /// Asks for a call in one of `ways` after another until Twilio takes one, and answers its ID
+    /// and which way that is. Twilio may refuse a voice, or how a text is marked for it.
+    async fn call_in_a_way_it_takes<W>(
+        &self,
+        to: &str,
+        ways: Vec<(W, &[TwimlStep], CallSpeechOptions)>,
+        status_callback_url: Option<&str>,
+        voicemail_callback_url: Option<&str>,
+    ) -> Result<(String, W), TelephonyError> {
+        let mut ways = ways.into_iter().peekable();
+        while let Some((way, steps, speech)) = ways.next() {
+            let twiml = build_twiml_for_call_with_speech(steps, &speech);
+            let placed = self
                 .post_call_twiml(to, twiml, status_callback_url, voicemail_callback_url)
-                .await
-            {
-                Ok(sid) => return Ok(sid),
-                Err(err) => {
-                    let has_more = idx + 1 < attempts.len();
-                    if has_more && is_twilio_twiml_or_voice_error(&err) {
-                        tracing::warn!(
-                            voice = ?attempt.voice,
-                            ssml = attempt.is_ssml_allowed,
-                            error = %err,
-                            "Twilio rejected call TwiML/voice; falling back to simpler speech attempt"
-                        );
-                        last_err = Some(err);
-                        continue;
-                    }
-                    return Err(err);
+                .await;
+            match placed {
+                Ok(sid) => return Ok((sid, way)),
+                Err(error) if ways.peek().is_some() && is_twilio_twiml_or_voice_error(&error) => {
+                    tracing::warn!(
+                        voice = ?speech.voice,
+                        ssml = speech.is_ssml_allowed,
+                        %error,
+                        "Twilio did not take a call with this voice, and is asked for it in another way"
+                    );
                 }
+                Err(error) => return Err(error),
             }
         }
-        Err(last_err.unwrap_or_else(|| {
-            TelephonyError::Validation("No call speech attempts available.".to_owned())
-        }))
+        Err(TelephonyError::Validation(
+            "No call speech attempts available.".to_owned(),
+        ))
     }
 
     /// Places a Twilio voice call as Node's `CallService.makeCall` places it: its

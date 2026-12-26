@@ -50,6 +50,18 @@ pub enum TwimlStep {
         /// Optional fallback message spoken if no digits are pressed.
         no_input_message: Option<String>,
     },
+    /// A question that one key answers, which is listened for from the call's first word on. After
+    /// a pause the sentences that matter most are said again, and the question with them.
+    SayAndAsk {
+        sentences: Vec<CallSentence>,
+        question: String,
+        /// Where the key is brought to.
+        action_url: String,
+        /// Seconds to wait for a key after the last word (`0` for the default `5`, at most `60`).
+        timeout_seconds: u32,
+        /// Said when no key was pressed.
+        no_input_message: String,
+    },
     /// Forward call to phone number (`<Dial><Number>`).
     Dial {
         /// Target E.164 phone number.
@@ -59,6 +71,30 @@ pub enum TwimlStep {
     },
     /// Terminate call (`<Hangup/>`).
     Hangup,
+}
+
+/// One sentence of a call that asks for a key ([`TwimlStep::SayAndAsk`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSentence {
+    pub text: String,
+    /// The number of a record in it (`"INC-42"`), whose letters are spelled.
+    #[serde(default)]
+    pub record_number: Option<String>,
+    /// Said once the question was asked for the first time, else before it.
+    #[serde(default)]
+    pub is_after_question: bool,
+    /// Said again before the question is asked again.
+    #[serde(default)]
+    pub is_repeated: bool,
+}
+
+impl CallSentence {
+    /// All `sentences` in one text.
+    pub fn in_one_text(sentences: &[Self]) -> String {
+        let texts = sentences.iter().map(|sentence| sentence.text.trim());
+        let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
+        texts.join(" ")
+    }
 }
 
 /// Pause between spoken verification code characters (`CALL_CODE_PAUSE`).
@@ -975,6 +1011,16 @@ pub(super) fn prompt_timeout_seconds(timeout_seconds: u32) -> u32 {
     }
 }
 
+/// The start of a `<Gather>` that brings `num_digits` keys to `action_url`.
+fn gather_open(num_digits: u32, timeout_seconds: u32, action_url: &str) -> String {
+    format!(
+        r#"<Gather input="dtmf" numDigits="{}" timeout="{}" action="{}" method="POST" finishOnKey="{CALL_KEYPAD_FINISH_ON_KEY}">"#,
+        num_digits.max(1),
+        prompt_timeout_seconds(timeout_seconds),
+        escape_twiml_attribute(action_url)
+    )
+}
+
 /// Renders `steps` to TwiML with each spoken text as `say` returns it. `say` is handed
 /// every text that has words, in characters TwiML carries and in document order; a
 /// text without words is no `<Say>` at all (Node `CallTwimlSpeech.ts` `sayInto`).
@@ -1035,12 +1081,7 @@ fn render_twiml_with_speech(
                 intro_message,
                 no_input_message,
             } => {
-                out.push_str(&format!(
-                    r#"<Gather input="dtmf" numDigits="{}" timeout="{}" action="{}" method="POST" finishOnKey="{CALL_KEYPAD_FINISH_ON_KEY}">"#,
-                    (*num_digits).max(1),
-                    prompt_timeout_seconds(*timeout_seconds),
-                    escape_twiml_attribute(action_url)
-                ));
+                out.push_str(&gather_open(*num_digits, *timeout_seconds, action_url));
                 say_into(&mut out, intro_message, None, None);
                 out.push_str("</Gather>");
                 say_into(
@@ -1049,6 +1090,36 @@ fn render_twiml_with_speech(
                     None,
                     None,
                 );
+            }
+            TwimlStep::SayAndAsk {
+                sentences,
+                question,
+                action_url,
+                timeout_seconds,
+                no_input_message,
+            } => {
+                out.push_str(&gather_open(1, *timeout_seconds, action_url));
+                let those = |are_said: fn(&CallSentence) -> bool| {
+                    let said = sentences.iter().filter(move |sentence| are_said(sentence));
+                    said.map(|sentence| (&sentence.text, sentence.record_number.as_deref()))
+                };
+                let first = those(|sentence| !sentence.is_after_question)
+                    .chain([(question, None)])
+                    .chain(those(|sentence| sentence.is_after_question));
+                for (text, record_number) in first {
+                    say_into(&mut out, text, record_number, None);
+                }
+                for _ in 0..PROMPT_REPEATS {
+                    out.push_str(&format!(
+                        r#"<Pause length="{PROMPT_REPEAT_PAUSE_SECONDS}"/>"#
+                    ));
+                    let again = those(|sentence| sentence.is_repeated).chain([(question, None)]);
+                    for (text, record_number) in again {
+                        say_into(&mut out, text, record_number, None);
+                    }
+                }
+                out.push_str("</Gather>");
+                say_into(&mut out, no_input_message, None, None);
             }
             TwimlStep::Dial {
                 phone_number,
