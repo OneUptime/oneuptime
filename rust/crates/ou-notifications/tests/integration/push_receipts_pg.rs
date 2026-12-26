@@ -73,7 +73,11 @@ async fn receipts(
     let receipts: Map<String, Value> = ended
         .map(|push| {
             let receipt = match refused.get(&push) {
-                Some(why) => json!({ "status": "error", "details": { "error": why } }),
+                Some(why) => json!({
+                    "status": "error",
+                    "message": format!("\"{}\" was not reached.", phone(&push)),
+                    "details": { "error": why },
+                }),
                 None => json!({ "status": "ok" }),
             };
             (push, receipt)
@@ -276,6 +280,15 @@ impl Server {
             .await?)
     }
 
+    /// What the log of a push, or its page, says of its status in words.
+    async fn words_on(&self, table: &str, row: Uuid) -> Result<Option<String>, BoxError> {
+        let query = format!(r#"SELECT "statusMessage" FROM "{table}" WHERE "_id" = $1"#);
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(row)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     async fn still_receives(&self, push: &str) -> Result<bool, BoxError> {
         let query = r#"SELECT "isVerified" FROM "UserPush" WHERE "deviceToken" = $1"#;
         let query = sqlx::query_scalar(query).bind(phone(push));
@@ -451,8 +464,8 @@ async fn a_cache_that_does_not_answer_keeps_the_pushes_noted_before() -> TestRes
     Ok(())
 }
 
-/// The phone of a page has no app any more: its receipt is read until both the push's log and the
-/// page say so, and it is counted once.
+/// The phone of a page has no app any more: its receipt is read until the phone is marked and both
+/// the push's log and the page say so, and it is counted once.
 #[tokio::test]
 async fn a_receipt_is_read_again_until_it_is_written_down() -> TestResult {
     let Some((_database, server)) = Server::new().await? else {
@@ -472,7 +485,7 @@ async fn a_receipt_is_read_again_until_it_is_written_down() -> TestResult {
         )
         .await?;
     let sent_at = Utc::now();
-    let tables = ["PushNotificationLog", "UserOnCallLogTimeline"];
+    let tables = ["UserPush", "PushNotificationLog", "UserOnCallLogTimeline"];
     for (run, table) in tables.into_iter().enumerate() {
         let push = format!("push-{run}");
         relay
@@ -518,9 +531,9 @@ async fn a_receipt_is_read_again_until_it_is_written_down() -> TestResult {
     let Some(ledger) = ledger else {
         return Ok(());
     };
-    let read = ledger.counted(2).await?;
+    let read = ledger.counted(3).await?;
     let counted: u64 = counted_fields(&read).iter().map(|(_, count)| count).sum();
-    assert_eq!(counted, 2, "{:?}", counted_fields(&read));
+    assert_eq!(counted, 3, "{:?}", counted_fields(&read));
     Ok(())
 }
 
@@ -577,6 +590,12 @@ async fn what_became_of_each_push_is_written_down() -> TestResult {
     let sent_at = now - Duration::minutes(20);
     let delivered = paged(&server, &relay, "delivered", sent_at).await?;
     let gone = paged(&server, &relay, "gone", sent_at).await?;
+    // Another push to this phone has said so before.
+    let known_as_gone = paged(&server, &relay, "known-as-gone", sent_at).await?;
+    sqlx::query(r#"UPDATE "UserPush" SET "isVerified" = FALSE WHERE "deviceToken" = $1"#)
+        .bind(phone("known-as-gone"))
+        .execute(&server.pool)
+        .await?;
     let badly_signed = paged(&server, &relay, "badly-signed", sent_at).await?;
     // Its phone was registered again after the push went out.
     let is_back = paged(&server, &relay, "is-back", sent_at).await?;
@@ -588,16 +607,33 @@ async fn what_became_of_each_push_is_written_down() -> TestResult {
     {
         let mut refused = relay.known.refused.lock();
         refused.insert("gone".to_owned(), "DeviceNotRegistered");
+        refused.insert("known-as-gone".to_owned(), "DeviceNotRegistered");
         refused.insert("badly-signed".to_owned(), "InvalidCredentials");
         refused.insert("is-back".to_owned(), "DeviceNotRegistered");
         relay.known.under_way.lock().insert("under-way".to_owned());
     }
-    let logs = [delivered.log, gone.log, badly_signed.log, is_back.log];
-    let pages = [delivered.page, gone.page, badly_signed.page, is_back.page];
+    let is_gone = "Push notification not delivered. Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid. The device is marked as not receiving notifications; open the mobile app on it to register it again.";
+    let written = [
+        (delivered.log, delivered.page, None),
+        (gone.log, gone.page, Some(is_gone)),
+        (known_as_gone.log, known_as_gone.page, Some(is_gone)),
+        // In Expo's words, without the phone's push token.
+        (
+            badly_signed.log,
+            badly_signed.page,
+            Some("Push notification not delivered. Expo could not deliver it to the device (InvalidCredentials): \"[push token]\" was not reached."),
+        ),
+        (
+            is_back.log,
+            is_back.page,
+            Some("Push notification not delivered. Expo said this device was not registered for push notifications when it was sent (DeviceNotRegistered). The mobile app has registered the device again since then, so it still receives notifications."),
+        ),
+    ];
     queue
         .add(&[
             delivered.receipt,
             gone.receipt,
+            known_as_gone.receipt,
             badly_signed.receipt,
             is_back.receipt,
             relay.took("under-way", sent_at)?,
@@ -611,26 +647,35 @@ async fn what_became_of_each_push_is_written_down() -> TestResult {
     assert_eq!(
         read,
         ExpoReceiptSweepSummary {
-            checked: 4,
+            checked: 5,
             delivered: 1,
-            errors: 3,
+            errors: 4,
             devices_unverified: 1,
             again: 1,
         }
     );
-    for ((log, page), (says, on_page)) in logs.into_iter().zip(pages).zip([
-        ("Success", "Sent"),
-        ("Error", "Error"),
-        ("Error", "Error"),
-        ("Error", "Error"),
-    ]) {
+    for (log, page, why) in written {
+        let (says, on_page) = match why {
+            Some(_) => ("Error", "Error"),
+            None => ("Success", "Sent"),
+        };
         assert_eq!(server.log_says(log).await?.as_deref(), Some(says));
-        let page = page_status(&server.pool, page).await?;
-        assert_eq!(page.as_deref(), Some(on_page));
+        let status = page_status(&server.pool, page).await?;
+        assert_eq!(status.as_deref(), Some(on_page));
+        if why.is_some() {
+            for (table, row) in [
+                ("PushNotificationLog", log),
+                ("UserOnCallLogTimeline", page),
+            ] {
+                let words = server.words_on(table, row).await?;
+                assert_eq!(words.as_deref(), why, "{table}");
+            }
+        }
     }
     for (push, receives) in [
         ("delivered", true),
         ("gone", false),
+        ("known-as-gone", false),
         ("badly-signed", true),
         ("is-back", true),
     ] {

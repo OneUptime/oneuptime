@@ -175,6 +175,12 @@ pub(crate) const EXPO_DEVICE_NOT_REGISTERED: &str = "DeviceNotRegistered";
 /// `EXPO_DEVICE_NOT_REGISTERED_EXPLANATION`): the relay's answer for one, too.
 pub(crate) const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
 
+/// What is said of a push to a phone that is gone: what happened, what was done about it, and what
+/// the person does next (Node `EXPO_PUSH_TOKEN_GONE_MESSAGE`).
+pub(crate) fn expo_device_gone_message() -> String {
+    format!("{EXPO_DEVICE_NOT_REGISTERED_EXPLANATION} The device is marked as not receiving notifications; open the mobile app on it to register it again.")
+}
+
 /// Whether a relay's `410` says Expo refused the token as gone (Node
 /// `PushNotificationService.isRelayDeviceNotRegisteredAnswer`): its body names
 /// `DeviceNotRegistered` in `details.error`. A `410` from anything else in the way — a
@@ -221,6 +227,8 @@ pub struct ExpoPushReceipt {
     pub status: String,
     /// Optional error code (e.g. `DeviceNotRegistered`).
     pub error_code: Option<String>,
+    /// Expo's words, without any push token.
+    pub message: Option<String>,
 }
 
 /// What a push token is replaced with where people read about a send (Node
@@ -600,6 +608,7 @@ impl ExpoPushClient {
                     ticket_id,
                     status: text("/status").unwrap_or("error").to_owned(),
                     error_code: text("/details/error").map(str::to_owned),
+                    message: text("/message").map(scrub_expo_push_tokens),
                 });
             }
         }
