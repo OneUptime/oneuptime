@@ -1606,7 +1606,29 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .bind(unv_uid)
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(manual_team)
+    .bind(unv_uid)
+    .execute(&pool)
+    .await?;
     assert_eq!(store.repair_unverified_scim_users().await?, 1);
+    // From then on they can be paged in the project (#18856).
+    let has: (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "UserEmail" WHERE "userId" = $1 AND "projectId" = $2
+                     AND "isVerified" AND email = 'legacy-unv@scim.test'),
+                  (SELECT COUNT(*) FROM "UserNotificationRule"
+                   WHERE "userId" = $1 AND "projectId" = $2)"#,
+    )
+    .bind(unv_uid)
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(has, (1, 10));
     Ok(())
 }
 

@@ -370,13 +370,6 @@ async fn claim_invited_account(
             );
         }
     }
-    if let Err(error) = store.on_email_verified(&claimed.id).await {
-        tracing::error!(
-            user_id = %claimed.id,
-            %error,
-            "Failed to run email-verified hook for claimed account."
-        );
-    }
     Ok(Some(claimed))
 }
 
@@ -1040,7 +1033,6 @@ pub(super) async fn handle_reset_password(
         .await?;
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
-    let _ = state.store.on_email_verified(&user.id).await;
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
     // password was changed, never when an account without one sets its first password.
     if let Some(mail) = told.filter(|_| job.is_none()) {
@@ -1206,7 +1198,6 @@ pub(super) async fn handle_verify_email(
     let read = user.clone();
     user.is_email_verified = true;
     state.store.update_user(&read, &user).await?;
-    let _ = state.store.on_email_verified(&user.id).await;
     state
         .mailer
         .send(AccountMail {

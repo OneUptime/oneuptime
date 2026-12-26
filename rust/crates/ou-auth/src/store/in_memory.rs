@@ -127,6 +127,9 @@ pub(super) fn write_account(
     if read.password_hash != changed.password_hash {
         state.pending_email_changes.remove(&read.id);
     }
+    if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
+        state.email_verified_events.push(read.id.clone());
+    }
     Ok(())
 }
 
@@ -468,7 +471,7 @@ impl InMemoryIdentityStore {
             .and_modify(|s| s.expires_at = expires_at);
     }
 
-    /// Returns user IDs for which `on_email_verified` was invoked, in call order.
+    /// The accounts whose address became verified, in that order.
     pub fn email_verified_events(&self) -> Vec<String> {
         self.inner.read().email_verified_events.clone()
     }

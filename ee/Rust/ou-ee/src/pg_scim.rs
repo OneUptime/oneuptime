@@ -35,7 +35,7 @@ use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::crypto_tokens::{PasswordHash, TokenSigningKey};
-use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
+use ou_auth::member_set_up::verified_address_on;
 use ou_auth::oidc::is_valid_email;
 use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
 use ou_db_pg::grant_ceiling::SsoProviderKind;
@@ -404,7 +404,8 @@ impl PgScimStore {
     }
 
     /// Repairs existing SCIM-provisioned `"User"` rows that were created unverified or without
-    /// a generated password, verifying them and seeding default notification rules (`#14489` #1).
+    /// a generated password: verifies them, and with that sets them up to be paged in the projects
+    /// they are in (`#14489` #1).
     pub async fn repair_unverified_scim_users(&self) -> Result<u64, sqlx::Error> {
         let user_ids: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT DISTINCT u._id
@@ -420,6 +421,7 @@ impl PgScimStore {
             let pw_hash =
                 PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
                     .unwrap_or_default();
+            let mut write = self.pool.begin().await?;
             sqlx::query(
                 r#"UPDATE "User"
                    SET "isEmailVerified" = true,
@@ -432,9 +434,10 @@ impl PgScimStore {
             .bind(uid)
             .bind(&pw_hash)
             .bind(&salt)
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
-            seed_default_notification_settings_for_user_all_projects(&self.pool, uid).await?;
+            verified_address_on(&mut write, uid).await?;
+            write.commit().await?;
             repaired += 1;
         }
         Ok(repaired)

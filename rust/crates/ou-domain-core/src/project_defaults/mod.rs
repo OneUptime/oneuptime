@@ -23,10 +23,13 @@ pub use leave_project::*;
 pub use security_case_ai_stamps::*;
 pub use settings_rules::*;
 
+use crate::set_up_with_record::CreatorSetUp;
 pub(super) use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::Utc;
+use ou_auth::member_set_up::NewMember;
 pub(super) use ou_db_pg::metadata::find_table;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 pub(super) use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PermissionRefreshRelay, PermissionRefresher, PgRow,
     PgService, UpdateBy,
@@ -39,6 +42,7 @@ pub(super) use sha2::{Digest, Sha256};
 pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::net::IpAddr;
+use std::sync::Arc;
 pub(super) use tracing::warn;
 pub(super) use uuid::Uuid;
 
@@ -108,16 +112,26 @@ pub(super) async fn create_row(
     data: Value,
     props: InteractionProps,
 ) -> Result<Option<String>, DbError> {
+    create_row_with(service, table_name, data, props, Vec::new()).await
+}
+
+/// [`create_row`], with `writes` in the transaction that writes the row.
+async fn create_row_with(
+    service: &PgService,
+    table_name: &str,
+    data: Value,
+    props: InteractionProps,
+    writes: Vec<Arc<dyn WritesWithRecord>>,
+) -> Result<Option<String>, DbError> {
     let Some(table) = find_table(table_name) else {
         return Ok(None);
     };
     let Some(map) = data.as_object().cloned() else {
         return Ok(None);
     };
-    let created = service
-        .create_with(table, CreateBy::new(map, props))
-        .await?
-        .record;
+    let mut create_by = CreateBy::new(map, props);
+    create_by.writes = writes;
+    let created = service.create_with(table, create_by).await?.record;
     Ok(created.get("_id").and_then(ou_db_pg::relation_id::read))
 }
 
@@ -564,6 +578,23 @@ pub(super) async fn seed_security_case_statuses(
     Ok(())
 }
 
+fn creator_of(project_id: &str, user_id: &str) -> Option<NewMember> {
+    let id = |text: &str| Uuid::parse_str(text.trim()).ok();
+    Some(NewMember::creator(id(project_id)?, id(user_id)?))
+}
+
+/// Sets up whoever made `project_id`, which has its severities by now, to be paged in it. What
+/// fails here is done by the job that was queued with their membership ([`CreatorSetUp`]).
+pub async fn set_up_creator(service: &PgService, project_id: &str, user_id: &str) {
+    let (Some(pool), Some(creator)) = (service.primary_pool(), creator_of(project_id, user_id))
+    else {
+        return;
+    };
+    if let Err(error) = creator.set_up_creator(pool).await {
+        warn!(%project_id, %user_id, %error, "What the maker of a new project starts with could not be written; a job does it.");
+    }
+}
+
 pub(super) async fn seed_default_teams(
     service: &PgService,
     project_id: &str,
@@ -602,7 +633,9 @@ pub(super) async fn seed_default_teams(
             .await?;
 
             if let Some(uid) = creator_user_id {
-                create_row(
+                let set_up = creator_of(project_id, uid)
+                    .map(|creator| Arc::new(CreatorSetUp(creator)) as Arc<dyn WritesWithRecord>);
+                create_row_with(
                     service,
                     "TeamMember",
                     json!({
@@ -613,6 +646,7 @@ pub(super) async fn seed_default_teams(
                         "invitationAcceptedAt": Utc::now().to_rfc3339(),
                     }),
                     root_no_hooks(),
+                    Vec::from_iter(set_up),
                 )
                 .await?;
             }

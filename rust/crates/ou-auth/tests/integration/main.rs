@@ -16,6 +16,7 @@ mod f5_saml_sign_out;
 mod f5_tokens;
 mod identity_router_e2e;
 mod joined_people_rules_pg;
+mod member_set_up_pg;
 mod oidc_sign_out_check;
 mod pg_store_reads;
 mod pg_store_rows;

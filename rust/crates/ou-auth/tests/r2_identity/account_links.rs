@@ -844,7 +844,7 @@ async fn a_server_that_cannot_send_email_says_so_to_every_address() -> TestResul
 }
 
 /// `#16132`: `/reset-password` emails `PasswordChanged` only when replacing an
-/// existing password, seeds default notification settings via `on_email_verified`
+/// existing password, and sets the owner of a newly verified address up to be paged
 /// on `/reset-password`, magic-link sign-in, and unclaimed registration-token
 /// sign-up, and runs real scrypt timing equalization for no-password magic links.
 async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults() -> TestResult {
@@ -854,7 +854,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .seed_project(PROJECT, vec![TEAM.to_string()], None);
 
     // 1. Account WITH an existing password (unverified): /reset-password sends
-    //    `PasswordChanged` with request origin AND triggers `on_email_verified`.
+    //    `PasswordChanged` with request origin AND sets them up to be paged.
     let mut ada = user("ada@example.com", "Old-Strong-Password-1!")?;
     ada.is_email_verified = false;
     let reset_token_1 = Uuid::new_v4().to_string();
@@ -915,7 +915,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
     }
 
     // 2. Account WITHOUT an existing password setting its first password via
-    //    /reset-password: must NOT send PasswordChanged, and MUST trigger on_email_verified.
+    //    /reset-password: must NOT send PasswordChanged, and MUST set them up.
     let mut first = user("first@example.com", "unused")?;
     first.password_hash = String::new();
     first.password_salt = None;
@@ -953,7 +953,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         assert!(app.store.email_verified_events().contains(&first.id));
     }
 
-    // 3. Magic-link sign-in for an unverified user marks email verified and triggers on_email_verified.
+    // 3. Magic-link sign-in for an unverified user marks email verified and sets them up.
     let mut magic_user = user("magic@example.com", "Magic-User-Pass-77!")?;
     magic_user.is_email_verified = false;
     let magic_token = Uuid::new_v4().to_string();
@@ -1004,7 +1004,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
     assert_eq!(body, message("Email or password does not match."));
 
     // 5. Unclaimed-account sign-up with registrationToken accepts the invitation
-    //    and triggers `on_email_verified`.
+    //    and sets them up.
     let mut invited = user("invited@example.com", "unused")?;
     invited.password_hash = String::new();
     invited.password_salt = None;

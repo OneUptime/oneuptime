@@ -1,5 +1,5 @@
 //! Focused integration tests closing coverage gaps across `ou-auth` (`#16214`):
-//! `IdentityStore` default trait methods, `seed_default_notification_settings_via_service`,
+//! `IdentityStore` default trait methods, `seed_default_notification_settings_for_user`,
 //! `sso_provider_writes` (`SignInsEndedHooks`, `ResourceProviderDefaultsHooks`,
 //! `ProviderTeamGrantHooks`, `SignInRulesAnnounceHooks`), `sso_hooks` live PG guards,
 //! `router/{account,sessions}`, and `pg_store/{mod,sso_private}`.
@@ -11,7 +11,7 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_auth::account_mail::{AccountSecurityEvent, EmailAddressChanger, InMemoryAccountMailer};
 use ou_auth::attribution::SignUpAttribution;
-use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_auth::identity_provider_sign_out::OidcSessionSignIn;
 use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
 use ou_auth::passkeys::{InMemoryChallengeStore, StoredWebAuthnCredential};
@@ -629,7 +629,6 @@ async fn identity_store_default_trait_methods_return_safe_defaults() -> TestResu
         0
     );
     assert!(store.find_oidc_name_claim("oidc-1").await?.is_none());
-    store.on_email_verified("u-1").await?;
     assert!(!store.has_any_membership("u-1").await?);
     assert!(!store.has_any_project_membership("p-1", "u-1").await?);
     assert_eq!(
@@ -661,15 +660,13 @@ async fn identity_store_default_trait_methods_return_safe_defaults() -> TestResu
 }
 
 #[tokio::test]
-async fn pg_seed_default_notification_settings_via_service_is_complete_and_idempotent() -> TestResult
-{
+async fn pg_seed_default_notification_settings_for_user_is_complete_and_idempotent() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
+    let seed = |project: Uuid, user: Uuid| {
+        seed_default_notification_settings_for_user(&pool, project, user)
+    };
 
     let proj_id = Uuid::new_v4();
     sqlx::query(
@@ -680,15 +677,7 @@ async fn pg_seed_default_notification_settings_via_service_is_complete_and_idemp
     .await?;
 
     // Missing user -> 0.
-    assert_eq!(
-        seed_default_notification_settings_via_service(
-            &service,
-            &proj_id.to_string(),
-            &Uuid::new_v4().to_string()
-        )
-        .await?,
-        0
-    );
+    assert_eq!(seed(proj_id, Uuid::new_v4()).await?, 0);
 
     // Unverified user -> 0.
     let unv_id = Uuid::new_v4();
@@ -699,15 +688,7 @@ async fn pg_seed_default_notification_settings_via_service_is_complete_and_idemp
     .bind(unv_id)
     .execute(&pool)
     .await?;
-    assert_eq!(
-        seed_default_notification_settings_via_service(
-            &service,
-            &proj_id.to_string(),
-            &unv_id.to_string()
-        )
-        .await?,
-        0
-    );
+    assert_eq!(seed(proj_id, unv_id).await?, 0);
 
     // Verified user -> seeds UserEmail + 6 UserNotificationRule + 1 ShiftReminder + 55 NotificationSettings.
     let ver_id = Uuid::new_v4();
@@ -718,22 +699,10 @@ async fn pg_seed_default_notification_settings_via_service_is_complete_and_idemp
     .bind(ver_id)
     .execute(&pool)
     .await?;
-    let first = seed_default_notification_settings_via_service(
-        &service,
-        &proj_id.to_string(),
-        &ver_id.to_string(),
-    )
-    .await?;
-    assert_eq!(first, 55);
+    assert_eq!(seed(proj_id, ver_id).await?, 55);
 
     // Second call is idempotent (reuses existing UserEmail and skips all existing rows).
-    let second = seed_default_notification_settings_via_service(
-        &service,
-        &proj_id.to_string(),
-        &ver_id.to_string(),
-    )
-    .await?;
-    assert_eq!(second, 0);
+    assert_eq!(seed(proj_id, ver_id).await?, 0);
     Ok(())
 }
 

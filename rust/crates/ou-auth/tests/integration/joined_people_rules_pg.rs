@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const MIGRATION: &str = include_str!(
     "../../../ou-db-pg/migrations/1809355000000-NotificationRulesNameTheirSeverity.sql"
@@ -28,7 +28,7 @@ const SWITCHED_OFF: &str = "switched off";
 
 /// A rule as the person sees it: its type, its severity, the way it reaches them, its wait, and
 /// for a push how loud it is and how often it repeats.
-type Rule = (String, String, String, i32, String, i32);
+pub(super) type Rule = (String, String, String, i32, String, i32);
 
 fn rule(kind: &str, severity: &str, way: &str, wait: i32) -> Rule {
     let (kind, severity, way) = (kind.to_string(), severity.to_string(), way.to_string());
@@ -36,7 +36,7 @@ fn rule(kind: &str, severity: &str, way: &str, wait: i32) -> Rule {
 }
 
 /// `way` after `wait` minutes in every severity [`Project::new`] makes.
-fn in_every_severity(way: &str, wait: i32) -> Vec<Rule> {
+pub(super) fn in_every_severity(way: &str, wait: i32) -> Vec<Rule> {
     let mut rules = Vec::new();
     for (kinds, severities) in [
         ([INCIDENT, INCIDENT_EPISODE], ["Critical", "Minor"]),
@@ -49,26 +49,26 @@ fn in_every_severity(way: &str, wait: i32) -> Vec<Rule> {
     rules
 }
 
-fn shifts(way: &str) -> Vec<Rule> {
+pub(super) fn shifts(way: &str) -> Vec<Rule> {
     [ON_CALL, OFF_CALL]
         .map(|kind| rule(kind, NO_SEVERITY, way, 0))
         .to_vec()
 }
 
-fn all(rules: impl IntoIterator<Item = Vec<Rule>>) -> Vec<Rule> {
+pub(super) fn all(rules: impl IntoIterator<Item = Vec<Rule>>) -> Vec<Rule> {
     let mut rules = rules.into_iter().flatten().collect::<Vec<_>>();
     rules.sort();
     rules
 }
 
-struct Project {
+pub(super) struct Project {
     pool: PgPool,
-    id: Uuid,
+    pub(super) id: Uuid,
 }
 
 impl Project {
     /// A project with two severities of each kind and one of each that was deleted.
-    async fn new(pool: &PgPool, ladder: Option<Value>) -> TestResult<Self> {
+    pub(super) async fn new(pool: &PgPool, ladder: Option<Value>) -> TestResult<Self> {
         let project = Self::without_severities(pool, ladder).await?;
         for (table, names) in [
             ("IncidentSeverity", ["Critical", "Minor", "Deleted"]),
@@ -106,7 +106,7 @@ impl Project {
         })
     }
 
-    async fn account(&self, email: &str) -> TestResult<Uuid> {
+    pub(super) async fn account(&self, email: &str) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "User" ("version", "name", "email", "slug", "isEmailVerified")
                VALUES (1, 'Somebody', $1, $2, true) RETURNING "_id""#,
@@ -135,7 +135,12 @@ impl Project {
         .await?)
     }
 
-    async fn phone(&self, person: Uuid, token: &str, name: Option<&str>) -> TestResult<Uuid> {
+    pub(super) async fn phone(
+        &self,
+        person: Uuid,
+        token: &str,
+        name: Option<&str>,
+    ) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "UserPush" ("version", "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
                VALUES (1, $1, $2, $3, 'iOS', $4, true) RETURNING "_id""#,
@@ -179,7 +184,7 @@ impl Project {
         give(&mut conn, self.id, person, (kind, severity), way, wait, by).await
     }
 
-    async fn rules(&self, person: Uuid) -> TestResult<Vec<Rule>> {
+    pub(super) async fn rules(&self, person: Uuid) -> TestResult<Vec<Rule>> {
         let mut rules: Vec<Rule> = sqlx::query_as(
             r#"SELECT rule."ruleType"::text, COALESCE(incident."name", alert."name", $3)::text,
                       CASE WHEN rule."isOptOut" THEN $4
@@ -236,7 +241,7 @@ async fn give(
     Ok(())
 }
 
-async fn channel_paging_everyone(pool: &PgPool, name: &str) -> TestResult<Uuid> {
+pub(super) async fn channel_paging_everyone(pool: &PgPool, name: &str) -> TestResult<Uuid> {
     Ok(sqlx::query_scalar(
         r#"INSERT INTO "CustomNotificationChannel" ("version", "name", "secret", "isEnabled", "pageEveryoneByDefault", "addedToEveryonesRulesAt")
            VALUES (1, $1, 'secret', true, true, now()) RETURNING "_id""#,
