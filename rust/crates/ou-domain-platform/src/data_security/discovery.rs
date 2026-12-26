@@ -880,8 +880,9 @@ pub async fn discover_project(
     }
     .project(project_id, now)
     .await;
-    // A new store, a posture that moved or a store back: its checks run again.
-    if is_evaluation_due {
+    // A new store, a posture that moved or a store back: its checks run again. A store that is
+    // gone leaves Entity Criticality.
+    if is_evaluation_due || archived > 0 {
         queue_evaluation(pool, project_id).await;
     }
     Ok(DiscoveryResult {
