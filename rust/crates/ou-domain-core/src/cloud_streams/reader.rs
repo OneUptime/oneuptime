@@ -50,6 +50,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::CacheBackend;
 use ou_notifications::email_service::MailService;
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::cloud_stream_summary::CloudStreamSummary;
 use ou_workers::execution::{
@@ -397,9 +398,9 @@ struct Delivery<'a> {
     lost: Mutex<BTreeMap<String, i64>>,
 }
 
-#[async_trait]
-impl EventHubsDelivery for Delivery<'_> {
-    async fn deliver(&self, batch: EventHubBatch<'_>) -> Result<(), String> {
+impl Delivery<'_> {
+    /// Hands a batch's events to the ingest.
+    async fn ingest(&self, batch: &EventHubBatch<'_>) -> Result<(), String> {
         let decoded = decode_azure_diagnostic_events(
             &batch.records,
             &self.context,
@@ -429,6 +430,30 @@ impl EventHubsDelivery for Delivery<'_> {
         }
         self.sightings.lock().extend(decoded.sightings);
         Ok(())
+    }
+}
+
+#[async_trait]
+impl EventHubsDelivery for Delivery<'_> {
+    /// Counted as one request taken in, as what AWS and Google Cloud deliver is.
+    async fn deliver(&self, batch: EventHubBatch<'_>) -> Result<(), String> {
+        let began = Instant::now();
+        let ingested = self.ingest(&batch).await;
+        let values = batch
+            .records
+            .iter()
+            .filter_map(|record| record.value.as_ref());
+        telemetry_ingest::record_request(
+            IngestRoute::new("logs", "azure-event-hubs"),
+            if ingested.is_ok() {
+                "accepted"
+            } else {
+                "error"
+            },
+            began.elapsed().as_secs_f64() * 1000.0,
+            values.map(|value| value.len() as u64).sum(),
+        );
+        ingested
     }
 
     async fn on_offset(&self, namespace: &str, partition: i32, offset: i64) {

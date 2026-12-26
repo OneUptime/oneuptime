@@ -4,6 +4,7 @@
 use chrono::Utc;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::{ClickHouseClient, WalConfig};
+use ou_runtime::app_metrics::telemetry_ingest;
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore,
     InMemoryQueueShedder, InMemoryRpmLimiter, TelemetryIngestionKeyPolicy,
@@ -183,6 +184,18 @@ async fn query_json_rows(
     Ok(rows)
 }
 
+/// How many addresses, and how many users, hidden in the records of `signal` came to `outcome`,
+/// as OneUptime's own metrics say.
+fn counted(signal: &str, outcome: &str) -> (f64, f64) {
+    let signal = ("oneuptime.telemetry.signal", signal);
+    let address = ("oneuptime.security.address_vault.outcome", outcome);
+    let user = ("oneuptime.security.user_vault.outcome", outcome);
+    (
+        telemetry_ingest::ADDRESS_VAULT_WRITE_COUNT.sum_of(&[signal, address]),
+        telemetry_ingest::USER_VAULT_WRITE_COUNT.sum_of(&[signal, user]),
+    )
+}
+
 #[tokio::test]
 async fn otlp_log_and_trace_hash_rules_write_security_vaults_when_enabled() -> TestResult {
     ou_testkit::trace_everything();
@@ -352,6 +365,10 @@ async fn otlp_log_and_trace_hash_rules_write_security_vaults_when_enabled() -> T
             (expected_trace_user_tok.as_str(), trace_user),
         ]
     );
+
+    // 4. Each is counted by the kind of record it was hidden in (#19306).
+    assert_eq!(counted("log", "written"), (1.0, 1.0));
+    assert_eq!(counted("trace", "written"), (1.0, 1.0));
 
     Ok(())
 }
@@ -579,6 +596,9 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
     assert!(disabled_users.is_empty());
 
     // Project B: erased user NEVER written; kept user written; syslog IP written.
+    assert_eq!(counted("trace", "refused"), (0.0, 1.0));
+    assert_eq!(counted("trace", "written"), (0.0, 1.0));
+    assert_eq!(counted("log", "written"), (1.0, 0.0));
     let erased_project_users = query_json_rows(
         &ch,
         &format!(

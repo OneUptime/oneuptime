@@ -445,7 +445,7 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 
 ### テレメトリの取り込み
 
-OneUptime がプロジェクトのために取り込むログ、メトリクス、トレースなど。`telemetry.signal` は種類 (`logs` や `traces` など)、`telemetry.surface` は届いた経路 (OTLP、互換エンドポイント、アップロード) です。 This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size, the publishes MQTT drops, those answered while ingestion is switched off and the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
+OneUptime がプロジェクトのために取り込むログ、メトリクス、トレースなど。`telemetry.signal` は種類 (`logs` や `traces` など)、`telemetry.surface` は届いた経路 (OTLP、互換エンドポイント、アップロード) です。デコード後のサイズは、HTTP と gRPC で届く OTLP 自体のペイロードのものです。拒否されたもののうち、キー、予算、テレメトリキューを理由に断ったリクエストとバッチ、OTLP のサイズを超えたもの、MQTT が破棄するメッセージ、取り込みを無効にしている間に応答したリクエスト、受け取った後で ClickHouse が拒否したバッチを数えます。書き込みを待つ行は、まだメモリにある行です。ディスク上の write-ahead log に入った行は、ClickHouse に書き込まれるまで、待っているバイト数に数えます。`oneuptime.telemetry.body_store.operation.count`、`oneuptime.telemetry.body_store.operation.duration`、`oneuptime.telemetry.body_store.bytes` は空のままです。Rust のサーバーは、リクエストに応答しながらそのペイロードを読み、キューで待たせません。`oneuptime.telemetry.fanin.capacity_waiters` も空のままです。バッファーがいっぱいのとき、Rust のサーバーは書き込みを待たせずに拒否します。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -481,9 +481,9 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `oneuptime.telemetry.body_store.operation.count` | カウンター | `1` | `operation`, `outcome` | キューで待つ間に保存、読み取り、削除したペイロード。`operation` と `outcome` ごと |
 | `oneuptime.telemetry.body_store.operation.duration` | ヒストグラム | `ms` | `operation` | それぞれにかかった時間 |
 | `oneuptime.telemetry.body_store.bytes` | カウンター | `By` | `operation` | 保存したバイト数と読み取ったバイト数。`operation` ごと |
-| `oneuptime.telemetry.decode_budget.wait.duration` | ヒストグラム | `ms` | — | ジョブがペイロードをデコードするためのメモリを待った時間 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | ヒストグラム | `ms` | — | リクエストがペイロードをデコードするためのメモリを待った時間 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | ゲージ | `By` | — | デコード中のペイロードが現在保持しているメモリ |
-| `oneuptime.telemetry.decode_budget.waiting` | ゲージ | `1` | — | 現在そのメモリを待っているジョブ |
+| `oneuptime.telemetry.decode_budget.waiting` | ゲージ | `1` | — | 現在そのメモリを待っているリクエスト |
 | `oneuptime.security.address_vault.write.count` | カウンター | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | スクラブルールが隠したアドレスのうち、セキュリティイベントのために保持したもの。結果ごと |
 | `oneuptime.security.user_vault.write.count` | カウンター | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | スクラブルールが隠したユーザーのうち、セキュリティイベントのために保持したもの。結果ごと |
 
