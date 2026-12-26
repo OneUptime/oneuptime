@@ -225,7 +225,7 @@ oneuptime whoami --check
 :::
 
 :::details 该地址有响应，但不是 OneUptime 的响应
-`Error: https://... answered with a web page, not as OneUptime does.` 表示响应该命令的是别的东西：另一个网站，或者 OneUptime 前面要求先登录的代理。OneUptime 从未收到该命令，因此没有保存、更改或删除任何内容，退出码为 `1`。用 `oneuptime whoami` 检查 URL。如果是代理要求登录，请让 CLI 的请求无需登录即可通过：请求中的密钥会说明是谁发送的。
+`Error: https://... answered with a web page, not as OneUptime does.` 表示响应该命令的是别的东西：另一个网站，或者 OneUptime 前面要求先登录的代理。OneUptime 从未收到该命令，因此没有保存、更改或删除任何内容，退出码为 `1`。用 `oneuptime whoami` 检查 URL。如果是代理要求登录，请让 CLI 的请求无需登录即可通过：请求中的密钥会说明是谁发送的。如果地址前面有 `API error (502)`、`(503)` 或 `(504)`，说明 OneUptime 前面的代理没有得到它的响应：OneUptime 可能正在启动或已停止。请一分钟后重试。
 :::
 
 :::details 服务器的证书未被接受

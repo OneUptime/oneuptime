@@ -775,6 +775,7 @@ Cloudflare の WAF や AWS WAF など、OneUptime の手前にある Web アプ�
 | [Runner](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 それぞれの名前はスラッシュまでを照合してください。その後ろのバージョンはリリースごとに変わります。これらの名前は誰でも送れるので、ルールで省くのはボットとブラウザーのチェックだけにしてください。各プログラムのキーは OneUptime 自身が確認します。OpenTelemetry Collector と SDK は独自の名前を送り、プローブが [ほかのシステムのために中継するもの](/docs/probe/incoming-request-ingress) は送信元の `User-Agent` のままです。
 

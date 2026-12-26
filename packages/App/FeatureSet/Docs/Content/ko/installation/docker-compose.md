@@ -775,6 +775,7 @@ Cloudflare의 방화벽이나 AWS WAF처럼 OneUptime 앞에 있는 웹 애플�
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 각 이름은 슬래시까지만 비교하세요. 그 뒤의 버전은 릴리스마다 바뀝니다. 이 이름은 누구나 보낼 수 있으므로 규칙이 봇과 브라우저 검사만 건너뛰게 하세요. 각 프로그램의 키는 OneUptime이 직접 확인합니다. OpenTelemetry Collector와 SDK는 자체 이름을 보내며, 프로브가 [다른 시스템을 위해 전달하는 요청](/docs/probe/incoming-request-ingress)에는 보낸 쪽의 `User-Agent`가 그대로 남습니다.
 

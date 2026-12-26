@@ -775,6 +775,7 @@ A web application firewall in front of OneUptime, such as Cloudflare's or AWS WA
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
 

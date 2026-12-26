@@ -413,10 +413,14 @@ impl ApiClient {
             .map_err(transport_error("Failed reading response body"))?;
 
         if !(200..300).contains(&status) {
-            let detail = extract_error_message(&raw_text);
+            let failed = if failed_with_a_web_page(&raw_text, content_type.as_deref()) {
+                CliError::web_page(status, &self.base_url)
+            } else {
+                CliError::api(status, extract_error_message(&raw_text))
+            };
             return Err(CliError {
                 retry_after: retry_after.map(String::into_boxed_str),
-                ..CliError::api(status, detail)
+                ..failed
             });
         }
 
@@ -448,9 +452,7 @@ impl ApiClient {
         }
         let answered = if raw.trim().is_empty() {
             "with an empty page"
-        } else if raw.trim_start().starts_with('<')
-            || content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
-        {
+        } else if is_web_page(&raw, content_type) {
             "with a web page"
         } else if expect_text {
             return Ok(JsValue::String(raw));
@@ -729,9 +731,12 @@ impl ApiClient {
         if matches!(status, 401 | 403 | 404 | 422) {
             return Ok(AdminDoctorHealthResponse::Skipped(status));
         }
-        // `response.message || \`HTTP ${statusCode}\``.
+        // `response.message || \`HTTP ${statusCode}\``, and a web page by what it is.
         let message = match stated_message(&raw) {
             message if message.is_empty() => format!("HTTP {status}"),
+            _ if failed_with_a_web_page(&raw, content_type.as_deref()) => {
+                CliError::not_from_oneuptime(&self.base_url, "with a web page").message
+            }
             message => message,
         };
         Ok(AdminDoctorHealthResponse::Error { status, message })
@@ -809,6 +814,19 @@ fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned)
+}
+
+/// Whether an answer's body is a web page: markup, or what its server calls one.
+fn is_web_page(raw: &str, content_type: Option<&str>) -> bool {
+    raw.trim_start().starts_with('<')
+        || content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+}
+
+/// Whether the body of a failure is a web page. JSON is OneUptime's, whatever it is called.
+fn failed_with_a_web_page(raw: &str, content_type: Option<&str>) -> bool {
+    !raw.trim().is_empty()
+        && is_web_page(raw, content_type)
+        && serde_json::from_str::<Value>(raw).is_err()
 }
 
 fn extract_error_message(raw: &str) -> String {
@@ -946,7 +964,7 @@ mod tests {
             ("[1]", "Unknown error"),
             ("null", "Unknown error"),
             ("", "Unknown error"),
-            ("<html>Bad Gateway</html>\n", "<html>Bad Gateway</html>\n"),
+            ("Bad Gateway\n", "Bad Gateway\n"),
         ];
         for (body, message) in cases {
             assert_eq!(extract_error_message(body), message, "{body}");

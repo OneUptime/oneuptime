@@ -775,6 +775,7 @@ OneUptime के आगे लगा वेब एप्लिकेशन फ�
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP वॉइस गेटवे](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 हर नाम का मिलान उसके स्लैश तक करें: उसके बाद का संस्करण हर रिलीज़ के साथ बदलता है। ये नाम कोई भी भेज सकता है, इसलिए नियम केवल बॉट और ब्राउज़र की जाँचें छोड़े; हर प्रोग्राम की कुंजी OneUptime खुद जाँचता है। OpenTelemetry Collectors और SDK अपने नाम भेजते हैं, और प्रोब जो [दूसरे सिस्टमों के लिए आगे भेजता है](/docs/probe/incoming-request-ingress) उसमें भेजने वाले का `User-Agent` बना रहता है।
 

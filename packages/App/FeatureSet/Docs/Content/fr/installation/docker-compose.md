@@ -775,6 +775,7 @@ Un pare-feu applicatif web devant OneUptime, comme celui de Cloudflare ou AWS WA
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | La [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | Le [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Comparez chaque nom jusqu'à sa barre oblique : la version qui la suit change à chaque publication. N'importe qui peut envoyer ces noms : que la règle n'évite donc que les contrôles de robots et de navigateurs ; OneUptime vérifie lui-même la clé de chaque programme. Les OpenTelemetry Collectors et les SDK envoient leurs propres noms, et ce qu'une sonde [transmet pour d'autres systèmes](/docs/probe/incoming-request-ingress) garde le `User-Agent` de son expéditeur.
 

@@ -99,7 +99,18 @@ impl CliError {
             .with_exit_code(CliExitCode::GeneralError)
     }
 
-    /// Whether this is what [`CliError::not_from_oneuptime`] says.
+    /// A failure that came with a web page, where OneUptime answers in JSON: another web site
+    /// sent it, or a proxy that OneUptime did not answer. The page is left out, and the exit code
+    /// is the one of [`CliError::not_from_oneuptime`].
+    pub fn web_page(status_code: u16, address: &str) -> Self {
+        let said = Self::not_from_oneuptime(address, "with a web page");
+        Self {
+            exit_code_override: said.exit_code_override,
+            ..Self::api(status_code, said.message)
+        }
+    }
+
+    /// Whether this is what [`CliError::not_from_oneuptime`] or [`CliError::web_page`] says.
     pub fn is_not_from_oneuptime(&self) -> bool {
         self.message.ends_with(NOT_AS_ONEUPTIME)
     }
@@ -224,10 +235,17 @@ impl CliError {
         }
     }
 
-    /// `generalHint`: a permission the key lacks, the fields of a record that could not be
-    /// created or updated, JSON the shell broke, an address that could not be reached, or a
-    /// context that does not exist.
+    /// `generalHint`: an address that does not answer as OneUptime does, a permission the key
+    /// lacks, the fields of a record that could not be created or updated, JSON the shell broke,
+    /// an address that could not be reached, or a context that does not exist.
     fn general_hint(&self, status: Option<u16>) -> Option<String> {
+        if self.is_not_from_oneuptime() {
+            let hint = match status {
+                Some(502..=504) => "The proxy in front of OneUptime got no answer from it: OneUptime may be starting or stopped. Try again in a minute.",
+                _ => "Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one.",
+            };
+            return Some(hint.to_string());
+        }
         if status == Some(422) && self.message.to_lowercase().contains("permission") {
             return Some(format!(
                 "Give the API key one of the permissions the message names, in {KEYS_PAGE}."
@@ -266,12 +284,6 @@ impl CliError {
                 "Give the server another certificate."
             };
             return Some(hint.to_string());
-        }
-        if self.is_not_from_oneuptime() {
-            return Some(
-                "Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one."
-                    .to_string(),
-            );
         }
         if self.message.starts_with("Request failed") {
             return Some(

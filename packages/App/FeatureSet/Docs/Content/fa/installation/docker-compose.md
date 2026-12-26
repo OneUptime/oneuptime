@@ -775,6 +775,7 @@ Cloudflare فقط نام‌هایی را منتقل می‌کند که خودش 
 | [Runnerها](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [درگاه صوتی SIP](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 هر نام را تا ممیز آن مقایسه کنید: نسخهٔ پس از آن با هر انتشار تغییر می‌کند. هر کسی می‌تواند این نام‌ها را بفرستد، پس بگذارید قاعده فقط بررسی‌های مربوط به ربات‌ها و مرورگرها را کنار بگذارد؛ کلید هر برنامه را خودِ OneUptime بررسی می‌کند. OpenTelemetry Collectorها و SDKها نام‌های خودشان را می‌فرستند، و آنچه یک پراب [برای سامانه‌های دیگر می‌گذراند](/docs/probe/incoming-request-ingress) همان `User-Agent` فرستنده‌اش را نگه می‌دارد.
 
