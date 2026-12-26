@@ -7,6 +7,7 @@ pub mod client;
 pub mod cluster_key;
 mod connect;
 pub mod content_negotiation;
+mod database_answers;
 pub mod egress;
 pub mod guarded;
 mod header_texts;
@@ -39,6 +40,7 @@ pub use cluster_key::{
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use connect::{connect_in_turn, connect_to_one_of, connecting_within};
+pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
 pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
