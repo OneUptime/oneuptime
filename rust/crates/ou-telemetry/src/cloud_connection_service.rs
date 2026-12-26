@@ -12,6 +12,11 @@ use uuid::Uuid;
 
 use crate::service_resolution::SERVICE_COLORS;
 
+/// What each change of a cloud connection's stream keys is announced under, and that it was paused
+/// or deleted: every server's ingest keeps a connection that streams for a minute, and reads it
+/// again when it hears of one.
+pub const CLOUD_STREAM_GENERATION_NAMESPACE: &str = "cloud-stream-connection-generation";
+
 const CONNECTION_FOR_SERVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.name AS conn_name, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
 const FIND_SERVICE_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) LIMIT 1"#;
 const CREATE_SERVICE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $5, $2, $4, 1, 'System') RETURNING _id::text"#;

@@ -8,8 +8,10 @@
 //!   seconds) under the credential's generation, which every Node and Rust
 //!   process shares on Valkey (`iot-device-credential-generation`).
 //! - Cloud stream connections (`CloudStreamAuthenticator`): the connection a
-//!   stream key names, kept a minute (one there is none of, ten seconds),
-//!   and the key held to the connection's live key hashes.
+//!   stream key names, kept a minute (one there is none of, ten seconds)
+//!   under the connection's generation, so one whose streaming was stopped,
+//!   or that was paused or deleted, is read again at once; and the key held
+//!   to the connection's live key hashes.
 //! - The cluster key, as the installation's [`ClusterKeyAuthorization`] accepts it.
 //!
 //! What a project may do (blocked, pay-as-you-go) is the keys' admission.
@@ -27,7 +29,9 @@ use ou_telemetry::auth::{
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
 };
 use ou_telemetry::cache_generations::CacheGenerations;
-use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::cloud_connection_service::{
+    ensure_cloud_connection_service, CLOUD_STREAM_GENERATION_NAMESPACE,
+};
 use ou_telemetry::cloud_stream_summary::{
     clamp_stream_name, merge_stream_summary, merge_unique_names, write_merged,
     CloudStreamLogSource, CloudStreamMetricSource, CloudStreamRefusalNote, CloudStreamSummary,
@@ -96,6 +100,13 @@ struct StreamConnection {
     key_hashes: CloudStreamKeyHashes,
 }
 
+/// What was read of a connection id, and under which generation of it.
+#[derive(Debug, Clone)]
+struct KeptStream {
+    generation: String,
+    connection: Option<StreamConnection>,
+}
+
 #[derive(Debug, Default)]
 struct KeyedConnectionsState {
     ids: Option<HashSet<String>>,
@@ -113,18 +124,6 @@ struct CloudStreamKeyedConnections {
 }
 
 impl CloudStreamKeyedConnections {
-    fn key_made(&self, connection_id: &str) {
-        if let Some(ref mut ids) = self.state.lock().ids {
-            ids.insert(connection_id.to_ascii_lowercase());
-        }
-    }
-
-    fn keys_stopped(&self, connection_id: &str) {
-        if let Some(ref mut ids) = self.state.lock().ids {
-            ids.remove(&connection_id.to_ascii_lowercase());
-        }
-    }
-
     fn refresh_is_due(guard: &KeyedConnectionsState, lower: &str, now: Instant) -> bool {
         match (&guard.ids, guard.read_at) {
             (None, None) => true,
@@ -507,7 +506,8 @@ pub struct PgTelemetryKeyStore {
     cache: Option<Arc<dyn CacheBackend>>,
     device_generations: CacheGenerations,
     devices: Mutex<TtlCache<Option<IoTDeviceCredential>>>,
-    streams: Mutex<TtlCache<Option<StreamConnection>>>,
+    stream_generations: CacheGenerations,
+    streams: Mutex<TtlCache<KeptStream>>,
     telemetry_allowed: Mutex<TtlCache<bool>>,
     keyed_connections: CloudStreamKeyedConnections,
     stream_activity: Arc<CloudStreamActivityTracker>,
@@ -526,8 +526,9 @@ impl fmt::Debug for PgTelemetryKeyStore {
 
 impl PgTelemetryKeyStore {
     /// The store over `keys` (shared with the OTLP routes' lookup), the
-    /// device credentials' generations shared on `cache` and announced on
-    /// `pubsub`, and the installation's `cluster_key`.
+    /// generations of the device credentials and of the cloud streams shared
+    /// on `cache` and announced on `pubsub`, and the installation's
+    /// `cluster_key`.
     pub fn new(
         keys: Arc<PgIngestionKeys>,
         cache: Option<Arc<dyn CacheBackend>>,
@@ -538,6 +539,14 @@ impl PgTelemetryKeyStore {
             device_generations: CacheGenerations::new(
                 IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE,
                 "IoT device credentials",
+                KEY_GENERATION_TTL,
+                cache.clone(),
+                pubsub.clone(),
+                keys.clock(),
+            ),
+            stream_generations: CacheGenerations::new(
+                CLOUD_STREAM_GENERATION_NAMESPACE,
+                "cloud stream connections",
                 KEY_GENERATION_TTL,
                 cache.clone(),
                 pubsub,
@@ -582,20 +591,6 @@ impl PgTelemetryKeyStore {
             .map(|id| id.to_ascii_lowercase())
             .collect();
         self.device_generations.bump(&keys).await;
-    }
-
-    /// Forgets the connection `connection_id`, so it is read again at once
-    /// (`CloudStreamAuthenticator.forget`).
-    pub fn forget_cloud_stream(&self, connection_id: &str) {
-        self.streams.lock().delete(connection_id);
-        self.keyed_connections.key_made(connection_id);
-    }
-
-    /// Records that `connection_id` no longer holds any stream key
-    /// (`CloudStreamKeyedConnections.keysStopped`).
-    pub fn stop_cloud_stream_keys(&self, connection_id: &str) {
-        self.streams.lock().delete(connection_id);
-        self.keyed_connections.keys_stopped(connection_id);
     }
 
     /// Forgets cached `is_project_telemetry_allowed` verdicts for `project_id`.
@@ -649,16 +644,20 @@ impl PgTelemetryKeyStore {
         connection_id: &str,
     ) -> Result<Option<StreamConnection>, IngestionKeyError> {
         let now = self.keys.clock().now();
-        if let Some(kept) = self.streams.lock().get(connection_id, now) {
-            return Ok(kept);
-        }
+        let kept = self.streams.lock().get(connection_id, now);
         // Reject unknown / unkeyed connection IDs without hitting Postgres (`mayHoldKey`).
-        if !self
-            .keyed_connections
-            .may_hold_key(self.keys.pool(), connection_id, now)
-            .await
+        if kept.is_none()
+            && !self
+                .keyed_connections
+                .may_hold_key(self.keys.pool(), connection_id, now)
+                .await
         {
             return Ok(None);
+        }
+        // Its keys may have been stopped since, or it was paused or deleted, on any server.
+        let generation = self.stream_generations.get(connection_id).await;
+        if let Some(kept) = kept.filter(|kept| kept.generation == generation) {
+            return Ok(kept.connection);
         }
         let row = sqlx::query(STREAM_SQL)
             .bind(connection_id)
@@ -685,9 +684,11 @@ impl PgTelemetryKeyStore {
             Some(_) => POSITIVE_TTL,
             None => NEGATIVE_TTL,
         };
-        self.streams
-            .lock()
-            .set(connection_id, connection.clone(), ttl, now);
+        let kept = KeptStream {
+            generation,
+            connection: connection.clone(),
+        };
+        self.streams.lock().set(connection_id, kept, ttl, now);
         Ok(connection)
     }
 }
@@ -863,14 +864,12 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
         &self,
         connection_id: &str,
     ) -> Result<Option<String>, IngestionKeyError> {
-        if let Some(Some(cached)) = self
+        let kept = self
             .streams
             .lock()
-            .get(connection_id, self.keys.clock().now())
-        {
-            if let Some(service_name) = cached.service_name {
-                return Ok(Some(service_name));
-            }
+            .get(connection_id, self.keys.clock().now());
+        if let Some(service_name) = kept.and_then(|kept| kept.connection?.service_name) {
+            return Ok(Some(service_name));
         }
         let service_name = ensure_cloud_connection_service(self.keys.pool(), connection_id).await?;
         // A service made now is the connection's from here: what is kept of it is read again.
