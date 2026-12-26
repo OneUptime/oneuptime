@@ -5,7 +5,7 @@ Datasikkerhet har ingen egen personsøking eller egen sikkerhetskø. Den gir det
 :::cards
 - [Security Operations](#security-operations): En sikkerhetssak for hvert datalager med et kritisk problem.
 - [Var det et sikkerhetsbrudd?](#var-det-et-sikkerhetsbrudd): Hver kritisk eksponering vurdert: hvor lenge, hvem som kunne lese det, hvem dataene tilhørte, og lovene om sikkerhetsbrudd som kan gjelde.
-- [Varsler og vakt](#varsler-og-vakt): Varsle vakthavende når et kritisk problem åpnes.
+- [Varsler og vakt](#varsler-og-vakt): Varsle vakthavende når et problem åpnes som kritisk eller blir kritisk.
 - [Hendelser](#hendelser): Erklær en hendelse for et sikkerhetsbrudd som hendelsesprosessen din bør håndtere.
 - [Eiere](#eiere): Analyser et problem, åpne en pull-forespørsel som fikser det, eller spør Spør AI om dataene dine og la det handle, med din godkjenning.
 - [OneUptime AI](#oneuptime-ai): Forklar et problem, åpne en pull request som retter det, eller still Spør AI spørsmål om dataene dine.
@@ -14,9 +14,10 @@ Datasikkerhet har ingen egen personsøking eller egen sikkerhetskø. Den gir det
 
 ## Slik fungerer det
 
-```mermaid title="Hva som følger et nytt problem"
+```mermaid title="Hva som følger et problem"
 flowchart TB
     issue["Et problem<br/>åpnes,<br/>eller<br/>åpnes igjen"] --> critical{"Er det Kritisk?"}
+    worse["Et åpent problem<br/>blir Kritisk"] --> critical
     critical -->|"Ja"| soc["En sikkerhetssak<br/>om datalageret"]
     critical -->|"Ja, hvis<br/>varsler er på"| alert["Et varsel<br/>som når<br/>vakthavende"]
     critical -->|"Ja, hvis<br/>hendelser er på"| incident["En hendelse som<br/>prosessen<br/>din håndterer"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Arbeidsflyter<br/>som<br/>følger med<br/>på problemer"]
 ```
 
-Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt, og ingen av dem venter til de andre datalagrene i prosjektet er kontrollert. Det et problem setter i gang, skrives sammen med problemet: Hvis databasen ikke svarer eller serveren starter på nytt akkurat da, prøver OneUptime igjen i et kvarter. Saken, varselet, hendelsen og e-posten kommer én gang hver gang problemet åpnes, og ikke en gang til fordi noen i mellomtiden har løst eller slettet en av dem. Varselet til et problem som lukkes, løses på samme måte. Hva hver av dem gjorde, og hva som ikke lot seg gjøre, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
+Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt, og ingen av dem venter til de andre datalagrene i prosjektet er kontrollert. Et åpent problem som blir kritisk, som når en skanning finner kortnumre i en bucket som allerede er offentlig, starter saken, varselet og hendelsen sin i det øyeblikket. Det et problem setter i gang, skrives sammen med problemet: Hvis databasen ikke svarer eller serveren starter på nytt akkurat da, prøver OneUptime igjen i et kvarter. Saken, varselet, hendelsen og e-posten kommer én gang hver gang problemet åpnes, og ikke en gang til fordi noen i mellomtiden har løst eller slettet en av dem, eller fordi problemet en stund var mindre alvorlig. Varselet til et problem som lukkes, løses på samme måte. Hva hver av dem gjorde, og hva som ikke lot seg gjøre, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
 
 | Innstilling | Standard | Hva den gjør |
 | --- | --- | --- |

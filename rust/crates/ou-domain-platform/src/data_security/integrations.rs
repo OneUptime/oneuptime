@@ -1,4 +1,4 @@
-//! What happens elsewhere in OneUptime when an issue opens (Node's
+//! What happens elsewhere in OneUptime when an issue opens, or becomes worse (Node's
 //! `Server/Utils/DataSecurity/DataSecurityIntegrations.ts` and the owners' email of
 //! `Server/Utils/AI/DataSecurity/DataSecurityOwnerNotice.ts` at `9d77202ce4e`).
 //!
@@ -10,17 +10,19 @@
 //! - a Critical issue raises an alert (off by default), which ends with the issue
 //!   ([`super::issue_alerts`]), and declares an incident (off by default), which its own people
 //!   close;
-//! - every new and reopened issue adds to its store's risk in Security Events > Entity Risk, by its
-//!   severity, whether it opens a case or not;
+//! - every new and reopened issue, and an open one that becomes worse, adds to its store's risk in
+//!   Security Events > Entity Risk, by its severity, whether it opens a case or not;
 //! - every new issue is emailed to its store's owners (on by default): the issue and its
 //!   severity, never a sample. While OneUptime AI works on new issues, the email waits for its
 //!   analysis - at most ten minutes - and carries each analyzed issue's verdict and shortest
 //!   path, each owner reading only what they may read ([`super::ai::owner_notice`]);
-//! - OneUptime AI works on every new and reopened issue, as the project's Data Security AI rules
-//!   say, while its AI switches are on ([`super::ai::engine`]): one queued job per issue.
+//! - OneUptime AI works on every new and reopened issue, and on one that became worse, as the
+//!   project's Data Security AI rules say, while its AI switches are on ([`super::ai::engine`]):
+//!   one queued job per issue.
 //!
-//! All of them are owed from the moment an issue is open: jobs that are written with it do them,
-//! each once, and are tried again when something fails ([`super::opened_issues`]).
+//! All of them are owed from the moment an issue is open, or is as severe as they take: jobs that
+//! are written with it do them, each once, and are tried again when something fails
+//! ([`super::opened_issues`]).
 
 use super::ai::engine::read_switches;
 use super::checks::is_telemetry_finding_check;
@@ -73,7 +75,8 @@ pub const DATA_STORE_ENTITY_TYPE: &str = "Data Store";
 /// Where Data Security's detections come from (`SecurityDetectionSource.DataSecurity`).
 pub const DATA_SECURITY_DETECTION_SOURCE: &str = "Data Security";
 
-/// An issue that opened, with the store it opened on (`OpenedIssueForIntegrations`).
+/// An issue that opened, or became worse, with the store it opened on
+/// (`OpenedIssueForIntegrations`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenedOnStore {
     /// The issue.
@@ -98,9 +101,17 @@ pub struct OpenedOnStore {
     pub database_server_id: Option<Uuid>,
     /// The service whose telemetry the store is.
     pub service_id: Option<Uuid>,
+    /// When it opened, as far as that was kept. One that became worse opened earlier.
+    pub opened_at: Option<DateTime<Utc>>,
 }
 
 impl OpenedOnStore {
+    /// Since when a case, an alert or an incident about it is the one it starts now, as it opens
+    /// or becomes worse `at`: it gets one of each while it is open.
+    fn started_since(&self, at: DateTime<Utc>) -> DateTime<Utc> {
+        self.opened_at.unwrap_or(at)
+    }
+
     /// `entityValueOf`: the entity its store is in Security Operations.
     fn entity_value(&self) -> String {
         if self.data_store_key.is_empty() {
@@ -180,11 +191,12 @@ impl NotStarted {
     }
 }
 
-/// What a store's issues that opened start elsewhere: a Critical one's alert, incident and
-/// security case, as the project's settings say, and what each adds to its store's risk. They
-/// opened at `opened_at`: started again for the same opening, this adds what is missing and
-/// nothing twice, also once somebody resolved or deleted what it opened. Each part is tried,
-/// whatever became of the others.
+/// What a store's issues that opened, or became worse, `at` a time start elsewhere: a Critical
+/// one's alert, incident and security case, as the project's settings say, and what each adds to
+/// its store's risk. Started again for the same time, this adds what is missing and nothing twice.
+/// An issue that was Critical before since it opened gets no second alert, incident or detection,
+/// also once somebody resolved or deleted the first. Each part is tried, whatever became of the
+/// others.
 ///
 /// # Errors
 ///
@@ -194,7 +206,7 @@ pub async fn start_elsewhere(
     project_id: Uuid,
     settings: &Settings,
     issues: &[OpenedOnStore],
-    opened_at: DateTime<Utc>,
+    at: DateTime<Utc>,
 ) -> Result<(), NotStarted> {
     let critical: Vec<&OpenedOnStore> = issues
         .iter()
@@ -216,24 +228,14 @@ pub async fn start_elsewhere(
     ] {
         if is_on && !critical.is_empty() {
             let severity = (kind, severity_id);
-            raise(
-                deps,
-                project_id,
-                severity,
-                &critical,
-                opened_at,
-                &mut missing,
-            )
-            .await;
+            raise(deps, project_id, severity, &critical, at, &mut missing).await;
         }
     }
     if settings.open_cases_for_critical_issues && !critical.is_empty() {
-        open_security_cases(deps, project_id, &critical, opened_at, &mut missing).await;
+        open_security_cases(deps, project_id, &critical, at, &mut missing).await;
     }
     // After the cases, so a risk that reaches the threshold joins a store's own.
-    let findings = issues
-        .iter()
-        .map(|issue| risk_of(project_id, issue, opened_at));
+    let findings = issues.iter().map(|issue| risk_of(project_id, issue, at));
     let risk = EntityRisk::new(deps.clone())
         .record_of_run(project_id, findings.collect(), LONGEST_WAIT_FOR_CASES)
         .await;
@@ -245,14 +247,15 @@ pub async fn start_elsewhere(
     }
 }
 
-/// How what was started for issues that opened at `opened_at` knows them from another opening.
-fn name_of_opening(opened_at: DateTime<Utc>) -> String {
-    format!("opened:{}", opened_at.timestamp_millis())
+/// How what was started for an issue that opened, or became worse, `at` a time knows it from
+/// another time.
+fn name_of_opening(at: DateTime<Utc>) -> String {
+    format!("opened:{}", at.timestamp_millis())
 }
 
 /// What `issue` adds to the risk of its store (`riskFindingsForDataSecurityIssues`). Its check is
 /// the source, so one that fails on the store again within the week adds nothing more.
-fn risk_of(project_id: Uuid, issue: &OpenedOnStore, opened_at: DateTime<Utc>) -> RiskFinding {
+fn risk_of(project_id: Uuid, issue: &OpenedOnStore, at: DateTime<Utc>) -> RiskFinding {
     let severity = issue.severity.as_str();
     RiskFinding {
         project_id,
@@ -263,8 +266,8 @@ fn risk_of(project_id: Uuid, issue: &OpenedOnStore, opened_at: DateTime<Utc>) ->
             source_name: issue.title.clone(),
             severity: severity.to_string(),
             points: risk_points_for_severity(severity),
-            seen_at: opened_at,
-            firing_key: Some(name_of_opening(opened_at)),
+            seen_at: at,
+            firing_key: Some(name_of_opening(at)),
             ..Observation::default()
         },
     }
@@ -287,7 +290,7 @@ async fn open_security_cases(
     deps: &ExecutorDeps,
     project_id: Uuid,
     issues: &[&OpenedOnStore],
-    opened_at: DateTime<Utc>,
+    at: DateTime<Utc>,
     missing: &mut NotStarted,
 ) {
     let dashboard = dashboard_of(deps);
@@ -298,7 +301,7 @@ async fn open_security_cases(
             let entity = issue.entity_value();
             let description = FeedMarkdown::template(
                 &[
-                    "Data Security opened a **Critical** issue on ",
+                    "Data Security found a **Critical** issue on ",
                     " (",
                     " data): ",
                     ". [Open the issue](",
@@ -323,8 +326,8 @@ async fn open_security_cases(
                 group_value: Some(entity.clone()),
                 entities: vec![SecurityEntity::new(DATA_STORE_ENTITY_TYPE, &entity)],
                 rule_name: Some(format!("Data Security: {}", issue.check_id)),
-                seen_at: opened_at,
-                firing_key: Some(name_of_opening(opened_at)),
+                seen_at: at,
+                firing_key: Some(name_of_opening(issue.started_since(at))),
                 is_brought_again: true,
                 ..SecurityDetectionSignal::default()
             }
@@ -340,13 +343,16 @@ async fn open_security_cases(
             None => recorded.push(issue),
         }
     }
-    if let Err(failure) = follow_cases(deps, project_id, &recorded, opened_at).await {
+    if let Err(failure) = follow_cases(deps, project_id, &recorded, at).await {
         tracing::error!("DataSecurity: could not link issues to their security cases in project {project_id}: {failure}");
         missing
             .unwritten
             .add(Written::Case, recorded.len(), failure);
     }
 }
+
+/// What an issue's timeline says once it is in a security case.
+const SENT_TO_A_CASE: &str = "Sent to Security Operations: a security case about this store was opened, or the open one took this issue in.";
 
 /// `linkIssuesToCases`: the case each issue's newest detection is in, linked on the issue. A
 /// Critical exposure's case is assessed, and the issue's timeline says it was sent there: once
@@ -355,9 +361,8 @@ async fn follow_cases(
     deps: &ExecutorDeps,
     project_id: Uuid,
     issues: &[&OpenedOnStore],
-    opened_at: DateTime<Utc>,
+    at: DateTime<Utc>,
 ) -> Result<(), Failure> {
-    const SENT_TO_A_CASE: &str = "SecurityCaseOpened";
     if issues.is_empty() {
         return Ok(());
     }
@@ -383,17 +388,14 @@ async fn follow_cases(
     .await
     .map_err(unread)?;
     let case_of: HashMap<String, Uuid> = detections.into_iter().collect();
-    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
-    let told = told_since(pool, &ids, SENT_TO_A_CASE, opened_at)
-        .await
-        .map_err(unread)?;
+    let sent = sent_to_a_case(pool, issues, at).await.map_err(unread)?;
     let mut assessed: HashSet<Uuid> = HashSet::new();
     for issue in issues {
         let Some(&case_id) = case_of.get(&issue_fingerprint(issue.issue_id)) else {
             continue;
         };
         link_issue(pool, issue.issue_id, IssueLink::Case, case_id).await?;
-        if told.contains(&issue.issue_id) {
+        if sent.contains(&issue.issue_id) {
             continue;
         }
         if issue.is_assessed_on_its_own()
@@ -409,15 +411,37 @@ async fn follow_cases(
             project_id,
             issue.issue_id,
             IssueLine {
-                event_type: SENT_TO_A_CASE,
+                event_type: "SecurityCaseOpened",
                 color: RED_500,
-                markdown: "Sent to Security Operations: a security case about this store was opened, or the open one took this issue in.",
+                markdown: SENT_TO_A_CASE,
             },
             None,
         )
         .await;
     }
     Ok(())
+}
+
+/// Those of the issues whose timeline says since they opened that they are in a case.
+async fn sent_to_a_case(
+    pool: &PgPool,
+    issues: &[&OpenedOnStore],
+    at: DateTime<Utc>,
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
+    let since: Vec<DateTime<Utc>> = issues.iter().map(|issue| issue.started_since(at)).collect();
+    let sent: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT feed."dataSecurityIssueId" FROM "DataSecurityIssueFeed" feed
+           JOIN unnest($1::uuid[], $2::timestamptz[]) AS issue("id", "since")
+             ON feed."dataSecurityIssueId" = issue."id" AND feed."createdAt" >= issue."since"
+           WHERE feed."feedInfoInMarkdown" = $3 AND feed."deletedAt" IS NULL"#,
+    )
+    .bind(ids)
+    .bind(since)
+    .bind(SENT_TO_A_CASE)
+    .fetch_all(pool)
+    .await?;
+    Ok(sent.into_iter().collect())
 }
 
 /// Those of the issues whose timeline has a line of the kind `event_type` since `opened_at`.
@@ -511,14 +535,14 @@ fn match_of(issue: &OpenedOnStore, link: &str) -> AlertableMatch {
     }
 }
 
-/// `raiseAlerts` and `declareIncidents`: one open record per Critical issue, linked on it, at the
-/// severity the project's settings name for its kind.
+/// `raiseAlerts` and `declareIncidents`: one record per Critical issue while it is open, linked on
+/// it, at the severity the project's settings name for its kind.
 async fn raise(
     deps: &ExecutorDeps,
     project_id: Uuid,
     (kind, severity_id): (SecurityRecordKind, Option<Uuid>),
     issues: &[&OpenedOnStore],
-    opened_at: DateTime<Utc>,
+    at: DateTime<Utc>,
     missing: &mut NotStarted,
 ) {
     let severity = resolve_severity_id(&deps.pool, kind, project_id, severity_id, "Critical", true);
@@ -539,22 +563,7 @@ async fn raise(
         }
     };
     let dashboard = dashboard_of(deps);
-    let matches: Vec<AlertableMatch> = issues
-        .iter()
-        .map(|issue| match_of(issue, &issue_link(&dashboard, project_id, issue.issue_id)))
-        .collect();
     let log_label = format!("DataSecurity: project {project_id}");
-    let to_open = RecordsToOpen {
-        kind,
-        project_id,
-        severity_id,
-        matches: &matches,
-        event_window: None,
-        first_judged_at: Some(opened_at),
-        log_label: &log_label,
-    };
-    let records = open_deduped_records(&deps.service, &deps.pool, None, &to_open).await;
-    let mut unwritten: HashMap<String, Failure> = records.unwritten.into_iter().collect();
     let (link, event_type, line) = match kind {
         SecurityRecordKind::Alert => (
             IssueLink::Alert,
@@ -568,15 +577,21 @@ async fn raise(
         ),
     };
     for issue in issues {
-        let fingerprint = issue_fingerprint(issue.issue_id);
-        if let Some(failure) = unwritten.remove(&fingerprint) {
+        let about = match_of(issue, &issue_link(&dashboard, project_id, issue.issue_id));
+        let to_open = RecordsToOpen {
+            kind,
+            project_id,
+            severity_id,
+            matches: std::slice::from_ref(&about),
+            event_window: None,
+            first_judged_at: Some(issue.started_since(at)),
+            log_label: &log_label,
+        };
+        let records = open_deduped_records(&deps.service, &deps.pool, None, &to_open).await;
+        for (_, failure) in records.unwritten {
             missing.add(kind.into(), issue.issue_id, failure);
         }
-        let record = records
-            .open
-            .iter()
-            .find(|open| open.fingerprint == fingerprint);
-        let Some(record) = record else {
+        let Some(record) = records.open.first() else {
             continue;
         };
         if let Err(failure) = link_issue(&deps.pool, issue.issue_id, link, record.record_id).await {
@@ -977,6 +992,7 @@ mod tests {
             cloud_resource_id: Some(Uuid::nil()),
             database_server_id: None,
             service_id: None,
+            opened_at: None,
         }
     }
 

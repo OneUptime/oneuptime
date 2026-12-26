@@ -5,7 +5,7 @@ Datasikkerhed har ingen personsøger eller sikkerhedskø af sin egen. Den giver 
 :::cards
 - [Security Operations](#security-operations): En sikkerhedssag for hvert datalager med et kritisk problem.
 - [Var det et databrud?](#var-det-et-databrud): Hver kritisk eksponering vurderet: hvor længe, hvem der kunne læse det, hvis data det var, og de love om databrud, der kan gælde.
-- [Advarsler og vagtordning](#advarsler-og-vagtordning): Tilkald den, der har vagt, når et kritisk problem åbnes.
+- [Advarsler og vagtordning](#advarsler-og-vagtordning): Tilkald den, der har vagt, når et problem åbnes som kritisk eller bliver kritisk.
 - [Hændelser](#hændelser): Erklær en hændelse for et sikkerhedsbrud, som din hændelsesproces skal håndtere.
 - [Ejere](#ejere): Analysér et problem, åbn en pull request, der retter det, eller spørg Spørg AI om dine data og lad det handle, med din godkendelse.
 - [OneUptime AI](#oneuptime-ai): Forklar et problem, åbn en pull request, der retter det, eller spørg Spørg AI om dine data.
@@ -14,9 +14,10 @@ Datasikkerhed har ingen personsøger eller sikkerhedskø af sin egen. Den giver 
 
 ## Sådan virker det
 
-```mermaid title="Hvad der følger efter et nyt problem"
+```mermaid title="Hvad der følger efter et problem"
 flowchart TB
     issue["Et problem åbnes<br/>eller genåbnes"] --> critical{"Er det kritisk?"}
+    worse["Et åbent problem<br/>bliver kritisk"] --> critical
     critical -->|"Ja"| soc["En sikkerhedssag<br/>om datalageret"]
     critical -->|"Ja, hvis advarsler<br/>er slået til"| alert["En advarsel,<br/>der tilkalder<br/>den, der<br/>har vagt"]
     critical -->|"Ja, hvis hændelser<br/>er slået til"| incident["En hændelse,<br/>som din<br/>proces håndterer"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Arbejdsgange, der<br/>holder øje<br/>med problemer"]
 ```
 
-Hver af disse kører, når en evaluering åbner et problem eller åbner det igen, og ingen af dem venter på, at projektets andre datalagre er kontrolleret. Det, et problem starter, skrives sammen med problemet: Hvis databasen ikke svarer, eller serveren genstarter lige dér, prøver OneUptime igen i et kvarter. Sagen, advarslen, hændelsen og e-mailen kommer én gang, hver gang problemet åbnes, og ikke en gang til, fordi nogen i mellemtiden har løst eller slettet en af dem. Advarslen for et problem, der lukkes, løses på samme måde. Det, hver af dem gjorde, og det, der ikke kunne gøres, skrives på problemets **Tidslinje**, og problemets side linker til den sag, den advarsel og den hændelse, det startede.
+Hver af disse kører, når en evaluering åbner et problem eller åbner det igen, og ingen af dem venter på, at projektets andre datalagre er kontrolleret. Et åbent problem, der bliver kritisk, som når en scanning finder kortnumre i en bucket, der allerede er offentlig, starter sin sag, sin advarsel og sin hændelse i det øjeblik. Det, et problem starter, skrives sammen med problemet: Hvis databasen ikke svarer, eller serveren genstarter lige dér, prøver OneUptime igen i et kvarter. Sagen, advarslen, hændelsen og e-mailen kommer én gang, hver gang problemet åbnes, og ikke en gang til, fordi nogen i mellemtiden har løst eller slettet en af dem, eller fordi problemet en tid var mindre alvorligt. Advarslen for et problem, der lukkes, løses på samme måde. Det, hver af dem gjorde, og det, der ikke kunne gøres, skrives på problemets **Tidslinje**, og problemets side linker til den sag, den advarsel og den hændelse, det startede.
 
 | Indstilling | Standard | Hvad den gør |
 | --- | --- | --- |

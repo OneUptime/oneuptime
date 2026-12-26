@@ -286,10 +286,10 @@ Inställningarna för Datasäkerhet är en uppsättning per projekt, i avsnittet
 | **Hitta namn och gatuadresser** | På | Läser fritext efter personnamn och gatuadresser med en liten modell inne i skannern. Det är inte OneUptime AI, och texten lämnar aldrig skannern. Se [Namn och gatuadresser i fritext](/docs/data-security/data-types#namn-och-gatuadresser-i-fritext). |
 | **Hitta namn och gatuadresser i telemetri** | Av | Telemetriskanningen varje timme läser också loggtexter, undantagsmeddelanden och AI-konversationer med modellen, upp till en minut i timmen. Bara medan inställningen ovan är på. |
 | **Spara maskerade prov** | På | Sparar upp till tre maskerade prov med varje fynd. När den är av sparas bara antal. |
-| **Öppna säkerhetsärenden** | På | Öppnar ett säkerhetsärende, grupperat per datalager, när ett kritiskt problem öppnas. |
-| **Skapa larm** | Av | Skapar ett larm, som når den som har jour, när ett kritiskt problem öppnas. |
+| **Öppna säkerhetsärenden** | På | Öppnar ett säkerhetsärende, grupperat per datalager, när ett problem öppnas som kritiskt eller blir kritiskt. |
+| **Skapa larm** | Av | Skapar ett larm, som når den som har jour, när ett problem öppnas som kritiskt eller blir kritiskt. |
 | **Larmallvar** | Tom | Allvarlighetsgraden för de larmen. Tom betyder projektets allvarligaste. |
-| **Deklarera incidenter** | Av | Deklarerar en incident, som din incidentprocess hanterar, när ett kritiskt problem öppnas. |
+| **Deklarera incidenter** | Av | Deklarerar en incident, som din incidentprocess hanterar, när ett problem öppnas som kritiskt eller blir kritiskt. |
 | **Incidentallvar** | Tom | Allvarlighetsgraden för de incidenterna. Tom betyder projektets allvarligaste. |
 | **Avisera ägare** | På | Skickar e-post till ett datalagers ägare när ett problem öppnas på det. |
 | **Objekt per skanning** | 2 000 | Det högsta antalet objekt som en skanning av en bucket läser, från 10 till 50 000. |

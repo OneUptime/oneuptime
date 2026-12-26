@@ -5,7 +5,7 @@ Sicurezza dei dati non gestisce un sistema di chiamata né una coda di sicurezza
 :::cards
 - [Security Operations](#security-operations): Un caso di sicurezza per ogni archivio con un problema Critico.
 - [È stata una violazione dei dati?](#è-stata-una-violazione-dei-dati): Ogni esposizione Critica valutata: per quanto tempo, chi poteva leggere i dati, di chi erano e le leggi sulle violazioni dei dati che possono applicarsi.
-- [Avvisi e reperibilità](#avvisi-e-reperibilità): Chiama chi è di reperibilità quando si apre un problema Critico.
+- [Avvisi e reperibilità](#avvisi-e-reperibilità): Chiama chi è di reperibilità quando un problema si apre come Critico o lo diventa.
 - [Incidenti](#incidenti): Dichiara un incidente per una violazione di cui deve occuparsi il tuo processo di gestione degli incidenti.
 - [Proprietari](#proprietari): Analizza un problema, apri una pull request che lo corregge, oppure interroga Chiedi all'IA sui tuoi dati e lasciala agire, con la tua approvazione.
 - [OneUptime AI](#oneuptime-ai): Spiega un problema, apri una pull request che lo corregge, o fai domande sui tuoi dati a Chiedi all'IA.
@@ -14,9 +14,10 @@ Sicurezza dei dati non gestisce un sistema di chiamata né una coda di sicurezza
 
 ## Come funziona
 
-```mermaid title="Cosa segue un nuovo problema"
+```mermaid title="Cosa segue un problema"
 flowchart TB
     issue["Si apre un<br/>problema,<br/>o si riapre"] --> critical{"È Critico?"}
+    worse["Un problema<br/>aperto diventa<br/>Critico"] --> critical
     critical -->|"Sì"| soc["Un caso di<br/>sicurezza<br/>sull'archivio"]
     critical -->|"Sì, se gli avvisi<br/>sono attivi"| alert["Un avviso<br/>che chiama<br/>chi è di<br/>reperibilità"]
     critical -->|"Sì, se gli incidenti<br/>sono attivi"| incident["Un incidente<br/>gestito<br/>dal tuo processo"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["I flussi di lavoro che<br/>osservano<br/>i problemi"]
 ```
 
-Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre, e nessuna attende che gli altri archivi del progetto siano controllati. Ciò che un problema avvia viene scritto insieme al problema: se proprio in quel momento il database non risponde o il server si riavvia, OneUptime riprova per un quarto d'ora. Il caso, l'avviso, l'incidente e l'email arrivano una volta a ogni apertura del problema, e non una seconda volta perché nel frattempo qualcuno ne ha risolto o eliminato uno. L'avviso di un problema che si chiude viene risolto allo stesso modo. Ciò che ha fatto ognuna, e ciò che non è stato possibile fare, viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
+Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre, e nessuna attende che gli altri archivi del progetto siano controllati. Un problema aperto che diventa Critico, come quello di un bucket pubblico in cui una scansione trova poi numeri di carta, avvia in quel momento il suo caso, il suo avviso e il suo incidente. Ciò che un problema avvia viene scritto insieme al problema: se proprio in quel momento il database non risponde o il server si riavvia, OneUptime riprova per un quarto d'ora. Il caso, l'avviso, l'incidente e l'email arrivano una volta a ogni apertura del problema, e non una seconda volta perché nel frattempo qualcuno ne ha risolto o eliminato uno, o perché il problema è stato meno grave per un certo periodo. L'avviso di un problema che si chiude viene risolto allo stesso modo. Ciò che ha fatto ognuna, e ciò che non è stato possibile fare, viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
 
 | Impostazione | Predefinito | Cosa fa |
 | --- | --- | --- |

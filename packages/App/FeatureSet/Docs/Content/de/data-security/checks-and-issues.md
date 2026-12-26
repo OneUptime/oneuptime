@@ -285,7 +285,7 @@ Die Liste enthält die Funde, die die Prüfung zählt: die mindestens mittelsich
 **Datensicherheit → Einstellungen → Prüfungen** listet jede Prüfung nach Gruppe auf, mit dem, wonach sie sucht, und dem Schweregrad, den ein Fehlschlag für jede Sensibilität erhält. Jede Prüfung lässt sich für das Projekt anpassen, und jede Änderung wird sofort gespeichert:
 
 - **Ihr Schalter** schaltet die Prüfung aus, wenn sie nicht zu Ihrer Arbeitsweise passt. Ihre offenen und akzeptierten Probleme werden behoben und sagen, dass die Prüfung nicht mehr läuft.
-- **Ihr Schweregrad** ist ab Werk **Nach Sensibilität**, oder ein einziger Schweregrad, den jeder Fehlschlag der Prüfung erhält, egal was ihr Datenspeicher enthält.
+- **Ihr Schweregrad** ist ab Werk **Nach Sensibilität**, oder ein einziger Schweregrad, den jeder Fehlschlag der Prüfung erhält, egal was ihr Datenspeicher enthält. Er gilt auch für die offenen Probleme der Prüfung, und eines, das dadurch kritisch wird, löst dann seinen Fall und seine Warnung aus (siehe [Integrationen der Datensicherheit](/docs/data-security/integrations)).
 
 Um eine Prüfung nur an einem Datenspeicher stummzuschalten, akzeptieren Sie das Risiko am Problem dieses Datenspeichers, oder markieren Sie das Problem als kein Problem. Bei einem Fund, der falsch ist, statt eines Mangels, der keine Rolle spielt, markieren Sie stattdessen den Fund als nicht sensibel (siehe [Sensible Datentypen](/docs/data-security/data-types#nicht-sensibel-und-nie-sensibel)).
 

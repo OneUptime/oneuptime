@@ -5,7 +5,7 @@ Sécurité des données n'a pas son propre système d'astreinte ni sa propre fil
 :::cards
 - [Opérations de sécurité](#opérations-de-sécurité): Un dossier de sécurité pour chaque magasin de données qui a un problème Critique.
 - [S'agit-il d'une violation de données ?](#sagit-il-dune-violation-de-données): Chaque exposition Critique évaluée : combien de temps, qui pouvait lire les données, à qui elles appartenaient, et les lois sur les violations de données qui peuvent s'appliquer.
-- [Alertes et astreinte](#alertes-et-astreinte): Prévenir la personne d'astreinte quand un problème Critique s'ouvre.
+- [Alertes et astreinte](#alertes-et-astreinte): Prévenir la personne d'astreinte quand un problème s'ouvre comme Critique ou le devient.
 - [Incidents](#incidents): Déclarer un incident pour une violation de données que votre processus de gestion des incidents doit prendre en charge.
 - [Propriétaires](#propriétaires): Analysez un problème, ouvrez une pull request qui le corrige, ou interrogez Demander à l'IA sur vos données et laissez-la agir, avec votre accord.
 - [OneUptime AI](#oneuptime-ai): Expliquer un problème, ouvrir une pull request qui le corrige, ou interroger Demander à l'IA sur vos données.
@@ -14,9 +14,10 @@ Sécurité des données n'a pas son propre système d'astreinte ni sa propre fil
 
 ## Fonctionnement
 
-```mermaid title="Ce qui suit un nouveau problème"
+```mermaid title="Ce qui suit un problème"
 flowchart TB
     issue["Un problème<br/>s'ouvre,<br/>ou s'ouvre<br/>à nouveau"] --> critical{"Est-il<br/>Critique ?"}
+    worse["Un problème<br/>ouvert devient<br/>Critique"] --> critical
     critical -->|"Oui"| soc["Un dossier<br/>de sécurité<br/>sur le magasin<br/>de données"]
     critical -->|"Oui, si les alertes<br/>sont activées"| alert["Une alerte<br/>qui prévient<br/>la personne<br/>d'astreinte"]
     critical -->|"Oui, si les incidents<br/>sont activés"| incident["Un incident<br/>géré par<br/>votre processus"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Les<br/>flux de travail qui<br/>surveillent<br/>les problèmes"]
 ```
 
-Chacune de ces actions s'exécute quand une évaluation ouvre un problème, ou le rouvre, et aucune n'attend que les autres magasins de données du projet soient contrôlés. Ce qu'un problème déclenche est écrit en même temps que le problème : si la base de données ne répond pas ou si le serveur redémarre à ce moment-là, OneUptime réessaie pendant un quart d'heure. Le dossier, l'alerte, l'incident et l'e-mail arrivent une fois à chaque ouverture du problème, et pas une deuxième fois parce que quelqu'un a résolu ou supprimé l'un d'eux entre-temps. L'alerte d'un problème qui se ferme est résolue de la même manière. Ce que chacune a fait, et ce qui n'a pas pu être fait, est écrit dans la **Chronologie** du problème, et la page du problème renvoie vers le dossier, l'alerte et l'incident qu'il a déclenchés.
+Chacune de ces actions s'exécute quand une évaluation ouvre un problème, ou le rouvre, et aucune n'attend que les autres magasins de données du projet soient contrôlés. Un problème ouvert qui devient Critique, comme celui d'un bucket public dans lequel une analyse trouve ensuite des numéros de carte, déclenche son dossier, son alerte et son incident à ce moment-là. Ce qu'un problème déclenche est écrit en même temps que le problème : si la base de données ne répond pas ou si le serveur redémarre à ce moment-là, OneUptime réessaie pendant un quart d'heure. Le dossier, l'alerte, l'incident et l'e-mail arrivent une fois à chaque ouverture du problème, et pas une deuxième fois parce que quelqu'un a résolu ou supprimé l'un d'eux entre-temps, ni parce que le problème a été moins grave pendant un temps. L'alerte d'un problème qui se ferme est résolue de la même manière. Ce que chacune a fait, et ce qui n'a pas pu être fait, est écrit dans la **Chronologie** du problème, et la page du problème renvoie vers le dossier, l'alerte et l'incident qu'il a déclenchés.
 
 | Paramètre | Par défaut | Ce qu'il fait |
 | --- | --- | --- |

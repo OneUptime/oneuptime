@@ -1543,6 +1543,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             cloud_resource_id: None,
             database_server_id: None,
             service_id: None,
+            opened_at: None,
         }],
         now,
     )
@@ -2354,6 +2355,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
             cloud_resource_id: None,
             database_server_id: None,
             service_id: None,
+            opened_at: None,
         }],
         now,
     )

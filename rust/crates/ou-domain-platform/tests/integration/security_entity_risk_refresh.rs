@@ -496,6 +496,7 @@ fn issue(check: &str, severity: Severity, (store, key): (Uuid, &str)) -> OpenedO
         cloud_resource_id: None,
         database_server_id: None,
         service_id: None,
+        opened_at: None,
     }
 }
 

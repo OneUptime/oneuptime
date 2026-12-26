@@ -286,10 +286,10 @@ Los ajustes de Seguridad de datos son un único conjunto por proyecto, en la sec
 | **Detectar nombres y direcciones postales** | Activado | Lee el texto libre en busca de nombres de personas y direcciones postales con un pequeño modelo dentro del escáner. No es OneUptime AI, y el texto nunca sale del escáner. Consulta [Nombres y direcciones postales en texto libre](/docs/data-security/data-types#nombres-y-direcciones-postales-en-texto-libre). |
 | **Detectar nombres y direcciones postales en la telemetría** | Desactivado | El escaneo horario de telemetría también lee con el modelo los cuerpos de los registros, los mensajes de excepción y las conversaciones de IA, hasta un minuto cada hora. Solo mientras el ajuste anterior esté activado. |
 | **Conservar muestras enmascaradas** | Activado | Guarda hasta tres muestras enmascaradas con cada hallazgo. Desactivado, guarda solo recuentos. |
-| **Abrir casos de seguridad** | Activado | Abre un caso de seguridad, agrupado por almacén, cuando se abre un problema crítico. |
-| **Generar alertas** | Desactivado | Genera una alerta, que avisa a quien esté de guardia, cuando se abre un problema crítico. |
+| **Abrir casos de seguridad** | Activado | Abre un caso de seguridad, agrupado por almacén, cuando un problema se abre como crítico o pasa a serlo. |
+| **Generar alertas** | Desactivado | Genera una alerta, que avisa a quien esté de guardia, cuando un problema se abre como crítico o pasa a serlo. |
 | **Gravedad de la alerta** | Vacío | La gravedad de esas alertas. Vacío es la más grave del proyecto. |
-| **Declarar incidentes** | Desactivado | Declara un incidente, que se gestiona con tu proceso de incidentes, cuando se abre un problema crítico. |
+| **Declarar incidentes** | Desactivado | Declara un incidente, que se gestiona con tu proceso de incidentes, cuando un problema se abre como crítico o pasa a serlo. |
 | **Gravedad del incidente** | Vacío | La gravedad de esos incidentes. Vacío es la más grave del proyecto. |
 | **Notificar a los propietarios** | Activado | Envía un correo a los propietarios de un almacén cuando se abre un problema en él. |
 | **Objetos por escaneo** | 2.000 | El máximo de objetos que lee un escaneo de un bucket, de 10 a 50.000. |

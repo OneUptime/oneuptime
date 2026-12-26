@@ -5,7 +5,7 @@ Data Security does not run a pager or a security queue of its own. It hands what
 :::cards
 - [Security Operations](#security-operations): A security case for every store with a Critical issue.
 - [Was it a breach?](#was-it-a-breach): Each Critical exposure assessed: how long, who could read it, whose data, and the breach laws that may apply.
-- [Alerts and on-call](#alerts-and-on-call): Page whoever is on call when a Critical issue opens.
+- [Alerts and on-call](#alerts-and-on-call): Page whoever is on call when an issue opens as Critical or becomes Critical.
 - [Incidents](#incidents): Declare an incident for a breach your incident process should run.
 - [Owners](#owners): Who owns each store, set by hand or by rules, and the email they get.
 - [OneUptime AI](#oneuptime-ai): Analyze an issue, open a pull request that fixes it, or ask Ask AI about your data and have it act, with your approval.
@@ -14,9 +14,10 @@ Data Security does not run a pager or a security queue of its own. It hands what
 
 ## How it works
 
-```mermaid title="What follows a new issue"
+```mermaid title="What follows an issue"
 flowchart TB
     issue["An issue opens,<br/>or opens again"] --> critical{"Is it Critical?"}
+    worse["An open issue<br/>becomes Critical"] --> critical
     critical -->|"Yes"| soc["A security case<br/>about the store"]
     critical -->|"Yes, if<br/>alerts are on"| alert["An alert<br/>that pages<br/>whoever is<br/>on call"]
     critical -->|"Yes, if<br/>incidents are on"| incident["An incident your<br/>process runs"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows that<br/>watch issues"]
 ```
 
-Each of these runs when an evaluation opens an issue, or opens one again, and none waits until the project's other stores are checked. What an issue starts is written together with the issue: when the database does not answer or the server restarts right then, OneUptime tries again for a quarter of an hour. The case, the alert, the incident and the email come once each time the issue opens, and not a second time because somebody resolved or deleted one of them in the meantime. The alert of an issue that closes is resolved in the same way. What each one did, and what could not be done, is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
+Each of these runs when an evaluation opens an issue, or opens one again, and none waits until the project's other stores are checked. An open issue that becomes Critical, such as that of a public bucket in which a scan then finds card numbers, starts its case, its alert and its incident at that moment. What an issue starts is written together with the issue: when the database does not answer or the server restarts right then, OneUptime tries again for a quarter of an hour. The case, the alert, the incident and the email come once each time the issue opens, and not a second time because somebody resolved or deleted one of them in the meantime, or because the issue was less severe for a while. The alert of an issue that closes is resolved in the same way. What each one did, and what could not be done, is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
