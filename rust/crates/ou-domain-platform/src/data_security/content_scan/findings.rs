@@ -188,8 +188,19 @@ async fn existing_findings(
     .collect()
 }
 
-/// `writeFindings`: how many were written, and how many of those were newly created. One that
-/// cannot be written is logged, and the rest are.
+/// What became of a scan's findings.
+#[derive(Debug, Default, Clone, Copy)]
+struct Saved {
+    /// How many were written.
+    written: u64,
+    /// How many of those are new.
+    created: u64,
+    /// How many could not be written just now. One that is refused is not among them: it would be
+    /// refused again.
+    missed: u64,
+}
+
+/// `writeFindings`: one that cannot be written is logged, and the rest are written.
 async fn write_findings(
     service: &PgService,
     pool: &PgPool,
@@ -197,7 +208,7 @@ async fn write_findings(
     setup: &ScanSetup,
     locations: &[LocationFindings],
     now: DateTime<Utc>,
-) -> Result<(u64, u64), String> {
+) -> Result<Saved, String> {
     let mut wanted: Vec<(String, &LocationFindings, &FieldClassification)> = Vec::new();
     for location in locations {
         for classification in &location.classifications {
@@ -214,8 +225,7 @@ async fn write_findings(
         .await
         .map_err(|error| error.to_string())?;
     let findings = table("DataStoreFinding").map_err(|error| error.to_string())?;
-    let mut written = 0u64;
-    let mut created = 0u64;
+    let mut counts = Saved::default();
     for (key, location, classification) in wanted {
         let mut columns = finding_columns(location, classification, setup, now);
         let known = existing.get(&key);
@@ -262,18 +272,23 @@ async fn write_findings(
         };
         match saved {
             Ok(()) => {
-                written += 1;
+                counts.written += 1;
                 if is_new {
-                    created += 1;
+                    counts.created += 1;
                 }
             }
-            Err(error) => tracing::error!(
-                "DataSecurity: could not write finding {key} of store {}: {error}",
-                scan.data_store_id
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "DataSecurity: could not write finding {key} of store {}: {error}",
+                    scan.data_store_id
+                );
+                if !error.is_refusal() {
+                    counts.missed += 1;
+                }
+            }
         }
     }
-    Ok((written, created))
+    Ok(counts)
 }
 
 /// One AI-suggested field finding (`recordFieldSuggestions`).
@@ -439,19 +454,27 @@ async fn record_scan_with_kind(
     result: &ContentScanResult,
     now: DateTime<Utc>,
 ) -> Result<(u64, u64), String> {
-    let status = if result.is_complete {
+    let Saved {
+        written,
+        created,
+        missed,
+    } = write_findings(service, pool, scan, setup, &result.locations, now).await?;
+    let status = if result.is_complete && missed == 0 {
         SUCCEEDED
     } else {
         PARTLY_SUCCEEDED
     };
-    let (written, created) =
-        write_findings(service, pool, scan, setup, &result.locations, now).await?;
-    let warnings: Vec<String> = result
+    let mut warnings: Vec<String> = result
         .warnings
         .iter()
         .take(50)
         .map(|warning| bounded(warning, 500))
         .collect();
+    if missed > 0 {
+        warnings.push(format!(
+            "Could not save {missed} of this scan's findings; the next scan looks for them again."
+        ));
+    }
     let read_log: Vec<String> = result
         .read_log
         .iter()
@@ -473,7 +496,14 @@ async fn record_scan_with_kind(
         ],
     );
     write_scan(service, row).await;
-    let mut state = result.next_state.clone().unwrap_or_default();
+    // What this scan read counts as read once what was found in it is saved: the next one starts
+    // where this one did.
+    let mut state = if missed == 0 {
+        result.next_state.clone().unwrap_or_default()
+    } else {
+        let statement = r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#;
+        kept_object(pool, statement, scan.data_store_id).await?
+    };
     state.insert(
         "plaintextPasswordFields".to_string(),
         json!(result
@@ -552,22 +582,31 @@ async fn record_scan_with_kind(
     Ok((written, created))
 }
 
+/// What the store keeps in the column that `statement` reads, empty where it keeps nothing.
+async fn kept_object(
+    pool: &PgPool,
+    statement: &'static str,
+    data_store_id: Uuid,
+) -> Result<Map<String, Value>, String> {
+    let kept: Option<Option<Value>> = sqlx::query_scalar(statement)
+        .bind(data_store_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(match kept.flatten() {
+        Some(Value::Object(kept)) => kept,
+        _ => Map::new(),
+    })
+}
+
 /// The store's fingerprints, those of the data types this scan found in place of the last ones.
 async fn merged_fingerprints(
     pool: &PgPool,
     data_store_id: Uuid,
     result: &ContentScanResult,
 ) -> Result<Value, String> {
-    let kept: Option<Option<Value>> =
-        sqlx::query_scalar(r#"SELECT "fingerprints" FROM "DataStore" WHERE "_id" = $1"#)
-            .bind(data_store_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| error.to_string())?;
-    let mut fingerprints = match kept.flatten() {
-        Some(Value::Object(fingerprints)) => fingerprints,
-        _ => Map::new(),
-    };
+    let statement = r#"SELECT "fingerprints" FROM "DataStore" WHERE "_id" = $1"#;
+    let mut fingerprints = kept_object(pool, statement, data_store_id).await?;
     for (data_type_id, fingerprint) in &result.fingerprints {
         fingerprints.insert(data_type_id.clone(), json!(fingerprint));
     }

@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Could not save your action: the fix was not dismissed — it had already started; see its commands below",
   "Could not save your decision": "Could not save your decision",
   "Could not save your verdict": "Could not save your verdict",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Could not save {{count}} of this scan's findings; the next scan looks for them again.",
   "Could not scan recent exceptions": "Could not scan recent exceptions",
   "Could not search large collections.": "Could not search large collections.",
   "Could not search resources.": "Could not search resources.",

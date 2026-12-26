@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "اقدام شما ذخیره نشد: اصلاح رد نشد — از قبل شروع شده بود؛ فرمان‌های آن را در پایین ببینید",
   "Could not save your decision": "تصمیم شما ذخیره نشد",
   "Could not save your verdict": "نظر شما ذخیره نشد",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "این اسکن نتوانست {{count}} مورد از یافته‌های خود را ذخیره کند؛ اسکن بعدی دوباره به دنبال آن‌ها می‌گردد.",
   "Could not scan recent exceptions": "بررسی استثناهای اخیر ممکن نشد",
   "Could not search large collections.": "جستجو در مجموعه‌های بزرگ ممکن نشد.",
   "Could not search resources.": "جست‌وجوی منابع ممکن نشد.",
