@@ -32,6 +32,7 @@
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
 mod keypad_ladder_holidays;
+mod on_call_time;
 mod pass_on_readiness;
 mod schedules;
 mod test_page;
@@ -105,20 +106,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
-
-/// Who may read the project's on-call time logs: the read permissions of
-/// `OnCallDutyPolicyTimeLog` (`Models/DatabaseModels/OnCallDutyPolicyTimeLog.ts`), which
-/// `OnCallDutyPolicyTimeLogAPI.ts` asks with `assertCanReadTable`.
-pub(super) const TIME_LOG_READ_PERMS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "OnCallAdmin",
-    "OnCallMember",
-    "OnCallViewer",
-    "ReadOnCallDutyPolicyTimeLog",
-];
 
 /// Who may act on another member: send them a test page or a setup reminder
 /// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_FOR_MEMBER_PERMISSIONS`, which is
@@ -265,7 +252,7 @@ pub fn router() -> Router<Arc<IncidentsDomainState>> {
         // OnCallDutyPolicyTimeLogAPI
         .route(
             "/on-call-duty-policy-time-log/minutes-by-user",
-            post(time_log_minutes_by_user),
+            post(on_call_time::time_log_minutes_by_user),
         )
         // OnCallDutyPolicyUserOverrideAPI
         .route(
@@ -609,142 +596,6 @@ pub(super) async fn current_on_duty_escalation_policies(
         "onCallDutyPolicies": on_duty,
         "evaluatedAt": now,
     })))
-}
-
-// ============================================================================
-// 3. OnCallDutyPolicyTimeLogAPI (`minutes-by-user`)
-// ============================================================================
-
-/// The range `readOnCallTimeByUserRequest` reads: when it starts and when it ends, each a
-/// moment in ISO 8601. Read here as RFC 3339, which Node's reader takes too; it also takes a
-/// time without seconds, or an offset without its colon, which are refused here.
-///
-/// `onCallDutyPolicyId`, which Node has no word for and so never sends, counts only that
-/// policy's logs: a filter of this port's own callers, kept for them.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MinutesByUserRequest {
-    #[serde(default)]
-    starts_at: Option<serde_json::Value>,
-    #[serde(default)]
-    ends_at: Option<serde_json::Value>,
-    #[serde(default)]
-    on_call_duty_policy_id: Option<String>,
-}
-
-/// A moment of the range, as `readOnCallTimeByUserRequest` reads one: none when it is not
-/// a date with its time and offset.
-pub(super) fn range_moment(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
-    let text = value?.as_str()?;
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
-}
-
-pub(super) async fn time_log_minutes_by_user(
-    State(state): State<Arc<IncidentsDomainState>>,
-    headers: HeaderMap,
-    Json(body): Json<MinutesByUserRequest>,
-) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _) = assert_authenticated_project_member(&props)?;
-    if !holds_any_permission(&props, &project_id, TIME_LOG_READ_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to read this project's on-call time logs.".to_string(),
-        ));
-    }
-    let (Some(starts_at), Some(ends_at)) = (
-        range_moment(body.starts_at.as_ref()),
-        range_moment(body.ends_at.as_ref()),
-    ) else {
-        return Err(DomainError::BadData(
-            "The request must say when the range starts and when it ends, as dates.".to_string(),
-        ));
-    };
-
-    let policy_filter = match body.on_call_duty_policy_id.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(parse_uuid(raw, "Invalid policy ID.")?),
-        _ => None,
-    };
-
-    // The logs `OnCallTimeByUserQuery` reads: of a person, started before the range ends,
-    // and ended after it starts or still going on.
-    let logs: Vec<_> = state
-        .oncall_store
-        .list_time_logs(&project_id)
-        .await?
-        .into_iter()
-        .filter(|l| {
-            policy_filter.as_deref().is_none_or(|pid| {
-                l.on_call_duty_policy_id
-                    .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(pid))
-            }) && !l.user_id.is_empty()
-                && l.starts_at < ends_at
-                && l.ends_at.is_none_or(|end| end > starts_at)
-        })
-        .collect();
-    let stints: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = logs
-        .iter()
-        .map(|l| (l.user_id.clone(), l.starts_at, l.ends_at))
-        .collect();
-    let minutes_map =
-        ScheduleResolution::minutes_by_user(&stints, starts_at, ends_at, state.clock.now());
-
-    // Everybody with a log is listed, as the page listed them (`OnCallTimeByUserTally`): it
-    // read the stints the earliest start first, then by id, and listed each person as it
-    // first met them.
-    let mut stints_in_order: Vec<((i64, String), String)> = logs
-        .iter()
-        .map(|l| {
-            let at = (l.starts_at.timestamp_millis(), l.id.to_lowercase());
-            (at, l.user_id.to_lowercase())
-        })
-        .collect();
-    stints_in_order.sort();
-    let mut listed: HashSet<String> = HashSet::new();
-
-    // Resolve User name, email and profilePictureId (`OnCallDutyPolicyTimeLogAPI.ts`, #14416, #14397).
-    let ordered_user_ids: Vec<String> = stints_in_order
-        .into_iter()
-        .filter_map(|(_, user_id)| listed.insert(user_id.clone()).then_some(user_id))
-        .collect();
-    let profiles = state
-        .oncall_store
-        .resolve_user_profiles(&project_id, &ordered_user_ids)
-        .await
-        .unwrap_or_default();
-
-    let users: Vec<serde_json::Value> = ordered_user_ids
-        .into_iter()
-        .map(|user_id| {
-            let mut user_obj = serde_json::Map::new();
-            user_obj.insert("_id".to_string(), json!(user_id));
-            if let Some(profile) = profiles.get(&user_id) {
-                if let Some(ref name) = profile.name {
-                    if !name.trim().is_empty() {
-                        user_obj.insert("name".to_string(), json!(name));
-                    }
-                }
-                if let Some(ref email) = profile.email {
-                    if !email.trim().is_empty() {
-                        user_obj.insert("email".to_string(), json!(email));
-                    }
-                }
-                if let Some(ref pic) = profile.profile_picture_id {
-                    if !pic.trim().is_empty() {
-                        user_obj.insert("profilePictureId".to_string(), json!(pic));
-                    }
-                }
-            }
-            json!({
-                "userId": user_id,
-                "minutes": minutes_map.get(&user_id).copied().unwrap_or(0),
-                "user": Value::Object(user_obj),
-            })
-        })
-        .collect();
-    Ok(json_no_cache(&json!({ "users": users })))
 }
 
 // ============================================================================

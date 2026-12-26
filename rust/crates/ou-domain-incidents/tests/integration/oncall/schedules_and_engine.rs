@@ -202,6 +202,20 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
     ] {
         w.store.upsert_time_log(log).await?;
     }
+    for person in [ADMIN, VIEWER, THIRD, MEMBER, ONCALL_ADMIN] {
+        w.readiness(person).await?;
+    }
+    let entry = |person: &str, minutes: i64| {
+        json!({
+            "userId": person,
+            "minutes": minutes,
+            "user": {
+                "_id": person,
+                "name": format!("Person {person}"),
+                "email": format!("{person}@example.com"),
+            },
+        })
+    };
     let uri = "/on-call-duty-policy-time-log/minutes-by-user";
     let (status, body) = w
         .post(
@@ -215,11 +229,11 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
     assert_eq!(
         body,
         json!({ "users": [
-            { "userId": ADMIN, "minutes": 60, "user": { "_id": ADMIN } },
-            { "userId": VIEWER, "minutes": 1, "user": { "_id": VIEWER } },
-            { "userId": THIRD, "minutes": 10, "user": { "_id": THIRD } },
-            { "userId": MEMBER, "minutes": 30, "user": { "_id": MEMBER } },
-            { "userId": ONCALL_ADMIN, "minutes": 0, "user": { "_id": ONCALL_ADMIN } },
+            entry(ADMIN, 60),
+            entry(VIEWER, 1),
+            entry(THIRD, 10),
+            entry(MEMBER, 30),
+            entry(ONCALL_ADMIN, 0),
         ] })
     );
 
@@ -232,10 +246,7 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body,
-        json!({ "users": [{ "userId": ADMIN, "minutes": 0, "user": { "_id": ADMIN } }] })
-    );
+    assert_eq!(body, json!({ "users": [entry(ADMIN, 0)] }));
 
     // A range without both its ends as dates is refused in Node's words.
     for range in [
