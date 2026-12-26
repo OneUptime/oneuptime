@@ -1,6 +1,7 @@
 //! What a query may be written with, on a real ClickHouse server (`OU_TEST_CLICKHOUSE_URL`;
 //! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): texts and names in quotes in PromQL
-//! and in LogQL, what the selector of a log query has to ask for (#17233), and durations (#17572).
+//! and in LogQL, what the selector of a log query has to ask for (#17233), durations (#17572), and
+//! the values of a label that several attributes make (#17573).
 
 use std::sync::Arc;
 
@@ -378,6 +379,35 @@ async fn a_duration_has_its_units_from_the_largest_to_the_smallest_each_once() -
     ] {
         let refusal = format!("400 parse error at line 1, col {column}: {refusal}");
         assert_eq!(lines(&router, query).await?, refusal, "{query}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_series_is_found_by_the_label_it_is_shown_with() -> TestResult {
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let both = |old: &str, new: &str| json!({ "http.method": old, "http_method": new });
+    store_metrics(
+        &clickhouse,
+        &[
+            ("up", both("GET", "GET"), 1),
+            ("up", both("GET", "POST"), 2),
+            ("up", json!({ "http_method": "GET" }), 3),
+        ],
+    )
+    .await?;
+    let router = router(clickhouse);
+
+    let joined = "http_method=GET;GET 1, http_method=GET;POST 2";
+    for (query, found) in [
+        ("up", format!("http_method=GET 3, {joined}").as_str()),
+        (r#"up{http_method="GET;GET"}"#, "http_method=GET;GET 1"),
+        (r#"up{http_method="GET"}"#, "http_method=GET 3"),
+        (r#"up{http_method!="GET"}"#, joined),
+        (r#"up{http_method=~"GET;.+"}"#, joined),
+    ] {
+        assert_eq!(told(&router, query).await?, found, "{query}");
     }
     Ok(())
 }
