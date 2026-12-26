@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 Stel voor Docker Compose `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` en optioneel `SIP_AUTH_USERNAME` en `SIP_PUBLIC_HOST` in `config.env` in. De actuele registratiestatus (`disabled`, `registering`, `registered`, `failed`), vervaltijd en verminderde gezondheid worden gerapporteerd op `GET /healthz` en `POST /test`, en bij afsluiten stuurt de gateway netjes een afmelding met `Expires: 0`.
 
-### When OneUptime Does Not Answer the Gateway
+### Wanneer OneUptime de gateway niet antwoordt
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+Terwijl OneUptime herstart, bijvoorbeeld tijdens een upgrade, vraagt de gateway het een halve minuut lang opnieuw. De beller hoort dat hij aan de lijn moet blijven, en wordt doorverbonden zodra OneUptime antwoordt.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+Antwoordt het niet binnen die tijd, dan hoort de beller dat de oproep niet kan worden doorverbonden en dat hij het later opnieuw moet proberen. De gateway meldt de oproep zodra OneUptime weer antwoordt, tot een dag lang, en de eigenaren van het beleid krijgen bericht van de gemiste oproep. Een gateway die daarvoor zelf wordt herstart, verliest die melding: dan noemt alleen haar logboek de oproep.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+Een gateway die wordt gestopt, neemt geen nieuwe oproepen aan en laat lopende oproepen nog maximaal een minuut doorgaan. Docker Compose en de Helm-chart geven haar 90 seconden. In Kubernetes wijzigt `sipVoiceGateway.terminationGracePeriodSeconds` die tijd.
 
 ### Versleutelde spraakmedia (SDES-SRTP)
 

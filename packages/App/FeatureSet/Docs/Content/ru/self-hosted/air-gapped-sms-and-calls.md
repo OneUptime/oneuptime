@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 В Docker Compose задайте `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, а при необходимости `SIP_AUTH_USERNAME` и `SIP_PUBLIC_HOST` в `config.env`. Текущее состояние регистрации (`disabled`, `registering`, `registered`, `failed`), срок действия и признак деградации отображаются в `GET /healthz` и `POST /test`, а при завершении работы шлюз корректно снимает регистрацию с `Expires: 0`.
 
-### When OneUptime Does Not Answer the Gateway
+### Когда OneUptime не отвечает шлюзу
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+Пока OneUptime перезапускается, например при обновлении, шлюз полминуты повторяет ему запрос. Звонящий слышит, что нужно оставаться на линии, и его соединяют, как только OneUptime ответит.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+Если за это время ответа нет, звонящий слышит, что соединить его нельзя и что нужно попробовать позже. Шлюз сообщает о звонке, как только OneUptime снова отвечает, в течение суток, и владельцы политики узнают о пропущенном звонке. Шлюз, который до этого перезапустили сам, теряет это сообщение: тогда звонок назван только в его журнале.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+Шлюз, который останавливают, не принимает новых звонков и даёт текущим продолжаться до минуты. Docker Compose и Helm-чарт дают ему 90 секунд. В Kubernetes это время меняет `sipVoiceGateway.terminationGracePeriodSeconds`.
 
 ### Шифрование голосового трафика (SDES-SRTP)
 
