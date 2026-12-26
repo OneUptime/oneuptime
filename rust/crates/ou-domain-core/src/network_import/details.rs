@@ -113,6 +113,18 @@ fn reader(kind: &str, id: &str, name: Option<&str>) -> Option<Value> {
     Some(Value::Object(reader))
 }
 
+/// What a probe read of a device while it polled it, with the probe's id and name.
+pub fn polled_value(
+    field: &str,
+    value: &str,
+    (probe_id, probe_name): (Uuid, Option<&str>),
+    read_at: DateTime<Utc>,
+) -> Option<Value> {
+    let method = if field == "ipAddress" { "dns" } else { "snmp" };
+    let reader = reader("probe", &probe_id.to_string(), probe_name)?;
+    discovered_value(field, Some(value), method, &reader, read_at)
+}
+
 /// The scan some details are read by (`DiscoveredDetailsScan`).
 #[derive(Debug, Clone, Copy)]
 pub struct DetailsScan<'a> {
@@ -363,7 +375,7 @@ pub fn match_machine(device: &DeviceAtAddress, found: &AddressFindings) -> Machi
 }
 
 /// When the stored details say `key` was read.
-fn read_time(details: Option<&Value>, key: &str) -> Option<i64> {
+pub fn read_time(details: Option<&Value>, key: &str) -> Option<i64> {
     let at = details?.get(key)?.get("readAt")?.as_str()?;
     DateTime::parse_from_rfc3339(js::trim(at))
         .ok()

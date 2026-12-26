@@ -2,8 +2,12 @@
 //! answers of release 18.8.0 on Node, which `ou-ingest` holds the answers of this server against.
 
 use super::*;
-use crate::monitors::snmp::{compare_oid_str, SnmpValue, SnmpVarbind, SnmpVersion};
-use crate::test_support::{joined, loopback_ssrf_policy, spawn_mock_snmp_walk_agent};
+use crate::discovery::{sweep_subnet, DiscoverySnmpConfig, SubnetScanParams};
+use crate::monitors::snmp::{SnmpValue, SnmpVarbind, SnmpVersion};
+use crate::test_support::{
+    held, joined, loopback_ssrf_policy, spawn_mock_snmp_agent_silent_about,
+    spawn_mock_snmp_walk_agent,
+};
 use crate::wire::SnmpSecurityLevel;
 use ou_config::EnvSource;
 
@@ -13,12 +17,27 @@ const HANDED_OUT: &str =
 /// What Node's servers make of SNMP tables, and what its probe sends for those it is handed.
 const TABLES: &str = include_str!("../../ou-monitor/tests/fixtures/node_snmp_tables.json");
 
+/// Devices, and what Node's probe says of the hardware of each in a poll and in a scan.
+const DEVICES: &str = include_str!("../../ou-monitor/tests/fixtures/node_device_identity.json");
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// The answers to a probe that can do everything.
 fn answers() -> Result<Value, serde_json::Error> {
     let recorded: Value = serde_json::from_str(HANDED_OUT)?;
     Ok(recorded["answers"][0].clone())
+}
+
+fn executor() -> Result<MonitorExecutor, Box<dyn std::error::Error + Send + Sync>> {
+    let config = ProbeConfig::from_env(
+        &EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "a-probe"),
+            ("PROBE_KEY", "a-strong-random-key-for-a-probe"),
+        ]),
+        None,
+    )?;
+    Ok(MonitorExecutor::from_config(&config).with_ssrf_policy(loopback_ssrf_policy()))
 }
 
 /// The recorded walk of the device with this number.
@@ -46,15 +65,7 @@ async fn a_walk_a_server_hands_out_reads_the_device() -> TestResult {
         text("1.3.6.1.2.1.31.1.1.1.18.1", "Uplink"),
     ];
     let (agent, serving, stop) = spawn_mock_snmp_walk_agent(tree).await?;
-    let config = ProbeConfig::from_env(
-        &EnvSource::from_pairs([
-            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
-            ("PROBE_ID", "a-probe"),
-            ("PROBE_KEY", "a-strong-random-key-for-a-probe"),
-        ]),
-        None,
-    )?;
-    let executor = MonitorExecutor::from_config(&config).with_ssrf_policy(loopback_ssrf_policy());
+    let executor = executor()?;
     let answers = answers()?;
 
     // Over v2c from an OID on, and over v1 the whole tree. Only the address is another one.
@@ -116,24 +127,7 @@ fn a_device_a_server_hands_out_is_read_as_it_is_configured() -> TestResult {
 async fn tables_a_server_hands_out_are_walked_as_nodes_probe_walks_them() -> TestResult {
     let recorded: Value = serde_json::from_str(TABLES)?;
     let recorded = &recorded["probe"];
-    let device = recorded["device"].as_array().ok_or("a device")?;
-    let mut tree: Vec<SnmpVarbind> = device
-        .iter()
-        .filter_map(|varbind| {
-            let number = varbind[2].as_u64();
-            let value = match varbind[1].as_str()? {
-                "Integer" => SnmpValue::Integer(i64::try_from(number?).ok()?),
-                "Gauge32" => SnmpValue::Gauge32(u32::try_from(number?).ok()?),
-                _ => SnmpValue::OctetString(varbind[2].as_str()?.as_bytes().to_vec()),
-            };
-            Some(SnmpVarbind {
-                oid: varbind[0].as_str()?.to_string(),
-                value,
-            })
-        })
-        .collect();
-    assert_eq!(tree.len(), device.len());
-    tree.sort_by(|a, b| compare_oid_str(&a.oid, &b.oid));
+    let tree = held(&recorded["device"]).ok_or("a device")?;
     let (agent, serving, stop) = spawn_mock_snmp_walk_agent(tree).await?;
     let config = SnmpPollConfig::from_json(&json!({
         "snmpVersion": "2c", "hostname": "127.0.0.1", "port": agent.port(),
@@ -156,6 +150,109 @@ async fn tables_a_server_hands_out_are_walked_as_nodes_probe_walks_them() -> Tes
     assert_eq!(
         tables(&sent["tableResults"]),
         tables(&recorded["tableResults"])
+    );
+    let _ = stop.send(());
+    joined(serving).await?;
+    Ok(())
+}
+
+/// A scan of this machine alone, which tries one set of credentials at `port`.
+fn scan_of(port: u16, version: SnmpVersion) -> SubnetScanParams {
+    SubnetScanParams {
+        cidr: "127.0.0.1/32".to_string(),
+        is_snmp_enabled: true,
+        snmp_configs: vec![DiscoverySnmpConfig {
+            id: "a-set".to_string(),
+            label: "A set".to_string(),
+            version,
+            community: "public".to_string(),
+            port,
+            v3_auth: None,
+        }],
+        max_concurrency_override: 1,
+        snmp_timeout_ms: 500,
+        fping_bin: "/nonexistent/fping".to_string(),
+        force_ping_unavailable_for_tests: true,
+    }
+}
+
+#[tokio::test]
+async fn a_device_says_of_its_hardware_what_it_says_to_nodes_probe() -> TestResult {
+    let recorded: serde_json::Map<String, Value> = serde_json::from_str(DEVICES)?;
+    let executor = executor()?;
+    let mut devices = 0;
+    for (name, recorded) in recorded.iter().filter(|(_, it)| it.is_object()) {
+        devices += 1;
+        let tree = held(&recorded["holds"]).ok_or("a device")?;
+        let (agent, serving, stop) = spawn_mock_snmp_walk_agent(tree).await?;
+        let device: DevicePollConfig = serde_json::from_value(json!({
+            "networkDeviceId": name, "hostname": "127.0.0.1", "pollMode": "snmp",
+            "snmpMonitor": {
+                "snmpVersion": "2c", "hostname": "127.0.0.1", "port": agent.port(),
+                "communityString": "public", "oids": [], "monitorInterfaces": true,
+            },
+        }))?;
+        // The second poll sends what the first one read.
+        for poll in ["read", "kept"] {
+            let sent = poll_network_device(&executor, &device).await;
+            let sent = serde_json::to_value(sent.ok_or("a report")?)?;
+            let said = &recorded["report"]["snmpResponse"];
+            assert_eq!(
+                sent["snmpResponse"].get("entityInfo"),
+                said.get("entityInfo"),
+                "{name}, {poll}"
+            );
+            let ports = |walked: &Value| -> Vec<Value> {
+                let ports = walked["interfaces"].as_array().into_iter().flatten();
+                ports
+                    .map(|port| json!([port["macAddress"], port["interfaceType"]]))
+                    .collect()
+            };
+            assert_eq!(ports(&sent["snmpResponse"]), ports(said), "{name}, {poll}");
+        }
+        for version in [SnmpVersion::V2c, SnmpVersion::V1] {
+            let scan = scan_of(agent.port(), version);
+            let found = sweep_subnet(&scan, Arc::default(), |_| {}).await?;
+            let host = found.discovered_hosts.first().ok_or("a host")?;
+            assert_eq!(
+                serde_json::to_value(&host.hardware)?,
+                recorded["scan"],
+                "{name}"
+            );
+            // Its report has them beside the host's other values.
+            let sent = serde_json::to_value(host)?;
+            for (field, value) in recorded["scan"].as_object().into_iter().flatten() {
+                assert_eq!(&sent[field], value, "{name}");
+            }
+        }
+        let _ = stop.send(());
+        joined(serving).await?;
+    }
+    assert_eq!(devices, 6);
+    Ok(())
+}
+
+/// A device that does not answer when it is asked for its table of parts.
+#[tokio::test]
+async fn a_host_is_found_though_it_does_not_say_all_of_its_hardware() -> TestResult {
+    let recorded: Value = serde_json::from_str(DEVICES)?;
+    let tree = held(&recorded["a FortiGate"]["holds"]).ok_or("a device")?;
+    let parts = "1.3.6.1.2.1.47";
+    let (agent, serving, stop) = spawn_mock_snmp_agent_silent_about(tree, Some(parts)).await?;
+    let scan = scan_of(agent.port(), SnmpVersion::V2c);
+    let found = sweep_subnet(&scan, Arc::default(), |_| {}).await?;
+    assert_eq!(found.responder_count_by_config_id.get("a-set"), Some(&1));
+    let host = found.discovered_hosts.first().ok_or("a host")?;
+    assert_eq!(host.sys_name.as_deref(), Some("fw-branch-12"));
+    assert_eq!(
+        serde_json::to_value(&host.hardware)?,
+        json!({
+            "scannedMacAddress": "70:4c:a5:12:34:56",
+            // Without its table of parts, its maker's own objects say more.
+            "serialNumber": "ANOTHER-SERIAL",
+            "firmwareVersion": "v7.2.6,build1575,230926 (GA.F)",
+            "softwareVersion": "7.2.6",
+        })
     );
     let _ = stop.send(());
     joined(serving).await?;

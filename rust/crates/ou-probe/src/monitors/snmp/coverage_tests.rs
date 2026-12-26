@@ -14,7 +14,7 @@ fn mk_vb(oid: &str, value: SnmpValue) -> SnmpVarbind {
 }
 
 #[test]
-fn a_chassis_says_who_made_it() -> TestResult {
+fn a_chassis_says_who_made_it() {
     let ent_vbs = vec![
         mk_vb(
             "1.3.6.1.2.1.47.1.1.1.1.2.1",
@@ -38,15 +38,15 @@ fn a_chassis_says_who_made_it() -> TestResult {
             SnmpValue::OctetString(b"MDS-9148T".to_vec()),
         ),
     ];
-    let chassis = parse_chassis_entity_info(&ent_vbs).ok_or("expected chassis info")?;
+    let chassis = parse_chassis_entity_info(&ent_vbs);
     assert_eq!(chassis["manufacturer"], "Cisco");
     assert_eq!(chassis["serialNumber"], "SN12345");
+    // A part that names its maker alone may be an optic's.
     assert!(parse_chassis_entity_info(&[mk_vb(
         "1.3.6.1.2.1.47.1.1.1.1.12.2",
         SnmpValue::OctetString(b"Arista".to_vec())
     ),])
-    .is_some());
-    Ok(())
+    .is_empty());
 }
 
 #[tokio::test]

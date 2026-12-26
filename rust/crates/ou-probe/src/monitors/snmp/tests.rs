@@ -1496,7 +1496,7 @@ fn snmp_inventory_cache_hits_and_invalidates_on_reboot_identity_change_and_ttl()
         sys_up_time_seconds: Some(10_000),
         ..SnmpSystemInfo::default()
     };
-    let entity = Some(json!({ "manufacturer": "Cisco", "modelName": "N9K-C93180YC" }));
+    let entity = Some(json!({ "manufacturer": "Cisco", "model": "N9K-C93180YC" }));
     cache.record("dev-1", &sys, entity.clone(), t0);
 
     // Same run, higher uptime, within TTL -> cache hit.
