@@ -23,6 +23,62 @@ fn asks_only_whether_filled(filter: &Value) -> bool {
     })
 }
 
+/// Columns OneUptime fills in whose value a create leaves out whoever sends it
+/// (`COMPUTED_COLUMNS_REPLACED_ON_CREATE`): clients send a project's id with every create, and
+/// what is sent for the others was always said to be replaced.
+const LEFT_OUT_WHOEVER_SENDS_THEM: &[(&str, &str)] = &[
+    ("File", "projectId"),
+    ("Form", "shareKey"),
+    ("LlmProvider", "hasAdditionalParams"),
+    ("PacketCapture", "name"),
+];
+
+/// Node's `checkComputedColumnsSentOnCreate`: refuses a create's value for a column OneUptime
+/// fills in that its caller may neither set nor read - a salt, a token, when a code ends. No
+/// record they could read holds one, so they made it up. One they may read is left out, as a
+/// record read and sent back whole carries it.
+fn check_server_set_value(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    held: &HeldPermissions,
+) -> Result<(), DbError> {
+    let name = (table.table_name, column.name);
+    if !column.computed
+        || column.name == "_id"
+        || column.server_owned == Some("always")
+        || SYSTEM_SERVER_OWNED_COLUMNS.contains(&column.name)
+        || LEFT_OUT_WHOEVER_SENDS_THEM.contains(&name)
+        || is_replaced_on_create(table.table_name, column)
+    {
+        return Ok(());
+    }
+    let create = DatabaseRequestType::Create;
+    let writers = effective_column_permissions(table, column, create);
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    if held.is_granted_any(&writers, column_wildcard_for(table, create, &writers))
+        || held.reads_column(table, &readers)
+    {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        create.verb(),
+        column.name,
+        table.singular_name,
+        &writers,
+    )))
+}
+
+/// Refusal when an update gives a value to a column OneUptime alone writes
+/// (`ColumnsOnlyOneUptimeWrites`).
+fn server_owned_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> DbError {
+    DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Update.verb(),
+        column.name,
+        table.singular_name,
+        &[],
+    ))
+}
+
 impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
@@ -538,6 +594,19 @@ impl RbacEngine {
         )
     }
 
+    /// Whether `held` may read the records of `target` that a relation reaches, and so `col`, a
+    /// time or the version every record has (Node's `RelationReadersUtil.canReadRelatedColumn`).
+    fn can_read_related_record(
+        &self,
+        target: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+        held: &HeldPermissions,
+    ) -> bool {
+        let readers = effective_column_permissions(target, col, DatabaseRequestType::Read);
+        self.none_read_reason_sentence(target, held).is_none()
+            && held.reads_column(target, &readers)
+    }
+
     /// Whether `held` may traverse `rel` on `target` in a nested filter or sort.
     fn can_read_related_relation(
         &self,
@@ -637,8 +706,8 @@ impl RbacEngine {
     ///   once, and what the caller may see further is asked of nobody;
     /// - a person's own contact details only in a read held to the caller's own rows: the related
     ///   rows are whichever ones that read drags in;
-    /// - no column but the ids, times and versions that is not marked as read through a relation
-    ///   (`can_read_on_relation_query`);
+    /// - no column that is not marked as read through a relation (`can_read_on_relation_query`),
+    ///   but the times and the version every record has, for who may read the related record;
     /// - a column held to its own read (`relation_readers`) only by who may read it on the related
     ///   record; any other marked one by every reader of the relation.
     #[allow(clippy::too_many_arguments)]
@@ -689,15 +758,16 @@ impl RbacEngine {
                 ));
             }
             pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
-            if is_excluded_for_read_with_props(col.name, props) {
-                continue;
-            }
-            if !col.can_read_on_relation_query {
+            let is_readable = if is_held_to_its_own_read(col) {
+                self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
+            } else if col.can_read_on_relation_query {
+                true
+            } else if is_excluded_for_read_with_props(col.name, props) {
+                self.can_read_related_record(target, col, held)
+            } else {
                 return Err(not_read_through_a_relation());
-            }
-            if is_held_to_its_own_read(col)
-                && !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
-            {
+            };
+            if !is_readable {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -785,15 +855,15 @@ impl RbacEngine {
             {
                 return false;
             }
-            if is_excluded_for_read_with_props(key, props) {
-                return true;
-            }
             let Some(col) = find_column(target, key) else {
                 return find_relation(target, key).is_none();
             };
-            is_read_by_every_reader_of_relation(col)
-                || (is_held_to_its_own_read(col)
-                    && self.can_read_related_column(target, col, held, props, false))
+            if is_held_to_its_own_read(col) {
+                return self.can_read_related_column(target, col, held, props, false);
+            }
+            col.can_read_on_relation_query
+                || (is_excluded_for_read_with_props(key, props)
+                    && self.can_read_related_record(target, col, held))
         };
         nested
             .iter()
@@ -1008,13 +1078,7 @@ impl RbacEngine {
 
         if props.is_root {
             data = raw_data.clone();
-            // Node's stampTenantOnCreate: a create made in a project lands in that project,
-            // whatever the payload said. A project, whose tenant column is its own id, is a new
-            // tenant: the request's project is not its id.
-            let tenant_column = table.tenant_column.filter(|&tc| tc != "_id");
-            if let (Some(tc), Some(tid)) = (tenant_column, props.normalized_tenant_id()) {
-                data.insert(tc.to_string(), Value::String(tid));
-            }
+            stamp_tenant_on_create(table, &mut data, props);
             return Ok(RbacCreateResult {
                 data,
                 fields_left_out,
@@ -1042,7 +1106,7 @@ impl RbacEngine {
 
         if !props.is_master_admin {
             self.check_table_permission(table, props, DatabaseRequestType::Create, &held)?;
-            Self::check_create_in_member_project(table, props, &held)?;
+            Self::check_create_in_member_project(table, raw_data, props, &held)?;
         }
 
         // Strip retired columns & server-owned/computed columns into fields_left_out on Create!
@@ -1054,7 +1118,13 @@ impl RbacEngine {
                 continue;
             }
             if let Some(col) = find_column(table, key) {
-                if !props.is_master_admin && is_server_owned_on_create(col) {
+                // A server admin sets a column of OneUptime's, but not who did something.
+                let is_left_out = is_server_owned_on_create(col)
+                    && (!props.is_master_admin || is_decided_by_server(col.name));
+                if is_left_out {
+                    if !props.is_master_admin {
+                        check_server_set_value(table, col, &held)?;
+                    }
                     if !fields_left_out.contains(key) {
                         fields_left_out.push(key.clone());
                     }
@@ -1122,36 +1192,25 @@ impl RbacEngine {
             Self::keep_create_to_current_user(table, props, &held, &mut data)?;
         }
 
-        // Pin tenant column (never trust caller-supplied cross-tenant projectId)
-        if let Some(tc) = table.tenant_column {
-            if tc != "_id" {
-                if let Some(ref tid) = tenant_id {
-                    let tid_uuid = validate_uuid(tid)?;
-                    if let Some(supplied) = data.get(tc) {
-                        if let Ok(req_uuid) = extract_uuid(supplied) {
-                            if req_uuid != tid_uuid && !props.is_master_admin {
-                                return Err(self.deny(
-                                    props,
-                                    "Cannot create a record in a different project than the authenticated tenant."
-                                        .to_string(),
-                                ));
-                            }
-                        }
-                    }
-                    data.insert(tc.to_string(), Value::String(tid_uuid.to_string()));
-                } else if !props.is_master_admin
-                    && !table.allow_user_query_without_tenant
-                    && !table.create_permissions().contains(&"Public")
-                {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "A tenant/project ID is required to create {}.",
-                            table.singular_name
-                        ),
-                    ));
-                }
+        match (project_column(table), &tenant_id) {
+            (Some(_), Some(tenant_id)) => {
+                validate_uuid(tenant_id)?;
+                stamp_tenant_on_create(table, &mut data, props);
             }
+            (Some(_), None)
+                if !props.is_master_admin
+                    && !table.allow_user_query_without_tenant
+                    && !table.create_permissions().contains(&"Public") =>
+            {
+                return Err(self.deny(
+                    props,
+                    format!(
+                        "A tenant/project ID is required to create {}.",
+                        table.singular_name
+                    ),
+                ));
+            }
+            _ => {}
         }
 
         Ok(RbacCreateResult {
@@ -1209,20 +1268,21 @@ impl RbacEngine {
     ///
     /// `CurrentUser` is granted to every signed-in person, whatever project their request
     /// names. Where it is all that lets a caller create - a person's own notification methods,
-    /// rules, settings and shift reminders - the request must name a project, and the caller
-    /// must have been let into it: an accepted invitation, its sign-in rules met. A caller who
-    /// holds a role in the table's create list holds it as a member already.
+    /// rules, settings and shift reminders - the request must name a project, the row no other
+    /// one, and the caller must have been let into it: an accepted invitation, its sign-in rules
+    /// met. A caller who holds a role in the table's create list holds it as a member already,
+    /// and the project their row names gives way to the request's (`stamp_tenant_on_create`).
     pub(super) fn check_create_in_member_project(
         table: &PgTableDescriptor,
+        data: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
-        let is_of_a_project = table.tenant_column.is_some_and(|column| column != "_id");
-        if !is_of_a_project
-            || !Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
-        {
+        let Some(project_column) = project_column(table).filter(|_| {
+            Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
+        }) else {
             return Ok(());
-        }
+        };
         if props.user_id.is_none() {
             return Err(DbError::NotAuthorized(format!(
                 "A user session is required to create {}.",
@@ -1232,6 +1292,10 @@ impl RbacEngine {
         let Some(project) = props.normalized_tenant_id() else {
             return Err(DbError::BadData(PROJECT_REQUIRED_MESSAGE.to_string()));
         };
+        let named = data.get(project_column).and_then(relation_id::read);
+        if named.is_some_and(|named| !named.trim().eq_ignore_ascii_case(&project)) {
+            return Err(DbError::BadData(PROJECT_MISMATCH_MESSAGE.to_string()));
+        }
         let is_member = props
             .tenant_access(&project)
             .is_some_and(|access| !access.is_sso_sign_in_awaited);
@@ -1307,10 +1371,7 @@ impl RbacEngine {
             }
             if let Some(col) = find_column(table, key) {
                 if is_server_owned_on_update(table, col) {
-                    return Err(DbError::BadData(format!(
-                        "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
-                        col.name, table.singular_name
-                    )));
+                    return Err(server_owned_refusal(table, col));
                 }
                 if table.tenant_column == Some(col.name) {
                     return Err(DbError::BadData(format!(
@@ -1371,10 +1432,7 @@ impl RbacEngine {
             }
             if let Some(col) = find_column(table, key) {
                 if is_server_owned_on_update(table, col) {
-                    return Err(DbError::BadData(format!(
-                        "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
-                        col.name, table.singular_name
-                    )));
+                    return Err(server_owned_refusal(table, col));
                 }
                 if is_owner_only_column(table.table_name, col.name) {
                     self.check_owner_only_write(raw_query, props, table, col.name)?;
@@ -1399,13 +1457,12 @@ impl RbacEngine {
                     ));
                 }
                 if perms.is_empty() || !held.is_granted_any(&perms, update_wc) {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "You do not have permission to update column '{}' on {}.",
-                            col.name, table.singular_name
-                        ),
-                    ));
+                    return Err(DbError::BadData(column_write_refusal(
+                        DatabaseRequestType::Update.verb(),
+                        col.name,
+                        table.singular_name,
+                        &perms,
+                    )));
                 }
                 self.check_column_billing_permission(
                     table,
