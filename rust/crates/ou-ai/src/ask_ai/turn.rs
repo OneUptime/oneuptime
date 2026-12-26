@@ -47,6 +47,7 @@ use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
 use crate::run_limits::AiRunLimitsSource;
+use crate::run_queue::Heartbeat;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, step_fingerprints,
@@ -1797,8 +1798,8 @@ async fn generate_title(turn: &Turn) -> Result<(), DbError> {
 
 /// Says the run is alive every minute while the turn runs (`startPeriodicHeartbeat`); once the
 /// run is no longer being answered, the turn is told to stop.
-fn start_periodic_heartbeat(turn: Arc<Turn>) -> tokio::task::JoinHandle<()> {
-    ou_runtime::requests::spawn(async move {
+fn start_periodic_heartbeat(turn: Arc<Turn>) -> Heartbeat {
+    Heartbeat::start(async move {
         let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
         // The first tick is at once: the run was just created.
         interval.tick().await;
@@ -1836,7 +1837,7 @@ pub async fn run_turn(deps: TurnDeps, request: TurnRequest) {
     });
     let heartbeat = start_periodic_heartbeat(Arc::clone(&turn));
     let outcome = answer(&turn).await;
-    heartbeat.abort();
+    drop(heartbeat);
     end_turn(&turn, outcome).await;
 }
 
@@ -1876,7 +1877,7 @@ pub async fn resume_turn(deps: TurnDeps, request: TurnRequest, decisions: Vec<Ac
     });
     let heartbeat = start_periodic_heartbeat(Arc::clone(&turn));
     let outcome = resume(&turn, &decisions).await;
-    heartbeat.abort();
+    drop(heartbeat);
     end_turn(&turn, outcome).await;
 }
 

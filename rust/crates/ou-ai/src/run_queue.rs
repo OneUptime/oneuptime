@@ -12,10 +12,13 @@
 //! ended ([`settle_stale_runs`]). Once an incident's or alert's investigation is over, whatever
 //! came of it, the rules that fix it go on ([`hand_off_settled_investigation`]).
 
+use std::future::Future;
+
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::fix_rules::{
@@ -419,6 +422,25 @@ pub async fn settle_stale_runs(pool: &PgPool) -> Result<u64, String> {
     Ok(settled)
 }
 
+/// Says that a run is alive for as long as it is held: it ends with the attempt at the run,
+/// whether that comes to its end, is dropped or panics. One that went on alone would keep the run
+/// from [`settle_stale_runs`] for good.
+#[derive(Debug)]
+pub(crate) struct Heartbeat(JoinHandle<()>);
+
+impl Heartbeat {
+    /// Sends `beats` in a task of its own, so that a slow step of the run does not hold them up.
+    pub(crate) fn start(beats: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(ou_runtime::requests::spawn(beats))
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// A running run nothing was heard of for too long, as it was read.
 struct SilentRun {
     id: Uuid,
@@ -640,4 +662,48 @@ async fn lane_running(
         all: count("all")?,
         background: count("background")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::Heartbeat;
+
+    /// How the attempt that holds a heartbeat ends.
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        ByItself,
+        CutOff,
+        InAPanic,
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_ends_with_its_attempt_however_that_ends() {
+        for end in [End::ByItself, End::CutOff, End::InAPanic] {
+            let beating = Arc::new(());
+            let beats = Arc::clone(&beating);
+            let attempt = tokio::spawn(async move {
+                let _heartbeat = Heartbeat::start(async move {
+                    let _beats = beats;
+                    std::future::pending::<()>().await;
+                });
+                match end {
+                    End::ByItself => {}
+                    End::CutOff => std::future::pending().await,
+                    End::InAPanic => std::panic::resume_unwind(Box::new("the model's answer")),
+                }
+            });
+            if matches!(end, End::CutOff) {
+                tokio::task::yield_now().await;
+                assert_eq!(Arc::strong_count(&beating), 2, "{end:?}");
+                attempt.abort();
+            }
+            let _ = attempt.await;
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(Arc::strong_count(&beating), 1, "{end:?}");
+        }
+    }
 }
