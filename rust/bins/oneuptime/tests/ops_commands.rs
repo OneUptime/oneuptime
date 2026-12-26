@@ -1,6 +1,12 @@
 //! The compiled binary runs ou-ops' commands with their scripts' exit codes.
 
+use std::path::Path;
 use std::process::Command;
+
+use ou_db_pg::run_release_migrations;
+use ou_ops::release_migrations::{pending_migration_count, release_migrations_of};
+use ou_ops::runner::SystemRunner;
+use ou_ops::update_parity::{facts_of_psql_output, read_facts_sql, PreUpgradeFacts};
 
 /// `command` without this process's environment, but with its coverage
 /// profile file where it has one, so a coverage run counts what `command`
@@ -162,5 +168,53 @@ fn lifecycle_ops_commands_run_from_oneuptime_binary() -> Result<(), Box<dyn std:
             "{sub} expected missing config.env message, got: {combined}"
         );
     }
+    Ok(())
+}
+
+/// What the update asks a database before it backs up, answered by PostgreSQL's own psql for a
+/// database of this release (#18706).
+#[tokio::test]
+async fn the_update_finds_nothing_to_run_in_a_database_of_this_release(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tools = std::env::var("OU_TEST_PG_TOOLS").unwrap_or_default();
+    if tools.is_empty() {
+        assert!(
+            !ou_testkit::services_required(),
+            "OU_TEST_PG_TOOLS names no folder of psql"
+        );
+        return Ok(());
+    }
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let folder = tempfile::tempdir()?;
+    let questions = folder.path().join("questions.sql");
+    std::fs::write(&questions, read_facts_sql())?;
+    let ask = || -> Result<PreUpgradeFacts, Box<dyn std::error::Error>> {
+        let said = Command::new(Path::new(&tools).join("psql"))
+            .args(["-X", "-w", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f"])
+            .arg(&questions)
+            .arg(db.url())
+            .output()?;
+        assert!(
+            said.status.success(),
+            "{}",
+            String::from_utf8_lossy(&said.stderr)
+        );
+        Ok(facts_of_psql_output(&String::from_utf8(said.stdout)?))
+    };
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let release = release_migrations_of(&SystemRunner, &here, None)
+        .ok_or("this release's migrations could not be read")?;
+    let pending = |facts: &PreUpgradeFacts| {
+        pending_migration_count(Some(&release), facts.applied.as_deref(), &facts.own_applied)
+    };
+    // As the last release before 18.8 left it, all of the server's own are to run.
+    assert_eq!(pending(&ask()?), Some(release.own.len()));
+    // Once this release's server has started on it, none is.
+    run_release_migrations(&pool).await?;
+    let facts = ask()?;
+    assert_eq!(pending(&facts), Some(0));
+    assert!(facts.newest_migration.is_some() && facts.own_applied_at_ms.is_some());
     Ok(())
 }

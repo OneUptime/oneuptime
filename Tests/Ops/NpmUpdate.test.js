@@ -43,7 +43,12 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const Upgrade = require("../../Scripts/Install/Upgrade");
 const PreUpgradeBackup = require("../../Scripts/Install/PreUpgradeBackup");
+const {
+  NODE_MIGRATIONS_FILES,
+  OWN_MIGRATIONS_FOLDER,
+} = require("../../Scripts/Install/ReleaseMigrations");
 const {
   LEDGER_PATH,
   RELEASES_URL,
@@ -1296,7 +1301,10 @@ describe("the backup before an update: the Enterprise Edition's, or npm run back
       {
         on: true,
         applied: [1700000000000],
-        target: [1700000000000, 1700000000001],
+        // The server's own migrations it ran, by name.
+        ownApplied: [],
+        // Null: read from the release, as git shows it.
+        target: { node: [1700000000000, 1700000000001], own: [] },
         outcome: "succeeded",
         error: null,
         nightly: false,
@@ -1308,13 +1316,16 @@ describe("the backup before an update: the Enterprise Edition's, or npm run back
     let run = null;
 
     const effects = (git) => {
-      return {
+      const target = {
+        targetMigrations: () => {
+          return given.target;
+        },
+      };
+
+      return Object.assign(given.target ? target : {}, {
         areScheduledBackupsOn: () => {
           seen.asked += 1;
           return given.on;
-        },
-        targetMigrations: () => {
-          return given.target;
         },
         backupSchedule: () => {
           return {
@@ -1337,6 +1348,7 @@ describe("the backup before an update: the Enterprise Edition's, or npm run back
                 `${MARK}now:${nowMs}`,
                 `${MARK}applied:${given.applied.join(",")}`,
                 `${MARK}newest:AddFoo1700000000000`,
+                `${MARK}own-applied:${given.ownApplied.join(",")}`,
                 `${MARK}setting:{"isEnabled":true}`,
               ].join("\n"),
             };
@@ -1371,11 +1383,174 @@ describe("the backup before an update: the Enterprise Edition's, or npm run back
             )}\n`,
           };
         },
-      };
+      });
     };
 
     return { seen: seen, effects: effects };
   };
+
+  /*
+   * A database of this very release, and the release after it, which has
+   * `more` migrations of the server's own besides this one's (#18706): the
+   * files git shows at the commit the checkout moves to are this
+   * checkout's, and the database has what this server lists.
+   */
+  const afterThisRelease = (more, options) => {
+    const list = fs.readFileSync(
+      path.join(REPO_ROOT, NODE_MIGRATIONS_FILES[0]),
+      "utf8",
+    );
+    const files = fs
+      .readdirSync(path.join(REPO_ROOT, OWN_MIGRATIONS_FOLDER))
+      .concat(more);
+    const registered = fs
+      .readFileSync(
+        path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/release.rs"),
+        "utf8",
+      )
+      .match(/name: "[^"]+"/g);
+
+    return {
+      rules: behindUpstream("18.9.0", [
+        [`show ${LATEST}:${NODE_MIGRATIONS_FILES[0]}`, answer(list)],
+        [
+          `ls-tree --name-only ${LATEST} -- ${OWN_MIGRATIONS_FOLDER}/`,
+          answer(
+            files
+              .map((file) => {
+                return `${OWN_MIGRATIONS_FOLDER}/${file}\n`;
+              })
+              .join(""),
+          ),
+        ],
+      ]),
+      app: server(
+        Object.assign(
+          {
+            applied: list.match(/^\d{13}/gm),
+            ownApplied: registered.map((name) => {
+              return name.slice('name: "'.length, -1);
+            }),
+            target: null,
+          },
+          options,
+        ),
+      ),
+    };
+  };
+  const ONE_MORE = ["1900000000000-AddSomething.sql"];
+
+  test("from this release to one with a migration more, theirs is taken before anything changes; to one with none, none is (#18706)", () => {
+    return inWorkspace("18.8.0", ENTERPRISE, async (directory) => {
+      const more = afterThisRelease(ONE_MORE);
+      const result = await runUpdate(directory, {
+        running: "18.8.0",
+        rules: more.rules,
+        preUpgradeBackup: more.app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(more.app.seen.statements).toEqual(["read", "queue", "poll"]);
+      expect(result.out.text()).toContain(
+        "Backing up PostgreSQL before the 1 schema migration(s) of the new release, while OneUptime still runs",
+      );
+      expect(more.app.seen.queuedAfter).toBe(result.git.calls.length - 1);
+    }).then(() => {
+      return inWorkspace("18.8.0", ENTERPRISE, async (directory) => {
+        const none = afterThisRelease([]);
+        const result = await runUpdate(directory, {
+          running: "18.8.0",
+          rules: none.rules,
+          preUpgradeBackup: none.app.effects,
+        });
+
+        expect(result.code).toBe(0);
+        expect(none.app.seen.statements).toEqual(["read"]);
+        expect(result.out.lines).toContain(
+          "  ✓ The release updated to has no schema migration to run, so no backup is needed before this update.",
+        );
+      });
+    });
+  });
+
+  test("so npm run backup is run where it runs every night, with no one to ask (#18706)", () => {
+    return inWorkspace("18.8.0", undefined, async (directory) => {
+      const more = afterThisRelease(ONE_MORE, { nightly: true });
+      const result = await runUpdate(directory, {
+        running: "18.8.0",
+        rules: more.rules,
+        preUpgradeBackup: more.app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      // Before the checkout moves, the last call of git.
+      expect(result.backups).toEqual([result.git.calls.length - 1]);
+    });
+  });
+
+  test("npm run upgrade says the migration that is coming, and has the backup taken before it (#18706)", () => {
+    return inWorkspace("18.8.0", ENTERPRISE, async (directory) => {
+      const more = afterThisRelease(ONE_MORE);
+      const lines = [];
+      const ran = [];
+      const git = gitScript(more.rules);
+      const answered = (command, args) => {
+        ran.push([command].concat(args).join(" "));
+        return { status: 0, stdout: '{"findings":[]}' };
+      };
+      const code = await Upgrade.run({
+        cwd: directory,
+        env: {},
+        argv: [],
+        log: (line) => {
+          lines.push(line);
+        },
+        runCommand: answered,
+        readCommand: answered,
+        runUpdate: (options) => {
+          return run(
+            Object.assign(
+              {
+                runGit: git.runGit,
+                getRunningVersion: () => {
+                  return "18.8.0";
+                },
+                checkBeforeUpdate: () => {
+                  return true;
+                },
+                runCommand: answered,
+                isInteractive: false,
+                preUpgradeBackup: more.app.effects(git),
+              },
+              options,
+            ),
+          );
+        },
+      });
+      const text = lines.join("\n");
+      const at = (words) => {
+        expect(text).toContain(words);
+        return text.indexOf(words);
+      };
+
+      expect(code).toBe(0);
+      expect(more.app.seen.statements).toEqual([
+        "read",
+        "read",
+        "queue",
+        "poll",
+      ]);
+      expect(
+        at("18.9.0 has 1 schema migration to apply, before it starts"),
+      ).toBeLessThan(at("Backed up PostgreSQL before this update"));
+      expect(at("Backed up PostgreSQL before this update")).toBeLessThan(
+        at("4. Applying 18.9.0's migrations"),
+      );
+      expect(text).toContain("with 1 schema migration.");
+      expect(more.app.seen.queuedAfter).toBe(git.calls.length - 1);
+      expect(ran.length).toBeGreaterThan(0);
+    });
+  });
 
   test("with the Enterprise Edition's backups on and migrations to run, theirs is taken before the checkout moves, and backup.sh is not run", () => {
     return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
@@ -1593,7 +1768,7 @@ describe("npm run upgrade's checks, the last before anything changes (#12894)", 
   const database = () => {
     return {
       targetMigrations: () => {
-        return [1700000000000, 1700000000001];
+        return { node: [1700000000000, 1700000000001], own: [] };
       },
       backupSchedule: () => {
         return { findings: [] };

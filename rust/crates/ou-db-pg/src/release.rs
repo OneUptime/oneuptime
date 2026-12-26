@@ -343,6 +343,9 @@ mod tests {
 
     /// Every SQL file in `migrations/` is applied: by the baseline, as one
     /// of the Node release's last migrations it holds, or by this registry.
+    /// And everything this registry applies is a file there, by its name:
+    /// `npm run update` and `oneuptime update` read the folder of the release
+    /// they go to, to know whether it changes the database.
     #[test]
     fn every_migration_file_is_applied() -> Result<(), Box<dyn std::error::Error>> {
         let registered: BTreeSet<String> = rust_schema_migrations()
@@ -357,14 +360,12 @@ mod tests {
             })
             .collect();
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-        let mut unapplied = Vec::new();
+        let mut files = BTreeSet::new();
         for file in std::fs::read_dir(folder)? {
-            let name = file?.file_name().to_string_lossy().into_owned();
-            if !registered.contains(&name) && !bridged.contains(&name) {
-                unapplied.push(name);
-            }
+            files.insert(file?.file_name().to_string_lossy().into_owned());
         }
-        assert_eq!(unapplied, Vec::<String>::new());
+        let applied: BTreeSet<String> = registered.union(&bridged).cloned().collect();
+        assert_eq!(files, applied);
         Ok(())
     }
 }
