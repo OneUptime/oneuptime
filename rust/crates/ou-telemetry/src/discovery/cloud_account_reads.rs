@@ -67,6 +67,11 @@ impl AccountReads {
         self.left_at = None;
     }
 
+    /// When it was last read, its metrics or its resources.
+    pub fn last_read(&self) -> Option<DateTime<Utc>> {
+        self.read_at.max(self.listed_at)
+    }
+
     /// A resource only its metrics know is gone when it was last seen before this: the account
     /// was read for `days` since. None while it was not.
     pub fn silent_before(&self, days: Duration) -> Option<DateTime<Utc>> {
