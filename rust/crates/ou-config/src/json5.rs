@@ -2,7 +2,8 @@
 //! trailing commas. An API monitor's request body may be written in it: what saves the monitor
 //! and the probe that sends the body read it here, so both take the same bodies.
 
-use serde_json::{Map, Number, Value};
+use indexmap::IndexMap;
+use serde_json::{Number, Value};
 
 /// How deep lists and objects may be nested.
 const MAX_DEPTH: usize = 128;
@@ -13,20 +14,22 @@ struct Json5Parser<'a> {
     depth: usize,
 }
 
-/// The value a JSON5 text writes, or why it writes none.
-pub fn parse(input: &str) -> Result<Value, String> {
+/// The value a JSON5 text writes, and the JSON for it, whose fields are in the order they are
+/// written in. Or why it writes none.
+pub fn parse(input: &str) -> Result<(Value, String), String> {
     let mut parser = Json5Parser {
         src: input,
         pos: 0,
         depth: 0,
     };
     parser.skip_ws_and_comments()?;
-    let val = parser.parse_value()?;
+    let json = parser.parse_value()?;
     parser.skip_ws_and_comments()?;
     if parser.pos != parser.src.len() {
         return Err("Unexpected trailing characters in JSON5 input".to_string());
     }
-    Ok(val)
+    let value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    Ok((value, json))
 }
 
 impl<'a> Json5Parser<'a> {
@@ -75,7 +78,8 @@ impl<'a> Json5Parser<'a> {
         Ok(())
     }
 
-    fn parse_value(&mut self) -> Result<Value, String> {
+    /// The JSON of the value that comes next.
+    fn parse_value(&mut self) -> Result<String, String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err("JSON5 nesting depth exceeded".to_string());
@@ -83,33 +87,37 @@ impl<'a> Json5Parser<'a> {
         let res = match self.peek() {
             Some('{') => self.parse_object(),
             Some('[') => self.parse_array(),
-            Some('"' | '\'') => self.parse_string().map(Value::String),
+            Some('"' | '\'') => self
+                .parse_string()
+                .map(|text| Value::String(text).to_string()),
             Some('t') if self.rest().starts_with("true") => {
                 self.pos += 4;
-                Ok(Value::Bool(true))
+                Ok("true".to_string())
             }
             Some('f') if self.rest().starts_with("false") => {
                 self.pos += 5;
-                Ok(Value::Bool(false))
+                Ok("false".to_string())
             }
             Some('n') if self.rest().starts_with("null") => {
                 self.pos += 4;
-                Ok(Value::Null)
+                Ok("null".to_string())
             }
-            Some('+' | '-' | '.' | '0'..='9') => self.parse_number(),
+            Some('+' | '-' | '.' | '0'..='9') => {
+                self.parse_number().map(|number| number.to_string())
+            }
             _ => Err("Unexpected token in JSON5".to_string()),
         };
         self.depth -= 1;
         res
     }
 
-    fn parse_object(&mut self) -> Result<Value, String> {
+    fn parse_object(&mut self) -> Result<String, String> {
         self.bump(); // '{'
         self.skip_ws_and_comments()?;
-        let mut map = Map::new();
+        let mut fields: IndexMap<String, String> = IndexMap::new();
         if self.peek() == Some('}') {
             self.bump();
-            return Ok(Value::Object(map));
+            return Ok("{}".to_string());
         }
         loop {
             self.skip_ws_and_comments()?;
@@ -127,7 +135,7 @@ impl<'a> Json5Parser<'a> {
             }
             self.skip_ws_and_comments()?;
             let val = self.parse_value()?;
-            map.insert(key, val);
+            fields.insert(key, val);
             self.skip_ws_and_comments()?;
             match self.peek() {
                 Some(',') => {
@@ -145,16 +153,20 @@ impl<'a> Json5Parser<'a> {
                 _ => return Err("Expected ',' or '}' in JSON5 object".to_string()),
             }
         }
-        Ok(Value::Object(map))
+        let fields: Vec<String> = fields
+            .into_iter()
+            .map(|(key, value)| format!("{}:{value}", Value::String(key)))
+            .collect();
+        Ok(format!("{{{}}}", fields.join(",")))
     }
 
-    fn parse_array(&mut self) -> Result<Value, String> {
+    fn parse_array(&mut self) -> Result<String, String> {
         self.bump(); // '['
         self.skip_ws_and_comments()?;
         let mut items = Vec::new();
         if self.peek() == Some(']') {
             self.bump();
-            return Ok(Value::Array(items));
+            return Ok("[]".to_string());
         }
         loop {
             self.skip_ws_and_comments()?;
@@ -180,7 +192,7 @@ impl<'a> Json5Parser<'a> {
                 _ => return Err("Expected ',' or ']' in JSON5 array".to_string()),
             }
         }
-        Ok(Value::Array(items))
+        Ok(format!("[{}]", items.join(",")))
     }
 
     fn parse_identifier(&mut self) -> Result<String, String> {
@@ -392,7 +404,7 @@ mod tests {
     #[test]
     fn every_kind_of_value_is_read_and_a_broken_text_is_refused() -> Result<(), String> {
         let doc = "\u{FEFF}// line comment\n/* block comment */\n{\n  unquoted_key: 'single\\x41\\u0042\\uD83D\\uDE00\\b\\f\\n\\r\\t\\v\\0\\\\\\\"\\'\\/\\z\\\ncont\\\r\n2',\n  $dollar: [ +42, -42, 0xFF, -0x10, .5, 5., 1e+3, 1E-2, true, false, null, ],\n  \"nested\": {},\n  'arr': [],\n}";
-        let parsed = parse(doc)?;
+        let (parsed, _) = parse(doc)?;
         assert_eq!(parsed["$dollar"][0], Value::Number(Number::from(42)));
         assert_eq!(parsed["$dollar"][2], Value::Number(Number::from(255)));
         assert_eq!(parsed["$dollar"][3], Value::Number(Number::from(-16)));
@@ -402,6 +414,10 @@ mod tests {
         assert!(parsed["unquoted_key"]
             .as_str()
             .is_some_and(|s| s.contains("AB") && s.contains("cont2")));
+
+        // As JSON, with its fields in the order they are written in, each once.
+        let (_, json) = parse("{b: 1.5, 'a\"': {d: 'x\\n', c: [+1, null,]}, b: 0x10, e: {}}")?;
+        assert_eq!(json, r#"{"b":16,"a\"":{"d":"x\n","c":[1,null]},"e":{}}"#);
 
         // Large unsigned and huge negative hex
         assert!(parse("18446744073709551615").is_ok());
