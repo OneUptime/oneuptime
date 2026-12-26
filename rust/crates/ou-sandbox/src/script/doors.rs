@@ -7,11 +7,10 @@ use super::{addresses, hashes};
 use crate::crypto_host::random_uuid;
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
-use crate::js::date;
-use crate::js::eval::NO_TOTP_CODES_MESSAGE;
-use crate::js::utf16::utf16_to_byte_floor;
 use ou_config::js_json;
 use ou_js_engine::{Answer, Failure, Host, Refusal, RefusalKind, Stop};
+use ou_js_values::date;
+use ou_js_values::utf16::utf16_to_byte_floor;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -22,6 +21,8 @@ use std::time::Duration;
 const SMALL_BYTES: usize = 64 * 1024;
 /// All that the engine can address. It says that there is no room when a script asks for more.
 const ENGINE_BYTES: usize = u32::MAX as usize;
+/// What `oneuptime.getTotpCode` fails with outside a monitor's script.
+const NO_TOTP_CODES_MESSAGE: &str = "oneuptime.getTotpCode works only in a monitor's script, where the monitor's one-time code (TOTP) secrets are.";
 /// How many times as long as what it was given an answer is at most, with what is held on the way.
 const COPIES: usize = 4;
 

@@ -1,0 +1,24 @@
+[package]
+name = "ou-js-regexp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# JavaScript's regular expressions for the patterns that the server and its probes match
+# themselves, in time that grows with the text alone. A script's own patterns are run by the engine
+# that runs the script (ou-js-engine).
+[lints]
+workspace = true
+
+[dependencies]
+# `\p{...}`, and which letters are one with another case.
+icu_properties.workspace = true
+ou-js-values.workspace = true
+parking_lot.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ou-config.workspace = true
+serde_json.workspace = true

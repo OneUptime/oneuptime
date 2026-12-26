@@ -4,14 +4,12 @@
 use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
-use crate::js::regexp::HeldExpressions;
-use crate::js::DEADLINE_GRACE_MS;
 use crate::shared_memory::Share;
 use ou_http_kit::{BodyMemory, SsrfPolicy};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -33,6 +31,11 @@ pub const MAX_CAPTURED_METRICS: usize = 100;
 pub const MAX_METRIC_NAME_LEN: usize = 200;
 /// Maximum concurrent timers (`setTimeout` + `sleep`) per execution (`100`).
 pub const MAX_CONCURRENT_TIMERS: usize = 100;
+
+/// How long past a script's timeout its run goes on, once it has waited on
+/// the host (`5,000 ms`, `VMRunner`'s grace before its overall timeout); the
+/// caller waits no longer for the script's thread, whatever it is doing.
+pub const DEADLINE_GRACE_MS: u64 = 5_000;
 
 /// Metric recorded by sandboxed scripts via `oneuptime.captureMetric`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,8 +124,6 @@ pub struct MemoryTracker {
     limit_bytes: usize,
     current_bytes: AtomicUsize,
     peak_bytes: AtomicUsize,
-    // What a step needed past the limit, once one did (0 before).
-    overrun_bytes: AtomicUsize,
     // What its requests and their answers brought until now. Each run may only
     // send and receive so much, so none of it is given back.
     sent_and_read_bytes: AtomicUsize,
@@ -147,7 +148,6 @@ impl MemoryTracker {
             limit_bytes,
             current_bytes: AtomicUsize::new(0),
             peak_bytes: AtomicUsize::new(0),
-            overrun_bytes: AtomicUsize::new(0),
             sent_and_read_bytes: AtomicUsize::new(0),
             share,
         }
@@ -181,34 +181,6 @@ impl MemoryTracker {
     /// Nobody waits for the script any more ([`Share::give_up`]).
     pub(crate) fn give_up(&self) {
         self.share.give_up();
-    }
-
-    /// Whether the script may hold `bytes` beside what it holds: a text a step writes, before it
-    /// is counted. Waits for the memory if other scripts hold it.
-    pub(crate) fn may_hold(&self, bytes: usize) -> bool {
-        self.ensure_room(bytes).is_ok()
-    }
-
-    /// Notes that a step needed `bytes` more than the script holds, past the
-    /// limit, where it could not fail itself: the run is out of memory from
-    /// then on, whatever it lets go of, as a run whose isolate ran out is.
-    pub fn exceed(&self, bytes: usize) {
-        let attempted = self
-            .current_bytes()
-            .saturating_add(bytes)
-            .max(self.limit_bytes.saturating_add(1));
-        self.overrun_bytes.fetch_max(attempted, Ordering::SeqCst);
-    }
-
-    /// The error of a run a step took past its limit ([`Self::exceed`]).
-    fn overrun(&self) -> Result<(), SandboxError> {
-        match self.overrun_bytes.load(Ordering::SeqCst) {
-            0 => Ok(()),
-            attempted_bytes => Err(SandboxError::MemoryLimitExceeded {
-                limit_bytes: self.limit_bytes,
-                attempted_bytes,
-            }),
-        }
     }
 
     /// Accounts for an allocation of `bytes`, returning `MemoryLimitExceeded` if it would
@@ -256,7 +228,6 @@ impl MemoryTracker {
     /// checked before a host operation builds a result of that size. Waits for
     /// the memory if other scripts hold it.
     pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
-        self.overrun()?;
         let next = self.current_bytes().saturating_add(bytes);
         if next > self.limit_bytes {
             return Err(SandboxError::MemoryLimitExceeded {
@@ -265,26 +236,6 @@ impl MemoryTracker {
             });
         }
         self.share_in(next)
-    }
-
-    /// Bytes the script may still take before it reaches the limit.
-    pub fn room(&self) -> usize {
-        if self.overrun_bytes.load(Ordering::SeqCst) > 0 {
-            return 0;
-        }
-        self.limit_bytes.saturating_sub(self.current_bytes())
-    }
-
-    /// The error for a host operation whose result would need `bytes` more
-    /// than the script holds.
-    pub fn out_of_room(&self, bytes: usize) -> SandboxError {
-        match self.ensure_room(0) {
-            Err(error @ SandboxError::NoMemoryLeft { .. }) => error,
-            _ => SandboxError::MemoryLimitExceeded {
-                limit_bytes: self.limit_bytes,
-                attempted_bytes: self.current_bytes().saturating_add(bytes),
-            },
-        }
     }
 
     /// Peak accounted bytes observed during execution.
@@ -337,21 +288,12 @@ impl FuelTracker {
     }
 }
 
-/// Tracked timer entry registered via `setTimeout` or `sleep`.
-#[derive(Debug)]
-pub struct ActiveTimer {
-    /// Target fire instant.
-    pub fire_at: Instant,
-    /// Optional cancellation flag (`true` once cleared or aborted).
-    pub cancelled: bool,
-}
-
 /// Tracks concurrent timers up to `MAX_CONCURRENT_TIMERS` and cancels all on deadline.
 #[derive(Debug)]
 pub struct TimerManager {
     max_timers: usize,
     next_id: AtomicU64,
-    active: Mutex<BTreeMap<u64, ActiveTimer>>,
+    active: Mutex<BTreeSet<u64>>,
 }
 
 impl Default for TimerManager {
@@ -366,43 +308,24 @@ impl TimerManager {
         Self {
             max_timers,
             next_id: AtomicU64::new(1),
-            active: Mutex::new(BTreeMap::new()),
+            active: Mutex::new(BTreeSet::new()),
         }
     }
 
-    /// Registers a timer firing after `delay`, failing as VMRunner does when
+    /// Registers a timer, failing as VMRunner does when
     /// `max_timers` are already active: the script's own timers, never the
     /// run's deadline, which VMRunner once counted among them (#13960).
-    pub fn register(&self, delay: Duration) -> Result<u64, SandboxError> {
-        let mut map = self.active.lock();
-        if map.len() >= self.max_timers {
+    pub fn register(&self) -> Result<u64, SandboxError> {
+        let mut active = self.active.lock();
+        if active.len() >= self.max_timers {
             return Err(SandboxError::RuntimeError(format!(
                 "Exceeded maximum concurrent timers ({}) in script execution.",
                 self.max_timers
             )));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        map.insert(
-            id,
-            ActiveTimer {
-                fire_at: Instant::now() + delay,
-                cancelled: false,
-            },
-        );
+        active.insert(id);
         Ok(id)
-    }
-
-    /// Marks timer `id` cancelled and removes it from the active set.
-    pub fn clear(&self, id: u64) -> bool {
-        self.active.lock().remove(&id).is_some()
-    }
-
-    /// Checks whether timer `id` is still active and uncancelled.
-    pub fn is_active(&self, id: u64) -> bool {
-        self.active
-            .lock()
-            .get(&id)
-            .is_some_and(|timer| !timer.cancelled)
     }
 
     /// Completes/removes timer `id` after it fires.
@@ -412,10 +335,7 @@ impl TimerManager {
 
     /// Cancels and clears all pending timers (invoked on timeout, error, or completion).
     pub fn cancel_all(&self) -> usize {
-        let mut map = self.active.lock();
-        let count = map.len();
-        map.clear();
-        count
+        std::mem::take(&mut *self.active.lock()).len()
     }
 
     /// Current active timer count.
@@ -448,8 +368,6 @@ pub struct HostRuntime {
     pub metrics: Mutex<Vec<CapturedMetric>>,
     /// Memory accounting tracker.
     pub memory: Arc<MemoryTracker>,
-    /// The regular expressions the script holds, which count towards its memory.
-    pub expressions: HeldExpressions,
     /// Instruction fuel tracker.
     pub fuel: Arc<FuelTracker>,
     /// HTTP budget tracker (`10 MiB` req/resp, `256 KiB` cfg, `16 KiB` URL, `100` concurrent).
@@ -487,7 +405,6 @@ impl HostRuntime {
             logs: Mutex::new(LogBuffer::default()),
             metrics: Mutex::new(Vec::new()),
             memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
-            expressions: HeldExpressions::default(),
             fuel: Arc::new(FuelTracker::new(fuel_limit)),
             http_budget: Arc::new(HttpBudgetTracker::default()),
             http_bridge: http_bridge
@@ -546,13 +463,6 @@ impl HostRuntime {
         };
         self.timers.cancel_all();
         Err(self.over.get_or_init(|| over).clone())
-    }
-
-    /// Why a step ended before it was done, if one did: the run had no time or
-    /// no memory left for it.
-    pub(crate) fn cut_short(&self) -> Option<SandboxError> {
-        let over = self.over.get().cloned();
-        over.or_else(|| self.memory.overrun().err())
     }
 
     /// Notes that the script waits on the host, from when on only the
