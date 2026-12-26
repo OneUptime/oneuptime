@@ -1495,21 +1495,23 @@ helm; the "Ops Config Test" workflow runs it after
 
 ### `agent-log-severity-behaviour.sh`
 
-The level a pod or container log line leaves the agents with, in the real
-collector (issue #10972). It writes the corpus of `Utils/LogSeverityCorpus.js`
+The level a pod or container log line leaves the agents with, and its time, in
+the real collector (issues #10972 and #20462). It writes the corpus of `Utils/LogSeverityCorpus.js`
 (and its prose, on both streams) to disk as each runtime does — a Kubernetes
 node's `/var/log/pods` in containerd's CRI lines, Docker's json-file logs,
-Podman's k8s-file logs — one container per case, and runs each config's
+Podman's k8s-file logs, whose times end in the host's offset from UTC — one
+container per case, and runs each config's
 `filelog` receiver exactly as it ships (read from the start of the files) in
 the collector it runs on: the Kubernetes agent's DaemonSet as the chart renders
 it, on the collector the chart pins and on `0.96.0` (which `--reuse-values`
 keeps), each also with `filters.logs.minSeverity=ERROR`; and the Docker, Docker
 Swarm and Podman agents' configs on the collector their images are built
-`FROM`. Every case must leave once, at the corpus's level, with no severity
-text where it has no severity and without the scratch `severity_text`
-attribute; with the filter, everything below ERROR must be dropped and every
-line with no severity kept; and the collector may log no error from the chain
-(a route that admits what its parser cannot parse logs one per record).
+`FROM`. Every case must leave once, at the corpus's level and with the time its
+line was written at, with no severity text where it has no severity and without
+the scratch `severity_text` attribute; with the filter, everything below ERROR
+must be dropped and every line with no severity kept; and the collector may log
+no error for a line (a route that admits what its parser cannot parse logs one
+per record, and so does a time in another form than its layout).
 `CONFIG_ROOT` runs it against another checkout's configs, which is how a config
 from before a fix is shown misreading the corpus. `Utils/LogSeverityBehaviour.js`
 does the work, and `ContainerAgentLogSeverity.test.js` checks that its files

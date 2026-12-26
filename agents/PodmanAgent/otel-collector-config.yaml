@@ -102,14 +102,16 @@ receivers:
     operators:
       # Parse Podman's k8s-file (CRI) log line format:
       #   <RFC3339Nano timestamp> <stream> <P|F> <message>
-      # e.g. 2024-01-01T00:00:00.000000000Z stdout F hello world
+      # e.g. 2024-01-01T00:00:00.000000000+00:00 stdout F hello world
+      # The time is the host's local one, and always ends in its offset from
+      # UTC in numbers (%j), also on a host in UTC: Podman writes no "Z".
       # P = partial (no trailing newline yet), F = full line.
       - type: regex_parser
         id: parser-podman
         regex: '^(?P<time>[^ ]+) (?P<stream>stdout|stderr) (?P<logtag>[PF]) ?(?P<log>.*)$'
         timestamp:
           parse_from: attributes.time
-          layout: "%Y-%m-%dT%H:%M:%S.%LZ"
+          layout: "%Y-%m-%dT%H:%M:%S.%L%j"
       # Extract the container ID from the file path so we can display
       # it on the Logs page and correlate with docker_stats metrics.
       - type: regex_parser
