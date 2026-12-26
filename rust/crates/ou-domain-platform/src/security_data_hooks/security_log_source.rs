@@ -3,7 +3,7 @@
 //! each time it is turned back on, with the last error cleared - never the logs of before. The
 //! severity from which its threats open cases is one of four, or none.
 
-use super::common::{id_of, select, settle_case_minimum_severity, table};
+use super::common::{id_of, read_from_now_once_on, select, settle_case_minimum_severity, table};
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::{
@@ -84,13 +84,7 @@ impl ModelHooks for SecurityLogSourceHooks {
         _ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        // Turned (back) on: read from now, and the error of before is no longer what it says.
-        if update_by.data.get("isEnabled") == Some(&Value::Bool(true)) {
-            update_by
-                .data
-                .insert("cursor".to_string(), json!(now_text()));
-            update_by.data.insert("lastError".to_string(), Value::Null);
-        }
+        read_from_now_once_on(update_by);
         Ok(())
     }
 }

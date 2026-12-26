@@ -8,7 +8,7 @@ use crate::security_protected_addresses::ProtectedAddresses;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
-use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
+use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UpdateBy, UserType};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::{runbook_execution_job, EnqueueJob, JobError, PgJobQueue};
@@ -241,6 +241,27 @@ pub fn date_of(value: &Value) -> Option<DateTime<Utc>> {
 /// A moment as Node writes a `Date` to JSON: UTC, to the millisecond.
 pub fn date_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Has an update that turns a security source on read from now, never what arrived before, and
+/// takes the error of before off it. A source that is on already goes on where it was.
+pub(super) fn read_from_now_once_on(update_by: &mut UpdateBy) {
+    if update_by.data.get("isEnabled") != Some(&Value::Bool(true)) {
+        return;
+    }
+    let now = date_text(Utc::now());
+    for (column, value) in [
+        (
+            "cursor",
+            format!(r#"CASE WHEN "isEnabled" THEN "cursor" ELSE '{now}' END"#),
+        ),
+        (
+            "lastError",
+            r#"CASE WHEN "isEnabled" THEN "lastError" END"#.to_string(),
+        ),
+    ] {
+        update_by.row_write_sql.insert(column.to_string(), value);
+    }
 }
 
 /// Now, as a JavaScript `Date` holds it: whole milliseconds.

@@ -9,8 +9,8 @@
 //! refuses every one, stops the run where it stopped, and says why on the destination; the next
 //! goes on from the first event it did not take. One it refuses while it takes others is said on
 //! the destination and sent again. A destination that fell more than a day behind starts again
-//! from there, and says what it was not sent. What OneUptime read from a SIEM is never sent back
-//! to it, and the setup test's events to none.
+//! from there, and says what it was not sent. What arrived while it was turned off is not for it.
+//! What OneUptime read from a SIEM is never sent back to it, and the setup test's events to none.
 
 mod arrivals;
 pub mod catalog;
@@ -19,6 +19,7 @@ mod not_sent;
 mod run;
 pub mod send;
 pub mod siems;
+pub(crate) mod turned_off;
 
 use crate::security_arrivals::read_storing;
 use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
@@ -35,6 +36,7 @@ use serde_json::{Map, Value};
 use siems::{DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
 use sqlx::Row;
 use tokio::time::Instant;
+use turned_off::TurnedOff;
 use uuid::Uuid;
 
 /// What one sweep did.
@@ -143,7 +145,7 @@ async fn forward_project(
     let done = &mut turn.done;
     let read = sqlx::query(
         r#"SELECT "_id", "name", "provider", "config", "secrets", "sendScope", "cursor",
-                  "lastAttemptAt", "updatedAt", "lastSendResult"
+                  "lastSendResult"
            FROM "SecurityEventDestination"
            WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
            ORDER BY "lastAttemptAt" ASC NULLS FIRST, "_id" ASC"#,
@@ -170,6 +172,7 @@ async fn forward_project(
         done.destinations += 1;
         let name: Option<String> = row.try_get("name").ok().flatten();
         let scope: Option<String> = row.try_get("sendScope").ok().flatten();
+        let mut last_send_result = object_of(row.try_get("lastSendResult").ok().flatten());
         let destination = Destination {
             id,
             project_id,
@@ -177,9 +180,8 @@ async fn forward_project(
             settings: settings_of_row(deps, row),
             findings_only: scope.as_deref() != Some("all-events"),
             cursor: row.try_get("cursor").ok().flatten(),
-            last_attempt_at: row.try_get("lastAttemptAt").ok().flatten(),
-            updated_at: row.try_get("updatedAt").ok().flatten(),
-            last_send_result: object_of(row.try_get("lastSendResult").ok().flatten()),
+            turned_off: TurnedOff::take(&mut last_send_result),
+            last_send_result,
         };
         let now = Utc::now();
         let storing = match read_storing(&deps.pool).await {
