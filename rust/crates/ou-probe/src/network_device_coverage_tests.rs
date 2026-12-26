@@ -245,6 +245,7 @@ async fn network_device_covers_poll_modes_diagnostics_and_batcher_fallbacks() ->
             resolved_address: None,
             packets_sent: Some(1),
             packets_received: Some(1),
+            ping_fallback: None,
         },
         snmp_response: None,
         monitored_at: Utc::now().to_rfc3339(),
