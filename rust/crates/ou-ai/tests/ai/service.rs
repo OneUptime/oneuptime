@@ -1141,6 +1141,9 @@ fn openai_error(provider_message: &str) -> String {
     )
 }
 
+/// What is said of a refusal whose words may quote the request.
+const ANSWERED_400: &str = "The LLM provider answered HTTP 400 Bad Request. Review the provider under Project Settings → AI → LLM Providers, then try again.";
+
 fn refused_by_the_provider(provider_message: &str) -> LlmError {
     LlmError::ProviderHttp {
         status: 400,
@@ -1167,10 +1170,7 @@ async fn a_failed_call_is_logged_in_words_that_quote_nothing(stores: &Stores) ->
             refused_by_the_provider("model not found"),
             "OpenAI API error: model not found".to_string(),
         ),
-        (
-            refused_by_the_provider(&echoing),
-            LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS.to_string(),
-        ),
+        (refused_by_the_provider(&echoing), ANSWERED_400.to_string()),
     ] {
         let said = match &failure {
             LlmError::ProviderHttp { message, .. } => message.clone(),
@@ -1235,7 +1235,11 @@ async fn a_failed_call_is_logged_in_words_that_quote_nothing_on_postgres() -> Te
 #[test]
 fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
     let format = |failure: CallFailure| {
-        format_provider_error_for_log(&failure, LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS)
+        format_provider_error_for_log(
+            &failure,
+            Some("gpt-9"),
+            LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
+        )
     };
     let plain = |message: &str| CallFailure::Db(DbError::BadData(message.to_string()));
     let payload = format!("Invalid request payload\nmessages[1].content: {PROMPT_SECRET}");
@@ -1324,11 +1328,13 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
         format(refused("Incorrect API key provided: sk-****.")),
         "OpenAI API error: Incorrect API key provided: sk-****."
     );
+    // One that may quote the request is said by its status.
+    let answered_401 = ANSWERED_400.replace("400 Bad Request", "401 Unauthorized");
     assert_eq!(
         format(refused(&format!(
             "could not parse messages[1].content: \"{PROMPT_SECRET}\""
         ))),
-        LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
+        answered_401
     );
     // A prefix is "<provider> API error: " at the start, and nothing else.
     for message in ["Odd: OpenAI API error: x", " API error: x"] {
@@ -1350,8 +1356,22 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             provider_message: String::new(),
             hint: None,
         })),
-        LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
+        ANSWERED_400.replace("400 Bad Request", "500 Internal Server Error")
     );
+    // The model it was asked for is a setting, and no part of the request.
+    for (quoted, said) in [
+        (
+            "The model `gpt-9` does not exist or you do not have access to it.",
+            "OpenAI API error: The model gpt-9 does not exist or you do not have access to it.",
+        ),
+        (
+            "model \"gpt-9\" not found, try pulling it first",
+            "OpenAI API error: model gpt-9 not found, try pulling it first",
+        ),
+        ("The model `another` does not exist", answered_401.as_str()),
+    ] {
+        assert_eq!(format(refused(quoted)), said);
+    }
     // Where the details were not kept, there is no prefix to keep.
     assert_eq!(
         format(CallFailure::Llm(LlmError::ProviderHttp {
@@ -1373,6 +1393,16 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             hint: Some("Azure did not accept the API key.".to_string()),
         })),
         "Azure OpenAI API error: Azure did not accept the API key. Access denied due to invalid subscription key."
+    );
+    assert_eq!(
+        format(CallFailure::Llm(LlmError::ProviderHttp {
+            status: 401,
+            message: "Azure OpenAI API error: Azure did not accept the API key. Details: {}"
+                .to_string(),
+            provider_message: "<html>".to_string(),
+            hint: Some("Azure did not accept the API key.".to_string()),
+        })),
+        "Azure OpenAI API error: Azure did not accept the API key."
     );
 
     // OneUptime's own static errors, whole.
