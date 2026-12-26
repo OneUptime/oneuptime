@@ -1,9 +1,12 @@
 //! What the records of one read take in memory, and how much they may.
 //!
 //! What they take is counted while they arrive, a related record once for each record it is
-//! copied into. A read that takes more than its room ends there, and says how to ask for less.
+//! copied into. A read that takes more than its room ends there, and says how to ask for less. So
+//! does one of a request, when the requests that are answered at the same time hold all the memory
+//! that they share ([`answer_memory`]).
 
 use crate::props::{DbError, InteractionProps};
+use ou_runtime::answer_memory;
 use serde_json::{Map, Value};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -89,10 +92,16 @@ impl RecordMemory {
     /// Counts `bytes` more, or refuses the read that has no room for them.
     pub(crate) fn take(&self, bytes: usize) -> Result<(), DbError> {
         let before = self.taken.fetch_add(bytes, Ordering::Relaxed);
-        if before.saturating_add(bytes) > self.read.room() {
+        let taken = before.saturating_add(bytes);
+        if taken > self.read.room() {
             return Err(self.read.refusal());
         }
-        Ok(())
+        // The answer is written while its records are still there.
+        answer_memory::hold(taken.saturating_mul(2)).map_err(|_| {
+            DbError::ServiceUnavailable(
+                "OneUptime is answering many large requests right now. Try again in a moment, or ask for fewer records at a time.".to_string(),
+            )
+        })
     }
 
     /// Back to the `taken` of before: what was read since is no longer held.
@@ -129,7 +138,9 @@ fn held_by(value: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_runtime::testing::answered;
     use serde_json::json;
+    use std::sync::Barrier;
 
     fn record(value: Value) -> Map<String, Value> {
         match value {
@@ -157,6 +168,31 @@ mod tests {
         assert!(bytes_of(&record(json!({ "steps": steps }))) > 100 * NODE_BYTES);
         let wide: Map<String, Value> = (0..1000).map(|n| (n.to_string(), json!(n))).collect();
         assert!(bytes_of(&wide) > 1000 * (size_of::<String>() + size_of::<Value>()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lists_that_are_read_at_the_same_time_share_their_memory() -> std::io::Result<()> {
+        // What a request is refused with that reads a list of 250 MB while three others do.
+        let all_have_read = Arc::new(Barrier::new(4));
+        let read = move || {
+            let list = RecordMemory::of(&InteractionProps::default(), 10);
+            let refused = list.take(250 * MIB).err().map(|error| error.to_string());
+            all_have_read.wait();
+            json!(refused).to_string()
+        };
+        let (first, second, third, fourth) = tokio::join!(
+            answered(read.clone()),
+            answered(read.clone()),
+            answered(read.clone()),
+            answered(read)
+        );
+        let answers = [first?, second?, third?, fourth?].map(|answer| answer.body);
+        let refused: Vec<_> = answers
+            .iter()
+            .filter(|refused| !refused.is_null())
+            .collect();
+        assert_eq!(refused, ["OneUptime is answering many large requests right now. Try again in a moment, or ask for fewer records at a time."]);
+        Ok(())
     }
 
     #[test]
