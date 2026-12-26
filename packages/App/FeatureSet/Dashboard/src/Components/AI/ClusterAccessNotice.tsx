@@ -597,17 +597,31 @@ const ClusterAccessNotice: FunctionComponent<ComponentProps> = (
                   <span className="font-medium text-gray-700">
                     {translator.translateText("What to do:")}{" "}
                   </span>
-                  {first.nextStep}
-                  {blocking.length > 1
-                    ? ` ${translator.translatePlural(
+                  {/*
+                    The server's words, in their own direction: a step can
+                    hold commands, each on lines of its own.
+                  */}
+                  <span
+                    dir="auto"
+                    data-testid="cluster-access-what-to-do"
+                    className="whitespace-pre-wrap break-words"
+                  >
+                    {first.nextStep}
+                  </span>
+                  {blocking.length > 1 ? (
+                    <span className="mt-1 block">
+                      {translator.translatePlural(
                         {
                           one: "({{count}} more to fix on the cluster's AI agent page.)",
                           other:
                             "({{count}} more to fix on the cluster's AI agent page.)",
                         },
                         blocking.length - 1,
-                      )}`
-                    : ""}
+                      )}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
                 </p>
               ) : (
                 <></>

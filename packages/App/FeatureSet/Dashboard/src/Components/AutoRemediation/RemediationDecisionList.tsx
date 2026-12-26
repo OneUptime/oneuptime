@@ -160,8 +160,15 @@ const RemediationDecisionList: FunctionComponent<ComponentProps> = (
                         <dt className="inline font-medium text-gray-900">
                           {translator.translateText("What to do:")}{" "}
                         </dt>
+                        {/*
+                          The server's words, as the agent's above: a step
+                          can hold commands, each on lines of its own.
+                        */}
                         {line.whatToDo ? (
-                          <dd className="inline break-words text-gray-600">
+                          <dd
+                            dir="auto"
+                            className="inline whitespace-pre-wrap break-words text-gray-600"
+                          >
                             {line.whatToDo}
                           </dd>
                         ) : (

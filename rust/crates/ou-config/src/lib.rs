@@ -16,6 +16,7 @@ mod password_file;
 pub mod placeholders;
 #[cfg(test)]
 mod read_as_listed;
+mod release;
 pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
@@ -30,6 +31,7 @@ pub use datastores::{
 pub use limits::{FreePlanLimits, SourceMapLimits};
 pub use once::{each_key_once, each_once};
 pub use password_file::PasswordFile;
+pub use release::published_release;
 pub use settings_read::{
     describe_setting_not_read, is_setting_read, setting_not_read, settings_not_read, settings_read,
     settings_set_and_not_read, switches_not_understood, SettingNotRead,

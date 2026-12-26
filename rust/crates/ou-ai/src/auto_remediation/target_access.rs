@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use ou_model_hooks::resource_ai_access::readiness;
+use ou_model_hooks::resource_ai_access::{cluster_steps, readiness};
 use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -27,9 +27,6 @@ pub const MAX_CLUSTERS_PER_SUBJECT: usize = 10;
 pub const MAX_RESOURCES_PER_SUBJECT: usize = 10;
 /// Batch size when filtering out archived resources before applying the cap.
 const SUBJECT_RESOURCE_READ_BATCH_SIZE: usize = 50;
-
-/// Where cluster next steps point (`CLUSTER_AI_AGENT_PAGE`).
-pub const CLUSTER_AI_AGENT_PAGE: &str = "the cluster's AI agent page (AI → Agent)";
 
 /// Project-level AI switches and provider availability (`KubernetesClusterAiAccessProjectGates`).
 #[derive(Debug, Clone)]
@@ -393,6 +390,9 @@ async fn build_cluster_status(
     let has_a_foreign_runner = commands
         .as_ref()
         .is_some_and(|commands| commands.has_a_foreign_runner);
+    let is_set_by_agent = commands
+        .as_ref()
+        .is_some_and(|commands| commands.settings.is_agent());
     let resolved = commands.and_then(|commands| commands.executor);
 
     let mut gaps = Vec::new();
@@ -411,9 +411,7 @@ async fn build_cluster_status(
                 description: format!(
                     "OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.{note}"
                 ),
-                next_step: format!(
-                    "Install the Kubernetes AI agent from {CLUSTER_AI_AGENT_PAGE} (--set aiAgent.enabled=true)."
-                ),
+                next_step: cluster_steps::install_the_agent(cluster_steps::running_version()),
                 blocks: GapBlocks::Both,
             });
         }
@@ -432,9 +430,7 @@ async fn build_cluster_status(
             description:
                 "OneUptime AI will investigate incidents and alerts on this cluster with OneUptime data only — it will not run kubectl."
                     .to_string(),
-            next_step: format!(
-                "Turn on \"Investigate with kubectl\" on {CLUSTER_AI_AGENT_PAGE}."
-            ),
+            next_step: cluster_steps::turn_on_investigation(is_set_by_agent),
             blocks: GapBlocks::Investigation,
         });
     }
@@ -446,9 +442,7 @@ async fn build_cluster_status(
             description:
                 "OneUptime AI will diagnose but never propose or apply a fix on this cluster."
                     .to_string(),
-            next_step: format!(
-                "Set \"Fixes\" to \"Ask for approval\", \"Automatic\" or \"Bypass approval\" on {CLUSTER_AI_AGENT_PAGE}."
-            ),
+            next_step: cluster_steps::turn_on_fixes(is_set_by_agent),
             blocks: GapBlocks::Remediation,
         });
     }
@@ -458,7 +452,7 @@ async fn build_cluster_status(
             code: "project_ai_disabled",
             title: "AI is disabled for this project".to_string(),
             description: "OneUptime AI is switched off at the project level.".to_string(),
-            next_step: "Enable AI under Project Settings → AI → AI Features.".to_string(),
+            next_step: readiness::TURN_AI_ON.to_string(),
             blocks: GapBlocks::Both,
         });
     }
@@ -467,12 +461,9 @@ async fn build_cluster_status(
         gaps.push(AiAccessGap {
             code: "llm_provider_missing",
             title: "No LLM provider is configured".to_string(),
-            description:
-                "OneUptime AI needs an LLM provider to investigate or remediate anything."
-                    .to_string(),
-            next_step:
-                "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits)."
-                    .to_string(),
+            description: "OneUptime AI needs an LLM provider to investigate or remediate anything."
+                .to_string(),
+            next_step: readiness::ADD_A_PROVIDER.to_string(),
             blocks: GapBlocks::Both,
         });
     }

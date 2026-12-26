@@ -3,6 +3,7 @@
 //! `packages/Common/Types/AutoRemediation/AutoRemediationDecision.ts`.
 
 use ou_ai::{evaluate_rules_for_alert, evaluate_rules_for_incident};
+use ou_model_hooks::resource_ai_access::cluster_steps;
 use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
@@ -32,6 +33,7 @@ impl Linked {
     ) -> TestResult<Self> {
         let report = json!({
             "inCluster": true, "clusterIdentifier": name, "reachable": true, "allowWrites": true,
+            "podNamespace": "monitoring",
         });
         let (id, _) = if is_cluster {
             seed_cluster(world, name, mode, report).await?
@@ -136,12 +138,12 @@ fn first_gap(entry: &Value) -> (&str, String, &str) {
 async fn a_cluster_and_a_host_that_get_no_fix_say_what_is_missing() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     world.llm_provider().await?;
-    let on_page = "on the cluster's AI agent page (AI → Agent)";
+    let install = cluster_steps::install_the_agent(cluster_steps::running_version());
     let missing = [
         (true, [
-            ("ai_agent_not_connected", "The Kubernetes AI agent is not connected. OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.", "Install the Kubernetes AI agent from the cluster's AI agent page (AI → Agent) (--set aiAgent.enabled=true).".to_string()),
-            ("ai_agent_offline", "The Kubernetes AI agent is offline. The Kubernetes AI agent last reported in at Dec 25, 2026, 10:00 UTC.", format!("Check the agent's pod: it must be able to reach your OneUptime URL. The command that shows its logs is {on_page}.")),
-            ("remediation_write_access_missing", "The Kubernetes AI agent is read-only. The Kubernetes AI agent was installed without write access, so it cannot apply fixes.", format!("Upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval (or automatic, or bypass-approval); the complete command is {on_page}.")),
+            ("ai_agent_not_connected", "The Kubernetes AI agent is not connected. OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.", install),
+            ("ai_agent_offline", "The Kubernetes AI agent is offline. The Kubernetes AI agent last reported in at Dec 25, 2026, 10:00 UTC.", "Check the agent's pod: kubectl logs -n monitoring -l component=ai-agent --tail=100. It must be able to reach your OneUptime URL.".to_string()),
+            ("remediation_write_access_missing", "The Kubernetes AI agent is read-only. The Kubernetes AI agent was installed without write access, so it cannot apply fixes.", cluster_steps::let_the_agent_make_changes()),
         ]),
         (false, [
             ("ai_agent_not_connected", "No Docker AI agent is connected.", String::new()),

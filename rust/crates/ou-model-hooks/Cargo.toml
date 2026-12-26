@@ -30,6 +30,7 @@ ou-db-pg.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
+ou-kubernetes.workspace = true
 # Each resource's command policy, which its AI command allowlist's entries are held to
 # (resource_ai_access::allowlist).
 ou-resource-policy.workspace = true

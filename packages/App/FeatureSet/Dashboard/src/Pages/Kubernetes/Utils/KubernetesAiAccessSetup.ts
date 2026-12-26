@@ -6,6 +6,7 @@ import {
   AGENT_AI_FIXES_SETTING_VALUES,
   AgentAiFixesMode,
 } from "Common/Types/AI/AgentAiSettings";
+import { isKubernetesNamespaceName } from "Common/Types/Kubernetes/Compliance/KubernetesComplianceFramework";
 import { getKubernetesAgentChartVersionFlagSuffix } from "Common/Types/Kubernetes/KubernetesAgentChartVersion";
 import {
   KUBERNETES_AGENT_HELM_NAMESPACE,
@@ -164,14 +165,14 @@ helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent${versio
 
 /*
  * Where to look when the agent is offline. The namespace is the one the
- * agent last reported for its own pod (posture.podNamespace) when it did,
- * otherwise the install instructions' namespace.
+ * agent last reported for its own pod (posture.podNamespace) when that is a
+ * namespace's name, otherwise the install instructions' namespace.
  */
 export function getAiAgentLogsCommand(namespace?: string | undefined): string {
-  const podNamespace: string =
-    typeof namespace === "string" && namespace.trim().length > 0
-      ? namespace.trim()
-      : KUBERNETES_AGENT_HELM_NAMESPACE;
+  const reported: string = namespace?.trim() || "";
+  const podNamespace: string = isKubernetesNamespaceName(reported)
+    ? reported
+    : KUBERNETES_AGENT_HELM_NAMESPACE;
 
   return `kubectl logs -n ${podNamespace} -l component=${KUBERNETES_AI_AGENT_COMPONENT} --tail=100`;
 }
