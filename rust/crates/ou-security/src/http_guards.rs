@@ -1003,8 +1003,13 @@ fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
     GzipBodyError::TooManyJsonValues { passed, limit }
 }
 
+/// The most gzip streams a body may come in, on every route.
+pub const MAX_GZIP_STREAMS: usize = 50_000;
+
 struct LimitedDecompressWriter {
     max_bytes: usize,
+    /// The number of the stream it is unpacked from: gzip may come in several.
+    stream_number: usize,
     /// How much was unpacked.
     length: usize,
     /// Whether that is kept, or only counted.
@@ -1018,6 +1023,7 @@ impl LimitedDecompressWriter {
     fn new(limit: RequestBodyLimit, is_json: bool) -> Self {
         Self {
             max_bytes: limit.bytes,
+            stream_number: 1,
             length: 0,
             is_kept: true,
             buf: Vec::new(),
@@ -1032,6 +1038,23 @@ impl LimitedDecompressWriter {
             is_kept: false,
             ..Self::new(limit, is_json)
         }
+    }
+
+    /// Moves on to the decoder of the next stream. The limits hold for all of them together.
+    fn for_next_stream(&mut self) -> io::Result<Self> {
+        if self.stream_number == MAX_GZIP_STREAMS {
+            self.exceeded = Some(GzipBodyError::TooLarge {
+                limit: self.max_bytes,
+            });
+            return Err(io::Error::other("gzip stream limit exceeded"));
+        }
+        Ok(Self {
+            stream_number: self.stream_number + 1,
+            buf: std::mem::take(&mut self.buf),
+            tally: self.tally.clone(),
+            exceeded: None,
+            ..*self
+        })
     }
 
     /// Why writing through the decoder failed: the limit this writer refused at, or
@@ -1107,30 +1130,66 @@ impl Packing {
     }
 }
 
+/// Unpacks gzip, as it comes. It may be several streams, one after another: all are read, as zlib
+/// does, up to zeros that only fill the body up.
+struct GzipStreams {
+    stream: GzDecoder<LimitedDecompressWriter>,
+    /// Whether the last stream was read, and zeros followed it.
+    is_filled_up: bool,
+}
+
+impl GzipStreams {
+    fn write_all(&mut self, mut packed: &[u8]) -> io::Result<()> {
+        while !packed.is_empty() && !self.is_filled_up {
+            let read = self.stream.write(packed)?;
+            packed = &packed[read..];
+            // A stream that takes nothing more has ended.
+            if read == 0 {
+                self.go_on_with(packed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Begins the next stream, unless `rest`, what follows the one that has ended, is zeros.
+    fn go_on_with(&mut self, rest: &[u8]) -> io::Result<()> {
+        self.is_filled_up = rest.starts_with(&[0]);
+        if !self.is_filled_up {
+            self.stream.try_finish()?;
+            let unpacked = self.stream.get_mut().for_next_stream()?;
+            self.stream = GzDecoder::new(unpacked);
+        }
+        Ok(())
+    }
+}
+
 /// Unpacks a body, as it comes, into a [`LimitedDecompressWriter`].
 enum Unpacker {
-    Gzip(GzDecoder<LimitedDecompressWriter>),
+    Gzip(GzipStreams),
     Deflate(ZlibDecoder<LimitedDecompressWriter>),
 }
 
 impl Unpacker {
     fn new(packing: Packing, writer: LimitedDecompressWriter) -> Self {
         match packing {
-            Packing::Gzip => Self::Gzip(GzDecoder::new(writer)),
+            Packing::Gzip => Self::Gzip(GzipStreams {
+                stream: GzDecoder::new(writer),
+                is_filled_up: false,
+            }),
             Packing::Deflate => Self::Deflate(ZlibDecoder::new(writer)),
         }
     }
 
     fn unpacked(&mut self) -> &mut LimitedDecompressWriter {
         match self {
-            Self::Gzip(decoder) => decoder.get_mut(),
+            Self::Gzip(gzip) => gzip.stream.get_mut(),
             Self::Deflate(decoder) => decoder.get_mut(),
         }
     }
 
     fn write(&mut self, chunk: &[u8]) -> Result<(), GzipBodyError> {
         let written = match self {
-            Self::Gzip(decoder) => decoder.write_all(chunk),
+            Self::Gzip(gzip) => gzip.write_all(chunk),
             Self::Deflate(decoder) => decoder.write_all(chunk),
         };
         written.map_err(|_| self.unpacked().failure())
@@ -1139,7 +1198,7 @@ impl Unpacker {
     /// Ends the stream, checking what it says of itself at its end: what it held.
     fn finish(&mut self) -> Result<&mut LimitedDecompressWriter, GzipBodyError> {
         let ended = match self {
-            Self::Gzip(decoder) => decoder.try_finish(),
+            Self::Gzip(gzip) => gzip.stream.try_finish(),
             Self::Deflate(decoder) => decoder.try_finish(),
         };
         ended.map_err(|_| self.unpacked().failure())?;
@@ -1372,6 +1431,68 @@ impl GzipRequestBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+
+    fn gzip(text: &str) -> io::Result<Vec<u8>> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(text.as_bytes())?;
+        encoder.finish()
+    }
+
+    /// Unpacks `packed`, which comes in chunks of `size` and begins with the body's stream of
+    /// that number.
+    fn unpacked(
+        packed: &[u8],
+        size: usize,
+        stream_number: usize,
+    ) -> Result<Vec<u8>, GzipBodyError> {
+        let writer = LimitedDecompressWriter {
+            stream_number,
+            ..LimitedDecompressWriter::new(RequestBodyLimit::ordinary(), true)
+        };
+        let mut unpacker = Unpacker::new(Packing::Gzip, writer);
+        for chunk in packed.chunks(size) {
+            unpacker.write(chunk)?;
+        }
+        Ok(std::mem::take(&mut unpacker.finish()?.buf))
+    }
+
+    #[test]
+    fn all_gzip_streams_of_a_body_are_read_however_it_is_cut_up() -> io::Result<()> {
+        let mut packed = Vec::new();
+        for part in [r#"{"up":"#, "", "true}"] {
+            packed.extend(gzip(part)?);
+        }
+        let cut_off = packed[..packed.len() - 1].to_vec();
+        let goes_on = [&packed[..], b"more"].concat();
+        // Zeros fill it up, and nothing after them is read.
+        let filled_up = [&packed[..], b"\0\0more"].concat();
+        for size in 1..=filled_up.len() {
+            for whole in [&packed, &filled_up] {
+                let read = unpacked(whole, size, 1);
+                assert_eq!(read, Ok(br#"{"up":true}"#.to_vec()), "{size}");
+            }
+            for broken in [&cut_off, &goes_on] {
+                let read = unpacked(broken, size, 1);
+                assert_eq!(read, Err(GzipBodyError::CorruptGzip), "{size}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_of_too_many_gzip_streams_is_too_large() -> io::Result<()> {
+        let two = [gzip("[1,")?, gzip("2]")?].concat();
+        let limit = RequestBodyLimit::ordinary().bytes;
+        for (first, expected) in [
+            (MAX_GZIP_STREAMS - 1, Ok(b"[1,2]".to_vec())),
+            (MAX_GZIP_STREAMS, Err(GzipBodyError::TooLarge { limit })),
+        ] {
+            assert_eq!(unpacked(&two, two.len(), first), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn the_inflating_writer_keeps_what_it_was_given_when_flushed() {

@@ -3,6 +3,7 @@ use std::io::Write;
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use http::{HeaderMap, HeaderValue, StatusCode};
+use ou_security::http_guards::MAX_GZIP_STREAMS;
 use ou_telemetry::decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
     decompress_payload_with_limit, is_zlib_wrapped, parse_content_encoding, parse_single_encoding,
@@ -225,6 +226,39 @@ fn zstd_window_log_limit_and_skippable_frame_validation() -> TestResult {
         Err(DecompressError::InvalidStream(_))
     ));
 
+    Ok(())
+}
+
+#[test]
+fn a_gzip_body_of_several_streams_is_read_as_the_api_reads_it() -> TestResult {
+    let packed = |text: &str| {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(text.as_bytes())?;
+        gz.finish()
+    };
+    let read = |body: &[u8], limit| {
+        decompress_payload_with_limit(body, ContentEncoding::Gzip, limit, MAX_ZSTD_WINDOW_BYTES)
+    };
+    let (first, second) = (packed("first\n")?, packed("second\n")?);
+    let both = [first.as_slice(), &second].concat();
+    let filled_up = [both.as_slice(), &[0; 10]].concat();
+    for body in [&both, &filled_up] {
+        assert_eq!(read(body, 13)?, b"first\nsecond\n");
+        let too_large = DecompressError::DecompressedTooLarge { limit: 12 };
+        assert_eq!(read(body, 12), Err(too_large));
+    }
+    let goes_on = [both.as_slice(), b"no gzip at all"].concat();
+    for broken in [&both[..both.len() - 4], goes_on.as_slice()] {
+        let refused = read(broken, 13);
+        let is_invalid = matches!(refused, Err(DecompressError::InvalidStream(_)));
+        assert!(is_invalid, "{refused:?}");
+    }
+
+    let empty = packed("")?;
+    assert_eq!(read(&empty.repeat(MAX_GZIP_STREAMS), 13)?, b"");
+    let too_large = DecompressError::DecompressedTooLarge { limit: 13 };
+    let more = empty.repeat(MAX_GZIP_STREAMS + 1);
+    assert_eq!(read(&more, 13), Err(too_large));
     Ok(())
 }
 

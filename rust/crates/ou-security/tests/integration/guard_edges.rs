@@ -30,6 +30,12 @@ fn gzip(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     encoder.finish()
 }
 
+/// The first half of `input` and the second, each as a gzip stream of its own.
+fn in_two_streams(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let (first, second) = input.split_at(input.len() / 2);
+    Ok([gzip(first)?, gzip(second)?].concat())
+}
+
 fn deflate(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(input)?;
@@ -142,17 +148,17 @@ async fn an_inflated_body_reaches_the_route_with_its_own_length() -> TestResult 
             }),
         )
         .layer(from_fn(move |req, next| guard.handle(req, next)));
-    let response = app
-        .oneshot(
-            Request::post("/ingest")
-                .header(header::CONTENT_ENCODING, "gzip")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(gzip(b"{\"ok\":true}")?))?,
-        )
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1024).await?;
-    assert_eq!(&body[..], b"11 false {\"ok\":true}");
+    let json = b"{\"ok\":true}";
+    for packed in [gzip(json)?, in_two_streams(json)?] {
+        let request = Request::post("/ingest")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(packed))?;
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024).await?;
+        assert_eq!(&body[..], b"11 false {\"ok\":true}");
+    }
     Ok(())
 }
 
@@ -237,6 +243,7 @@ async fn what_a_body_takes_is_known_before_it_is_unpacked() -> TestResult {
         ("", json.to_vec(), takes),
         ("identity", json.to_vec(), takes),
         ("gzip", gzip(json)?, takes),
+        ("gzip", in_two_streams(json)?, takes),
         ("deflate", deflate(json)?, takes),
         // Its route may unpack it.
         ("br", b"packed".to_vec(), the_most),
@@ -254,7 +261,9 @@ async fn what_a_body_takes_is_known_before_it_is_unpacked() -> TestResult {
     for (packing, sent, expected) in [
         ("", arrays(10).into_bytes(), 413),
         ("gzip", gzip(arrays(10).as_bytes())?, 413),
+        ("gzip", in_two_streams(arrays(10).as_bytes())?, 413),
         ("gzip", gzip(&[b' '; 1025])?, 413),
+        ("gzip", in_two_streams(&[b' '; 1025])?, 413),
         ("", vec![b' '; 1025], 413),
         ("gzip", json.to_vec(), 400),
         ("deflate", json.to_vec(), 400),
