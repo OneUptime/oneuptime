@@ -197,7 +197,7 @@ Ironic shows a project only the nodes it owns, and refuses it the list of conduc
 
 | Setting | Default | Notes |
 |---|---|---|
-| Collect every | 2 minutes | From 1 to 60 minutes. Collect a large cloud less often to go easier on it. Keystone and Glance are read about every five minutes, however often the rest are. |
+| Collect every | 2 minutes | From 1 to 60 minutes. Collect a large cloud less often to go easier on it. Keystone and Glance are read about every five minutes, however often the rest are. A cloud collected less often than every 5 minutes turns **Disconnected** only once two collections in a row are missing, not after 15 minutes, and its [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) monitor waits as long. |
 | Endpoint interface | public | Which of the catalog's URLs to use: public, internal or admin. |
 | Collections at once | 4 per probe | A collection slower than its interval is skipped, never stacked. |
 | Largest upload | 48 MiB | A collection goes in as many as it takes, up to ten. Past [5,000 instances](/docs/telemetry/openstack-very-large-clouds#summary-mode), what has not changed goes in turns. |

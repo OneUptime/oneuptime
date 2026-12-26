@@ -162,7 +162,7 @@ Open any host's **Settings** page:
 
 | Setting | Default | Limit or notes |
 | --- | --- | --- |
-| Collect every | 1 minute | Whole minutes from 1 to 60 |
+| Collect every | 1 minute | Whole minutes from 1 to 60. A host read less often than every 5 minutes turns **Not reporting** only once two readings in a row are missing, not after 15 minutes, and its [Host Stopped Reporting](/docs/monitor/host-monitor) monitor waits as long. |
 | Concurrent collections per probe | 16 | Slower collections never stack |
 | Largest report per collection | 16 MiB | Use the OpenTelemetry Collector for larger hosts |
 | Connection test timeouts | 90 seconds to start, 120 seconds to run | Up to 10 active tests per project |

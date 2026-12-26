@@ -100,7 +100,7 @@ Daaronder zegt de **Status** van elke host in één woord hoe hij ervoor staat, 
 | **Gezond** | Hij rapporteert, en niets aan hem heeft aandacht nodig. |
 | **Verminderd** | Iets heeft aandacht nodig: een bestandssysteem of de inodes ervan voor meer dan 85% vol, geheugen voor meer dan 90% gebruikt, swap voor meer dan 80% gebruikt, een belastingsgemiddelde over 15 minuten boven het dubbele van zijn kernen, een mislukte systemd-unit of een collectorconfiguratie die niet is gestart. |
 | **Ongezond** | Iets is kritiek: een bestandssysteem of de inodes ervan voor meer dan 95% vol, of geheugen voor meer dan 95% gebruikt. |
-| **Rapporteert niet** | Er is 15 minuten niets van hem binnengekomen. Zijn laatste metingen kloppen niet meer, dus zijn rij toont geen getallen en zegt wanneer hij het laatst rapporteerde. |
+| **Rapporteert niet** | Er is 15 minuten niets van hem binnengekomen, of er ontbreken twee metingen achter elkaar als een sonde hem minder vaak dan elke 5 minuten leest. Zijn laatste metingen kloppen niet meer, dus zijn rij toont geen getallen en zegt wanneer hij het laatst rapporteerde. |
 | **Wordt gestart** | Zijn collector heeft zich in de laatste tien minuten geregistreerd, en zijn eerste metrics zijn onderweg. Een host die daarna niets heeft gestuurd, toont **Nog geen gegevens**. |
 | **Rapporteert** | Hij rapporteert, maar stuurt geen van de metingen die deze regels beoordelen, zoals een host waarvan de collector zonder `hostmetrics` is geconfigureerd. |
 
@@ -271,7 +271,7 @@ OneUptime heeft al meer dan 15 minuten niets gehoord van de supervisor van de ho
 :::
 
 :::details De CPU, het geheugen of de schijf van een host toont een streepje
-OneUptime toont liever geen getal dan een oud getal: de host heeft 15 minuten niet gerapporteerd, of zijn collector stuurt geen `hostmetrics`. Een collector die u zelf hebt geconfigureerd, heeft de receiver `hostmetrics` nodig met de scrapers `cpu`, `memory` en `filesystem`, zoals in [OpenTelemetry Collector voor hosts](/docs/telemetry/host-otel-collector).
+OneUptime toont liever geen getal dan een oud getal: de host heeft de status **Rapporteert niet**, of zijn collector stuurt geen `hostmetrics`. Een collector die u zelf hebt geconfigureerd, heeft de receiver `hostmetrics` nodig met de scrapers `cpu`, `memory` en `filesystem`, zoals in [OpenTelemetry Collector voor hosts](/docs/telemetry/host-otel-collector).
 :::
 
 ## Volgende stappen

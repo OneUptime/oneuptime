@@ -86,7 +86,7 @@ Fai clic su **Crea monitor**. OneUptime apre la pagina del monitor e lo valuta o
 | **Intervallo di tempo** | Tutte | La finestra mobile che la query legge, da **Past 1 Minute** a **Past 365 Days**. Un nuovo monitor parte da **Ultimi 5 minuti**; i modelli impostano la propria. |
 | **Seleziona metriche** | Avanzato | Il generatore di query: **Metrica**, **Aggrega per**, **Filtra per attributi**, **Raggruppa per**, più **Aggiungi metrica** e **Aggiungi formula** per combinare le query. |
 
-vCenter viene letto una volta per intervallo di raccolta, 2 minuti per impostazione predefinita, quindi una finestra di 1 minuto può non contenere alcun campione. Mantieni la finestra a 5 minuti o più, e più lunga se hai aumentato l'intervallo di raccolta per un inventario grande.
+vCenter viene letto una volta per intervallo di raccolta, 2 minuti per impostazione predefinita, quindi una finestra di 1 minuto può non contenere alcun campione. Mantieni la finestra a 5 minuti o più, e più lunga dell'intervallo di raccolta dell'agent se lo hai aumentato per un inventario grande. Quando una [sonda raccoglie il vCenter](/docs/telemetry/vmware-agentless) meno spesso di ogni 5 minuti, la finestra può restare com'è: un controllo tra due raccolte non cambia nulla, e **vCenter Stopped Reporting** scatta quando mancano due raccolte di seguito.
 
 ## Attributi di identità
 

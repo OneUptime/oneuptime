@@ -531,7 +531,7 @@ Das Log liest sich wie das des Containers, daher gelten die Einträge unten. Ein
 :::
 
 :::details Das vCenter wird als getrennt angezeigt
-Ein vCenter wird als getrennt angezeigt, wenn OneUptime 15 Minuten lang nichts von ihm empfangen hat; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht. Prüfen Sie, ob der Collector läuft, ob seine Logs keine Exportfehler zeigen und ob eine Erfassung innerhalb von `VCENTER_COLLECTION_INTERVAL` abgeschlossen wird (siehe den Eintrag zu großen Inventaren unten). Mit seinen nächsten Daten wird das vCenter wieder als verbunden angezeigt.
+Ein vCenter wird als getrennt angezeigt, wenn OneUptime 15 Minuten lang nichts von ihm empfangen hat; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht. Prüfen Sie, ob der Collector läuft, ob seine Logs keine Exportfehler zeigen und ob eine Erfassung innerhalb von `VCENTER_COLLECTION_INTERVAL` abgeschlossen wird (siehe den Eintrag zu großen Inventaren unten). Mit seinen nächsten Daten wird das vCenter wieder als verbunden angezeigt. Ein vCenter, das eine [Sonde](/docs/telemetry/vmware-agentless) seltener als alle 5 Minuten erfasst, wird erst als getrennt angezeigt, wenn zwei Erfassungen hintereinander fehlen.
 :::
 
 :::details x509- oder TLS-Fehler

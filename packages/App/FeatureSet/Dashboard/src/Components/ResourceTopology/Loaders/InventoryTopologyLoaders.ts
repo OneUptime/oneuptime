@@ -68,7 +68,7 @@ async function loadInventory<
   resourceSelect: Record<string, boolean>;
   rowType: { new (): TRow };
   rowQuery: Record<string, unknown>;
-  rowSelect: Record<string, boolean>;
+  rowSelect: Record<string, boolean | Record<string, boolean>>;
   relation: string;
   kind: string;
 }): Promise<Loaded<TResource, TRow>> {
@@ -259,7 +259,13 @@ export async function loadXcpNgTopology(
   const loaded: Loaded<XcpNgPool, XcpNgResource> = await loadInventory({
     id: poolId,
     resourceType: XcpNgPool,
-    resourceSelect: { name: true, poolIdentifier: true, lastSeenAt: true },
+    resourceSelect: {
+      name: true,
+      poolIdentifier: true,
+      lastSeenAt: true,
+      otelCollectorStatus: true,
+      collectionMethod: true,
+    },
     rowType: XcpNgResource,
     rowQuery: { xcpNgPoolId: poolId },
     rowSelect: {
@@ -286,6 +292,12 @@ export async function loadXcpNgTopology(
       latestDiskPercent: true,
       metricsUpdatedAt: true,
       lastSeenAt: true,
+      // What the age of its readings is counted to (getReadingsCountedTo).
+      xcpNgPool: {
+        collectionMethod: true,
+        otelCollectorStatus: true,
+        lastSeenAt: true,
+      },
       /*
        * What the builder colours by: a storage repository allocated past
        * its size, a VM halted or paused after running in the last day, and

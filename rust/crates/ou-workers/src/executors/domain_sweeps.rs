@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_telemetry::inventory::iot;
 use ou_telemetry::inventory::kubernetes::store::refresh_counts;
+use ou_telemetry::probe_readings::{read_every_sql, silent_after_minutes, SILENT_AFTER_MINUTES};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -26,7 +27,6 @@ use uuid::Uuid;
 mod openstack_left;
 
 const BATCH_LIMIT: i64 = 500;
-const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;
 const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;
 const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
@@ -224,6 +224,8 @@ pub fn read_stale_minutes(deps: &ExecutorDeps, env_key: &str, min_minutes: i64) 
 /// 15 receiving minutes without data (`ReceivingCoverage`, `#14397` Finding 2 & `#14407` Finding 4):
 /// stretches when OneUptime itself was down, lost what it took in or is behind with it are not
 /// silence. While they cannot be read nothing is flipped, and the next run looks again (#17766).
+/// What a probe reads less often than every five minutes has longer: until its readings are
+/// missing ([`silent_after_minutes`]).
 async fn mark_stale_collectors_disconnected(
     deps: &ExecutorDeps,
     table_name: &str,
@@ -233,24 +235,43 @@ async fn mark_stale_collectors_disconnected(
     if deadline.has_passed() {
         return Ok(0);
     }
+    let now = Utc::now();
     let coverage = ReceivingCoverage::new(deps.pool.clone());
-    let cutoff = coverage.get_silence_cutoff(COLLECTOR_DISCONNECT_MINUTES, Utc::now());
-    let cutoff = cutoff.await.map_err(failed)?;
-    let sql = format!(
-        r#"UPDATE "{table_name}"
-           SET "otelCollectorStatus" = 'disconnected',
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "otelCollectorStatus" = 'connected'
-             AND "{last_seen_col}" IS NOT NULL
-             AND "{last_seen_col}" < $1"#
+    let quiet_since = coverage.get_silence_cutoff(SILENT_AFTER_MINUTES, now);
+    let quiet_since = quiet_since.await.map_err(failed)?;
+    let read_every = read_every_sql(table_name).unwrap_or("NULL::integer");
+    let is_quiet = format!(
+        r#"record."deletedAt" IS NULL
+           AND record."otelCollectorStatus" = 'connected'
+           AND record."{last_seen_col}" < $1"#
     );
-    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(cutoff)
-        .execute(&deps.pool)
+    let sql =
+        format!(r#"SELECT DISTINCT {read_every} FROM "{table_name}" AS record WHERE {is_quiet}"#);
+    let read_every_minutes: Vec<Option<i32>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(quiet_since)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
-    Ok(res.rows_affected())
+    let sql = format!(
+        r#"UPDATE "{table_name}" AS record
+           SET "otelCollectorStatus" = 'disconnected',
+               "updatedAt" = NOW()
+           WHERE {is_quiet}
+             AND {read_every} IS NOT DISTINCT FROM $2"#
+    );
+    let mut disconnected = 0;
+    for minutes in read_every_minutes {
+        let silent_after = silent_after_minutes(minutes.map(i64::from));
+        let silent_since = coverage.get_silence_cutoff(silent_after, now);
+        let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(silent_since.await.map_err(failed)?)
+            .bind(minutes)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        disconnected += res.rows_affected();
+    }
+    Ok(disconnected)
 }
 
 /// Fetches parents that are currently `'connected'` with a non-null `lastSeenAt`.

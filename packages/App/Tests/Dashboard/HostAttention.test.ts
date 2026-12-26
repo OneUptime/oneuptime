@@ -1,10 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
-import {
-  HOST_FIRST_DATA_GRACE_MS,
-  HOST_READINGS_STALE_MS,
-} from "Common/Types/Host/HostHealth";
+import { HOST_FIRST_DATA_GRACE_MS } from "Common/Types/Host/HostHealth";
+import { SILENT_AFTER_MS } from "Common/Types/Probe/ProbeReadings";
 import {
   HOST_ATTENTION_CURRENT,
   HOST_FLEET_ATTENTION_TRUNCATED_DESCRIPTION,
@@ -202,9 +200,7 @@ describe("the Hosts list's Needs attention rows", () => {
       fleet([
         host({
           latestMemoryPercent: 99,
-          readingsUpdatedAt: new Date(
-            NOW.getTime() - HOST_READINGS_STALE_MS - MINUTE,
-          ),
+          readingsUpdatedAt: new Date(NOW.getTime() - SILENT_AFTER_MS - MINUTE),
         }),
       ]),
     ).toEqual([]);

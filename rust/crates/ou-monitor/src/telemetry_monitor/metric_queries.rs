@@ -29,7 +29,7 @@ use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSer
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use crate::platform_metric_units::catalogue_unit;
 use crate::retry_hints::judged_criteria;
-use crate::silent_series::ExpectedSeries;
+use crate::silent_series::{is_between_readings, ExpectedSeries, BETWEEN_READINGS};
 use crate::step_metrics::view_of_step;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::is_mutable_metric_name;
@@ -548,6 +548,21 @@ impl TelemetryMonitorEvaluator {
             });
         }
 
+        let nothing_came = named_series.iter().all(|series| series.points.is_empty());
+        let watched_one = first_scope.primary_identifier.as_deref();
+        let mut is_between = match watched_one.filter(|_| nothing_came) {
+            Some(one) => {
+                let window = (start, now);
+                is_between_readings(&self.pool, project_id, (mtype, one), window).await?
+                    // A reading that came in this window had none of what is looked at.
+                    && self
+                        .resource_still_reports(project_id, mtype, watched_one, window)
+                        .await
+                        != Some(true)
+            }
+            None => false,
+        };
+
         let formula_configs = view_config
             .and_then(|vc| vc.get("formulaConfigs"))
             .and_then(Value::as_array);
@@ -591,8 +606,14 @@ impl TelemetryMonitorEvaluator {
             .filter(|expected| complete_from_ms.is_none() || !expected.needs_the_whole_window())
         {
             let reporting = series_breakdown.iter().filter_map(labels_of_entry);
-            let missing = expected.missing_among(reporting, &self.pool, project_id, now);
-            let missing = missing.await?;
+            let missing = expected.missing_among(reporting, &self.pool, project_id, (start, now));
+            let mut missing = missing.await?;
+            if !missing.between_readings.is_empty() {
+                let read = self.resources_that_report(project_id, &expected.kind, (start, now));
+                expected.miss_those_read(&read.await?, &mut missing);
+            }
+            is_between |=
+                nothing_came && missing.labels.is_empty() && !missing.between_readings.is_empty();
             silent_series = grouped.without_data(&missing.labels);
             has_more_resources = missing.has_more;
         }
@@ -626,6 +647,9 @@ impl TelemetryMonitorEvaluator {
             }
             if has_more_resources {
                 obj.insert(HAS_MORE_RESOURCES.to_string(), json!(true));
+            }
+            if is_between {
+                obj.insert(BETWEEN_READINGS.to_string(), json!(true));
             }
             if is_grouped {
                 if depends_on_heartbeat(mtype, step, &named_series, &series_breakdown) {

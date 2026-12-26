@@ -162,7 +162,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 | Inställning | Standard | Gräns eller anteckningar |
 | --- | --- | --- |
-| Samla in var | 1 minut | Hela minuter från 1 till 60 |
+| Samla in var | 1 minut | Hela minuter från 1 till 60. En värd som läses mer sällan än var 5:e minut får statusen **Ingen rapportering** först när två mätningar i rad saknas, inte efter 15 minuter, och dess monitor [Host Stopped Reporting](/docs/monitor/host-monitor) väntar lika länge. |
 | Samtidiga insamlingar per sond | 16 | Långsammare insamlingar staplas aldrig på hög |
 | Största rapport per insamling | 16 MiB | Använd OpenTelemetry Collector för större värdar |
 | Tidsgränser för anslutningstest | 90 sekunder att starta, 120 sekunder att köra | Upp till 10 aktiva tester per projekt |

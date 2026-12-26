@@ -100,7 +100,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 | **健康** | 主机正在上报，且没有需要查看的内容。 |
 | **性能下降** | 有需要查看的内容：文件系统或其 inode 使用超过 85%、内存使用超过 90%、交换空间使用超过 80%、15 分钟平均负载超过核心数的两倍、有失败的 systemd 单元，或有未能启动的收集器配置。 |
 | **不健康** | 有严重问题：文件系统或其 inode 使用超过 95%，或内存使用超过 95%。 |
-| **未上报** | 15 分钟内没有收到它的任何数据。它最后的读数已不再可信，所以这一行不显示数字，而是显示上次上报的时间。 |
+| **未上报** | 15 分钟内没有收到它的任何数据；如果探测器读取它的间隔超过 5 分钟，则是连续缺少两次读取。它最后的读数已不再可信，所以这一行不显示数字，而是显示上次上报的时间。 |
 | **正在启动** | 它的收集器在最近十分钟内注册，第一批指标正在路上。此后仍未发送任何数据的主机显示 **暂无数据**。 |
 | **正在上报** | 它在上报，但没有发送这些规则所判断的读数，例如收集器配置中没有 `hostmetrics` 的主机。 |
 
@@ -271,7 +271,7 @@ OneUptime 已超过 15 分钟没有收到主机监管程序的消息。请检查
 :::
 
 :::details 主机的 CPU、内存或磁盘显示一条短横线
-OneUptime 宁可不显示数字，也不显示旧数字：主机已 15 分钟没有上报，或者它的收集器没有发送 `hostmetrics`。你自己配置的收集器需要带有 `cpu`、`memory` 和 `filesystem` 抓取器的 `hostmetrics` 接收器，如 [主机 OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 所示。
+OneUptime 宁可不显示数字，也不显示旧数字：主机处于 **未上报** 状态，或者它的收集器没有发送 `hostmetrics`。你自己配置的收集器需要带有 `cpu`、`memory` 和 `filesystem` 抓取器的 `hostmetrics` 接收器，如 [主机 OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 所示。
 :::
 
 ## 后续步骤

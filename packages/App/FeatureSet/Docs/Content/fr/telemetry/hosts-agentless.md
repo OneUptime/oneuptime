@@ -162,7 +162,7 @@ Ouvrez la page **Paramètres** de n'importe quel hôte :
 
 | Paramètre | Valeur par défaut | Limite ou remarques |
 | --- | --- | --- |
-| Collecter toutes les | 1 minute | Minutes entières de 1 à 60 |
+| Collecter toutes les | 1 minute | Minutes entières de 1 à 60. Un hôte lu moins souvent que toutes les 5 minutes ne passe à **Ne remonte plus de données** que lorsque deux relevés de suite manquent, et non après 15 minutes, et son moniteur [Host Stopped Reporting](/docs/monitor/host-monitor) attend aussi longtemps. |
 | Collectes simultanées par sonde | 16 | Les collectes plus lentes ne s'empilent jamais |
 | Rapport maximal par collecte | 16 Mio | Utilisez l'OpenTelemetry Collector pour les hôtes plus volumineux |
 | Délais d'expiration des tests de connexion | 90 secondes pour démarrer, 120 secondes d'exécution | Jusqu'à 10 tests actifs par projet |

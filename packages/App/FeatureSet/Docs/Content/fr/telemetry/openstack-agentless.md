@@ -197,7 +197,7 @@ Ironic ne montre à un projet que les nœuds qu'il possède, et lui refuse la li
 
 | Paramètre | Valeur par défaut | Remarques |
 |---|---|---|
-| Collecter toutes les | 2 minutes | De 1 à 60 minutes. Collectez un grand cloud moins souvent pour le ménager. Keystone et Glance sont lus environ toutes les cinq minutes, quelle que soit la fréquence des autres. |
+| Collecter toutes les | 2 minutes | De 1 à 60 minutes. Collectez un grand cloud moins souvent pour le ménager. Keystone et Glance sont lus environ toutes les cinq minutes, quelle que soit la fréquence des autres. Un cloud collecté moins souvent que toutes les 5 minutes ne passe à **Déconnecté** que lorsque deux collectes de suite manquent, et non après 15 minutes, et son moniteur [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) attend aussi longtemps. |
 | Interface des points de terminaison | public | Laquelle des URL du catalogue utiliser : public, internal ou admin. |
 | Collectes simultanées | 4 par sonde | Une collecte plus lente que son intervalle est ignorée, jamais empilée. |
 | Plus gros envoi | 48 MiB | Une collecte part en autant d'envois que nécessaire, jusqu'à dix. Au-delà de [5 000 instances](/docs/telemetry/openstack-very-large-clouds#mode-synthèse), ce qui n'a pas changé part par roulement. |

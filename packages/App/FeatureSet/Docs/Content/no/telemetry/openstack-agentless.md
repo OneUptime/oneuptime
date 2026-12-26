@@ -197,7 +197,7 @@ Ironic viser et prosjekt bare nodene det eier, og nekter det listen over conduct
 
 | Innstilling | Standard | Merknader |
 |---|---|---|
-| Samle inn hvert | 2 minutter | Fra 1 til 60 minutter. Samle inn en stor sky sjeldnere for å skåne den. Keystone og Glance leses omtrent hvert femte minutt, uansett hvor ofte resten leses. |
+| Samle inn hvert | 2 minutter | Fra 1 til 60 minutter. Samle inn en stor sky sjeldnere for å skåne den. Keystone og Glance leses omtrent hvert femte minutt, uansett hvor ofte resten leses. En sky som samles inn sjeldnere enn hvert 5. minutt, får først statusen **Frakoblet** når to innsamlinger på rad mangler, ikke etter 15 minutter, og monitoren [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) venter like lenge. |
 | Endepunktgrensesnitt | public | Hvilken av katalogens URL-er som brukes: public, internal eller admin. |
 | Innsamlinger samtidig | 4 per sonde | En innsamling som er tregere enn intervallet, hoppes over og stables aldri. |
 | Største opplasting | 48 MiB | En innsamling går inn i så mange som trengs, opptil ti. Over [5 000 instanser](/docs/telemetry/openstack-very-large-clouds#sammendragsmodus) går det som ikke er endret, i omganger. |

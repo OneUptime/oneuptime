@@ -86,7 +86,7 @@ Cliquez sur **Créer un moniteur**. OneUptime ouvre la page du moniteur et l'év
 | **Plage temporelle** | Tous | La fenêtre glissante que lit la requête, de **Past 1 Minute** à **Past 365 Days**. Un nouveau moniteur commence à **5 dernières minutes** ; les modèles définissent la leur. |
 | **Sélectionner les métriques** | Avancé | Le constructeur de requêtes : **Métrique**, **Agréger par**, **Filtrer par attributs**, **Regrouper par**, plus **Ajouter une métrique** et **Ajouter une formule** pour combiner des requêtes. |
 
-vCenter est lu une fois par intervalle de collecte, 2 minutes par défaut, donc une fenêtre de 1 minute peut ne contenir aucun échantillon. Gardez une fenêtre de 5 minutes ou plus, et plus longue si vous avez augmenté l'intervalle de collecte pour un grand inventaire.
+vCenter est lu une fois par intervalle de collecte, 2 minutes par défaut, donc une fenêtre de 1 minute peut ne contenir aucun échantillon. Gardez une fenêtre de 5 minutes ou plus, et plus longue que l'intervalle de collecte de l'agent si vous l'avez augmenté pour un grand inventaire. Quand une [sonde collecte le vCenter](/docs/telemetry/vmware-agentless) moins souvent que toutes les 5 minutes, la fenêtre peut rester telle quelle : une vérification entre deux collectes ne change rien, et **vCenter Stopped Reporting** se déclenche quand deux collectes de suite manquent.
 
 ## Attributs d'identité
 

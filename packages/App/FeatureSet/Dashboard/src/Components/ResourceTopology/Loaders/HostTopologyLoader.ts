@@ -105,6 +105,8 @@ export async function loadHostTopology(
         failedSystemdUnitCount: true,
         failedSystemdUnits: true,
         readingsUpdatedAt: true,
+        collectionMethod: true,
+        collectionIntervalInMinutes: true,
         collectorInstanceUid: true,
         collectorRegisteredAt: true,
         collectorConfigStatus: true,

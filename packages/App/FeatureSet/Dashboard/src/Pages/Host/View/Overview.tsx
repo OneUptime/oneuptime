@@ -456,6 +456,8 @@ const HostOverview: FunctionComponent<
           failedSystemdUnitCount: true,
           failedSystemdUnits: true,
           readingsUpdatedAt: true,
+          collectionMethod: true,
+          collectionIntervalInMinutes: true,
         },
       });
 

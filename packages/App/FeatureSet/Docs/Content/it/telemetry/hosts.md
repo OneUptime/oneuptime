@@ -100,7 +100,7 @@ Sotto, lo **Stato** di ogni host dice in una parola come sta, con il motivo sott
 | **Integro** | Segnala, e nulla va controllato. |
 | **Degradato** | Qualcosa va controllato: un filesystem o i suoi inode pieni oltre l'85%, la memoria usata oltre il 90%, lo swap usato oltre l'80%, un carico medio a 15 minuti oltre il doppio dei suoi core, un'unità systemd non riuscita o una configurazione del collector che non si è avviata. |
 | **Non integro** | Qualcosa è critico: un filesystem o i suoi inode pieni oltre il 95%, o la memoria usata oltre il 95%. |
-| **Non segnala** | Non arriva nulla da 15 minuti. Le sue ultime letture non sono più valide, quindi la sua riga non mostra numeri e dice quando ha segnalato l'ultima volta. |
+| **Non segnala** | Non arriva nulla da 15 minuti, oppure mancano due letture di seguito se una sonda lo legge meno spesso di ogni 5 minuti. Le sue ultime letture non sono più valide, quindi la sua riga non mostra numeri e dice quando ha segnalato l'ultima volta. |
 | **In avvio** | Il suo collector si è registrato negli ultimi dieci minuti e le prime metriche stanno arrivando. Un host che dopo non ha inviato nulla mostra **Ancora nessun dato**. |
 | **Segnala** | Segnala, ma non invia nessuna delle letture che queste regole valutano, come un host il cui collector è stato configurato senza `hostmetrics`. |
 
@@ -271,7 +271,7 @@ OneUptime non ha notizie dal supervisore dell'host da più di 15 minuti. Control
 :::
 
 :::details CPU, memoria o disco di un host mostrano un trattino
-OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host non segnala da 15 minuti, oppure il suo collector non invia `hostmetrics`. Un collector configurato da voi ha bisogno del receiver `hostmetrics` con i suoi scraper `cpu`, `memory` e `filesystem`, come in [Collector OpenTelemetry per host](/docs/telemetry/host-otel-collector).
+OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host è nello stato **Non segnala**, oppure il suo collector non invia `hostmetrics`. Un collector configurato da voi ha bisogno del receiver `hostmetrics` con i suoi scraper `cpu`, `memory` e `filesystem`, come in [Collector OpenTelemetry per host](/docs/telemetry/host-otel-collector).
 :::
 
 ## Passi successivi

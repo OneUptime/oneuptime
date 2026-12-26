@@ -162,7 +162,7 @@ Abra a página **Configurações** de qualquer host:
 
 | Configuração | Padrão | Limite ou observações |
 | --- | --- | --- |
-| Coletar a cada | 1 minuto | Minutos inteiros de 1 a 60 |
+| Coletar a cada | 1 minuto | Minutos inteiros de 1 a 60. Um host lido com menos frequência do que a cada 5 minutos só passa a **Não reportando** quando faltam duas leituras seguidas, e não após 15 minutos, e o monitor [Host Stopped Reporting](/docs/monitor/host-monitor) dele espera o mesmo tempo. |
 | Coletas simultâneas por sonda | 16 | Coletas mais lentas nunca se acumulam |
 | Maior relatório por coleta | 16 MiB | Use o OpenTelemetry Collector para hosts maiores |
 | Tempos limite de teste de conexão | 90 segundos para iniciar, 120 segundos para executar | Até 10 testes ativos por projeto |

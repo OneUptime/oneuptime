@@ -162,7 +162,7 @@ Abre la página **Ajustes** de cualquier host:
 
 | Ajuste | Valor predeterminado | Límite o notas |
 | --- | --- | --- |
-| Recopilar cada | 1 minuto | Minutos enteros de 1 a 60 |
+| Recopilar cada | 1 minuto | Minutos enteros de 1 a 60. Un host que se lee con menos frecuencia que cada 5 minutos no pasa a **Sin informar** a los 15 minutos, sino cuando faltan dos lecturas seguidas, y su monitor [Host Stopped Reporting](/docs/monitor/host-monitor) espera lo mismo. |
 | Recopilaciones simultáneas por sonda | 16 | Las recopilaciones lentas nunca se acumulan |
 | Informe máximo por recopilación | 16 MiB | Usa el OpenTelemetry Collector en hosts más grandes |
 | Tiempos de espera de pruebas de conexión | 90 segundos para iniciar, 120 segundos de ejecución | Hasta 10 pruebas activas por proyecto |

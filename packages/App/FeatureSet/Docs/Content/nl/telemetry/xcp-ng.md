@@ -399,7 +399,7 @@ Xen Orchestra had meer dan 50 seconden, de limiet van de agent, nodig om de metr
 :::
 
 :::details Een pool staat op Verbinding verbroken
-OneUptime zet een pool op Verbinding verbroken wanneer er 15 minuten lang niets voor is gelezen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee.
+OneUptime zet een pool op Verbinding verbroken wanneer er 15 minuten lang niets voor is gelezen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee. Een pool die een [sonde](/docs/telemetry/xcp-ng-agentless) minder vaak dan elke 5 minuten leest, komt pas op Verbinding verbroken als er twee metingen achter elkaar ontbreken.
 
 1. Staan alle pools van deze Xen Orchestra op Verbinding verbroken, controleer dan de agent: `docker compose ps` en `docker logs oneuptime-xcp-ng-agent`, in de map van de agent.
 2. Is het er maar één, dan meldt Xen Orchestra hem niet meer: onder *Settings → Servers* in Xen Orchestra moet de server van de pool verbonden zijn. De hosts, VM's en opslag van de pool blijven zoals Xen Orchestra ze het laatst meldde.

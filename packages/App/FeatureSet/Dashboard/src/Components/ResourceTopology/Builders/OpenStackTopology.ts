@@ -11,6 +11,10 @@ import {
 } from "Common/Types/OpenStack/OpenStackResourceKind";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
+  ReportingSource,
+  getReadingsCountedTo,
+} from "Common/Types/Probe/ProbeReadings";
+import {
   OpenStackAssessment,
   assessOpenStackApi,
   assessOpenStackFloatingIp,
@@ -92,7 +96,7 @@ export interface OpenStackInstancesByHost {
 }
 
 export interface OpenStackTopologyInput {
-  cloud: { id: string; name: string; lastSeenAt?: Date | null | undefined };
+  cloud: { id: string; name: string } & ReportingSource;
   rows: Array<OpenStackResource>;
   instancesByHost?: Array<OpenStackInstancesByHost> | undefined;
   projectNames?: Record<string, string> | undefined;
@@ -230,7 +234,11 @@ export function buildOpenStackTopology(
   const cloudId: string = input.cloud.id;
   const now: Date = input.now;
   const isReporting: boolean =
-    isRecent(input.cloud.lastSeenAt, now, OPENSTACK_STALE_MS) ||
+    isRecent(
+      input.cloud.lastSeenAt,
+      getReadingsCountedTo(input.cloud, now),
+      OPENSTACK_STALE_MS,
+    ) ||
     input.rows.some((row: OpenStackResource): boolean => {
       return isRecent(row.lastSeenAt, now, OPENSTACK_STALE_MS);
     });

@@ -197,7 +197,7 @@ Ironic muestra a un proyecto solo los nodos que posee, y le rechaza la lista de 
 
 | Ajuste | Predeterminado | Notas |
 |---|---|---|
-| Recopilar cada | 2 minutos | De 1 a 60 minutos. Recopila una nube grande con menos frecuencia para ser más suave con ella. Keystone y Glance se leen aproximadamente cada cinco minutos, con independencia de la frecuencia con que se lea el resto. |
+| Recopilar cada | 2 minutos | De 1 a 60 minutos. Recopila una nube grande con menos frecuencia para ser más suave con ella. Keystone y Glance se leen aproximadamente cada cinco minutos, con independencia de la frecuencia con que se lea el resto. Una nube que se recopila con menos frecuencia que cada 5 minutos no pasa a **Desconectado** a los 15 minutos, sino cuando faltan dos recopilaciones seguidas, y su monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) espera lo mismo. |
 | Interfaz del endpoint | public | Cuál de las URL del catálogo usar: public, internal o admin. |
 | Recopilaciones a la vez | 4 por sonda | Una recopilación más lenta que su intervalo se omite, nunca se apila. |
 | Subida más grande | 48 MiB | Una recopilación se envía en tantas como haga falta, hasta diez. Pasadas [5000 instancias](/docs/telemetry/openstack-very-large-clouds#modo-resumen), lo que no ha cambiado va en turnos. |

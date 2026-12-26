@@ -92,7 +92,7 @@ Ein gespeichertes Passwort wird immer nur an die Adresse, über die Sonde und an
 
 | Einstellung | Standard | Hinweise |
 |---|---|---|
-| Erfassen alle | 2 Minuten | Von 1 bis 60 Minuten. Erfassen Sie ein großes vCenter seltener, um es zu schonen. |
+| Erfassen alle | 2 Minuten | Von 1 bis 60 Minuten. Erfassen Sie ein großes vCenter seltener, um es zu schonen. Ein vCenter, das seltener als alle 5 Minuten erfasst wird, gilt erst als **Getrennt**, wenn zwei Erfassungen hintereinander fehlen, nicht schon nach 15 Minuten, und sein Monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) wartet ebenso lange. |
 | Gleichzeitige Erfassungen | 4 pro Sonde | Eine Erfassung, die länger als ihr Intervall dauert, wird übersprungen, nie gestapelt. |
 | Größte Erfassung | Etwa 48 MiB | Größere vCenter brauchen den VMware-Agent. |
 | Verbindungstest | 90 Sekunden bis zum Start | Ein Test, den keine Sonde rechtzeitig übernimmt oder der länger als 2 Minuten läuft, wird als fehlgeschlagen beantwortet. |
