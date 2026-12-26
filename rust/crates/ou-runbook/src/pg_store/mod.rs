@@ -29,6 +29,9 @@ use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use ou_model_hooks::DashboardUrl;
 use ou_security::RateLimitStore;
+use ou_telemetry::auto_create_budget::database_server_auto_create_budget;
+use ou_telemetry::discovery::DiscoveredResource;
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
 use ou_telemetry::OwnChanges;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -48,6 +51,9 @@ pub enum PgRunbookStoreError {
     /// JSON serialization/deserialization error.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    /// The resource an AI agent serves could not be added.
+    #[error("the resource of an AI agent could not be added: {0}")]
+    Resource(#[from] ServiceResolutionError),
 }
 
 /// How many of one project's jobs global Runners hold at once, at most

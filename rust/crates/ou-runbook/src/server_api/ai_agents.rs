@@ -1,13 +1,14 @@
 //! Kubernetes AI Agent (`/kubernetes-ai-agent-ingest/*`) and Resource AI Agent (`/resource-ai-agent-ingest/*`) ingress handlers.
 
 use super::*;
+use crate::agent_identity::{database_not_added, identity_of, kept_version, resource_to_add};
 use crate::agent_posture::{stored_cluster_posture, stored_posture};
 use crate::cloud_account_agent::{CloudAgent, Refused, Saved};
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::{generate_webhook_secret_key, RunnerJobResult};
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, sha256_hex, AiAgentTable,
-    PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
+    PgRunbookStore, PgRunbookStoreError,
 };
 use axum::{
     body::Bytes,
@@ -342,11 +343,8 @@ pub(super) async fn handle_k8s_ai_register(
         .get("previousAgentKey")
         .and_then(Value::as_str)
         .filter(|key| !key.is_empty());
-    let version = body
-        .get("agentVersion")
-        .and_then(Value::as_str)
-        .filter(|version| !version.is_empty())
-        .map(ToOwned::to_owned);
+    let version = kept_version(body.get("agentVersion").and_then(Value::as_str));
+    let version = version.map(ToOwned::to_owned);
     let now = Utc::now();
 
     if let Some(ref store) = state.pg_store {
@@ -755,54 +753,47 @@ pub(super) fn unknown_database_server(pinned: &str) -> String {
     format!("DATABASE_SERVER_ID \"{shown}\" is not a database in this project. Copy the id from the database's page in OneUptime, or unset DATABASE_SERVER_ID to register the database by its endpoint.")
 }
 
-/// The row of the resource a registering agent serves (Node's `resolveResource`): the one its
-/// identity names, or for a database the one whose id it was given; none while OneUptime has not
-/// seen it - the agent is tied to it at a heartbeat once it has
-/// ([`PgRunbookStore::tie_agent_to_resource`]). An id any other agent sends is not asked: where
-/// it runs decides what it serves. A cloud account's is [`cloud_account_of_agent`].
-pub(super) async fn resource_row_of_agent(
+/// The row of the resource called `identity` that a registering agent of `kind` serves (Node's
+/// `resolveResource`), added when OneUptime does not have it yet; for a database that is
+/// `pinned`, the one with that id. An id any other agent sends is not asked: where it runs
+/// decides what it serves. A cloud account's is [`cloud_account_of_agent`].
+async fn resource_row_of_agent(
     store: &PgRunbookStore,
     project_id: Uuid,
-    resource_type: &str,
-    resource_identifier: &str,
-    pinned: Option<Uuid>,
-) -> Result<Option<Uuid>, Response> {
-    let failed = |error: PgRunbookStoreError| {
-        tracing::error!(
-            project_id = %project_id,
-            resource_type = %resource_type,
-            error = %error,
-            "could not look up the resource an AI agent registers for"
-        );
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to load the resource this AI agent serves.",
-        )
+    kind: AiResourceType,
+    identity: &str,
+    pinned: Option<&str>,
+    posture: &Value,
+) -> Result<Uuid, Response> {
+    const FAILED: &str = "Failed to load the resource this AI agent serves.";
+    let resource_type = kind.info().wire_name;
+    let find = |identity: String| async move {
+        let found = store.find_agent_resource(project_id, resource_type, &identity);
+        found.await.map_err(|error| storage_failed(&error, FAILED))
     };
-    if resource_type == DATABASE_SERVER_RESOURCE_TYPE {
-        let pinned = pinned.or_else(|| Uuid::parse_str(resource_identifier).ok());
-        if let Some(pinned) = pinned.map(|id| id.to_string()) {
-            return match store
-                .find_agent_resource(project_id, resource_type, &pinned)
-                .await
-            {
-                Ok(Some(found)) => Ok(Some(found)),
-                Ok(None) => Err((
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "message": unknown_database_server(&pinned),
-                        "reason": "resource_not_found",
-                    })),
-                )
-                    .into_response()),
-                Err(error) => Err(failed(error)),
+    if kind == AiResourceType::DatabaseServer {
+        let is_an_id = Uuid::parse_str(identity).is_ok();
+        if let Some(pinned) = pinned.or_else(|| is_an_id.then_some(identity)) {
+            let found = match Uuid::parse_str(pinned) {
+                Ok(id) => find(id.to_string()).await?,
+                Err(_) => None,
             };
+            return found.ok_or_else(|| {
+                registration_refused("resource_not_found", &unknown_database_server(pinned))
+            });
         }
     }
-    store
-        .find_agent_resource(project_id, resource_type, resource_identifier)
-        .await
-        .map_err(failed)
+    if let Some(found) = find(identity.to_string()).await? {
+        return Ok(found);
+    }
+    let refusal = |refused: Refused| registration_refused(refused.reason, &refused.message);
+    let resource = resource_to_add(kind, identity, posture).map_err(refusal)?;
+    let added = store.add_agent_resource(project_id, &resource).await;
+    match added.map_err(|error| storage_failed(&error, FAILED))? {
+        Some(added) => Ok(added),
+        None if resource.database.is_some() => Err(refusal(database_not_added(&resource))),
+        None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)),
+    }
 }
 
 pub(super) async fn register_resource_ai_agent_inner(
@@ -875,8 +866,11 @@ pub(super) async fn register_resource_ai_agent_inner(
         text.filter(|text| !text.is_empty())
     };
     let reported = text(&["resourceIdentifier", "hostIdentifier", "hostName"]);
-    let pinned = text(&["resourceId"]).and_then(|id| Uuid::parse_str(id).ok());
-    let version = text(&["agentVersion"]);
+    let pinned = text(&["resourceId"]);
+    let pinned_id = pinned.and_then(|id| Uuid::parse_str(id).ok());
+    let version = kept_version(text(&["agentVersion"]));
+    // A registration that says nothing of itself keeps a posture that allows nothing.
+    let posture = body.get("posture").unwrap_or(&Value::Null);
     let now = Utc::now();
 
     // What the agent serves, and for a cloud account the hash of the account's own key it came
@@ -891,7 +885,10 @@ pub(super) async fn register_resource_ai_agent_inner(
                 kind: parsed_type,
                 cloud,
                 runs_in: &runs_in,
-                meant_for: own_key.as_ref().map(|key| key.cloud_account_id).or(pinned),
+                meant_for: own_key
+                    .as_ref()
+                    .map(|key| key.cloud_account_id)
+                    .or(pinned_id),
                 has_own_key: own_key.is_some(),
                 version,
             };
@@ -901,18 +898,22 @@ pub(super) async fn register_resource_ai_agent_inner(
             }
         }
         (store, _) => {
-            let Some(reported) = reported else {
-                return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
+            let identity = match identity_of(parsed_type, reported) {
+                Ok(identity) => identity,
+                Err(refused) => return registration_refused(refused.reason, &refused.message),
             };
             let row = match (&own_key, store) {
                 (Some(key), _) => Ok(Some(key.cloud_account_id)),
-                (None, None) => Ok(pinned),
+                (None, None) => Ok(pinned_id),
                 (None, Some(store)) => {
-                    resource_row_of_agent(store, project_id, resource_type, reported, pinned).await
+                    let (kind, named) = (parsed_type, &identity);
+                    resource_row_of_agent(store, project_id, kind, named, pinned, posture)
+                        .await
+                        .map(Some)
                 }
             };
             match row {
-                Ok(row) => (reported.to_string(), row, None),
+                Ok(row) => (identity, row, None),
                 Err(refusal) => return refusal,
             }
         }
@@ -1033,8 +1034,6 @@ pub(super) async fn register_resource_ai_agent_inner(
         }
     };
     state.upsert_resource_ai_agent(agent.clone());
-    // A registration that says nothing of itself keeps a posture that allows nothing.
-    let posture = body.get("posture").unwrap_or(&Value::Null);
     take_resource_agent_report(&state, &agent, Some(posture), is_first).await;
     if let (Some(store), Some(key)) = (&state.pg_store, new_key) {
         store.tell_new_agent_key(&agent, resource_id, key).await;

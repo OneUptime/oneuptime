@@ -19,7 +19,7 @@ use ou_resource_policy::types::AiResourceType;
 use uuid::Uuid;
 
 /// The agent's setting that names its resource, whatever its cloud says.
-const RESOURCE_NAME_ENV: &str = "ONEUPTIME_AI_AGENT_RESOURCE_NAME";
+pub(crate) const RESOURCE_NAME_ENV: &str = "ONEUPTIME_AI_AGENT_RESOURCE_NAME";
 /// What the reason an account keeps begins with: only such a one goes when its agent connects.
 pub(crate) const REFUSED_PREFIX: &str = "The Cloud AI agent could not connect: ";
 /// What the feed says before the reason.
