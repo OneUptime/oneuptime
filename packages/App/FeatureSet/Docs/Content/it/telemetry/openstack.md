@@ -1536,7 +1536,11 @@ Salva la tua chiave [OSProfiler](#traccia-le-richieste-attraverso-il-piano-di-co
 
 #### Disattivarlo
 
-Disattiva il controllo e non partono più esecuzioni. Finché non resta nulla che porti il suo nome, la sonda continua a eseguire il solo janitor, ed è per questo che la credenziale viene conservata così a lungo. Poi OneUptime dimentica la credenziale e la chiave, e puoi eliminare il progetto. Eliminare il cloud in OneUptime le dimentica subito e non ripulisce nulla, quindi disattiva prima il controllo e aspetta che la pagina smetta di dire che sta ripulendo. Se la credenziale è sparita prima, trova ciò che resta per nome:
+Disattiva il controllo e non partono più esecuzioni. Finché non resta nulla che porti il suo nome, la sonda continua a eseguire il solo janitor, ed è per questo che la credenziale viene conservata così a lungo. Poi OneUptime dimentica la credenziale e la chiave, e puoi eliminare il progetto.
+
+I controlli API restano attivi, con la credenziale con cui una sonda raccoglie il cloud. Un cloud che raccoglie l'agente non ne ha nessuna su una sonda, e i controlli che vanno a un indirizzo proprio o passano per una sonda propria non possono usarla, quindi questi conservano la credenziale del controllo del ciclo di vita, e la pagina lo dice. Quando smette di dire che sta ripulendo, scegli **Modifica** in **Controlli API** e inserisci un'altra credenziale per loro. Elimina il progetto dopo, altrimenti **Token Issue Failing** si apre per ogni regione.
+
+Eliminare il cloud in OneUptime dimentica subito la credenziale e la chiave e non ripulisce nulla, quindi disattiva prima il controllo e aspetta che la pagina smetta di dire che sta ripulendo. Se la credenziale è sparita prima, trova ciò che resta per nome:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

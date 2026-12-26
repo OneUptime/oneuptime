@@ -12,6 +12,8 @@ use ou_app::AppServer;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{InteractionProps, UpdateBy};
 use ou_probe::agentless::AgentlessCoordinator;
 use ou_probe::client::ProbeApiClient;
 use ou_probe::config::ProbeConfig;
@@ -965,6 +967,93 @@ fn a_cloud_that_issues_no_token_has_an_incident_for_each_region() -> TestResult 
             );
             site.holds(incidents, expected.collect()).await?;
         }
+        Ok(())
+    })
+}
+
+/// The API checks log in with the lifecycle check's credential while that check needs it. Once it is
+/// off and has cleared up, they go on with the credential that the cloud is collected with, and the
+/// project that the check had to itself can be deleted (#18754).
+#[test]
+fn the_api_checks_go_on_once_the_lifecycle_check_is_off() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(site) = Site::open().await? else {
+            return Ok(());
+        };
+        let logs_in_as = |id: &str| {
+            json!({
+                "credentialKind": "applicationCredential", "applicationCredentialId": id,
+                "credentialSecret": ou_crypto::encrypt("a-secret", ENCRYPTION_SECRET),
+                "isCredentialSet": true,
+            })
+        };
+        let cloud = json!({
+            "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe",
+            "authUrl": "https://keystone.example.com:5000",
+        });
+        let cloud = with(cloud, logs_in_as("of-the-cloud"));
+        let cloud = site.collected("OpenStackCloud", cloud).await?;
+        let check = json!({
+            "openStackCloudId": cloud, "settingsVersion": SETTINGS, "isApiCheckEnabled": true,
+            "isLifecycleCheckEnabled": true, "lifecycleProjectName": "oneuptime-checks",
+            "credentialBinding": {
+                "endpointKey": "keystone.example.com:5000", "probeId": site.probe_id,
+                "trustedCertificateFingerprints": [],
+            },
+            "osProfilerKey": ou_crypto::encrypt("a-key", ENCRYPTION_SECRET),
+            "isOsProfilerKeySet": true,
+        });
+        let check = with(check, logs_in_as("of-the-check"));
+        let check = site.insert("OpenStackCloudCheck", check).await?;
+        // What the probe is handed of each kind once it is due: which credential goes with it,
+        // and whether it is only to clear up.
+        let handed_out = || async {
+            sqlx::query(r#"UPDATE "OpenStackCloudCheck" SET "nextApiCheckAt" = NULL"#)
+                .execute(&site.pool)
+                .await?;
+            let work = site.probe.fetch_openstack_checks_work(&[], &[]).await?;
+            let of = |kind: &str| {
+                let jobs = work[kind].as_array().into_iter().flatten();
+                let jobs = jobs.map(|job| json!([job["credential"]["id"], job["isSweepOnly"]]));
+                Value::from_iter(jobs)
+            };
+            let version = work["lifecycleChecks"][0]["settingsVersion"].clone();
+            TestResult::Ok((of("apiChecks"), of("lifecycleChecks"), version))
+        };
+        let (api, lifecycle, _) = handed_out().await?;
+        assert_eq!(api, json!([["of-the-check", null]]));
+        assert_eq!(lifecycle, json!([["of-the-check", null]]));
+
+        let table = find_table("OpenStackCloudCheck").ok_or("no such table")?;
+        let off = json!({ "isLifecycleCheckEnabled": false });
+        let off = off.as_object().cloned().unwrap_or_default();
+        let off = UpdateBy::by_id(check, off, InteractionProps::root());
+        site.worker.database.service().update_by(table, off).await?;
+        let (api, lifecycle, version) = handed_out().await?;
+        assert_eq!(api, json!([["of-the-check", null]]));
+        assert_eq!(lifecycle, json!([["of-the-check", true]]));
+
+        let clean = json!({
+            "runId": "20261225t093000-1a2b3c", "regionName": "RegionOne", "status": "Swept",
+            "startedAt": seconds_ago(3), "finishedAt": now(), "steps": [], "phases": {},
+            "janitor": { "removed": [], "remainingCount": 0, "errors": [] },
+            "leftoverCount": 0, "requestCount": 9, "writeCount": 0, "warnings": [],
+        });
+        let report = json!({
+            "openStackCloudCheckId": check, "settingsVersion": version, "kind": "lifecycle",
+            "lifecycle": [clean],
+        });
+        site.probe.ingest_openstack_checks_report(report).await?;
+        let kept = r#"SELECT "credentialSecret" AS "credential", "osProfilerKey" AS "key",
+                             "isSweepPending" AS "isClearingUp", "isApiCheckEnabled" AS "isApiOn"
+                      FROM "OpenStackCloudCheck" WHERE "projectId" = $1"#;
+        let expected = json!([
+            { "credential": null, "key": null, "isClearingUp": false, "isApiOn": true },
+        ]);
+        site.holds(kept, expected).await?;
+        let (api, lifecycle, _) = handed_out().await?;
+        assert_eq!(api, json!([["of-the-cloud", null]]));
+        assert_eq!(lifecycle, json!([]));
         Ok(())
     })
 }
