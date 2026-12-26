@@ -1,14 +1,16 @@
 //! A OneUptime security event as a Google SecOps UDM event (`GoogleSecOpsUdmMapper.ts`),
 //! what the Chronicle API's `events:import` takes (`inlineSource.events[].udm`).
 //!
-//! UDM checks each event type for the fields it needs: a `USER_LOGIN` names the account and the
-//! machine, a process event (`PROCESS_LAUNCH`, `PROCESS_OPEN`, ...) the machine and the process
-//! acted on, a `NETWORK_CONNECTION` both ends. An event is given the specific type only when it
-//! carries those fields, and `GENERIC_EVENT` - which needs nothing - otherwise, so every event
-//! OneUptime holds has a type SecOps accepts. What OneUptime found about it (a rule's match, its
-//! severity, the ATT&CK tactics and techniques) is the UDM security result, and the event's id
-//! and class are additional fields, so an analyst in SecOps can find the event in OneUptime again.
+//! UDM checks each event type for the fields it needs: a `USER_LOGIN` and a `USER_LOGOUT` name the
+//! account and the machine, a process event (`PROCESS_LAUNCH`, `PROCESS_OPEN`, ...) the machine
+//! and the process acted on, a `NETWORK_CONNECTION` both ends. An event is given the specific type
+//! only when it carries those fields, and `GENERIC_EVENT` - which needs nothing - otherwise, so
+//! every event OneUptime holds has a type SecOps accepts. What OneUptime found about it (a rule's
+//! match, its severity, the ATT&CK tactics and techniques) is the UDM security result, and the
+//! event's id and class are additional fields, so an analyst in SecOps can find the event in
+//! OneUptime again.
 
+use crate::connector_normalizers::neuvector;
 use crate::log_parsers::helpers::{file_name_of_path, ProcessReading};
 use crate::log_parsers::js::{is_js_whitespace, js_prefix, js_string_to_number, js_trim};
 use crate::siem_events::SecurityEventRecord;
@@ -21,6 +23,8 @@ use std::net::IpAddr;
 pub enum UdmEventType {
     /// Sign-in with an account and a machine.
     UserLogin,
+    /// Sign-out with an account and a machine.
+    UserLogout,
     /// Process launch on a machine.
     ProcessLaunch,
     /// One process opening another.
@@ -44,6 +48,7 @@ impl UdmEventType {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UserLogin => "USER_LOGIN",
+            Self::UserLogout => "USER_LOGOUT",
             Self::ProcessLaunch => "PROCESS_LAUNCH",
             Self::ProcessOpen => "PROCESS_OPEN",
             Self::ProcessInjection => "PROCESS_INJECTION",
@@ -224,8 +229,9 @@ fn with_parent(
     Some(process)
 }
 
-fn read_process_activity_id(value: Option<&String>) -> Option<f64> {
-    let text = js_trim(value?.as_str());
+/// OCSF's number for what happened, which an event another system sent in OCSF has.
+fn activity_id_of(record: &SecurityEventRecord) -> Option<f64> {
+    let text = js_trim(record.attributes.get("activity_id")?.as_str());
     if text.is_empty() {
         return None;
     }
@@ -234,7 +240,7 @@ fn read_process_activity_id(value: Option<&String>) -> Option<f64> {
 }
 
 fn process_activity_of(record: &SecurityEventRecord) -> ProcessActivityKind {
-    if let Some(activity_id) = read_process_activity_id(record.attributes.get("activity_id")) {
+    if let Some(activity_id) = activity_id_of(record) {
         if activity_id.fract() == 0.0 {
             return match activity_id as i64 {
                 1 => ProcessActivityKind::Launch,
@@ -332,6 +338,22 @@ fn process_event_type(record: &SecurityEventRecord) -> Option<UdmEventType> {
     })
 }
 
+/// The type of an Authentication event that names a user and a machine: a sign-out, a sign-in or a
+/// step of one (a Kerberos ticket, a switch to another account), or neither, such as a password
+/// that is reset or a signed-in session that opens an administrator's page.
+fn authentication_event_type(record: &SecurityEventRecord) -> UdmEventType {
+    let activity = js_trim(&record.activity_name);
+    let is_one_of = |names: &[&str]| names.iter().any(|name| name.eq_ignore_ascii_case(activity));
+    let id = activity_id_of(record);
+    if id == Some(2.0) || is_one_of(&["Logoff"]) || is_one_of(&neuvector::SIGN_OUTS) {
+        UdmEventType::UserLogout
+    } else if id == Some(99.0) || is_one_of(&["Other"]) || is_one_of(&neuvector::NO_SIGN_INS) {
+        UdmEventType::GenericEvent
+    } else {
+        UdmEventType::UserLogin
+    }
+}
+
 /// The UDM type an event is sent as (`chooseUdmEventType`): the specific one when it carries the
 /// fields that type needs, `GENERIC_EVENT` otherwise.
 pub fn choose_udm_event_type(record: &SecurityEventRecord) -> UdmEventType {
@@ -344,7 +366,7 @@ pub fn choose_udm_event_type(record: &SecurityEventRecord) -> UdmEventType {
         && (!js_trim(&record.principal_user).is_empty() || !js_trim(&record.target_user).is_empty())
         && (principal_has_machine || target_has_machine)
     {
-        return UdmEventType::UserLogin;
+        return authentication_event_type(record);
     }
 
     if record.class_uid == OCSF_PROCESS_ACTIVITY_CLASS_UID && principal_has_machine {
@@ -356,6 +378,7 @@ pub fn choose_udm_event_type(record: &SecurityEventRecord) -> UdmEventType {
     if record.class_uid == OCSF_NETWORK_ACTIVITY_CLASS_UID
         && principal_has_machine
         && target_has_machine
+        && record.activity_name != neuvector::EXPOSURE_REPORT
     {
         return UdmEventType::NetworkConnection;
     }
@@ -515,7 +538,10 @@ pub fn to_udm_event(record: &SecurityEventRecord, event_type: Option<UdmEventTyp
     }
 
     let target_resource = js_trim(&record.target_resource);
-    let is_login = event_type == UdmEventType::UserLogin;
+    let is_session = matches!(
+        event_type,
+        UdmEventType::UserLogin | UdmEventType::UserLogout
+    );
     let is_process_launch = event_type == UdmEventType::ProcessLaunch;
     let is_acted_on = event_type.is_acted_on_process();
 
@@ -536,14 +562,18 @@ pub fn to_udm_event(record: &SecurityEventRecord, event_type: Option<UdmEventTyp
     let principal = udm_noun(NounInput {
         hostname: &record.principal_host,
         ip: &record.principal_ip,
-        user: if is_login { "" } else { &record.principal_user },
+        user: if is_session {
+            ""
+        } else {
+            &record.principal_user
+        },
         process: principals_process,
         port: 0,
         url: "",
         resource_name: "",
     });
 
-    let target_user = if is_login {
+    let target_user = if is_session {
         if !record.target_user.is_empty() {
             record.target_user.as_str()
         } else {
@@ -588,7 +618,7 @@ pub fn to_udm_event(record: &SecurityEventRecord, event_type: Option<UdmEventTyp
     if !target.is_empty() {
         event.insert("target".to_string(), Value::Object(target));
     }
-    if is_login {
+    if is_session {
         event.insert(
             "extensions".to_string(),
             json!({ "auth": { "type": "AUTHTYPE_UNSPECIFIED" } }),
@@ -825,6 +855,104 @@ mod tests {
         );
     }
 
+    /// Rules in Google SecOps count sign-ins by their type (#18745).
+    #[test]
+    fn a_sign_out_is_sent_as_a_sign_out_with_the_fields_of_a_sign_in() {
+        let of_the_same_user = |activity_name: &str, status_name: &str| SecurityEventRecord {
+            activity_name: activity_name.to_string(),
+            status_name: status_name.to_string(),
+            ..ssh_failure()
+        };
+        let signed_in = to_udm_event(&of_the_same_user("Logon", "Success"), None);
+        let failed = to_udm_event(&of_the_same_user("Logon", "Failure"), None);
+        let signed_out = to_udm_event(&of_the_same_user("Logoff", "Success"), None);
+        for (sent, event_type, action) in [
+            (&signed_in, "USER_LOGIN", "ALLOW"),
+            (&failed, "USER_LOGIN", "FAIL"),
+            (&signed_out, "USER_LOGOUT", "ALLOW"),
+        ] {
+            assert_eq!(sent["metadata"]["eventType"], json!(event_type));
+            assert_eq!(sent["securityResult"][0]["action"], json!([action]));
+        }
+        assert_eq!(signed_out["target"]["user"]["userid"], json!("admin"));
+        for field in ["principal", "target", "extensions"] {
+            assert_eq!(signed_out[field], signed_in[field], "{field}");
+        }
+        assert_eq!(
+            udm::normalize(&as_js_object(&signed_out)).activity_name,
+            "Logoff"
+        );
+
+        // Without a user or a machine it is a generic event, as a sign-in is.
+        let mut of_nobody = of_the_same_user("Logoff", "Success");
+        of_nobody.principal_user.clear();
+        let mut on_no_machine = of_the_same_user("Logoff", "Success");
+        on_no_machine.principal_ip.clear();
+        on_no_machine.target_host.clear();
+        for record in [of_nobody, on_no_machine] {
+            assert_eq!(choose_udm_event_type(&record), UdmEventType::GenericEvent);
+        }
+    }
+
+    /// Every activity of the Authentication class, as OCSF names and numbers them and as NeuVector
+    /// calls its own (#18745).
+    #[test]
+    fn only_a_sign_in_or_a_step_of_one_is_sent_as_a_sign_in() {
+        for (activity_name, activity_id, event_type) in [
+            ("Logon", "1", "USER_LOGIN"),
+            ("Logoff", "2", "USER_LOGOUT"),
+            ("Authentication Ticket", "3", "USER_LOGIN"),
+            ("Service Ticket Request", "4", "USER_LOGIN"),
+            ("Service Ticket Renew", "5", "USER_LOGIN"),
+            ("Preauth", "6", "USER_LOGIN"),
+            ("Account Switch", "7", "USER_LOGIN"),
+            ("Unknown", "0", "USER_LOGIN"),
+            ("Other", "99", "GENERIC_EVENT"),
+            // With one of the two alone, or in the sender's own words.
+            ("logoff", "", "USER_LOGOUT"),
+            ("", "2", "USER_LOGOUT"),
+            ("Session closed", "2", "USER_LOGOUT"),
+            ("Other", "", "GENERIC_EVENT"),
+            ("Admin page opened", "99", "GENERIC_EVENT"),
+            ("", "", "USER_LOGIN"),
+            ("User.Login", "", "USER_LOGIN"),
+            ("User.Login.Failed", "", "USER_LOGIN"),
+            ("User.Login.Blocked", "", "USER_LOGIN"),
+            ("User.Logout", "", "USER_LOGOUT"),
+            ("User.Timeout", "", "USER_LOGOUT"),
+            ("User.Login.Unblocked", "", "GENERIC_EVENT"),
+            ("User.Password.Alert", "", "GENERIC_EVENT"),
+            ("User.Password.Reset", "", "GENERIC_EVENT"),
+            ("User.Resource.Access.Denied", "", "GENERIC_EVENT"),
+        ] {
+            let mut record = ssh_failure();
+            record.activity_name = activity_name.to_string();
+            record
+                .attributes
+                .insert("activity_id".to_string(), activity_id.to_string());
+            assert_eq!(
+                choose_udm_event_type(&record).as_str(),
+                event_type,
+                "{activity_name:?} {activity_id:?}"
+            );
+        }
+    }
+
+    /// NeuVector's report about what a cluster exposes is about one host, not about a connection
+    /// (#18745).
+    #[test]
+    fn a_report_about_what_is_exposed_is_no_connection() {
+        let mut report = network_connection();
+        report.principal_host = "node-1".to_string();
+        report.target_host = "node-1".to_string();
+        assert_eq!(
+            choose_udm_event_type(&report),
+            UdmEventType::NetworkConnection
+        );
+        report.activity_name = "Exposure.Report".to_string();
+        assert_eq!(choose_udm_event_type(&report), UdmEventType::GenericEvent);
+    }
+
     #[test]
     fn maps_all_process_activities_and_round_trips_through_udm_normalizer() {
         let opened = lsass_opened();
@@ -900,6 +1028,10 @@ mod tests {
         let mut proc_rec = opened;
         let all: BTreeSet<UdmEventType> = [
             ssh_failure(),
+            SecurityEventRecord {
+                activity_name: "Logoff".to_string(),
+                ..ssh_failure()
+            },
             network_connection(),
             detection_finding(),
             {
@@ -930,7 +1062,7 @@ mod tests {
         .iter()
         .map(choose_udm_event_type)
         .collect();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 10);
     }
 
     #[test]

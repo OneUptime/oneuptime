@@ -232,6 +232,7 @@ O OneUptime também pode enviar o que encontra ao Google SecOps, para que o SIEM
 | Evento de segurança | Tipo de evento UDM |
 | --- | --- |
 | Um login | `USER_LOGIN` |
+| Um logout | `USER_LOGOUT` |
 | Um processo iniciado, aberto, injetado ou encerrado | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Um processo que elevou seus privilégios | `PROCESS_PRIVILEGE_ESCALATION` |
 | Qualquer outra atividade de processo | `PROCESS_UNCATEGORIZED` |

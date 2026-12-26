@@ -232,6 +232,7 @@ OneUptime जो पाता है उसे Google SecOps को भी भ�
 | सुरक्षा इवेंट | UDM इवेंट टाइप |
 | --- | --- |
 | साइन-इन | `USER_LOGIN` |
+| साइन-आउट | `USER_LOGOUT` |
 | प्रोसेस का शुरू होना, खुलना, उसमें इंजेक्शन होना या उसका बंद होना | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | अपने अधिकार बढ़ाने वाली प्रोसेस | `PROCESS_PRIVILEGE_ESCALATION` |
 | प्रोसेस की कोई और गतिविधि | `PROCESS_UNCATEGORIZED` |

@@ -8,10 +8,11 @@
 //!
 //! The case's hooks only queue a job ([`case_closed_job`]) and never wait on, or fail because of,
 //! another product. The job first reads which connections the case's alerts came from and queues
-//! one job for each, so a product that is slow or rate limited is tried again (with backoff) on
-//! its own, without closing the others' alerts twice. A job closes one portion of a connection's
-//! alerts and queues the next, until none is left; the timeline says it once, at the end. A case
-//! reopened before its job runs closes nothing, and one reopened between two portions no more.
+//! one job for each, so a product that is slow or rate limited is tried again on its own, without
+//! closing the others' alerts twice: for about an hour, with waits that grow, and from the alert
+//! the last try stopped at. A job closes one portion of a connection's alerts and queues the next,
+//! until none is left; the timeline says it once, at the end. A case reopened before its job runs
+//! closes nothing, and one reopened between two portions no more.
 
 use super::connection::Connection;
 use super::SecurityConnections;
@@ -28,6 +29,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_security_connectors::alert_closing::{
     close_alerts, closes_alerts_in, Pause, Sleep, SourceAlertCloseResult, SourceAlertClosing,
 };
+use ou_workers::JOB_BACKOFF_DELAY_FIELD;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -37,11 +39,12 @@ use uuid::Uuid;
 
 /// The job (`SECURITY_CASE_SOURCE_ALERTS_JOB`).
 pub const SECURITY_CASE_SOURCE_ALERTS_JOB: &str = "SecurityCases:CloseSourceAlerts";
-/// Tries per connection, with the queue's exponential backoff
-/// (`SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS`).
-pub const SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS: i32 = 5;
-/// Tries of the job that reads which connections a case's alerts came from.
-const CASE_JOB_ATTEMPTS: i32 = 3;
+/// Tries of each of its jobs (`SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS`): after [`FIRST_WAIT`] and
+/// waits twice as long each time they go on for about an hour, as the page on Google SecOps says.
+const TRIES: i32 = 7;
+/// How long a job that failed waits for its second try
+/// (`SECURITY_CASE_SOURCE_ALERTS_BACKOFF_IN_MS`).
+const FIRST_WAIT: Duration = Duration::from_secs(60);
 /// The connection's option (`CLOSE_ALERTS_WHEN_CASE_CLOSES_KEY`).
 pub const CLOSE_ALERTS_WHEN_CASE_CLOSES_KEY: &str = "closeAlertsWhenCaseCloses";
 /// The verdicts a case closes with (`SecurityCaseVerdict`).
@@ -61,7 +64,7 @@ const ALERTS_AFTER: &str = r#""projectId" = $1 AND "securityCaseId" = $2 AND "so
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Progress {
-    /// The last alert of the portion before; empty at the start.
+    /// The last alert that was dealt with; empty at the start.
     after: String,
     closed: usize,
     not_found: usize,
@@ -76,15 +79,29 @@ impl Progress {
             .unwrap_or_default()
     }
 
-    /// What the closing came to so far, with `portion` and the alerts `left` after it.
+    /// What the closing came to so far, with `portion` and the alerts `left` after what it dealt
+    /// with.
     fn with(&self, portion: SourceAlertCloseResult, left: usize) -> SourceAlertCloseResult {
         SourceAlertCloseResult {
             closed: self.closed + portion.closed,
             not_found: self.not_found + portion.not_found,
             refused: self.refused + portion.refused,
-            not_tried: portion.not_tried + left,
+            not_tried: left,
             ..portion
         }
+    }
+}
+
+/// The last of `alert_ids` that `portion` dealt with, after which the next job goes on: all of
+/// them, unless it stopped on the way.
+fn last_dealt_with<'a>(
+    alert_ids: &'a [String],
+    portion: &SourceAlertCloseResult,
+) -> Option<&'a String> {
+    if portion.failure.is_empty() && portion.not_tried == 0 {
+        alert_ids.last()
+    } else {
+        alert_ids.iter().take(portion.dealt_with()).next_back()
     }
 }
 
@@ -97,8 +114,8 @@ struct AlertsOf {
 }
 
 impl AlertsOf {
-    /// The job that closes them, from where `progress` says.
-    fn job(self, progress: Option<&Progress>) -> EnqueueJob {
+    /// The job that closes them after `wait`, from where `progress` says.
+    fn job(self, progress: Option<&Progress>, wait: Duration) -> EnqueueJob {
         let mut data = json!({
             "kind": "connection",
             "projectId": self.project_id.to_string(),
@@ -114,7 +131,7 @@ impl AlertsOf {
                 self.case_id, self.connection_id, progress.after
             ));
         }
-        job(data, SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS, key)
+        job(data, wait, key)
     }
 }
 
@@ -125,9 +142,10 @@ struct ClosedCase {
     label: String,
 }
 
-fn job(data: Value, attempts: i32, key: Option<String>) -> EnqueueJob {
-    let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, Duration::ZERO, key);
-    job.max_attempts = attempts;
+fn job(data: Value, wait: Duration, key: Option<String>) -> EnqueueJob {
+    let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, wait, key);
+    job.max_attempts = TRIES;
+    job.payload[JOB_BACKOFF_DELAY_FIELD] = json!(FIRST_WAIT.as_secs() * 1000);
     job
 }
 
@@ -135,7 +153,7 @@ fn job(data: Value, attempts: i32, key: Option<String>) -> EnqueueJob {
 pub fn case_closed_job(project_id: &str, case_id: &str) -> EnqueueJob {
     job(
         json!({ "kind": "case", "projectId": project_id, "securityCaseId": case_id }),
-        CASE_JOB_ATTEMPTS,
+        Duration::ZERO,
         None,
     )
 }
@@ -271,8 +289,8 @@ impl SecurityConnections {
     ///
     /// # Errors
     ///
-    /// When the case or its connections cannot be read, or a connection's closing failed in a way
-    /// that may pass and has tries left: the queue tries again after its backoff.
+    /// When the case or its connections cannot be read, or none of a connection's alerts could be
+    /// closed for a reason that may pass and tries are left: the queue tries again after its wait.
     pub async fn close_source_alerts(
         &self,
         data: &Value,
@@ -364,26 +382,33 @@ impl SecurityConnections {
                 case_id,
                 connection_id,
             };
-            self.queue_portion(alerts, None).await;
+            self.queue_portion(alerts, None, Duration::ZERO).await;
             queued.push(connection_id);
         }
         Ok(queued)
     }
 
-    /// Queues the job that closes `alerts` from where `progress` says: whether it is queued.
-    async fn queue_portion(&self, alerts: AlertsOf, progress: Option<&Progress>) -> bool {
+    /// Queues the job that closes `alerts` after `wait`, from where `progress` says: whether it is
+    /// queued.
+    async fn queue_portion(
+        &self,
+        alerts: AlertsOf,
+        progress: Option<&Progress>,
+        wait: Duration,
+    ) -> bool {
         let what = format!(
             "SecurityCaseSourceAlerts: could not queue the closing of case {}'s alerts:",
             alerts.case_id
         );
-        enqueue(Some(&self.deps.pool), &alerts.job(progress), &what).await
+        enqueue(Some(&self.deps.pool), &alerts.job(progress, wait), &what).await
     }
 
     /// One portion of a connection's alerts of the case, closed in its product, and the next one
     /// queued (`closeConnectionAlerts`): what the closing came to so far. A failure that may pass
-    /// (rate limited, unreachable) is handed back to the queue while tries are left; the case's
-    /// timeline says what happened once, when the last alert is closed or the rest has been given
-    /// up on.
+    /// (rate limited, unreachable) is handed back to the queue while tries are left. When some of
+    /// the alerts were dealt with before it, the product answers, and the next job goes on from
+    /// there with all its tries. The case's timeline says what happened once, when the last alert
+    /// is closed or the rest has been given up on.
     async fn close_connection_alerts(
         &self,
         alerts: AlertsOf,
@@ -417,7 +442,6 @@ impl SecurityConnections {
         if alert_ids.is_empty() && before.after.is_empty() {
             return Ok(None);
         }
-        let settings = connection.settings()?;
         let closing = SourceAlertClosing {
             verdict: if VERDICTS.contains(&case.verdict.as_str()) {
                 case.verdict
@@ -429,33 +453,39 @@ impl SecurityConnections {
             case_url: DashboardUrl::from_env(&self.deps.env)
                 .add_route(&format!("/{project_id}/security-events/cases/{case_id}")),
         };
-        let Some(portion) = close_alerts(
-            &settings,
-            &alert_ids,
-            &closing,
-            Arc::clone(&self.transport),
-            pause,
-        )
-        .await
-        .map_err(|error| error.to_string())?
+        let Some(portion) = self
+            .close_portion(&connection, &alert_ids, &closing, pause)
+            .await
         else {
             return Ok(None);
         };
-        if !portion.failure.is_empty() && portion.retryable && !is_last_attempt {
-            // The queue tries again after its backoff; nothing is written yet.
+        let is_failed = !portion.failure.is_empty();
+        let has_progress = portion.dealt_with() > 0;
+        if is_failed && portion.retryable && !has_progress && !is_last_attempt {
+            // The queue tries again after its wait; nothing is written yet.
             return Err(portion.failure);
         }
-        let after = alert_ids.last().unwrap_or(&before.after);
+        let after = last_dealt_with(&alert_ids, &portion).unwrap_or(&before.after);
         let left = self.count_after(alerts, after).await?;
+        let goes_on = if is_failed {
+            portion.retryable && has_progress
+        } else {
+            left > 0
+        };
         let result = before.with(portion, left);
-        if result.failure.is_empty() && left > 0 {
+        if goes_on {
             let next = Progress {
                 after: after.clone(),
                 closed: result.closed,
                 not_found: result.not_found,
                 refused: result.refused,
             };
-            if !self.queue_portion(alerts, Some(&next)).await {
+            let wait = if is_failed {
+                FIRST_WAIT
+            } else {
+                Duration::ZERO
+            };
+            if !self.queue_portion(alerts, Some(&next), wait).await {
                 return Err("The case's next alerts could not be queued.".to_string());
             }
             return Ok(Some(result));
@@ -482,6 +512,33 @@ impl SecurityConnections {
         };
         self.say_on_timeline(alerts, &markdown, color).await;
         Ok(Some(result))
+    }
+
+    /// Closes `alert_ids` in the product of `connection`; none for a product OneUptime closes no
+    /// alerts in. Settings that make no client of the product are a failure that does not pass by
+    /// itself.
+    async fn close_portion(
+        &self,
+        connection: &Connection,
+        alert_ids: &[String],
+        closing: &SourceAlertClosing,
+        pause: &dyn Pause,
+    ) -> Option<SourceAlertCloseResult> {
+        let closed = match connection.settings() {
+            Ok(settings) => {
+                let transport = Arc::clone(&self.transport);
+                close_alerts(&settings, alert_ids, closing, transport, pause)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            Err(error) => Err(error),
+        };
+        closed.unwrap_or_else(|failure| {
+            Some(SourceAlertCloseResult {
+                failure,
+                ..SourceAlertCloseResult::default()
+            })
+        })
     }
 
     /// No more of the alerts are closed, because of `why`. When some were, the case's timeline
@@ -590,5 +647,45 @@ impl SecurityConnections {
         .await
         .map_err(alerts_not_read)?;
         Ok(usize::try_from(left).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_job_goes_on_after_the_last_alert_the_product_answered_for() {
+        let alert_ids: Vec<String> = ["de_1", "de_2", "de_3", "de_4"].map(String::from).into();
+        let stopped = |failure: &str, not_tried: usize| SourceAlertCloseResult {
+            closed: 1,
+            not_found: 1,
+            refused: 1,
+            not_tried,
+            failure: failure.to_string(),
+            retryable: !failure.is_empty(),
+        };
+        for (portion, last) in [
+            // Stopped by a failure, or as its time was over.
+            (stopped("HTTP 429", 1), Some("de_3")),
+            (stopped("", 1), Some("de_3")),
+            // Through with all of them: one of the ids came twice.
+            (stopped("", 0), Some("de_4")),
+            (
+                SourceAlertCloseResult {
+                    not_tried: 4,
+                    failure: "HTTP 429".to_string(),
+                    ..SourceAlertCloseResult::default()
+                },
+                None,
+            ),
+        ] {
+            let found = last_dealt_with(&alert_ids, &portion).map(String::as_str);
+            assert_eq!(found, last, "{portion:?}");
+        }
+        assert_eq!(
+            last_dealt_with(&[], &SourceAlertCloseResult::default()),
+            None
+        );
     }
 }

@@ -232,6 +232,7 @@ OneUptime может отправлять найденное и в Google SecOps
 | Событие безопасности | Тип события UDM |
 | --- | --- |
 | Вход | `USER_LOGIN` |
+| Выход | `USER_LOGOUT` |
 | Запуск процесса, его открытие, внедрение в него или завершение | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Процесс, повысивший свои привилегии | `PROCESS_PRIVILEGE_ESCALATION` |
 | Любая другая активность процесса | `PROCESS_UNCATEGORIZED` |
