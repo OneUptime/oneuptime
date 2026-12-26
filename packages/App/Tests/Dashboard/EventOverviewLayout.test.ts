@@ -1047,14 +1047,14 @@ describe.each(PAGES)(
        * another series stay behind to pick the next one's.
        */
       expect(page.affectedResources).toContain(
-        "if (!hasSeriesLabels) { setMonitorType(undefined); setMetricNames(undefined); return; } fetchMonitorType().catch(",
+        "if (!hasSeriesLabels) { setMonitorType(undefined); setMetricsRead(undefined); return; } fetchMonitorType().catch(",
       );
       expect(page.affectedResources).toContain(
         `}, [${page.noun}IdString, hasSeriesLabels]);`,
       );
       // A read that fails forgets both too.
       expect(page.affectedResources).toContain(
-        "} catch { setMonitorType(undefined); setMetricNames(undefined); }",
+        "} catch { setMonitorType(undefined); setMetricsRead(undefined); }",
       );
     });
   },

@@ -308,7 +308,10 @@ En incident som en mall öppnar anger vad som ska köras för den del den namnge
 | En router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Ett nätverk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Ett projekt | `openstack limits show --absolute --project <project>` |
-| En bare metal-nod | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` när den är klar |
+| Ett Kubernetes-kluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| En bare metal-nod | `openstack baremetal node show <node>` |
+
+När arbetet på en nod är klart tar `openstack baremetal node maintenance unset <node>` den ur underhåll. Det ändrar noden, så ingen incident föreslår det.
 
 ## Insamlade mätvärden
 

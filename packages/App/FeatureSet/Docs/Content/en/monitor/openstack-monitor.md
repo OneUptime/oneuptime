@@ -308,7 +308,10 @@ An incident a template opens says what to run for the part it names, always read
 | A router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | A network | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | A project | `openstack limits show --absolute --project <project>` |
-| A bare metal node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` once it is done with |
+| A Kubernetes cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| A bare metal node | `openstack baremetal node show <node>` |
+
+When the work on a node is finished, `openstack baremetal node maintenance unset <node>` takes it out of maintenance. That changes the node, so no incident suggests it.
 
 ## Collected Metrics
 

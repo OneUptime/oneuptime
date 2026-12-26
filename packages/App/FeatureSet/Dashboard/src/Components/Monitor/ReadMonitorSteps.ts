@@ -1,6 +1,5 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import SeriesDebugHints from "Common/Types/Monitor/SeriesContext/SeriesDebugHints";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
@@ -17,8 +16,7 @@ import PermissionGate from "Common/UI/Utils/PermissionGate";
  * alert's page that needs them reads the monitor's id and kind through the
  * incident or alert, which every reader of it reads, and then, only when it
  * uses them, the steps from the monitor itself: the Root Cause card, to chart
- * a monitor's metrics for an event that kept no snapshot of them; an Affected
- * Resource's commands, to name the reading a Metrics monitor reads.
+ * a monitor's metrics for an event that kept no snapshot of them.
  *
  * Read so, the server weighs the monitor's own read - its read permissions,
  * a team's block, a grant limited to some monitors' labels - and answers the
@@ -132,36 +130,4 @@ export async function readMonitorSteps(
   } catch {
     return [];
   }
-}
-
-/*
- * The metrics a Metrics monitor's steps read, read on the monitor by the
- * reader's own read: what an Affected Resource's commands pick a managed
- * device's reading by (SeriesDebugHints.getDebugCommands). Undefined for
- * any other kind of monitor, whose commands name no metric, and for a reader
- * who may not read the monitor, who is offered every command of the device
- * instead - as for a monitor whose steps name no reading.
- */
-export async function readMetricNamesOfMonitor(
-  monitor:
-    | {
-        _id?: string | undefined;
-        monitorType?: MonitorType | undefined;
-      }
-    | null
-    | undefined,
-): Promise<Array<string> | undefined> {
-  const monitorId: string | undefined = readMonitorId(monitor?._id);
-
-  if (!monitorId || monitor?.monitorType !== MonitorType.Metrics) {
-    return undefined;
-  }
-
-  const read: MonitorStepsOfMonitor | undefined = (
-    await readMonitorSteps([monitorId])
-  )[0];
-
-  return read
-    ? SeriesDebugHints.getMetricNamesOfMonitorSteps(read.monitorSteps)
-    : undefined;
 }

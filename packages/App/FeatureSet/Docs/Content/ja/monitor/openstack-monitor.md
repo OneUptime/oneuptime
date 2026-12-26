@@ -308,7 +308,10 @@ OneUptime には、OpenStack でよくある問題向けに 120 個のテンプ�
 | ルーター | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | ネットワーク | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | プロジェクト | `openstack limits show --absolute --project <project>` |
-| ベアメタルノード | `openstack baremetal node show <node>`, 作業が終わったら `openstack baremetal node maintenance unset <node>` |
+| Kubernetes クラスター | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| ベアメタルノード | `openstack baremetal node show <node>` |
+
+ノードの作業が終わったら、`openstack baremetal node maintenance unset <node>` でメンテナンスを終了します。このコマンドはノードを変更するため、インシデントが提案することはありません。
 
 ## 収集されるメトリクス
 

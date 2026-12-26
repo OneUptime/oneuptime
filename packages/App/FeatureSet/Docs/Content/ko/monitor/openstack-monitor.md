@@ -308,7 +308,10 @@ exporter는 머신을 접근하는 주소로, Neutron은 호스트 이름으로 
 | 라우터 | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | 네트워크 | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | 프로젝트 | `openstack limits show --absolute --project <project>` |
-| 베어메탈 노드 | `openstack baremetal node show <node>`, 작업이 끝나면 `openstack baremetal node maintenance unset <node>` |
+| Kubernetes 클러스터 | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| 베어메탈 노드 | `openstack baremetal node show <node>` |
+
+노드 작업이 끝나면 `openstack baremetal node maintenance unset <node>` 명령으로 유지 관리를 종료합니다. 이 명령은 노드를 변경하므로 인시던트가 제안하지 않습니다.
 
 ## 수집되는 메트릭
 
