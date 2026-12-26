@@ -11,9 +11,10 @@ use crate::otlp_bridge::{
     datetime_to_unix_nano, format_ch_datetime, format_ch_datetime64, format_ch_retention_date,
     kv_str, DEFAULT_TELEMETRY_RETENTION_DAYS,
 };
+use crate::otlp_fields::name_of;
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
-use ou_config::js_json;
+use ou_config::{js, js_json};
 use ou_db_ch::generate_time_ordered_id;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
@@ -82,6 +83,8 @@ const MAX_K8S_STRING_LEN: usize = 512;
 const MAX_K8S_LABELS: usize = 100;
 const MQTT_MAX_METRICS_PER_PUBLISH: usize = 100;
 const MQTT_MAX_ATTRIBUTES_PER_PUBLISH: usize = 20;
+/// How long the name and the value of an attribute can be.
+const MQTT_MAX_ATTRIBUTE_LENGTH: usize = 256;
 const MQTT_DEVICE_UP_METRIC: &str = "iot_device_up";
 
 // ============================================================================
@@ -805,29 +808,41 @@ fn parse_mqtt_status_value(text: &str) -> Option<f64> {
     }
 }
 
+/// The attributes that a payload gives its readings. Which device and which fleet a reading is of
+/// is said by its topic alone, so what the payload says of that is left out.
 fn read_mqtt_custom_attributes(obj: &Map<String, Value>) -> Vec<KeyValue> {
-    let mut out = Vec::new();
-    let Some(attrs) = obj.get("attributes").and_then(Value::as_object) else {
-        return out;
+    let says_whose = |name: &str| {
+        name == "device.id" || name.starts_with("resource.") || name.starts_with("scope.")
     };
-    for (k, v) in attrs.iter().take(MQTT_MAX_ATTRIBUTES_PER_PUBLISH) {
-        if k.trim().is_empty() {
-            continue;
-        }
-        match v {
-            Value::String(s) => out.push(kv_str(k, s)),
-            Value::Bool(b) => out.push(kv_str(k, b.to_string())),
-            Value::Number(n) => out.push(kv_str(k, n.to_string())),
-            _ => {}
-        }
-    }
-    out
+    let given = obj.get("attributes").and_then(Value::as_object);
+    given
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| {
+            let name = js::trim(name);
+            if name.is_empty()
+                || js::utf16_len(name) > MQTT_MAX_ATTRIBUTE_LENGTH
+                || says_whose(name)
+            {
+                return None;
+            }
+            let value = match value {
+                Value::Bool(flag) => flag.to_string(),
+                _ => name_of(value)?,
+            };
+            Some(kv_str(
+                name,
+                js::utf16_prefix(&value, MQTT_MAX_ATTRIBUTE_LENGTH),
+            ))
+        })
+        .take(MQTT_MAX_ATTRIBUTES_PER_PUBLISH)
+        .collect()
 }
 
 /// Maps an MQTT publish `(topic, payload)` onto an [`OtlpMetricsRequest`] matching
 /// Node's `MqttTelemetryMapper.ts`:
 /// - `iot.fleet.name` and `service.name = "iot/<fleet>"` live on the **Resource**
-/// - `device.id` and `mqtt.topic` live on each **DataPoint**
+/// - `device.id` lives on each **DataPoint**
 /// - Supports all 3 topic forms (`.../telemetry`, `.../metrics/<name>`, `.../status`)
 ///   plus legacy `oneuptime/<fleet>/<device>/<metricName>`, custom `attributes`,
 ///   `timestamp`, numeric/boolean/string-numeric values.
@@ -855,14 +870,6 @@ pub fn mqtt_payload_to_otlp_metrics(
     } else {
         (String::new(), String::new())
     };
-
-    let mut base_attrs = vec![kv_str("mqtt.topic", topic)];
-    if !device_id.is_empty() {
-        base_attrs.push(kv_str("device.id", &device_id));
-    }
-    if !fleet_name.is_empty() {
-        base_attrs.push(kv_str("iot.fleet", &fleet_name));
-    }
 
     let mut time_ns = now_ns;
     let mut extra_attrs: Vec<KeyValue> = Vec::new();
@@ -936,8 +943,10 @@ pub fn mqtt_payload_to_otlp_metrics(
         points.push((MQTT_DEVICE_UP_METRIC.to_string(), 1.0));
     }
 
-    let mut point_attrs = base_attrs;
-    point_attrs.extend(extra_attrs);
+    let mut point_attrs = extra_attrs;
+    if !device_id.is_empty() {
+        point_attrs.push(kv_str("device.id", &device_id));
+    }
 
     let metrics: Vec<OtlpMetric> = points
         .into_iter()
