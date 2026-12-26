@@ -102,60 +102,15 @@ pub(crate) async fn delete_project(
                 .into());
         }
 
-        // Record DeletedProject unconditionally (even when billing_enabled == false), without
-        // duplicating an Enterprise row while ensuring deletionReason is preserved.
-        let already_recorded: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (SELECT 1 FROM "DeletedProject" WHERE "projectId" = $1)"#,
-        )
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(false);
-        if already_recorded {
-            if let Some(ref reason) = deletion_reason {
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "DeletedProject" SET "deletionReason" = $1, "updatedAt" = now()
-                       WHERE "projectId" = $2 AND "deletionReason" IS NULL"#,
-                )
-                .bind(reason)
-                .bind(pid)
-                .execute(pool)
-                .await
-                {
-                    tracing::warn!(project_id = %project_id, error = %err, "failed to backfill deletionReason on DeletedProject");
-                }
-            }
-        } else if let Err(err) = state
-            .store
-            .record_deleted_project(
-                &project,
-                deletion_reason.as_deref(),
-                props.user_id.as_deref(),
-            )
-            .await
-        {
-            tracing::warn!(project_id = %project_id, error = %err, "failed to record DeletedProject after project deletion");
-        }
         state.auth.forget_current_plan(&project_id).await;
         return Ok(Json(json!({})));
     }
 
-    // In-memory store path: delete first, log DeletedProject unconditionally, forget plan,
-    // notify Slack, and cancel subscriptions best-effort.
+    // In-memory store path: delete first, forget plan, notify Slack, and cancel subscriptions
+    // best-effort.
     let mut deleted_project = project.clone();
     deleted_project.is_deleted = true;
     state.store.upsert_project(deleted_project).await?;
-    if let Err(err) = state
-        .store
-        .record_deleted_project(
-            &project,
-            deletion_reason.as_deref(),
-            props.user_id.as_deref(),
-        )
-        .await
-    {
-        tracing::warn!(project_id = %project_id, error = %err, "failed to record DeletedProject after in-memory deletion");
-    }
     state.auth.forget_current_plan(&project_id).await;
     let billing_svc = state.billing_service();
     let provider = state

@@ -1456,9 +1456,11 @@ async fn uninstall(provider: &Arc<VercelProvider>, installation: &str) -> Result
     if !is_done {
         let provider = Arc::clone(provider);
         // Vercel is answered now.
-        ou_runtime::requests::spawn(
-            async move { provider.billing().finish_deletion_now(&found).await },
-        );
+        ou_runtime::requests::spawn(async move {
+            let records = &provider.new_projects.records;
+            let billing = provider.billing();
+            billing.finish_deletion_now(records, &found).await;
+        });
     }
     Ok(is_done)
 }
@@ -1534,7 +1536,8 @@ async fn delete_resource(
     caller.assert_admin_or_vercel()?;
     let billing = provider.billing();
     if let Some(purchase) = billing.find_resource(&installation, &resource).await? {
-        billing.deprovision(&purchase).await?;
+        let records = &provider.new_projects.records;
+        billing.deprovision(records, &purchase).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

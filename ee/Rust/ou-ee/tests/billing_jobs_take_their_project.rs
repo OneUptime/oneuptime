@@ -160,14 +160,22 @@ async fn insert_monitor(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::E
 
 /// The service the API writes through, with the billing hooks on, as the server registers them.
 fn billing_service(pool: &PgPool, stripe: Arc<dyn BillingProvider>) -> PgService {
-    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+    let runtime = BillingHookRuntime {
         is_billing_enabled: true,
-        pool: Some(pool.clone()),
         provider: Some(stripe),
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: ou_billing::SubscriptionPlans::from_env(PLANS),
         ..BillingHookRuntime::default()
+    };
+    service_with(pool, runtime)
+}
+
+/// The records on `pool`, with the billing hooks as `runtime` has them.
+fn service_with(pool: &PgPool, runtime: BillingHookRuntime) -> PgService {
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        pool: Some(pool.clone()),
+        ..runtime
     }));
     let mut hooks = PgHookRegistry::new();
     let _ = register_billing_model_hooks(&mut hooks, runtime);
@@ -739,6 +747,133 @@ async fn a_deleted_projects_subscriptions_end_whatever_happens_to_the_server() -
 
     let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await?;
     assert_eq!(done.records_processed, 2, "{}", done.summary);
+    Ok(())
+}
+
+/// Where OneUptime is sold, what is kept of a deleted project says who had it and how to reach
+/// them: as they are called now, and with what the one who deleted it said of their work where
+/// the one who made it said nothing. The project is deleted when that cannot be kept too, and the
+/// log says so. On a self-hosted server nothing is kept (#17870).
+#[tokio::test]
+async fn what_is_kept_of_a_deleted_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (ada, bo) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, slug, email, name, "companyName",
+               "companyPhoneNumber", "companySize", "jobRole")
+           VALUES ($1, 1, 'ada', 'ada@acme.test', 'Ada Lovelace', 'Acme', NULL, '', NULL),
+                  ($2, 1, 'bo', 'bo@acme.test', 'Bo', 'Elsewhere', '+14155550100', '11 to 50',
+                   'Engineer')"#,
+    )
+    .bind(ada)
+    .bind(bo)
+    .execute(&pool)
+    .await?;
+    let shop = insert_paid_project(&pool, "Shop").await?;
+    let before: Value = sqlx::query_scalar(
+        r#"UPDATE "Project" project
+           SET "createdByUserId" = $2, "createdOwnerName" = 'Ada Byron',
+               "createdOwnerEmail" = 'ada@before.test', "createdAt" = '2026-01-02 03:04:05Z',
+               "trialEndsAt" = '2026-02-03 04:05:06Z', "planName" = 'Growth',
+               "currentActiveMonitorsCount" = 12, "isBlocked" = true
+           WHERE _id = $1 RETURNING to_jsonb(project)"#,
+    )
+    .bind(shop)
+    .bind(ada)
+    .fetch_one(&pool)
+    .await?;
+
+    let table = find_table(PROJECT_TABLE).ok_or("no Project table")?;
+    let delete = async |service: &PgService, project: Uuid, by: Option<Uuid>| {
+        let query = Map::from_iter([("_id".to_string(), json!(project))]);
+        let mut props = InteractionProps::root();
+        props.user_id = by.map(|id| id.to_string());
+        let mut delete = DeleteBy::new(query, props);
+        let reason = ("deletionReason".to_string(), json!("Too expensive"));
+        delete.misc_data_props.extend(by.map(|_| reason));
+        service.delete_by(table, delete).await
+    };
+    let kept = async |project: Uuid| {
+        let of_the_row = [
+            "_id",
+            "version",
+            "createdAt",
+            "updatedAt",
+            "deletedAt",
+            "projectDeletedAt",
+            "createdByActorType",
+            "createdByActorId",
+            "lastModifiedAt",
+            "lastModifiedByActorType",
+            "lastModifiedByActorId",
+            "lastModifiedByUserId",
+        ];
+        let kept: Result<Option<Value>, _> = sqlx::query_scalar(
+            r#"SELECT to_jsonb(kept) - $2::text[] FROM "DeletedProject" kept
+               WHERE "projectId" = $1 AND NOW() - "projectDeletedAt" < INTERVAL '1 minute'"#,
+        )
+        .bind(project)
+        .bind(of_the_row.as_slice())
+        .fetch_optional(&pool)
+        .await;
+        kept
+    };
+
+    let stripe_at = MockStripe::default().serve().await?;
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(stripe_at))?;
+    let service = billing_service(&pool, Arc::new(stripe));
+    assert_eq!(delete(&service, shop, Some(bo)).await?, 1);
+    let expected = json!({
+        "projectId": shop,
+        "projectName": "Shop",
+        "projectSlug": before["slug"],
+        "projectCreatedAt": before["createdAt"],
+        "deletionReason": "Too expensive",
+        "projectDeletedByUserId": bo,
+        "projectDeletedByUserName": "Bo",
+        "projectDeletedByUserEmail": "bo@acme.test",
+        "projectCreatedByUserId": ada,
+        "projectCreatedByUserName": "Ada Lovelace",
+        "projectCreatedByUserEmail": "ada@acme.test",
+        "companyName": "Acme",
+        "companyPhoneNumber": "+14155550100",
+        "companySize": "11 to 50",
+        "jobRole": "Engineer",
+        "planName": "Growth",
+        "paymentProviderPlanId": before["paymentProviderPlanId"],
+        "paymentProviderCustomerId": before["paymentProviderCustomerId"],
+        "paymentProviderSubscriptionId": before["paymentProviderSubscriptionId"],
+        "paymentProviderSubscriptionStatus": "active",
+        "paymentProviderSubscriptionSeats": 1,
+        "trialEndsAt": before["trialEndsAt"],
+        "activeMonitorCount": 12,
+        "wasProjectBlocked": true,
+    });
+    assert_eq!(kept(shop).await?, Some(expected));
+
+    // Nobody is known who made it, and the server itself deletes it.
+    let blog = insert_paid_project(&pool, "Blog").await?;
+    assert_eq!(delete(&service, blog, None).await?, 1);
+    let of_the_blog = kept(blog).await?.ok_or("nothing is kept")?;
+    assert_eq!(of_the_blog["projectName"], json!("Blog"));
+    for nothing in ["projectCreatedByUserEmail", "companyName", "deletionReason"] {
+        assert_eq!(of_the_blog[nothing], Value::Null, "{nothing}");
+    }
+
+    let refuses = r#"ALTER TABLE "DeletedProject" ADD CHECK ("projectName" <> 'News')"#;
+    sqlx::query(refuses).execute(&pool).await?;
+    let news = insert_paid_project(&pool, "News").await?;
+    let (logged, _guard) = Logged::start();
+    assert_eq!(delete(&service, news, Some(ada)).await?, 1);
+    assert_eq!(kept(news).await?, None);
+    let told = format!("Project {news} was deleted, and no record of it could be kept: ");
+    assert_eq!(logged.with(&told).len(), 1);
+
+    let self_hosted = service_with(&pool, BillingHookRuntime::default());
+    let own = insert_paid_project(&pool, "Own").await?;
+    assert_eq!(delete(&self_hosted, own, Some(ada)).await?, 1);
+    assert_eq!(kept(own).await?, None);
     Ok(())
 }
 
