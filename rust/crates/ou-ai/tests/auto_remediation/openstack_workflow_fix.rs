@@ -125,6 +125,8 @@ async fn seed_openstack_cloud(world: &World, name: &str, mode: &str) -> TestResu
     .await?;
 
     let posture = json!({
+        "resourceType": "OpenStackCloud",
+        "resourceIdentifier": name,
         "allowWrites": true,
         "writeScope": "all"
     });

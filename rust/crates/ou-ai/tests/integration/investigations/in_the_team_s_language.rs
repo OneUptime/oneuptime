@@ -24,6 +24,7 @@ fn writing_chinese(in_short: &'static str) -> Arc<ScriptedModel> {
         verdict: "NO_CODE_FIX",
         in_short,
         asked: Mutex::default(),
+        offered: Mutex::default(),
     })
 }
 

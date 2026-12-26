@@ -415,6 +415,9 @@ pub struct AgenticStepRunRequest {
     pub allowed_toolbox_tool_names: Option<Vec<String>>,
     /// Optional exclusions from the 22 observability tools.
     pub exclude_toolbox_tool_names: Option<Vec<String>>,
+    /// What this step's model is told of a toolbox tool in place of the toolbox's own words: of a
+    /// command, which hosts and accounts it may name and what each of them accepts.
+    pub toolbox_definitions: Vec<LLMToolDefinition>,
     /// Whether the toolbox's instructions are added to the system message (default `true`).
     pub inject_observability_instructions: bool,
     /// Optional external read-only MCP tools (mutating tools are ignored/refused).
@@ -493,6 +496,7 @@ impl AgenticStepRunRequest {
             enable_observability_toolbox: false,
             allowed_toolbox_tool_names: None,
             exclude_toolbox_tool_names: None,
+            toolbox_definitions: Vec::new(),
             inject_observability_instructions: true,
             extra_tools: Vec::new(),
             extra_tool_source_label: None,
@@ -898,8 +902,13 @@ impl AgenticStepRunner {
         } else {
             Vec::new()
         };
-        // The step's actions, only with a gate that decides each call of them.
         let mut toolbox = toolbox;
+        for own in &request.toolbox_definitions {
+            if let Some(tool) = toolbox.iter_mut().find(|tool| tool.name == own.name) {
+                *tool = own.clone();
+            }
+        }
+        // The step's actions, only with a gate that decides each call of them.
         if request.action_gate.is_some() {
             for action in &request.action_tools {
                 if !toolbox.iter().any(|tool| tool.name == action.name) {
