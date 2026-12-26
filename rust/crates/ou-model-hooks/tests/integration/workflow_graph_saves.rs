@@ -7,10 +7,13 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps, UpdateBy, WriteSource};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
 
 const WORKFLOW: &str = "Workflow";
+/// What the address of a workflow's Incoming Email trigger is found by.
+const EMAIL_ADDRESS: &str = "incomingEmailSecretKeyHash";
 
 fn graph(trigger: &str) -> Value {
     json!({
@@ -325,6 +328,49 @@ async fn a_version_whose_number_another_save_took_gets_the_next() -> TestResult 
             json!([2, "Changed", null, null]),
             json!([3, "Changed", owner, null]),
         ]
+    );
+    Ok(())
+}
+
+/// The address belongs to the trigger, not to the page that shows it: a workflow has one as soon
+/// as its graph starts with the Incoming Email trigger, and keeps it.
+#[tokio::test]
+async fn a_workflow_that_an_email_starts_has_an_address_however_it_was_saved() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ada = world.as_owner();
+    let new = |trigger: &str| json!({"name": trigger, "graph": graph(trigger)});
+    let by_email = json!({"graph": graph("incoming-email")});
+
+    // Made with the trigger, as the API, an import and a duplicate make one.
+    let made = world.create(WORKFLOW, new("incoming-email"), &ada).await?;
+    let others = [
+        world.create(WORKFLOW, new("webhook"), &ada).await?,
+        world.create(WORKFLOW, new("schedule"), &ada).await?,
+    ];
+    assert_eq!(
+        world.stored(WORKFLOW, EMAIL_ADDRESS, &others).await?,
+        [Value::Null, Value::Null]
+    );
+
+    // Two that get the trigger later, in one save: each has an address of its own.
+    world
+        .update(WORKFLOW, &others, by_email.clone(), &ada)
+        .await?;
+    let ids = [made, others[0], others[1]];
+    let addresses = world.stored(WORKFLOW, EMAIL_ADDRESS, &ids).await?;
+    let own: BTreeSet<&str> = addresses.iter().filter_map(Value::as_str).collect();
+    assert_eq!(own.len(), ids.len(), "{addresses:?}");
+
+    // A later save changes none, one that was reset included.
+    let reset = json!({"incomingEmailSecretKey": Uuid::new_v4()});
+    world.update(WORKFLOW, &ids[..1], reset, &ada).await?;
+    let addresses_now = world.stored(WORKFLOW, EMAIL_ADDRESS, &ids).await?;
+    assert_ne!(addresses_now[0], addresses[0]);
+    assert_eq!(addresses_now[1..], addresses[1..]);
+    world.update(WORKFLOW, &ids, by_email, &ada).await?;
+    assert_eq!(
+        world.stored(WORKFLOW, EMAIL_ADDRESS, &ids).await?,
+        addresses_now
     );
     Ok(())
 }
