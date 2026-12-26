@@ -32,7 +32,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
 # The certificate people get at HOST, read with Node's words for a refusal.
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 # What a finding quotes of a job's error, or a statement's text, without its secrets.
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
@@ -48,14 +48,13 @@ parking_lot.workspace = true
 # A proxy's user name and password, as its URL holds them (network_check.rs).
 percent-encoding.workspace = true
 regex-automata.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-# Opens HOST as a browser does, to read the certificate it serves.
-tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -71,4 +70,5 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true

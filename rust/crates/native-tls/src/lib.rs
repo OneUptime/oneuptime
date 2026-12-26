@@ -14,6 +14,7 @@ use std::error;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::result;
+use std::sync::Arc;
 
 pub type Result<T> = result::Result<T, Error>;
 
@@ -49,6 +50,47 @@ impl fmt::Debug for Error {
 impl From<TlsError> for Error {
     fn from(error: TlsError) -> Self {
         Self(error.into())
+    }
+}
+
+/// Why there is no TLS with an outbound proxy. It is of a type of its own, so that nobody takes
+/// what is wrong with the proxy's certificate for something of the server's a request is for.
+#[derive(Debug)]
+pub struct ProxyError(TlsError);
+
+impl ProxyError {
+    /// The error inside.
+    pub fn get_ref(&self) -> &TlsError {
+        &self.0
+    }
+}
+
+impl error::Error for ProxyError {}
+
+impl fmt::Display for ProxyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the outbound proxy: {}", self.0)
+    }
+}
+
+/// Whom a connection is made to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Peer {
+    Server,
+    Proxy,
+}
+
+impl Peer {
+    /// `error` as one of a connection to this peer.
+    fn error(self, error: io::Error) -> Error {
+        let kind = error.kind();
+        Error(match self {
+            Self::Proxy if TlsError::of(&error).is_some() => match error.downcast::<TlsError>() {
+                Ok(error) => io::Error::new(kind, ProxyError(error)),
+                Err(error) => error,
+            },
+            _ => error,
+        })
     }
 }
 
@@ -213,19 +255,57 @@ impl TlsConnectorBuilder {
             ..Options::default()
         };
         let roots = built_in.with_der(added.map(Vec::as_slice));
-        Ok(TlsConnector(Connector::new(&roots, options)?))
+        let connector = TlsConnector::from(Connector::new(&roots, options)?);
+        // reqwest alone says whether this process's roots are trusted, and it alone goes through
+        // the environment's proxies.
+        Ok(match self.built_in_roots {
+            Some(_) => connector.through(&proxies_of_the_environment()),
+            None => connector,
+        })
     }
 }
 
 /// Makes TLS connections.
 #[derive(Clone, Debug)]
-pub struct TlsConnector(Connector);
+pub struct TlsConnector {
+    connector: Connector,
+    /// The hosts of the outbound proxies a client goes through, which are no servers of its.
+    proxies: Arc<[String]>,
+}
 
 impl From<Connector> for TlsConnector {
     /// For a client that is given its connector ready made (reqwest's `use_preconfigured_tls`).
     fn from(connector: Connector) -> Self {
-        Self(connector)
+        Self {
+            connector,
+            proxies: Arc::default(),
+        }
     }
+}
+
+/// The outbound proxies the environment names, which reqwest goes through by itself.
+pub fn proxies_of_the_environment() -> Vec<String> {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .filter_map(|variable| std::env::var(variable).ok())
+    .collect()
+}
+
+/// The host of a proxy that is reached over TLS.
+fn host_reached_over_tls(proxy: &str) -> Option<String> {
+    let proxy: http::Uri = proxy.parse().ok()?;
+    if proxy.scheme() != Some(&http::uri::Scheme::HTTPS) {
+        return None;
+    }
+    let host = proxy.host()?;
+    Some(host.trim_matches(['[', ']']).to_string())
 }
 
 impl TlsConnector {
@@ -237,6 +317,20 @@ impl TlsConnector {
         TlsConnectorBuilder::default()
     }
 
+    /// The same, for a client that goes through one of `proxies`, each a URL.
+    ///
+    /// What the client was told of its servers' certificates (to check none, to trust one CA) is
+    /// not said of a proxy: that one's is checked as every other request checks its server's,
+    /// and it is shown no certificate of the client's (#17556).
+    #[must_use]
+    pub fn through<P: AsRef<str>>(mut self, proxies: &[P]) -> Self {
+        self.proxies = proxies
+            .iter()
+            .filter_map(|proxy| host_reached_over_tls(proxy.as_ref()))
+            .collect();
+        self
+    }
+
     /// Makes `stream`, a connection to `domain`, one of TLS.
     pub fn connect<S>(
         &self,
@@ -246,39 +340,61 @@ impl TlsConnector {
     where
         S: Read + Write,
     {
-        step(self.0.connect_blocking(domain, stream))
+        if !self
+            .proxies
+            .iter()
+            .any(|proxy| proxy.eq_ignore_ascii_case(domain))
+        {
+            return step(
+                self.connector.connect_blocking(domain, stream),
+                Peer::Server,
+            );
+        }
+        // A proxy is asked in HTTP/1.1 for its tunnel.
+        let options = Options {
+            alpn: vec![b"http/1.1".to_vec()],
+            ..Options::default()
+        };
+        match Connector::new(&Roots::of_process(), options) {
+            Ok(connector) => step(connector.connect_blocking(domain, stream), Peer::Proxy),
+            Err(error) => Err(HandshakeError::Failure(Peer::Proxy.error(error.into()))),
+        }
     }
 }
 
 fn step<S>(
     step: result::Result<BlockingStream<S>, Unfinished<S>>,
+    peer: Peer,
 ) -> result::Result<TlsStream<S>, HandshakeError<S>> {
     step.map(TlsStream).map_err(|unfinished| match unfinished {
-        Unfinished::Failed(error) => HandshakeError::Failure(Error(error)),
+        Unfinished::Failed(error) => HandshakeError::Failure(peer.error(error)),
         Unfinished::Waiting(handshake) => {
-            HandshakeError::WouldBlock(MidHandshakeTlsStream(handshake))
+            HandshakeError::WouldBlock(MidHandshakeTlsStream { handshake, peer })
         }
     })
 }
 
 /// A handshake that waits for its stream.
 #[derive(Debug)]
-pub struct MidHandshakeTlsStream<S>(Handshake<S>);
+pub struct MidHandshakeTlsStream<S> {
+    handshake: Handshake<S>,
+    peer: Peer,
+}
 
 impl<S> MidHandshakeTlsStream<S> {
     pub fn get_ref(&self) -> &S {
-        self.0.get_ref()
+        self.handshake.get_ref()
     }
 
     pub fn get_mut(&mut self) -> &mut S {
-        self.0.get_mut()
+        self.handshake.get_mut()
     }
 }
 
 impl<S: Read + Write> MidHandshakeTlsStream<S> {
     /// Takes the handshake up where it stopped.
     pub fn handshake(self) -> result::Result<TlsStream<S>, HandshakeError<S>> {
-        step(self.0.go_on())
+        step(self.handshake.go_on(), self.peer)
     }
 }
 

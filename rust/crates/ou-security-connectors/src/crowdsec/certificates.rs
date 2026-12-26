@@ -4,7 +4,7 @@
 //! alone.
 
 use crate::catalog::Provider;
-use crate::pem::{certificates, check_key, Problem};
+use crate::pem::{check_certificates, check_key, Problem};
 use crate::{setting_text, ConnectorError, ConnectorSettings};
 use ou_http_kit::TlsOptions;
 
@@ -65,7 +65,7 @@ impl Certificates {
         }
         let read = |pem: &str, key: &str, whose: &str| {
             let title = title(key);
-            certificates(pem).map_err(|problem| {
+            check_certificates(pem).map_err(|problem| {
                 ConnectorError::new(match problem {
                     Problem::HoldsAKey => format!("{title} holds a private key. Paste only {whose} certificate, and keep the key where it is."),
                     Problem::TooLong => format!("{title} is longer than 64 KB. Paste only {whose} certificate."),
@@ -87,7 +87,7 @@ impl Certificates {
             ));
         }
         // The first certificate is the machine's own; any after it, its chain.
-        let chain = read(
+        read(
             &self.client_certificate,
             CLIENT_CERTIFICATE,
             "the machine's",
@@ -95,7 +95,7 @@ impl Certificates {
         check_key(
             &self.client_key,
             title(CLIENT_KEY),
-            chain,
+            &self.client_certificate,
             title(CLIENT_CERTIFICATE),
         )
     }

@@ -7,14 +7,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use ou_http_kit::{CertificateCheck, TrustRoots};
+use ou_http_kit::{connect_to_one_of, CertificateCheck, TrustRoots};
 
 use crate::js;
 use crate::sip_message::{extract_sip_stream_messages, parse_sip_message, SipMessage};
@@ -438,7 +438,7 @@ pub async fn open_sip_transport(
                 "getaddrinfo ENOTFOUND {host}"
             )));
         }
-        let tcp = TcpStream::connect(addresses.as_slice())
+        let tcp = connect_to_one_of(&addresses)
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
         let local = tcp.local_addr()?;
@@ -448,24 +448,12 @@ pub async fn open_sip_transport(
             } else {
                 CertificateCheck::Required
             };
-            let mut tls_config = ou_http_kit::node_tls_config_with(
-                check,
-                &tls_roots(config.custom_ca_pem.as_deref()),
-            )
-            .map_err(GatewayError::Message)?;
+            let roots = tls_roots(config.custom_ca_pem.as_deref());
             // SIP over TLS asks for no application protocol.
-            tls_config.alpn_protocols.clear();
-            let server_name = match host.parse::<IpAddr>() {
-                Ok(ip) => ServerName::IpAddress(ip.into()),
-                Err(_) => ServerName::try_from(host.clone())
-                    .map_err(|error| GatewayError::Message(error.to_string()))?,
-            };
-            let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config));
-            let tls = connector
-                .connect(server_name, tcp)
-                .await
-                .map_err(tls_error)?;
-            Box::new(tls)
+            let tls = ou_http_kit::node_tls_config_with(check, &roots)
+                .and_then(|tls| tls.offering(&[]))
+                .map_err(GatewayError::Message)?;
+            Box::new(tls.connect(&host, tcp).await.map_err(tls_error)?)
         } else {
             Box::new(tcp)
         };

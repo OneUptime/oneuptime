@@ -4,6 +4,7 @@
 //! addresses its SSRF check approved.
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use chrono::Utc;
+use ou_http_kit::testing::SilentAddress;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::custom_channel::{send_custom_channel, CustomChannelConfig};
 use ou_notifications::messaging_push::{
@@ -149,6 +150,24 @@ async fn host_name_is_dialed_only_at_its_approved_addresses() -> TestResult {
         server.request(0)?.header("host"),
         format!("hooks.oneuptime-test.invalid:{port}")
     );
+    Ok(())
+}
+
+/// One machine of several behind a name is down: the page goes to the next one, in the same
+/// attempt (#17559).
+#[tokio::test]
+async fn a_webhook_goes_to_the_next_address_when_one_does_not_answer() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(200, "")]).await?;
+    let port: u16 = server.base.rsplit(':').next().ok_or("port")?.parse()?;
+    let silent = SilentAddress::on(port).await?;
+    let addresses = vec![silent.address().ip(), LOCALHOST];
+    let mut policy = local_policy();
+    policy.allowlist.extend(AllowlistEntry::parse("127.0.0.2"));
+    let url = format!("http://hooks.oneuptime-test.invalid:{port}/in");
+    let delivery =
+        send_signed_webhook(&policy, &url, addresses, None, None, &json!({}), SLOW).await?;
+    assert!(delivery.delivered, "{delivery:?}");
+    assert_eq!((delivery.attempts, server.hits()), (1, 1));
     Ok(())
 }
 

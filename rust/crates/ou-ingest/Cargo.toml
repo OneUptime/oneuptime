@@ -26,7 +26,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-dsym.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true

@@ -425,8 +425,8 @@ pub(super) fn required_http_url(source: &DataSourceRecord, label: &str) -> Resul
     Ok(trimmed.to_string())
 }
 
-/// What `connect` makes of the first of `addresses` that answers, each tried in turn, as Node's
-/// `pg`, dialing a name, tried each family: an address nothing answers at (refused,
+/// What `connect` makes of the first of `addresses` that answers, each tried in turn, for a
+/// driver that opens its connections itself: an address nothing answers at (refused,
 /// unreachable, or silent until the timeout) gives way to the next, and any other failure - a
 /// password or a certificate refused - is the answer. `addresses` holds one at least.
 pub(super) async fn first_answering<T, F, Fut>(

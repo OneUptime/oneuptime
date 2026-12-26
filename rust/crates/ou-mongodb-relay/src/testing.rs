@@ -4,7 +4,6 @@ use mongodb::bson::Document;
 use std::io::{Error, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 /// `fields`, and in a field after them `levels` documents, each in the one before it, as a server
 /// sends it.
@@ -47,26 +46,21 @@ pub fn message(asked: i32, document: &[u8]) -> Vec<u8> {
     message
 }
 
-/// Listens on this machine and answers every command with `answer`, over TLS when `tls` is one:
-/// the port.
-pub async fn serve(answer: Vec<u8>, tls: Option<TlsAcceptor>) -> Result<u16> {
+/// Listens on this machine and answers every command with `answer`: the port.
+pub async fn serve(answer: Vec<u8>) -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         while let Ok((connection, _)) = listener.accept().await {
-            let (answer, tls) = (answer.clone(), tls.clone());
-            tokio::spawn(async move {
-                match tls {
-                    Some(tls) => answer_all(tls.accept(connection).await?, &answer).await,
-                    None => answer_all(connection, &answer).await,
-                }
-            });
+            let answer = answer.clone();
+            tokio::spawn(async move { answer_all(connection, &answer).await });
         }
     });
     Ok(port)
 }
 
-async fn answer_all(
+/// Answers every command that comes through `connection` with `answer`, until it ends.
+pub async fn answer_all(
     mut connection: impl AsyncRead + AsyncWrite + Unpin,
     answer: &[u8],
 ) -> Result<()> {

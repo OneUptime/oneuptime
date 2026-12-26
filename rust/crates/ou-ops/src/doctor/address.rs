@@ -5,22 +5,16 @@
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
+use ou_http_kit::{node_tls_config_with, tls_failure_code, CertificateCheck, TrustRoots};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
-};
+use rustls::pki_types::CertificateDer;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use super::config_checks::{split_host, DOCS_URL};
@@ -396,73 +390,10 @@ pub struct CertificateInfo {
     pub valid_to: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone)]
-struct CapturedCert {
-    leaf_der: Vec<u8>,
-    authorized: bool,
-    reason: Option<String>,
-}
-
-#[derive(Debug)]
-struct InspectingVerifier {
-    inner: Arc<WebPkiServerVerifier>,
-    captured: Arc<Mutex<Option<CapturedCert>>>,
-}
-
-impl ServerCertVerifier for InspectingVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        let verified = self.inner.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
-        let (authorized, reason) = match verified {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err.to_string())),
-        };
-        if let Ok(mut guard) = self.captured.lock() {
-            *guard = Some(CapturedCert {
-                leaf_der: end_entity.as_ref().to_vec(),
-                authorized,
-                reason,
-            });
-        }
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.inner.supported_verify_schemes()
-    }
-}
-
 fn map_connect_error(err: &std::io::Error) -> String {
+    if let Some(code) = tls_failure_code(err) {
+        return code;
+    }
     match err.kind() {
         ErrorKind::ConnectionRefused => "ECONNREFUSED".to_string(),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => {
@@ -602,40 +533,14 @@ async fn inspect_certificate_at(
     addrs: Vec<SocketAddr>,
     trusted_ca_pem: Option<&str>,
 ) -> CertificateOutcome {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
-    }
-    if let Some(pem) = trusted_ca_pem {
-        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
-            let _ = roots.add(cert);
-        }
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let Ok(inner) =
-        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider)).build()
+    let trusted = trusted_ca_pem.unwrap_or_default().as_bytes();
+    let roots = TrustRoots::web_pki()
+        .with_extra(rustls_native_certs::load_native_certs().certs)
+        .with_extra(CertificateDer::pem_slice_iter(trusted).flatten());
+    let Ok(tls) =
+        node_tls_config_with(CertificateCheck::Skipped, &roots).and_then(|tls| tls.offering(&[]))
     else {
         return CertificateOutcome::Failed("ERROR".to_string());
-    };
-    let captured = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(InspectingVerifier {
-        inner,
-        captured: Arc::clone(&captured),
-    });
-    let Ok(builder) =
-        ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()
-    else {
-        return CertificateOutcome::Failed("ERROR".to_string());
-    };
-    let config = builder
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(config));
-    let Ok(server_name) = ServerName::try_from(hostname.to_string()) else {
-        return CertificateOutcome::Failed("EINVAL".to_string());
     };
 
     let stream = match connect_first_reachable(addrs, TLS_TIMEOUT).await {
@@ -643,20 +548,17 @@ async fn inspect_certificate_at(
         Err(code) => return CertificateOutcome::Failed(code),
     };
 
-    let handshake = tokio::time::timeout(TLS_TIMEOUT, connector.connect(server_name, stream)).await;
-    match handshake {
-        Ok(Ok(_tls)) => {}
+    let handshake = tokio::time::timeout(TLS_TIMEOUT, tls.connect(hostname, stream)).await;
+    let presented = match handshake {
+        Ok(Ok(tls)) => tls.presented(),
         Ok(Err(err)) => return CertificateOutcome::Failed(map_connect_error(&err)),
         Err(_) => return CertificateOutcome::Failed("ETIMEDOUT".to_string()),
-    }
-
-    let Some(cert) = captured.lock().ok().and_then(|g| g.clone()) else {
+    };
+    let Some(leaf) = presented.chain.first() else {
         return CertificateOutcome::Failed("ERROR".to_string());
     };
 
-    let parsed = X509Certificate::from_der(&cert.leaf_der)
-        .ok()
-        .map(|(_, c)| c);
+    let parsed = X509Certificate::from_der(leaf).ok().map(|(_, c)| c);
     let (subject, issuer, valid_from, valid_to) = match parsed {
         Some(c) => {
             let subject = c
@@ -687,8 +589,8 @@ async fn inspect_certificate_at(
     };
 
     CertificateOutcome::Presented(CertificateInfo {
-        authorized: cert.authorized,
-        authorization_error: cert.reason,
+        authorized: presented.authorization_error.is_none(),
+        authorization_error: presented.authorization_error,
         subject,
         issuer,
         valid_from,

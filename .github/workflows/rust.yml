@@ -375,16 +375,16 @@ jobs:
           kill "$watcher" 2>/dev/null || true
           exit "$status"
 
-      # The agents read a cluster's own PostgreSQL databases over rustls, the
-      # server and the probe read theirs over OpenSSL (ou-postgres-relay's
-      # feature `openssl`). Above, the crates of a part share the features any
-      # of them asks for, so what only the agents have is tested here.
-      - name: Run the tests of TLS as the agents have it
+      # The agent and the CLI make their TLS connections with rustls, the server
+      # and the probe with OpenSSL (the feature `openssl` of ou-http-kit and
+      # ou-postgres-relay). Above, the crates of a part share the features any
+      # of them asks for, so what only the agent and the CLI have is tested here.
+      - name: Run the tests of TLS as the agent and the CLI have it
         if: ${{ !cancelled() && matrix.part == 'others' }}
         working-directory: rust
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
-        run: cargo llvm-cov nextest --package ou-postgres-relay --no-fail-fast --no-report
+        run: cargo llvm-cov nextest --package ou-http-kit --package ou-postgres-relay --package ou-agent --features ou-http-kit/testing --no-fail-fast --no-report
 
       # What the steps above left of the disk, so that a run says how close it
       # came before one runs out again.

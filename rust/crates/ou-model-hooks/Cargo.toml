@@ -27,7 +27,7 @@ ou-crypto.workspace = true
 # The identity a database and a queue added by hand get (added_by_hand).
 ou-databases.workspace = true
 ou-db-pg.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
 # Each resource's command policy, which its AI command allowlist's entries are held to

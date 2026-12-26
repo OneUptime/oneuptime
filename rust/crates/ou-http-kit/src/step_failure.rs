@@ -3,7 +3,7 @@
 //! words, and never with the request's URL, which can hold a secret (#16983).
 
 use crate::client::{PinnedRequestError, Unanswered};
-use crate::tls::{CertificateCheck, CertificateProblem, NameMismatch};
+use crate::tls::{CertificateCheck, CertificateProblem, Failure, NameMismatch};
 use std::fmt;
 use std::time::Duration;
 use url::Url;
@@ -108,6 +108,17 @@ pub(crate) fn proxy_not_reached(url: &Url) -> String {
     format!("The outbound proxy could not be reached, so the request to {server} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
 }
 
+/// What a request to `url` says when the outbound proxy is reached over TLS, and that failed.
+pub(crate) fn no_tls_with_the_proxy(failure: &Failure, url: &Url) -> String {
+    let server = server_of(url);
+    let code = failure.code().map(|code| format!(" ({code})"));
+    let code = code.unwrap_or_default();
+    match failure {
+        Failure::Certificate(_) | Failure::Name(_) => format!("The outbound proxy's certificate could not be verified{code}, so the request to {server} was not sent. Allow self-signed certificates and a CA certificate are about the request's server, never the proxy: ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY. OneUptime can trust the CA that signed its certificate: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes."),
+        Failure::Other { .. } => format!("The TLS connection to the outbound proxy failed{code}, so the request to {server} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY: one that takes no TLS begins with http://."),
+    }
+}
+
 /// `api.example.com:443`.
 fn server_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
@@ -157,15 +168,6 @@ impl StepRequest<'_> {
 
     /// A failure the client has words of its own for.
     fn other(&self, words: &str, elapsed: Duration) -> StepFailure {
-        if let Some((_, problem)) = words.split_once("invalid peer certificate: ") {
-            let code = match problem {
-                problem if problem.starts_with("Revoked") => "CERT_REVOKED",
-                problem if problem.starts_with("BadSignature") => BAD_SIGNATURE,
-                problem if problem.starts_with("InvalidPurpose") => "INVALID_PURPOSE",
-                _ => "CERT_REJECTED",
-            };
-            return StepFailure::Told(self.certificate_refused(code));
-        }
         if elapsed >= self.time_limit {
             return self.out_of_time();
         }
@@ -179,10 +181,6 @@ impl StepRequest<'_> {
     /// What the step says of a certificate refused with Node's `code`: that nothing was sent, and
     /// what to do, the safer way first (`getHttpStepCertificateFailureMessage`).
     fn certificate_refused(&self, code: &str) -> String {
-        // While the step checks none of the server's, only an https:// proxy's is checked.
-        if self.certificate_check == StepCertificateCheck::Skipped {
-            return format!("The outbound proxy's certificate could not be verified ({code}), so the request was not sent. Allow self-signed certificates skips the checks of the step's server, never the proxy's: ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY or ALL_PROXY.");
-        }
         let untrusted = [
             CertificateProblem::SelfSigned,
             CertificateProblem::FirstUnverified,
@@ -240,13 +238,11 @@ mod tests {
     use super::*;
 
     fn failure(
-        words: &str,
+        reason: Unanswered,
         certificate_check: StepCertificateCheck<'_>,
         elapsed: u64,
     ) -> Result<StepFailure, url::ParseError> {
-        let error = PinnedRequestError::Unanswered {
-            reason: Unanswered::Other(words.to_string()),
-        };
+        let error = PinnedRequestError::Unanswered { reason };
         let request = StepRequest {
             url: &Url::parse("https://api.example.com/v1?key=secret")?,
             time_limit: Duration::from_secs(30),
@@ -258,21 +254,15 @@ mod tests {
     #[test]
     fn a_certificate_refused_for_no_reason_of_its_own_is_told_by_its_code(
     ) -> Result<(), url::ParseError> {
-        for (problem, code) in [
-            ("BadSignature", "CERT_SIGNATURE_FAILURE"),
-            ("Revoked", "CERT_REVOKED"),
-            ("InvalidPurpose", "INVALID_PURPOSE"),
-            ("UnhandledCriticalExtension", "CERT_REJECTED"),
-        ] {
-            let words = format!("error sending request: client error (Connect): invalid peer certificate: {problem}");
+        for code in ["CERT_SIGNATURE_FAILURE", "INVALID_PURPOSE", "CERT_REJECTED"] {
+            let reason = Unanswered::Certificate(CertificateProblem::Other {
+                code,
+                words: "OpenSSL's words",
+            });
             // However long it took: the server's certificate is what failed.
             assert_eq!(
-                failure(&words, StepCertificateCheck::AsEveryRequest, 31)?,
+                failure(reason, StepCertificateCheck::AsEveryRequest, 31)?,
                 StepFailure::Told(format!("The server's certificate could not be verified ({code}), so the request was not sent. If you trust this server, turn on Allow self-signed certificates under the step's More fields to skip the check."))
-            );
-            assert_eq!(
-                failure(&words, StepCertificateCheck::Skipped, 1)?,
-                StepFailure::Told(format!("The outbound proxy's certificate could not be verified ({code}), so the request was not sent. Allow self-signed certificates skips the checks of the step's server, never the proxy's: ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY or ALL_PROXY."))
             );
         }
         Ok(())
@@ -290,12 +280,13 @@ mod tests {
             (sent.to_string(), "error sending request"),
             ("builder error".to_string(), "builder error"),
         ] {
+            let failure_after = |elapsed| {
+                let reason = Unanswered::Other(words.clone());
+                failure(reason, StepCertificateCheck::AsEveryRequest, elapsed)
+            };
+            assert_eq!(failure_after(1)?, StepFailure::Reason(kept.to_string()));
             assert_eq!(
-                failure(&words, StepCertificateCheck::AsEveryRequest, 1)?,
-                StepFailure::Reason(kept.to_string())
-            );
-            assert_eq!(
-                failure(&words, StepCertificateCheck::AsEveryRequest, 30)?,
+                failure_after(30)?,
                 StepFailure::Reason("timeout of 30000ms exceeded".to_string())
             );
         }

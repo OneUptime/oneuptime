@@ -2,7 +2,6 @@ use super::*;
 use crate::custom_channel::CUSTOM_CHANNEL_USER_AGENT;
 use crate::no_answer::WhyNoAnswer;
 use ou_runtime::job_places::WaitsOutside;
-use rustls::CertificateError as Problem;
 
 // ============================================================================
 // 6. UnifiedPush RFC 8291 + RFC 8188 (`aes128gcm`) using `aws-lc-rs`
@@ -698,42 +697,27 @@ impl CheckedWebhookDelivery {
     }
 }
 
-/// Why `error` refused the receiver's certificate, when it did: the TLS error somewhere in its
-/// chain of causes. An I/O error's cause is the error it carries - its `source` is that error's
-/// own cause, which would skip it - so the chain is followed into it.
+/// Why `error` refused the receiver's certificate, when it did.
 pub(crate) fn certificate_refusal_of(
     error: &(dyn std::error::Error + 'static),
 ) -> Option<CertificateRefusal> {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = cause {
-        if let Some(rustls::Error::InvalidCertificate(problem)) =
-            current.downcast_ref::<rustls::Error>()
-        {
-            return Some(match problem {
-                Problem::UnknownIssuer => CertificateRefusal::Untrusted,
-                Problem::Expired | Problem::ExpiredContext { .. } => CertificateRefusal::Expired,
-                Problem::NotValidYet | Problem::NotValidYetContext { .. } => {
-                    CertificateRefusal::NotYetValid
-                }
-                Problem::NotValidForName | Problem::NotValidForNameContext { .. } => {
-                    CertificateRefusal::ForAnotherHost
-                }
-                Problem::Revoked => CertificateRefusal::NotVerified("CERT_REVOKED"),
-                Problem::BadSignature => CertificateRefusal::NotVerified("CERT_SIGNATURE_FAILURE"),
-                Problem::InvalidPurpose | Problem::InvalidPurposeContext { .. } => {
-                    CertificateRefusal::NotVerified("INVALID_PURPOSE")
-                }
-                _ => CertificateRefusal::NotVerified("CERT_REJECTED"),
-            });
-        }
-        cause = match current.downcast_ref::<std::io::Error>() {
-            Some(io) => io
-                .get_ref()
-                .map(|carried| carried as &(dyn std::error::Error + 'static)),
-            None => current.source(),
-        };
+    if certificate_name_mismatch(error).is_some() {
+        return Some(CertificateRefusal::ForAnotherHost);
     }
-    None
+    Some(match certificate_problem(error)? {
+        CertificateProblem::SelfSigned
+        | CertificateProblem::FirstUnverified
+        | CertificateProblem::SelfSignedInChain
+        | CertificateProblem::IssuerUnknown => CertificateRefusal::Untrusted,
+        CertificateProblem::Expired => CertificateRefusal::Expired,
+        CertificateProblem::NotYetValid => CertificateRefusal::NotYetValid,
+        CertificateProblem::Other { code, words } => match code {
+            "UNABLE_TO_GET_ISSUER_CERT" | "CERT_UNTRUSTED" => CertificateRefusal::Untrusted,
+            // Node's code for what it had none for.
+            "UNSPECIFIED" => CertificateRefusal::NotVerified(words),
+            _ => CertificateRefusal::NotVerified(code),
+        },
+    })
 }
 
 /// Reads at most `limit` bytes of `resp`'s body, decoded lossily as UTF-8, stopping once `limit`

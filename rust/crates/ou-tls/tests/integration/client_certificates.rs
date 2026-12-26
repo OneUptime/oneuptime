@@ -39,6 +39,23 @@ fn of_a_client(common_name: &'static str) -> Wanted {
     }
 }
 
+#[test]
+fn a_key_is_known_to_be_the_certificates_or_not() -> TestResult {
+    let on_a_curve = Wanted {
+        key: Key::Ec,
+        ..Wanted::default()
+    };
+    let [one, another, third] =
+        [Wanted::default(), Wanted::default(), on_a_curve].map(Certificate::self_signed);
+    let (one, another, third) = (one?, another?, third?);
+    for (key, is_its_own) in [(&one, true), (&another, false), (&third, false)] {
+        let (certificate, key) = (one.pem()?, key.key_pem()?);
+        let identity = Identity::from_pem(certificate.as_bytes(), key.as_bytes(), None)?;
+        assert_eq!(identity.is_a_pair(), is_its_own);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_client_certificate_of_every_form_is_shown() -> TestResult {
     let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
