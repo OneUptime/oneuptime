@@ -18,7 +18,7 @@
 //!   JSON API clients);
 //! - `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every link page response.
 
-use crate::call_keypad::record_acknowledgement;
+use crate::call_keypad::{is_half_answered, record_acknowledgement};
 use crate::custom_channel_actions::NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE;
 use crate::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnReader,
@@ -237,8 +237,7 @@ async fn read_record_context(
                     let states = state
                         .incidents_store
                         .list_states(&inc.project_id, StateTimelineRecordKind::Incident)
-                        .await
-                        .unwrap_or_default();
+                        .await?;
                     if let Some(st) = states
                         .iter()
                         .find(|s| s.id.eq_ignore_ascii_case(&inc.current_incident_state_id))
@@ -271,8 +270,7 @@ async fn read_record_context(
                     let states = state
                         .incidents_store
                         .list_states(&alert.project_id, StateTimelineRecordKind::Alert)
-                        .await
-                        .unwrap_or_default();
+                        .await?;
                     if let Some(st) = states
                         .iter()
                         .find(|s| s.id.eq_ignore_ascii_case(&alert.current_alert_state_id))
@@ -318,8 +316,7 @@ async fn read_record_context(
                     let states = state
                         .incidents_store
                         .list_states(&ep.project_id, st_kind)
-                        .await
-                        .unwrap_or_default();
+                        .await?;
                     if let Some(st) = states
                         .iter()
                         .find(|s| s.id.eq_ignore_ascii_case(&ep.current_state_id))
@@ -372,7 +369,13 @@ async fn read_record_context(
         // Somebody acknowledging the record ends no page that goes on until it is answered.
         let is_over_with_record =
             record_acknowledged && !run.is_some_and(ExecutionLogRecord::ends_only_by_answer);
-        let acked = is_over_with_record || run_ack_at.is_some() || item_ack_at.is_some();
+        let is_answered = run_ack_at.is_some() || item_ack_at.is_some();
+        // One whose answer got no further than the page is not over: it can be answered again.
+        let is_half_way = match run {
+            Some(run) if !is_over_with_record => is_half_answered(state, item, run).await?,
+            _ => false,
+        };
+        let acked = is_over_with_record || (is_answered && !is_half_way);
         (acked, ack_by, ack_at)
     };
 
@@ -962,6 +965,45 @@ fn already_acknowledged(
     )
 }
 
+/// What a press answers that ended the page, but could not acknowledge its record: that it is
+/// still open, with the button to press again and the link to it.
+fn record_left_open(
+    ctx: &RecordContext,
+    item: &UserOnCallLogTimelineRecord,
+    token: Option<&str>,
+    wants_json: bool,
+) -> Response {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    let message = format!(
+        "Your page has ended, but {} could not be acknowledged and is still open. Please acknowledge it again.",
+        ctx.label_in_sentence()
+    );
+    if wants_json {
+        return (
+            status,
+            json_link_response(&json!({ "acknowledged": false, "message": message })),
+        )
+            .into_response();
+    }
+    let heading = format!("{} still open", ctx.notification_type);
+    let button_text = format!("Acknowledge {}", ctx.notification_type);
+    let inner = format!(
+        r#"<section aria-labelledby="message-heading"><h2 id="message-heading">{}</h2><p class="subtitle" data-testid="still-open">{}</p>{}<div class="mt-6">{}{}</div></section>"#,
+        escape_html(&heading),
+        escape_html(&message),
+        render_record_details(ctx),
+        render_acknowledge_form(
+            &item.id,
+            token.unwrap_or_default(),
+            &button_text,
+            false,
+            "acknowledge"
+        ),
+        render_view_details_button(&ctx.view_details_url, &ctx.view_details_text),
+    );
+    html_link_response(status, render_page_shell(&heading, &inner))
+}
+
 /// `POST /user-notification-log-timeline/acknowledge/:itemId`.
 pub async fn handle_acknowledge_post(
     state: &IncidentsDomainState,
@@ -1029,6 +1071,9 @@ pub async fn handle_acknowledge_post(
     }
 
     let run_now = match record_acknowledgement(state, &item).await? {
+        Some(answered) if answered.is_record_left_open => {
+            return Ok(record_left_open(&ctx, &item, token, wants_json));
+        }
         Some(answered) => {
             if ctx.is_test_page {
                 state.notify_test_page_acknowledged(
@@ -1038,7 +1083,7 @@ pub async fn handle_acknowledge_post(
                     &item.channel,
                 );
             }
-            Some(answered)
+            Some(answered.run)
         }
         None if ctx.is_test_page => run,
         // Not by this press: another one landing meanwhile answered it, and the page says what is

@@ -679,12 +679,10 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     // Every notification of USER_A's page went out, and its run still pages: a third run leaves
     // them to that page too.
     let mut primary_log = oncall_store
-        .list_user_on_call_logs(PROJ_ID)
+        .list_pages_of_run(&exec1.id)
         .await?
         .into_iter()
-        .find(|u| {
-            u.execution_log_id == exec1.id && u.status == UserNotificationExecutionStatus::Scheduled
-        })
+        .find(|u| u.status == UserNotificationExecutionStatus::Scheduled)
         .ok_or("missing primary log")?;
     primary_log.status = UserNotificationExecutionStatus::Completed;
     oncall_store.upsert_user_on_call_log(primary_log).await?;

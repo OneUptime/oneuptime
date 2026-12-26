@@ -16,8 +16,9 @@
 
 use crate::custom_channel_actions::resolve_record_of;
 use crate::escalation::{
-    pass_on_refusal, ExecutionLogRecord, PassOnReader, PassOnRefusal, PassOnResult, PassOnWords,
-    TriggeredRecordKind, UserOnCallLogTimelineRecord,
+    pass_on_refusal, AnsweredPage, ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnReader,
+    PassOnRefusal, PassOnResult, PassOnWords, TriggeredRecordKind, UserOnCallLogTimelineRecord,
+    RECORD_LEFT_OPEN_MESSAGE,
 };
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::record_on_call::{answer_late_acknowledgement, AcknowledgedBy};
@@ -588,6 +589,17 @@ pub fn call_answer_not_acknowledged(translator: &ServerTranslator) -> String {
     translator.translate_text(CALL_NOT_ACKNOWLEDGED_SENTENCE)
 }
 
+/// What the call says when 1 ended the page, but could not acknowledge its record.
+fn call_answer_record_left_open(
+    translator: &ServerTranslator,
+    kind: TriggeredRecordKind,
+) -> String {
+    translator.translate_text(&format!(
+        "Your page has ended, but this {} could not be acknowledged and is still open. Please acknowledge it from the dashboard. Good bye.",
+        record_noun(kind)
+    ))
+}
+
 /// What the call says when 2 escalated the page (`getCallAnswerEscalated`): that the person
 /// escalated the `noun` ("incident", "alert episode" - or "page"), what came of it, and good
 /// bye, in the call's language. A time is on the person's own clock.
@@ -674,12 +686,13 @@ fn call_answer<'a>(answers: &'a Map<String, Value>, key: &str) -> &'a str {
 
 /// Answers the page `item` is a notification of, as its person: the notification first, at most
 /// once (`OnCallNotificationStatus.recordAcknowledgement`, `#13929`), then the page, its run and
-/// the record. The run as it is now; none when this press did not answer it, because another
-/// press did, or because the notification was passed on.
+/// the record. None when this press did not answer it, because another press did, or because the
+/// notification was passed on. A press after one that got no further than the notification does
+/// what that one left.
 pub(crate) async fn record_acknowledgement(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
-) -> Result<Option<ExecutionLogRecord>, DomainError> {
+) -> Result<Option<AnsweredPage>, DomainError> {
     let message = if item.is_observer {
         OBSERVER_NOTIFICATION_SEEN_MESSAGE
     } else {
@@ -693,7 +706,7 @@ async fn answer_page_of(
     item: &UserOnCallLogTimelineRecord,
     moves_on_from: &[&str],
     message: &str,
-) -> Result<Option<ExecutionLogRecord>, DomainError> {
+) -> Result<Option<AnsweredPage>, DomainError> {
     let claimed = state
         .oncall_store
         .claim_user_on_call_log_timeline_acknowledge(
@@ -704,13 +717,66 @@ async fn answer_page_of(
         )
         .await?;
     if !claimed {
-        return Ok(None);
+        let store = &state.oncall_store;
+        let item = store.get_user_on_call_log_timeline(&item.id).await?;
+        let run = match &item {
+            Some(item) => store.get_execution_log(&item.execution_log_id).await?,
+            None => None,
+        };
+        let (Some(item), Some(run)) = (item, run) else {
+            return Ok(None);
+        };
+        if !is_half_answered(state, &item, &run).await? {
+            return Ok(None);
+        }
     }
-    let run = state
+    state
         .escalation_engine
-        .acknowledge_execution(&item.execution_log_id, &item.user_id)
-        .await?;
-    Ok(Some(run))
+        .answer_page(&item.execution_log_id, &item.user_id)
+        .await
+        .map(Some)
+}
+
+/// Whether the notification `item` of `run` was answered, and the answer got no further.
+pub(crate) async fn is_half_answered(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    run: &ExecutionLogRecord,
+) -> Result<bool, DomainError> {
+    let Some(answered_at) = item.acknowledged_at else {
+        return Ok(false);
+    };
+    if run.is_observer_page {
+        let page = state
+            .oncall_store
+            .get_user_on_call_log(&item.user_on_call_log_id)
+            .await?;
+        return Ok(page.is_some_and(|page| page.seen_at.is_none()));
+    }
+    is_half_acknowledged(state, run, answered_at).await
+}
+
+/// Whether the answer to a page of `run` at `answered_at` got no further than the page: it did
+/// not end the run, or the run's record is open and was so ever since.
+pub(crate) async fn is_half_acknowledged(
+    state: &IncidentsDomainState,
+    run: &ExecutionLogRecord,
+    answered_at: DateTime<Utc>,
+) -> Result<bool, DomainError> {
+    let ends_with_an_answer =
+        !run.status.is_terminal() || run.status == OnCallDutyPolicyStatus::ExecutionCompleted;
+    let is_run_left = ends_with_an_answer && run.acknowledged_at.is_none();
+    if is_run_left || run.is_test_page {
+        return Ok(is_run_left);
+    }
+    let store = &state.oncall_store;
+    let (project, kind, record) = (&run.project_id, run.record_kind, &run.record_id);
+    Ok(!store
+        .is_triggered_record_taken(project, kind, record, false)
+        .await?
+        && !store
+            .was_triggered_record_taken_since(project, kind, record, answered_at)
+            .await?)
 }
 
 /// Does what the call said `key` does, and gives the words for it. With a prompt, the key did
@@ -730,7 +796,12 @@ async fn after_key<'a>(
             // CAS, re-read the row so a press racing an escalation ("Passed On") speaks
             // not-acknowledged, while a duplicate press after an already-completed ack does not
             // run ack again (#13929).
-            if record_acknowledgement(state, item).await?.is_none() {
+            let answered = record_acknowledgement(state, item).await?;
+            if let Some(answered) = answered.as_ref().filter(|page| page.is_record_left_open) {
+                let kind = answered.run.record_kind;
+                return Ok((call_answer_record_left_open(translator, kind), None));
+            }
+            if answered.is_none() {
                 let latest_ack = state
                     .oncall_store
                     .get_user_on_call_log_timeline(&item.id)
@@ -974,7 +1045,12 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
         let answered = answer_page_of(&self.state, &item, moves_on_from, status_message)
             .await
             .map_err(keypad_db_error)?;
-        Ok(answered.is_some())
+        match answered {
+            Some(answered) if answered.is_record_left_open => {
+                Err(DbError::Database(RECORD_LEFT_OPEN_MESSAGE.to_string()))
+            }
+            answered => Ok(answered.is_some()),
+        }
     }
 
     async fn acknowledge_pressed_late(
@@ -1072,5 +1148,30 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
                 wrong_keys: wrong_keys + 1,
             }),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sentence whose key in a language's file differs by a letter would be said in English.
+    #[test]
+    fn a_record_left_open_is_said_in_the_language_of_the_voice() {
+        let said = |voice, kind| {
+            call_answer_record_left_open(&call_translator(spoken_call_voice(voice)), kind)
+        };
+        for kind in [
+            TriggeredRecordKind::Incident,
+            TriggeredRecordKind::Alert,
+            TriggeredRecordKind::IncidentEpisode,
+            TriggeredRecordKind::AlertEpisode,
+        ] {
+            let english = said(None, kind);
+            for (voice, _, language) in CALL_VOICES {
+                let is_english = said(Some(voice), kind) == english;
+                assert_eq!(is_english, language == "en", "{voice}, {kind:?}");
+            }
+        }
     }
 }

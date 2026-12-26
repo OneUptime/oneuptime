@@ -1,17 +1,81 @@
 use super::*;
 use ou_cache::CacheBackend;
 
+/// The status of the line of a run that says who answered it.
+const ANSWERED_LINE_STATUS: &str = "Successfully Acknowledged";
+
+/// What somebody is told whose page is over, while its record could not be acknowledged.
+pub(crate) const RECORD_LEFT_OPEN_MESSAGE: &str = "Your page has ended, but what it is about could not be acknowledged and is still open. Please acknowledge it again.";
+
+/// What came of somebody answering their page.
+#[derive(Debug, Clone)]
+pub(crate) struct AnsweredPage {
+    /// The page's run, as it is now.
+    pub run: ExecutionLogRecord,
+    /// The page is over, but its record could not be acknowledged: it is still open.
+    pub is_record_left_open: bool,
+}
+
+impl AnsweredPage {
+    const fn over(run: ExecutionLogRecord) -> Self {
+        Self {
+            run,
+            is_record_left_open: false,
+        }
+    }
+}
+
+/// How long to wait before each further try of what follows an answered page: a database that
+/// restarts, or two changes of a record that lock each other, are over soon.
+const AGAIN_AFTER: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_secs(1),
+];
+
+/// Runs `work` until it succeeds, as often as [`AGAIN_AFTER`] says.
+async fn try_again<T, F>(work: impl Fn() -> F) -> Result<T, DomainError>
+where
+    F: std::future::Future<Output = Result<T, DomainError>>,
+{
+    for wait in AGAIN_AFTER {
+        match work().await {
+            Err(error) if !matches!(error, DomainError::BadData(_)) => {
+                tracing::warn!(%error, "What follows an answered page failed, and is tried again.");
+                tokio::time::sleep(wait).await;
+            }
+            done => return done,
+        }
+    }
+    work().await
+}
+
 impl EscalationEngine {
-    /// Answers `user_id`'s page in a run, whichever way they answered it: a link, a call's key, a
-    /// push, a custom channel, a chat or the Dashboard (`acknowledgePage`). Their pages about the
-    /// record that were merged into this one are answered with it, so each of those runs says who
-    /// acknowledged it too. Then the record is acknowledged, credited to them, unless somebody was
-    /// quicker. An observer's answer only says that they have seen it, and nothing else moves.
+    /// [`Self::answer_page`], for whoever is only told that it went through, or why it did not.
     pub async fn acknowledge_execution(
         &self,
         execution_log_id: &str,
         user_id: &str,
     ) -> Result<ExecutionLogRecord, DomainError> {
+        let answered = self.answer_page(execution_log_id, user_id).await?;
+        if answered.is_record_left_open {
+            return Err(DomainError::ServiceUnavailable(
+                RECORD_LEFT_OPEN_MESSAGE.to_string(),
+            ));
+        }
+        Ok(answered.run)
+    }
+
+    /// Answers `user_id`'s page in a run, whichever way they answered it: a link, a call's key, a
+    /// push, a custom channel, a chat or the Dashboard (`acknowledgePage`). Their pages about the
+    /// record that were merged into this one are answered with it, so each of those runs says who
+    /// acknowledged it too. Then the record is acknowledged, credited to them, unless somebody was
+    /// quicker. An observer's answer only says that they have seen it, and nothing else moves.
+    /// Answered again after a failure, it does what is left.
+    pub(crate) async fn answer_page(
+        &self,
+        execution_log_id: &str,
+        user_id: &str,
+    ) -> Result<AnsweredPage, DomainError> {
         let not_found = || DomainError::NotFound("Execution log not found.".to_string());
         let run = self
             .oncall_store
@@ -26,16 +90,14 @@ impl EscalationEngine {
                 .oncall_store
                 .get_execution_log(&run.id)
                 .await?
+                .map(AnsweredPage::over)
                 .ok_or_else(not_found);
         }
         let now = self.clock.now();
-        let pages: Vec<UserOnCallLogRecord> = self
+        let pages = self
             .oncall_store
-            .list_user_on_call_logs(&run.project_id)
-            .await?
-            .into_iter()
-            .filter(|page| page.user_id.eq_ignore_ascii_case(&user_id))
-            .collect();
+            .list_pages_of_person(&run, &user_id)
+            .await?;
         let merged = self.runs_answered_with(&run, &pages).await?;
         let run = self.answer_run(run, &pages, &user_id, now).await?;
         let mut answered = vec![run.id.clone()];
@@ -43,28 +105,34 @@ impl EscalationEngine {
             answered.push(self.answer_run(other, &pages, &user_id, now).await?.id);
         }
         if run.is_test_page {
-            return Ok(run);
+            return Ok(AnsweredPage::over(run));
         }
         // The runs above are over, and say who acknowledged them, before the record is: what
         // follows its acknowledgement ends every other run about it.
-        self.oncall_store
-            .acknowledge_triggered_record(
+        let store = &self.oncall_store;
+        let acknowledged = try_again(|| {
+            store.acknowledge_triggered_record(
                 &run.project_id,
                 run.record_kind,
                 &run.record_id,
                 &user_id,
             )
-            .await?;
+        })
+        .await;
+        if let Err(error) = &acknowledged {
+            tracing::error!(run_id = %run.id, record_id = %run.record_id, %error, "A page was answered, but its record could not be acknowledged and is still open");
+        }
         for run_id in &answered {
-            let started = self
-                .oncall_store
-                .start_ack_timeout_on_page_acknowledged(run_id, now)
-                .await;
+            let started =
+                try_again(|| store.start_ack_timeout_on_page_acknowledged(run_id, now)).await;
             if let Err(error) = started {
                 tracing::error!(%run_id, %error, "Could not start the acknowledgement timeout of an answered run");
             }
         }
-        Ok(run)
+        Ok(AnsweredPage {
+            is_record_left_open: acknowledged.is_err(),
+            run,
+        })
     }
 
     /// The other runs about `run`'s record that an answer to it answers too: those whose page of
@@ -95,6 +163,22 @@ impl EscalationEngine {
         Ok(runs)
     }
 
+    /// Whether the run's line that says `user_id` answered it is written: by a press before this
+    /// one, which got no further.
+    async fn has_line_of_answer(&self, run_id: &str, user_id: &str) -> Result<bool, DomainError> {
+        let lines = self
+            .oncall_store
+            .list_execution_log_timelines(run_id)
+            .await?;
+        Ok(lines.iter().any(|line| {
+            line.status == ANSWERED_LINE_STATUS
+                && line
+                    .alerted_user_id
+                    .as_deref()
+                    .is_some_and(|answered| answered.eq_ignore_ascii_case(user_id))
+        }))
+    }
+
     /// Answers every page `user_id` has in the run and ends the run, acknowledged by them.
     async fn answer_run(
         &self,
@@ -112,7 +196,7 @@ impl EscalationEngine {
         //    before `UserOnCallLogTimeline` is marked Acknowledged so web acknowledgements do not
         //    falsely claim a notification channel (while keypad calls already marked their call
         //    timeline Acknowledged before calling here).
-        if should_complete_run {
+        if should_complete_run && !self.has_line_of_answer(&log.id, user_id).await? {
             self.oncall_store
                 .add_execution_log_timeline(ExecutionLogTimelineRecord {
                     id: Uuid::new_v4().to_string(),
@@ -126,7 +210,7 @@ impl EscalationEngine {
                     schedule_id: None,
                     is_next_in_rotation: false,
                     overrided_by_user_id: None,
-                    status: "Successfully Acknowledged".to_string(),
+                    status: ANSWERED_LINE_STATUS.to_string(),
                     status_message: "Page acknowledged.".to_string(),
                     is_skipped: false,
                     created_at: now,
@@ -148,15 +232,9 @@ impl EscalationEngine {
                     .await?;
             }
         }
-        let timelines = self
-            .oncall_store
-            .list_user_on_call_log_timelines(&log.project_id)
-            .await?;
+        let timelines = self.oncall_store.list_notifications_of_run(&log.id).await?;
         for mut tl in timelines {
-            if tl.execution_log_id.eq_ignore_ascii_case(&log.id)
-                && tl.user_id.eq_ignore_ascii_case(user_id)
-                && !tl.is_observer
-            {
+            if tl.user_id.eq_ignore_ascii_case(user_id) && !tl.is_observer {
                 tl.status = "Acknowledged".to_string();
                 tl.acknowledged_at = Some(now);
                 self.oncall_store
@@ -764,14 +842,13 @@ impl EscalationEngine {
             "Seen by {who}, paged as an observer. The {kind_noun} is not acknowledged by this."
         );
 
-        let logs = self.oncall_store.list_user_on_call_logs(project_id).await?;
+        let logs = self
+            .oncall_store
+            .list_pages_of_person_about(project_id, record_kind, &rid, &uid)
+            .await?;
         let mut seen_run_ids: HashSet<String> = HashSet::new();
         for mut ul in logs {
-            if ul.record_kind != record_kind
-                || !ul.record_id.eq_ignore_ascii_case(&rid)
-                || !ul.user_id.eq_ignore_ascii_case(&uid)
-                || ul.seen_at.is_some()
-            {
+            if ul.seen_at.is_some() {
                 continue;
             }
             let Some(mut run) = self
