@@ -1,7 +1,7 @@
 //! A save does what it changes, whatever it sends: an owner who was taken off a record stays off,
 //! only an open incident whose severity or labels are others has its rules run again (Node's
-//! `IncidentRulesOnChange`), and a maintenance event's reminders and feed follow what is another
-//! than before (Node's `ScheduledMaintenanceService.onUpdateSuccess`).
+//! `IncidentRulesOnChange`), and a maintenance event's reminders and feed, and an episode's feed,
+//! follow what is another than before (Node's `ScheduledMaintenanceService.onUpdateSuccess`).
 
 use crate::grouping_rule_episodes_pg::execute;
 use crate::incidents_rules_maintenance_pg::{
@@ -475,5 +475,111 @@ async fn the_feed_of_a_maintenance_event_names_what_a_save_changed() -> TestResu
     w.service.update_by(table(EVENT)?, added).await?;
     let said = format!("{opening}\n\n**🏷️ Labels**:\n\n- L");
     assert_eq!(saves_told(&w, id).await?, [said]);
+    Ok(())
+}
+
+/// What an episode's feed says of its edits since it was last read, the oldest first: the type of
+/// each entry, what it says and its color. One person made them all.
+async fn edits_told(
+    w: &World,
+    kind: &str,
+    episode: Uuid,
+) -> TestResult<Vec<(String, String, String)>> {
+    let key = key_of(kind);
+    let sql = format!(
+        r#"WITH new AS (
+               DELETE FROM "{kind}Feed"
+               WHERE "{key}Id" = $1
+                 AND "{key}FeedEventType" IN ('EpisodeUpdated', 'SeverityChanged')
+               RETURNING *)
+           SELECT "{key}FeedEventType", "feedInfoInMarkdown", "displayColor", "userId"
+           FROM new ORDER BY "createdAt""#
+    );
+    let told: Vec<(String, String, String, Option<Uuid>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(episode)
+            .fetch_all(&w.pool)
+            .await?;
+    let by_one = told.iter().all(|(.., user)| *user == Some(w.p.user_a));
+    assert!(by_one, "{told:?}");
+    let told = told.into_iter();
+    Ok(told.map(|(of, said, color, _)| (of, said, color)).collect())
+}
+
+#[test]
+fn the_feed_of_an_episode_names_what_a_save_changed_pg() -> TestResult {
+    on_a_deep_stack(the_feed_of_an_episode_names_what_a_save_changed)
+}
+
+async fn the_feed_of_an_episode_names_what_a_save_changed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = World::new(pool).await?;
+    let of_kinds = [
+        ("Incident", "incidents", w.p.sev_high, ["Sev 3", "Sev 1"]),
+        (
+            "Alert",
+            "alerts",
+            w.p.alert_sev_high,
+            ["Warning", "Critical"],
+        ),
+    ];
+    for (member, page, severe, [minor_name, severe_name]) in of_kinds {
+        let kind = &format!("{member}Episode");
+        let (column, minor) = severity_of(&w, kind).ok_or("no severity")?;
+        let id = w.create(kind, a_record(&w, kind), json!({})).await?;
+        let link =
+            DashboardUrl::default().add_route(&format!("/{}/{page}/episodes/{id}", w.p.project_id));
+        let edited = |sections: &str| {
+            let said = format!("✏️ Updated [Episode #1]({link}).{sections}");
+            ("EpisodeUpdated".to_string(), said, "#6b7280".to_string())
+        };
+        let severity = |name: &str| {
+            let said = format!("Episode severity changed to **{name}**");
+            ("SeverityChanged".to_string(), said, "#f97316".to_string())
+        };
+
+        // The Edit form sends all it shows: what the episode holds already is no news.
+        let mut form = json!({
+            "title": "The db is slow ",
+            "description": "p99 is up",
+            "labels": [{ "_id": w.label }],
+        });
+        form[column] = json!(minor);
+        w.update(kind, id, form.clone()).await?;
+        assert!(edits_told(&w, kind, id).await?.is_empty(), "{kind}");
+
+        form["title"] = json!("The db is *down*");
+        w.update(kind, id, form.clone()).await?;
+        let title = edited("\n\n**Title**:\n\nThe db is \\*down\\*");
+        assert_eq!(edits_told(&w, kind, id).await?, [title]);
+
+        form[column] = json!(severe);
+        w.update(kind, id, form).await?;
+        assert_eq!(edits_told(&w, kind, id).await?, [severity(severe_name)]);
+
+        let mut more = json!({ "rootCause": "A **deploy**", "description": "", "labels": [] });
+        more[column] = json!(minor);
+        let mut said = "\n\n**📄 Root Cause**:\n\nA **deploy**\
+             \n\n**Episode Description**:\n\nNo description provided."
+            .to_string();
+        if member == "Incident" {
+            more["postmortemNote"] = json!("Roll back *faster*");
+            said.push_str("\n\n**📘 Postmortem Note**:\n\nRoll back *faster*");
+        }
+        said.push_str("\n\n**🏷️ Labels**:\n\n- All labels removed.");
+        said.push_str(&format!("\n\n**⚠️ Episode Severity**:\n\n{minor_name}"));
+        w.update(kind, id, more).await?;
+        assert_eq!(edits_told(&w, kind, id).await?, [edited(&said)]);
+
+        // A more severe record that is added raises it, which the feed says once.
+        let mut record = a_record(&w, member);
+        record[column] = json!(severe);
+        let record = w.create(member, record, json!({})).await?;
+        let mut added = json!({ "projectId": w.p.project_id });
+        added[format!("{}Id", key_of(kind))] = json!(id);
+        added[format!("{}Id", key_of(member))] = json!(record);
+        w.create(&format!("{kind}Member"), added, json!({})).await?;
+        assert_eq!(edits_told(&w, kind, id).await?, [severity(severe_name)]);
+    }
     Ok(())
 }

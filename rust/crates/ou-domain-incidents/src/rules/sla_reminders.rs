@@ -438,8 +438,9 @@ pub async fn on_incident_state_changed_sla(
     Ok(())
 }
 
-/// Recalculates open SLA deadlines when an incident's severity, labels, or monitors change
-/// (or creates an SLA if none existed and a rule now matches).
+/// Moves an incident's open SLA to the rule that matches it now that its severity is another, its
+/// deadlines counted from when the SLA started (`IncidentSlaService.recalculateDeadlines`). Only
+/// a new incident, or one that is open again, starts an SLA.
 pub async fn recalculate_sla_for_incident(
     pool: &PgPool,
     service: &PgService,
@@ -462,7 +463,6 @@ pub async fn recalculate_sla_for_incident(
     .map_err(|e| pg_failed("IncidentSla.recalc_load", e))?;
 
     if open_slas.is_empty() {
-        let _ = start_sla_for_incident(pool, service, project_id, incident_id).await?;
         return Ok(());
     }
 

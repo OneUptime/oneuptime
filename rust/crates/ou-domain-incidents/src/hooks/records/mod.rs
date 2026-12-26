@@ -102,7 +102,7 @@ use ou_db_pg::{
 use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
-use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
+use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::openstack_scoped_rules::{self, ScopedRecord, ScopedRulesMatch};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
@@ -975,11 +975,11 @@ pub(super) struct CarriedIncidentAlerts {
 /// API request can put a rule's name on an incident it declared itself.
 pub(crate) const DECLARED_BY_ALERT_INCIDENT_RULE_KEY: &str = "declaredByAlertIncidentRule";
 
-/// Rows captured before an incident/alert/episode update so `on_update_success` knows each
-/// record's `projectId` for feed items and on-call rule re-evaluation.
+/// The episodes an update writes, as they were before it: what their feed entries compare them
+/// with ([`select_to_tell`]), and the project each is in.
 #[derive(Debug, Clone)]
-pub(super) struct RecordUpdateCarry {
-    rows: Vec<(String, String)>,
+pub(super) struct EditedEpisodes {
+    before: Vec<PgRow>,
 }
 
 /// The incidents or alerts an update writes, as they were before it: what its feed entry compares
@@ -998,17 +998,6 @@ pub(super) struct RecordDeleteCarry {
     rows: Vec<PgRow>,
     /// The project of each episode, and the episode.
     episodes: HashSet<(Uuid, Uuid)>,
-}
-
-pub(super) fn has_record_feed_update(data: &PgRow) -> bool {
-    data.contains_key("rootCause")
-        || data.contains_key("remediationNotes")
-        || data.contains_key("postmortemNote")
-        || data.contains_key("title")
-        || data.contains_key("description")
-        || data.contains_key("incidentSeverityId")
-        || data.contains_key("alertSeverityId")
-        || data.contains_key("labels")
 }
 
 /// Whether an update writes something that on-call and owner rules match on: a severity (under
@@ -1072,115 +1061,6 @@ pub(super) fn changes_topic(written: &PgRow) -> bool {
     ]
     .iter()
     .any(|column| written.contains_key(*column))
-}
-
-pub(super) async fn post_episode_update_feeds(
-    ctx: HookContext<'_>,
-    feed_kind: FeedRecordKind,
-    project_id: &str,
-    record_id: &str,
-    data: &PgRow,
-    props: &InteractionProps,
-) {
-    if let Some(rc) = data.get("rootCause").and_then(Value::as_str) {
-        let trimmed = rc.trim();
-        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        feeds::write_feed_entry(
-            ctx.service,
-            feeds::FeedEntryWrite {
-                kind: feed_kind,
-                project_id,
-                record_id,
-                event_type: "RootCause",
-                markdown: "Episode root cause was updated.".to_string(),
-                more_info: more,
-                display_color: Some(BLUE_500.to_string()),
-            },
-            props,
-        )
-        .await;
-    }
-    if feed_kind == FeedRecordKind::IncidentEpisode {
-        if let Some(notes) = data.get("remediationNotes").and_then(Value::as_str) {
-            let trimmed = notes.trim();
-            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            feeds::write_feed_entry(
-                ctx.service,
-                feeds::FeedEntryWrite {
-                    kind: feed_kind,
-                    project_id,
-                    record_id,
-                    event_type: "RemediationNotes",
-                    markdown: "Episode remediation notes were updated.".to_string(),
-                    more_info: more,
-                    display_color: Some(BLUE_500.to_string()),
-                },
-                props,
-            )
-            .await;
-        }
-        if let Some(pm) = data.get("postmortemNote").and_then(Value::as_str) {
-            let trimmed = pm.trim();
-            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            feeds::write_feed_entry(
-                ctx.service,
-                feeds::FeedEntryWrite {
-                    kind: feed_kind,
-                    project_id,
-                    record_id,
-                    event_type: "PostmortemNote",
-                    markdown: "Episode postmortem note was updated.".to_string(),
-                    more_info: more,
-                    display_color: Some(BLUE_500.to_string()),
-                },
-                props,
-            )
-            .await;
-        }
-    }
-    if data.contains_key("incidentSeverityId") || data.contains_key("alertSeverityId") {
-        feeds::write_feed_entry(
-            ctx.service,
-            feeds::FeedEntryWrite {
-                kind: feed_kind,
-                project_id,
-                record_id,
-                event_type: "SeverityChanged",
-                markdown: "Episode severity was updated.".to_string(),
-                more_info: None,
-                display_color: Some(BLUE_500.to_string()),
-            },
-            props,
-        )
-        .await;
-    }
-    let mut changed_fields: Vec<&str> = Vec::new();
-    if data.contains_key("title") {
-        changed_fields.push("title");
-    }
-    if data.contains_key("description") {
-        changed_fields.push("description");
-    }
-    if data.contains_key("labels") {
-        changed_fields.push("labels");
-    }
-    if !changed_fields.is_empty() {
-        let label = changed_fields.join(", ");
-        feeds::write_feed_entry(
-            ctx.service,
-            feeds::FeedEntryWrite {
-                kind: feed_kind,
-                project_id,
-                record_id,
-                event_type: "EpisodeUpdated",
-                markdown: format!("Episode updated ({label})."),
-                more_info: None,
-                display_color: Some(BLUE_500.to_string()),
-            },
-            props,
-        )
-        .await;
-    }
 }
 
 /// Cancels all active `OnCallDutyPolicyExecutionLog` runs and their active `UserOnCallLog` rows
