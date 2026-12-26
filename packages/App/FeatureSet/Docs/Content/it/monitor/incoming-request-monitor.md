@@ -89,7 +89,7 @@ Inviate richieste **GET** o **POST** a questo URL. HEAD viene accettato e tratta
 
 ### Inviare un corpo della richiesta
 
-Se volete raggiungere campi all'interno del corpo (`{{requestBody.status}}` in un titolo di incidente, un percorso JSON nel raggruppamento degli incidenti o un criterio con espressione JavaScript), inviate `Content-Type: application/json`. È il formato che questa documentazione presuppone ovunque. Il corpo deve essere un oggetto o un array JSON: un JSON malformato, o un valore isolato come `"error"`, viene rifiutato con un `500`.
+Se volete raggiungere campi all'interno del corpo (`{{requestBody.status}}` in un titolo di incidente, un percorso JSON nel raggruppamento degli incidenti o un criterio con espressione JavaScript), inviate `Content-Type: application/json`. È il formato che questa documentazione presuppone ovunque. Il corpo deve essere un oggetto o un array JSON: un JSON malformato, o un valore isolato come `"error"`, viene rifiutato con un `400`.
 
 | Tipo di contenuto | Cosa vedono criteri e modelli |
 | --- | --- |
@@ -558,7 +558,7 @@ Nomi e valori delle intestazioni vengono confrontati per intero. Indicate il val
 Fate clic su **Conferma sottoscrizione** nella scheda **Riepilogo del monitor** della **Panoramica** del monitor. Se nel frattempo sono arrivate richieste più recenti, aprite **Log di monitoraggio** e fate clic su **Visualizza riepilogo** nella riga della conferma. Con **Conserva il contenuto della richiesta** disattivato, il monitor non conserva alcun corpo, quindi nemmeno il link: attivatelo nelle **Impostazioni** del monitor, e l'ultima richiesta viene mostrata di nuovo con il suo link.
 :::
 
-:::details Il mittente riceve un 500
+:::details Il mittente riceve un 400
 La richiesta dichiara `Content-Type: application/json` ma il suo corpo non è un oggetto né un array JSON. Inviate JSON valido, oppure un tipo di contenuto diverso.
 :::
 

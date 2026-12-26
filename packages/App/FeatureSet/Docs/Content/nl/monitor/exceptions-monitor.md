@@ -155,7 +155,7 @@ Een uitzonderingen-monitor die in Monitor maken is aangemaakt, begint met de reg
 | **Een opgeloste uitzondering komt terug** | **Teruggekomen uitzonderingen**: **Meer dan** `0` in **Laatste 10 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 | **Uitzonderingen pieken** | **Ongewoon hoog** in **Laatste 15 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 
-Een uitzonderingen-monitor die via de API of Terraform zonder criteria is aangemaakt, begint met deze criteria:
+Een uitzonderingen-monitor die via de API of Terraform is aangemaakt, heeft alleen de criteria die u hem geeft. Zonder criteria wordt hij nooit beoordeeld en blijft hij in de status waarin hij begon. Deze twee zijn een begin:
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |

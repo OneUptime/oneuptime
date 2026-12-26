@@ -82,7 +82,7 @@ Mettez l'ID du service dans `telemetryServiceIds`, ou laissez la liste vide pour
 | `telemetryServiceIds` | Les profils de l'un de ces services de télémétrie. | Vide : tous les services |
 | `entityKeys` | Les profils de l'un de ces hôtes, pods, conteneurs et autres entités d'infrastructure. | Vide : toutes les entités |
 | `attributes` | Les profils dont les attributs ont ces valeurs. | Vide : aucune condition |
-| `lastXSecondsOfProfiles` | Les profils qui ont commencé dans ce nombre de secondes avant l'évaluation. | Aucun : définissez-le toujours, sinon chaque profil stocké est compté et le décompte ne tombe jamais à 0 |
+| `lastXSecondsOfProfiles` | Les profils qui ont commencé dans ce nombre de secondes avant l'évaluation. | `300` : les cinq dernières minutes |
 
 Tous les filtres que vous définissez doivent correspondre pour qu'un profil soit lu. Dans le formulaire, **Fonction** définit `functionName`, **Quoi analyser** définit `profileTypes` (**Tous les types de profils** le laisse vide), **Surveiller les profils sur (durée)** définit `lastXSecondsOfProfiles`, et **Filtrer par service** et **Filtrer par entité d'infrastructure** définissent `telemetryServiceIds` et `entityKeys`.
 

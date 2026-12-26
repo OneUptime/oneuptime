@@ -119,7 +119,7 @@ Les critères d'un moniteur de journaux ont un seul **Type de filtre** : **Nombr
 | **Anormalement bas** | en dessous de cette plage |
 | **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 
-Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence ne couvre que les services et les gravités du moniteur : ses filtres de texte et d'attributs n'en font pas partie. Les minutes sans logs comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des logs, et seulement avec au moins 20, 10 ou 5 logs en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premières lignes d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
+Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence compte avec tous les filtres du moniteur, y compris ceux de texte et d'attributs. Un moniteur qui a l'un d'eux a besoin des journaux stockés de plus de deux semaines : là où ils sont conservés moins longtemps, le critère reste en apprentissage et ne se déclenche jamais. Les minutes sans logs comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des logs, et seulement avec au moins 20, 10 ou 5 logs en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premières lignes d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
 
 Un moniteur de journaux créé dans « Créer un moniteur » commence avec la règle correspondant à ce que vous avez choisi sous **De quoi ce moniteur doit-il vous informer ?** :
 
@@ -129,7 +129,7 @@ Un moniteur de journaux créé dans « Créer un moniteur » commence avec la r�
 | **Un message apparaît** | **Plus de** `0` sur **Dernières 5 minutes** | Crée une alerte, qui se résout d'elle-même |
 | **Les journaux s'arrêtent** | **Exactement** `0` sur **Dernières 10 minutes** | Déclare un incident, qui se résout de lui-même |
 
-Un moniteur de journaux créé via l'API ou Terraform sans critères commence avec ces critères :
+Un moniteur de journaux créé via l'API ou Terraform n'a que les critères que vous lui donnez. Sans critère, il n'est jamais évalué et garde le statut avec lequel il a commencé. Ces deux-ci sont un point de départ :
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ Les critères sont vérifiés de haut en bas et la première correspondance déc
 :::
 
 :::details Un critère d'anomalie ne se déclenche jamais
-Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique. Sur un moniteur avec **Regrouper par attributs**, les conditions d'anomalie ne correspondent jamais – utilisez-y un seuil.
+Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique, ou le moniteur filtre par texte ou par attribut et ses journaux ne sont pas conservés plus de deux semaines. Sur un moniteur avec **Regrouper par attributs**, les conditions d'anomalie ne correspondent jamais – utilisez-y un seuil.
 :::
 
 :::details Les alertes de groupe arrivent sans valeur de groupe

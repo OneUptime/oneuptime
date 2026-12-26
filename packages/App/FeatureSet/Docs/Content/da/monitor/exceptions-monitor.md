@@ -155,7 +155,7 @@ En undtagelse-monitor, der er oprettet i Opret monitor, starter med reglen for d
 | **En løst undtagelse kommer tilbage** | **Undtagelser, der kom tilbage**: **Mere end** `0` i **Seneste 10 minutter** | Opretter en advarsel, som løser sig selv |
 | **Undtagelser topper** | **Usædvanligt høj** i **Seneste 15 minutter** | Opretter en advarsel, som løser sig selv |
 
-En undtagelse-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med disse kriterier:
+En undtagelse-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier, du giver den. Uden kriterier bliver den aldrig vurderet og forbliver i den status, den startede i. Disse to er en begyndelse:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |

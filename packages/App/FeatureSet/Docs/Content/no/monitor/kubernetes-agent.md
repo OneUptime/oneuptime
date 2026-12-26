@@ -342,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **Profilering er slått av som standard:** det koster mer CPU og minne per node enn eBPF-instrumenteringen. Slå det på med `--set profiling.enabled=true`.
 
-Med eBPF-instrumenteringen også slått på (standarden) bærer hver prøve sporet den hører til, så et span har sin egen flammegraf. For det ber chartet OBI om å holde den pågående sporkonteksten tilgjengelig (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), noe som koster instrumenterte apper litt ved hvert asynkrone kontekstbytte. Sett `profiling.obiProcessContext=false` for flammegrafer uten koblingen til spans.
+Med eBPF-instrumenteringen også slått på (slått av som standard) bærer hver prøve sporet den hører til, så et span har sin egen flammegraf. For det ber chartet OBI om å holde den pågående sporkonteksten tilgjengelig (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), noe som koster instrumenterte apper litt ved hvert asynkrone kontekstbytte. Sett `profiling.obiProcessContext=false` for flammegrafer uten koblingen til spans.
 
 Profilering krever **Linux 5.10** eller nyere og en privilegert pod med nodens prosess-ID-er: den kan ikke kjøre på GKE Autopilot eller EKS Fargate, og presetene deres lar den være slått av. På noder som selv er containere, som kind eller k3d, kan den ikke skille prosesser fra hverandre, og nesten ingen prøve knyttes til et span.
 

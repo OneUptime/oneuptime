@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Nee, of een fout"| nomatch["Filter komt niet overeen"]
 ```
 
-Omdat plaatshouders als tekst worden vervangen, wordt `{{responseBody.item}}` de ruwe waarde. Een tekenreeks moet tussen aanhalingstekens staan om een JavaScript-tekenreeks te zijn; een getal of een boolean niet — zie [Regels voor aanhalingstekens](#regels-voor-aanhalingstekens). Expressies draaien op de OneUptime-server, in een geïsoleerde sandbox.
+Een plaatshouder staat voor zijn waarde. Tussen aanhalingstekens wordt hij deel van de tekenreeks; zonder aanhalingstekens is hij de waarde zelf, zoals een getal of een boolean — zie [Regels voor aanhalingstekens](#regels-voor-aanhalingstekens). Expressies draaien op de OneUptime-server, in een geïsoleerde sandbox.
 
 ## Een filter JavaScript-expressie toevoegen
 
@@ -82,7 +82,7 @@ JavaScript-expressies worden aangeboden voor monitoren van het type Website, API
 
 ### Monitoren voor inkomende e-mail
 
-Het filter wordt aangeboden, maar er zijn geen e-mailvelden aan gekoppeld: een expressie kan het onderwerp, de afzender, de body of de ontvanger niet lezen. Gebruik in plaats daarvan de e-mailfiltertypen — zie [Inkomende-e-mail-monitor](/docs/monitor/incoming-email-monitor#beschikbare-filtertypen).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` en `emailHeaders` bevatten de e-mail. De meeste controles hebben geen expressie nodig: gebruik de e-mailfiltertypen — zie [Inkomende-e-mail-monitor](/docs/monitor/incoming-email-monitor#beschikbare-filtertypen).
 
 ## Voorbeelden
 
@@ -131,7 +131,7 @@ Lees voor een databasegezondheidsmonitor één metriek door de reeksnaam met zij
 
 ## Regels voor aanhalingstekens
 
-`{{var}}` wordt vervangen door de waarde, als tekst. Zet een tekenreeks die u vergelijkt tussen aanhalingstekens, zoals in `"{{responseBody.item}}" === "hello"`; laat een getal dat u vergelijkt zonder, zoals in `{{responseStatusCode}} === 200`.
+`{{var}}` wordt vervangen door de waarde. Zet een tekenreeks die u vergelijkt tussen aanhalingstekens, zoals in `"{{responseBody.item}}" === "hello"`; laat een getal dat u vergelijkt zonder, zoals in `{{responseStatusCode}} === 200`.
 
 | Type waarde | Zo schrijft u het | Voorbeeld |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Lees voor een databasegezondheidsmonitor één metriek door de reeksnaam met zij
 Drie dingen om op te letten:
 
 - **Een plaatshouder die alleen tussen aanhalingstekens staat, is altijd waar.** `"{{responseBody.healthy}}"` is de niet-lege tekenreeks `"false"` wanneer het veld `false` is. Vergelijk hem: `"{{responseBody.healthy}}" === "true"`, of laat hem zonder aanhalingstekens: `{{responseBody.healthy}} === true`.
-- **Waarden worden niet ge-escaped.** Een waarde met een dubbel aanhalingsteken of een regeleinde beëindigt de tekenreeks te vroeg, en de expressie mislukt. Gebruik om naar tekst in een HTML-pagina te zoeken in plaats daarvan het filter **Antwoordlichaam**.
+- **Waarden worden ge-escaped.** Een dubbel aanhalingsteken of een regeleinde in een waarde beëindigt de tekenreeks niet te vroeg, dus `"{{responseBody}}".includes("Sign in")` vindt tekst in een hele HTML-pagina. Zonder expressie doet het filter **Antwoordlichaam** hetzelfde.
 - **Een ontbrekend pad blijft zoals het is geschreven.** Heeft de controle zo'n veld niet, dan blijft `{{responseBody.item}}` ongewijzigd in de expressie staan, wat meestal een syntaxisfout is — dus het filter komt niet overeen.
 
 ## Beperkingen
@@ -153,7 +153,7 @@ Een expressie heeft 5 seconden om te draaien. Een expressie die langer duurt, of
 ## Problemen oplossen
 
 :::details De expressie komt nooit overeen
-Controleer eerst de aanhalingstekens: een tekenreeks-plaatshouder zonder aanhalingstekens wordt een los woord, wat een syntaxisfout is, en een fout komt nooit overeen. Controleer daarna of het pad in het resultaat van de controle bestaat — een plaatshouder voor een pad dat er niet is, wordt niet ingevuld.
+Controleer eerst het pad: een plaatshouder voor een pad dat niet in het resultaat van de controle bestaat, wordt niet ingevuld, wat meestal een syntaxisfout is, en een fout komt nooit overeen. Controleer daarna de aanhalingstekens: tussen aanhalingstekens is een getal een tekenreeks, dus `"{{responseStatusCode}}" === 200` komt nooit overeen.
 :::
 
 :::details De expressie komt altijd overeen

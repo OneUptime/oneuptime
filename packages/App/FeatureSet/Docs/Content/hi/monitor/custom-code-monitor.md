@@ -223,7 +223,7 @@ return {
 
 | नाम | यह क्या है |
 | --- | --- |
-| `axios` | Promise पर आधारित HTTP क्लाइंट: `axios(...)` को कॉल करें, या `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` और `create`। अनुरोध और response का आकार सीमित है (हर एक 10 MB), redirects का पालन नहीं होता, और प्रोब का proxy उपयोग नहीं होता। |
+| `axios` | Promise पर आधारित HTTP क्लाइंट: `axios(...)` को कॉल करें, या `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` और `create`। एक रन के सभी अनुरोध मिलाकर 10 MB तक सीमित हैं, और उसके सभी response भी, redirects का पालन नहीं होता, और प्रोब का proxy उपयोग नहीं होता। |
 | `crypto` | `createHash` और `createHmac` (हर हिस्से के साथ `update()` कॉल करें, फिर `digest()`), `randomBytes`, `randomInt` और `randomUUID`। यह Node.js का `crypto` मॉड्यूल नहीं है: इसमें ciphers या signatures नहीं हैं। |
 | `http`, `https` | केवल उनकी `Agent` class, `axios` को देने के लिए — उदाहरण के लिए `httpsAgent: new https.Agent({ rejectUnauthorized: false })`। इनमें `request` या `get` नहीं है। |
 | `console.log` | डीबगिंग के लिए डेटा लॉग करता है। केवल `console.log` मौजूद है; `console.error` और बाकी नहीं। |

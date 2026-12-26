@@ -155,7 +155,7 @@ En undantagsmonitor som skapats i Skapa monitor börjar med regeln för det du v
 | **Ett löst undantag kommer tillbaka** | **Undantag som kom tillbaka**: **Fler än** `0` under **Senaste 10 minuterna** | Skapar ett larm, som löser sig själv |
 | **Undantagen toppar** | **Ovanligt hög** under **Senaste 15 minuterna** | Skapar ett larm, som löser sig själv |
 
-En undantagsmonitor som skapats via API:et eller Terraform utan kriterier börjar med dessa kriterier:
+En undantagsmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två är en början:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |

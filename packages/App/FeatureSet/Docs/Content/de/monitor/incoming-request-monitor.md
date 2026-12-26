@@ -89,7 +89,7 @@ Senden Sie **GET**- oder **POST**-Anfragen an diese URL. HEAD wird angenommen un
 
 ### Einen Anfragetext senden
 
-Wenn Sie Felder im Body ansprechen wollen — `{{requestBody.status}}` in einem Vorfalltitel, einen JSON-Pfad bei der Vorfallgruppierung oder ein Kriterium mit JavaScript-Ausdruck —, senden Sie `Content-Type: application/json`. Davon gehen diese Seiten durchgehend aus. Der Body muss ein JSON-Objekt oder -Array sein: fehlerhaftes JSON oder ein bloßer Wert wie `"error"` wird mit `500` abgelehnt.
+Wenn Sie Felder im Body ansprechen wollen — `{{requestBody.status}}` in einem Vorfalltitel, einen JSON-Pfad bei der Vorfallgruppierung oder ein Kriterium mit JavaScript-Ausdruck —, senden Sie `Content-Type: application/json`. Davon gehen diese Seiten durchgehend aus. Der Body muss ein JSON-Objekt oder -Array sein: fehlerhaftes JSON oder ein bloßer Wert wie `"error"` wird mit `400` abgelehnt.
 
 | Content-Type | Was Kriterien und Vorlagen sehen |
 | --- | --- |
@@ -558,7 +558,7 @@ Header-Namen und -Werte werden als Ganzes verglichen. Geben Sie den vollständig
 Klicken Sie in der Karte **Monitor-Zusammenfassung** in der **Übersicht** des Monitors auf **Abonnement bestätigen**. Sind seitdem neuere Anfragen eingetroffen, öffnen Sie **Überwachungsprotokolle** und klicken Sie in der Zeile der Bestätigung auf **Zusammenfassung anzeigen**. Ist **Anfrageinhalt behalten** ausgeschaltet, behält der Monitor keinen Body und damit auch keinen Link: Schalten Sie es in den **Einstellungen** des Monitors ein, dann wird die letzte Anfrage wieder mit ihrem Link angezeigt.
 :::
 
-:::details Der Absender bekommt 500
+:::details Der Absender bekommt 400
 Die Anfrage sagt `Content-Type: application/json`, ihr Body ist aber kein JSON-Objekt oder -Array. Senden Sie gültiges JSON oder einen anderen Content-Type.
 :::
 

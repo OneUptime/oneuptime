@@ -223,7 +223,7 @@ Tilføj ét filter pr. felt, du vil tjekke; hvert filter kan have sin egen betin
 
 | Navn | Hvad det er |
 | --- | --- |
-| `axios` | En promise-baseret HTTP-klient: kald `axios(...)` eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` og `create`. Størrelsen på anmodninger og svar er begrænset (10 MB hver), omdirigeringer følges ikke, og en sondes proxy bruges ikke. |
+| `axios` | En promise-baseret HTTP-klient: kald `axios(...)` eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` og `create`. Alle anmodninger i én kørsel er tilsammen begrænset til 10 MB, og det samme er alle svarene, omdirigeringer følges ikke, og en sondes proxy bruges ikke. |
 | `crypto` | `createHash` og `createHmac` (kald `update()` med hver del og derefter `digest()`), `randomBytes`, `randomInt` og `randomUUID`. Det er ikke Node.js' `crypto`-modul: der er ingen ciphers eller signaturer. |
 | `http`, `https` | Kun deres klasse `Agent`, til at give videre til `axios` — for eksempel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Der er ingen `request` eller `get`. |
 | `console.log` | Logger data til fejlsøgning. Kun `console.log` findes; `console.error` og de andre gør ikke. |

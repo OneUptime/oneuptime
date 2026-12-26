@@ -119,7 +119,7 @@ Los criterios de un monitor de registros tienen un único **Tipo de filtro**: **
 | **Anómalamente bajo** | por debajo de ese rango |
 | **Anómalo** | fuera de ese rango, en cualquier sentido |
 
-Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia solo abarca los servicios y las gravedades del monitor: sus filtros de texto y de atributos no forman parte de ella. Los minutos sin logs también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron logs, y solo con al menos 20, 10 o 5 logs con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni las primeras líneas de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
+Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia cuenta con todos los filtros del monitor, incluidos los de texto y de atributos. Un monitor con alguno de estos necesita los registros almacenados de más de dos semanas: donde se conservan menos tiempo, el criterio sigue aprendiendo y nunca se dispara. Los minutos sin logs también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron logs, y solo con al menos 20, 10 o 5 logs con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni las primeras líneas de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
 
 Un monitor de registros creado en Crear monitor empieza con la regla de lo que elegiste en **¿Sobre qué debe avisarte este monitor?**:
 
@@ -129,7 +129,7 @@ Un monitor de registros creado en Crear monitor empieza con la regla de lo que e
 | **Aparece un mensaje** | **Más de** `0` en **Últimos 5 minutos** | Crea una alerta, que se resuelve sola |
 | **Los registros dejan de llegar** | **Exactamente** `0` en **Últimos 10 minutos** | Declara un incidente, que se resuelve solo |
 
-Un monitor de registros creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de registros creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ Los criterios se comprueban de arriba abajo y decide la primera coincidencia. Un
 :::
 
 :::details Un criterio de anomalía nunca se dispara
-Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
+Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial, o el monitor filtra por texto o atributo y sus registros no se conservan más de dos semanas. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
 :::
 
 :::details Las alertas de grupo llegan sin valor de grupo

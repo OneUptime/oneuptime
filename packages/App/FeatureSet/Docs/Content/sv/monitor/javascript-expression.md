@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Nej, eller ett fel"| nomatch["Filtret matchar inte"]
 ```
 
-Eftersom platshållarna ersätts som text blir `{{responseBody.item}}` det råa värdet. En sträng måste stå inom citattecken för att vara en JavaScript-sträng; ett tal eller ett booleskt värde ska inte det — se [Regler för citattecken](#regler-för-citattecken). Uttryck körs på OneUptime-servern, i en isolerad sandlåda.
+En platshållare står för sitt värde. Inom citattecken blir den en del av strängen; utan citattecken är den själva värdet, till exempel ett tal eller ett booleskt värde — se [Regler för citattecken](#regler-för-citattecken). Uttryck körs på OneUptime-servern, i en isolerad sandlåda.
 
 ## Lägg till ett filter av typen JavaScript-uttryck
 
@@ -82,7 +82,7 @@ JavaScript-uttryck erbjuds för monitorer av typen Website, API, Inkommande beg�
 
 ### Monitorer för inkommande e-post
 
-Filtret erbjuds, men inga e-postfält är kopplade till det: ett uttryck kan inte läsa ämnet, avsändaren, brödtexten eller mottagaren. Använd i stället e-postfiltertyperna — se [Övervakning av inkommande e-post](/docs/monitor/incoming-email-monitor#tillgängliga-filtertyper).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` och `emailHeaders` innehåller e-postmeddelandet. De flesta kontroller behöver inget uttryck: använd e-postfiltertyperna — se [Övervakning av inkommande e-post](/docs/monitor/incoming-email-monitor#tillgängliga-filtertyper).
 
 ## Exempel
 
@@ -131,7 +131,7 @@ För en monitor för databashälsa läser du ett mätvärde genom att skriva ser
 
 ## Regler för citattecken
 
-`{{var}}` ersätts med värdet, som text. För att jämföra en sträng sätter du den inom citattecken, som i `"{{responseBody.item}}" === "hello"`; för att jämföra ett tal låter du det stå utan, som i `{{responseStatusCode}} === 200`.
+`{{var}}` ersätts med värdet. För att jämföra en sträng sätter du den inom citattecken, som i `"{{responseBody.item}}" === "hello"`; för att jämföra ett tal låter du det stå utan, som i `{{responseStatusCode}} === 200`.
 
 | Värdetyp | Skriv det | Exempel |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ För en monitor för databashälsa läser du ett mätvärde genom att skriva ser
 Tre saker att se upp med:
 
 - **En platshållare inom citattecken är ensam alltid sann.** `"{{responseBody.healthy}}"` är den icke-tomma strängen `"false"` när fältet är `false`. Jämför den: `"{{responseBody.healthy}}" === "true"`, eller låt den stå utan citattecken: `{{responseBody.healthy}} === true`.
-- **Värden escapas inte.** Ett värde som innehåller ett dubbelt citattecken eller en radbrytning avslutar strängen för tidigt, och uttrycket misslyckas. För att leta efter text på en HTML-sida använder du i stället filtret **Svarstext**.
+- **Värden escapas.** Ett dubbelt citattecken eller en radbrytning i ett värde avslutar inte strängen för tidigt, så `"{{responseBody}}".includes("Sign in")` hittar text på en hel HTML-sida. Utan ett uttryck gör filtret **Svarstext** samma sak.
 - **En sökväg som saknas står kvar som den skrevs.** Om kontrollen inte har ett sådant fält står `{{responseBody.item}}` kvar i uttrycket som det är, vilket oftast är ett syntaxfel — så filtret matchar inte.
 
 ## Begränsningar
@@ -153,7 +153,7 @@ Ett uttryck har 5 sekunder på sig att köras. Ett uttryck som tar längre tid, 
 ## Felsökning
 
 :::details Uttrycket matchar aldrig
-Kontrollera citattecknen först: en strängplatshållare utan citattecken blir ett fristående ord, vilket är ett syntaxfel, och ett fel matchar aldrig. Kontrollera sedan att sökvägen finns i kontrollens resultat — en platshållare för en sökväg som inte finns fylls inte i.
+Kontrollera sökvägen först: en platshållare för en sökväg som inte finns i kontrollens resultat fylls inte i, vilket oftast är ett syntaxfel, och ett fel matchar aldrig. Kontrollera sedan citattecknen: inom citattecken är ett tal en sträng, så `"{{responseStatusCode}}" === 200` matchar aldrig.
 :::
 
 :::details Uttrycket matchar alltid

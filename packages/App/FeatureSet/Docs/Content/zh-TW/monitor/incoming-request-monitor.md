@@ -89,7 +89,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 
 ### 傳送請求內文
 
-如果你想參照請求內文中的欄位（事件標題中的 `{{requestBody.status}}`、事件分組中的 JSON 路徑，或 JavaScript 運算式條件），請傳送 `Content-Type: application/json`。本文件通篇都假設使用這種格式。請求內文必須是 JSON 物件或陣列：格式錯誤的 JSON，或像 `"error"` 這樣的單一值，會以 `500` 拒絕。
+如果你想參照請求內文中的欄位（事件標題中的 `{{requestBody.status}}`、事件分組中的 JSON 路徑，或 JavaScript 運算式條件），請傳送 `Content-Type: application/json`。本文件通篇都假設使用這種格式。請求內文必須是 JSON 物件或陣列：格式錯誤的 JSON，或像 `"error"` 這樣的單一值，會以 `400` 拒絕。
 
 | 內容類型 | 條件和範本看到的內容 |
 | --- | --- |
@@ -558,7 +558,7 @@ Event Grid 會驗證這樣的端點：它把驗證碼原樣傳回，或者它的
 在監測器 **概覽** 上的 **監測器摘要** 卡片中點選 **確認訂閱**。如果之後又有新的請求送達，請開啟 **監測日誌**，在該確認請求所在的列上點選 **檢視摘要**。關閉 **保留請求內容** 時，監測器不會保留請求內文，因此也不會保留連結：在監測器的 **設定** 中開啟它，最新的請求就會連同連結再次顯示。
 :::
 
-:::details 傳送端收到 500
+:::details 傳送端收到 400
 請求宣告了 `Content-Type: application/json`，但請求內文不是 JSON 物件或陣列。請傳送有效的 JSON，或改用其他內容類型。
 :::
 

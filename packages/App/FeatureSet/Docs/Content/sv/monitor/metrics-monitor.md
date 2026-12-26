@@ -150,7 +150,7 @@ En summa eller ett antal räknas bara som lågt på en fullständig datapunkt me
 
 En metrikmonitor som skapats i Skapa monitor börjar med en regel på sin första fråga: **Genomsnittet** över **Senaste 5 minuterna**, **Över** det **Värde** du anger, och **Skapa ett larm**.
 
-En ny metrikmonitor som skapats via API:et eller Terraform utan kriterier börjar med två kriterier på sin första fråga, båda med aggregeringen **Minst ett värde**:
+En ny metrikmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två på dess första fråga är en början, båda med aggregeringen **Minst ett värde**:
 
 | Kriterium | Villkor | Effekt |
 | --- | --- | --- |
@@ -247,10 +247,10 @@ Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5
 
 ### Bestäm regeln
 
-I **När det ska larmas** väljer du under **Mätt som** hur varje serie mäts, och sedan ett **Tidsfönster**, ett **Villkor** och ett **Värde**, som för mätvärdesfrågor. Uttrycket utvärderas varje minut i fönstret, så **Varje värde (hela fönstret)** över **Senaste 5 minuterna** kräver att en serie överskrider i fem minuter, som `for: 5m` gör i en larmregel i Prometheus.
+I **När det ska larmas** väljer du under **Mätt som** hur varje serie mäts, och sedan ett **Tidsfönster**, ett **Villkor** och ett **Värde**, som för mätvärdesfrågor. Uttrycket utvärderas varje minut i fönstret, så **Varje värde (hela fönstret)** över **Senaste 5 minuterna** kräver att en serie överskrider i fem minuter, som `for: 5m` gör i en larmregel i Prometheus. Ett fönster på mer än en timme utvärderas i stället 30 till 60 gånger med lika stora mellanrum, ett dygns var 24:e minut: det som händer mellan två av dem syns inte.
 :::
 
-- **En jämförelse i uttrycket** behåller bara de serier den stämmer för: `rate(errors_total[5m]) > 0.1` returnerar serierna över 0.1 och inga andra. Klicka på **Flytta till När det ska larmas** för att göra den till regelns jämförelse, så att diagrammet visar varje serie och regeln bedömer var och en. Så länge jämförelsen står i uttrycket kräver **Varje värde (hela fönstret)** att den stämmer varje minut. En minut då den inte stämmer, fast data finns där, startar väntan på nytt och löser larmet, som i Prometheus, och monitorns logg nämner den minuten. En minut utan data gör ingetdera.
+- **En jämförelse i uttrycket** behåller bara de serier den stämmer för: `rate(errors_total[5m]) > 0.1` returnerar serierna över 0.1 och inga andra. Klicka på **Flytta till När det ska larmas** för att göra den till regelns jämförelse, så att diagrammet visar varje serie och regeln bedömer var och en. Så länge jämförelsen står i uttrycket kräver **Varje värde (hela fönstret)** att den stämmer varje minut som utvärderas. En minut då den inte stämmer, fast data finns där, startar väntan på nytt och löser larmet, som i Prometheus, och monitorns logg nämner den minuten. En minut utan data gör ingetdera.
 - **Varje serie bedöms vid varje kontroll.** En kontroll behåller upp till 60 000 datapunkter, till exempel dem från 1 000 serier över en timme eller från 12 000 över 5 minuter. När uttrycket returnerar fler behåller den först serierna med ett öppet larm eller en öppen incident, sedan de som uppfyller ett kriterium. Bara när redan dessa är för många utelämnas några av dem: inget öppnas eller löses för dem vid den kontrollen, och monitorns logg säger hur många de är. Aggregera då uttrycket med `sum by (...)`, lägg till etikettmatchare eller gör tidsfönstret kortare.
 - **Gränserna för alla PromQL-frågor gäller**, över mätvärdena för de tjänster som monitorn nämner, eller för hela projektet när den inte nämner någon.
 - **Dess diagram ritar uttrycket.** Kortet överst på monitorns sida **Översikt** ritar varje serie som uttrycket returnerar, och en incident eller ett larm som den öppnar ritar den enda serie som öppnade det, med kriteriets värde som en linje och sidan som larmar skuggad. De läser uttrycket som du får läsa det, med samma gränser som sidan [PromQL](/docs/telemetry/promql).

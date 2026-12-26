@@ -202,7 +202,7 @@ A monitor that has never received an email counts its creation time as the last 
 | --------------------- | ------------------------------------- |
 | **Evaluates To True** | The expression returns a truthy value |
 
-The expression runs in a sandbox with no email fields bound to it, so it cannot read the subject, sender, body, or recipient of the message that triggered the check. Use the **Email Subject**, **Email From Address**, **Email Body**, and **Email To Address** filter types to match on email content.
+The expression can read the email that triggered the check: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` and `{{emailHeaders}}` are filled in. To match on one of them alone, the **Email Subject**, **Email From Address**, **Email Body**, and **Email To Address** filter types need no expression.
 
 ## Example Configurations
 
