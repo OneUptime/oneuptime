@@ -71,12 +71,16 @@ pub(super) fn is_index_key(key: &str) -> bool {
 /// An object's entries in JavaScript's order; a key written twice keeps its
 /// first place and its last value, as `JSON.parse` keeps it.
 pub(super) fn object(entries: Vec<(String, Json)>) -> Json {
-    let (mut indexes, rest): (Vec<_>, Vec<_>) = each_key_once(entries)
-        .into_iter()
-        .partition(|(key, _)| is_index_key(key));
-    indexes.sort_by_key(|(key, _)| key.parse::<u64>().unwrap_or(u64::MAX));
-    indexes.extend(rest);
-    Json::Object(indexes)
+    let mut entries = each_key_once(entries);
+    if entries.iter().any(|(key, _)| is_index_key(key)) {
+        let (mut indexes, rest): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|(key, _)| is_index_key(key));
+        indexes.sort_by_key(|(key, _)| key.parse::<u64>().unwrap_or(u64::MAX));
+        indexes.extend(rest);
+        entries = indexes;
+    }
+    entries.shrink_to_fit();
+    Json::Object(entries)
 }
 
 impl From<&Value> for Json {
@@ -135,6 +139,8 @@ impl<'de> Visitor<'de> for JsonVisitor {
         while let Some(item) = seq.next_element::<Json>()? {
             items.push(item);
         }
+        // It keeps no room for more of them.
+        items.shrink_to_fit();
         Ok(Json::Array(items))
     }
 
@@ -168,11 +174,23 @@ impl Serialize for Json {
     }
 }
 
+/// The longest body that is read as JSON: what a probe reads of an answer. A longer one stays the
+/// text it is.
+pub const MAX_JSON_BODY_BYTES: usize = 5 * 1024 * 1024;
+
 impl Json {
     /// `JSON.parse(text)`, keeping an object's keys in JavaScript's order;
     /// `None` where `JSON.parse` throws.
     pub fn parse(text: &str) -> Option<Json> {
         serde_json::from_str(text).ok()
+    }
+
+    /// The JSON in the body of an answer; the body as it is where there is none.
+    pub fn of_body(body: &str) -> Json {
+        Some(body)
+            .filter(|body| body.len() <= MAX_JSON_BODY_BYTES)
+            .and_then(Json::parse)
+            .unwrap_or_else(|| Json::String(body.to_string()))
     }
 
     /// Whether there is room for it as [`write_text`] writes it, which then is taken.
@@ -824,12 +842,14 @@ pub(super) fn neutralize_json_value(value: &Json) -> Json {
         Json::Array(items) => Json::Array(items.iter().map(neutralize_json_value).collect()),
         Json::Object(entries) => {
             let mut names = HashSet::with_capacity(entries.len());
-            let kept = entries.iter().filter_map(|(key, value)| {
+            let mut kept = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
                 let name = neutralize_reported_value(key);
-                let is_new = names.insert(name.clone());
-                is_new.then(|| (name, neutralize_json_value(value)))
-            });
-            Json::Object(kept.collect())
+                if names.insert(name.clone()) {
+                    kept.push((name, neutralize_json_value(value)));
+                }
+            }
+            Json::Object(kept)
         }
         other => other.clone(),
     }
@@ -838,13 +858,14 @@ pub(super) fn neutralize_json_value(value: &Json) -> Json {
 /// Builds the Markdown-neutralized storage map (`MonitorTemplateUtil.buildMarkdownStorageMap`):
 /// trusted Markdown keys (`seriesResourceBlock`, `seriesDebugCommands`, `monitorDescription`)
 /// are preserved as-is, and all other reported values are recursively neutralized with
-/// [`neutralize_reported_value`].
-pub fn markdown_storage_map(map: &Json) -> Json {
+/// [`neutralize_reported_value`]. It has only what `template` names, so that no value is copied
+/// for nothing.
+pub fn markdown_storage_map(map: &Json, template: &str) -> Json {
     let Json::Object(entries) = map else {
         return neutralize_json_value(map);
     };
     let mut out = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
+    for (key, value) in entries.iter().filter(|(key, _)| template.contains(key)) {
         if MARKDOWN_KEYS.contains(&key.as_str()) {
             out.push((key.clone(), value.clone()));
         } else {
@@ -869,7 +890,7 @@ pub fn render_markdown(template: Option<&str>, map: &Json) -> Rendered {
             as_written: false,
         };
     }
-    let md_map = markdown_storage_map(map);
+    let md_map = markdown_storage_map(map, template);
     Rendered {
         text: process(Some(template), &md_map),
         as_written: false,

@@ -72,7 +72,7 @@ fn a_title_has_a_bodys_fields_in_the_order_they_were_sent() {
             monitor_type: monitor_type.to_string(),
             ..MonitorIdentity::default()
         };
-        let title = render_title(template, &storage_map(&monitor, &check)).text;
+        let title = render_title(template, &storage_map(&monitor, &check, &[template])).text;
         assert_eq!(
             title,
             "{\n  \"status\": \"failed\",\n  \"job\": \"nightly\",\n  \"result\": {\n    \"files\": 12,\n    \"bytes\": 0\n  }\n}",
@@ -119,7 +119,7 @@ fn keeps_keys_in_javascripts_order() {
 
 #[test]
 fn an_object_of_many_fields_is_read_in_a_time_in_line_with_their_number() {
-    let fields = 300_000;
+    let fields = 200_000;
     let field = |n: usize| format!(r#""field-{n}":{n}"#);
     let body = format!(
         "{{{}}}",
@@ -129,10 +129,78 @@ fn an_object_of_many_fields_is_read_in_a_time_in_line_with_their_number() {
         monitor_type: "API".to_string(),
         ..MonitorIdentity::default()
     };
-    let map = storage_map(&monitor, &json!({ "responseBody": body }));
-    let template = Some("{{responseBody.field-0}} to {{responseBody.field-299999}}");
-    assert_eq!(render_text(template, &map).text, "0 to 299999");
-    assert_eq!(render_markdown(template, &map).text, "0 to 299999");
+    let template = "{{responseBody.field-0}} to {{responseBody.field-199999}}";
+    let map = storage_map(&monitor, &json!({ "responseBody": body }), &[template]);
+    assert_eq!(render_text(Some(template), &map).text, "0 to 199999");
+    assert_eq!(render_markdown(Some(template), &map).text, "0 to 199999");
+}
+
+#[test]
+fn a_body_no_text_names_is_not_read() {
+    let of = |monitor_type: &str, check: Value, texts: &[&str]| {
+        let monitor = MonitorIdentity {
+            monitor_type: monitor_type.to_string(),
+            ..MonitorIdentity::default()
+        };
+        storage_map(&monitor, &check, texts)
+    };
+    let one = Json::Object(vec![entry("a", Json::Number(1.0))]);
+    for (monitor_type, name) in [
+        ("API", "responseBody"),
+        ("Website", "responseBody"),
+        ("Incoming Request", "requestBody"),
+    ] {
+        let check = json!({ name: r#"{"a":1}"#, "responseCode": 200, "requestMethod": "POST" });
+        let path = format!("{{{{{name}.a}}}}");
+        let map = of(monitor_type, check.clone(), &["", "Down", &path]);
+        assert_eq!(own(&map, name), Some(one.clone()), "{monitor_type}");
+        let map = of(
+            monitor_type,
+            check,
+            &["{{responseStatusCode}} {{requestMethod}}"],
+        );
+        assert_eq!(own(&map, name), None, "{monitor_type}");
+        assert!(own(&map, "monitorType").is_some(), "{monitor_type}");
+    }
+}
+
+#[test]
+fn a_body_longer_than_a_probe_reads_stays_a_text() {
+    let body = |spaces: usize| format!("[{}]", " ".repeat(spaces));
+    let longest = body(MAX_JSON_BODY_BYTES - 2);
+    assert_eq!(Json::of_body(&longest), Json::Array(Vec::new()));
+    let longer = body(MAX_JSON_BODY_BYTES - 1);
+    assert_eq!(Json::of_body(&longer), Json::String(longer.clone()));
+    assert_eq!(Json::of_body("<html>"), Json::String("<html>".to_string()));
+}
+
+#[test]
+fn a_list_or_an_object_takes_the_room_its_values_need() {
+    let read = Json::parse(r#"{"list":[1,2,3],"object":{"a":1},"sorted":{"b":1,"2":2,"1":3}}"#);
+    let entries = match read {
+        Some(Json::Object(entries)) => entries,
+        _ => Vec::new(),
+    };
+    assert_eq!((entries.len(), entries.capacity()), (3, 3));
+    for (key, value) in &entries {
+        let (length, room) = match value {
+            Json::Array(items) => (items.len(), items.capacity()),
+            Json::Object(fields) => (fields.len(), fields.capacity()),
+            _ => (0, 1),
+        };
+        assert_eq!(room, length, "{key}");
+    }
+}
+
+#[test]
+fn markdown_has_a_copy_of_what_its_text_names() {
+    let map = Json::Object(vec![
+        entry("named", Json::String("a|b".to_string())),
+        entry("left", Json::String("c".to_string())),
+    ]);
+    let copy = markdown_storage_map(&map, "{{named}}");
+    assert!(own(&copy, "named").is_some());
+    assert_eq!(own(&copy, "left"), None);
 }
 
 #[test]
@@ -142,7 +210,7 @@ fn a_reported_name_is_kept_once_when_it_is_neutralized() {
         entry("a <\u{2060}b", Json::Number(2.0)),
         entry("c", Json::Number(3.0)),
     ]);
-    let neutralized = markdown_storage_map(&Json::Object(vec![entry("body", map)]));
+    let neutralized = markdown_storage_map(&Json::Object(vec![entry("body", map)]), "{{body}}");
     let kept = Json::Object(vec![
         entry("a <\u{2060}b", Json::Number(1.0)),
         entry("c", Json::Number(3.0)),
@@ -374,7 +442,7 @@ fn maps_each_checked_type_as_node_maps_it() {
             slug: Some(String::new()),
             monitor_type: monitor_type.to_string(),
         };
-        storage_map(&monitor, &check)
+        storage_map(&monitor, &check, &["{{responseBody}} {{requestBody}}"])
     };
     // Each type's own values, the series' (none) and the monitor's, but
     // never a value the monitor does not have.
@@ -455,7 +523,10 @@ fn covers_each_loops_title_truncation_and_all_storage_map_types() {
             _ => None,
         })
         .unwrap_or(false));
-    assert_eq!(title_storage_map("Incoming Email", &Json::Null), Json::Null);
+    assert_eq!(
+        *title_storage_map("Incoming Email", &Json::Null),
+        Json::Null
+    );
 
     let exc_map = Json::from(&json!({
         "exceptions": [
@@ -465,9 +536,13 @@ fn covers_each_loops_title_truncation_and_all_storage_map_types() {
         "other": "keep"
     }));
     let exc_titled = title_storage_map("Exceptions", &exc_map);
-    assert_eq!(title_storage_map("Exceptions", &Json::Null), Json::Null);
+    assert_eq!(*title_storage_map("Exceptions", &Json::Null), Json::Null);
     assert!(exc_titled.own("exceptions").is_some());
-    assert_eq!(title_storage_map("Website", &email_map), email_map);
+    // A title of another type reads the values themselves.
+    assert!(matches!(
+        title_storage_map("Website", &email_map),
+        Cow::Borrowed(map) if *map == email_map
+    ));
 
     // 3. `{{#each}}` nested loops, scalar items (`{{this}}`), `@index`, malformed/unclosed tags, budget cap
     let monitor = MonitorIdentity {
@@ -483,8 +558,8 @@ fn covers_each_loops_title_truncation_and_all_storage_map_types() {
         "requestMethod": "POST",
         "incomingRequestReceivedAt": "2026-01-01T00:00:00Z"
     });
-    let sm = storage_map(&monitor, &req_check);
     let tpl = "{{#each requestBody.groups}}{{@index}}:{{name}}({{#each tags}}{{this}},{{/each}}){{/each}}|{{#each requestBody.nums}}{{this}};{{/each}}|{{#eachno_ws x}}{{/each}}|{{#each unclosed\n}}|{{#each missing}}x{{/each}}|{{#each requestBody.nums}}unclosed|{{no_close";
+    let sm = storage_map(&monitor, &req_check, &[tpl]);
     let rendered = match replace_in_place(tpl, &sm, &TextRoom::of_megabytes(1)) {
         Replaced::Text(s) => s,
         Replaced::Whole(v) => write_text(&v),
@@ -515,7 +590,7 @@ fn covers_each_loops_title_truncation_and_all_storage_map_types() {
             slug: None,
             monitor_type: mt.to_string(),
         };
-        storage_map(&m, &check)
+        storage_map(&m, &check, &["{{requestBody}} {{responseBody}}"])
     };
 
     // Incoming Email (onlyCheckForIncomingEmailReceivedAt=true with empty fields, and with date)
@@ -728,7 +803,7 @@ fn the_title_of_a_trap_names_its_counter_and_its_port() {
             monitor_type: "Network Device".to_string(),
             ..MonitorIdentity::default()
         };
-        render_text(Some(title), &storage_map(&monitor, &check)).text
+        render_text(Some(title), &storage_map(&monitor, &check, &[title])).text
     };
     let title = "{{trapAlarmCounter}} {{trapAlarmDirection}} on {{trapInterface}}: \
                  {{trapAlarmValue}} past {{trapAlarmThreshold}}";

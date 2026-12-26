@@ -14,7 +14,7 @@
 //!   (`to_stored_check`).
 
 use crate::json::{js_number_text, object_id};
-use crate::record_text::REQUEST_BODY_TEXT;
+use crate::record_text::{Json, REQUEST_BODY_TEXT};
 use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
 use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_string, REDACTED};
 use percent_encoding::percent_decode_str;
@@ -274,6 +274,60 @@ fn redact_json_depth(value: &Value, depth: usize) -> Value {
             }
             Value::Object(out)
         }
+    }
+}
+
+/// [`redact_json`] of the beginning of `value`: as much of it as a text of `characters` can show.
+pub fn redact_beginning(value: &Json, characters: usize) -> Json {
+    redact_beginning_depth(value, 0, &mut characters.saturating_add(1))
+}
+
+/// `left` is how many characters are still missing. Every value has one at least, so what comes
+/// after the last of them is not read.
+fn redact_beginning_depth(value: &Json, depth: usize, left: &mut usize) -> Json {
+    *left = left.saturating_sub(1);
+    if depth > MAX_DEPTH {
+        return Json::Null;
+    }
+    match value {
+        Json::Array(items) => {
+            let mut shown = Vec::new();
+            for item in items {
+                if *left == 0 {
+                    break;
+                }
+                shown.push(redact_beginning_depth(item, depth + 1, left));
+            }
+            Json::Array(shown)
+        }
+        Json::Object(entries) => {
+            let mut shown = Vec::new();
+            for (key, child) in entries {
+                if *left == 0 {
+                    break;
+                }
+                let child = if is_sensitive_name(key, Some(&scalar(child))) {
+                    *left -= 1;
+                    Json::String(REDACTED.to_string())
+                } else {
+                    redact_beginning_depth(child, depth + 1, left)
+                };
+                shown.push((key.clone(), child));
+            }
+            Json::Object(shown)
+        }
+        Json::String(text) => Json::String(redact_urls_in_text(&redact_text(text))),
+        Json::Null | Json::Bool(_) | Json::Number(_) => value.clone(),
+    }
+}
+
+/// `value` as a name is judged with it: what a list or an object holds does not matter.
+fn scalar(value: &Json) -> Value {
+    match value {
+        Json::Bool(flag) => Value::Bool(*flag),
+        Json::Number(number) => Value::from(*number),
+        Json::String(text) => Value::String(text.clone()),
+        Json::Null | Json::Array(_) | Json::Object(_) => Value::Null,
     }
 }
 
@@ -1097,6 +1151,35 @@ fn to_text(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_beginning_of_a_value_is_redacted_as_the_whole_is() {
+        let deep = "[".repeat(40) + &"]".repeat(40);
+        for body in [
+            r#"{"b":[1,2.5,null,true,"x"],"a":{},"password":["p"],"mail":"ann@shop.example","z":[]}"#,
+            r#"[{"token":"t"},{"code":123456},{"url":"https://u:p@shop.example/?key=k"},[],"",0]"#,
+            r#""ann@shop.example""#,
+            "7",
+            &deep,
+        ] {
+            let value = Json::parse(body).unwrap_or(Json::Null);
+            let whole = redact_beginning(&value, usize::MAX);
+            let as_values = |json: &Json| serde_json::to_value(json).unwrap_or_default();
+            assert_eq!(as_values(&whole), redact_json(&as_values(&value)), "{body}");
+            let text = |json: &Json| serde_json::to_string(json).unwrap_or_default();
+            let whole = text(&whole);
+            for characters in 0..whole.len() + 2 {
+                let beginning = text(&redact_beginning(&value, characters));
+                assert!(
+                    beginning == whole
+                        || (beginning.len() > characters
+                            && beginning.as_bytes()[..characters]
+                                == whole.as_bytes()[..characters]),
+                    "{characters} of {whole}: {beginning}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn selective_url_redaction_keeps_safe_params_and_masks_secret_ones() {
