@@ -1,11 +1,31 @@
 //! What the words of a test page ([`crate::page_words::test_page`]) tell: the severity it stands
-//! in for, and who sent it.
+//! in for, and who sent it. A test that does not say what it stands in for is not sent.
 
 use super::{LiveNotificationDispatcher, LoadedPageRow, PageContent};
 use crate::page_words::test_page::{SentBy, TestPageWords};
+use crate::paging_feed::text::STEP_ERROR;
 use ou_i18n::ServerTranslator;
+use ou_notifications::rules::UserOnCallPageStatus;
 use ou_workers::executors::owner_notifications::load_user_language;
 use sqlx::Row;
+
+/// What the log says of a test that does not say what it stands in for: which of the person's
+/// rules it would try is not known.
+pub(crate) const UNREADABLE_TEST_MESSAGE: &str =
+    "This test page does not say which kind of page and severity it tests, so nothing was sent.";
+
+impl LoadedPageRow {
+    /// Whether it is a test that does not say which kind of page, and which severity, it stands in
+    /// for.
+    pub(super) fn lacks_what_it_tests(&self) -> bool {
+        let kind = self.test_page_record_kind.as_deref().unwrap_or_default();
+        let is_of_a_kind = ["Incident", "Alert"]
+            .iter()
+            .any(|known| kind.eq_ignore_ascii_case(known));
+        let says_what = is_of_a_kind && self.test_page_severity_id.is_some();
+        self.is_test_page && self.trigger_type().is_none() && !says_what
+    }
+}
 
 /// What all messages of a test page tell, read once for them.
 #[derive(Debug, Clone)]
@@ -50,6 +70,17 @@ impl TestPageFacts {
 }
 
 impl LiveNotificationDispatcher {
+    /// Ends `page`, a test that does not say what it stands in for, and says so in the log.
+    pub(super) async fn note_unreadable_test(
+        &self,
+        page: &LoadedPageRow,
+    ) -> Result<(), sqlx::Error> {
+        let line = (STEP_ERROR, UNREADABLE_TEST_MESSAGE);
+        let status = UserOnCallPageStatus::Error;
+        self.note_page(page, status, UNREADABLE_TEST_MESSAGE, line)
+            .await
+    }
+
     /// None for a page that is no test. A test goes out in plainer words when something it tells
     /// cannot be read.
     pub(super) async fn read_test_page_facts(&self, page: &LoadedPageRow) -> Option<TestPageFacts> {

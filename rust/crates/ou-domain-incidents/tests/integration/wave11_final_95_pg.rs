@@ -817,12 +817,13 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
     let tl_test_ps = Uuid::new_v4();
     let uocl_test_ps = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "testPageRecordKind", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, 'Executing', 'test page', 'Incident Created', 'Incident', 'System', NOW(), NOW())"#,
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "testPageRecordKind", "testPageSeverityId", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Executing', 'test page', 'Incident Created', 'Incident', $4, 'System', NOW(), NOW())"#,
     )
     .bind(run_test_ps)
     .bind(s.project_id)
     .bind(policy_id)
+    .bind(s.inc_sev)
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -875,12 +876,13 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
     let tl_ss = Uuid::new_v4();
     let uocl_ss = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "testPageRecordKind", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, 'Executing', 'test page 2', 'Incident Created', 'Incident', 'System', NOW(), NOW())"#,
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "testPageRecordKind", "testPageSeverityId", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Executing', 'test page 2', 'Incident Created', 'Incident', $4, 'System', NOW(), NOW())"#,
     )
     .bind(run_ss)
     .bind(s.project_id)
     .bind(policy_id)
+    .bind(s.inc_sev)
     .execute(&pool)
     .await?;
     sqlx::query(

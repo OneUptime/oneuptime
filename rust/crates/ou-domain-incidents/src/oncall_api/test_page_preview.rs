@@ -4,6 +4,7 @@
 //! policy it tests.
 
 use super::test_page::assert_target_is_project_member;
+use super::test_page::request::{person_sent, policy_sent, TestedPage};
 use super::*;
 use crate::readiness::is_channel_on;
 use crate::state::{EscalationRuleRecord, TestPagePreviewRuleMethod, TestPageUserPagingRules};
@@ -19,19 +20,6 @@ const ANSWER_WINDOW_MINUTES: i64 = 15;
 
 /// The longest a test waits between two levels (`ON_CALL_TEST_PAGE_ESCALATION_WAIT_IN_MINUTES`).
 const LONGEST_WAIT_MINUTES: i64 = 2;
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TestPagePreviewRequest {
-    #[serde(default, alias = "policyId")]
-    on_call_duty_policy_id: Option<String>,
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    record_kind: Option<String>,
-    #[serde(default)]
-    severity_id: Option<String>,
-}
 
 /// What the preview of one test is read with.
 pub(super) struct TestPreview<'a> {
@@ -562,49 +550,42 @@ fn method_warnings(
 pub(super) async fn test_page_preview(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<TestPagePreviewRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
-    let severity_id = validate_test_page_severity(
-        &state,
-        &project_id,
-        record_kind,
-        body.severity_id.as_deref(),
-    )
-    .await?;
-    let test = TestPreview::read(
-        &state,
-        &project_id,
-        &caller_id,
-        record_kind,
-        severity_id.as_deref(),
-    )
-    .await?;
-
-    if let Some(policy_id) = body.on_call_duty_policy_id.as_deref() {
-        let policy_id = parse_uuid(policy_id, "Invalid policy ID.")?;
-        let policy = policy_to_test(
-            &state,
-            &props,
-            &project_id,
-            &policy_id,
-            TEST_POLICY_NOT_ALLOWED,
-        )
-        .await?;
-        return Ok(json_no_cache(&test.policy(&policy).await?.shown));
-    }
-
-    let user_id = match body.user_id.as_deref() {
-        Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
-        None => caller_id.clone(),
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let policy = match policy_sent(&body)? {
+        Some(id) => {
+            let refusal = TEST_POLICY_NOT_ALLOWED;
+            Some(policy_to_test(&state, &props, &project_id, &id, refusal).await?)
+        }
+        None => None,
     };
+    let named = if policy.is_some() {
+        None
+    } else {
+        person_sent(&body)?
+    };
+    let user_id = named.unwrap_or_else(|| caller_id.clone());
     let is_self = user_id.eq_ignore_ascii_case(&caller_id);
     if !is_self {
         assert_may_act_on_member(&props, &project_id)?;
     }
+    let tested = TestedPage::read(&state, &project_id, &body).await?;
+    let test = TestPreview::read(
+        &state,
+        &project_id,
+        &caller_id,
+        tested.record_kind,
+        Some(tested.severity_id.as_str()),
+    )
+    .await?;
+    if let Some(policy) = policy {
+        return Ok(json_no_cache(&test.policy(&policy).await?.shown));
+    }
+
     assert_target_is_project_member(&state, &project_id, &user_id).await?;
     let person = test.person(&user_id).await?;
     Ok(json_no_cache(&json!({

@@ -529,6 +529,29 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
     Ok(())
 }
 
+/// Whoever may not do it hears that, and not what their request lacks.
+async fn who_may_ask_comes_before_what_a_request_lacks() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    let of_third = json!({ "userId": THIRD });
+    let of_a_policy = json!({ "policyId": POLICY });
+    let nothing = json!({});
+    for (uri, who, body, says) in [
+        ("/on-call-test-page/preview", Who::Member, &of_third, NOT_AUTHORIZED),
+        ("/on-call-test-page/page-person", Who::Member, &of_third, NOT_AUTHORIZED),
+        ("/on-call-test-page/preview", Who::Viewer, &of_a_policy, TEST_POLICY_NOT_ALLOWED),
+        ("/on-call-test-page/page-policy", Who::Viewer, &of_a_policy, TEST_POLICY_NOT_ALLOWED),
+        ("/on-call-readiness/send-setup-reminder", Who::Member, &nothing, NOT_AUTHORIZED),
+        ("/paging-ladder/apply", Who::Member, &of_third, "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules."),
+        ("/paging-ladder/apply-default", Who::Member, &nothing, "Only a Project Admin, or someone who may edit members' notification rules, can apply the project's default ladder to members."),
+    ] {
+        let (status, answer) = w.send(Method::POST, uri, who, Some(body.clone())).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
+        assert_eq!(message_of(&answer), says, "{uri}");
+    }
+    Ok(())
+}
+
 async fn a_ladder_and_a_holiday_calendar_ask_who_may_change_them() -> TestResult {
     let w = world().await?;
     for person in [THIRD, MEMBER] {
@@ -907,6 +930,7 @@ ou_domain_incidents::twin_tests!(
     a_read_only_credential_is_refused_on_page_writes_and_setup_reminders,
     time_logs_and_schedule_layers_ask_their_tables_permissions,
     a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project,
+    who_may_ask_comes_before_what_a_request_lacks,
     a_ladder_and_a_holiday_calendar_ask_who_may_change_them,
     pages_and_lines_are_stored_in_nodes_words,
     a_pager_that_says_why_a_page_did_not_go_out_is_left_to_say_it,

@@ -1053,7 +1053,7 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&body),
-        "Paging ladder must include at least one step."
+        "A ladder needs at least one step. Add a way to reach you, then save."
     );
     Ok(())
 }

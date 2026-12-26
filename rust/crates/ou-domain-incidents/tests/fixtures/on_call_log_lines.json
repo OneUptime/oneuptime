@@ -147,6 +147,7 @@
     "Scheduled.",
     "Sending notification to user.",
     "Test page: every rule for this severity ran at once.",
+    "This test page does not say which kind of page and severity it tests, so nothing was sent.",
     "OneUptime tried 10 times in 36 minutes to send this page's notifications, and every try failed, so it stopped. The last try failed with: the database could not be read or written.",
     "No notification rule configured for Critical; notified via fallback (Email, WhatsApp).",
     "No notification rules found for this user. User should add the rules in User Settings > How to Reach Me.",
