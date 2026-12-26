@@ -1170,22 +1170,9 @@ impl RecordHooks {
                 )
                 .await;
                 if let Ok(scheduled) = &scheduled {
-                    remember_created_record_runs_page_start(
-                        self.cache.as_deref(),
-                        created,
-                        &scheduled.immediate_execution_log_ids,
-                    )
-                    .await;
-                    let (kind, did) = (TriggeredRecordKind::Incident, &scheduled.rules_did);
-                    let record = (proj_uuid, rec_uuid);
-                    tell_on_call_rules(pool, ctx.service, kind, record, did).await;
-                    tell_runs_created(
-                        run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
-                        &scheduled.execution_log_ids,
-                    )
-                    .await;
-                    self.run_starter
-                        .start_in_background(scheduled.immediate_execution_log_ids.clone());
+                    let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                    let incident = (TriggeredRecordKind::Incident, proj_uuid, rec_uuid);
+                    start_runs(feed, &self.run_starter, incident, created, scheduled).await;
                 }
                 or_logged(
                     scheduled.map(|_| ()),
@@ -1212,15 +1199,16 @@ impl RecordHooks {
                         episode_id,
                         rule_id,
                         ..
-                    }) = outcome
+                    }) = &outcome
                     {
                         episode_roles::give_grouping_rule_roles(
-                            ctx,
-                            project_id,
-                            &episode_id,
-                            &rule_id,
+                            ctx, project_id, episode_id, rule_id,
                         )
                         .await;
+                    }
+                    if outcome.is_some_and(|outcome| may_have_reopened(&outcome, is_resumed)) {
+                        self.page_reopened_episode(ctx, pool, (proj_uuid, rec_uuid), created)
+                            .await;
                     }
                 }
             }
@@ -1237,7 +1225,12 @@ impl RecordHooks {
                     )
                     .await;
                     match grouped {
-                        Ok((_, suppress)) => suppress,
+                        Ok((outcome, suppress)) => {
+                            let alert = (proj_uuid, rec_uuid);
+                            let is_paged = !may_have_reopened(&outcome, is_resumed)
+                                || self.page_reopened_episode(ctx, pool, alert, created).await;
+                            suppress && is_paged
+                        }
                         Err(err) => {
                             tracing::error!(
                                 "Episode grouping failed in AlertService.onCreateSuccess: {err}"
@@ -1291,22 +1284,9 @@ impl RecordHooks {
                     )
                     .await;
                     if let Ok(scheduled) = &scheduled {
-                        remember_created_record_runs_page_start(
-                            self.cache.as_deref(),
-                            created,
-                            &scheduled.immediate_execution_log_ids,
-                        )
-                        .await;
-                        let (kind, did) = (TriggeredRecordKind::Alert, &scheduled.rules_did);
-                        let record = (proj_uuid, rec_uuid);
-                        tell_on_call_rules(pool, ctx.service, kind, record, did).await;
-                        tell_runs_created(
-                            run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
-                            &scheduled.execution_log_ids,
-                        )
-                        .await;
-                        self.run_starter
-                            .start_in_background(scheduled.immediate_execution_log_ids.clone());
+                        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                        let alert = (TriggeredRecordKind::Alert, proj_uuid, rec_uuid);
+                        start_runs(feed, &self.run_starter, alert, created, scheduled).await;
                     }
                     or_logged(
                         scheduled.map(|_| ()),
@@ -1317,6 +1297,50 @@ impl RecordHooks {
             }
         }
         is_quiet
+    }
+
+    /// Runs the on-call policies again of the episode that a grouping rule opened again for the new
+    /// `record`, if it did. Says whether the episode pages all of them: where one could not be
+    /// started, an alert does not leave its pages to the episode. The record's follow-up job starts
+    /// those that are left.
+    async fn page_reopened_episode(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        record: (Uuid, Uuid),
+        created: &PgRow,
+    ) -> bool {
+        let kind = match self.record {
+            Record::Incident => TriggeredRecordKind::Incident,
+            Record::Alert => TriggeredRecordKind::Alert,
+        };
+        let (project_id, record_id) = record;
+        match schedule_on_call_policies_of_reopened_episode(pool, kind, record).await {
+            Ok(Some(episode)) => {
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                let reopened = (episode.kind, project_id, episode.id);
+                start_runs(
+                    feed,
+                    &self.run_starter,
+                    reopened,
+                    created,
+                    &episode.scheduled,
+                )
+                .await;
+                episode.scheduled.not_started == 0
+            }
+            Ok(None) => true,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %record_id,
+                    %error,
+                    "the on-call policies of the episode that a grouping rule opened again for a \
+                     new record did not start"
+                );
+                false
+            }
+        }
     }
 
     /// The rules that act on a record once its owners are known: those that declare an incident
@@ -1419,6 +1443,12 @@ impl AiBegun {
             is_decided: decision.is_some(),
         })
     }
+}
+
+/// Whether a grouping rule may have opened an episode again for the record it grouped: for one whose
+/// create goes on after its server stopped, that server may have.
+fn may_have_reopened(outcome: &GroupingOutcome, is_resumed: bool) -> bool {
+    is_resumed || matches!(outcome, GroupingOutcome::ReopenedEpisode { .. })
 }
 
 /// The person a create makes an owner of the record once it returns, if any.

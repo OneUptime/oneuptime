@@ -313,29 +313,33 @@ pub async fn group_record_in_postgres_with_grouping_options(
             .find(|s| s.is_created_state)
             .and_then(|s| Uuid::parse_str(&s.id).ok());
         // Already in it, the record reopens nothing (`addIncidentToEpisode` refused).
-        if let (Some(created_state_id), false) = (created_state_id, added.is_empty()) {
-            reopen_episode(
-                service,
-                pool,
-                meta,
-                project_id,
-                ep_id,
-                created_state_id,
-                !flapping.is_flapping,
-            )
-            .await;
-        }
+        let is_open = match created_state_id {
+            Some(created_state_id) if !added.is_empty() => {
+                reopen_episode(
+                    service,
+                    pool,
+                    meta,
+                    project_id,
+                    ep_id,
+                    created_state_id,
+                    !flapping.is_flapping,
+                )
+                .await
+            }
+            _ => false,
+        };
         locks.release().await;
         announce_members(service, pool, meta, project_id, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
-        let suppress = rule.suppress_alert_notifications && !added.is_empty();
+        // An alert whose episode could not be reopened notifies people itself: the episode is
+        // resolved, and nobody hears of it.
         return Ok((
             GroupingOutcome::ReopenedEpisode {
                 episode_id: ep_id.to_string(),
                 rule_id: rule.id.to_string(),
                 is_flapping: flapping.is_flapping,
             },
-            suppress,
+            rule.suppress_alert_notifications && is_open,
         ));
     }
 
@@ -507,6 +511,7 @@ async fn finish_grouping(
     .map_err(pg_err("grouping"))?;
 
     let (episode_id, rule_id) = (ep_id.to_string(), rule_id.to_string());
+    let mut is_left_resolved = false;
     let outcome = if is_opened_with_it {
         GroupingOutcome::CreatedEpisode {
             episode_id,
@@ -523,7 +528,7 @@ async fn finish_grouping(
             .and_then(|state| Uuid::parse_str(&state.id).ok());
         match created_state_id {
             Some(created_state_id) if is_resolved && was_resolved_before => {
-                reopen_episode(
+                is_left_resolved = !reopen_episode(
                     service,
                     pool,
                     meta,
@@ -545,8 +550,9 @@ async fn finish_grouping(
             },
         }
     };
-    let suppress =
-        meta.kind == EpisodeKind::Alert && is_paged_by_episode(pool, project_id, record_id).await?;
+    let suppress = meta.kind == EpisodeKind::Alert
+        && !is_left_resolved
+        && is_paged_by_episode(pool, project_id, record_id).await?;
     Ok(Some((outcome, suppress)))
 }
 

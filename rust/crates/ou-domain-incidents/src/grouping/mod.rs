@@ -1100,8 +1100,8 @@ pub use pg_grouping::{
     group_record_in_postgres, group_record_in_postgres_with_grouping_options,
     group_record_in_postgres_with_options, PgGroupingOptions,
 };
-pub(crate) use pg_helpers::sorted_ids;
 use pg_helpers::*;
+pub(crate) use pg_helpers::{read_episode_reopened_for, sorted_ids};
 pub use pg_helpers::{
     EPISODE_MEMBERS_ADDED_TOGETHER, EPISODE_REOPENED_BY_NEW_ALERT,
     EPISODE_REOPENED_BY_NEW_INCIDENT, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
