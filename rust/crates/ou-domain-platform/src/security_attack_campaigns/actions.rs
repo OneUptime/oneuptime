@@ -9,8 +9,7 @@ use crate::security_automatic_response::repeat_offenders::{
     read_asn_record, read_record as read_repeat_record, suggested_duration, OffenderRecord,
 };
 use crate::security_automatic_response::signed_in::{
-    read_clickhouse_time, SignedInCheck, SignedInManyCheck, SignedInReader, SignedInSource,
-    SignedInUser,
+    read_clickhouse_time, SignedInCheck, SignedInSource, SignedInUser,
 };
 use crate::security_block_destinations::find_for_project as find_block_destinations;
 use crate::security_campaign_containment::{
@@ -32,7 +31,7 @@ use crate::security_event_scope::push_event_filter;
 use crate::security_protected_addresses::describe_protection;
 use crate::state::PlatformDomainState;
 use crate::PlatformError;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
@@ -340,22 +339,7 @@ pub async fn block_addresses(
     now: DateTime<Utc>,
 ) -> Result<CampaignAddressesCheck, PlatformError> {
     let values = &values[..values.len().min(SECURITY_CAMPAIGN_BLOCK_MAX_ADDRESSES)];
-    let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
-    let signed_in = match deps.clickhouse {
-        Some(clickhouse) => {
-            let reader = SignedInReader {
-                pool: deps.pool,
-                clickhouse,
-                encryption_secret: deps.encryption_secret,
-            };
-            let pairs: Vec<(String, DateTime<Utc>)> =
-                values.iter().map(|v| (v.clone(), since)).collect();
-            reader.check_many(project_id, &pairs, now).await
-        }
-        None => SignedInManyCheck::CannotTell(
-            "Security event storage is not reachable from this server.".to_string(),
-        ),
-    };
+    let signed_in = deps.signed_in_users(project_id, values, now).await;
 
     let project_str = project_id.to_string();
     let may_past_limits = may_go_past_limits(props, &project_str);
@@ -382,25 +366,38 @@ pub async fn block_addresses(
             continue;
         };
 
-        if let SignedInManyCheck::SignedIn(by_address) = &signed_in {
-            if let Some(users) = by_address.get(&read.value).filter(|u| !u.is_empty()) {
-                let first_name = &users[0].name;
-                addresses.push(CampaignAddressCheck {
-                    typed: typed.clone(),
-                    value: Some(read.value.clone()),
-                    standing: CampaignAddressStanding::SignedIn,
-                    covered_by: None,
-                    protection: None,
-                    users: Some(users.iter().map(to_campaign_signed_in_user).collect()),
-                    problem: Some(format!(
-                        "{first_name} signed in from {} in the last 30 days, so OneUptime left it out.",
-                        read.value
-                    )),
-                    request_count: None,
-                    shared_target_count: None,
-                });
-                continue;
-            }
+        if let Some(users) = signed_in.users.get(&read.value).filter(|u| !u.is_empty()) {
+            let first_name = &users[0].name;
+            addresses.push(CampaignAddressCheck {
+                typed: typed.clone(),
+                value: Some(read.value.clone()),
+                standing: CampaignAddressStanding::SignedIn,
+                covered_by: None,
+                protection: None,
+                users: Some(users.iter().map(to_campaign_signed_in_user).collect()),
+                problem: Some(format!(
+                    "{first_name} signed in from {} in the last 30 days, so OneUptime left it out.",
+                    read.value
+                )),
+                request_count: None,
+                shared_target_count: None,
+            });
+            continue;
+        }
+
+        if let Some(reason) = signed_in.unsure.get(&read.value) {
+            addresses.push(CampaignAddressCheck {
+                typed: typed.clone(),
+                value: Some(read.value.clone()),
+                standing: CampaignAddressStanding::CannotTell,
+                covered_by: None,
+                protection: None,
+                users: None,
+                problem: Some(reason.clone()),
+                request_count: None,
+                shared_target_count: None,
+            });
+            continue;
         }
 
         if let Err(problem) = checked_value(Some(&read.value), may_past_limits) {
@@ -561,14 +558,9 @@ pub async fn block_addresses(
         }
     }
 
-    let signed_in_unknown_reason = match signed_in {
-        SignedInManyCheck::CannotTell(reason) => Some(reason),
-        SignedInManyCheck::SignedIn(_) => None,
-    };
-
     Ok(CampaignAddressesCheck {
         addresses,
-        signed_in_unknown_reason,
+        signed_in_unknown_reason: signed_in.unknown_reason,
     })
 }
 
@@ -785,20 +777,9 @@ pub async fn check_network(
             return Ok(check);
         }
 
-        let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
-        let signed_in = match deps.clickhouse {
-            Some(clickhouse) => {
-                let reader = SignedInReader {
-                    pool: deps.pool,
-                    clickhouse,
-                    encryption_secret: deps.encryption_secret,
-                };
-                reader.check(project_id, &read.value, now, since).await
-            }
-            None => SignedInCheck::CannotTell(
-                "Security event storage is not reachable from this server.".to_string(),
-            ),
-        };
+        let signed_in = deps
+            .signed_in_users_of_network(project_id, &read.value, now)
+            .await;
 
         if let SignedInCheck::SignedIn(users) = &signed_in {
             if let Some(first) = users.first() {
@@ -842,43 +823,21 @@ pub async fn check_network(
     .await?;
     check.seen_address_count = Some(seen.len());
 
-    let signed_in = if seen.is_empty() {
-        SignedInManyCheck::SignedIn(std::collections::BTreeMap::new())
-    } else {
-        match deps.clickhouse {
-            Some(clickhouse) => {
-                let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
-                let reader = SignedInReader {
-                    pool: deps.pool,
-                    clickhouse,
-                    encryption_secret: deps.encryption_secret,
-                };
-                let pairs: Vec<(String, DateTime<Utc>)> =
-                    seen.iter().map(|v| (v.clone(), since)).collect();
-                reader.check_many(project_id, &pairs, now).await
-            }
-            None => SignedInManyCheck::CannotTell(
-                "Security event storage is not reachable from this server.".to_string(),
-            ),
-        }
-    };
-
-    if let SignedInManyCheck::SignedIn(by_address) = &signed_in {
-        let users: Vec<&SignedInUser> = by_address.values().flatten().collect();
-        if let Some(first) = users.first() {
-            check.standing = NetworkChallengeStanding::SignedIn;
-            check.users = Some(
-                users
-                    .iter()
-                    .map(|u| to_campaign_signed_in_user(u))
-                    .collect(),
-            );
-            check.problem = Some(format!(
-                "{} signed in from {} in the last 30 days, so OneUptime will not challenge it.",
-                first.name, read.value
-            ));
-            return Ok(check);
-        }
+    let signed_in = deps.signed_in_users(project_id, &seen, now).await;
+    let users: Vec<&SignedInUser> = signed_in.users.values().flatten().collect();
+    if let Some(first) = users.first() {
+        check.standing = NetworkChallengeStanding::SignedIn;
+        check.users = Some(
+            users
+                .iter()
+                .map(|u| to_campaign_signed_in_user(u))
+                .collect(),
+        );
+        check.problem = Some(format!(
+            "{} signed in from {} in the last 30 days, so OneUptime will not challenge it.",
+            first.name, read.value
+        ));
+        return Ok(check);
     }
 
     if !is_admin {
@@ -889,7 +848,8 @@ pub async fn check_network(
 
     check.standing = NetworkChallengeStanding::Unchecked;
     check.unchecked_reason = Some("Asn");
-    if let SignedInManyCheck::CannotTell(reason) = signed_in {
+    let unsure = signed_in.unsure.into_values().next();
+    if let Some(reason) = unsure.or(signed_in.unknown_reason) {
         check.unchecked_reason_text = Some(reason);
     }
     check.problem = Some(asn_unchecked_message(&read.value));

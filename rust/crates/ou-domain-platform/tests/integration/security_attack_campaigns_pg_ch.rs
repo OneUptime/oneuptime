@@ -501,6 +501,75 @@ async fn attack_campaigns_block_check_and_block_create_real_rows_and_skip_protec
     Ok(())
 }
 
+/// A block leaves out an address OneUptime cannot tell from a signed-in user's, saying why. Where
+/// the requests of signed-in users hold no address at all it can tell of none: whoever blocks is
+/// told so, and a network is not challenged.
+#[tokio::test]
+async fn attack_campaigns_say_what_cannot_be_told_of_signed_in_users() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "SpanItemV3", "LogItemV3"]).await?
+    );
+    let state = build_hooked_state(&pool, ch.clone())?;
+    let at = Utc::now() - Duration::hours(3);
+    let app_with = async |recorded: Value| -> TestResult<Uuid> {
+        let project = seed_project(&pool).await?;
+        seed_cloudflare_blocking_connection(&pool, project).await?;
+        let mut attributes = recorded;
+        attributes["enduser.id"] = json!("alice@example.com");
+        let request = json!({
+            "_id": Uuid::now_v7(),
+            "projectId": project,
+            "primaryEntityId": project,
+            "startTime": format_clickhouse_datetime64(at),
+            "endTime": format_clickhouse_datetime64(at),
+            "durationUnixNano": 5_000_000,
+            "traceId": "0af7651916cd43dd8448eb211c80319c",
+            "spanId": "b7ad6b7169203331",
+            "name": "GET /orders",
+            "kind": "SPAN_KIND_SERVER",
+            "attributes": attributes,
+            "createdAt": format_clickhouse_datetime(at),
+            "retentionDate": format_clickhouse_datetime(at + Duration::days(60)),
+        });
+        ch.insert_json_each_row_bytes("SpanItemV3", request.to_string().as_bytes())
+            .await?;
+        Ok(project)
+    };
+    let ask = async |project: Uuid, path: &str, body: Value| -> TestResult<Value> {
+        let path = format!("/api/security-event/attack-campaigns/{path}");
+        let answer = post_as(&state, project, "SecurityMember", &path, body).await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        answer.json()
+    };
+    let says = |answer: &Value, sentence: &str| {
+        assert!(answer.as_str().is_some_and(|text| text.contains(sentence)));
+    };
+    let values = json!({ "values": ["198.51.100.70", "198.51.100.71"], "duration": "SevenDays" });
+
+    let project = app_with(json!({
+        "network.peer.address": "203.0.113.5",
+        "http.request.header.x-forwarded-for": "198.51.100.70",
+    }))
+    .await?;
+    for (path, other) in [("block-check", "Blockable"), ("block", "Blocked")] {
+        let answer = ask(project, path, values.clone()).await?;
+        let addresses = &answer["addresses"];
+        assert_eq!(addresses[0]["standing"], "CannotTell", "{path}");
+        says(&addresses[0]["problem"], "alice@example.com");
+        assert_eq!(addresses[1]["standing"], other, "{path}");
+    }
+
+    let project = app_with(json!({ "url.path": "/orders" })).await?;
+    let check = ask(project, "block-check", values).await?;
+    says(&check["signedInUnknownReason"], "hold no client address");
+    let network = json!({ "value": "198.51.100.0/24" });
+    let network = ask(project, "network-check", network).await?;
+    assert_eq!(network["standing"], "Unchecked");
+    says(&network["problem"], "hold no client address");
+    Ok(())
+}
+
 #[tokio::test]
 async fn attack_campaigns_network_check_and_challenge_ranges_and_asn() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

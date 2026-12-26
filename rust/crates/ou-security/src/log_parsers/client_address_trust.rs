@@ -1027,6 +1027,48 @@ pub const CLIENT_ADDRESS_FORWARDED_FOR_KEYS: [&str; 2] = [
 /// The Forwarded header an app records.
 pub const CLIENT_ADDRESS_FORWARDED_KEYS: [&str; 1] = ["http.request.header.forwarded"];
 
+/// The names a kind of record holds the addresses of its request under, each list in the order its
+/// reader takes them. What looks for the requests of an address looks under all of them, so that it
+/// finds them by whatever names an event's address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressAttributes {
+    /// The connection's own address.
+    pub peer: Vec<&'static str>,
+    /// The client's address as the app reported it.
+    pub forwarded_client: Vec<&'static str>,
+    /// The X-Forwarded-For header.
+    pub forwarded_for: Vec<&'static str>,
+    /// The Forwarded header.
+    pub forwarded: Vec<&'static str>,
+}
+
+impl AddressAttributes {
+    /// Those that hold one address.
+    pub fn single(&self) -> Vec<&'static str> {
+        [self.peer.as_slice(), &self.forwarded_client].concat()
+    }
+
+    /// Those that hold a header, which names each address the request was forwarded for.
+    pub fn headers(&self) -> Vec<&'static str> {
+        [self.forwarded_for.as_slice(), &self.forwarded].concat()
+    }
+
+    /// All of them.
+    pub fn all(&self) -> Vec<&'static str> {
+        [self.single(), self.headers()].concat()
+    }
+}
+
+/// Where a span holds the addresses of its request, as [`read_client_address_evidence`] reads it.
+pub fn span_address_attributes() -> AddressAttributes {
+    AddressAttributes {
+        peer: CLIENT_ADDRESS_PEER_KEYS.to_vec(),
+        forwarded_client: CLIENT_ADDRESS_FORWARDED_CLIENT_KEYS.to_vec(),
+        forwarded_for: CLIENT_ADDRESS_FORWARDED_FOR_KEYS.to_vec(),
+        forwarded: CLIENT_ADDRESS_FORWARDED_KEYS.to_vec(),
+    }
+}
+
 fn read_first_attribute(attributes: &Map<String, Value>, keys: &[&str]) -> (String, String) {
     for key in keys {
         match attributes.get(*key) {
@@ -1372,6 +1414,44 @@ mod tests {
             get_security_address_scope("::1"),
             Some(SecurityAddressScope::Local)
         );
+    }
+
+    /// Whatever looks for the requests of an address asks for these names, so each is one its
+    /// reader reads, and none it reads is left out.
+    #[test]
+    fn a_request_is_looked_for_under_every_name_its_address_is_read_from() {
+        let names = span_address_attributes();
+        let read = |name: &str, value: &str| {
+            let attributes = Map::from_iter([(name.to_owned(), Value::String(value.to_owned()))]);
+            resolve_client_address(&read_client_address_evidence(&attributes, &[]), None)
+        };
+        for name in names.peer.iter() {
+            assert_eq!(read(name, "203.0.113.7").address, "203.0.113.7", "{name}");
+        }
+        for name in [names.forwarded_client.clone(), names.forwarded_for.clone()].concat() {
+            let claimed = read(name, "203.0.113.7").claimed;
+            assert_eq!(
+                claimed.map(|slot| slot.address).as_deref(),
+                Some("203.0.113.7"),
+                "{name}"
+            );
+        }
+        for name in names.forwarded.iter() {
+            let claimed = read(name, "for=203.0.113.7").claimed;
+            assert_eq!(
+                claimed.map(|slot| slot.address).as_deref(),
+                Some("203.0.113.7"),
+                "{name}"
+            );
+        }
+        for name in CLIENT_ADDRESS_PEER_KEYS
+            .iter()
+            .chain(&CLIENT_ADDRESS_FORWARDED_CLIENT_KEYS)
+            .chain(&CLIENT_ADDRESS_FORWARDED_FOR_KEYS)
+            .chain(&CLIENT_ADDRESS_FORWARDED_KEYS)
+        {
+            assert!(names.all().contains(name), "{name}");
+        }
     }
 
     #[test]
