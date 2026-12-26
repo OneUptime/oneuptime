@@ -47,12 +47,12 @@ use crate::output::{
 use crate::prompt::SharedPrompter;
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, field_flag_options_for, fields_left_out_note,
-    find_person_id_by_email, friendly_id_query, groupable_columns_pg, is_valid_uuid,
-    left_out_fields_warning, normalize_person_email, parse_dynamic_field_flags_for,
-    parse_group_by_flag, person_fields, read_with_auto_strip, with_indefinite_article,
-    ActionSpecKind, DescribedField, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor,
-    ResourceModelType, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS,
+    default_select_for, describe_fields, field_flag_options_for, find_person_id_by_email,
+    friendly_id_query, groupable_columns_pg, is_valid_uuid, left_out_fields_warning,
+    normalize_person_email, parse_dynamic_field_flags_for, parse_group_by_flag, person_fields,
+    read_with_auto_strip, with_indefinite_article, ActionSpecKind, DescribedField,
+    FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
+    COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::spinner::Spinner;
 use crate::telemetry::{
@@ -64,6 +64,7 @@ use crate::v8_json::json_parse_error;
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
 use ou_config::EnvSource;
+use ou_wire::fields_left_out_note;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

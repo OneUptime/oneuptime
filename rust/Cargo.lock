@@ -3557,6 +3557,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-sqlx",
  "ou-testkit",
+ "ou-wire",
  "reqwest",
  "rustix",
  "rustls-native-certs",

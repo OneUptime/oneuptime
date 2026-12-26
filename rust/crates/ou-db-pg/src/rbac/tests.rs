@@ -1266,7 +1266,7 @@ fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
         false,
         &mut b,
     );
-    let refused = "Unknown query column 'filterGroups' on 'ApiKey'.";
+    let refused = "Invalid column on API Key - filterGroups. Column does not exist.";
     assert_eq!(compiled, Err(DbError::BadData(refused.to_string())));
     Ok(())
 }

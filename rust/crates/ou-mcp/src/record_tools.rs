@@ -6,12 +6,15 @@
 //! `oneuptime_describe_resource` tells the rest of one kind when it is asked.
 
 mod fields;
+mod run;
 mod select;
 
+pub(crate) use run::RecordRequest;
+
 use crate::catalog::{
-    readable_columns, takes_owners_on_create, tool_name_form, McpOperation, McpToolAccess,
-    McpToolDescriptor, ToolAnnotations, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
-    OWNER_TEAMS_ON_CREATE_KEY, OWNER_USERS_ON_CREATE_KEY,
+    takes_owners_on_create, tool_name_form, McpOperation, McpToolAccess, McpToolDescriptor,
+    ToolAnnotations, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, OWNER_TEAMS_ON_CREATE_KEY,
+    OWNER_USERS_ON_CREATE_KEY,
 };
 use crate::telemetry_tools::{query_property, SORT_DIRECTIONS};
 use fields::{fields_of, Fields, Write};
@@ -203,7 +206,6 @@ fn record_tool(
         table_name: Some(table.table_name.to_string()),
         crud_api_path: table.crud_api_path.map(ToString::to_string),
         required_permissions: permissions.iter().map(ToString::to_string).collect(),
-        readable_columns: readable_columns(table),
         is_analytics: false,
     }
 }
