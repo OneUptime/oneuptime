@@ -93,7 +93,7 @@ async fn decide_playbook_run(
         "Approving or rejecting a playbook step takes a role that can run playbooks.",
     )?;
 
-    // On PostgreSQL, verify per-run and per-case label/team-scoped RBAC before deciding.
+    // On PostgreSQL, the decision itself asks whether they may change this run.
     if let Some(pool) = state.store.pg_pool() {
         let project_uuid = Uuid::parse_str(project_id.trim())
             .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
@@ -106,7 +106,6 @@ async fn decide_playbook_run(
             .clone()
             .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
         let props = headers.props()?;
-        assert_playbook_run_updatable(&service, project_uuid, run_uuid, props).await?;
 
         let comment: String = body
             .get("comment")
@@ -138,7 +137,7 @@ async fn decide_playbook_run(
                 ));
             }
         };
-        let audit = state.hooked_service.as_deref().map(|svc| (svc, props));
+        let audit = Some((service.as_ref(), props));
         let decided = decide_step(
             pool,
             state.workspace_messaging(),

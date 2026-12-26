@@ -4,6 +4,7 @@
 //! Approved port, and a public note is published by its last approver. Another project's runs
 //! are not this project's.
 
+mod as_on_its_page;
 mod workflow_requests;
 
 use std::sync::Arc;

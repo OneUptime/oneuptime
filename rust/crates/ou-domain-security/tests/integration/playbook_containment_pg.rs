@@ -563,6 +563,7 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
 
     // Ben approves ONLY alice@acme.com, leaving bob@acme.com out.
     let kept = vec!["alice@acme.com".to_owned()];
+    let ben = props_of_person_in_project(&pool, &w.ben.to_string(), &w.project.to_string()).await?;
     decide_step(
         &pool,
         None,
@@ -575,7 +576,7 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
             targets: Some(&kept),
             expected: None,
             from: None,
-            audit: None,
+            audit: Some((w.deps.service.as_ref(), &ben)),
         },
     )
     .await?;

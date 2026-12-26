@@ -9,7 +9,7 @@ mod security_playbooks;
 pub use public_notes::PublicNoteApprovals;
 pub use security_playbooks::SecurityPlaybookApprovals;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -86,8 +86,30 @@ const EXECUTION_SELECT: [&str; 12] = [
     "createdAt",
 ];
 
+/// What the permission to move a run along is held to: its runbook, and the incident and the alert
+/// it was started for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RunHeldTo {
+    runbook: Uuid,
+    incident: Option<Uuid>,
+    alert: Option<Uuid>,
+}
+
+impl RunHeldTo {
+    /// What the run `run`, a row read with [`EXECUTION_SELECT`], is held to.
+    fn of(run: &Map<String, Value>) -> Self {
+        let id = |column: &str| Uuid::parse_str(&row_text(run, column)?).ok();
+        Self {
+            runbook: id("runbookId").unwrap_or_default(),
+            incident: id("incidentId"),
+            alert: id("alertId"),
+        }
+    }
+}
+
 /// Runbook runs waiting on a person at one of their steps, on PostgreSQL, decided through the
-/// runbook engine: a step approved runs (or the run goes on), a step dismissed is skipped.
+/// runbook engine: a step approved runs (or the run goes on), a step dismissed is skipped. The
+/// list says of each step whether its reader may decide it by the rule the decision asks.
 #[derive(Debug, Clone)]
 pub struct RunbookStepApprovals {
     service: Arc<PgService>,
@@ -156,6 +178,70 @@ impl RunbookStepApprovals {
             )
             .await?;
         Ok(found.rows)
+    }
+
+    /// Why the caller may not move a run held to `held_to` along, if they may not, as the run's
+    /// own page asks it: a run of a private incident or alert is changed only through the teams
+    /// that own it (`RunbookPrivateRecordAccess.assertMayAdvance`), and every run by whoever may
+    /// run its runbook (`RunbookRunAccess.assertMayAdvance`).
+    async fn refusal_to_advance(
+        &self,
+        context: &ApprovalContext,
+        held_to: RunHeldTo,
+    ) -> Result<Option<String>, ApprovalError> {
+        let project = Uuid::parse_str(&context.project_id)
+            .map_err(|_| ApprovalError::bad_data("Project ID is required"))?;
+        let ops = [DatabaseRequestType::Update, DatabaseRequestType::Create];
+        for (table, record) in [("Incident", held_to.incident), ("Alert", held_to.alert)] {
+            let Some(record) = record else {
+                continue;
+            };
+            if !reaches_private_record(&self.service, context, table, record, &ops).await? {
+                return Ok(Some(private_record_refusal(RUNBOOK_ADVANCE_ACTION, table)));
+            }
+        }
+        let may_advance = reaches_runbook(
+            &self.service,
+            project,
+            held_to.runbook,
+            &context.props,
+            &RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
+        );
+        let refusal = (!may_advance.await?).then(|| RUNBOOK_ADVANCE_REFUSED_MESSAGE.to_string());
+        Ok(refusal)
+    }
+
+    /// The steps `runs` wait at, as the list shows them, each with why the caller may not decide
+    /// it, if they may not. What several runs are held to alike is asked once.
+    async fn waiting_steps(
+        &self,
+        context: &ApprovalContext,
+        runs: &[Map<String, Value>],
+    ) -> Result<Vec<UnifiedApprovalItem>, ApprovalError> {
+        let can_advance = Self::can_advance(context);
+        let mut refusals: HashMap<RunHeldTo, Option<String>> = HashMap::new();
+        let mut items = Vec::new();
+        for run in runs {
+            let steps = step_executions(run);
+            let waiting: Vec<(&Map<String, Value>, RunbookStepWait)> = steps
+                .iter()
+                .filter_map(|(raw, state)| Some((*raw, get_runbook_step_wait(state)?)))
+                .collect();
+            if waiting.is_empty() {
+                continue;
+            }
+            let held_to = RunHeldTo::of(run);
+            let refusal = match refusals.get(&held_to) {
+                Some(known) => known.clone(),
+                None if can_advance => self.refusal_to_advance(context, held_to).await?,
+                None => Some(RUNBOOK_ADVANCE_MISSING_PERMISSION_MESSAGE.to_string()),
+            };
+            for (raw, wait) in waiting {
+                items.extend(normalize_step(run, raw, wait, context, refusal.as_deref()));
+            }
+            refusals.insert(held_to, refusal);
+        }
+        Ok(items)
     }
 }
 
@@ -265,12 +351,14 @@ fn step_risk(step_type: &str, wait: RunbookStepWait) -> UnifiedApprovalRiskLevel
     }
 }
 
-/// A waiting step as the inbox shows it (`normalizeStep`).
+/// A waiting step as the inbox shows it (`normalizeStep`), with `refusal`: why the caller may not
+/// decide it, if they may not.
 fn normalize_step(
     run: &Map<String, Value>,
     step_execution: &Map<String, Value>,
     wait: RunbookStepWait,
     context: &ApprovalContext,
+    refusal: Option<&str>,
 ) -> Option<UnifiedApprovalItem> {
     let execution_id = row_text(run, "_id")?;
     let project_id = row_text(run, "projectId").unwrap_or_else(|| context.project_id.clone());
@@ -358,11 +446,7 @@ fn normalize_step(
         metadata.insert("runbookId".to_string(), json!(runbook_id));
     }
     item.metadata = Some(metadata);
-    item.set_eligibility(
-        context,
-        Some(RunbookStepApprovals::can_advance(context)),
-        Some(RUNBOOK_ADVANCE_MISSING_PERMISSION_MESSAGE),
-    );
+    item.set_eligibility(context, Some(refusal.is_none()), refusal);
     Some(item)
 }
 
@@ -408,16 +492,7 @@ impl ApprovalSource for RunbookStepApprovals {
         let runs = self
             .read_runs(context, query, u32::try_from(limit).unwrap_or(u32::MAX))
             .await?;
-        let mut items = Vec::new();
-        for run in &runs {
-            for (raw, state) in step_executions(run) {
-                let Some(wait) = get_runbook_step_wait(&state) else {
-                    continue;
-                };
-                items.extend(normalize_step(run, raw, wait, context));
-            }
-        }
-        Ok(items)
+        self.waiting_steps(context, &runs).await
     }
 
     async fn find(
@@ -434,22 +509,13 @@ impl ApprovalSource for RunbookStepApprovals {
         let mut query = Map::new();
         query.insert("_id".to_string(), json!(execution_id.to_string()));
         query.insert("projectId".to_string(), json!(context.project_id));
-        let Some(run) = self.read_runs(context, query, 1).await?.into_iter().next() else {
-            return Ok(None);
-        };
-        if row_text(&run, "status").as_deref() != Some("WaitingForManualStep") {
-            return Ok(None);
-        }
-        let found = step_executions(&run)
+        let mut runs = self.read_runs(context, query, 1).await?;
+        runs.retain(|run| row_text(run, "status").as_deref() == Some("WaitingForManualStep"));
+        let steps = self.waiting_steps(context, &runs).await?;
+        let named = format!("{execution_id}:{step_id}");
+        Ok(steps
             .into_iter()
-            .find(|(raw, _)| step_text(raw, "id").as_deref() == Some(step_id.as_str()));
-        let Some((raw, state)) = found else {
-            return Ok(None);
-        };
-        let Some(wait) = get_runbook_step_wait(&state) else {
-            return Ok(None);
-        };
-        Ok(normalize_step(&run, raw, wait, context))
+            .find(|step| step.source_record_id == named))
     }
 
     async fn decide(
@@ -482,34 +548,13 @@ impl ApprovalSource for RunbookStepApprovals {
                 "You are not authorized to access this project's data.",
             ));
         }
-        // A run of a private incident or alert, changed only through the teams that own it
-        // (`RunbookPrivateRecordAccess.assertMayAdvance`).
-        let linked = execution
-            .incident_id
-            .map(|id| ("Incident", id))
-            .into_iter()
-            .chain(execution.alert_id.map(|id| ("Alert", id)));
-        for (table, record_id) in linked {
-            let ops = [DatabaseRequestType::Update, DatabaseRequestType::Create];
-            if !reaches_private_record(&self.service, context, table, record_id, &ops).await? {
-                return Err(ApprovalError::not_authorized(private_record_refusal(
-                    RUNBOOK_ADVANCE_ACTION,
-                    table,
-                )));
-            }
-        }
-        // Whoever may run its runbook moves a run along (`RunbookRunAccess.assertMayAdvance`).
-        let may_advance = reaches_runbook(
-            &self.service,
-            project_uuid,
-            execution.runbook_id,
-            &context.props,
-            &RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
-        );
-        if !may_advance.await? {
-            return Err(ApprovalError::not_authorized(
-                RUNBOOK_ADVANCE_REFUSED_MESSAGE,
-            ));
+        let held_to = RunHeldTo {
+            runbook: execution.runbook_id,
+            incident: execution.incident_id,
+            alert: execution.alert_id,
+        };
+        if let Some(refusal) = self.refusal_to_advance(context, held_to).await? {
+            return Err(ApprovalError::not_authorized(refusal));
         }
         if !execution
             .step_executions
@@ -1091,6 +1136,7 @@ mod tests {
                 step_exec.as_object().unwrap_or(&Map::new()),
                 wait,
                 &ctx,
+                None,
             );
             assert!(item.is_some());
             if let Some(it) = item {
