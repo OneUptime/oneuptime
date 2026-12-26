@@ -724,7 +724,8 @@ impl Runs<'_> {
     }
 
     /// The steps of the runs `run_ids`: each run's newest `MAX_STEPS_PER_TURN` events, oldest
-    /// first (`loadEvents`).
+    /// first (`loadEvents`). A model call is no step of the conversation, only of the Log, and is
+    /// not read, so that a long turn shows as many of its steps as without them.
     pub(crate) async fn events(
         &self,
         run_ids: &[Uuid],
@@ -737,7 +738,8 @@ impl Runs<'_> {
             "SELECT \"aiRunId\", \"sequence\"::bigint AS \"sequence\", \"eventType\", \
              \"toolName\", \"resultSummary\", \"createdAt\" FROM (SELECT *, ROW_NUMBER() OVER \
              (PARTITION BY \"aiRunId\" ORDER BY \"sequence\" DESC) AS \"rank\" FROM \"AIRunEvent\" \
-             WHERE \"aiRunId\" = ANY($1::uuid[]) AND \"deletedAt\" IS NULL) AS \"event\" WHERE \
+             WHERE \"aiRunId\" = ANY($1::uuid[]) AND \"deletedAt\" IS NULL AND \
+             \"eventType\" <> 'LlmCallCompleted') AS \"event\" WHERE \
              \"rank\" <= {MAX_STEPS_PER_TURN} ORDER BY \"aiRunId\", \"sequence\" ASC"
         );
         let rows = fetch(self.pool, sql, vec![SqlParam::UuidArray(run_ids.to_vec())]).await?;
@@ -748,7 +750,8 @@ impl Runs<'_> {
         Ok(by_run)
     }
 
-    /// The run's events from `from_sequence` on, up to `limit` (`getTurnProgress`).
+    /// The run's events from `from_sequence` on, up to `limit` (`getTurnProgress`), without its
+    /// model calls, as [`Self::events`] reads them.
     pub(crate) async fn events_from(
         &self,
         run_id: Uuid,
@@ -759,7 +762,8 @@ impl Runs<'_> {
             self.pool,
             "SELECT \"aiRunId\", \"sequence\"::bigint AS \"sequence\", \"eventType\", \"toolName\", \
              \"resultSummary\", \"createdAt\" FROM \"AIRunEvent\" WHERE \"aiRunId\" = $1 AND \
-             \"deletedAt\" IS NULL AND \"sequence\" >= $2 ORDER BY \"sequence\" ASC LIMIT $3"
+             \"deletedAt\" IS NULL AND \"eventType\" <> 'LlmCallCompleted' AND \"sequence\" >= $2 \
+             ORDER BY \"sequence\" ASC LIMIT $3"
                 .to_string(),
             vec![
                 SqlParam::Uuid(run_id),

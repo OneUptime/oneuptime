@@ -36,9 +36,10 @@ use crate::code_fix::telemetry_scope::{
     CodeAgentTelemetryOffer, CodeAgentTelemetryRun, CODE_AGENT_TELEMETRY_TASK_TYPES,
 };
 use crate::governance::AI_CODE_FIX_FEATURE;
-use crate::llm::{LLMCompletionRequest, LLMMessage, LLMToolCall, LLMToolDefinition};
+use crate::llm::{LLMCompletionRequest, LLMMessage, LLMToolCall, LLMToolDefinition, StopReason};
 use crate::llm_context_window;
 use crate::run_attempts::classify_failure;
+use crate::run_transcript::{clamp_payload, new_messages};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     provider_for_metered_agent_path, AiAgentRecord, AiRunRecord, AppendRunEventInput, LlmLogRecord,
@@ -818,6 +819,7 @@ pub(super) async fn code_fix_llm_answer(
         .await?;
     let started_at = Utc::now();
     let messages = parse_runner_llm_messages(&body);
+    let asked = new_messages(&messages);
     // A run whose time is up gets its answer, not more tools.
     let tools = if answer_only {
         None
@@ -869,9 +871,10 @@ pub(super) async fn code_fix_llm_answer(
             .touch_run_heartbeat(&run.id, Utc::now())
             .await;
         let log = &answer.llm_log;
+        let total_tokens = u64::try_from(log.total_tokens).unwrap_or(0);
         let call_tokens = count_ai_tokens(&AiTokenUsageSum {
             model_name: log.model_name.clone(),
-            total_tokens: u64::try_from(log.total_tokens).unwrap_or(0),
+            total_tokens,
             cached_input_tokens: u64::try_from(log.cached_input_tokens).unwrap_or(0),
             cache_creation_tokens: u64::try_from(log.cache_creation_tokens).unwrap_or(0),
         });
@@ -881,6 +884,17 @@ pub(super) async fn code_fix_llm_answer(
         } else {
             answer.tool_calls.unwrap_or_default()
         };
+        let call = ModelCall {
+            asked,
+            content: &answer.content,
+            tool_calls: &tool_calls,
+            stop_reason: answer.stop_reason,
+            model_name: log.model_name.as_deref(),
+            duration_ms: log.duration_ms,
+            output_tokens,
+            total_tokens,
+        };
+        call.keep(&state, &run, &hold).await;
         let context_window_tokens = code_fix_context_window(&state, &answer.llm_log).await;
         let mut reply =
             code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
@@ -938,6 +952,20 @@ pub(super) async fn code_fix_llm_answer(
     } else {
         resp.tool_calls.unwrap_or_default()
     };
+    let call = ModelCall {
+        asked,
+        content: &resp.content,
+        tool_calls: &tool_calls,
+        stop_reason: resp.stop_reason,
+        model_name: resp
+            .model_name
+            .as_deref()
+            .or(state.default_provider.model_name.as_deref()),
+        duration_ms: Some((Utc::now() - started_at).num_milliseconds()),
+        output_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+    };
+    call.keep(&state, &run, &hold).await;
     let context_window_tokens = llm_context_window::context_window_tokens(
         Some(llm_context_window::llm_type_name(
             state.default_provider.llm_type,
@@ -950,6 +978,79 @@ pub(super) async fn code_fix_llm_answer(
     let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
     hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     Ok(Json(reply))
+}
+
+/// A model call of a coding agent that was answered, as the Log of its task shows it.
+struct ModelCall<'a> {
+    /// The messages this call was the first to send.
+    asked: Vec<Value>,
+    content: &'a str,
+    /// The tools the agent is given to run: none for a run whose time is up.
+    tool_calls: &'a [LLMToolCall],
+    stop_reason: Option<StopReason>,
+    model_name: Option<&'a str>,
+    duration_ms: Option<i64>,
+    output_tokens: u64,
+    total_tokens: u64,
+}
+
+impl ModelCall<'_> {
+    /// Writes the call as a step of `run` (`CodeFixAgentCompletion.execute`), whose `hold` was
+    /// read before it. What was asked and answered goes to the step's content only: it holds
+    /// source code, and the Log alone reads it, for the project's owners and admins, while the AI
+    /// Logs keep none of it. The agent gets its answer all the same when the step cannot be
+    /// stored.
+    async fn keep(self, state: &AiState, run: &AiRunRecord, hold: &CodeRunHold) {
+        let number = hold.usage.completion_calls.saturating_add(1);
+        let most = hold
+            .limits
+            .run
+            .max_llm_calls
+            .map_or_else(String::new, |most| format!(" of {most}"));
+        let outcome = if self.tool_calls.is_empty() {
+            "returned a final answer".to_string()
+        } else {
+            format!("requested {} tool call(s)", self.tool_calls.len())
+        };
+        let stop_reason = match self.stop_reason {
+            Some(StopReason::Length) => StopReason::Length,
+            _ if self.tool_calls.is_empty() => StopReason::Stop,
+            _ => StopReason::ToolUse,
+        };
+        let tool_calls: Vec<Value> = self
+            .tool_calls
+            .iter()
+            .map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments }))
+            .collect();
+        let mut content = Map::from_iter([
+            ("requestMessages".to_string(), Value::Array(self.asked)),
+            ("responseContent".to_string(), json!(self.content)),
+            ("responseToolCalls".to_string(), Value::Array(tool_calls)),
+            ("stopReason".to_string(), json!(stop_reason)),
+            ("completionTokens".to_string(), json!(self.output_tokens)),
+            ("totalTokens".to_string(), json!(self.total_tokens)),
+        ]);
+        if let Some(model_name) = self.model_name {
+            content.insert("modelName".to_string(), json!(model_name));
+        }
+        let step = AppendRunEventInput {
+            project_id: run.project_id.clone(),
+            ai_run_id: run.id.clone(),
+            event_type: "LlmCallCompleted".to_string(),
+            result_summary: Some(json!({
+                "durationInMs": self.duration_ms,
+                "message": format!("LLM call {number}{most} — {outcome}"),
+            })),
+            content_payload: Some(Value::Object(clamp_payload(content))),
+            ..AppendRunEventInput::default()
+        };
+        if let Err(error) = state.pipeline_store.append_run_event(step).await {
+            tracing::error!(
+                "Could not keep model call {number} of code-fix run {} in its log: {error}",
+                run.id
+            );
+        }
+    }
 }
 
 /// The LLM provider a code-fix run's call uses (`CodeFixAgentCompletion.execute`): the one the

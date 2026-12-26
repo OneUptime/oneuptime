@@ -100,7 +100,7 @@ flowchart TB
 6. Sur votre propre Runner, l'agent de code compile et teste sa modification comme le dit le `AGENTS.md` du dépôt avant que quoi que ce soit ne soit commité, et répare ce qui échoue (voir [Vérification avant la pull request](#vérification-avant-la-pull-request)).
 7. Le Runner committe, pousse la branche, ouvre la pull request (pour une demande, seulement si elle a modifié du code) et supprime l'espace de travail.
 
-La page d'où la tâche a été lancée affiche son état en direct. Chaque tâche est listée dans son dépôt sous **Produits → Code** : sa page est sa conversation, et le **Journal** de chaque tour a une ligne pour chaque fichier que le Runner a lu ou écrit et pour chaque commande qu'il a exécutée.
+La page d'où la tâche a été lancée affiche son état en direct. Chaque tâche est listée dans son dépôt sous **Produits → Code** : sa page est sa conversation, et le **Journal** de chaque tour a une ligne pour chaque appel au LLM, pour chaque fichier que le Runner a lu ou écrit et pour chaque commande qu'il a exécutée.
 
 Une exécution fait autant d'appels au LLM et de requêtes sur la télémétrie de production que son travail l'exige, dans sa limite de temps : 120 minutes, sauf si le projet fixe la sienne. Le projet peut limiter davantage chaque exécution dans **Limites par exécution**, sous **Plus de paramètres** dans **Paramètres du projet → IA → Fonctionnalités IA** ; une exécution qui atteint une limite se termine par un résumé du travail accompli. Un Runner antérieur à cette version arrête toujours une exécution à 40 appels au LLM et 100 000 jetons de sortie : mettez-le à jour pour les lever. Les exécutions de correction comptent aussi dans les limites quotidiennes d'IA du projet, lorsque le projet les fixe.
 
@@ -382,7 +382,11 @@ La tâche échoue et indique quel serveur a refusé les identifiants avec lesque
 
 ## Confidentialité
 
-Le clone de votre dépôt réside dans un espace de travail à l'intérieur du conteneur du Runner et est supprimé à la fin de l'exécution, qu'elle ait réussi ou non. Le Runner ne détient jamais la clé d'API de votre fournisseur LLM : le serveur OneUptime effectue les appels au LLM pour lui, et exécute aussi les requêtes de télémétrie de production. OneUptime ne conserve pas votre dépôt et ne s'entraîne pas sur votre code. Le journal de la tâche garde les 300 premiers caractères de la sortie de chaque étape, pour que vous puissiez vérifier ce qu'a fait le Runner, et cela peut inclure des extraits de code. Faites tourner un Runner auto-hébergé avec votre propre fournisseur LLM (Ollama local compris), et votre code ne quitte jamais votre infrastructure.
+Le clone de votre dépôt réside dans un espace de travail à l'intérieur du conteneur du Runner et est supprimé à la fin de l'exécution, qu'elle ait réussi ou non. Le Runner ne détient jamais la clé d'API de votre fournisseur LLM : le serveur OneUptime effectue les appels au LLM pour lui, et exécute aussi les requêtes de télémétrie de production. OneUptime ne conserve pas votre dépôt et ne s'entraîne pas sur votre code.
+
+Pour que vous puissiez vérifier ce que l'IA a fait, le **Journal** de chaque tour garde des extraits de votre code : chaque message envoyé au modèle, ce que le modèle a répondu, et ce que chaque outil a reçu et renvoyé. Il garde jusqu'à 20 000 caractères de chacun, et jusqu'à 10 000 de ce qu'un outil a reçu. Seuls les Project Owners et les Project Admins peuvent lire ce texte. Toutes les autres personnes qui peuvent ouvrir la tâche voient chaque étape sans lui, et les journaux IA ne le contiennent jamais. Le journal est supprimé avec sa tâche : 90 jours après le dernier message de la tâche, sauf si l'administrateur d'une installation auto-hébergée fixe une autre durée. [Rétention des données](/docs/telemetry/data-retention) dit ce qui est conservé plus longtemps.
+
+Hébergez vous-même OneUptime, le Runner et le modèle (avec Ollama, par exemple), et votre code ne quitte jamais votre infrastructure.
 
 ## Étapes suivantes
 
