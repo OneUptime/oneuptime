@@ -9,7 +9,8 @@
 //! - a new one is made before its metrics are written, under the name the cloud gives it (an
 //!   EC2 instance's Name tag) rather than its id; a row that exists keeps its name;
 //! - a row is linked only while no other connection holds it: two connections reading one
-//!   account do not take its rows from each other;
+//!   account do not take its rows from each other ([`super::holders`] gives an account that one
+//!   of them does not read any more to the other);
 //! - a resource an account listed in full no longer has is archived the way the silence sweep
 //!   archives one; resources found only from their metrics (AWS) never are here;
 //! - a resource whose metrics the read wrote is seen ([`record_sighting`]), as the metrics

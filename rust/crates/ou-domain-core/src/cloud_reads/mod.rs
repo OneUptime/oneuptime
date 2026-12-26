@@ -22,6 +22,7 @@
 //! - [`streamed`]: what a read leaves to a stream that delivers it;
 //! - [`collector_queues`]: the queues and topics a collector reads, which a read leaves to it;
 //! - [`resource_sync`]: the connection's resources, kept in step;
+//! - [`holders`]: which connection an account belongs to, with everything in it;
 //! - [`account_reads`]: what a read can tell of each account, for what decides that a resource
 //!   nothing was seen of is gone;
 //! - [`lanes`]: what a read does on slower beats of its own - the inventory, every resource of
@@ -69,6 +70,7 @@ pub mod gcp_inventory;
 pub mod gcp_read;
 pub mod gcp_split;
 pub mod health;
+pub mod holders;
 pub mod inventory;
 pub mod lanes;
 pub mod look_back;

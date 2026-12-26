@@ -10,6 +10,8 @@
 //! - a type the role may not list is said once, with what to do (but one listed quietly when
 //!   refused); a Region the account has not opted in to is said; a type with nothing to list
 //!   in a Region is listed in full there;
+//! - an account and its resources belong to the connection that found them, and to another that
+//!   reads the account once that one does not;
 //! - a resource gone from a type listed in full in its Region is archived; one of a Region the
 //!   listing did not read is not;
 //! - a connection that names no Regions goes on with one in which it holds resources, though
@@ -479,9 +481,13 @@ struct Pulled {
 
 impl World {
     async fn read(&self, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
+        self.read_of(self.connection_id, now).await
+    }
+
+    async fn read_of(&self, connection_id: Uuid, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
         let ran = read_single_cloud_connection(
             &self.pool,
-            self.connection_id,
+            connection_id,
             SECRET,
             Some(&self.reading),
             now,
@@ -492,7 +498,7 @@ impl World {
             r#"SELECT "lastError", "lastPullResult", "pullState" FROM "CloudConnection"
                WHERE "_id" = $1"#,
         )
-        .bind(self.connection_id)
+        .bind(connection_id)
         .fetch_one(&self.pool)
         .await?;
         Ok(Pulled {
@@ -504,6 +510,18 @@ impl World {
                 .try_get::<Option<Value>, _>("pullState")?
                 .unwrap_or(Value::Null),
         })
+    }
+
+    /// The connections the account and its resources belong to.
+    async fn holders(&self) -> Result<Vec<Uuid>, AnyError> {
+        let holders = sqlx::query_scalar(
+            r#"SELECT "cloudConnectionId" FROM "CloudResource" WHERE "projectId" = $1
+               UNION SELECT "cloudConnectionId" FROM "CloudAccount" WHERE "projectId" = $1"#,
+        )
+        .bind(self.project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(holders)
     }
 
     /// A kept resource's name, type, tags, properties, relationships, endpoints and whether it
@@ -842,5 +860,43 @@ async fn a_region_that_reports_no_metrics_any_more_is_still_in_use() -> TestResu
         "{}",
         pulled.state
     );
+    Ok(())
+}
+
+/// Two connections read the account, and it stays with the one that found it. That one is turned
+/// off: the account goes over to the other with everything in it, and what the other lists is
+/// kept (#19379).
+#[tokio::test]
+async fn an_account_goes_over_to_the_connection_that_still_reads_it() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.read(now).await?;
+    let second = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "isEnabled", "pullState")
+           SELECT $2, 1, "projectId", 'All of AWS', "provider", "config", "secrets", TRUE,
+                  "pullState" - 'accountReads' - 'inventoryListedAt' - 'inventoryAt'
+           FROM "CloudConnection" WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(second)
+    .execute(&w.pool)
+    .await?;
+    for minutes in [31, 62] {
+        w.read_of(second, now + Duration::minutes(minutes)).await?;
+        assert_eq!(w.holders().await?, [w.connection_id]);
+    }
+
+    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .execute(&w.pool)
+        .await?;
+    *w.fake.instance_gone.lock() = true;
+    let pulled = w.read_of(second, now + Duration::minutes(93)).await?;
+    assert_eq!(w.holders().await?, [second]);
+    assert_eq!(pulled.last_error, None, "{}", pulled.summary);
+    assert_eq!(pulled.summary["archivedResources"], 1, "{}", pulled.summary);
     Ok(())
 }

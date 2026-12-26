@@ -34,8 +34,10 @@ pub(super) use crate::cloud_reads::collector_queues::{
     COLLECTOR_QUEUES_UNKNOWN_WARNING, COLLECTOR_QUEUE_LOOKBACK_MS,
 };
 pub(super) use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
+pub(super) use crate::cloud_reads::holders;
 pub(super) use crate::cloud_reads::lanes::{
-    run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome, LaneAsk, ReadEnd,
+    is_inventory_due, run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome,
+    LaneAsk, ReadEnd,
 };
 pub(super) use crate::cloud_reads::readings;
 pub(super) use crate::cloud_reads::resource_sync::{
