@@ -500,6 +500,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery.clone()),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "status@acme.test",
             vec!["Acme Status", "203.0.113.42", "status-page-api/logo/sp-1"],
@@ -517,6 +518,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "noreply@oneuptime.test",
             vec!["Ops Dashboard", "Chrome 130 on macOS"],
@@ -534,6 +536,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery.clone()),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "status@acme.test",
             vec!["tok-1", "Austin, Texas, US", "status-page-api/logo/sp-1"],
@@ -551,6 +554,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "status@acme.test",
             vec!["tok-2", "15 minutes", "status-page-api/logo/sp-1"],
@@ -568,6 +572,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "noreply@oneuptime.test",
             vec!["tok-3", "Ops Form", "203.0.113.42"],
@@ -593,6 +598,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 }),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "status@acme.test",
             vec![
@@ -618,6 +624,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             },
             "noreply@oneuptime.test",
             vec![
@@ -648,6 +655,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                     },
                 ],
                 has_more_sso_projects: false,
+                language: None,
             },
             "noreply@oneuptime.test",
             vec![
@@ -674,6 +682,111 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
         }
     }
     assert_eq!(sent.lock().len(), 8);
+    Ok(())
+}
+
+/// Whoever asks for the SSO sign-in links of their projects reads the email in the language on
+/// their account, all of it, and in English without one. Its first sentence names the product.
+#[tokio::test]
+async fn sso_sign_in_links_are_written_in_the_language_of_their_reader() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let service = MailService::new(
+        store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test");
+    // The first sentence up to the product's name, the button up to the project's, the rest.
+    let english = [
+        "sign-in links of the projects your",
+        "Sign In to",
+        "Bookmark a project",
+        "Asked for at:",
+        "IP address:",
+        "Approximate location:",
+        "Device:",
+        "If you did not ask for these links, you can ignore this email.",
+    ];
+    let german = [
+        "Anmeldelinks (SSO) der Projekte angefordert, in denen Ihr",
+        "Bei",
+        "Setzen Sie ein Lesezeichen für den Link eines Projekts",
+        "Angefordert am:",
+        "IP-Adresse:",
+        "Ungefährer Standort:",
+        "Gerät:",
+        "Wenn Sie diese Links nicht angefordert haben, können Sie diese E-Mail ignorieren.",
+    ];
+    let arabic = [
+        "للمشاريع التي ينتمي إليها حسابك في",
+        "تسجيل الدخول إلى",
+        "أضِف رابط المشروع إلى الإشارات المرجعية",
+        "وقت الطلب:",
+        "عنوان IP:",
+        "الموقع التقريبي:",
+        "الجهاز:",
+        "إذا لم تطلب هذه الروابط، فيمكنك تجاهل هذه الرسالة.",
+    ];
+    for (language, written_in, words) in [
+        (None, "en", english),
+        (Some("de"), "de", german),
+        (Some("ar"), "ar", arabic),
+    ] {
+        let mail = ExtendedAccountMail {
+            kind: ExtendedAccountMailKind::SsoSignInLinks,
+            to: "ada@example.com".to_string(),
+            subject: format!("{written_in}: SSO"),
+            link: None,
+            home_url: None,
+            resource_name: None,
+            project_id: None,
+            origin: Some(RequestOriginEmailVars {
+                requested_at: "15.12.2026".to_string(),
+                request_ip_address: "203.0.113.42".to_string(),
+                request_location: "Austin, Texas, US".to_string(),
+                request_device: "Chrome 130".to_string(),
+            }),
+            status_page_delivery: None,
+            sso_projects: vec![SsoSignInProjectLink {
+                project_name: "Payments".to_string(),
+                sign_in_url: "https://oneuptime.test/accounts/sso/proj-pay".to_string(),
+            }],
+            has_more_sso_projects: false,
+            language: language.map(str::to_string),
+        };
+        mailer.send_extended(mail).await;
+        let messages = sent.lock();
+        let last = messages.last().ok_or("no email")?;
+        assert_eq!(last.subject, format!("{written_in}: SSO"));
+        let html = &last.html;
+        assert!(html.contains(&format!(r#"lang="{written_in}""#)), "{html}");
+        let is_from_the_right = html.contains(r#" dir="rtl""#);
+        assert_eq!(is_from_the_right, written_in == "ar", "{html}");
+        for sentence in words {
+            assert!(html.contains(sentence), "{written_in} {sentence}: {html}");
+        }
+        for (before, name) in [(words[0], "OneUptime"), (words[1], "Payments")] {
+            let is_named = html
+                .split(before)
+                .skip(1)
+                .any(|after| after.chars().take(60).collect::<String>().contains(name));
+            assert!(is_named, "{written_in} {name}: {html}");
+        }
+        if language.is_some() {
+            for sentence in english {
+                assert!(!html.contains(sentence), "{written_in} {sentence}: {html}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -885,6 +998,7 @@ async fn the_email_about_a_projects_single_sign_on_names_the_project_as_text() -
             status_page_delivery: None,
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            language: None,
         };
         mailer.send_extended(mail).await;
         let messages = sent.lock();

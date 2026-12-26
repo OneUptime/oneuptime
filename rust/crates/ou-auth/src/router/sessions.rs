@@ -1,6 +1,7 @@
 //! Token refresh, logout/IdP sign-out, sign-in methods discovery, reseller auth, mobile SSO exchange, and active session management.
 
 use super::*;
+use ou_i18n::ServerTranslator;
 use std::collections::HashSet;
 
 /// Node's `/refresh-token`: the refresh token from its cookie, or else the
@@ -741,7 +742,15 @@ pub(super) async fn send_sso_sign_in_links_in_background(
     if projects.is_empty() {
         return;
     }
-    let origin = written_for(&user, origin);
+    let reader = EmailReader {
+        language: user.language.as_deref(),
+        ..user.email_reader()
+    };
+    let origin = RequestOriginEmailVars::written_for(reader, Some(origin), Utc::now());
+    let subject = ServerTranslator::plain(user.language.as_deref()).translate_template(
+        "Your {{product}} SSO sign-in links",
+        &[("product", PRODUCT_NAME)],
+    );
     let has_more = projects.len() > max_projects;
     projects.truncate(max_projects);
     let server = state.config.server_address();
@@ -757,7 +766,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
         .send_extended(ExtendedAccountMail {
             kind: ExtendedAccountMailKind::SsoSignInLinks,
             to: user.email,
-            subject: format!("Your {PRODUCT_NAME} SSO sign-in links"),
+            subject,
             link: None,
             home_url: None,
             resource_name: None,
@@ -766,6 +775,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
             status_page_delivery: None,
             sso_projects,
             has_more_sso_projects: has_more,
+            language: user.language,
         })
         .await;
 }
