@@ -83,8 +83,8 @@ Een code die niet van Twilio is, zoals de HTTP-status waarmee je sms- en belgate
 
 | Status | Wat het betekent |
 | --- | --- |
-| **Bezig met bellen** | Twilio heeft het gesprek gestart. Dit verandert zodra Twilio meldt hoe het gesprek is geëindigd. |
-| **Succes** | Het gesprek is beantwoord, en **Statusbericht bekijken** vertelt hoe lang het duurde. Een gesprek dat de eigen sms- en belgateway van de server heeft aangenomen, staat op **Succes** zodra de gateway het accepteert. |
+| **Bezig met bellen** | De provider heeft het gesprek gestart. Dit verandert zodra de provider meldt hoe het gesprek is geëindigd. |
+| **Succes** | Het gesprek is beantwoord, en **Statusbericht bekijken** vertelt hoe lang het duurde. Een gesprek dat de eigen sms- en belgateway van de server heeft aangenomen, staat op **Succes** zodra de gateway het accepteert, tenzij de gateway meldt hoe gesprekken eindigen. |
 | **Gemiste oproep** | De telefoon ging over zonder antwoord: niemand nam op. |
 | **Bezet** | De lijn was bezet, of de oproep werd geweigerd. |
 | **Voicemail** | De voicemail heeft een bereikbaarheidsoproep aangenomen. **Statusbericht bekijken** vertelt of er een bericht is achtergelaten. |

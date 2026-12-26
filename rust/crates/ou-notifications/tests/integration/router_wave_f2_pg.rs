@@ -499,7 +499,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
             .await?;
     assert_eq!(tl1_status, "Sent");
 
-    // Second SMPP receipt with Undelivered status exercises timeline_outcome_for_sms_status Error path!
+    // A receipt that says the SMS did not arrive makes the page an error.
     let sms_log_id_2 = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SmsLog"

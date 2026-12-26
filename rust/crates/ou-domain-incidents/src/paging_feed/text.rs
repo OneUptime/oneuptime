@@ -823,6 +823,7 @@ pub fn machine_answered_feed_sentence(outcome: Option<CallOutcomeLine>) -> Optio
         CallOutcomeLine::VoicemailNoMessage => {
             Some("It went to voicemail, and no message was left.")
         }
+        CallOutcomeLine::Voicemail => Some("It went to voicemail."),
         CallOutcomeLine::Fax => Some("A fax machine picked up."),
         _ => None,
     }
@@ -865,6 +866,10 @@ pub fn read_call_outcome(status_message: Option<&str>) -> Option<CallOutcomeLine
         (
             "The call was not answered: it went to voicemail, and no message was left.",
             CallOutcomeLine::VoicemailNoMessage,
+        ),
+        (
+            "The call was not answered: it went to voicemail.",
+            CallOutcomeLine::Voicemail,
         ),
         (
             "The call was not answered: a fax machine picked up.",
@@ -1196,6 +1201,12 @@ mod tests {
         let mut nobody = input.clone();
         nobody.recipient = None;
         assert_eq!(step_notification_markdown(&nobody, &voicemail), "");
+        // Most providers do not say whether a message was left.
+        voicemail.call_outcome = Some(CallOutcomeLine::Voicemail);
+        assert_eq!(
+            step_notification_markdown(&input, &voicemail),
+            format!("**{N}** did not answer the phone call from on-call policy **{P}** at **Level 1 of 3**. It went to voicemail.")
+        );
         assert_eq!(
             step_notification_markdown(
                 &input,
@@ -1263,6 +1274,10 @@ mod tests {
                 "Call ID: CA123. The call was not answered: a fax machine picked up."
             )),
             Some(CallOutcomeLine::Fax)
+        );
+        assert_eq!(
+            read_call_outcome(Some("The call was not answered: it went to voicemail.")),
+            Some(CallOutcomeLine::Voicemail)
         );
         assert_eq!(
             read_call_outcome(Some("The call was answered and lasted 1 second.")),

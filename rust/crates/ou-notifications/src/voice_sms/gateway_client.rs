@@ -260,7 +260,7 @@ impl CallAndSmsGatewayClient {
                         delivered: true,
                         status_code: Some(code),
                         attempts,
-                        message: format!("Sent to {CALL_AND_SMS_GATEWAY_NAME} (HTTP {code})."),
+                        message: sent_to_gateway(code),
                     };
                 }
                 Ok(resp) => {
@@ -295,6 +295,11 @@ impl CallAndSmsGatewayClient {
             message,
         }
     }
+}
+
+/// That a gateway took a message, by what it answered (`getSentToCallAndSmsGatewayMessage`).
+pub(super) fn sent_to_gateway(status: u16) -> String {
+    format!("Sent to {CALL_AND_SMS_GATEWAY_NAME} (HTTP {status}).")
 }
 
 /// Verifies a dual-lock Call & SMS Gateway status callback: checks BOTH
