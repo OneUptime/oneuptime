@@ -2266,6 +2266,7 @@ impl BaseModelStore for TimedOutDatabase {
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
+        _: usize,
     ) -> Result<usize, WorkflowError> {
         Ok(0)
     }

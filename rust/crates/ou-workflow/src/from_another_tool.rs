@@ -953,6 +953,7 @@ async fn move_record_state(
                 kind.current_state_id_column().to_string(),
                 Value::String(target_id.to_string()),
             )]),
+            0,
             1,
         )
         .await;

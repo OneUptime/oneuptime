@@ -549,10 +549,11 @@ mod tests {
             principal: &RunPrincipal,
             query: &Map<String, Value>,
             data: &Map<String, Value>,
+            skip: usize,
             limit: usize,
         ) -> Result<usize, WorkflowError> {
             self.held
-                .update_many(table, principal, query, data, limit)
+                .update_many(table, principal, query, data, skip, limit)
                 .await
         }
 
