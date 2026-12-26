@@ -813,7 +813,17 @@ impl PgAuditLogRecorder {
             Some(uid) => self.lookup_user(uid).await,
             None => (None, None),
         };
-        let record_row = current_row.as_ref().or(before);
+        // An update names the record as it was before it: whoever looks for a record by the name
+        // they know finds the entry that gave it another one.
+        let as_it_was = match (action, before, current_row.as_ref()) {
+            ("Update", Some(before), Some(now)) => {
+                let mut row = now.clone();
+                row.extend(before.clone());
+                Some(row)
+            }
+            _ => None,
+        };
+        let record_row = as_it_was.as_ref().or(current_row.as_ref()).or(before);
         let resource_name = match table.zip(record_row) {
             Some((table, row)) => name_of(&self.pool, table, row, project_id).await,
             None => None,

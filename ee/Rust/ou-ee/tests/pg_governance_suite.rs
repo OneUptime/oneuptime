@@ -4315,11 +4315,12 @@ async fn an_update_without_its_earlier_values_is_recorded_with_no_changes() -> T
     let recorded =
         format!("SELECT action, resourceName, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
     let change = json!([{ "field": "name", "oldValue": "Old", "newValue": "Renamed" }]);
+    // The one that knows its earlier name goes by that.
     assert_eq!(
         ch.query_json_rows::<Value>(&recorded).await?,
-        ["[]".to_string(), change.to_string()].map(
-            |changes| json!({ "action": "Update", "resourceName": "Renamed", "changes": changes })
-        )
+        [("Renamed", "[]".to_string()), ("Old", change.to_string())].map(|(name, changes)| {
+            json!({ "action": "Update", "resourceName": name, "changes": changes })
+        })
     );
     Ok(())
 }
