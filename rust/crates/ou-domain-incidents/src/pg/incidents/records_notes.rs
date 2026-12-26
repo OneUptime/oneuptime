@@ -1353,7 +1353,7 @@ impl PgIncidentsStore {
         .bind(id_to_write(&call.project_id)?)
         .bind(id_to_write(&call.incident_id)?)
         .bind(fit(&call.provider, 100))
-        .bind(fit(&call.title, 100))
+        .bind(fit(&call.title, 500))
         .bind(&call.transcript)
         .bind(&call.transcript_source)
         .bind(call_summary_status_text(call.call_summary_status))
@@ -1366,5 +1366,31 @@ impl PgIncidentsStore {
         .await
         .map_err(failed)?;
         tx.commit().await.map_err(failed)
+    }
+
+    /// A suggestion goes with the transcript it was read in.
+    pub(super) async fn review_suggested_root_cause_impl(
+        &self,
+        call_id: &str,
+        decision: RootCauseSuggestionStatus,
+        reviewed: Option<(DateTime<Utc>, Option<String>)>,
+    ) -> Result<bool, DomainError> {
+        let (at, by) = reviewed.unzip();
+        let written = sqlx::query(
+            r#"UPDATE "IncidentVideoCall"
+               SET "rootCauseSuggestionStatus" = $2, "rootCauseSuggestionReviewedAt" = $3,
+                   "rootCauseSuggestionReviewedByUserId" = $4,
+                   "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+                   AND "rootCauseSuggestionStatus" IS NOT NULL"#,
+        )
+        .bind(id_to_write(call_id)?)
+        .bind(root_cause_status_text(decision))
+        .bind(at)
+        .bind(optional_id(by.flatten().as_deref())?)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(written.rows_affected() > 0)
     }
 }

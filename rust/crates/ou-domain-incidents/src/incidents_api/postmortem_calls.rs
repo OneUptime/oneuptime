@@ -924,19 +924,22 @@ pub(super) async fn review_root_cause_suggestion(
     };
 
     // Dismissing (and undoing it) is work on the call; accepting is an edit of the incident.
-    let mut call = if decision == RootCauseSuggestionStatus::Accepted {
+    let call = if decision == RootCauseSuggestionStatus::Accepted {
         let (call, _) = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
         call
     } else {
         load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?
     };
+    let no_suggestion = || {
+        DomainError::BadData(
+            "OneUptime AI did not suggest a root cause from this call.".to_string(),
+        )
+    };
     if call.call_summary_status != CallSummaryStatus::Ready
         || call.suggested_root_cause.is_none()
         || call.root_cause_suggestion_status.is_none()
     {
-        return Err(DomainError::BadData(
-            "OneUptime AI did not suggest a root cause from this call.".to_string(),
-        ));
+        return Err(no_suggestion());
     }
 
     if decision == RootCauseSuggestionStatus::Accepted {
@@ -994,15 +997,17 @@ pub(super) async fn review_root_cause_suggestion(
         }
     }
 
-    call.root_cause_suggestion_status = Some(decision);
-    if decision == RootCauseSuggestionStatus::Suggested {
-        call.root_cause_suggestion_reviewed_at = None;
-        call.root_cause_suggestion_reviewed_by_user_id = None;
-    } else {
-        call.root_cause_suggestion_reviewed_at = Some(state.clock.now());
-        call.root_cause_suggestion_reviewed_by_user_id = props.user_id.clone();
+    let reviewed = (decision != RootCauseSuggestionStatus::Suggested)
+        .then(|| (state.clock.now(), props.user_id.clone()));
+    let is_kept = state
+        .incidents_store
+        .review_suggested_root_cause(&call.id, decision, reviewed)
+        .await?;
+    // The transcript was removed meanwhile, and the suggestion with it. An accepted root cause is
+    // the incident's by now.
+    if !is_kept && decision != RootCauseSuggestionStatus::Accepted {
+        return Err(no_suggestion());
     }
-    state.incidents_store.upsert_video_call(call).await?;
 
     Ok(json_no_cache(&json!({
         "rootCauseSuggestionStatus": decision,

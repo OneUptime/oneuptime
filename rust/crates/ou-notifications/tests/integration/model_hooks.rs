@@ -15,6 +15,7 @@ use ou_notifications::model_hooks::{
     WRITTEN_BY_SIGN_IN_ONLY_MESSAGE,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_testkit::CapturedLog;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -406,15 +407,16 @@ async fn deleting_video_call_connection_revokes_oauth_when_last_connection_goes(
     }
 
     let mut hooks = PgHookRegistry::new();
+    let withdraws = Arc::new(VideoCallConnectionOAuthRevocationHooks::with_endpoints(
+        Some("zoom-cid".to_string()),
+        Some("zoom-csec".to_string()),
+        format!("{base}/zoom/token"),
+        format!("{base}/zoom/revoke"),
+        format!("{base}/google/revoke"),
+    ));
     hooks.register_additional(
         VIDEO_CALL_CONNECTION_TABLE,
-        Arc::new(VideoCallConnectionOAuthRevocationHooks::with_endpoints(
-            Some("zoom-cid".to_string()),
-            Some("zoom-csec".to_string()),
-            format!("{base}/zoom/token"),
-            format!("{base}/zoom/revoke"),
-            format!("{base}/google/revoke"),
-        )),
+        Arc::clone(&withdraws) as Arc<dyn ModelHooks>,
     )?;
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -458,21 +460,42 @@ async fn deleting_video_call_connection_revokes_oauth_when_last_connection_goes(
     }
 
     // Deleting the Google Meet connection revokes its refresh token.
-    service
-        .delete_by(
-            vc_table,
-            DeleteBy::new(
-                object(json!({ "_id": google_conn })),
-                InteractionProps::root(),
-            ),
+    let hook = || HookContext {
+        service: &service,
+        table: vc_table,
+    };
+    let google = || {
+        DeleteBy::new(
+            object(json!({ "_id": google_conn })),
+            InteractionProps::root(),
         )
-        .await?;
+    };
+    let mut unread = withdraws.on_before_delete(hook(), google()).await?;
+    service.delete_by(vc_table, google()).await?;
     {
         let log = captured.lock();
         assert_eq!(log.len(), 3);
         assert_eq!(log[2].0, "google_revoke");
         assert!(log[2].1.contains("token=google-rt-1"));
     }
+
+    // Another connection may use an account when the database does not say whether one does.
+    pool.close().await;
+    let log = CapturedLog::default();
+    {
+        let _listening = log.listen();
+        withdraws
+            .on_delete_success(hook(), &mut unread, &[])
+            .await?;
+    }
+    assert_eq!(captured.lock().len(), 3);
+    let lines = log.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("WARN The sign-in of a deleted video call connection")),
+        "{lines:?}"
+    );
 
     server.abort();
     Ok(())
