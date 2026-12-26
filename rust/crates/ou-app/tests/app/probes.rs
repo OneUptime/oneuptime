@@ -370,6 +370,56 @@ async fn a_check_that_a_probe_is_too_old_for_names_the_servers_release() -> Test
     Ok(())
 }
 
+/// A saved login goes to one of the instance's probes only on a server that does not bill its
+/// projects, as `BILLING_ENABLED` says (#18924).
+#[tokio::test]
+async fn a_server_that_bills_its_projects_hands_its_own_probes_no_saved_login() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let registration = ("REGISTER_PROBE_KEY", REGISTER_PROBE_KEY);
+    let billing = services.env(&[registration, ("BILLING_ENABLED", "true")]);
+    let servers = [
+        Server::start(&billing).await?,
+        Server::start(&services.env(&[registration])).await?,
+    ];
+    let (probe, key) = a_probe(&servers).await?;
+    let pool = &servers[0].datastores.postgres;
+    let (project, vcenter) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("shop-{project}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "VMwareVCenter" ("_id", "version", "projectId", "name", "slug",
+             "vcenterUrl", "collectionMethod", "collectionProbeId")
+           VALUES ($1, 1, $2, 'Berlin', 'berlin', 'https://vc.example.com', 'Probe', $3)"#,
+    )
+    .bind(vcenter)
+    .bind(project)
+    .bind(probe)
+    .execute(pool)
+    .await?;
+    let request = json!({ "probeId": probe.to_string(), "probeKey": key });
+    let mut handed_out = Vec::new();
+    for server in &servers {
+        let answer = post_json(
+            &server.routes,
+            "/probe-ingest/probe/vmware/work",
+            &request,
+            &[],
+        )
+        .await?;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        handed_out.push(answer.json()?["collections"].as_array().map_or(0, Vec::len));
+    }
+    assert_eq!(handed_out, [0, 1]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_probes_requests_for_work_hold_their_share_of_the_pool() -> TestResult {
     let Some(services) = Services::start().await? else {

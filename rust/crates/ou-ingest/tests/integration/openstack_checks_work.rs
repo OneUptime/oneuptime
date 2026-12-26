@@ -222,6 +222,30 @@ async fn a_checks_own_credential_goes_only_where_it_was_entered_for() -> TestRes
     Ok(())
 }
 
+/// The checks go to a probe that their project may choose, as the collection of their cloud does:
+/// one of its own, or, on a server that does not bill its projects, one of the instance's
+/// (#18924).
+#[tokio::test]
+async fn a_check_goes_only_to_a_probe_that_its_project_may_choose() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let other_project = insert_project(&site.pool).await?;
+    for (project, is_shared, handed_out) in [(Some(other_project), false, 0), (None, true, 1)] {
+        sqlx::query(
+            r#"UPDATE "Probe" SET "projectId" = $2, "isGlobalProbe" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(site.probe)
+        .bind(project)
+        .bind(is_shared)
+        .execute(&site.pool)
+        .await?;
+        let (api, lifecycle) = site.asked_by(site.probe).await?;
+        assert_eq!((api.len(), lifecycle.len()), (handed_out, handed_out));
+    }
+    Ok(())
+}
+
 /// The cloud's credential goes only where the cloud is collected from, through the probe that
 /// collects it, and never to the check that writes.
 #[tokio::test]
