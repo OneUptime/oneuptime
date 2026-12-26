@@ -460,10 +460,11 @@ fn read_misc_id_list(
 impl PolicyHooks {
     /// Its project's enabled label rules, then its owner rules, applied to the policy just
     /// created (`OnCallDutyPolicyService.applyLabelAndOwnerRules`). Never fails the create: what
-    /// goes wrong is logged.
+    /// goes wrong is logged, and left to do.
     async fn apply_label_and_owner_rules(
         &self,
         ctx: HookContext<'_>,
+        on_create: &OnCreate,
         project_id: &str,
         policy_id: &str,
     ) {
@@ -476,7 +477,7 @@ impl PolicyHooks {
         };
         match self.postgres.as_ref().or_else(|| ctx.service.primary_pool()) {
             Some(pool) => {
-                apply_rules_to_new_resource(
+                let applied = apply_rules_to_new_resource(
                     pool,
                     ctx.service,
                     &self.feeds.dashboard_url,
@@ -485,6 +486,9 @@ impl PolicyHooks {
                     policy,
                 )
                 .await;
+                if let Err(error) = applied {
+                    on_create.steps_left.leave_unless_refused(&error);
+                }
             }
             None => error!(
                 project_id,
@@ -681,7 +685,7 @@ impl ModelHooks for PolicyHooks {
         // Its label and owner rules, before the rest of its create: its "On-Call Policy Created"
         // entry names the labels they add, its notification rules match on them, and the owners
         // they add wait for it (`applyLabelAndOwnerRules`, run before `announceCreatedPolicy`).
-        self.apply_label_and_owner_rules(ctx, &project_id, &policy_id)
+        self.apply_label_and_owner_rules(ctx, on_create, &project_id, &policy_id)
             .await;
         // Its "On-Call Policy Created" entry, in Node's words: its name, description and labels
         // (`OnCallDutyPolicyService.onCreateSuccess`). Its channels hear it from the follow-up job.

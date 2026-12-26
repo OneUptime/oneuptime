@@ -38,7 +38,7 @@ const TITLE: &str = "Checkout is slow";
 
 /// The lists of a record kept in tables that do not name the project: the table, the record's
 /// table and the column that names the record.
-const LISTS: [(&str, &str, &str); 11] = [
+const LISTS: [(&str, &str, &str); 14] = [
     ("IncidentLabel", "Incident", "incidentId"),
     ("IncidentMonitor", "Incident", "incidentId"),
     ("IncidentOnCallDutyPolicy", "Incident", "incidentId"),
@@ -69,6 +69,17 @@ const LISTS: [(&str, &str, &str); 11] = [
         "ScheduledMaintenanceMonitor",
         "ScheduledMaintenance",
         "scheduledMaintenanceId",
+    ),
+    ("MonitorLabel", "Monitor", "monitorId"),
+    (
+        "ServiceLevelObjectiveMonitor",
+        "ServiceLevelObjective",
+        "serviceLevelObjectiveId",
+    ),
+    (
+        "ServiceLevelObjectiveAutoAddedMonitor",
+        "ServiceLevelObjective",
+        "serviceLevelObjectiveId",
     ),
 ];
 
@@ -216,18 +227,18 @@ fn merged(base: Value, more: Value) -> Map<String, Value> {
 }
 
 /// A project with a rule of each kind a new record goes through, whose rows are known by name.
-struct Acme {
-    project: Uuid,
+pub(super) struct Acme {
+    pub(super) project: Uuid,
     ids: HashMap<String, Uuid>,
 }
 
 impl Acme {
-    fn id_of(&self, name: &str) -> Uuid {
+    pub(super) fn id_of(&self, name: &str) -> Uuid {
         self.ids[name]
     }
 
     /// Maya, who may do everything in the project.
-    fn maya(&self) -> InteractionProps {
+    pub(super) fn maya(&self) -> InteractionProps {
         let project = self.project.to_string();
         let mut props =
             InteractionProps::for_user(self.id_of("Maya").to_string(), Some(project.clone()));
@@ -242,7 +253,7 @@ impl Acme {
     }
 
     /// Writes the row `name` of `table`, whose name and slug are filled in where it has them.
-    async fn add(
+    pub(super) async fn add(
         &mut self,
         pool: &PgPool,
         table: &str,
@@ -277,7 +288,13 @@ impl Acme {
     }
 
     /// Puts the row `name` on a list of the rule `rule`.
-    async fn put_on(&self, pool: &PgPool, list: &str, rule: Uuid, name: &str) -> TestResult {
+    pub(super) async fn put_on(
+        &self,
+        pool: &PgPool,
+        list: &str,
+        rule: Uuid,
+        name: &str,
+    ) -> TestResult {
         sqlx::query(AssertSqlSafe(format!(
             r#"INSERT INTO "{list}" VALUES ($1, $2)"#
         )))
@@ -290,7 +307,7 @@ impl Acme {
     }
 
     /// The project, whose rules make every incident, alert and episode private where `is_private`.
-    async fn seed(pool: &PgPool, is_private: bool) -> TestResult<Self> {
+    pub(super) async fn seed(pool: &PgPool, is_private: bool) -> TestResult<Self> {
         let project = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi",
@@ -481,7 +498,7 @@ impl Acme {
 }
 
 /// The service every record is created through, with the hooks the server gives it.
-fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
+pub(super) fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
@@ -506,17 +523,17 @@ fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
 }
 
 /// The server that goes on where others stop.
-struct Server {
+pub(super) struct Server {
     _db: TestPgDatabase,
-    pool: PgPool,
-    service: Arc<PgService>,
+    pub(super) pool: PgPool,
+    pub(super) service: Arc<PgService>,
     worker: WorkerRuntime,
     /// Reads every row that belongs to a project, some tables at a time.
     reads: Vec<String>,
 }
 
 impl Server {
-    async fn start() -> TestResult<Option<Self>> {
+    pub(super) async fn start() -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -563,7 +580,7 @@ impl Server {
 
     /// Everything the project holds, a line for each row: one it was given is named, and of other
     /// rows' ids and of times the line only says that they are there.
-    async fn contents(&self, acme: &Acme) -> TestResult<Vec<String>> {
+    pub(super) async fn contents(&self, acme: &Acme) -> TestResult<Vec<String>> {
         let mut names: HashMap<Uuid, &str> = HashMap::from([(acme.project, "Acme")]);
         names.extend(acme.ids.iter().map(|(name, id)| (*id, name.as_str())));
         let mut contents = Vec::new();
@@ -582,7 +599,7 @@ impl Server {
     }
 
     /// Runs the follow-up jobs until none waits.
-    async fn follow_up(&self) -> TestResult {
+    pub(super) async fn follow_up(&self) -> TestResult {
         loop {
             // The server that queued it is gone, or done with it.
             sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#)
@@ -611,7 +628,7 @@ impl Server {
     }
 
     /// What the follow-up jobs of the new records that wait were told.
-    async fn waiting_jobs(&self) -> TestResult<Vec<Value>> {
+    pub(super) async fn waiting_jobs(&self) -> TestResult<Vec<Value>> {
         Ok(sqlx::query_scalar(
             r#"SELECT "payload" FROM "ou_jobs"
                WHERE "status" = 'queued' AND "payload"->>'jobName' = 'RecordCreatedFollowUp'
@@ -623,7 +640,7 @@ impl Server {
 
     /// Queues jobs told `payloads`, as if the server that ran the last ones had stopped once it had
     /// done what they ask for.
-    async fn queue_again(&self, payloads: &[Value]) -> TestResult {
+    pub(super) async fn queue_again(&self, payloads: &[Value]) -> TestResult {
         for payload in payloads {
             sqlx::query(
                 r#"INSERT INTO "ou_jobs" ("queue", "payload", "status")
@@ -659,7 +676,7 @@ impl Server {
             .await
     }
 
-    async fn stop_over(
+    pub(super) async fn stop_over(
         &self,
         acme: &Acme,
         table: &str,
@@ -861,7 +878,7 @@ fn told_text(text: &str, names: &HashMap<Uuid, &str>) -> String {
 }
 
 /// The lines only one of two sorted lists has, or has more often.
-fn differences(expected: &[String], got: &[String]) -> String {
+pub(super) fn differences(expected: &[String], got: &[String]) -> String {
     let mut left_over = got.to_vec();
     let mut lines = Vec::new();
     for line in expected {
@@ -876,7 +893,7 @@ fn differences(expected: &[String], got: &[String]) -> String {
     lines.join("\n")
 }
 
-fn assert_none(wrong: &[String]) {
+pub(super) fn assert_none(wrong: &[String]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 

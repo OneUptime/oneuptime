@@ -1872,6 +1872,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             table: incident,
             compiled: dummy_compiled.clone(),
             row: Map::new(),
+            rows: vec![],
             m2m_writes: vec![],
             job: None,
             limits: vec![],

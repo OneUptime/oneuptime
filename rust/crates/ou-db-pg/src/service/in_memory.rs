@@ -16,6 +16,7 @@ use crate::record_memory::bytes_of;
 use crate::record_privacy::{
     relation_conditions, PrivateRecordCondition, PrivateRecordKind, RecordReach, WriteReach,
 };
+use crate::record_rows::RowInsert;
 use crate::related_columns::filter_conditions;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -1420,12 +1421,26 @@ impl PgExecutor for InMemoryPgExecutor {
         state.executed_sql.push(req.compiled.clone());
         Self::take_injected_write_error(&mut state, req.table.table_name)?;
         Self::check_unique(&state, req.table.table_name, &req.row, None)?;
+        for RowInsert { table, row, .. } in &req.rows {
+            Self::take_injected_write_error(&mut state, table.table_name)?;
+            Self::check_unique(&state, table.table_name, row, None)?;
+        }
 
         state
             .tables
             .entry(req.table.table_name.to_string())
             .or_default()
             .push(req.row.clone());
+        for RowInsert {
+            table,
+            compiled,
+            row,
+        } in &req.rows
+        {
+            state.executed_sql.push(compiled.clone());
+            let rows = state.tables.entry(table.table_name.to_string());
+            rows.or_default().push(row.clone());
+        }
 
         if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
             for m2m in &req.m2m_writes {

@@ -28,6 +28,7 @@ mod subscribers_roles;
 #[cfg(test)]
 mod tests;
 mod workspace_rule_updates;
+mod written_with_monitor;
 
 pub use domain_monitor_maint::*;
 pub use lists_fields_domains::*;
