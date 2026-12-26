@@ -39,6 +39,7 @@ use crate::investigation_report::build_branded_report;
 use crate::llm::{LLMMessage, LLMToolCall, LLMToolDefinition};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::omit_embedded_data;
+use crate::report_text::with_ai_context;
 use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
 
 use super::suggestion::Subject;
@@ -194,10 +195,7 @@ async fn prepare_fix_step_request(
         system.push_str("\n\n");
         system.push_str(instructions);
     }
-    let system = match &ai_context {
-        Some(ai_context) => ai_context.with_prompt(&system),
-        None => system,
-    };
+    let system = with_ai_context(ai_context.as_ref(), system);
     let subject_id = match subject {
         Subject::Incident(id) | Subject::Alert(id) => id,
     };

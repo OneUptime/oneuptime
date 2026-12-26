@@ -14,6 +14,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
+use ou_ai::ai_context::AiContextActivity;
 use ou_ai::governance::AIAgentRunLimits;
 use ou_ai::investigation_recording::{
     save_for_run, InvestigationRecordedToolCall, InvestigationRecording,
@@ -363,7 +364,9 @@ async fn tools_2_and_3_score_and_replay_support_brotli_and_legacy_jsonb_recordin
             additional_instructions: None,
             persona_override: None,
             question_override: None,
-            ai_context: None,
+            ai_context: AiContextActivity::compose(Some("用中文回复"), &[])
+                .as_ref()
+                .map(AiContextActivity::to_json),
             prompt_time: "2026-11-10T08:30:00.000Z".to_string(),
             run_limits: InvestigationRecordingRunLimits::from(&AIAgentRunLimits::default()),
             max_output_tokens: 4096,
@@ -563,6 +566,10 @@ async fn tools_2_and_3_score_and_replay_support_brotli_and_legacy_jsonb_recordin
             return openai_text_response("mock-replay", "MATCH");
         }
         if prompt.contains("Checkout pool exhausted") {
+            // Told what its run was: the team's notes, and their language's words for its headings.
+            if !prompt.contains("用中文回复") || !prompt.contains(" | 摘要 | ") {
+                return openai_text_response("mock-replay", "It was not told of the notes.");
+            }
             if !has_tool_result(body) {
                 return openai_tool_calls_response(
                     "mock-replay",

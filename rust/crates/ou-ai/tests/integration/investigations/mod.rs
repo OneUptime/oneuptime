@@ -5,6 +5,7 @@
 mod chat_products;
 mod covered_alerts;
 mod in_chat;
+mod in_the_team_s_language;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -36,6 +37,8 @@ enum Step {
     Tool(&'static str, Value),
     /// Thinks on while this alert is up for investigation, then does what follows.
     Meanwhile(NewAlert),
+    /// Writes this report.
+    Report(&'static str),
 }
 
 /// An alert that opened, and the server's database.
@@ -70,6 +73,8 @@ const REPORT: &str = "**Summary**: Checkout is down, its connection pool is exha
 struct ScriptedModel {
     script: Mutex<VecDeque<Step>>,
     verdict: &'static str,
+    /// What the report says in short.
+    in_short: &'static str,
     /// What the investigation's model was sent, call by call.
     asked: Mutex<Vec<Vec<LLMMessage>>>,
 }
@@ -84,6 +89,7 @@ impl ScriptedModel {
         Arc::new(Self {
             script: Mutex::new(script.into_iter().collect()),
             verdict,
+            in_short: "Checkout's connection pool is exhausted.",
             asked: Mutex::default(),
         })
     }
@@ -99,6 +105,7 @@ impl ScriptedModel {
                 Some(Step::Meanwhile(alert)) => {
                     alert.arrives().await.map_err(DbError::BadData)?;
                 }
+                Some(Step::Report(report)) => return Ok(Answer::Says(report)),
             }
         }
     }
@@ -118,9 +125,7 @@ impl ProjectLlm for ScriptedModel {
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         let answer = match request.feature.as_str() {
-            AI_INVESTIGATION_TLDR_FEATURE => {
-                Answer::Says("Checkout's connection pool is exhausted.")
-            }
+            AI_INVESTIGATION_TLDR_FEATURE => Answer::Says(self.in_short),
             AI_CONFIDENCE_CLASSIFICATION_FEATURE => Answer::Says(self.verdict),
             _ => self.next_step(request.messages.clone()).await?,
         };

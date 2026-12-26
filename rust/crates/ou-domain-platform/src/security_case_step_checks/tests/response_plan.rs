@@ -571,20 +571,24 @@ fn response_plan_extractors_and_builder_cover_links_citations_claimed_and_run_st
 ) -> Result<(), &'static str> {
     // 1. Report next-steps extraction: bold heading with inline body, numbered list (1. & 2)),
     //    continuation line, citation stripping [C1, C2], unbalanced [, >300-char truncation,
-    //    **Root cause** / --- / code-fence terminators.
+    //    **Root cause** / --- terminators, and a block of code within a step.
     let long_step = format!("1. Investigate {} [C1, C12] .", "endpoint ".repeat(45));
     let bold_report = format!(
-        "**Suggested next steps**: Audit IAM keys\n{long_step}\n   continued on next line\n2) Check [Docs](https://docs.example) and [unclosed bracket\n```bash\necho stop\n```\n- ignored after fence\n"
+        "**Suggested next steps**: Audit IAM keys\n{long_step}\n   continued on next line\n2) Check [Docs](https://docs.example) and [unclosed bracket\n```bash\necho stop\n```\n- Tell the owner\n"
     );
     let extracted_bold =
         extract_report_next_steps(&bold_report).ok_or("expected bold next steps")?;
     assert!(extracted_bold.contains("Audit IAM keys"));
-    assert!(!extracted_bold.contains("ignored after fence"));
+    assert!(extracted_bold.contains("Tell the owner"));
     let steps = read_ai_suggested_steps(Some(&bold_report));
     assert!(steps.iter().any(|s| s.ends_with('…')));
-    assert!(steps
-        .iter()
-        .any(|s| s.contains("Docs and [unclosed bracket")));
+    assert_eq!(
+        steps[1..],
+        [
+            "Check Docs and [unclosed bracket echo stop",
+            "Tell the owner"
+        ]
+    );
     assert!(!steps.iter().any(|s| s.contains("[C1")));
 
     let root_cause_report = "## Next Steps:\n* Rotate creds [C3] .\n**Root cause**\n- ignored\n";
@@ -780,4 +784,39 @@ fn response_plan_extractors_and_builder_cover_links_citations_claimed_and_run_st
                 .as_ref()
                 .is_some_and(|a| a.kind == ResponseActionKind::OpenRoute)));
     Ok(())
+}
+
+#[test]
+fn the_steps_a_triage_suggests_are_read_in_the_language_it_is_written_in() {
+    for (report, steps) in [
+        (
+            "**摘要**\n一个访问令牌被盗用 [C1]。\n\n**建议的后续步骤**\n1. 撤销 **ci-deploy** 的令牌 [C1]。\n2. 检查 `prod` 的审计日志。\n\n**证据**\n- 新的国家 [C1]",
+            ["撤销 ci-deploy 的令牌。", "检查 prod 的审计日志。"],
+        ),
+        (
+            "## Zusammenfassung\nEin Zugriffstoken wurde missbraucht [C1].\n\n## Vorgeschlagene nächste Schritte\n- Das Token von **ci-deploy** widerrufen [C1].\n- Das Audit-Log von `prod` prüfen.\n\n## Belege\n- Ein neues Land [C1]",
+            [
+                "Das Token von ci-deploy widerrufen.",
+                "Das Audit-Log von prod prüfen.",
+            ],
+        ),
+        (
+            "**الملخص**\nأسيء استخدام رمز وصول [C1].\n\n**الخطوات التالية المقترحة**\n1. أبطل رمز **ci-deploy** [C1].\n2. راجع سجل التدقيق.\n\n**الأدلة**\n- بلد جديد [C1]",
+            ["أبطل رمز ci-deploy.", "راجع سجل التدقيق."],
+        ),
+    ] {
+        assert_eq!(read_ai_suggested_steps(Some(report)), steps, "{report}");
+    }
+}
+
+#[test]
+fn a_block_of_code_goes_on_with_the_step_above_it() {
+    let report = "**Suggested next steps**\n1. Restart the API:\n   ```bash\n   systemctl restart api\n   - --now\n   ```\n2. Tell the owner.\n---\n3. Not a step.";
+    assert_eq!(
+        read_ai_suggested_steps(Some(report)),
+        [
+            "Restart the API: systemctl restart api - --now",
+            "Tell the owner."
+        ]
+    );
 }
