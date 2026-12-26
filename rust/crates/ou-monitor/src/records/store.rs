@@ -1,5 +1,7 @@
 use super::data_alerts::DataAlertToOpen;
-use super::series_pass::{after_recoveries, fingerprint_of_a_series, About, AfterRecoveries};
+use super::series_pass::{
+    after_recoveries, fingerprint_of_a_series, About, AfterRecoveries, SeriesOfRecord,
+};
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
@@ -255,6 +257,27 @@ impl MonitorRecords {
             series.extend(record.rolled_up_fingerprints);
         }
         Ok(series)
+    }
+
+    /// What the monitor's open incidents and alerts are about, series by series.
+    pub(crate) async fn series_of_open_records(
+        &self,
+        (project_id, monitor_id): (Uuid, Uuid),
+        templates: &AutoResolveTemplates,
+    ) -> Result<Vec<SeriesOfRecord>, RecordsError> {
+        let mut open = Vec::new();
+        for kind in [RecordKind::Incident, RecordKind::Alert] {
+            let states = self.project_states(kind, project_id).await?;
+            let records = self.open_records(kind, monitor_id, &states.unresolved);
+            open.extend(records.await?.into_iter().map(|record| (kind, record)));
+        }
+        let waiting = self.waiting_records(monitor_id).await?.into_iter();
+        open.extend(waiting.map(|waiting| (waiting.record.kind, waiting.record.as_open())));
+        let series = open.into_iter().flat_map(|(kind, record)| {
+            let resolves = is_auto_resolve_enabled(kind, &record, templates);
+            SeriesOfRecord::all_of(record, resolves)
+        });
+        Ok(series.collect())
     }
 
     /// `checkOpen*AndCloseIfResolved`: resolves the monitor's open records of

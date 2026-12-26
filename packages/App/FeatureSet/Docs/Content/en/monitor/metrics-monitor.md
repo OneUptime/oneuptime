@@ -195,6 +195,8 @@ Without Group By, the same monitor is a single scalar: the query collapses every
 
 Each per-group alert tracks its own group. When host A drops back under the threshold its alert resolves on its own, and host B's alert stays open until host B recovers. One group recovering never closes another group's alert.
 
+A group that sends nothing has not recovered. When its labels name a host, a cluster, a database or another resource that OneUptime lists, and nothing is heard of that resource while others report, its alert stays open and the monitor keeps a status it has from it. The evaluation in the monitor's logs names the resource and says since when it has been silent. The alert resolves once the resource reports again and is well, is archived, or has been silent for 24 hours. A group that ends while its resource still reports, such as a deleted pod or an unmounted disk, resolves on its own. With **If No Data** on **Treat As Zero** a silent group counts as 0, so its alert resolves unless 0 meets the criteria as well.
+
 ### Many groups at once
 
 A check opens a criteria's alert for at most 50 groups, and its incident for at most 50. When more groups start to breach at once, as when a node goes down with every pod on it, the first 50 get their own, and one more alert (or incident) opens for the rest: its title says how many groups it stands for, and its description names them. While it is open, those groups open nothing of their own, and it resolves once none of them breaches. A group that starts to breach later gets its own, as any group does.
