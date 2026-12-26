@@ -99,6 +99,13 @@ pub(super) fn register(
             feeds: deps.feeds(),
         }),
     )?;
+    registry.register_additional(
+        "OnCallDutyPolicy",
+        Arc::new(InServiceHooks {
+            postgres: deps.postgres.clone(),
+            schedules: target_hooks(RuleTargetKind::Schedule),
+        }),
+    )?;
     registry.register(
         "OnCallDutyPolicyEscalationRule",
         Arc::new(EscalationRuleHooks {
@@ -731,37 +738,6 @@ impl ModelHooks for PolicyHooks {
             assert_active_policies_remain_for_removal(ctx, &updating).await?;
         }
         Ok(OnUpdate::new(update_by))
-    }
-
-    async fn on_update_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if on_update.update_by.data.get("isArchived") == Some(&Value::Bool(true))
-            && !updated_ids.is_empty()
-        {
-            if let Some(ref pool) = self.postgres {
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyTimeLog"
-                       SET "endsAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "onCallDutyPolicyId" = ANY($1)
-                         AND "endsAt" IS NULL
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(updated_ids)
-                .execute(pool)
-                .await
-                {
-                    error!(
-                        error = %err,
-                        "Failed to end open OnCallDutyPolicyTimeLog stints for archived policies"
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     async fn on_before_delete(
@@ -1446,11 +1422,13 @@ impl ModelHooks for EscalationRuleHooks {
 
 mod already_paged;
 mod first_responders;
+mod in_service;
 mod methods_and_runs;
 mod on_call_hours;
 mod schedules_and_holidays;
 
 use first_responders::{are_in_project, FirstResponders};
+use in_service::InServiceHooks;
 pub(crate) use methods_and_runs::waiting_message;
 use methods_and_runs::*;
 pub use methods_and_runs::{
