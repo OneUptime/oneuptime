@@ -21,6 +21,9 @@ use ou_cache::{
 };
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::monitor_ingest::{
     self, refusal_message, IncomingMonitorAtEdge, IncomingRequestMonitorPolicy, LookupError,
@@ -31,6 +34,7 @@ use ou_ingest::monitor_ingest::{
     MONITOR_NOT_FOUND_MESSAGE, WRONG_INCOMING_REQUEST_SECRETS_MESSAGE,
 };
 use ou_ingest::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_monitor::edge::{EdgeKeys, SignatureMemory};
 use ou_monitor::incoming_request_stores::{
     IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
@@ -47,7 +51,7 @@ use ou_security::{
     DistinctRefusal, RateLimitStore, RateLimitStoreError,
 };
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
@@ -1135,6 +1139,89 @@ async fn decides_on_incoming_requests_over_nodes_tables() -> TestResult {
         .iter()
         .all(|job| job.payload["data"].get("signatureProblem").is_none()
             && job.payload["data"].get("answeredVerification").is_none()));
+    Ok(())
+}
+
+/// What a request without a secret is answered at the address of the monitor with `key`.
+async fn answer_without_secret(
+    app: &axum::Router,
+    key: &str,
+) -> Result<(StatusCode, Value), Box<dyn Error + Send + Sync>> {
+    let (status, _, answer) = send(app, post(key, "198.51.100.30", &[], "{}")?).await?;
+    Ok((status, answer))
+}
+
+/// The very first request to a monitor is answered as every later one: with `401` when its project
+/// requires a secret and the request has none. It was taken for up to a minute after the monitor
+/// was created, or its key reset, and then dropped where its sender does not see it.
+#[tokio::test]
+async fn the_first_request_to_a_saved_monitor_is_refused_without_the_secret() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (secret, secrets) = key_secrets();
+    let project = seed_project(&pool, true).await?;
+    let right = concat!("project", "-secret-", "right");
+    seed_secret(&pool, &secret, project, right).await?;
+
+    // What saves monitors, and the endpoint, share a cache.
+    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_cache(cache.clone());
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+    let config = PgServiceConfig {
+        encryption_secret: secret,
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let executor = SqlxPgExecutor::new(pool.clone(), None);
+    let service = PgService::new(Arc::new(executor), config);
+    let app = monitor_ingest::router(MonitorIngestState::on_postgres(
+        pool.clone(),
+        secrets,
+        Some(cache),
+        &signing_key(),
+        ClientIpResolver::default(),
+    ));
+
+    let monitors = find_table("Monitor").ok_or("no monitors")?;
+    let root = InteractionProps::root();
+    let monitor = Map::from_iter([
+        ("projectId".to_string(), json!(project)),
+        ("name".to_string(), json!("Orders")),
+        ("monitorType".to_string(), json!("Incoming Request")),
+    ]);
+    let created = service.create(monitors, monitor, &root, Vec::new()).await?;
+    let written = |column: &str| created.record.get(column).and_then(Value::as_str);
+    let id = Uuid::parse_str(written("_id").ok_or("the monitor has no id")?)?;
+    let key = written("incomingRequestSecretKey").ok_or("the monitor has no key")?;
+
+    let refused = (
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": INCOMING_REQUEST_SECRET_MISSING_MESSAGE }),
+    );
+    assert_eq!(answer_without_secret(&app, key).await?, refused);
+    let with_secret = [("x-oneuptime-secret", right)];
+    let accepted = post(key, "198.51.100.30", &with_secret, "{}")?;
+    assert_eq!(send(&app, accepted).await?.0, StatusCode::OK);
+
+    let next = Uuid::new_v4().to_string();
+    let reset = Map::from_iter([("incomingRequestSecretKey".to_string(), json!(next))]);
+    service
+        .update_one_by_id(monitors, id, reset, None, &root)
+        .await?;
+    assert_eq!(answer_without_secret(&app, &next).await?, refused);
+    // The earlier address is no monitor's any more: the worker says what becomes of its requests,
+    // and of those to a monitor that was deleted.
+    let taken = (StatusCode::OK, json!({}));
+    assert_eq!(answer_without_secret(&app, key).await?, taken);
+    service.delete_one_by_id(monitors, id, false, &root).await?;
+    assert_eq!(answer_without_secret(&app, &next).await?, taken);
     Ok(())
 }
 

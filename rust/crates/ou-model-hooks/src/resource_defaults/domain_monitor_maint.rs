@@ -14,6 +14,7 @@ use super::written_with_monitor::{
 };
 use super::*;
 use crate::deps::{DomainTxtRecord, DomainTxtRecords};
+use crate::incoming_request_keys::tell_of_saved_keys;
 use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
@@ -276,6 +277,8 @@ impl ModelHooks for DomainHooks {
 /// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
 ///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
 /// - Has a new Probe Status monitor judged at once, and one whose steps were written.
+/// - Tells the ingest endpoint which key an Incoming Request monitor was given, and which one was
+///   taken back, so that it decides on the very next request (`IncomingRequestKnownKeyStore`).
 /// - Archives a deleted monitor's channels where its rules say so, telling them first
 ///   (`MonitorService.onBeforeDelete`).
 #[derive(Clone, Default)]
@@ -283,7 +286,8 @@ pub struct MonitorHooks {
     pub(super) postgres: Option<PgPool>,
     /// What the monitor's feed is written, and its channels told, with.
     pub(super) feeds: RecordFeeds,
-    /// Optional cache for marking probes pending when pauses lift or intervals change.
+    /// Optional cache for marking probes pending when pauses lift or intervals change, and where
+    /// the ingest endpoint reads which keys are monitors'.
     pub(super) cache: Option<Arc<dyn HookCache>>,
 }
 
@@ -308,10 +312,19 @@ impl MonitorHooks {
         }
     }
 
-    /// Attaches a Valkey/cache backend for probe pending-work hints.
+    /// Attaches a Valkey/cache backend for probe pending-work hints and the monitors' keys.
     pub fn with_cache(mut self, cache: Option<Arc<dyn HookCache>>) -> Self {
         self.cache = cache;
         self
+    }
+
+    /// Tells the ingest endpoint that a save made `given` a monitor's key and took back
+    /// `taken_back`.
+    async fn tell_endpoint(&self, given: Option<&str>, taken_back: &[String]) {
+        let is_any = given.is_some() || !taken_back.is_empty();
+        if let Some(cache) = self.cache.as_ref().filter(|_| is_any) {
+            tell_of_saved_keys(cache.clone(), given, taken_back).await;
+        }
     }
 
     /// Its project's enabled label rules, then its owner rules, applied to the monitor just
@@ -878,10 +891,10 @@ impl ModelHooks for MonitorHooks {
             );
         }
         if monitor_type == "Incoming Request"
-            && is_missing_str(create_by.data.get("incomingRequestSecretKey"))
+            && is_missing_str(create_by.data.get(INCOMING_REQUEST_KEY))
         {
             create_by.data.insert(
-                "incomingRequestSecretKey".to_string(),
+                INCOMING_REQUEST_KEY.to_string(),
                 Value::String(Uuid::new_v4().to_string()),
             );
         }
@@ -971,6 +984,11 @@ impl ModelHooks for MonitorHooks {
         let Some((project_id, monitor_id)) = project_and_id(on_create, &created) else {
             return Ok(created);
         };
+
+        // First, as a request can come from now on: one without the secret that the project
+        // requires is refused at once, not taken and then dropped by the worker.
+        let key = incoming_request_key_of(&created);
+        self.tell_endpoint(key.as_deref(), &[]).await;
 
         // What the create says of the monitor - its owners - waits for its "Monitor Created"
         // message in its channels, which its follow-up job opens once the create is done
@@ -1066,7 +1084,8 @@ impl ModelHooks for MonitorHooks {
             .as_ref()
             .and_then(|_| select_to_tell(WorkspaceEventType::Monitor, &update_by.data));
         let tells = told.is_some();
-        if !judges_steps && !tells {
+        let writes_key = update_by.data.contains_key(INCOMING_REQUEST_KEY);
+        if !judges_steps && !tells && !writes_key {
             return Ok(OnUpdate::new(update_by));
         }
         let mut select = told.unwrap_or_default();
@@ -1077,22 +1096,30 @@ impl ModelHooks for MonitorHooks {
                 select.insert(column.to_string(), Value::Bool(true));
             }
         }
-        let matched = ctx
+        if writes_key {
+            select.insert(INCOMING_REQUEST_KEY.to_string(), Value::Bool(true));
+        }
+        let mut matched = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        let earlier_keys = take_incoming_request_keys(&mut matched);
         check_update(ctx.service, &update_by, &matched).await?;
         if writes_steps {
             complete_written_steps(ctx, &mut update_by, &matched).await?;
         }
+        let mut carry = UpdatedMonitorsCarry {
+            owed: None,
+            earlier_keys,
+        };
         if tells {
             let (written, props) = (&update_by.data, &update_by.props);
             let owed = OwedLines::of_edits(WorkspaceEventType::Monitor, written, &matched, props)
                 .queue_with(&mut update_by);
-            let carry_forward = CarryForward::new(owed);
-            return Ok(OnUpdate::with_carry_forward(update_by, carry_forward));
+            carry.owed = Some(owed);
         }
-        Ok(OnUpdate::new(update_by))
+        let carry_forward = CarryForward::new(carry);
+        Ok(OnUpdate::with_carry_forward(update_by, carry_forward))
     }
 
     async fn on_update_permitted(
@@ -1111,13 +1138,19 @@ impl ModelHooks for MonitorHooks {
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let mut select = Map::new();
-        for column in ["_id", "projectId", "postUpdatesToWorkspaceChannels"] {
+        for column in [
+            "_id",
+            "projectId",
+            "postUpdatesToWorkspaceChannels",
+            INCOMING_REQUEST_KEY,
+        ] {
             select.insert(column.to_string(), Value::Bool(true));
         }
-        let monitors = ctx
+        let mut monitors = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        let keys = take_incoming_request_keys(&mut monitors);
         let monitor_ids: Vec<String> = monitors
             .iter()
             .filter_map(|monitor| monitor.get("_id").and_then(ou_db_pg::relation_id::read))
@@ -1153,7 +1186,7 @@ impl ModelHooks for MonitorHooks {
 
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(DeletedMonitorsCarry { devices }),
+            CarryForward::new(DeletedMonitorsCarry { devices, keys }),
         ))
     }
 
@@ -1166,6 +1199,7 @@ impl ModelHooks for MonitorHooks {
         let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() else {
             return Ok(());
         };
+        self.tell_endpoint(None, &carry.keys).await;
         let pool = self
             .postgres
             .as_ref()
@@ -1199,6 +1233,12 @@ impl ModelHooks for MonitorHooks {
             .as_ref()
             .or_else(|| ctx.service.primary_pool());
         let data = &on_update.update_by.data;
+        let carry = on_update.carry_forward.take::<UpdatedMonitorsCarry>();
+        let UpdatedMonitorsCarry { owed, earlier_keys } = carry.unwrap_or_default();
+
+        // The ingest endpoint decides on the next request by the key the monitor has now.
+        let key = incoming_request_key_of(data);
+        self.tell_endpoint(key.as_deref(), &earlier_keys).await;
 
         // 1. If a pause flag was set to false, make all MonitorProbes due now.
         if lifts_a_pause(data) {
@@ -1228,7 +1268,7 @@ impl ModelHooks for MonitorHooks {
         }
 
         // 4. Write "Monitor Updated" feed entries when carried forward.
-        if let Some(owed) = on_update.carry_forward.take::<Arc<OwedLines>>() {
+        if let Some(owed) = owed {
             for id in updated_ids {
                 owed.tell(ctx.service, &self.feeds, &id.to_string()).await;
             }
@@ -1237,10 +1277,41 @@ impl ModelHooks for MonitorHooks {
     }
 }
 
-#[derive(Debug, Clone)]
+/// The column with the key that the address of an Incoming Request monitor ends with.
+const INCOMING_REQUEST_KEY: &str = "incomingRequestSecretKey";
+
+/// The key in `row`, a monitor's as it is stored or what a write says of it.
+fn incoming_request_key_of(row: &PgRow) -> Option<String> {
+    ou_db_pg::relation_id::read(row.get(INCOMING_REQUEST_KEY)?)
+}
+
+/// Takes the keys out of `monitors`, the rows that a write is about to change. What else is told of
+/// the write goes by the rest of them: the job of an edit's entry is stored with the columns that
+/// the edit writes, as they were before, and a key is stored nowhere but with its monitor.
+fn take_incoming_request_keys(monitors: &mut [PgRow]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for monitor in monitors {
+        keys.extend(incoming_request_key_of(monitor));
+        monitor.remove(INCOMING_REQUEST_KEY);
+    }
+    keys
+}
+
+/// What an update of monitors is followed by.
+#[derive(Default)]
+struct UpdatedMonitorsCarry {
+    /// The "Monitor Updated" entries it owes.
+    owed: Option<Arc<OwedLines>>,
+    /// The Incoming Request keys that the monitors had, where it writes one.
+    earlier_keys: Vec<String>,
+}
+
+/// What a delete of monitors is followed by.
 struct DeletedMonitorsCarry {
     /// The network devices that were bound to them.
     devices: Vec<Uuid>,
+    /// Their Incoming Request keys.
+    keys: Vec<String>,
 }
 
 // ============================================================================

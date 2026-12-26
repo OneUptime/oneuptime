@@ -54,6 +54,7 @@ pub mod host_log_sessions;
 pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod incoming_calls;
+pub mod incoming_request_keys;
 mod infrastructure_binding;
 pub mod js;
 pub mod label_and_owner_rules;
