@@ -83,7 +83,7 @@ flowchart TB
 
 प्रति घंटे की सीमा टाइमर नहीं, डेटाबेस लागू करता है, इसलिए घंटों चलने वाले तूफ़ान में भी यह बनी रहती है।
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+जब मेल सर्वर कोई सारांश ईमेल नहीं लेता, तो कुछ भी नहीं खोता: उसकी सूचनाएँ कतार में रहती हैं और पाँच मिनट बाद अगले सारांश में जाती हैं, उस सब के साथ जो तब से रोका गया है। OneUptime एक दिन तक कोशिश करता रहता है, या एक घंटे तक, जब मेल सर्वर खुद ईमेल को अस्वीकार करता है।
 
 ## अपने लिए सारांश बंद करना
 

@@ -83,7 +83,7 @@ Alleen e-mail is betrokken. Sms, telefoongesprekken, pushmeldingen, WhatsApp, Te
 
 Het plafond per uur wordt door de database afgedwongen, niet door een timer, dus het houdt stand, ook tijdens een storm die uren duurt.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Wanneer de mailserver een overzichtsmail niet aanneemt, gaat er niets verloren: de meldingen ervan blijven in de wachtrij en gaan vijf minuten later mee met het volgende overzicht, samen met wat er sindsdien is tegengehouden. OneUptime blijft het een dag lang proberen, of een uur lang wanneer de mailserver de e-mail zelf weigert.
 
 ## Het overzicht voor jezelf uitzetten
 

@@ -83,7 +83,7 @@ Betroffen sind nur E-Mails. SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Tele
 
 Die stündliche Obergrenze setzt die Datenbank durch, nicht ein Timer, daher hält sie auch bei einem Sturm, der stundenlang dauert.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Nimmt der Mailserver eine Zusammenfassungs-E-Mail nicht an, geht nichts verloren: Ihre Benachrichtigungen bleiben in der Warteschlange und gehen fünf Minuten später mit der nächsten Zusammenfassung hinaus, zusammen mit allem, was seither zurückgehalten wurde. OneUptime versucht es einen Tag lang weiter, oder eine Stunde lang, wenn der Mailserver die E-Mail selbst ablehnt.
 
 ## Die Zusammenfassung für sich selbst ausschalten
 

@@ -83,7 +83,7 @@ Bara mejl påverkas. SMS, telefonsamtal, push-aviseringar, WhatsApp, Telegram, S
 
 Taket per timme upprätthålls av databasen, inte av en timer, så det håller även under en storm som pågår i timmar.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+När e-postservern inte tar emot ett sammanfattningsmejl går ingenting förlorat: dess aviseringar ligger kvar i kön och skickas i nästa sammanfattning, fem minuter senare, tillsammans med det som har hållits tillbaka sedan dess. OneUptime fortsätter att försöka i ett dygn, eller i en timme när e-postservern avvisar själva mejlet.
 
 ## Stäng av sammanfattningen för dig själv
 

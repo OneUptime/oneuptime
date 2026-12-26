@@ -83,7 +83,7 @@ flowchart TB
 
 سقف ساعتی را پایگاه داده اعمال می‌کند، نه یک زمان‌سنج، پس حتی در طوفانی که ساعت‌ها طول بکشد هم پابرجا می‌ماند.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+وقتی سرور ایمیل یک ایمیل تجمیعی را نپذیرد، چیزی از دست نمی‌رود: اعلان‌های آن در صف می‌مانند و پنج دقیقه بعد در ایمیل تجمیعی بعدی، همراه هر چه از آن زمان نگه داشته شده، فرستاده می‌شوند. OneUptime یک روز به تلاش ادامه می‌دهد، یا یک ساعت، وقتی سرور ایمیل خودِ ایمیل را رد کند.
 
 ## خاموش کردن تجمیع برای خودتان
 
