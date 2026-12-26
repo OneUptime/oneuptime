@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_telemetry::otlp_codec::{OtlpMetricData, OtlpMetricsRequest};
 use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
@@ -20,6 +21,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug, Default)]
 struct RecordingTelemetryImporter {
+    /// The probe's readings, and what was derived of its events.
+    readings: Mutex<Vec<OtlpMetricsRequest>>,
     metrics: Mutex<Vec<(Uuid, String, Value)>>,
     logs: Mutex<Vec<(Uuid, String, Value)>>,
     fail_logs: AtomicBool,
@@ -41,6 +44,17 @@ impl TelemetryImporter for RecordingTelemetryImporter {
             .lock()
             .push((project_id, source_id.to_string(), payload.clone()));
         Ok(count)
+    }
+
+    async fn import_decoded_metrics(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        request: &OtlpMetricsRequest,
+        _bytes: u64,
+    ) -> Result<usize, String> {
+        self.readings.lock().push(request.clone());
+        Ok(request.resource_metrics.len())
     }
 
     async fn import_logs(
@@ -223,12 +237,15 @@ async fn xo_collection_assigns_pools_ingests_metrics_and_events_and_preserves_wa
                 "warnings": [],
                 "apiToken": { "expiresAt": "2026-06-01T00:00:00Z" }
             },
-            "resourceMetrics": [
+            // The text that the probe sent; the other tests have the values that a job of an
+            // earlier build has.
+            "resourceMetrics": json!([
                 pool_metric_resource(pool_new, "Brand New Pool", 0.42, 0),
                 pool_metric_resource(pool_stale_agent, "Stale Agent Pool", 0.55, 0),
                 pool_metric_resource(pool_fresh_agent, "Fresh Agent Pool", 0.77, 0),
                 pool_metric_resource(pool_other_conn, "Other Conn Pool", 0.88, 0)
-            ],
+            ])
+            .to_string(),
             "events": {
                 "pools": [
                     {
@@ -347,6 +364,7 @@ async fn xo_collection_assigns_pools_ingests_metrics_and_events_and_preserves_wa
 
     // 2. Now allow log queuing and run again -> everything commits cleanly!
     importer.fail_logs.store(false, Ordering::SeqCst);
+    importer.readings.lock().clear();
     importer.metrics.lock().clear();
     importer.logs.lock().clear();
     consumer
@@ -499,26 +517,20 @@ async fn xo_collection_assigns_pools_ingests_metrics_and_events_and_preserves_wa
     //   1) Probe resourceMetrics with ONLY 2 kept pools and xcp_ng.xen_orchestra="XO Prod"
     //   2) Event resourceLogs (alarm + backup failure)
     //   3) Derived resourceMetrics (HA gauges + host missing_patches)
-    let metrics_calls = importer.metrics.lock();
-    assert_eq!(
-        metrics_calls.len(),
-        2,
-        "expected probe metrics call + derived metrics call"
-    );
-    let probe_rms = metrics_calls[0].2["resourceMetrics"]
-        .as_array()
-        .ok_or("missing probe resourceMetrics")?;
+    let readings = importer.readings.lock();
+    assert_eq!(readings.len(), 1);
+    let probe_rms = &readings[0].resource_metrics;
     assert_eq!(probe_rms.len(), 2);
     for rm in probe_rms {
-        let xo_attr = rm["resource"]["attributes"].as_array().and_then(|attrs| {
-            attrs
-                .iter()
-                .find(|a| a["key"] == "xen_orchestra.name")
-                .and_then(|a| a["value"]["stringValue"].as_str())
-        });
-        assert_eq!(xo_attr, Some("XO Prod"));
+        let resource = rm.resource.as_ref().ok_or("missing resource")?;
+        let named = resource.attributes.iter();
+        let named = named.filter(|attribute| attribute.key == "xen_orchestra.name");
+        let xo_names: Vec<String> = named.map(|name| name.value.to_attr_string()).collect();
+        assert_eq!(xo_names, ["XO Prod"]);
     }
-    let derived_names: Vec<String> = metrics_calls[1].2["resourceMetrics"]
+    let metrics_calls = importer.metrics.lock();
+    assert_eq!(metrics_calls.len(), 1, "expected derived metrics call");
+    let derived_names: Vec<String> = metrics_calls[0].2["resourceMetrics"]
         .as_array()
         .map(|rms| {
             rms.iter()
@@ -727,7 +739,7 @@ async fn xapi_events_raise_and_clear_and_failed_read_forwards_only_keep_stale_ma
     //    - Must forward ONLY the stale-marker datapoint (flags=1) for `pool_uuid`
     //    - Must NOT create `unowned_pool_uuid`
     //    - Must record `presentedCertificate` for `UntrustedCertificate`
-    importer.metrics.lock().clear();
+    importer.readings.lock().clear();
     consumer
         .process_payload(&json!({
             "probeId": probe_id.to_string(),
@@ -777,18 +789,16 @@ async fn xapi_events_raise_and_clear_and_failed_read_forwards_only_keep_stale_ma
     assert_eq!(unowned_count, 0, "failed read must never create a pool");
 
     {
-        let stale_calls = importer.metrics.lock();
+        let stale_calls = importer.readings.lock();
         assert_eq!(stale_calls.len(), 1);
-        let rms = stale_calls[0].2["resourceMetrics"]
-            .as_array()
-            .ok_or("missing stale resourceMetrics")?;
+        let rms = &stale_calls[0].resource_metrics;
         assert_eq!(rms.len(), 1);
-        let dps = rms[0]["scopeMetrics"][0]["metrics"][0]["gauge"]["dataPoints"]
-            .as_array()
-            .ok_or("missing stale dataPoints")?;
+        let OtlpMetricData::Gauge(dps) = &rms[0].scope_metrics[0].metrics[0].data else {
+            return Err("missing stale dataPoints".into());
+        };
         assert_eq!(dps.len(), 1);
-        assert_eq!(dps[0]["flags"], json!(1));
-        assert!(dps[0].get("asDouble").is_none());
+        assert_eq!(dps[0].flags, 1);
+        assert!(dps[0].value.is_none());
     }
 
     let failed_conn = sqlx::query(
@@ -874,7 +884,7 @@ async fn xapi_events_raise_and_clear_and_failed_read_forwards_only_keep_stale_ma
             .fetch_one(&pg)
             .await?;
     assert_eq!(billed_status, None);
-    assert!(billing_importer.metrics.lock().is_empty());
+    assert!(billing_importer.readings.lock().is_empty());
 
     Ok(())
 }
