@@ -153,7 +153,7 @@ Un `200` avec `{"text": "Success", "code": 0}` signifie que l'événement a ét�
 
 ### Ce que devient un événement
 
-- **Un log**, avec son `time` comme horodatage. Un événement de type chaîne est le corps ; pour un événement de type objet, `message`, `msg`, `log`, `line` ou `text` est le corps, et ses autres champs sont des attributs.
+- **Un log**, avec son `time` comme horodatage. Un événement de type chaîne est le corps ; pour un événement de type objet, `message`, `msg`, `log`, `line` ou `text` est le corps, et ses autres champs sont des attributs. Une ligne JSON d'un conteneur, que le pilote Docker place dans `line` sous forme d'objet, est lue de la même façon : son propre message est le corps, son `level` est le niveau du log, et ses autres champs sont des attributs comme `line.order`.
 - **Ses métadonnées restent :** `host` est l'hôte, et `source`, `sourcetype` et `index` sont conservés en `com.splunk.source`, `com.splunk.sourcetype` et `com.splunk.index`. Les `host`, `source`, `sourcetype` et `index` de la chaîne de requête complètent ce qu'un événement omet.
 - **Ses champs sont des attributs.** Un champ `service.name` nomme le service, tout comme le champ `service` d'un log.
 - **Les événements de métrique** (`"event": "metric"`, avec `metric_name` et `_value`, ou des champs `metric_name:<name>`) sont stockés comme métriques, jamais comme logs.

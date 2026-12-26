@@ -22,7 +22,7 @@ const SCOPE_NAME: &str = "splunk-hec";
 
 /// The fields a structured event has its message in, first to last: those of loggers and of
 /// shippers (Splunk's Docker driver writes `line`, Fluent Bit `log`, journald `MESSAGE`,
-/// Serilog's sink `RenderedMessage`).
+/// Serilog's sink `RenderedMessage`). A record in one of them has its own message in one of them.
 const BODY_FIELDS: [&str; 7] = [
     "message",
     "msg",
@@ -276,7 +276,7 @@ fn events_to_otlp(
             .unwrap_or(now_ns);
         if event.as_str() == Some("metric") {
             // `service` is a dimension of a metric like any other.
-            let service = first_of([fields, None], &SERVICE_FIELDS[..1], name_of);
+            let service = first_of([fields], &SERVICE_FIELDS[..1], name_of);
             let measured = metrics_of(fields, time, &mut unpacked)?;
             if !measured.is_empty() {
                 metrics
@@ -285,10 +285,10 @@ fn events_to_otlp(
                     .extend(measured);
             }
         } else {
-            let service = first_of([fields, event.as_object()], &SERVICE_FIELDS, name_of);
+            let (service, log) = log_of(event, fields, time, now_ns);
             logs.entry(origin_of(Some(sent), service, query))
                 .or_default()
-                .push(log_of(event, fields, time, now_ns));
+                .push(log);
         }
     }
     Ok((
@@ -362,9 +362,9 @@ fn origin_of(
     ]
 }
 
-/// The first of `names` that `read` can read: in an event's `fields`, then in the event itself.
-fn first_of<T>(
-    holders: [Option<&Map<String, Value>>; 2],
+/// The first of `names` that `read` can read: in the first of `holders`, then in the next.
+fn first_of<'a, T>(
+    holders: impl IntoIterator<Item = Option<&'a Map<String, Value>>>,
     names: &[&str],
     read: impl Fn(&Value) -> Option<T>,
 ) -> Option<T> {
@@ -374,23 +374,64 @@ fn first_of<T>(
         .find_map(|holder| names.iter().find_map(|name| read(holder.get(*name)?)))
 }
 
-/// An event as a log: its message is the body, and the rest of it and its `fields`, which win
-/// over it, are attributes.
+/// The message of a structured event.
+struct Message<'a> {
+    /// The field of the event it is in.
+    field: &'static str,
+    text: String,
+    /// What that field holds when it is a record of its own: a line of JSON that an application
+    /// wrote, in the `line` of Splunk's Docker driver.
+    record: Option<&'a Map<String, Value>>,
+    /// The record's field with the text in it.
+    field_in_record: Option<&'static str>,
+}
+
+/// The first of [`BODY_FIELDS`] with a text in it.
+fn text_in(record: &Map<String, Value>) -> Option<(&'static str, &str)> {
+    BODY_FIELDS.into_iter().find_map(|name| {
+        let text = record.get(name)?.as_str()?;
+        (!text.is_empty()).then_some((name, text))
+    })
+}
+
+/// The message of `event`: the text in the first of [`BODY_FIELDS`] with one, else what the first
+/// of them holds that holds anything. A record there says it as an event does, or is all of it.
+fn message_of(event: &Map<String, Value>) -> Option<Message<'_>> {
+    if let Some((field, text)) = text_in(event) {
+        return Some(Message {
+            field,
+            text: text.to_string(),
+            record: None,
+            field_in_record: None,
+        });
+    }
+    let (field, value) = BODY_FIELDS.into_iter().find_map(|name| {
+        let value = event.get(name)?;
+        (!value.is_null() && !value.is_string()).then_some((name, value))
+    })?;
+    let record = value.as_object();
+    let said = record.and_then(text_in);
+    Some(Message {
+        field,
+        text: said.map_or_else(|| value.to_string(), |(_, text)| text.to_string()),
+        record,
+        field_in_record: said.map(|(name, _)| name),
+    })
+}
+
+/// An event as a log, and the service it names: its message is the body, and the rest of it and
+/// its `fields`, which win over it, are attributes.
 fn log_of(
     event: &Value,
     fields: Option<&Map<String, Value>>,
     time_unix_nano: u64,
     now_ns: u64,
-) -> OtlpLogRecord {
+) -> (Option<String>, OtlpLogRecord) {
     let said = event.as_object();
-    let message = said.and_then(|said| {
-        BODY_FIELDS.into_iter().find_map(|name| {
-            let text = said.get(name)?.as_str()?;
-            (!text.is_empty()).then_some((name, text))
-        })
-    });
-    let body = match (message, event) {
-        (Some((_, text)), _) => text.to_string(),
+    let message = said.and_then(message_of);
+    let record = message.as_ref().and_then(|message| message.record);
+    let body = match (&message, event) {
+        (Some(message), _) => message.text.clone(),
         (None, Value::String(text)) => text.clone(),
         (None, event) => event.to_string(),
     };
@@ -401,12 +442,17 @@ fn log_of(
         push_fields(&mut attributes, fields, "", skip, MAX_FIELD_LEVELS);
     }
     if let Some(said) = said {
-        let skip = message.map(|(name, _)| name);
+        let skip = message.as_ref().map(|message| message.field);
         push_fields(&mut attributes, said, "", skip.as_slice(), MAX_FIELD_LEVELS);
+    }
+    if let (Some(message), Some(record)) = (&message, record) {
+        let (prefix, skip) = (message.field, message.field_in_record.as_slice());
+        push_fields(&mut attributes, record, prefix, skip, MAX_FIELD_LEVELS - 1);
     }
     drop_repeated(&mut attributes);
 
-    let holders = [fields, said];
+    let holders = [fields, said, record];
+    let service = first_of(holders, &SERVICE_FIELDS, name_of);
     let severity_number = fields
         .and_then(collector_severity)
         .or_else(|| {
@@ -422,7 +468,7 @@ fn log_of(
     let id = |names: &[&str], length| {
         first_of(holders, names, |id| normalize_hex_id(id.as_str()?, length)).unwrap_or_default()
     };
-    OtlpLogRecord {
+    let log = OtlpLogRecord {
         time_unix_nano,
         observed_time_unix_nano: now_ns,
         severity_number,
@@ -432,7 +478,8 @@ fn log_of(
         trace_id: id(&["trace_id", "traceId"], 32),
         span_id: id(&["span_id", "spanId"], 16),
         ..OtlpLogRecord::default()
-    }
+    };
+    (service, log)
 }
 
 /// The severity number the OpenTelemetry Collector's exporter writes among an event's fields, or
@@ -536,7 +583,9 @@ mod tests {
     use super::*;
     use crate::node_fixtures::{self, TestResult};
 
-    /// Events and lines of text, and what the last Node server's own code made of them.
+    /// Events and lines of text, and what the last Node server's own code made of them, but for a
+    /// message that is no text (#18775): around it Node kept the whole event as the body, and it
+    /// read no level in it.
     const NODE: &str = include_str!("../../tests/fixtures/node_splunk_events.json");
 
     #[tokio::test]
@@ -565,6 +614,89 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Splunk's Docker driver puts a line of JSON into its event as JSON (`splunk-format=json`).
+    #[test]
+    fn a_containers_line_of_json_is_read_as_an_event_is() -> TestResult {
+        let trace = "0af7651916cd43dd8448eb211c80319c";
+        let event =
+            |line: Value| json!({ "event": { "line": line, "source": "stderr", "tag": "0e94" } });
+        let sent = [
+            event(json!({
+                "level": "error", "msg": "Card declined", "order": { "id": 42 },
+                "service": "checkout", "trace_id": trace
+            })),
+            event(json!({ "level": "warning", "code": 5 })),
+            event(json!({ "message": "", "level": "debug" })),
+            event(json!([1, "a"])),
+            event(json!(42)),
+            event(json!(false)),
+            event(json!("in quotes")),
+        ];
+        let body: String = sent.iter().map(Value::to_string).collect();
+        let events = read_events(&body).map_err(|refusal| refusal.status().to_string())?;
+        let (logs, _) = events_to_otlp(&events, &[], node_fixtures::now())?;
+        let rows = materialize_otlp_logs_to_json("project", &logs, None, None, Utc::now());
+        let read = |name: &str| {
+            let found = rows.iter().find(|row| row["body"] == name);
+            found
+                .cloned()
+                .ok_or(format!("no log says {name}: {rows:?}"))
+        };
+
+        let declined = read("Card declined")?;
+        assert_eq!(declined["severityText"], "Error");
+        assert_eq!(declined["traceId"], trace);
+        let attributes = &declined["attributes"];
+        assert_eq!(attributes["resource.service.name"], "checkout");
+        assert_eq!(attributes["line.order.id"], "42");
+        assert_eq!(attributes["line.level"], "error");
+        assert_eq!(attributes["source"], "stderr");
+        assert_eq!(attributes["tag"], "0e94");
+        for in_the_body in ["line", "line.msg"] {
+            assert_eq!(attributes[in_the_body], Value::Null, "{attributes}");
+        }
+
+        for (text, severity) in [
+            (r#"{"code":5,"level":"warning"}"#, "Warning"),
+            (r#"{"level":"debug","message":""}"#, "Debug"),
+            (r#"[1,"a"]"#, "Unspecified"),
+            ("42", "Unspecified"),
+            ("false", "Unspecified"),
+            ("in quotes", "Unspecified"),
+        ] {
+            let log = read(text)?;
+            assert_eq!(log["severityText"], severity, "{log}");
+            assert_eq!(log["attributes"]["source"], "stderr", "{log}");
+            assert_eq!(log["attributes"]["line"], Value::Null, "{log}");
+        }
+        Ok(())
+    }
+
+    /// What the event says of itself wins over what the record in its message says.
+    #[test]
+    fn an_events_own_level_and_service_win_over_those_in_its_message() -> TestResult {
+        let event = json!({
+            "event": {
+                "message": { "msg": "slow", "level": "error", "service": "inner" },
+                "severity": "info", "service": "outer"
+            }
+        });
+        let events = read_events(&event.to_string());
+        let events = events.map_err(|refusal| refusal.status().to_string())?;
+        let (logs, _) = events_to_otlp(&events, &[], node_fixtures::now())?;
+        let rows = materialize_otlp_logs_to_json("project", &logs, None, None, Utc::now());
+        let [row] = rows.as_slice() else {
+            return Err(format!("not one log: {rows:?}").into());
+        };
+        assert_eq!(
+            (&row["body"], &row["severityText"]),
+            (&json!("slow"), &json!("Information"))
+        );
+        assert_eq!(row["attributes"]["resource.service.name"], "outer");
+        assert_eq!(row["attributes"]["message.level"], "error");
         Ok(())
     }
 
