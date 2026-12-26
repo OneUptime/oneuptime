@@ -99,6 +99,21 @@ pub fn build_openai_compatible_models_url(base_url: &str) -> String {
     format!("{path}{query}{fragment}")
 }
 
+/// The name of an `entry` of a models list: the first of its `id`, `name` and `model` that can be
+/// one (`LLMService.getListedModelName`).
+fn listed_model_name(entry: &Value) -> Option<&str> {
+    let is_usable =
+        |name: &&str| !name.is_empty() && name.chars().count() <= MAX_SERVED_MODEL_NAME_LENGTH;
+    match entry {
+        Value::Object(map) => ["id", "name", "model"]
+            .into_iter()
+            .filter_map(|key| map.get(key).and_then(Value::as_str).map(str::trim))
+            .find(is_usable),
+        Value::String(name) => Some(name.trim()).filter(is_usable),
+        _ => None,
+    }
+}
+
 /// First non-embedding model name from an OpenAI-compatible `GET /models` payload
 /// (`LLMService.getFirstListedModel`).
 pub fn get_first_listed_model(list: &Value) -> Option<String> {
@@ -111,27 +126,12 @@ pub fn get_first_listed_model(list: &Value) -> Option<String> {
             .map(Vec::as_slice)?,
         _ => return None,
     };
-    let mut names: Vec<String> = Vec::new();
-    for entry in entries {
-        let candidate = match entry {
-            Value::Object(map) => ["id", "name", "model"]
-                .into_iter()
-                .find_map(|key| map.get(key).and_then(Value::as_str)),
-            Value::String(s) => Some(s.as_str()),
-            _ => None,
-        };
-        if let Some(name) = candidate
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= MAX_SERVED_MODEL_NAME_LENGTH)
-        {
-            names.push(name.to_string());
-        }
-    }
+    let names: Vec<&str> = entries.iter().filter_map(listed_model_name).collect();
     names
         .iter()
         .find(|name| !name.to_ascii_lowercase().contains("embed"))
         .or_else(|| names.first())
-        .cloned()
+        .map(|name| (*name).to_string())
 }
 
 /// Whether a resolved Azure OpenAI endpoint URL uses the `/openai/v1` API rather than

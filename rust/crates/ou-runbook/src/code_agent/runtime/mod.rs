@@ -21,9 +21,9 @@ use crate::code_agent_tools::{
     apply_edits, build_system_prompt, code_agent_tool_definitions, command_max_seconds,
     describe_command_timed_out, describe_edit, find_files, git_command, list_directory,
     optional_str, parse_plan, plural, read_file_window, read_repository_instructions,
-    read_tool_output, render_plan, repository_files, requested_command_timeout_seconds,
-    search_files, shorten_tool_output, CodeAgentRunLimits, PlanStep, RunStop, RunStopReason,
-    SystemPromptOptions, CODE_AGENT_BEGIN,
+    read_tool_output, refuse_unreadable, render_plan, repository_files,
+    requested_command_timeout_seconds, search_files, shorten_tool_output, CodeAgentRunLimits,
+    PlanStep, RunStop, RunStopReason, SavedOutputs, SystemPromptOptions, CODE_AGENT_BEGIN,
 };
 use crate::code_fix_git::{git_changed_files, GIT_DEFAULT_TIMEOUT};
 use crate::code_fix_log::CodeFixTaskLog;

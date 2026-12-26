@@ -18,9 +18,7 @@ pub struct WorkspaceToolRuntime {
     pub(super) guard: CodeAgentWorkspaceGuard,
     pub(super) sandbox: RunnerSandboxDriver,
     pub(super) redactor: Arc<SecretRedactor>,
-    pub(super) saved_outputs: HashMap<String, String>,
-    /// What each saved output is of, by its id.
-    output_labels: HashMap<String, String>,
+    saved_outputs: SavedOutputs,
     /// What the last call did, as the task's log says it.
     narration: String,
     pub(super) plan: Vec<PlanStep>,
@@ -44,8 +42,7 @@ impl WorkspaceToolRuntime {
             copy,
             sandbox,
             redactor,
-            saved_outputs: HashMap::new(),
-            output_labels: HashMap::new(),
+            saved_outputs: SavedOutputs::default(),
             narration: String::new(),
             plan: Vec::new(),
             asked_question: None,
@@ -178,12 +175,10 @@ impl WorkspaceToolRuntime {
                 }
                 // As Node: a long output shows its start and its end; the whole of it is
                 // kept for read_tool_output.
-                let id = format!("out-{}", self.saved_outputs.len() + 1);
-                match shorten_tool_output(&id, &redacted) {
+                match shorten_tool_output(&self.saved_outputs.next_id(), &redacted) {
                     Some(shown) => {
                         let label = narration::label(&self.redactor, name, args);
-                        self.output_labels.insert(id.clone(), label);
-                        self.saved_outputs.insert(id, redacted);
+                        self.saved_outputs.keep(label, redacted);
                         (shown, false)
                     }
                     None => (redacted, false),
@@ -200,6 +195,7 @@ impl WorkspaceToolRuntime {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_read(path)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
+        refuse_unreadable("read_file", &rel, &target.absolute_path)?;
         let bytes = fs::read(&target.absolute_path)
             .map_err(|error| file_error("read_file", &rel, error))?;
         if is_binary(&bytes) {
@@ -236,7 +232,7 @@ impl WorkspaceToolRuntime {
                 narration::pattern(&self.redactor, args)
             ),
         };
-        let of = self.output_labels.get(id);
+        let of = self.saved_outputs.label(id);
         Ok(Done {
             output: shown.text,
             narration: match of {
@@ -266,6 +262,7 @@ impl WorkspaceToolRuntime {
         }
         let target = self.guard.resolve_for_write(path)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
+        refuse_unreadable("write_file", &rel, &target.absolute_path)?;
         let unwritten = |error| file_error("write_file", &rel, error);
         if target.absolute_path.is_file() {
             let existing = fs::read(&target.absolute_path).map_err(unwritten)?;
@@ -298,6 +295,7 @@ impl WorkspaceToolRuntime {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_write(path)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
+        refuse_unreadable("edit_file", &rel, &target.absolute_path)?;
         let unchanged = |error| file_error("edit_file", &rel, error);
         let existing = match fs::read(&target.absolute_path) {
             Ok(existing) => existing,
