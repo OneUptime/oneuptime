@@ -13,6 +13,7 @@ use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_hooks, IncidentsHookDeps,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::public_form::FORM_NO_SEVERITY_MESSAGE;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
@@ -624,7 +625,7 @@ async fn a_submission_loses_its_files_only_with_its_record() -> TestResult {
         .execute(&form.pool)
         .await?;
     let refused = form.submit(logs.clone()).await?;
-    assert_ne!(refused.status, StatusCode::OK);
+    assert_eq!(refusal(&refused)?, try_again());
     assert_eq!(form.stored().await?, nothing);
     sqlx::query(r#"ALTER TABLE "Incident" DROP CONSTRAINT "closed""#)
         .execute(&form.pool)
@@ -656,6 +657,56 @@ async fn a_submission_loses_its_files_only_with_its_record() -> TestResult {
     }
     let incidents = form.ids(r#"SELECT "_id" FROM "Incident""#).await?;
     assert_eq!(incidents.len(), 2);
+    Ok(())
+}
+
+/// What a visitor is told whose submission created nothing.
+fn try_again() -> (StatusCode, String) {
+    let words = "Your response could not be submitted. Please try again in a few minutes.";
+    (StatusCode::INTERNAL_SERVER_ERROR, words.to_string())
+}
+
+/// Why a submission could not create its record is for the server's log, with the form that lost
+/// it. The visitor is asked to try again, except when only the form's team can help.
+#[tokio::test]
+async fn a_lost_submission_is_in_the_log_with_its_reason() -> TestResult {
+    let form = ou_testkit::or_skip!(start_form(no_scanner()).await?);
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
+    sqlx::query(r#"DELETE FROM "IncidentState""#)
+        .execute(&form.pool)
+        .await?;
+    let lost = form.submit(json!([])).await?;
+    assert_eq!(refusal(&lost)?, try_again());
+    sqlx::query(r#"UPDATE "Form" SET "targetSettings" = '{}'"#)
+        .execute(&form.pool)
+        .await?;
+    let without_severity = form.submit(json!([])).await?;
+    assert_eq!(
+        refusal(&without_severity)?,
+        (
+            StatusCode::BAD_REQUEST,
+            FORM_NO_SEVERITY_MESSAGE.to_string()
+        )
+    );
+    drop(listening);
+
+    let mut lines = log.lines();
+    lines.retain(|line| line.contains("could not create what a submission is for"));
+    let reasons = [
+        "This project has no incident state configured.",
+        FORM_NO_SEVERITY_MESSAGE,
+    ];
+    assert_eq!(lines.len(), reasons.len(), "{lines:?}");
+    for (line, reason) in lines.iter().zip(reasons) {
+        assert!(line.starts_with("ERROR "), "{line}");
+        assert!(line.contains(reason), "{line}");
+        assert!(line.contains(&form.form_id.to_string()), "{line}");
+    }
+    assert_eq!(
+        form.ids(r#"SELECT "_id" FROM "FormSubmission""#).await?,
+        Vec::<Uuid>::new()
+    );
     Ok(())
 }
 
