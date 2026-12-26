@@ -7,8 +7,8 @@
 //! (`data.id`), runs the component `data.metadataId` with `data.arguments`, and is the
 //! trigger when it is a trigger component's node; an edge leaves its source's `sourceHandle`
 //! port for its target. What a workflow runs as is read with its custom role's name and the
-//! permissions the role gives a workflow (`WorkflowRunAsAuthority.readRole`): every one but
-//! those scoped to what their holder owns.
+//! rows the role gives a workflow (`run_as::read_role`): every permission but those scoped to
+//! what their holder owns, each with the labels it is limited to.
 //!
 //! A webhook or incoming email key is kept encrypted, so a workflow is found by the key's
 //! lookup hash, under the current `ENCRYPTION_SECRET` or the previous one, and the key it
@@ -41,6 +41,7 @@ use uuid::Uuid;
 use crate::api::StepSampleRun;
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::principal::RunAsGrant;
+use crate::run_as;
 use crate::run_queue::{
     count_30d_workflow_runs, run_again_values, runs_allowed, WorkflowQuotaCache,
     SUBSCRIPTION_UNPAID_REFUSAL,
@@ -134,9 +135,6 @@ const PROTECTION_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs
 
 /// `WorkflowVariableType.OAuth2`.
 const OAUTH2_VARIABLE_TYPE: &str = "OAuth 2.0";
-
-/// `PermissionScope.Owned`: a role's permission no workflow is given.
-const OWNED_SCOPE: &str = "Owned";
 
 /// A workflow's key column: what it is named, where its lookup hash is kept, and whether it
 /// holds an id (compared trimmed and in lower case).
@@ -328,7 +326,7 @@ impl PgWorkflowStore {
             Some(_) => Ok(WorkflowRunAs::CustomRole {
                 role_id: String::new(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             }),
         }
     }
@@ -338,39 +336,19 @@ impl PgWorkflowStore {
         role_id: &str,
         project_id: &str,
     ) -> Result<WorkflowRunAs, WorkflowError> {
-        let gives_nothing = WorkflowRunAs::CustomRole {
-            role_id: role_id.to_string(),
-            role_name: None,
-            permissions: BTreeSet::new(),
+        let role = match Uuid::parse_str(role_id) {
+            Ok(_) => run_as::read_role(&self.service, role_id, project_id)
+                .await
+                .map_err(stored)?,
+            Err(_) => None,
         };
-        if Uuid::parse_str(role_id).is_err() {
-            return Ok(gives_nothing);
-        }
-        let in_project = json!({ "_id": role_id, "projectId": project_id });
-        let roles = self
-            .find_rows("CustomRole", in_project, &["_id", "name"], None, 1)
-            .await?;
-        let Some(role) = roles.first() else {
-            return Ok(gives_nothing);
+        let (role_name, permissions) = match role {
+            Some(role) => (Some(role.name), role.rows),
+            None => (None, Vec::new()),
         };
-        let of_role = json!({ "customRoleId": role_id, "projectId": project_id });
-        let rows = self
-            .find_rows(
-                "CustomRolePermission",
-                of_role,
-                &["_id", "permission", "scope"],
-                None,
-                LIMIT_MAX,
-            )
-            .await?;
-        let permissions = rows
-            .iter()
-            .filter(|row| row.get("scope").and_then(Value::as_str) != Some(OWNED_SCOPE))
-            .filter_map(|row| optional_text(row, "permission"))
-            .collect();
         Ok(WorkflowRunAs::CustomRole {
             role_id: role_id.to_string(),
-            role_name: Some(text(role, "name")),
+            role_name,
             permissions,
         })
     }
@@ -1116,7 +1094,7 @@ impl WorkflowStore for PgWorkflowStore {
         let mut held = BTreeSet::new();
         for (id, run_as, custom_role_id) in rows {
             let run_as = run_as.map(Value::String);
-            let may_act = crate::run_as::assert_may_act(
+            let may_act = run_as::assert_may_act(
                 &self.service,
                 run_as.as_ref(),
                 custom_role_id.as_deref(),
@@ -1251,7 +1229,7 @@ impl WorkflowStore for PgWorkflowStore {
             return Ok(RunAsGrant::default());
         }
         let Ok(wf_uuid) = Uuid::parse_str(&workflow.id) else {
-            return Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as));
+            return Ok(run_as::grant_from_workflow_run_as(&workflow.run_as));
         };
         let row: Option<(
             Option<String>,
@@ -1271,7 +1249,7 @@ impl WorkflowStore for PgWorkflowStore {
             return Err(WorkflowError::NotFound("Workflow not found".to_string()));
         };
         let run_as_val = run_as_str.map(Value::String);
-        crate::run_as::resolve_for_run(
+        run_as::resolve_for_run(
             &self.pool,
             &self.service,
             &workflow.project_id,
@@ -1478,7 +1456,7 @@ fn log_record(row: &PgRow) -> WorkflowLogRecord {
         Some("CustomRole") => WorkflowRunAs::CustomRole {
             role_id: String::new(),
             role_name: optional_text(row, "runAsCustomRoleName"),
-            permissions: BTreeSet::new(),
+            permissions: Vec::new(),
         },
         _ => WorkflowRunAs::Default,
     };

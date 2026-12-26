@@ -17,7 +17,7 @@ use crate::engine::{
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
-use crate::principal::{RunAsKind, RunPrincipal};
+use crate::principal::{RunAsGrant, RunPrincipal};
 use crate::redaction::{
     get_secret_values_for_redaction, get_secret_workflow_variable_values, redact_sensitive_fields,
     SensitiveValues,
@@ -485,7 +485,7 @@ impl<'a> WorkflowRunState<'a> {
         self.seed_initial_queue(&by_id)?;
         Ok(RunSteps {
             by_id,
-            child_invoker: self.build_child_invoker(),
+            child_invoker: self.build_child_invoker(&principal),
             principal,
         })
     }
@@ -580,12 +580,16 @@ impl<'a> WorkflowRunState<'a> {
         self.storage.components.insert(node_id, returned);
     }
 
-    fn build_child_invoker(&self) -> Arc<dyn ChildWorkflowInvoker> {
+    /// What starts the workflow a Run Workflow step names, with what the run of `principal`
+    /// acts as.
+    fn build_child_invoker(&self, principal: &RunPrincipal) -> Arc<dyn ChildWorkflowInvoker> {
         let mut next_call_chain = self.req.call_chain.clone();
         next_call_chain.push(self.workflow.id.clone());
         Arc::new(EngineChildInvoker {
             parent_project_id: self.workflow.project_id.clone(),
-            caller_run_as: self.workflow.run_as.clone(),
+            caller_run_as: (principal.grant.as_ref())
+                .map(RunAsGrant::runs_as)
+                .unwrap_or_default(),
             call_chain: next_call_chain,
             store: Arc::clone(&self.engine.store),
             queue: Arc::clone(&self.engine.queue),
@@ -601,23 +605,7 @@ impl<'a> WorkflowRunState<'a> {
         let run_as_audit = resolved_grant.audit();
         // Record resolved Run-As & giver audit columns on the run's WorkflowLog
         // (`RunWorkflow.recordStartupAndRunAs`, #9695 / #9765).
-        self.log_record.run_as = match resolved_grant.run_as {
-            RunAsKind::Default => crate::types::WorkflowRunAs::Default,
-            RunAsKind::ProjectOwner => crate::types::WorkflowRunAs::ProjectOwner,
-            RunAsKind::CustomRole => {
-                let perms = match &self.workflow.run_as {
-                    crate::types::WorkflowRunAs::CustomRole { permissions, .. } => {
-                        permissions.clone()
-                    }
-                    _ => std::collections::BTreeSet::new(),
-                };
-                crate::types::WorkflowRunAs::CustomRole {
-                    role_id: resolved_grant.custom_role_id.clone().unwrap_or_default(),
-                    role_name: run_as_audit.custom_role_name.clone(),
-                    permissions: perms,
-                }
-            }
-        };
+        self.log_record.run_as = resolved_grant.runs_as();
         let is_given_by_api_key = run_as_audit.given_by_api_key_id.is_some();
         self.log_record.run_as_given_by_user_id = if is_given_by_api_key {
             None
