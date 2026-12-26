@@ -924,3 +924,84 @@ async fn a_device_is_put_in_its_site_by_the_name_its_poll_reads() -> TestResult 
     }
     Ok(())
 }
+
+/// Issue #17589: a monitor can watch several devices, each in a step of its own. The poll of a
+/// device is judged by its own step, under whose id the monitor keeps what was read.
+#[tokio::test]
+async fn each_step_of_a_monitor_judges_the_polls_of_its_own_device() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let slower_than = |device: Uuid, step: &str, limit: u32| {
+        let filter = json!({ "checkOn": "ICMP Response Time (in ms)", "filterType": "Greater Than",
+                             "value": limit });
+        let config = json!({ "networkDeviceId": device, "oids": [] });
+        let config = Some(("networkDeviceMonitor", config));
+        let title = format!("{step} is slow");
+        let mut steps = single_criteria_steps(step, step, &network.seeded, json!([filter]), config);
+        let criteria = "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/\
+                        monitorCriteriaInstanceArray/0/value/incidents/0/title";
+        if let Some(of_the_step) = steps.pointer_mut(criteria) {
+            *of_the_step = json!(title);
+        }
+        steps
+    };
+    let (berlin, paris) = (network.device().await?, network.device().await?);
+    let mut steps = slower_than(berlin, "Berlin", 10);
+    let of_paris = slower_than(paris, "Paris", 100);
+    let of_paris = of_paris["value"]["monitorStepsInstanceArray"][0].clone();
+    steps["value"]["monitorStepsInstanceArray"][1] = of_paris;
+    let monitor = network.monitor(steps).await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("version", "projectId", "monitorId", "probeId", "isEnabled")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(network.seeded.project_id)
+    .bind(monitor)
+    .bind(network.probe)
+    .execute(&network.pool)
+    .await?;
+
+    for (device, milliseconds, open) in [
+        (berlin, 50, vec!["Berlin is slow"]),
+        (paris, 5, vec!["Berlin is slow"]),
+        (paris, 50, vec!["Berlin is slow"]),
+        (paris, 150, vec!["Berlin is slow", "Paris is slow"]),
+        (berlin, 5, vec!["Paris is slow"]),
+    ] {
+        let ping = json!({ "isOnline": true, "avgRttMs": milliseconds, "packetLossPercent": 0 });
+        network.reported(device, pinged(&ping), Utc::now()).await?;
+        let titles: Vec<String> = sqlx::query_scalar(
+            r#"SELECT i."title" FROM "Incident" i
+               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+               WHERE NOT s."isResolvedState" ORDER BY i."title""#,
+        )
+        .fetch_all(&network.pool)
+        .await?;
+        assert_eq!(titles, open, "{milliseconds} ms");
+    }
+    let last_results: Vec<String> = sqlx::query_scalar(
+        r#"SELECT jsonb_object_keys("lastMonitoringLog") FROM "MonitorProbe" WHERE "monitorId" = $1
+           ORDER BY 1"#,
+    )
+    .bind(monitor)
+    .fetch_all(&network.pool)
+    .await?;
+    assert_eq!(last_results, ["Berlin", "Paris"]);
+
+    // A step from before steps had ids.
+    let mut steps = slower_than(paris, "Old", 100);
+    if let Some(step) = steps
+        .pointer_mut("/value/monitorStepsInstanceArray/0/value")
+        .and_then(Value::as_object_mut)
+    {
+        step.remove("id");
+    }
+    let old = network.monitor(steps).await?;
+    let ping = json!({ "isOnline": true, "avgRttMs": 150, "packetLossPercent": 0 });
+    network.reported(paris, pinged(&ping), Utc::now()).await?;
+    let opened = network.opened(old).await?;
+    let titles: Vec<&str> = opened.iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(titles, ["Old is slow"]);
+    Ok(())
+}

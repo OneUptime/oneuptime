@@ -129,9 +129,9 @@ pub(super) struct MonitorRawIngestConsumers {
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
 }
 
-/// Registers all 7 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
+/// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
 /// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap-list`,
-/// `probe-snmp-trap`, `probe-network-device-poll`, and `probe-network-device-poll-batch`
+/// `probe-snmp-trap` and `probe-network-device-poll`
 /// (`#14020`, `#14428`).
 pub(super) fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
@@ -179,34 +179,15 @@ pub(super) fn register_monitor_raw_ingest_consumers(
     WaitingSnmpTraps::new(pool.clone(), snmp_trap_history, evaluator.clone()).register(runtime);
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
-        pool: pool.clone(),
-        clickhouse: clickhouse.clone(),
-        evaluator: evaluator.clone(),
-        is_batch: false,
+        pool,
+        clickhouse,
+        evaluator,
     });
     dict.register_handler("probe-network-device-poll", timeout_ms, device_poll_handler);
     runtime.also_work_raw_queue(
         "probe-network-device-poll",
         QueueName::MonitorIngest,
         "probe-network-device-poll",
-    );
-
-    let device_poll_batch_handler: Arc<dyn WorkerJobHandler> =
-        Arc::new(ProbeNetworkDevicePollConsumer {
-            pool,
-            clickhouse,
-            evaluator,
-            is_batch: true,
-        });
-    dict.register_handler(
-        "probe-network-device-poll-batch",
-        timeout_ms,
-        device_poll_batch_handler,
-    );
-    runtime.also_work_raw_queue(
-        "probe-network-device-poll-batch",
-        QueueName::MonitorIngest,
-        "probe-network-device-poll-batch",
     );
 }
 
@@ -256,13 +237,11 @@ struct ProbeNetworkDevicePollConsumer {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
-    is_batch: bool,
 }
 
 impl std::fmt::Debug for ProbeNetworkDevicePollConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProbeNetworkDevicePollConsumer")
-            .field("is_batch", &self.is_batch)
             .finish_non_exhaustive()
     }
 }
@@ -271,31 +250,16 @@ impl std::fmt::Debug for ProbeNetworkDevicePollConsumer {
 impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
         let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(probe_id) = body
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
+        let text = |key: &str| body.get(key).and_then(Value::as_str);
+        let Some(probe_id) = text("probeId").and_then(|id| Uuid::parse_str(id).ok()) else {
             return Ok(());
         };
-        let received_at = Utc::now();
-        if self.is_batch {
-            if let Some(items) = body.get("responses").and_then(Value::as_array) {
-                for item in items {
-                    process_network_device_poll(
-                        &self.pool,
-                        Some(&self.clickhouse),
-                        &self.evaluator,
-                        probe_id,
-                        item.clone(),
-                        received_at,
-                    )
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                }
-            }
-            return Ok(());
-        }
+        // When the poll came in, by the clock of the server that took it: the job may have
+        // waited, and rates are worked out over the time between two polls (#7194).
+        let now = Utc::now();
+        let received_at = text("dataReceivedAt")
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map_or(now, |at| at.with_timezone(&Utc).min(now));
         let report = body.get("payload").unwrap_or(body);
         process_network_device_poll(
             &self.pool,
@@ -784,14 +748,13 @@ mod tests {
                 .await?;
         assert!(!in_queue);
 
-        // 5. ProbeNetworkDevicePollConsumer (single & batch)
+        // 5. ProbeNetworkDevicePollConsumer
         let poll_single = ProbeNetworkDevicePollConsumer {
             pool: pool.clone(),
             clickhouse: ds.clickhouse.clone(),
-            evaluator: evaluator.clone(),
-            is_batch: false,
+            evaluator,
         };
-        assert!(format!("{poll_single:?}").contains("is_batch: false"));
+        assert!(format!("{poll_single:?}").contains("ProbeNetworkDevicePollConsumer"));
         poll_single.run(live_ctx.clone()).await?;
         let _ = poll_single
             .run(WorkerJobContext::new(
@@ -801,21 +764,6 @@ mod tests {
                 JobDeadline::with_timeout(Duration::from_secs(10)),
             ))
             .await;
-
-        let poll_batch = ProbeNetworkDevicePollConsumer {
-            pool: pool.clone(),
-            clickhouse: ds.clickhouse.clone(),
-            evaluator,
-            is_batch: true,
-        };
-        poll_batch
-            .run(WorkerJobContext::new(
-                "probe-network-device-poll-batch",
-                QueueName::MonitorIngest,
-                json!({ "probeId": probe_id.to_string(), "responses": [] }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
 
         // 6. VideoCallJobExecutor: deadline passed + all 3 jobs + unexpected job
         let dummy_svc = Arc::new(PgService::new(

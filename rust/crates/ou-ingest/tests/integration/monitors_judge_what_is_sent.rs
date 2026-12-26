@@ -26,6 +26,7 @@ use ou_ingest::auth::{
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, PgMonitorKeys};
 use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
+use ou_ingest::probe_work::{DevicePollCapabilities, PgProbeWorkStore};
 use ou_jobs::PgJobQueue;
 use ou_monitor::edge::EdgeKeys;
 use ou_monitor::evaluator::{
@@ -40,7 +41,9 @@ use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestError, IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{MonitorLogRecord, MonitorLogWriter};
+use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::snmp_trap_queue::{WaitingSnmpTraps, SNMP_TRAP_LISTS_QUEUE};
 use ou_monitor::telemetry_monitor::{
@@ -755,6 +758,75 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
     );
     assert_eq!(project.judge_reports().await?, 1);
     assert_eq!(project.incidents().await?, 6);
+    Ok(())
+}
+
+/// A probe that is handed a device every five minutes and never reports it hides nothing: after
+/// three of its intervals the device's monitor says that its polls have stopped (#17612).
+#[tokio::test]
+async fn a_device_that_its_probe_takes_and_never_reports_is_offline() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+    let device = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
+               "probeId")
+           VALUES ($1, 1, $2, 'Switch', $1::text, '198.51.100.7', $3)"#,
+    )
+    .bind(device)
+    .bind(project.id)
+    .bind(probe)
+    .execute(&pool)
+    .await?;
+    let of_device = json!({ "networkDeviceMonitor": { "networkDeviceId": device } });
+    let is_down = json!([{ "checkOn": "Device Is Reachable (ICMP)", "filterType": "False" }]);
+    let monitor = project
+        .monitor("Network Device", of_device, is_down)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorNetworkDevice" ("version", "projectId", "monitorId", "networkDeviceId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project.id)
+    .bind(monitor)
+    .bind(device)
+    .execute(&pool)
+    .await?;
+
+    // It answers once.
+    let poll = json!({
+        "probeId": probe, "probeKey": "probe-key", "networkDeviceId": device,
+        "pollMode": "ping", "isOnline": true, "pingResponse": { "isOnline": true, "avgRttMs": 3 },
+    });
+    let polls = "/probe-ingest/probe/network-device/response/ingest";
+    let (status, _) = posted(&app, polls, poll.to_string()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project.judge_reports().await?, 1);
+    let polled_at = Utc::now();
+
+    let work = PgProbeWorkStore::new(pool.clone(), key_secrets());
+    let can = DevicePollCapabilities {
+        pings_devices: true,
+        reads_snmp_v3_contexts: true,
+    };
+    let coverage = ReceivingCoverage::new(pool.clone());
+    for (minute, is_offline) in [(5, false), (10, false), (16, true)] {
+        let now = polled_at + ChronoDuration::minutes(minute);
+        let taken = work
+            .claim_network_devices(&probe.to_string(), 100, can, now)
+            .await?;
+        assert_eq!(taken.devices.len(), 1, "minute {minute}");
+        run_stale_poll_sweep(&pool, &project.evaluator, &coverage, None, now, 30).await?;
+        let offline = project.offline_monitors().await?;
+        assert_eq!(offline, i64::from(is_offline), "minute {minute}");
+    }
+    let cause: String = sqlx::query_scalar(r#"SELECT "rootCause" FROM "Incident""#)
+        .fetch_one(&pool)
+        .await?;
+    let stopped = r#"No poll has arrived for "Switch" from probe "Probe" in the last 15 minutes."#;
+    assert!(cause.contains(stopped), "{cause}");
     Ok(())
 }
 
