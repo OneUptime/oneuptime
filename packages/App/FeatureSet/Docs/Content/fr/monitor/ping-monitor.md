@@ -85,7 +85,7 @@ Les critères décident quand l'hôte compte comme en ligne, dégradé ou hors l
 | **Temps de réponse (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps aller-retour moyen des réponses. |
 | **Perte de paquets (en %)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La part des cinq requêtes d'écho restées sans réponse. |
 | **Gigue (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | L'écart type des temps aller-retour sur les paquets envoyés lors d'une vérification. |
-| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. |
+| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. Cela inclut un hôte signalé comme injoignable, mais pas un ping que la sonde n'a pas pu envoyer. |
 
 Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** doivent correspondre ou si **Au moins un** suffit. Les **Actions** d'un critère décident de ce qu'il fait : changer l'état du moniteur, créer une alerte, déclarer un incident, ou plusieurs de ces actions.
 

@@ -1461,6 +1461,53 @@ async fn a_filter_on_what_a_page_says_is_judged_on_the_checks_before_this_one() 
     Ok(())
 }
 
+/// Issue #18665: a ping that timed out counts as such on its check and in the period that is
+/// judged. One that was answered does not, nor one that failed otherwise.
+#[tokio::test]
+async fn a_ping_that_timed_out_is_judged_as_such_on_its_check_and_over_a_period() -> TestResult {
+    let last_check = Utc::now().trunc_subsecs(0);
+    let check_on = check_on::IS_REQUEST_TIMEOUT;
+    let timed_out = |filter_type: &str| json!({ "checkOn": check_on, "filterType": filter_type });
+    let more_than_once =
+        |filter_type: &str| judged_over(count(MORE_THAN, 1), timed_out(filter_type));
+    for (filter, met) in [
+        (timed_out("True"), [NOT_MET, MET, NOT_MET, MET]),
+        (timed_out("False"), [MET, NOT_MET, MET, NOT_MET]),
+        (more_than_once("True"), [NOT_MET, NOT_MET, NOT_MET, MET]),
+        (more_than_once("False"), [NOT_MET, NOT_MET, MET, MET]),
+    ] {
+        let step = step_with(json!([criteria_with("criteria", json!([filter]))]));
+        let monitor_steps =
+            json!({ "value": { "monitorStepsInstanceArray": [{ "value": step }] } });
+        let step = step.as_object().ok_or("a step")?;
+        for monitor_type in ["Ping", "IP"] {
+            let reader = InMemoryMonitorSeriesReader::new();
+            let monitor_id = Uuid::new_v4();
+            let mut answers = Vec::new();
+            // The host answers, then does not, then the probe cannot ping, then can again.
+            for (minutes_ago, is_online, is_timeout) in [
+                (3, true, false),
+                (2, false, true),
+                (1, false, false),
+                (0, false, true),
+            ] {
+                let now = last_check - ChronoDuration::minutes(minutes_ago);
+                let mut ctx = context_of(&reader, monitor_id, &monitor_steps, now);
+                ctx.monitor.monitor_type = monitor_type;
+                let check = json!({
+                    "isOnline": is_online,
+                    "isTimeout": is_timeout,
+                    "monitoredAt": now.to_rfc3339(),
+                });
+                let (verdict, _) = judge_step_async(&ctx, step, &check).await?;
+                answers.push(verdict.first_met.is_some());
+            }
+            assert_eq!(answers, met, "{monitor_type}: {filter}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_filter_on_every_disk_is_judged_disk_by_disk() -> TestResult {
     judge_table(&InMemoryMonitorSeriesReader::new(), disks()).await

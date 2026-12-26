@@ -90,7 +90,7 @@ Criteria bepalen wanneer het adres als online, verminderd of offline telt, en of
 | **Reactietijd (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De gemiddelde roundtriptijd van de antwoorden. |
 | **Pakketverlies (in %)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het deel van de vijf echoverzoeken dat geen antwoord kreeg. |
 | **Jitter (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De standaardafwijking van de roundtriptijden over de pakketten van één controle. |
-| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. Dat geldt ook voor een host die als onbereikbaar wordt gemeld, maar niet voor een ping die de sonde niet kon versturen. |
 
 Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** moeten overeenkomen of dat **Minstens één** filter volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident melden, of meerdere daarvan.
 

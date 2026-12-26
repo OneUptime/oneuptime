@@ -85,7 +85,7 @@ Criteria decide when the host counts as online, degraded or offline, and whether
 | **Response Time (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The average round-trip time of the replies. |
 | **Packet Loss (in %)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The share of the five echo requests that got no reply. |
 | **Jitter (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The standard deviation of the round-trip times across the packets sent in one check. |
-| **Is Request Timeout** | **True**, **False** | Whether the ping timed out on every attempt. |
+| **Is Request Timeout** | **True**, **False** | Whether the ping timed out on every attempt. This includes a host that is reported as unreachable, but not a ping that the probe could not send. |
 
 With two or more filters, **Match Condition** decides whether **All** of them or **Any** one must match. A criteria's **Actions** decide what it does: change the monitor status, create an alert, declare an incident, or any of these.
 

@@ -69,7 +69,7 @@ async fn a_check_that_cannot_read_an_answer_is_tried_again_and_has_failed() -> T
         .ok_or("the check reported nothing")?;
     let host = "Error: The host sent an answer that the probe could not read. Monitor ID: mon-1";
     assert!(!pinged.is_online);
-    assert_eq!(pinged.is_timeout, Some(false));
+    assert!(!pinged.is_timeout);
     assert_eq!(pinged.failure_cause, host);
     assert_failed_twice(&pinged.probe_attempts, host);
 
