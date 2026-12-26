@@ -806,6 +806,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
     let project_id = Uuid::new_v4().to_string();
     let tpl_id = Uuid::new_v4().to_string();
     let host_id = Uuid::new_v4().to_string();
+    let tpl_host_id = Uuid::new_v4().to_string();
     let user_id = Uuid::new_v4().to_string();
     let team_id = Uuid::new_v4().to_string();
     let inc_id = Uuid::new_v4().to_string();
@@ -818,8 +819,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
             "_id": tpl_id,
             "projectId": project_id,
             "title": "Template Outage",
-            "description": "From template",
-            "customFields": { "region": "us-east", "tier": "gold" }
+            "hosts": [{ "_id": tpl_host_id }]
         })),
         false,
     );
@@ -901,23 +901,20 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
         log.logs
     );
 
-    // Check Create One created from IncidentTemplate with affectedResources & owners!
+    // Create One hands over the template it picked, for the incident's own hooks to apply, and a
+    // list that Affected Resources adds to starts from the template's.
     let created_step = log
         .step_trace
         .iter()
         .find(|s| s.node_id == "create-1")
         .ok_or("missing create-1 trace")?;
     assert_eq!(
-        created_step.return_values["model"]["title"],
-        json!("Template Outage")
-    );
-    assert_eq!(
         created_step.return_values["model"]["createdIncidentTemplateId"],
         json!(tpl_id)
     );
     assert_eq!(
         created_step.return_values["model"]["hosts"],
-        json!([{ "_id": host_id }])
+        json!([{ "_id": tpl_host_id }, { "_id": host_id }])
     );
 
     // Check Update One merged customFields (#4469): `ownerNote` preserved, `jiraKey` updated, `clearMe` set to null!

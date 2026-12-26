@@ -72,6 +72,9 @@ pub const PRIVATE_RECORD_TABLES: &[&str] = &[
     "AlertEpisodeStateTimeline",
 ];
 
+/// The column an incident keeps its template in, which OneUptime alone writes.
+pub(crate) const TEMPLATE_COLUMN: &str = "createdIncidentTemplateId";
+
 /// Exact refusal sentence emitted when a workflow touches a private incident, alert, or episode.
 pub const WORKFLOW_PRIVATE_RECORDS_SENTENCE: &str =
     "Workflows don't act on private incidents, alerts or episodes, or on anything that belongs to one.";
@@ -457,8 +460,9 @@ pub trait BaseModelStore: Send + Sync + Debug {
         Ok(Vec::new())
     }
 
-    /// Creates one record in `table_name` with optional `misc_data_props` (such as
-    /// `ownerUsers` / `ownerTeams` and `createdIncidentTemplateId`). Defaults to [`Self::create_one`].
+    /// Creates one record in `table_name` with what its hooks are handed beside it: the owners to
+    /// add (`ownerUsers`, `ownerTeams`), and the template an incident is declared from
+    /// (`createdIncidentTemplateId`), which those hooks apply. Defaults to [`Self::create_one`].
     async fn create_one_with_misc(
         &self,
         table_name: &str,
