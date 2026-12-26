@@ -7,6 +7,7 @@
 //! goes through several cases.
 
 mod ai_only;
+mod ai_only_security;
 mod baseline;
 mod change_details;
 mod changes;

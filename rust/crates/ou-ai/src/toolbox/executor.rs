@@ -573,7 +573,12 @@ impl PgClickHouseToolExecutor {
             | "query_status_pages"
             | "query_status_page_announcements"
             | "query_probes"
-            | "query_teams" => self.tool_shared_read(tool_name, args).await,
+            | "query_teams"
+            | "query_security_cases"
+            | "query_security_playbooks"
+            | "query_data_stores"
+            | "query_data_security_issues"
+            | "query_data_store_access" => self.tool_shared_read(tool_name, args).await,
             "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
             "query_rum_applications" => self.tool_query_rum_applications(args).await,
             "query_on_call_policies" => self.tool_query_on_call_policies(args).await,
@@ -581,11 +586,6 @@ impl PgClickHouseToolExecutor {
             "query_runbooks" => self.tool_query_runbooks(args).await,
             "query_workflows" => self.tool_query_workflows(args).await,
             "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
-            "query_security_cases" => self.tool_query_security_cases(args).await,
-            "query_security_playbooks" => self.tool_query_security_playbooks(args).await,
-            "query_data_stores" => self.tool_query_data_stores(args).await,
-            "query_data_security_issues" => self.tool_query_data_security_issues(args).await,
-            "query_data_store_access" => self.tool_query_data_store_access(args).await,
             "query_data_security_proposals" | "draft_data_security_rule" => {
                 self.tool_data_security_read(tool_name, args).await
             }
