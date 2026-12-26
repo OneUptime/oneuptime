@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Logga ut"
     },
-    "sendEmail": {
-      "title": "Skicka e-post",
-      "testCardTitle": "Skicka test-e-post",
-      "testCardDescription": "Skicka en test-kungörelse-e-post till en enda e-postadress för att förhandsgranska innan du skickar till alla användare.",
-      "allCardTitle": "Skicka e-post till alla användare",
-      "allCardDescription": "Skicka en kungörelse-e-post till alla registrerade användare. Skicka en test-e-post först för att verifiera innehållet.",
-      "testSubmitButton": "Skicka test-e-post",
-      "allSubmitButton": "Skicka till alla användare",
-      "testSuccess": "Test-e-post skickad framgångsrikt. Kontrollera din inkorg.",
-      "allSuccess": "Broadcast-e-postjobb har startat. E-post kommer att skickas i bakgrunden.",
-      "testFailure": "Misslyckades att skicka test-e-post.",
-      "allFailure": "Misslyckades att skicka e-post.",
-      "fillAllFields": "Fyll i alla fält.",
-      "confirmTitle": "Bekräfta sändning till alla användare",
-      "confirmDescription": "Är du säker på att du vill skicka denna kungörelse-e-post till alla registrerade användare? Denna åtgärd kan inte ångras.",
-      "confirmButton": "Ja, skicka till alla användare"
-    },
     "moreEmail": {
       "title": "Skicka e-post",
       "cardTitle": "Skicka kungörelse-e-post",

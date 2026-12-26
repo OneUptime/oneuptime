@@ -558,23 +558,6 @@
     "signOut": {
       "title": "登出"
     },
-    "sendEmail": {
-      "title": "傳送電子郵件",
-      "testCardTitle": "傳送測試電子郵件",
-      "testCardDescription": "在傳送給所有使用者之前,向單一電子郵件地址傳送測試公告電子郵件以預覽其外觀。",
-      "allCardTitle": "向所有使用者傳送電子郵件",
-      "allCardDescription": "向所有已註冊使用者傳送公告電子郵件。請先傳送一封測試電子郵件以驗證內容。",
-      "testSubmitButton": "傳送測試電子郵件",
-      "allSubmitButton": "傳送給所有使用者",
-      "testSuccess": "測試電子郵件傳送成功。請檢查您的收件匣。",
-      "allSuccess": "廣播電子郵件工作已啟動。電子郵件將在背景傳送。",
-      "testFailure": "傳送測試電子郵件失敗。",
-      "allFailure": "傳送電子郵件失敗。",
-      "fillAllFields": "請填寫所有欄位。",
-      "confirmTitle": "確認傳送給所有使用者",
-      "confirmDescription": "您確定要將此公告電子郵件傳送給所有已註冊使用者嗎?此動作無法復原。",
-      "confirmButton": "是,傳送給所有使用者"
-    },
     "moreEmail": {
       "title": "傳送電子郵件",
       "cardTitle": "傳送公告電子郵件",

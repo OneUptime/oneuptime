@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Se déconnecter"
     },
-    "sendEmail": {
-      "title": "Envoyer un e-mail",
-      "testCardTitle": "Envoyer un e-mail de test",
-      "testCardDescription": "Envoyez un e-mail d'annonce de test à une seule adresse e-mail pour prévisualiser son apparence avant de l'envoyer à tous les utilisateurs.",
-      "allCardTitle": "Envoyer un e-mail à tous les utilisateurs",
-      "allCardDescription": "Envoyez un e-mail d'annonce à tous les utilisateurs enregistrés. Veuillez d'abord envoyer un e-mail de test pour vérifier le contenu.",
-      "testSubmitButton": "Envoyer l'e-mail de test",
-      "allSubmitButton": "Envoyer à tous les utilisateurs",
-      "testSuccess": "E-mail de test envoyé avec succès. Veuillez vérifier votre boîte de réception.",
-      "allSuccess": "Le travail d'e-mail de diffusion a démarré. Les e-mails seront envoyés en arrière-plan.",
-      "testFailure": "Échec de l'envoi de l'e-mail de test.",
-      "allFailure": "Échec de l'envoi des e-mails.",
-      "fillAllFields": "Veuillez remplir tous les champs.",
-      "confirmTitle": "Confirmer l'envoi à tous les utilisateurs",
-      "confirmDescription": "Êtes-vous sûr de vouloir envoyer cet e-mail d'annonce à tous les utilisateurs enregistrés ? Cette action est irréversible.",
-      "confirmButton": "Oui, envoyer à tous les utilisateurs"
-    },
     "moreEmail": {
       "title": "Envoyer un e-mail",
       "cardTitle": "Envoyer un e-mail d'annonce",

@@ -558,23 +558,6 @@
     "signOut": {
       "title": "退出登录"
     },
-    "sendEmail": {
-      "title": "发送邮件",
-      "testCardTitle": "发送测试电子邮件",
-      "testCardDescription": "在发送给所有用户之前,向单个电子邮件地址发送测试公告电子邮件以预览其外观。",
-      "allCardTitle": "向所有用户发送电子邮件",
-      "allCardDescription": "向所有注册用户发送公告电子邮件。请先发送一封测试电子邮件以验证内容。",
-      "testSubmitButton": "发送测试电子邮件",
-      "allSubmitButton": "发送给所有用户",
-      "testSuccess": "测试电子邮件发送成功。请检查您的收件箱。",
-      "allSuccess": "广播电子邮件任务已启动。电子邮件将在后台发送。",
-      "testFailure": "发送测试电子邮件失败。",
-      "allFailure": "发送电子邮件失败。",
-      "fillAllFields": "请填写所有字段。",
-      "confirmTitle": "确认发送给所有用户",
-      "confirmDescription": "您确定要将此公告电子邮件发送给所有注册用户吗?此操作无法撤消。",
-      "confirmButton": "是,发送给所有用户"
-    },
     "moreEmail": {
       "title": "发送邮件",
       "cardTitle": "发送公告电子邮件",

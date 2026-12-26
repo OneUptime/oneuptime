@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Abmelden"
     },
-    "sendEmail": {
-      "title": "E-Mail senden",
-      "testCardTitle": "Test-E-Mail senden",
-      "testCardDescription": "Senden Sie eine Test-Ankündigungs-E-Mail an eine einzelne E-Mail-Adresse, um die Vorschau anzuzeigen, bevor Sie sie an alle Benutzer senden.",
-      "allCardTitle": "E-Mail an alle Benutzer senden",
-      "allCardDescription": "Senden Sie eine Ankündigungs-E-Mail an alle registrierten Benutzer. Bitte senden Sie zuerst eine Test-E-Mail, um den Inhalt zu überprüfen.",
-      "testSubmitButton": "Test-E-Mail senden",
-      "allSubmitButton": "An alle Benutzer senden",
-      "testSuccess": "Test-E-Mail erfolgreich gesendet. Bitte überprüfen Sie Ihren Posteingang.",
-      "allSuccess": "Broadcast-E-Mail-Auftrag wurde gestartet. E-Mails werden im Hintergrund gesendet.",
-      "testFailure": "Fehler beim Senden der Test-E-Mail.",
-      "allFailure": "Fehler beim Senden der E-Mails.",
-      "fillAllFields": "Bitte füllen Sie alle Felder aus.",
-      "confirmTitle": "Senden an alle Benutzer bestätigen",
-      "confirmDescription": "Sind Sie sicher, dass Sie diese Ankündigungs-E-Mail an alle registrierten Benutzer senden möchten? Diese Aktion kann nicht rückgängig gemacht werden.",
-      "confirmButton": "Ja, an alle Benutzer senden"
-    },
     "moreEmail": {
       "title": "E-Mail senden",
       "cardTitle": "Ankündigungs-E-Mail senden",

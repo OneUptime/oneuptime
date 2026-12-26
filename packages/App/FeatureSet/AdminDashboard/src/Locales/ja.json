@@ -558,23 +558,6 @@
     "signOut": {
       "title": "サインアウト"
     },
-    "sendEmail": {
-      "title": "メールを送信",
-      "testCardTitle": "テストメールを送信",
-      "testCardDescription": "すべてのユーザーに送信する前に、どのように見えるかをプレビューするために、単一のメールアドレスにテストのお知らせメールを送信します。",
-      "allCardTitle": "すべてのユーザーにメール送信",
-      "allCardDescription": "すべての登録済みユーザーにお知らせメールを送信します。最初にテストメールを送信して内容を確認してください。",
-      "testSubmitButton": "テストメールを送信",
-      "allSubmitButton": "すべてのユーザーに送信",
-      "testSuccess": "テストメールが正常に送信されました。受信箱をご確認ください。",
-      "allSuccess": "ブロードキャストメールジョブが開始されました。メールはバックグラウンドで送信されます。",
-      "testFailure": "テストメールの送信に失敗しました。",
-      "allFailure": "メールの送信に失敗しました。",
-      "fillAllFields": "すべてのフィールドを入力してください。",
-      "confirmTitle": "すべてのユーザーへの送信を確認",
-      "confirmDescription": "このお知らせメールをすべての登録済みユーザーに送信してもよろしいですか？この操作は取り消せません。",
-      "confirmButton": "はい、すべてのユーザーに送信"
-    },
     "moreEmail": {
       "title": "メールを送信",
       "cardTitle": "お知らせメールを送信",

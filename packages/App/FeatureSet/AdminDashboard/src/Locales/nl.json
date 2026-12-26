@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Afmelden"
     },
-    "sendEmail": {
-      "title": "E-mail verzenden",
-      "testCardTitle": "Test-e-mail verzenden",
-      "testCardDescription": "Verzend een test-aankondigings-e-mail naar één e-mailadres om een voorbeeld te zien voordat u deze naar alle gebruikers verzendt.",
-      "allCardTitle": "E-mail naar alle gebruikers verzenden",
-      "allCardDescription": "Verzend een aankondigings-e-mail naar alle geregistreerde gebruikers. Verzend eerst een test-e-mail om de inhoud te verifiëren.",
-      "testSubmitButton": "Test-e-mail verzenden",
-      "allSubmitButton": "Naar alle gebruikers verzenden",
-      "testSuccess": "Test-e-mail succesvol verzonden. Controleer uw inbox.",
-      "allSuccess": "Broadcast-e-mailtaak is gestart. E-mails worden op de achtergrond verzonden.",
-      "testFailure": "Verzenden van test-e-mail mislukt.",
-      "allFailure": "Verzenden van e-mails mislukt.",
-      "fillAllFields": "Vul alle velden in.",
-      "confirmTitle": "Bevestig verzenden naar alle gebruikers",
-      "confirmDescription": "Weet u zeker dat u deze aankondigings-e-mail naar alle geregistreerde gebruikers wilt verzenden? Deze actie kan niet ongedaan worden gemaakt.",
-      "confirmButton": "Ja, verzenden naar alle gebruikers"
-    },
     "moreEmail": {
       "title": "E-mail verzenden",
       "cardTitle": "Aankondigings-e-mail verzenden",

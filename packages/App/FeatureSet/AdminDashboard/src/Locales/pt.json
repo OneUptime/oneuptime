@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Sair"
     },
-    "sendEmail": {
-      "title": "Enviar e-mail",
-      "testCardTitle": "Enviar e-mail de teste",
-      "testCardDescription": "Envie um e-mail de anúncio de teste para um único endereço de e-mail para visualizar como fica antes de enviar a todos os usuários.",
-      "allCardTitle": "Enviar e-mail para todos os usuários",
-      "allCardDescription": "Envie um e-mail de anúncio para todos os usuários registrados. Envie primeiro um e-mail de teste para verificar o conteúdo.",
-      "testSubmitButton": "Enviar e-mail de teste",
-      "allSubmitButton": "Enviar a todos os usuários",
-      "testSuccess": "E-mail de teste enviado com sucesso. Verifique sua caixa de entrada.",
-      "allSuccess": "O trabalho de e-mail de transmissão foi iniciado. Os e-mails serão enviados em segundo plano.",
-      "testFailure": "Falha ao enviar o e-mail de teste.",
-      "allFailure": "Falha ao enviar os e-mails.",
-      "fillAllFields": "Preencha todos os campos.",
-      "confirmTitle": "Confirmar envio para todos os usuários",
-      "confirmDescription": "Tem certeza de que deseja enviar este e-mail de anúncio para todos os usuários registrados? Esta ação não pode ser desfeita.",
-      "confirmButton": "Sim, enviar para todos os usuários"
-    },
     "moreEmail": {
       "title": "Enviar e-mail",
       "cardTitle": "Enviar e-mail de anúncio",
