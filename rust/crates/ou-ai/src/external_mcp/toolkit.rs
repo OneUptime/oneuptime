@@ -62,6 +62,10 @@ const SECTION_HEADING: &str = "# External MCP servers";
 /// What the prompt says when the person asking may not use the project's servers
 /// (`EXTERNAL_MCP_SERVERS_OUT_OF_REACH_SECTION`).
 const OUT_OF_REACH: &str = "This project has MCP servers connected for OneUptime AI, but the person asking may not use them: their role does not let them read the project's External MCP Servers. If they ask about one, or for one of its tools, say so, and that a Project Admin can give their role that permission.";
+/// What the prompt says of a project whose servers are all turned off, after their names.
+const NONE_IS_ON: &str = "You cannot use them: when the person asks about one, or for one of its tools, say that it is turned off for OneUptime AI, and that a Project Admin can turn it on on the server's page.";
+/// The same in an AI step of a runbook.
+const NONE_IS_ON_IN_A_STEP: &str = "You cannot use them: when the step's instructions ask about one, or for one of its tools, say that it is turned off for OneUptime AI, and that a Project Admin can turn it on on the server's page.";
 /// Why nothing is sent while Enable AI is off (`AI_MCP_CALLS_OFF_MESSAGE`).
 pub(crate) const AI_OFF: &str = "OneUptime AI is turned off for this project (Enable AI, under Project Settings → AI → AI Features), so nothing was sent to the MCP server. Turn Enable AI on to let OneUptime AI use its MCP servers again.";
 /// The same, when the switch could not be read: it fails closed
@@ -100,6 +104,8 @@ pub enum McpPurpose {
     Chat(McpChanges),
     /// An answer posted to a chat app (`"chatApp"`), which shows no card to approve a call on.
     ChatApp(McpChatApp),
+    /// An AI step of a runbook (`"runbook"`), where nobody approves a call either.
+    RunbookStep,
     /// A fix (`"remediation"`): a tool that may change something goes to its change handler.
     Remediation,
 }
@@ -273,19 +279,36 @@ pub struct McpRunToolkit {
     run_shared: Arc<RunShared>,
 }
 
-/// The servers a conversation may use for the person asking, and what its prompt says of them
-/// (`ChatMcpServers`).
+/// The servers a conversation may use for the person asking, or an AI step of a runbook, and what
+/// its prompt says of them (`ChatMcpServers`, `RunbookMcpTools`).
 #[derive(Debug, Clone, Default)]
 pub struct AnswerMcpServers {
-    /// The servers, when there are some the person may use.
+    /// The servers, when there are some that may be used.
     pub toolkit: Option<Arc<McpRunToolkit>>,
     /// The prompt's section about them; `None` for a project that has none.
     pub instructions: Option<String>,
 }
 
+/// The servers that are turned off, by name, as a prompt says it (`buildTurnedOffLine`).
+fn turned_off_line(names: &[String]) -> Option<String> {
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| collapse_white_space(name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Turned off for OneUptime AI (Let OneUptime AI use this server is off on its page): {}.",
+            names.join(", ")
+        )
+    })
+}
+
 /// The project's servers for one answer to a person (`ChatMcpAccess.buildForTurn` and
-/// `buildForChatAppAnswer`), whose tools share `shared` with the answer's others, when those
-/// share something. A lookup that fails leaves the answer to OneUptime's own data.
+/// `buildForChatAppAnswer`) or for an AI step of a runbook (`forRunbookStep`), whose tools share
+/// `shared` with the answer's others, when those share something. The servers that are turned off
+/// are named, so that a question about one is answered with why it cannot be used. A lookup that
+/// fails leaves the answer to OneUptime's own data.
 pub async fn servers_for_answer(
     access: &ExternalMcpAccess,
     project_id: Uuid,
@@ -293,21 +316,31 @@ pub async fn servers_for_answer(
     purpose: McpPurpose,
     shared: Option<&Arc<RunShared>>,
 ) -> AnswerMcpServers {
-    let built = McpRunToolkit::for_run(
-        access.clone(),
-        project_id,
-        &McpServerAllowance::Every,
-        purpose,
-    )
-    .await;
-    match built {
-        Ok(None) => AnswerMcpServers::default(),
-        Ok(Some(_)) if !may_use => AnswerMcpServers {
+    let only_off = match purpose {
+        McpPurpose::RunbookStep => NONE_IS_ON_IN_A_STEP,
+        _ => NONE_IS_ON,
+    };
+    let servers = async {
+        let turned_off = access.store.servers_turned_off(project_id).await?;
+        let every = McpServerAllowance::Every;
+        let toolkit = McpRunToolkit::for_run(access.clone(), project_id, &every, purpose).await?;
+        Ok::<_, String>((toolkit, turned_off_line(&turned_off)))
+    };
+    match servers.await {
+        Ok((None, None)) => AnswerMcpServers::default(),
+        Ok(_) if !may_use => AnswerMcpServers {
             toolkit: None,
             instructions: Some(format!("{SECTION_HEADING}\n{OUT_OF_REACH}")),
         },
-        Ok(Some(toolkit)) => AnswerMcpServers {
-            instructions: Some(toolkit.addendum()),
+        Ok((None, Some(turned_off))) => AnswerMcpServers {
+            toolkit: None,
+            instructions: Some(format!("{SECTION_HEADING}\n{turned_off}\n{only_off}")),
+        },
+        Ok((Some(toolkit), turned_off)) => AnswerMcpServers {
+            instructions: Some(match turned_off {
+                Some(turned_off) => format!("{}\n{turned_off}", toolkit.addendum()),
+                None => toolkit.addendum(),
+            }),
             toolkit: Some(Arc::new(toolkit.sharing(shared))),
         },
         Err(error) => {
@@ -690,7 +723,9 @@ impl McpRunToolkit {
     pub fn tools(&self) -> Vec<LLMToolDefinition> {
         let what = match self.purpose {
             McpPurpose::Investigation | McpPurpose::Remediation => "Call one tool",
-            McpPurpose::Chat(_) | McpPurpose::ChatApp(_) => "Call one tool marked [reads only]",
+            McpPurpose::Chat(_) | McpPurpose::ChatApp(_) | McpPurpose::RunbookStep => {
+                "Call one tool marked [reads only]"
+            }
         };
         vec![
             list_tools_definition(&self.server_labels()),
@@ -725,6 +760,7 @@ impl McpRunToolkit {
                 McpPurpose::Investigation | McpPurpose::Remediation => "You can also use the tools of these MCP servers outside OneUptime, set up by this project's admins:".to_string(),
                 McpPurpose::Chat(_) => "This project's admins connected these MCP servers outside OneUptime, and you can use their tools for the person asking:".to_string(),
                 McpPurpose::ChatApp(app) => format!("This project's admins connected these MCP servers outside OneUptime, and you can read with their tools for the person asking in {}:", app.name),
+                McpPurpose::RunbookStep => "This project's admins connected these MCP servers outside OneUptime, and you can read with their tools during this runbook step:".to_string(),
             },
         ];
         for server in &self.servers {
@@ -740,7 +776,8 @@ impl McpRunToolkit {
         lines.join("\n")
     }
 
-    /// What the run may do with the servers' tools (`buildChatRules`, `buildChatAppRules`).
+    /// What the run may do with the servers' tools (`buildChatRules`, `buildChatAppRules`,
+    /// `buildRunbookRules`).
     fn rules(&self) -> Vec<String> {
         let use_them = || {
             format!("Call {LIST_MCP_TOOLS} to see a server's tools and their arguments, then {CALL_MCP_TOOL} to use one. Use them when they can answer what OneUptime's own data cannot - the cloud resources, deployments or services behind the signal.")
@@ -767,6 +804,10 @@ impl McpRunToolkit {
                 format!("Call {LIST_MCP_TOOLS} to see a server's tools that read - each one's name, what it does and its arguments - and answer any question about them from what it returns: never say you cannot see a server's tools before you have listed them. Then call {CALL_MCP_TOOL} to use one. When the person names a server and a tool, use that tool."),
                 format!("You are answering in {}, where OneUptime AI only reads: use only the tools {LIST_MCP_TOOLS} shows, the ones marked [reads only]. Any other may change something, and is used only from {}: when the person asks for one, say so in one sentence, and never say it ran.", app.name, app.where_to_approve()),
                 format!("Your answer is posted where everyone in the {} conversation reads it: use a server's tools only for what the person asked, and never repeat a password, a token, a key or anyone's personal data a tool returns.", app.name),
+            ],
+            McpPurpose::RunbookStep => vec![
+                format!("Call {LIST_MCP_TOOLS} to see a server's tools that read - each one's name, what it does and its arguments - and answer any question about them from what it returns: never say you cannot see a server's tools before you have listed them. Then call {CALL_MCP_TOOL} to use one."),
+                format!("This is a runbook AI step, where OneUptime AI only reads: use only the tools {LIST_MCP_TOOLS} shows, the ones marked [reads only]. Any other tool may change something (its server marks it so, or does not say that it only reads) and cannot be run here. If the instructions ask for one, say so plainly and never claim it ran — a Project Admin can mark a read-only tool on the server's Tools card, or a responder can run changes via Ask AI (with approval) or a subsequent runbook step."),
             ],
         }
     }
@@ -934,6 +975,7 @@ impl McpRunToolkit {
                 "It offers no tool marked read-only, so none can be used {}.",
                 match &self.purpose {
                     McpPurpose::ChatApp(app) => format!("in an answer in {}", app.name),
+                    McpPurpose::RunbookStep => "in a runbook AI step".to_string(),
                     _ => "while investigating".to_string(),
                 }
             ));
@@ -962,6 +1004,7 @@ impl McpRunToolkit {
             let noun = if hidden == 1 { "tool" } else { "tools" };
             lines.push(match &self.purpose {
                 McpPurpose::ChatApp(app) => format!("({hidden} more {noun} may change something: they are used only from {}.)", app.where_to_approve()),
+                McpPurpose::RunbookStep => format!("({hidden} more {noun} may change something, and cannot be used in a runbook AI step.)"),
                 _ => format!("({hidden} more {noun} may change something, and cannot be used while investigating.)"),
             });
             lines.push("(A tool counts as one that only reads when its server marks it read-only (readOnlyHint), or when a Project Admin marked it read-only and its server has not changed it since; any other may change something.)".to_string());
@@ -1087,13 +1130,17 @@ impl McpRunToolkit {
                     tool.why_it_asks()
                 )
             }
-            McpPurpose::Investigation | McpPurpose::Remediation => {
+            McpPurpose::Investigation | McpPurpose::Remediation | McpPurpose::RunbookStep => {
                 let what = if tool.status == ExternalMcpToolReadOnlyStatus::MarkLapsed {
                     tool.why_it_asks()
                 } else {
                     "may change something"
                 };
-                format!("Refused: {name} on {label} {what}, and an investigation only reads. Nothing was sent. Use a tool marked [reads only].")
+                let run = match &self.purpose {
+                    McpPurpose::RunbookStep => "a runbook AI step",
+                    _ => "an investigation",
+                };
+                format!("Refused: {name} on {label} {what}, and {run} only reads. Nothing was sent. Use a tool marked [reads only].")
             }
         }
     }
