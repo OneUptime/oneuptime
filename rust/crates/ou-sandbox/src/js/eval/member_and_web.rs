@@ -1144,208 +1144,183 @@ pub(super) fn build_intl_number_format(locale: String, opts: Option<&JsValue>) -
     }
 }
 
-pub(super) fn construct_url(args: &[JsValue]) -> Result<JsValue, SandboxError> {
-    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-    let parsed = match args.get(1).filter(|v| !matches!(v, JsValue::Undefined)) {
-        Some(base_val) => {
-            let base = url::Url::parse(&base_val.to_js_string()).map_err(|_| {
-                SandboxError::RuntimeError("TypeError: Invalid base URL".to_string())
-            })?;
-            base.join(&raw)
-                .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?
-        }
-        None => url::Url::parse(&raw)
-            .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?,
-    };
-    let mut obj = JsObjectData::new();
-    let href = parsed.as_str().to_string();
-    let protocol = format!("{}:", parsed.scheme());
-    let hostname = parsed.host_str().unwrap_or_default().to_string();
-    let port = parsed.port().map_or_else(String::new, |p| p.to_string());
-    let host = if port.is_empty() {
-        hostname.clone()
-    } else {
-        format!("{hostname}:{port}")
-    };
-    let origin = if parsed.scheme() == "http" || parsed.scheme() == "https" {
-        format!("{protocol}//{host}")
-    } else {
-        "null".to_string()
-    };
-    let pathname = parsed.path().to_string();
-    let search = parsed.query().map_or_else(String::new, |q| format!("?{q}"));
-    let hash = parsed
-        .fragment()
-        .map_or_else(String::new, |f| format!("#{f}"));
-    let search_params = construct_url_search_params(&[JsValue::string(search.clone())])?;
-    obj.insert("href".to_string(), JsValue::string(href));
-    obj.insert("origin".to_string(), JsValue::string(origin));
-    obj.insert("protocol".to_string(), JsValue::string(protocol));
-    obj.insert("username".to_string(), JsValue::string(parsed.username()));
-    obj.insert(
-        "password".to_string(),
-        JsValue::string(parsed.password().unwrap_or_default()),
-    );
-    obj.insert("host".to_string(), JsValue::string(host));
-    obj.insert("hostname".to_string(), JsValue::string(hostname));
-    obj.insert("port".to_string(), JsValue::string(port));
-    obj.insert("pathname".to_string(), JsValue::string(pathname));
-    obj.insert("search".to_string(), JsValue::string(search));
-    obj.insert("hash".to_string(), JsValue::string(hash));
-    obj.insert("searchParams".to_string(), search_params);
-    Ok(JsValue::object_data(obj))
-}
-
-pub(super) fn construct_url_search_params(args: &[JsValue]) -> Result<JsValue, SandboxError> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    match args.first() {
-        Some(JsValue::String(s)) => {
-            let trimmed = s.strip_prefix('?').unwrap_or(s.as_str());
-            for (k, v) in url::form_urlencoded::parse(trimmed.as_bytes()) {
-                pairs.push((k.into_owned(), v.into_owned()));
+impl Evaluator {
+    pub(super) fn construct_url(&self, args: &[JsValue]) -> Result<JsValue, SandboxError> {
+        let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+        // Its parts are copies of it, in which a byte may take three.
+        self.host.memory.ensure_room(raw.len().saturating_mul(12))?;
+        let parsed = match args.get(1).filter(|v| !matches!(v, JsValue::Undefined)) {
+            Some(base_val) => {
+                let base = url::Url::parse(&base_val.to_js_string()).map_err(|_| {
+                    SandboxError::RuntimeError("TypeError: Invalid base URL".to_string())
+                })?;
+                base.join(&raw)
+                    .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?
             }
-        }
-        Some(JsValue::Object(cell)) => {
-            let entries = cell.lock().enumerable_entries_cloned();
-            for (k, v) in entries {
-                if !is_symbol_property_key(&k) {
-                    pairs.push((k, v.to_js_string()));
+            None => url::Url::parse(&raw)
+                .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?,
+        };
+        let mut obj = JsObjectData::new();
+        let href = parsed.as_str().to_string();
+        let protocol = format!("{}:", parsed.scheme());
+        let hostname = parsed.host_str().unwrap_or_default().to_string();
+        let port = parsed.port().map_or_else(String::new, |p| p.to_string());
+        let host = if port.is_empty() {
+            hostname.clone()
+        } else {
+            format!("{hostname}:{port}")
+        };
+        let origin = if parsed.scheme() == "http" || parsed.scheme() == "https" {
+            format!("{protocol}//{host}")
+        } else {
+            "null".to_string()
+        };
+        let pathname = parsed.path().to_string();
+        let search = parsed.query().map_or_else(String::new, |q| format!("?{q}"));
+        let hash = parsed
+            .fragment()
+            .map_or_else(String::new, |f| format!("#{f}"));
+        let search = JsValue::string(search);
+        let search_params = self.construct_url_search_params(std::slice::from_ref(&search))?;
+        obj.insert("href".to_string(), JsValue::string(href));
+        obj.insert("origin".to_string(), JsValue::string(origin));
+        obj.insert("protocol".to_string(), JsValue::string(protocol));
+        obj.insert("username".to_string(), JsValue::string(parsed.username()));
+        obj.insert(
+            "password".to_string(),
+            JsValue::string(parsed.password().unwrap_or_default()),
+        );
+        obj.insert("host".to_string(), JsValue::string(host));
+        obj.insert("hostname".to_string(), JsValue::string(hostname));
+        obj.insert("port".to_string(), JsValue::string(port));
+        obj.insert("pathname".to_string(), JsValue::string(pathname));
+        obj.insert("search".to_string(), search);
+        obj.insert("hash".to_string(), JsValue::string(hash));
+        obj.insert("searchParams".to_string(), search_params);
+        Ok(JsValue::object_data(obj))
+    }
+
+    pub(super) fn construct_url_search_params(
+        &self,
+        args: &[JsValue],
+    ) -> Result<JsValue, SandboxError> {
+        let mut pairs = Vec::new();
+        let mut add = |name: Shared<String>, value: Shared<String>| {
+            let pair = [name, value].map(JsValue::String);
+            pairs.push(JsValue::array(pair.to_vec()));
+            self.host.memory.check()
+        };
+        match args.first() {
+            Some(JsValue::String(text)) => {
+                let query = text.strip_prefix('?').unwrap_or(text.as_str());
+                for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                    add(
+                        Shared::new(name.into_owned()),
+                        Shared::new(value.into_owned()),
+                    )?;
                 }
             }
-        }
-        Some(JsValue::Array(cell)) => {
-            for item in cell.snapshot() {
-                if let JsValue::Array(pair) = item {
-                    let p = pair.snapshot();
-                    if p.len() >= 2 {
-                        pairs.push((p[0].to_js_string(), p[1].to_js_string()));
+            Some(JsValue::Object(cell)) => {
+                let entries = cell.lock().enumerable_entries_cloned();
+                for (name, value) in entries {
+                    if !is_symbol_property_key(&name) {
+                        add(Shared::new(name), value.shared_text())?;
                     }
                 }
             }
+            Some(JsValue::Array(cell)) => {
+                for item in cell.snapshot() {
+                    if let JsValue::Array(pair) = item {
+                        if let [name, value, ..] = pair.snapshot().as_slice() {
+                            add(name.shared_text(), value.shared_text())?;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => {}
+        let closure = EnvFrame::root();
+        let _ = EnvFrame::define(&closure, "__pairs".to_string(), JsValue::array(pairs));
+        let _ = EnvFrame::define(
+            &closure,
+            "encodeURIComponent".to_string(),
+            JsValue::Native(NativeHandle::BuiltinFn(Builtin::EncodeUriComponent)),
+        );
+        let _ = EnvFrame::define(
+            &closure,
+            "String".to_string(),
+            JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
+        );
+        let make_method = |name: &str, params: &str, body: &str| -> JsValue {
+            engine_function(name, params, body, Arc::clone(&closure)).into_value()
+        };
+        let mut data = JsObjectData::new();
+        data.insert(
+            "get".to_string(),
+            make_method(
+                "get",
+                "k",
+                "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return __pairs[i][1]; } return null;",
+            ),
+        );
+        data.insert(
+            "getAll".to_string(),
+            make_method(
+                "getAll",
+                "k",
+                "const ks = String(k); const r = []; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) r.push(__pairs[i][1]); } return r;",
+            ),
+        );
+        data.insert(
+            "has".to_string(),
+            make_method(
+                "has",
+                "k",
+                "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return true; } return false;",
+            ),
+        );
+        data.insert(
+            "append".to_string(),
+            make_method("append", "k, v", "__pairs.push([String(k), String(v)]);"),
+        );
+        data.insert(
+            "set".to_string(),
+            make_method(
+                "set",
+                "k, v",
+                "const ks = String(k); let seen = false; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) { if (!seen) { __pairs[i][1] = String(v); seen = true; } else { __pairs.splice(i, 1); i--; } } } if (!seen) __pairs.push([ks, String(v)]);",
+            ),
+        );
+        data.insert(
+            "delete".to_string(),
+            make_method(
+                "delete",
+                "k",
+                "const ks = String(k); for (let i = __pairs.length - 1; i >= 0; i--) { if (__pairs[i][0] === ks) __pairs.splice(i, 1); }",
+            ),
+        );
+        data.insert(
+            "entries".to_string(),
+            make_method("entries", "", "return __pairs.map(p => [p[0], p[1]]);"),
+        );
+        data.insert(
+            "keys".to_string(),
+            make_method("keys", "", "return __pairs.map(p => p[0]);"),
+        );
+        data.insert(
+            "values".to_string(),
+            make_method("values", "", "return __pairs.map(p => p[1]);"),
+        );
+        data.insert(
+            "toString".to_string(),
+            make_method(
+                "toString",
+                "",
+                "return __pairs.map(p => encodeURIComponent(p[0]).replace(/%20/g, '+') + '=' + encodeURIComponent(p[1]).replace(/%20/g, '+')).join('&');",
+            ),
+        );
+        Ok(JsValue::object_data(data))
     }
-    let mut ser = url::form_urlencoded::Serializer::new(String::new());
-    for (k, v) in &pairs {
-        ser.append_pair(k, v);
-    }
-    let encoded = ser.finish();
-    let mut obj = JsObjectData::new();
-    for (k, v) in &pairs {
-        obj.insert(k.clone(), JsValue::string(v.clone()));
-    }
-    // Expose a simple JS helper-backed object with `toString`, `get`, `has`, `getAll`.
-    // Keep serialized string on non-enumerable slot and populate via mini-closures!
-    let _ = encoded;
-    let params_script = format!(
-        "const __pairs = {}; return {{
-            get(k) {{ const f = __pairs.find(p => p[0] === String(k)); return f ? f[1] : null; }},
-            getAll(k) {{ return __pairs.filter(p => p[0] === String(k)).map(p => p[1]); }},
-            has(k) {{ return __pairs.some(p => p[0] === String(k)); }},
-            set(k, v) {{ const ks = String(k); let seen = false; for (let i = 0; i < __pairs.length; i++) {{ if (__pairs[i][0] === ks) {{ if (!seen) {{ __pairs[i][1] = String(v); seen = true; }} else {{ __pairs.splice(i--, 1); }} }} }} if (!seen) __pairs.push([ks, String(v)]); }},
-            append(k, v) {{ __pairs.push([String(k), String(v)]); }},
-            delete(k) {{ const ks = String(k); for (let i = __pairs.length - 1; i >= 0; i--) {{ if (__pairs[i][0] === ks) __pairs.splice(i, 1); }} }},
-            entries() {{ return __pairs.map(p => [p[0], p[1]]); }},
-            keys() {{ return __pairs.map(p => p[0]); }},
-            values() {{ return __pairs.map(p => p[1]); }},
-            toString() {{ return __pairs.map(p => encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1])).join('&'); }},
-            get size() {{ return __pairs.length; }}
-        }};",
-        serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".to_string())
-    );
-    let _ = obj;
-    // Build pure JS closure object from pairs directly via JsFunction? Even simpler:
-    // keep a plain JsObjectData with `entries` and delegate via `params_script`? No,
-    // `construct_url_search_params` is sync so return a clean `JsValue::object_data` with
-    // `JsFunction` methods parsed once!
-    let _ = params_script;
-    let entries_val = JsValue::array(
-        pairs
-            .into_iter()
-            .map(|(k, v)| JsValue::array(vec![JsValue::string(k), JsValue::string(v)]))
-            .collect(),
-    );
-    let closure = EnvFrame::root();
-    let _ = EnvFrame::define(&closure, "__pairs".to_string(), entries_val);
-    let _ = EnvFrame::define(
-        &closure,
-        "encodeURIComponent".to_string(),
-        JsValue::Native(NativeHandle::BuiltinFn(Builtin::EncodeUriComponent)),
-    );
-    let _ = EnvFrame::define(
-        &closure,
-        "String".to_string(),
-        JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
-    );
-    let make_method = |name: &str, params: &str, body: &str| -> JsValue {
-        engine_function(name, params, body, Arc::clone(&closure)).into_value()
-    };
-    let mut data = JsObjectData::new();
-    data.insert(
-        "get".to_string(),
-        make_method(
-            "get",
-            "k",
-            "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return __pairs[i][1]; } return null;",
-        ),
-    );
-    data.insert(
-        "getAll".to_string(),
-        make_method(
-            "getAll",
-            "k",
-            "const ks = String(k); const r = []; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) r.push(__pairs[i][1]); } return r;",
-        ),
-    );
-    data.insert(
-        "has".to_string(),
-        make_method(
-            "has",
-            "k",
-            "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return true; } return false;",
-        ),
-    );
-    data.insert(
-        "append".to_string(),
-        make_method("append", "k, v", "__pairs.push([String(k), String(v)]);"),
-    );
-    data.insert(
-        "set".to_string(),
-        make_method(
-            "set",
-            "k, v",
-            "const ks = String(k); let seen = false; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) { if (!seen) { __pairs[i][1] = String(v); seen = true; } else { __pairs.splice(i, 1); i--; } } } if (!seen) __pairs.push([ks, String(v)]);",
-        ),
-    );
-    data.insert(
-        "delete".to_string(),
-        make_method(
-            "delete",
-            "k",
-            "const ks = String(k); for (let i = __pairs.length - 1; i >= 0; i--) { if (__pairs[i][0] === ks) __pairs.splice(i, 1); }",
-        ),
-    );
-    data.insert(
-        "entries".to_string(),
-        make_method("entries", "", "return __pairs.map(p => [p[0], p[1]]);"),
-    );
-    data.insert(
-        "keys".to_string(),
-        make_method("keys", "", "return __pairs.map(p => p[0]);"),
-    );
-    data.insert(
-        "values".to_string(),
-        make_method("values", "", "return __pairs.map(p => p[1]);"),
-    );
-    data.insert(
-        "toString".to_string(),
-        make_method(
-            "toString",
-            "",
-            "return __pairs.map(p => encodeURIComponent(p[0]).replace(/%20/g, '+') + '=' + encodeURIComponent(p[1]).replace(/%20/g, '+')).join('&');",
-        ),
-    );
-    Ok(JsValue::object_data(data))
 }
 
 pub(super) fn construct_text_encoder() -> JsValue {

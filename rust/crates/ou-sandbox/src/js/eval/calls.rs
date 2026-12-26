@@ -515,17 +515,18 @@ impl Evaluator {
     }
 
     pub(super) fn construct_function(&self, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
-        let (params_src, body_src) = match args.split_last() {
-            None => (String::new(), String::new()),
-            Some((body, param_args)) => {
-                let params = param_args
-                    .iter()
-                    .map(JsValue::to_js_string)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                (params, body.to_js_string())
+        let (mut params_src, mut body_src) = (String::new(), String::new());
+        if let Some((body, params)) = args.split_last() {
+            for (index, param) in params.iter().enumerate() {
+                if index > 0 {
+                    params_src.push(',');
+                }
+                self.push_text_of(&mut params_src, param)?;
             }
-        };
+            self.push_text_of(&mut body_src, body)?;
+        }
+        let bytes = params_src.len().saturating_add(body_src.len());
+        self.host.memory.ensure_room(bytes.saturating_mul(2))?;
         let params = parse_param_list_str(&params_src)?;
         let body = parse_body(&body_src)?;
         let root_env = self
@@ -549,7 +550,7 @@ impl Evaluator {
             super_class: None,
             prototype_obj: Some(SharedCell::new_object(JsObjectData::new())),
             props: Arc::new(OnceLock::new()),
-            charged: JsFunction::charge(params_src.len().saturating_add(body_src.len())),
+            charged: JsFunction::charge(bytes),
         });
         Ok(JsValue::Function(func))
     }
@@ -622,8 +623,10 @@ impl Evaluator {
                 self.construct_proxy_or_promise(callee_expr, handle, args, depth)
                     .await
             }
-            JsValue::Native(NativeHandle::UrlNs) => construct_url(&args),
-            JsValue::Native(NativeHandle::UrlSearchParamsNs) => construct_url_search_params(&args),
+            JsValue::Native(NativeHandle::UrlNs) => self.construct_url(&args),
+            JsValue::Native(NativeHandle::UrlSearchParamsNs) => {
+                self.construct_url_search_params(&args)
+            }
             JsValue::Native(NativeHandle::TextEncoderNs) => Ok(construct_text_encoder()),
             JsValue::Native(NativeHandle::TextDecoderNs) => Ok(construct_text_decoder(&args)),
             JsValue::Native(NativeHandle::ArrayNs) => self.construct_array(args),

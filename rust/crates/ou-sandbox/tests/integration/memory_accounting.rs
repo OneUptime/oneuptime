@@ -642,3 +642,137 @@ async fn code_that_waits_counts_towards_the_memory_limit() {
     let error = too_many.script_error.unwrap_or_default();
     assert!(error.contains("memory"), "{error}");
 }
+
+/// What a built-in makes of texts and lists is held to the script's memory while it is made, also
+/// what it needs only for a while.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_a_built_in_makes_counts_while_it_is_made() -> std::io::Result<()> {
+    // One text of 1 MB in 5,000 places.
+    let texts = "const list = Array(5000).fill('x'.repeat(1e6));";
+    let lists = "const list = Array(5000).fill(['x'.repeat(1e6)]);";
+    let long = "const text = 'ab'.repeat(3e7);";
+    let bytes = "const bytes = new Uint8Array(6e7);";
+    let numbers = "const numbers = new Float64Array(1e7).fill(1 / 3);";
+    let many = "const many = Array(3e6).fill(1);";
+    let own = "let n = 0; const own = () => 'x'.repeat(1e6) + n++;";
+    for (given, made) in [
+        (lists, "list.sort()"),
+        (lists, "list.toSorted()"),
+        (texts, "String.raw({ raw: list })"),
+        (texts, "''.concat(...list)"),
+        (texts, "new Function(...list)"),
+        (lists, "new URLSearchParams(list.map(item => [item, '1']))"),
+        (long, "new URL('https://example.com/?' + text)"),
+        (own, "Object.groupBy(Array(5000).fill(1), own)"),
+        (long, "text.split('')"),
+        (long, "Object.keys(text)"),
+        (long, "Object.entries(text)"),
+        (long, "Object.assign({}, text)"),
+        (long, "Object.getOwnPropertyNames(text)"),
+        (bytes, "Object.keys(bytes)"),
+        (bytes, "Object.values(bytes)"),
+        (bytes, "String(bytes)"),
+        (numbers, "String(numbers)"),
+        (many, "Object.getOwnPropertyNames(many)"),
+        (many, "Reflect.ownKeys(many)"),
+    ] {
+        let before = ou_testkit::most_memory_kb()?;
+        let result = run(&format!("{given} const made = {made}; return typeof made;")).await;
+        assert!(ran_out_of_memory(&result), "{made}: {result:?}");
+        // The 128 MB, and what it takes to make the last piece.
+        let took = ou_testkit::most_memory_kb()? - before;
+        assert!(took < 400_000, "{made}: {took} kB");
+    }
+    Ok(())
+}
+
+/// The names given to `JSON.stringify` are read once each, however often they are given and
+/// however many objects are written.
+#[tokio::test]
+async fn names_given_to_stringify_are_read_once_each() {
+    for (written, json) in [
+        (
+            "{ b: 1, a: 2, 7: 3, c: 4 }, ['a', 'b', 'a', 7, 'missing', '7']",
+            r#"{"a":2,"b":1,"7":3}"#,
+        ),
+        // More names than the object has.
+        (
+            "{ b: { a: 1, x: 2 }, a: 2 }, ['q', 'r', 'a', 's', 'b']",
+            r#"{"a":2,"b":{"a":1}}"#,
+        ),
+        (
+            "[{ toJSON: () => ({ a: 5, b: 6, c: 7 }) }], ['q', 'r', 'b', 's', 'a']",
+            r#"[{"b":6,"a":5}]"#,
+        ),
+        ("{ a: 1 }, Array(5000).fill('x'.repeat(1e6))", "{}"),
+    ] {
+        let result = run(&format!("return JSON.stringify({written});")).await;
+        assert_eq!(result.return_value, json!(json), "{written}: {result:?}");
+    }
+    let result = run("const names = Object.keys('x'.repeat(50000));
+         return JSON.stringify(Array(50000).fill({ 9: 1 }), names).length;")
+    .await;
+    assert_eq!(result.return_value, json!(50_000 * 8 + 1), "{result:?}");
+}
+
+#[tokio::test]
+async fn built_ins_make_the_same_of_small_values() {
+    for (code, value) in [
+        (
+            "['b', 'a', 10, 9, null, undefined, 'B', [2, 1]].sort().join('|')",
+            "10|2,1|9|B|a|b||",
+        ),
+        // By their UTF-16 units, not by their code points.
+        (
+            r"['\u{1F600}', '\uFFFD', '\uE000', 'z'].sort().map(t => t.codePointAt(0).toString(16)).join()",
+            "7a,1f600,e000,fffd",
+        ),
+        (r"String.raw`a${1}b\n${[2, 3]}c`", r"a1b\n2,3c"),
+        ("String.raw({ raw: 'xyz' }, 1, 2, 3)", "x1y2z"),
+        (
+            "'a'.concat(1, null, [2, 3], undefined)",
+            "a1null2,3undefined",
+        ),
+        (
+            "new Function('a', 'b', 'return a + b')(1, 2) + ':' + new Function()()",
+            "3:undefined",
+        ),
+        (
+            "'a\u{e9}b'.split('').join('|') + '/' + 'abc'.split('', 2) + '/' + 'a,b,c'.split(',', 2)",
+            "a|\u{e9}|b/a,b/a,b",
+        ),
+        (
+            "Object.entries('ab').join(';') + '|' + Object.getOwnPropertyNames('ab') + '|' + Reflect.ownKeys([1, 2])",
+            "0,a;1,b|0,1,length|0,1,length",
+        ),
+        (
+            "String(new Uint8Array([1, 2])) + '|' + String(new Float32Array([0.5, 2])) + '|' + new Int16Array(0)",
+            "1,2|0.5,2|",
+        ),
+        (
+            "Object.entries(Object.groupBy([1, 2, 3], n => n % 2 ? 'odd' : 'even')).join(';')",
+            "odd,1,3;even,2",
+        ),
+        (
+            "new URLSearchParams([['a', 1], ['b', [2, 3]], ['c']]).toString()",
+            "a=1&b=2%2C3",
+        ),
+        (
+            "new URLSearchParams('?a=1&a=%20&b').toString() + '|' + new URLSearchParams({ q: 'a b', n: 1 })",
+            "a=1&a=+&b=|q=a+b&n=1",
+        ),
+        (
+            "new URL('/p?q=1#h', 'https://example.com').searchParams.get('q')",
+            "1",
+        ),
+    ] {
+        let result = run(&format!("return {code};")).await;
+        assert_eq!(result.return_value, json!(value), "{code}: {result:?}");
+    }
+    let logged =
+        run("console.log('a', { b: 1 }, [2], null); console.log('x'.repeat(1e6), 'y');").await;
+    let messages: Vec<usize> = logged.log_messages.iter().map(String::len).collect();
+    assert_eq!(logged.log_messages[0], r#"a {"b":1} [2] null"#);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+}
