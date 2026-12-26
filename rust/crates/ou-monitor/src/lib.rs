@@ -56,6 +56,7 @@ pub mod maintenance_suppression;
 pub mod metric_eval;
 pub mod metric_formula;
 mod metric_list;
+mod metric_value;
 pub mod metric_zero_fill;
 pub mod monitor_keys;
 pub mod monitor_log;

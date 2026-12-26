@@ -1964,7 +1964,7 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
     assert!(
         default_forecast_hit
             .as_deref()
-            .is_some_and(|m| m.contains("168.00 hour")),
+            .is_some_and(|m| m.contains("in 7 days")),
         "default forecast horizon must be 168h (7 days), got: {default_forecast_hit:?}"
     );
     let custom_horizon_filter = json!({

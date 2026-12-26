@@ -8,6 +8,10 @@
 //!   `Docker`, `Host`, `Podman`, `Docker Swarm`, `Proxmox`, `OpenStack`, `VMware`,
 //!   `XCP-ng`, `Ceph`, `Storage Array`, `IoT Device`).
 
+use crate::criteria::words::compared::{
+    number_found, percentile_of_filter, reduced, window_found, Condition, NumberStyle,
+};
+use crate::criteria::words::forecast::forecast_found;
 use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
     minutes_between, text_at, time_server, JudgedMonitor, NotJudged,
@@ -24,6 +28,7 @@ use crate::server_process_watch::{
     ProcessPresence,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use ou_monitor_text::evaluation_sentence::SentenceValue;
 pub use ou_monitor_text::monitor_types::{
     is_metric_backed_monitor_type, METRIC_BACKED_MONITOR_TYPES,
 };

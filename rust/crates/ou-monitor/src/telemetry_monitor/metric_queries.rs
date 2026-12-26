@@ -615,6 +615,7 @@ impl TelemetryMonitorEvaluator {
         let mut query_arrivals: Vec<(String, Option<QueryArrivals>)> = Vec::new();
         let mut complete_from_ms: Option<i64> = None;
         let mut per_query_series: Vec<(String, SeriesByFingerprint)> = Vec::new();
+        let mut query_attributes: Vec<Value> = Vec::new();
         let is_grouped = !group_by.is_empty();
         let mut baselines = StepBaselines::default();
         let mut first_scope = resolve_infra_scope(&self.pool, project_id, mtype, cfg, None).await;
@@ -623,6 +624,7 @@ impl TelemetryMonitorEvaluator {
             let read = self
                 .read_metric_query(&step_read, place, spec, &mut baselines)
                 .await?;
+            query_attributes.push(spec.attributes_read(&read.scope.applied_attributes));
             if first_scope.absence_kind.is_none() && read.scope.absence_kind.is_some() {
                 first_scope = read.scope;
             }
@@ -701,6 +703,7 @@ impl TelemetryMonitorEvaluator {
             },
             "dataPointIntervalMs": step_read.data_point_ms,
             "nativeUnitsByMetricName": units_by_metric_name(mtype, &specs, &catalog),
+            "queryAttributes": query_attributes,
             "evaluatedAt": now.to_rfc3339(),
         });
         if let Some(obj) = payload.as_object_mut() {
@@ -1132,6 +1135,13 @@ impl MetricQuerySpec<'_> {
             watched.is_none_or(|filter| filter.get("_type") == Some(&json!(IS_PRESENT)))
         });
         own
+    }
+
+    /// All filters on attributes the query is read with.
+    fn attributes_read(&self, watched: &Map<String, Value>) -> Value {
+        let mut read = watched.clone();
+        read.extend(self.own_attributes(watched));
+        Value::Object(read)
     }
 
     /// The conditions the query itself is saved with, beside those of what the monitor watches.

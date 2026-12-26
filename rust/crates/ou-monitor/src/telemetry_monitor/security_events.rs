@@ -80,7 +80,7 @@ fn events_asked_for(
 
 /// Which lists each field has to be on, or not on, for an event to count: all of them. A row of
 /// the form that nobody finished names no list or no field, and asks for nothing.
-fn watchlists_asked_for(asked: &Map<String, Value>) -> Vec<(&'static str, Vec<Value>)> {
+pub(super) fn watchlists_asked_for(asked: &Map<String, Value>) -> Vec<(&'static str, Vec<Value>)> {
     let rows: Vec<(&str, Value)> = items(asked.get("watchlistFilters"))
         .iter()
         .filter_map(|row| {
