@@ -18,7 +18,7 @@
 //! It answers `GET /status/health` ([`InstallationHealthFindings`]) and
 //! `GET /api/admin/health`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -615,6 +615,8 @@ impl InstallationHealthReport {
 struct Checks {
     findings: Vec<HealthFinding>,
     not_run: BTreeMap<&'static str, UncheckedReason>,
+    /// Those of a part this server is not meant to have: nobody is told of them.
+    left_out: BTreeSet<&'static str>,
 }
 
 impl Checks {
@@ -638,13 +640,27 @@ impl Checks {
         self.not_run(check, UncheckedReason::NotMade(why.to_string()));
     }
 
+    /// A check of a part this server is not meant to have: its Valkey, where it runs without one.
+    fn leave_out(&mut self, check: &'static str) {
+        self.left_out.insert(check);
+    }
+
     /// What `other` found, after what these found.
     fn merge(&mut self, other: Self) {
         self.findings.extend(other.findings);
+        self.left_out.extend(other.left_out);
         for (check, reason) in other.not_run {
             self.not_run(check, reason);
         }
     }
+}
+
+/// The server's cache, as it answered just now.
+struct CacheProbe {
+    /// Whether it answers, which one the server keeps itself always does.
+    answers: bool,
+    /// Its Valkey, where it is one.
+    valkey: ValkeyHealthStatus,
 }
 
 /// What reading Valkey's `INFO` gave: it, and what its counters grew by lately.

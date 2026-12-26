@@ -2814,6 +2814,20 @@ describe("what the server says of itself", () => {
     ]);
   });
 
+  test("a healthy server that runs without Valkey is not said to have one that answers", () => {
+    const without = { valkey: { configured: false, reachable: false } };
+
+    expect(
+      serverFindings(ok([], without), "https://oneuptime.example.com")[0],
+    ).toEqual(
+      finding(
+        "server-healthy",
+        "ok",
+        "PostgreSQL and ClickHouse answer, migrations are complete, the queues are moving and the server is set up.",
+      ),
+    );
+  });
+
   /*
    * #12927: with no consumer, a scheduled-job queue shows nothing waiting
    * while nothing runs. The queues are moving only where the server read
