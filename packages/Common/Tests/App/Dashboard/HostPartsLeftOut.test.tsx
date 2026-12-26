@@ -190,7 +190,7 @@ describe("What a probe could not read of a host", () => {
       args: Parameters<typeof ModelAPI.getList>[0],
     ): Promise<unknown> => {
       const data: Array<BaseModel> =
-        args.modelType === Probe
+        args.modelType === Probe && !args.requestOptions?.overrideRequestUrl
           ? [probe]
           : args.modelType === HostCredentialProfile
             ? [profile]

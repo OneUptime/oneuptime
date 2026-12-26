@@ -1,4 +1,3 @@
-import Probe from "Common/Models/DatabaseModels/Probe";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
 import VMwareVCenterConnectionTest from "Common/Models/DatabaseModels/VMwareVCenterConnectionTest";
 import {
@@ -59,75 +58,12 @@ export const VMWARE_STATUS_POLL_INTERVAL_IN_MS: number = 10000;
  */
 export const VMWARE_TEST_MAX_WAIT_IN_MS: number = 5 * 60 * 1000;
 
-export interface VMwareProbeOption {
-  label: string;
-  value: string;
-}
-
-/*
- * The probes a vCenter may be collected through: the project's own - and,
- * on a self-hosted instance (billing off), the instance's global probes,
- * which are its operator's own. On OneUptime Cloud a global probe is shared
- * by every sign-up and never receives a vCenter password, so it is not
- * offered. The server holds to the same rule (VMwareCollectionSettings).
- */
-export function getVMwareCollectionProbes(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): Array<Probe> {
-  return probes.filter((probe: Probe): boolean => {
-    if (!probe._id) {
-      return false;
-    }
-
-    const isGlobal: boolean = probe.isGlobalProbe === true;
-
-    return !isGlobal || !isBillingEnabled;
-  });
-}
-
-export function getVMwareCollectionProbeOptions(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-  translator: Translator,
-): Array<VMwareProbeOption> {
-  return getVMwareCollectionProbes(probes, isBillingEnabled).map(
-    (probe: Probe): VMwareProbeOption => {
-      const name: string =
-        probe.name ||
-        translator.translateTemplate("Probe {{id}}", {
-          id: String(probe._id),
-        });
-      const isGlobal: boolean = probe.isGlobalProbe === true;
-
-      return {
-        label: isGlobal
-          ? translator.translateTemplate("{{name}} (this instance's probe)", {
-              name: name,
-            })
-          : name,
-        value: String(probe._id),
-      };
-    },
-  );
-}
-
-/*
- * The probe a new vCenter starts on: the only one it may use, when there is
- * exactly one. With two there is no "the" probe, and with none the person
- * adds one first.
- */
-export function getDefaultVMwareCollectionProbeId(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): string {
-  const eligible: Array<Probe> = getVMwareCollectionProbes(
-    probes,
-    isBillingEnabled,
-  );
-
-  return eligible.length === 1 ? String(eligible[0]!._id) : "";
-}
+// Which probes may collect a vCenter, and how its forms name them.
+export {
+  getCollectionProbeOptions as getVMwareCollectionProbeOptions,
+  getCollectionProbes as getVMwareCollectionProbes,
+  getDefaultCollectionProbeId as getDefaultVMwareCollectionProbeId,
+} from "../Probe/CollectionProbes";
 
 // Whether a vCenter's data comes from a probe that logs in to it.
 export function isProbeCollected(

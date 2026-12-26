@@ -134,9 +134,14 @@ function mockProbesAndProfiles(
     args: Parameters<typeof ModelAPI.getList>[0],
   ): Promise<unknown> => {
     if (args.modelType === Probe) {
+      // The instance's own probes, which it has none of, have their own route.
+      const found: Array<Probe> = args.requestOptions?.overrideRequestUrl
+        ? []
+        : [...probes];
+
       return {
-        data: [...probes],
-        count: probes.length,
+        data: found,
+        count: found.length,
         skip: 0,
         limit: 100,
       };
@@ -839,6 +844,9 @@ describe("Agentless Host Onboarding UI (#13575, #13667)", () => {
  * went back to loading its options as soon as it had them.
  */
 describe("the agentless host forms and collection card ask for the probes and credential profiles, then stop", () => {
+  // The project's and the instance's.
+  const LISTS_OF_PROBES: number = 2;
+
   afterEach(() => {
     cleanup();
     jest.restoreAllMocks();
@@ -884,7 +892,7 @@ describe("the agentless host forms and collection card ask for the probes and cr
     await screen.findByText("US East Probe");
     await settle();
 
-    expect(askedFor(Probe)).toBe(1);
+    expect(askedFor(Probe)).toBe(LISTS_OF_PROBES);
     expect(askedFor(HostCredentialProfile)).toBe(1);
   });
 
@@ -900,7 +908,7 @@ describe("the agentless host forms and collection card ask for the probes and cr
     await screen.findByText("US East Probe");
     await settle();
 
-    expect(askedFor(Probe)).toBe(1);
+    expect(askedFor(Probe)).toBe(LISTS_OF_PROBES);
     expect(askedFor(HostCredentialProfile)).toBe(1);
   });
 
@@ -920,20 +928,15 @@ describe("the agentless host forms and collection card ask for the probes and cr
     );
 
     // It offers to switch the host to a probe, with the probes to pick from.
-    await screen.findByText("Switch to Agentless (Probe) Monitoring");
-    await waitFor(() => {
-      expect(askedFor(Probe)).toBeGreaterThan(0);
-    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Switch to Agentless \(Probe\) Monitoring/i,
+      }),
+    );
+    await screen.findByText("US East Probe");
     await settle();
 
-    const probesAskedFor: number = askedFor(Probe);
-    const profilesAskedFor: number = askedFor(HostCredentialProfile);
-
-    await settle();
-
-    expect(askedFor(Probe)).toBe(probesAskedFor);
-    expect(askedFor(HostCredentialProfile)).toBe(profilesAskedFor);
-    // Once, and once more when the first probe is picked for the switch.
-    expect(probesAskedFor).toBeLessThanOrEqual(2);
+    expect(askedFor(Probe)).toBe(LISTS_OF_PROBES);
+    expect(askedFor(HostCredentialProfile)).toBe(1);
   });
 });
