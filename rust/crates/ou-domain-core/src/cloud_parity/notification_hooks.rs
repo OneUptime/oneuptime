@@ -1,5 +1,5 @@
 use super::call_sms_providers::{
-    default_use, secrets_to_store, settle_settings, use_of, use_problem,
+    credential_title, default_use, secrets_to_store, settle_settings, use_of, use_problem, GATEWAY,
 };
 use super::*;
 use crate::cloud_savings::target::is_aws_region;
@@ -10,6 +10,7 @@ use ou_model_hooks::global_config::{
     settle_project_twilio, used_for_error,
 };
 use ou_model_hooks::js;
+use ou_model_hooks::saved_credentials::PROJECT_CALL_SMS_CONFIG;
 use ou_notifications::email_settings::{
     is_aws_role_arn, AMAZON_SES_ROLE_ARN_INVALID_MESSAGE, AMAZON_SES_ROLE_REGION_REQUIRED_MESSAGE,
 };
@@ -234,16 +235,29 @@ async fn settled_provider(
     }
 
     let mut config = parse_json_object(after("providerConfig"), "providerConfig")?;
+    let stored_config = parse_json_object(stored.get("providerConfig"), "providerConfig")?;
     let stored_secrets = parse_json_object(stored.get("providerSecrets"), "providerSecrets")?;
+    // Another provider starts with none of the credentials entered for the one before.
+    let is_the_same = stored.get("providerType").and_then(Value::as_str) == Some(provider);
+    let kept = match is_the_same {
+        true => stored_secrets.clone(),
+        false => Map::new(),
+    };
+    let given = parse_json_object(written.get("providerSecrets"), "providerSecrets")?;
     let mut secrets = match written.get("providerSecrets") {
-        None => stored_secrets.clone(),
+        None => kept,
         Some(Value::Null) => Map::new(),
-        sent => {
-            let sent = parse_json_object(sent, "providerSecrets")?;
-            merge_flat_provider_secrets(&stored_secrets, &sent)?
-        }
+        Some(_) => merge_flat_provider_secrets(&kept, &given)?,
     };
     settle_settings(provider, used_for, &mut config, &mut secrets)?;
+    // A gateway's signing secret is never sent, and OneUptime makes one up where nobody enters
+    // one: nobody could enter that one again.
+    if provider != GATEWAY {
+        let settings = (&stored_config, &config);
+        PROJECT_CALL_SMS_CONFIG
+            .check_documents(settings, (&secrets, &given), credential_title)
+            .map_err(DbError::BadData)?;
+    }
     if written.contains_key("providerConfig") {
         settled.insert("providerConfig".to_string(), Value::Object(config));
     }

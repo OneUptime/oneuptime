@@ -12,6 +12,7 @@ use super::settings::{
 };
 use crate::cloud_parity::connection_settings::{is_set, read_interval, refuse_unknown};
 use crate::network_controller::meraki::substring_utf16;
+use ou_model_hooks::saved_credentials::DEVICE_MANAGEMENT_CONNECTION;
 use serde_json::{json, Map, Value};
 
 const READ_INTERVAL: &str = "readIntervalInMinutes";
@@ -59,9 +60,8 @@ fn credentials_of(provider: Provider, config: &Value) -> &'static [(&'static str
     }
 }
 
-/// Whether it is a Workspace ONE connection that signs in with an administrator's account. One
-/// that changes how it signs in takes the new way's credentials: the old ones are not kept.
-pub(crate) fn signs_in_with_an_account(provider: Provider, config: &Value) -> bool {
+/// Whether it is a Workspace ONE connection that signs in with an administrator's account.
+fn signs_in_with_an_account(provider: Provider, config: &Value) -> bool {
     provider == Provider::WorkspaceOne && config["authMethod"] == SIGN_INS[1]
 }
 
@@ -165,6 +165,53 @@ pub(crate) fn credentials(
         credentials.insert(name.to_string(), json!(read(text)?));
     }
     Ok(credentials)
+}
+
+/// What is stored of a saved connection once it is changed, its settings and its credentials:
+/// those `given` over the `stored` ones. This is what a test of the change reads with, too.
+pub(crate) fn changed_connection(
+    provider: Provider,
+    (stored_config, stored_secrets): (&Map<String, Value>, &Map<String, Value>),
+    (given_config, given_secrets): (&Map<String, Value>, &Map<String, Value>),
+) -> Result<(Value, Map<String, Value>), String> {
+    let config = changed_config(provider, stored_config, given_config)?;
+    let none = Map::new();
+    let kept = match signs_in_as_before(provider, stored_config, &config) {
+        true => stored_secrets,
+        false => &none,
+    };
+    let secrets = credentials(provider, &config, given_secrets, kept)?;
+    check_sign_in(stored_config, &config, (&secrets, given_secrets))?;
+    Ok((config, secrets))
+}
+
+/// Whether a connection with `changed` settings signs in the way it did. One that does not takes
+/// the new way's credentials: the old ones are not kept.
+pub(crate) fn signs_in_as_before(
+    provider: Provider,
+    stored_config: &Map<String, Value>,
+    changed: &Value,
+) -> bool {
+    let stored_config = Value::Object(stored_config.clone());
+    signs_in_with_an_account(provider, &stored_config)
+        == signs_in_with_an_account(provider, changed)
+}
+
+/// Refuses settings that are `changed` to sign in somewhere else, with credentials that are not
+/// among those `given` with the change.
+pub(crate) fn check_sign_in(
+    stored_config: &Map<String, Value>,
+    changed: &Value,
+    (secrets, given): (&Map<String, Value>, &Map<String, Value>),
+) -> Result<(), String> {
+    let Some(changed) = changed.as_object() else {
+        return Ok(());
+    };
+    DEVICE_MANAGEMENT_CONNECTION.check_documents(
+        (stored_config, changed),
+        (secrets, given),
+        |key| (key == "clientSecret").then_some("Client secret"),
+    )
 }
 
 /// What a connection saved without a name is called (`getDefaultName`).

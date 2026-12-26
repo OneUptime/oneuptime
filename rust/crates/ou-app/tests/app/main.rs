@@ -61,6 +61,7 @@ mod refused_settings;
 mod remediation_jobs;
 mod resource_ai_agent;
 mod role_wiring;
+mod saved_credentials;
 mod scraped_histograms;
 mod security_events;
 mod silent_database;

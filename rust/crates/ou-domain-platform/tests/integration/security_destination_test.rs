@@ -465,7 +465,7 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
 }
 
 #[tokio::test]
-async fn a4_t5_05_target_override_drops_stored_secrets_on_destination_and_connection_tests(
+async fn a_destination_is_tested_with_its_saved_credential_only_at_the_address_it_was_entered_for(
 ) -> TestResult {
     let siem = FakeSiem::answering(200, json!({ "text": "Success", "code": 0 }));
     let Some(server) = Server::new(&siem).await? else {
@@ -482,13 +482,13 @@ async fn a4_t5_05_target_override_drops_stored_secrets_on_destination_and_connec
         )
         .await?;
 
-    // 1. Changing ONLY a non-target config field (`index`) preserves stored secret and succeeds.
+    // Another index at the same address, in another spelling, keeps the stored token.
     let same_target = server
         .test_as(
             &admin,
             &json!({
                 "destinationId": dest_id,
-                "config": { "hecUrl": "https://splunk.corp.example:8088/", "index": "sec_stage" },
+                "config": { "hecUrl": "https://Splunk.corp.example:8088/", "index": "sec_stage" },
                 "secrets": {}
             }),
         )
@@ -497,23 +497,22 @@ async fn a4_t5_05_target_override_drops_stored_secrets_on_destination_and_connec
     assert_eq!(siem.asked().len(), 1);
     assert_eq!(siem.asked()[0].1, "Splunk super-secret-splunk-token");
 
-    // 2. Overriding `hecUrl` to an attacker host WITHOUT providing fresh secrets MUST drop the
-    //    stored write-only secret, refuse with 400 BadData, and send ZERO outbound requests!
-    let redirected = server
-        .test_as(
-            &admin,
-            &json!({
-                "destinationId": dest_id,
-                "config": { "hecUrl": "https://attacker.evil.example:8088", "index": "sec_prod" },
-                "secrets": {}
-            }),
-        )
-        .await?;
-    assert_eq!(redirected.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        siem.asked().len(),
-        1,
-        "stored secret must never be sent to an overridden endpoint"
-    );
+    // Another address asks for the token again, and tests with the one that is entered.
+    let elsewhere = |secrets: Value| {
+        json!({
+            "destinationId": dest_id,
+            "config": { "hecUrl": "https://splunk.new.example:8088", "index": "sec_prod" },
+            "secrets": secrets
+        })
+    };
+    let refused = server.test_as(&admin, &elsewhere(json!({}))).await?;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let enter_it_again = "Enter the HEC token again: a saved HEC token is only sent to the address it was entered for.";
+    assert!(refused.json()?.to_string().contains(enter_it_again));
+    assert_eq!(siem.asked().len(), 1);
+    let entered = json!({ "hecToken": "another-token" });
+    let tested = server.test_as(&admin, &elsewhere(entered)).await?;
+    assert_eq!(tested.status, StatusCode::OK);
+    assert_eq!(siem.asked()[1].1, "Splunk another-token");
     Ok(())
 }
