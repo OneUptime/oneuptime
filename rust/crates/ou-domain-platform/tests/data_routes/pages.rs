@@ -305,6 +305,81 @@ async fn issues_are_filtered_and_paged() -> TestResult {
     Ok(())
 }
 
+/// What needs someone is told of however much else there is: 5,500 checks that pass and 5,500
+/// pipelines on time are newer, 2,500 alerts of another check were opened before, and 6,500 about
+/// the late table were resolved since.
+#[tokio::test]
+async fn what_needs_someone_is_found_among_many_others() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectMember").await?;
+    watched(&platform, false).await?;
+    platform
+        .run(&[
+            r#"UPDATE "DataCheck" SET "createdAt" = now() - interval '60 days'"#,
+            r#"UPDATE "DataPipeline" SET "createdAt" = now() - interval '60 days'"#,
+            r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               SELECT 1, '{project}', named."name", named."name", 'Metrics', status."_id"
+               FROM "MonitorStatus" status, (VALUES ('quiet'), ('busy')) AS named("name")"#,
+            r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
+                                        "monitorId", "lastRunAt", "lastRunStatus")
+               SELECT 1, '{project}'::uuid, orders."dataStoreId", orders."_id", 'passes_' || n, 'Row Count',
+                      monitor."_id", now(), 'Ran'
+               FROM "DataAsset" orders, "Monitor" monitor, generate_series(1, 5500) AS n
+               WHERE orders."name" = 'orders' AND monitor."name" = 'quiet'
+               UNION ALL
+               SELECT 1, '{project}'::uuid, refunds."dataStoreId", refunds."_id", 'refunds_row_count', 'Row Count',
+                      monitor."_id", now(), 'Ran'
+               FROM "DataAsset" refunds, "Monitor" monitor
+               WHERE refunds."name" = 'refunds' AND monitor."name" = 'busy'"#,
+            r#"INSERT INTO "Alert" ("version", "projectId", "title", "currentAlertStateId", "alertSeverityId",
+                                    "monitorId", "createdAt")
+               SELECT 1, '{project}', 'Too few refunds', first."currentAlertStateId", first."alertSeverityId",
+                      monitor."_id", now() - interval '1 day'
+               FROM "Alert" first, "Monitor" monitor, generate_series(1, 2500) AS n
+               WHERE monitor."name" = 'busy'"#,
+            r#"INSERT INTO "Alert" ("version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+               SELECT 1, '{project}', 'Orders were late', state."_id", severity."_id"
+               FROM "AlertState" state, "AlertSeverity" severity, generate_series(1, 6500) AS n
+               WHERE state."isResolvedState""#,
+            r#"INSERT INTO "DataAlert" ("version", "projectId", "alertId", "dataAssetId", "dataStoreId", "createdAt")
+               SELECT 1, '{project}', alert."_id", orders."_id", orders."dataStoreId", now() + interval '1 minute'
+               FROM "Alert" alert, "DataAsset" orders
+               WHERE alert."title" = 'Orders were late' AND orders."name" = 'orders'"#,
+            r#"INSERT INTO "DataPipeline" ("version", "projectId", "jobNamespace", "jobName", "pipelineKey",
+                                           "lastRunState", "lastRunStartedAt", "expectedRunIntervalInSeconds")
+               SELECT 1, '{project}', 'airflow', 'on_time_' || n, 'airflow/on_time_' || n, 'COMPLETE', now(), 3600
+               FROM generate_series(1, 5500) AS n"#,
+        ])
+        .await?;
+
+    let issues = platform.ask(&ada, "/issues", json!({})).await?;
+    let told: Vec<Value> = issues["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| json!([item["kind"], item["name"], item["alert"]["title"]]))
+        .collect();
+    let orders = "Orders have no customer";
+    for expected in [
+        json!(["Pipeline Failed", "load_orders", null]),
+        json!(["Check Failing", "orders_not_null", orders]),
+        json!(["Check Failing", "refunds_row_count", "Too few refunds"]),
+        json!(["Table Late", "public.orders", orders]),
+        json!(["Check Could Not Run", "row_count", null]),
+    ] {
+        assert!(told.contains(&expected), "{expected}: {told:?}");
+    }
+    assert_eq!(issues["count"], 7);
+
+    let overview = platform.ask(&ada, "/overview", json!({})).await?;
+    assert_eq!(overview["failingCheckCount"], 2);
+    assert_eq!(overview["setup"]["checkCount"], 5_503);
+    assert_eq!(overview["setup"]["pipelineCount"], 5_501);
+    Ok(())
+}
+
 #[tokio::test]
 async fn quality_is_measured_of_the_projects_own_alerts() -> TestResult {
     let Some(platform) = Platform::start(None).await? else {
