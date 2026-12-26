@@ -61,6 +61,7 @@ mod resource_entities;
 mod resources_as_stored;
 mod scrub_custom_patterns;
 mod scrub_json_texts;
+mod scrub_rules_of_keys;
 mod scrub_rules_on_postgres;
 mod security_vault;
 mod service_facts;

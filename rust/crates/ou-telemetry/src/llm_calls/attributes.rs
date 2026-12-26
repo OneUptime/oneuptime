@@ -1,9 +1,10 @@
 //! The attributes of an AI call's span and of its events, read alike whether a row being ingested
 //! holds them as text or a stored one gives them back as JSON.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use crate::otlp_codec::SentAttributes;
 use crate::unpacked::json_in_a_record;
 use ou_config::js::{number_to_string, trim, utf16_len};
 use serde_json::{Map, Value};
@@ -104,8 +105,8 @@ pub(super) enum AttributeReader<'a> {
     Row {
         /// Every value as text.
         values: &'a BTreeMap<String, String>,
-        /// The keys of the values sent as a list or a map.
-        nested: &'a BTreeSet<String>,
+        /// What they were sent as: which of them as a list or a map.
+        sent: &'a SentAttributes,
     },
     /// As a JSON document holds them, each map in it flattened into dotted keys.
     Json(BTreeMap<String, &'a Value>),
@@ -123,9 +124,9 @@ impl<'a> AttributeReader<'a> {
 
     pub(super) fn get(&self, key: &str) -> Option<AttributeValue<'a>> {
         match self {
-            Self::Row { values, nested } => values
+            Self::Row { values, sent } => values
                 .get(key)
-                .map(|text| value_of_row(text, nested.contains(key))),
+                .map(|text| value_of_row(text, sent.is_nested(key))),
             Self::Json(flat) => flat.get(key).copied().map(AttributeValue::of_json),
         }
     }
@@ -167,11 +168,11 @@ impl<'a> AttributeReader<'a> {
     pub(super) fn below(&self, prefix: &str) -> Vec<(&str, AttributeValue<'a>)> {
         let from: (Bound<&str>, Bound<&str>) = (Bound::Included(prefix), Bound::Unbounded);
         match self {
-            Self::Row { values, nested } => values
+            Self::Row { values, sent } => values
                 .range::<str, _>(from)
                 .map_while(|(key, text)| {
                     let rest = key.strip_prefix(prefix)?;
-                    Some((rest, value_of_row(text, nested.contains(key))))
+                    Some((rest, value_of_row(text, sent.is_nested(key))))
                 })
                 .collect(),
             Self::Json(flat) => flat
@@ -355,6 +356,7 @@ pub(super) fn value_to_text(value: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::otlp_codec::SentAs;
     use serde_json::json;
 
     #[test]
@@ -398,10 +400,16 @@ mod tests {
             ("listed".to_string(), "[]".to_string()),
             ("written".to_string(), "[]".to_string()),
         ]);
-        let nested = BTreeSet::from(["listed".to_string()]);
+        let nested = SentAs::Nested {
+            digits_are_numbers: false,
+        };
+        let sent = SentAttributes {
+            own: BTreeMap::from([("listed".to_string(), nested)]),
+            ..SentAttributes::default()
+        };
         let reader = AttributeReader::Row {
             values: &values,
-            nested: &nested,
+            sent: &sent,
         };
         assert_eq!(
             reader.first(&["listed", "written"]).map(|(key, _)| key),

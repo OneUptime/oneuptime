@@ -857,7 +857,7 @@ mod tests {
         let row = only_row(&document)?;
         assert!(!serde_json::to_string(&row)?.contains(secret), "{row:?}");
         assert_eq!(row.name.as_deref(), Some("GET /proxy/[REDACTED]/servers"));
-        assert_eq!(row.nested_attributes.len(), 0);
+        assert_eq!(row.sent.own.len(), 0);
         assert_eq!(row.attribute_keys.len(), row.attributes.len());
         assert!(row.attribute_keys.iter().all(|key| !key.contains("args")));
 

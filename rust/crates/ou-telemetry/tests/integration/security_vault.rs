@@ -10,7 +10,7 @@ use ou_telemetry::auth::{
     TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
 use ou_telemetry::named_logs::NamedLogFiler;
-use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys};
+use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys, SentAttributes};
 use ou_telemetry::otlp_http::{
     OtlpIngestService, DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES, DEFAULT_HTTP_MAX_WIRE_BYTES,
 };
@@ -24,7 +24,7 @@ use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -527,7 +527,7 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
         severity_text: "WARN".to_string(),
         severity_number: 13,
         attributes: BTreeMap::new(),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         trace_id: None,
         span_id: None,

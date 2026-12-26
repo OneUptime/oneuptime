@@ -15,7 +15,7 @@ use ou_network_events::snmp_trap::{snmp_trap_event_attributes, snmp_trap_interfa
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
 use ou_telemetry::otlp_codec::{
-    format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys,
+    format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys, SentAttributes,
     TABLE_SCRUB_RULE_VALUE_COUNT_V1,
 };
 use ou_telemetry::pipelines::ScrubSidecars;
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -842,7 +842,7 @@ pub fn build_snmp_trap_log_row(
         severity_number: 9,
         attribute_keys: attributes.keys().cloned().collect(),
         attributes,
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         trace_id: Some(String::new()),

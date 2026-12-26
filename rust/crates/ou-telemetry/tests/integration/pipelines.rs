@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +8,9 @@ use ou_cache::LocalCacheBackend;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::regexp::Regex as JsRegex;
 use ou_data_classifier::{find_sensitive_values, Scanner};
-use ou_telemetry::otlp_codec::{LogItemV3, MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::otlp_codec::{
+    LogItemV3, MetricItemV3, ScalarEntityKeys, SentAs, SentAttributes, SpanItemV3,
+};
 use ou_telemetry::pipelines::{
     builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
     compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
@@ -58,7 +60,7 @@ pub(crate) fn make_log(
         severity_text: sev_text.to_string(),
         severity_number: sev_num,
         attributes: map,
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -76,7 +78,14 @@ pub(crate) fn make_log(
 /// A log whose attributes were sent as the lists and the maps their JSON texts are of.
 fn log_of_lists(attrs: &[(&str, &str)]) -> LogItemV3 {
     let mut log = make_log("", "INFO", 9, attrs);
-    log.nested_attributes = log.attributes.keys().cloned().collect();
+    let nested = SentAs::Nested {
+        digits_are_numbers: false,
+    };
+    log.sent.own = log
+        .attributes
+        .keys()
+        .map(|key| (key.clone(), nested))
+        .collect();
     log
 }
 
@@ -103,7 +112,7 @@ pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanI
         parent_span_id: Some("c".repeat(16)),
         trace_state: None,
         attributes: map,
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

@@ -9,6 +9,9 @@
 //! string that is itself the JSON text of a list or a map is read the same way,
 //! [`MAX_JSON_TEXTS_INSIDE_STRINGS`] deep.
 //!
+//! A list or a map under a key that the rule names is hidden the same way, text by text
+//! ([`hide_every_text`]), so that it keeps its shape and each text has the token it has alone.
+//!
 //! Only what is hidden changes. The text is not parsed and written again - that would change its
 //! numbers, its spaces and its escapes - it is read where it is written: each hidden text replaces
 //! the string it was, written as JSON writes a string, and every other character stays where it
@@ -26,6 +29,7 @@
 //! Every structural character of JSON is ASCII, so the text is read byte by byte, as Node read it
 //! code unit by code unit.
 
+use crate::otlp_codec::is_whole_number;
 use crate::unpacked::may_be_read_as_json;
 use serde_json::Value;
 
@@ -228,6 +232,10 @@ pub struct JsonKeysRule<'r> {
     is_sensitive_key: &'r dyn Fn(&str) -> bool,
     /// What the rule makes of a text under such a key: its scrub action.
     hide_text: &'r mut dyn FnMut(&str) -> String,
+    /// Which numbers under such a key it hides too, by their digits; none when left out.
+    hides_number: Option<&'r dyn Fn(&str) -> bool>,
+    /// Whether a text of digits in the value it reads is a whole number, which a row keeps so.
+    digits_are_numbers: bool,
     /// What the rule has left of its record's allowance, counted down as it reads.
     remaining: usize,
     /// How many texts it hid.
@@ -254,9 +262,23 @@ impl<'r> JsonKeysRule<'r> {
         Self {
             is_sensitive_key,
             hide_text,
+            hides_number: None,
+            digits_are_numbers: false,
             remaining: SCRUB_MAX_NESTED_VALUES_PER_RECORD,
             hidden: 0,
         }
+    }
+
+    /// For a value in which each text of digits is a whole number: the rule reads it as a number.
+    pub(crate) fn with_digits_as_numbers(mut self, digits_are_numbers: bool) -> Self {
+        self.digits_are_numbers = digits_are_numbers;
+        self
+    }
+
+    /// The rule hides each number under a secret key too that `hides_number` says yes to.
+    pub(crate) fn with_numbers(mut self, hides_number: &'r dyn Fn(&str) -> bool) -> Self {
+        self.hides_number = Some(hides_number);
+        self
     }
 
     /// How many texts the rule hid so far.
@@ -267,6 +289,10 @@ impl<'r> JsonKeysRule<'r> {
     fn hide(&mut self, text: &str) -> String {
         self.hidden += 1;
         (self.hide_text)(text)
+    }
+
+    fn hides_number(&self, digits: &str) -> bool {
+        self.hides_number.is_some_and(|hides| hides(digits))
     }
 
     /// Whether a JSON text read as one text - a part past the bounds - names a secret anywhere:
@@ -323,17 +349,40 @@ impl JsonKeysReading<'_, '_, '_> {
             Some(&QUOTE) => {
                 let end = string_end(bytes, at);
                 if under_secret {
-                    let hidden = self.rule.hide(&read_string(self.text, at, end));
-                    self.replacements.push((at, end, hidden));
+                    let text = read_string(self.text, at, end);
+                    if !self.is_number(&text) || self.rule.hides_number(&text) {
+                        self.hide(at, end, &text);
+                    }
                 } else {
                     self.read_string_as_json_text(at, end);
                 }
                 end
             }
             Some(&OPEN_MAP | &OPEN_LIST) => self.read_list_or_map(at, depth, under_secret),
-            // A number, true, false or null: kept, under a secret key too.
-            _ => scalar_end(bytes, at),
+            // A number, true, false or null: kept under a secret key too, unless the rule hides
+            // the number.
+            first => {
+                let end = scalar_end(bytes, at);
+                if under_secret && first.is_some_and(|byte| *byte == b'-' || byte.is_ascii_digit())
+                {
+                    let digits = self.text.get(at..end).unwrap_or_default();
+                    if self.rule.hides_number(digits) {
+                        self.hide(at, end, digits);
+                    }
+                }
+                end
+            }
         }
+    }
+
+    /// Whether a text of the value itself, not of a JSON text inside it, is a whole number.
+    fn is_number(&self, text: &str) -> bool {
+        self.rule.digits_are_numbers && self.json_depth == 0 && is_whole_number(text)
+    }
+
+    fn hide(&mut self, start: usize, end: usize, text: &str) {
+        let hidden = self.rule.hide(text);
+        self.replacements.push((start, end, hidden));
     }
 
     fn value_end(&self, at: usize) -> usize {
@@ -356,8 +405,7 @@ impl JsonKeysReading<'_, '_, '_> {
             // Past the bounds: read as its JSON text, as it is written here.
             let written = self.text.get(at..end).unwrap_or_default();
             if under_secret || self.rule.names_secret(written) {
-                let hidden = self.rule.hide(written);
-                self.replacements.push((at, end, hidden));
+                self.hide(at, end, written);
             }
             return end;
         }
@@ -422,8 +470,7 @@ impl JsonKeysReading<'_, '_, '_> {
             // Deeper than a rule reads as JSON: read as its JSON text, hidden whole when that text
             // names a secret.
             if is_json_list_or_map(&inside) && self.rule.names_secret(&inside) {
-                let hidden = self.rule.hide(&inside);
-                self.replacements.push((start, end, hidden));
+                self.hide(start, end, &inside);
             }
             return;
         }
@@ -474,6 +521,29 @@ fn hide_in_json_text(text: &str, rule: &mut JsonKeysRule<'_>, json_depth: usize)
 /// kept: this rule reads no free text. The text comes back as it was when nothing was hidden.
 pub fn hide_under_sensitive_keys(text: &str, rule: &mut JsonKeysRule<'_>) -> String {
     hide_in_json_text(text, rule, 0)
+}
+
+/// The JSON text of a list or a map whose own key the rule names, with every text in it hidden and
+/// its shape kept. One that holds more values than a rule reads is hidden whole. None for a text
+/// that is no list and no map.
+pub(crate) fn hide_every_text(json: &str, rule: &mut JsonKeysRule<'_>) -> Option<String> {
+    if !is_json_list_or_map(json) {
+        return None;
+    }
+    let structure = JsonTextStructure::new(json.as_bytes());
+    let first = *structure.starts.first()?;
+    if structure.size_of(first) > rule.remaining {
+        return Some(rule.hide(json));
+    }
+    let mut reading = JsonKeysReading {
+        text: json,
+        structure,
+        rule,
+        json_depth: 0,
+        replacements: Vec::new(),
+    };
+    reading.read_value(first, 0, true);
+    Some(reading.written())
 }
 
 #[cfg(test)]
@@ -559,6 +629,54 @@ mod tests {
         let zeros = |count| format!("[\"\\u0061\"{}]", ",0".repeat(count));
         assert!(!rule.names_secret(&zeros(1_000_000)));
         assert!(rule.names_secret(&zeros(1_100_000)));
+    }
+
+    #[test]
+    fn a_list_or_a_map_whose_key_is_named_is_hidden_text_by_text() {
+        let hidden = |json: &str, digits_are_numbers| {
+            let mut hide = |text: &str| format!("<{text}>");
+            let hides_number = |digits: &str| digits == "42";
+            let mut rule = JsonKeysRule::new(&is_secret, &mut hide)
+                .with_digits_as_numbers(digits_are_numbers)
+                .with_numbers(&hides_number);
+            let left = hide_every_text(json, &mut rule);
+            (left, rule.hidden())
+        };
+        let list = r#"[ "a", {"b":"c", "d":[1.50,42,true,null,"7","42"]}, "{\"e\":1}" ]"#;
+        assert_eq!(
+            hidden(list, false),
+            (
+                Some(
+                    r#"[ "<a>", {"b":"<c>", "d":[1.50,"<42>",true,null,"<7>","<42>"]}, "<{\"e\":1}>" ]"#
+                        .to_string()
+                ),
+                6
+            )
+        );
+        // Digits that are whole numbers are hidden as numbers are.
+        assert_eq!(
+            hidden(r#"["7","42","x"]"#, true),
+            (Some(r#"["7","<42>","<x>"]"#.to_string()), 2)
+        );
+        for text in ["", "a", "7", r#""a""#, r#"["a""#, "{a}"] {
+            assert_eq!(hidden(text, false), (None, 0), "{text}");
+        }
+        // What is past the bounds is hidden whole.
+        let long = format!("[1{}]", ",1".repeat(SCRUB_MAX_NESTED_VALUES_PER_RECORD));
+        assert_eq!(hidden(&long, false), (Some(format!("<{long}>")), 1));
+        let deep = format!("{}1{}", "[".repeat(40), "]".repeat(40));
+        let (left, count) = hidden(&deep, false);
+        assert_eq!(count, 1);
+        assert_eq!(
+            left,
+            Some(format!(
+                "{}\"<{}1{}>\"{}",
+                "[".repeat(32),
+                "[".repeat(8),
+                "]".repeat(8),
+                "]".repeat(32)
+            ))
+        );
     }
 
     #[test]
