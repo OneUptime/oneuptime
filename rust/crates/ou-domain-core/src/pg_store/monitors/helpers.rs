@@ -4,7 +4,6 @@ use super::super::{
     at, failed, flag, id_of, ms_of, required_id, text, unsigned, uuid_text, PgCoreStore,
     SYSTEM_ACTOR,
 };
-use crate::monitors_parity::normalize_cloud_endpoint_host;
 use crate::probe_valkey;
 use crate::state::{
     MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
@@ -15,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Who Node records as moving or adding a global probe's monitors
@@ -521,34 +520,6 @@ pub(super) fn extract_latest_response_time_ms(last_log: Option<&Value>) -> Optio
         }
     }
     best_rt
-}
-
-/// Returns the first `cloudEndpoints` entry matching any normalized hostname in `targets`.
-pub(super) fn match_cloud_endpoints(
-    endpoints: Option<&Value>,
-    targets: &HashSet<String>,
-) -> Option<String> {
-    let arr = endpoints?.as_array()?;
-    for item in arr {
-        let raw = match item {
-            Value::String(s) => Some(s.as_str()),
-            Value::Object(obj) => obj
-                .get("host")
-                .or_else(|| obj.get("endpoint"))
-                .or_else(|| obj.get("address"))
-                .or_else(|| obj.get("url"))
-                .and_then(Value::as_str),
-            _ => None,
-        };
-        let Some(endpoint) = raw else {
-            continue;
-        };
-        let norm = normalize_cloud_endpoint_host(endpoint);
-        if targets.contains(&norm) {
-            return Some(endpoint.to_string());
-        }
-    }
-    None
 }
 
 /// Writes `row` as an event of `monitor`'s timeline.
