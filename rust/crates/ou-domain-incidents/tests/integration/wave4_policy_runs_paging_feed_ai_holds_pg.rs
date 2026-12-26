@@ -67,6 +67,7 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check,
     write_notification_status_while_still, UserOnCallPendingDeps,
 };
+use ou_domain_incidents::readiness::PersonReadiness;
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
     DomainError, HolidayCalendarRecord, NotificationDispatcher, OnCallStore,
@@ -158,7 +159,7 @@ impl NotificationDispatcher for FailingNotificationDispatcher {
     async fn dispatch_setup_reminder(
         &self,
         _project_id: &str,
-        _user_id: &str,
+        _person: &PersonReadiness,
     ) -> Result<(), DomainError> {
         Ok(())
     }

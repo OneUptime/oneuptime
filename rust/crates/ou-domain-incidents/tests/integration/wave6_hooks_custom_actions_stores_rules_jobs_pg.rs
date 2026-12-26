@@ -16,6 +16,7 @@
 //! - `who_is_told/{reader.rs, owners.rs, people.rs, levels.rs}` + `monitor_pause/edits.rs` +
 //!   `call_transcripts/removal.rs` (untracked reading + connected workspace).
 
+use crate::readiness_pg::without_a_method;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -1353,7 +1354,10 @@ async fn wave6_pg_oncall_stores_and_live_holiday_refresh_pg() -> TestResult {
         .is_err());
 
     dispatcher
-        .dispatch_setup_reminder(&s.project_id.to_string(), &s.user1.to_string())
+        .dispatch_setup_reminder(
+            &s.project_id.to_string(),
+            &without_a_method(s.user1, "alice@example.com"),
+        )
         .await?;
     assert!(sent_emails.load(Ordering::SeqCst) >= 1);
     Ok(())

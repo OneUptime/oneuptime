@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::draft_prompts::template_of;
+use crate::readiness::PersonReadiness;
 use crate::schedule_math::HolidayDates;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
@@ -427,11 +428,11 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         })
     }
 
-    /// Dispatches an on-call setup reminder email to `user_id`.
+    /// Emails `person` what is missing from their notification setup in the project.
     async fn dispatch_setup_reminder(
         &self,
         project_id: &str,
-        user_id: &str,
+        person: &PersonReadiness,
     ) -> Result<(), DomainError>;
 
     /// Notifies `target_user_id` by email that an administrator (`actor_user_id`) changed
@@ -649,9 +650,9 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
     async fn dispatch_setup_reminder(
         &self,
         project_id: &str,
-        user_id: &str,
+        person: &PersonReadiness,
     ) -> Result<(), DomainError> {
-        let lower = user_id.to_lowercase();
+        let lower = person.user_id.to_lowercase();
         if self.failed_reminder_users.read().contains(&lower) {
             return Err(DomainError::ServiceUnavailable(
                 "SMTP delivery failed".to_string(),
@@ -661,7 +662,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
             kind: "setupReminder".to_string(),
             project_id: project_id.to_lowercase(),
             target_id: lower,
-            message: "Please complete your on-call notification setup.".to_string(),
+            message: person.reasons.join("; "),
         });
         Ok(())
     }
@@ -733,7 +734,7 @@ impl NotificationDispatcher for UndeliveredNotificationDispatcher {
     async fn dispatch_setup_reminder(
         &self,
         _project_id: &str,
-        _user_id: &str,
+        _person: &PersonReadiness,
     ) -> Result<(), DomainError> {
         Err(DomainError::ServiceUnavailable(
             SETUP_REMINDER_NOT_SENT_MESSAGE.to_string(),

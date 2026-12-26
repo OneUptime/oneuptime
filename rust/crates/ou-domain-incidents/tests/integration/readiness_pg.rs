@@ -1,17 +1,33 @@
 //! `OnCallDutyPolicy:WeeklyReadinessDigest` as the server runs it, over Node's tables: the
 //! owners of a project are emailed who is on call and cannot be paged as its policies assume,
 //! and why, in the words the Readiness page says it in; and nothing once nobody is. A custom
-//! channel reaches somebody only while the license includes custom channels.
+//! channel reaches somebody only while the license includes custom channels. And the reminder an
+//! administrator sends people to finish their own setup.
 
 use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_incidents::pg::PgOnCallStore;
+use ou_db_pg::{
+    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
-use ou_domain_incidents::readiness::{of_member, summary, Status};
+use ou_domain_incidents::readiness::{
+    assess, of_member, summary, PersonReadiness, ReadinessFacts, Status,
+};
+use ou_domain_incidents::state::{
+    IncidentsDomainState, IncidentsSharedParts, ProjectReadinessSettings, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, SystemClock, UserReadinessProfile,
+};
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -29,6 +45,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -64,13 +81,30 @@ impl MailTransports for Mailbox {
     }
 }
 
-fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
-    let service = Arc::new(PgService::new(
+/// Somebody with no way to be paged at all, and the address of their account.
+pub(crate) fn without_a_method(user: Uuid, email: &str) -> PersonReadiness {
+    let facts = ReadinessFacts {
+        profile: UserReadinessProfile {
+            user_id: user.to_string(),
+            user_email: email.to_string(),
+            ..UserReadinessProfile::default()
+        },
+        ..ReadinessFacts::default()
+    };
+    let settings = ProjectReadinessSettings::default();
+    assess(&facts, &settings, Vec::new(), Vec::new())
+}
+
+fn service(pool: &PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
-    ));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+    ))
+}
+
+fn mail_service(service: &Arc<PgService>, mailbox: &Mailbox) -> Arc<MailService> {
+    Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(service))),
         Arc::new(mailbox.clone()),
         ServerEmailEnvironmentReading::default(),
         EmailRenderSettings {
@@ -80,7 +114,12 @@ fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
             year: None,
         },
         "https://app.example.com/admin".to_owned(),
-    ));
+    ))
+}
+
+fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
+    let service = service(pool);
+    let mail = mail_service(&service, mailbox);
     ExecutorDeps::new(
         pool.clone(),
         service,
@@ -620,5 +659,171 @@ async fn a_custom_channel_reaches_somebody_only_while_the_license_includes_custo
     ] {
         assert!(email.html.contains(part), "{part} is not in {}", email.html);
     }
+    Ok(())
+}
+
+/// An administrator reminds everybody they ticked: each who has something to set up is told what
+/// it is and where, and the answer says of each what became of it.
+#[tokio::test]
+async fn a_setup_reminder_says_what_is_missing_and_goes_only_to_those_who_miss_something(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    email_server(&pool).await?;
+    let olga = project.person("Olga", true).await?;
+    // Ada is ready. Bo's one address was never verified, and he has no rules. Gus is on no
+    // policy and has a method, but no rule for incidents. Hal's account has no address an email
+    // can go to. Ed has not joined, and nobody knows the last one.
+    let ada = project.person("Ada", true).await?;
+    let address = project.email(ada, "ada@pager.test").await?;
+    project.covered(ada, address).await?;
+    let bo = project.person("Bo", true).await?;
+    let unverified = json!({
+        "userId": bo, "email": "bo@pager.test", "isVerified": false, "verificationCode": "0",
+    });
+    project.row("UserEmail", unverified).await?;
+    let gus = project.person("Gus", true).await?;
+    project.email(gus, "gus@pager.test").await?;
+    let hal = project.person("Hal", true).await?;
+    sqlx::query(r#"UPDATE "User" SET "email" = 'hal' WHERE "_id" = $1"#)
+        .bind(hal)
+        .execute(&pool)
+        .await?;
+    let ed = project.person("Ed", false).await?;
+    let nobody = Uuid::new_v4();
+    for user in [ada, bo, hal, ed] {
+        project.on_call(user).await?;
+    }
+
+    let project_id = project.id.to_string();
+    let auth = Arc::new(InMemoryAuthResolver::new("reminder-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        olga.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.clone()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        olga.to_string(),
+        project_id.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("OnCallAdmin")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let session = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: olga.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+    })?;
+    let mailbox = Mailbox::default();
+    let mail = mail_service(&service(&pool), &mailbox);
+    let twilio = Arc::new(InMemoryTwilioAccounts::default());
+    let dispatcher =
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail), twilio, "reminder-secret", None)
+            .with_public_base_url("https://app.example.com");
+    let app = ou_domain_incidents::build_router(IncidentsDomainState::new(
+        auth,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None)),
+        Arc::new(ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(dispatcher),
+        "reminder-secret",
+        Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
+    ));
+    let remind = |people: Vec<Uuid>| {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/on-call-readiness/send-setup-reminder")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {session}"))
+            .header(HEADER_PROJECT_ID, &project_id)
+            .body(Body::from(json!({ "userIds": people }).to_string()));
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request?).await?;
+            let status = response.status();
+            let body = response.into_body().collect().await?.to_bytes();
+            assert_eq!(status, StatusCode::OK, "{body:?}");
+            Ok::<Value, Box<dyn std::error::Error>>(serde_json::from_slice(&body)?)
+        }
+    };
+    let result = |user: Uuid, outcome: &str, message: &str| json!({ "userId": user, "outcome": outcome, "message": message });
+
+    let answer = remind(vec![bo, ada, bo, gus, hal, ed, nobody]).await?;
+    assert_eq!(
+        answer,
+        json!({
+            "projectId": project_id,
+            "requestedCount": 6,
+            "sentCount": 2,
+            "skippedCount": 3,
+            "failedCount": 1,
+            "results": [
+                result(bo, "Sent", "Reminder sent to their account email address."),
+                result(ada, "SkippedNothingMissing", "Already ready - nothing is missing, so there was nothing to remind them about."),
+                result(gus, "Sent", "Reminder sent to their account email address."),
+                result(hal, "Failed", "This responder has no usable account email address, so there is nowhere to send a reminder."),
+                result(ed, "SkippedNotAMember", "Has not joined this project yet - no reminder was sent. Their invitation asks them to join, and they are paged once they do."),
+                result(nobody, "SkippedNotAMember", "Not a member of this project - no reminder was sent. Refresh the page; this list may be out of date."),
+            ],
+        })
+    );
+    let sent = std::mem::take(&mut *mailbox.0.lock());
+    let [to_bo, to_gus] = sent.as_slice() else {
+        return Err(format!("two emails: {sent:?}").into());
+    };
+    let settings = format!("https://app.example.com/dashboard/{project_id}/user-settings");
+    for (email, address, subject, words) in [
+        (
+            to_bo,
+            "bo@acme.test",
+            "Action needed: nothing can page you in Acme",
+            [
+                "You are on an on-call rotation in Acme, and right now there is no way for us to page you.",
+                "<li>No verified notification method - cannot be paged</li><li>Added Email but never verified - unverified methods are never used</li>",
+                &format!("<a href=\"{settings}/notification-methods\""),
+            ],
+        ),
+        (
+            to_gus,
+            "gus@acme.test",
+            "Finish your on-call notification setup in Acme",
+            [
+                "You are a member of Acme and can be added to an on-call rotation at any time. Some pages would have no notification rule of yours to follow.",
+                "<li>No rules for Critical incidents - pages fall back to Email</li>",
+                &format!("<a href=\"{settings}/on-call-rules\""),
+            ],
+        ),
+    ] {
+        assert_eq!(email.to, address);
+        assert_eq!(email.subject, subject);
+        for said in words {
+            assert!(email.html.contains(said), "{said} is not in {}", email.html);
+        }
+    }
+
+    // Whoever got theirs is left alone for a day; whoever did not is not held back.
+    let again = remind(vec![bo, hal]).await?;
+    assert_eq!(
+        again["results"],
+        json!([
+            result(bo, "SkippedThrottled", "Already reminded in the last 24 hours - skipped so repeated clicks cannot turn into a mail storm."),
+            result(hal, "Failed", "This responder has no usable account email address, so there is nowhere to send a reminder."),
+        ])
+    );
+    assert!(mailbox.0.lock().is_empty());
     Ok(())
 }
