@@ -4539,6 +4539,7 @@ dependencies = [
  "ou-postgres-relay",
  "ou-runtime",
  "ou-sandbox",
+ "ou-security",
  "ou-security-connectors",
  "ou-sqlx",
  "parking_lot",

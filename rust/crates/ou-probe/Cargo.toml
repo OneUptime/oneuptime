@@ -38,6 +38,7 @@ ou-oracle-reader.workspace = true
 ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
+ou-security.workspace = true
 ou-security-connectors.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
