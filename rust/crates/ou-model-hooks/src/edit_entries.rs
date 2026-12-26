@@ -7,7 +7,9 @@
 //! choose them. An edit that changes nothing says nothing. A maintenance event's entry is kept to
 //! its feed.
 
-use crate::created_entries::{affected_lines, date, moment as moment_of, select_affected};
+use crate::created_entries::{
+    affected_lines, date, moment as moment_of, moment_text, select_affected,
+};
 use crate::feed::{columns, text_of, BLUE_500, GRAY_500};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::js;
@@ -664,10 +666,7 @@ fn readable(field_type: Option<&str>, value: &Value) -> String {
         Some("Boolean") if matches!(value, Value::Bool(true)) => "Yes".to_string(),
         Some("Boolean") => if value == &json!("true") { "Yes" } else { "No" }.to_string(),
         Some("Date") => calendar_day(value),
-        Some("DateTime") => moment(value).map_or_else(
-            || value_text(value),
-            |at| at.format("%b %d %Y, %H:%M UTC").to_string(),
-        ),
+        Some("DateTime") => moment(value).map_or_else(|| value_text(value), moment_text),
         _ => value_text(value),
     };
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1138,7 +1137,7 @@ mod tests {
                 "statusPages": [{ "_id": "s2", "name": "Internal" }, { "_id": "S1", "name": "Public" }],
                 "services": [{ "_id": "v1", "name": "Checkout", "projectId": "p" }],
             }))),
-            "\n\n**Starts At**:\n\nDec 24 2026, 14:30 UTC\
+            "\n\n**Starts At**:\n\nDec 24, 2026, 2:30 PM UTC\
              \n\n**Publish on Status Page At**:\n\nCleared, so it is published right away.\
              \n\n**Notify Subscribers Before Event Starts**:\n\n- 1 Week\n- 3 Days\n- 2 Days\
              \n\n**Shown on Status Pages**:\n\n- Internal\n- Public\
