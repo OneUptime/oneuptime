@@ -7,7 +7,8 @@ use ou_markdown::{
 };
 use ou_notifications::slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, is_valid_slack_upload_url,
-    slack_blocks_of_long_message, slack_image_block, slack_messages, SlackBlockInput, SlackButton,
+    markdown_to_webhook_text, slack_blocks_of_long_message, slack_image_block, slack_messages,
+    SlackBlockInput, SlackButton,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -307,6 +308,39 @@ fn uploaded_inline_image_adds_no_fallback_section_as_the_text_names_it() {
     assert_eq!(
         built.blocks_without_images,
         vec![section("CPU is up spike since noon")]
+    );
+}
+
+/// Two links that name their address, and the lines with the addresses.
+const NAMED_LINKS: &str = "Follow [the runbook][1] and page [Ops][].\n\n\
+     [1]: https://example.com/runbook\n[ops]: https://example.com/ops";
+
+/// The same as Slack takes them.
+const LINKS: &str =
+    "Follow <https://example.com/runbook|the runbook> and page <https://example.com/ops|Ops>.";
+
+#[test]
+fn a_link_that_names_its_address_is_a_link() {
+    let markdown = SlackBlockInput::Markdown(NAMED_LINKS.to_owned());
+    let built = build_slack_blocks(&[markdown], &no_uploads(), false);
+    assert_eq!(built.blocks, vec![section(LINKS)]);
+    assert_eq!(markdown_to_webhook_text(NAMED_LINKS), LINKS);
+}
+
+#[test]
+fn a_picture_leaves_the_links_around_it_their_addresses() {
+    let markdown = format!("See [Ops].\n\n![shot]({})\n\n{NAMED_LINKS}", png_uri());
+    let built = build_slack_blocks(
+        &[SlackBlockInput::Markdown(markdown)],
+        &uploaded_png(),
+        false,
+    );
+    let before = section("See <https://example.com/ops|Ops>.");
+    let shot = slack_image_block("F_PNG", "shot");
+    assert_eq!(built.blocks, vec![before.clone(), shot, section(LINKS)]);
+    assert_eq!(
+        built.blocks_without_images,
+        vec![before, section("shot"), section(LINKS)]
     );
 }
 

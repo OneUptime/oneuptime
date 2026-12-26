@@ -53,9 +53,9 @@ pub(super) use ou_delivery_ledger::{
 };
 pub(super) use ou_http_kit::{pinned_client, trusting_process_roots, SsrfPolicy};
 pub(super) use ou_markdown::{
-    fit_text_to_length, is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
-    FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize, SLACK_MAX_BLOCKS_PER_MESSAGE,
-    TEAMS_MAX_IMAGES_PER_CARD, TEAMS_MAX_IMAGE_BYTES_PER_CARD,
+    fit_text_to_length, is_teams_inline_image_supported, with_addresses_in_place, ChatInlineImages,
+    ChatMarkdownPiece, FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize,
+    SLACK_MAX_BLOCKS_PER_MESSAGE, TEAMS_MAX_IMAGES_PER_CARD, TEAMS_MAX_IMAGE_BYTES_PER_CARD,
 };
 pub(super) use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 pub(super) use reqwest::{redirect, Client, Method};
@@ -644,7 +644,7 @@ fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images:
                 "weight": "Bolder"
             })),
             PostBlock::Markdown(text) if shows_images => {
-                for piece in ChatInlineImages::split(text).pieces {
+                for piece in ChatInlineImages::split(&with_addresses_in_place(text)).pieces {
                     match piece {
                         ChatMarkdownPiece::Markdown(text) => {
                             body.push(text_block(trim_trailing_blank_lines_outside_fence(&text)))
@@ -672,7 +672,10 @@ fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images:
                     }
                 }
             }
-            PostBlock::Markdown(text) => body.push(text_block(&ChatInlineImages::to_text(text))),
+            PostBlock::Markdown(text) => {
+                let text = ChatInlineImages::to_text(&with_addresses_in_place(text));
+                body.push(text_block(&text));
+            }
             PostBlock::Context(text) => {
                 let mut small = text_block(text);
                 small["isSubtle"] = json!(true);

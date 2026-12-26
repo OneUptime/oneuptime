@@ -106,6 +106,29 @@ fn card_without_images_shows_their_alt_text() {
 }
 
 #[test]
+fn a_link_that_names_its_address_is_a_link() {
+    let named = "Follow [the runbook][1].\n\n[1]: https://example.com/runbook";
+    let linked = "Follow [the runbook](https://example.com/runbook).";
+    // The picture parts the link from the line with its address.
+    let markdown = format!("Down\n\n{}\n\n{named}", png_markdown("CPU graph"));
+    let card = build_adaptive_card_v15("", &markdown, &[], BUDGET_40K, true);
+    let shown = body(&card);
+    assert_eq!(shown.len(), 3, "{card}");
+    assert_eq!(shown[2], text_block(linked));
+
+    let card = build_incoming_webhook_message_card("DB Alert", named);
+    assert_eq!(card["sections"][0]["text"], json!("Follow the runbook."));
+    assert_eq!(
+        card["potentialAction"],
+        json!([{
+            "@type": "OpenUri",
+            "name": "the runbook",
+            "targets": [{ "os": "default", "uri": "https://example.com/runbook" }]
+        }])
+    );
+}
+
+#[test]
 fn buttons_open_a_url_or_submit_their_data() {
     let buttons = [
         open_url("View", "https://oneuptime.local/incidents/1"),

@@ -142,6 +142,24 @@ fn teams_card_with_inline_image_drops_inter_paragraph_blank_lines_before_image()
     );
 }
 
+#[test]
+fn a_link_that_names_its_address_is_a_link_in_teams_and_matrix() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let markdown =
+        format!("See [the runbook][1]\n\n![chart]({png})\n\n[1]: https://example.com/runbook");
+    let blocks = [PostBlock::Markdown(markdown.clone())];
+    let linked = "See [the runbook](https://example.com/runbook)";
+    let with_pictures = teams_card(&blocks, &[], true);
+    assert_eq!(with_pictures["body"][0]["text"], json!(linked));
+    let text = teams_card_of(&blocks)["body"][0]["text"].clone();
+    assert_eq!(text, json!(format!("{linked}\n\nchart")));
+    let matrix = matrix_content(&[MatrixPiece::Markdown(&markdown)], &[], None);
+    assert_eq!(
+        matrix["formatted_body"],
+        "<p>See <a href=\"https://example.com/runbook\">the runbook</a></p><p>chart</p>"
+    );
+}
+
 #[tokio::test]
 async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_connecting(
 ) -> Result<(), Box<dyn std::error::Error>> {
