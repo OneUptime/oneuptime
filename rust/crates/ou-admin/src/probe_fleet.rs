@@ -20,9 +20,7 @@
 //!   30 seconds, to fix past five minutes;
 //! - the internet access it had and lost (`probe-egress-lost`): to fix;
 //! - most of its checks failed while other probes saw the same monitors up
-//!   (`probe-disagreement`), from the counts kept by the minute in
-//!   `probe-agreement:<probeId>:<minute>`: worth a look. This release does
-//!   not count them yet: only what a Node release counted is read.
+//!   (`probe-disagreement`, counted by [`probe_disagreement`]): worth a look.
 //!
 //! A custom probe belongs to its project: never read here, as Node read
 //! global probes alone.
@@ -32,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::setup::InstallKind;
+use ou_model_hooks::probe_disagreement::{self, ProbeDisagreement};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
@@ -66,7 +65,6 @@ pub const PROBE_FLEET_FINDINGS: [&str; 7] = [
 ];
 
 const DIAGNOSTICS_KEY_PREFIX: &str = "probe-replica-diagnostics:";
-const AGREEMENT_KEY_PREFIX: &str = "probe-agreement:";
 /// The most global probes read (`MAX_FLEET_PROBES_FOR_DIAGNOSTICS`).
 const MAX_FLEET_PROBES: i64 = 200;
 /// Probes read at once (`FLEET_READ_BATCH_SIZE`).
@@ -74,7 +72,6 @@ const FLEET_READ_BATCH_SIZE: usize = 20;
 /// A copy's report is kept this long after OneUptime received it
 /// (`PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS`).
 const DIAGNOSTICS_FRESH_MS: i64 = 5 * 60 * 1000;
-const MINUTE_MS: i64 = 60 * 1000;
 
 const MAX_ID_LENGTH: usize = 128;
 const MAX_HOSTNAME_LENGTH: usize = 255;
@@ -100,12 +97,6 @@ const MAX_CLOCK_SKEW_MS: f64 = 10.0 * 365.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 const MAX_HELD_MONITORS: f64 = 1_000_000.0;
 /// "{{error}}" of a probe that did not say why it lost its access (`PROBE_EGRESS_UNKNOWN_ERROR`).
 const EGRESS_UNKNOWN_ERROR: &str = "no answer";
-/// The window a probe's checks are compared in (`PROBE_DISAGREEMENT_WINDOW_MINUTES`).
-const DISAGREEMENT_WINDOW_MINUTES: i64 = 10;
-/// More than this share of them failed (`PROBE_DISAGREEMENT_MIN_FAILED_SHARE`).
-const DISAGREEMENT_MIN_FAILED_SHARE: f64 = 0.8;
-/// Across at least this many monitors (`PROBE_DISAGREEMENT_MIN_MONITORS`).
-const DISAGREEMENT_MIN_MONITORS: u64 = 10;
 /// The longest release a copy's report is read with (`MAX_REPORTED_PROBE_VERSION_LENGTH`).
 const MAX_VERSION_LENGTH: usize = 100;
 /// The standalone quickstart's probe-1 (`QUICKSTART_PROBE_CONFIG_ENV_PREFIX`).
@@ -214,16 +205,6 @@ pub struct ReplicaIssue {
     pub hostname: String,
 }
 
-/// Most of a probe's checks failed while another probe saw the same
-/// monitors up (`ProbeDisagreement`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Disagreement {
-    pub check_count: u64,
-    pub failed_check_count: u64,
-    pub monitor_count: u64,
-    pub failed_percent: u64,
-}
-
 /// One probe and its copies (`ProbeFleetProbeDiagnostics`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FleetProbe {
@@ -233,7 +214,7 @@ pub struct FleetProbe {
     pub replicas: Vec<ReplicaDiagnostics>,
     /// Each copy's trouble, in the order found.
     pub issues: Vec<ReplicaIssue>,
-    pub disagreement: Option<Disagreement>,
+    pub disagreement: Option<ProbeDisagreement>,
 }
 
 impl FleetProbe {
@@ -502,59 +483,7 @@ pub fn evaluate(replicas: &[ReplicaDiagnostics]) -> Vec<ReplicaIssue> {
     issues
 }
 
-/// `ProbeDisagreementUtil.getVerdict`: none unless more than four in five of
-/// its checks failed, across at least ten monitors.
-pub fn disagreement_of(
-    check_count: u64,
-    failed_check_count: u64,
-    monitor_count: u64,
-) -> Option<Disagreement> {
-    if check_count == 0
-        || monitor_count < DISAGREEMENT_MIN_MONITORS
-        || failed_check_count as f64 / check_count as f64 <= DISAGREEMENT_MIN_FAILED_SHARE
-    {
-        return None;
-    }
-    Some(Disagreement {
-        check_count,
-        failed_check_count: failed_check_count.min(check_count),
-        monitor_count,
-        failed_percent: ((failed_check_count as f64 / check_count as f64) * 100.0)
-            .floor()
-            .min(100.0) as u64,
-    })
-}
-
-/// The counts of the window's minutes, as kept in
-/// `probe-agreement:<probeId>:<minute>`: checks (`c`), failed (`f`), and
-/// each monitor failed (`m:<monitorId>`) (`getDisagreement`).
-pub fn disagreement_of_minutes(minutes: &[HashMap<String, String>]) -> Option<Disagreement> {
-    let count = |text: &str| {
-        text.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|count| count.is_finite() && *count > 0.0)
-            .map_or(0, |count| count.floor() as u64)
-    };
-    let mut checks = 0u64;
-    let mut failed = 0u64;
-    let mut monitors: HashSet<&str> = HashSet::new();
-    for minute in minutes {
-        for (field, value) in minute {
-            match field.as_str() {
-                "c" => checks = checks.saturating_add(count(value)),
-                "f" => failed = failed.saturating_add(count(value)),
-                monitor if monitor.starts_with("m:") => {
-                    monitors.insert(monitor);
-                }
-                _ => {}
-            }
-        }
-    }
-    disagreement_of(checks, failed, monitors.len() as u64)
-}
-
-/// One probe's copies' reports, and its checks' counts of the window
+/// One probe's copies' reports, and whether it fails what other probes pass
 /// (`getProbeReplicaDiagnostics`, `getDisagreement`).
 async fn read_probe(
     cache: &dyn CacheBackend,
@@ -563,17 +492,12 @@ async fn read_probe(
     now: DateTime<Utc>,
 ) -> Result<FleetProbe, String> {
     let probe_id = id.to_string();
-    let minute = now.timestamp_millis().div_euclid(MINUTE_MS);
-    let minute_keys: Vec<String> = (0..DISAGREEMENT_WINDOW_MINUTES)
-        .map(|back| format!("{AGREEMENT_KEY_PREFIX}{probe_id}:{}", minute - back))
-        .collect();
     let diagnostics_key = format!("{DIAGNOSTICS_KEY_PREFIX}{probe_id}");
-    let (entries, minutes) = tokio::join!(
+    let (entries, disagreement) = tokio::join!(
         cache.hash_entries(&diagnostics_key),
-        futures::future::try_join_all(minute_keys.iter().map(|key| cache.hash_entries(key))),
+        probe_disagreement::disagreement_of(cache, id, now),
     );
     let replicas = replicas_of(&entries.map_err(|err| err.to_string())?, now);
-    let minutes = minutes.map_err(|err| err.to_string())?;
     Ok(FleetProbe {
         probe_name: name
             .map(|name| name.trim().to_string())
@@ -581,7 +505,7 @@ async fn read_probe(
             .unwrap_or_else(|| probe_id.clone()),
         issues: evaluate(&replicas),
         replicas,
-        disagreement: disagreement_of_minutes(&minutes),
+        disagreement: disagreement.map_err(|err| err.to_string())?,
         probe_id,
     })
 }
@@ -1507,15 +1431,7 @@ pub fn to_bundle_json(fleet: &[FleetProbe]) -> Value {
         );
         entry.insert("evaluation".to_string(), evaluation);
         if let Some(disagreement) = probe.disagreement {
-            entry.insert(
-                "disagreement".to_string(),
-                json!({
-                    "checkCount": disagreement.check_count,
-                    "failedCheckCount": disagreement.failed_check_count,
-                    "monitorCount": disagreement.monitor_count,
-                    "failedPercent": disagreement.failed_percent,
-                }),
-            );
+            entry.insert("disagreement".to_string(), json!(disagreement));
         }
         probes_json.push(Value::Object(entry));
     }
@@ -1922,32 +1838,13 @@ mod tests {
 
     #[test]
     fn a_probe_failing_what_other_probes_pass_is_named() {
-        let minute = |checks: u64, failed: u64, monitors: std::ops::Range<u64>| {
-            let mut counts: HashMap<String, String> = HashMap::new();
-            counts.insert("c".to_string(), checks.to_string());
-            counts.insert("f".to_string(), failed.to_string());
-            for monitor in monitors {
-                counts.insert(format!("m:{monitor}"), "1".to_string());
-            }
-            counts
-        };
-        // 95 of 100 checks, across 12 monitors.
-        let found = disagreement_of_minutes(&[minute(60, 57, 0..8), minute(40, 38, 6..12)]);
-        assert_eq!(
-            found,
-            Some(Disagreement {
-                check_count: 100,
-                failed_check_count: 95,
-                monitor_count: 12,
-                failed_percent: 95,
-            })
-        );
-        // 80% is not more than four in five; nine monitors are fewer than ten.
-        assert_eq!(disagreement_of(100, 80, 12), None);
-        assert_eq!(disagreement_of(100, 95, 9), None);
-        assert_eq!(disagreement_of(0, 0, 0), None);
         let mut probe = probe_of(&[report(json!({}))]);
-        probe.disagreement = found;
+        probe.disagreement = Some(ProbeDisagreement {
+            check_count: 100,
+            failed_check_count: 95,
+            monitor_count: 12,
+            failed_percent: 95,
+        });
         let said = probe_findings(&probe, InstallKind::Kubernetes);
         assert_eq!(ids(&said), ["probe-disagreement-p-1"]);
         assert_eq!(
@@ -2004,7 +1901,7 @@ mod tests {
                 "syntheticRejectedCount": 0
             })),
         ]);
-        probe_with_issues.disagreement = Some(Disagreement {
+        probe_with_issues.disagreement = Some(ProbeDisagreement {
             check_count: 100,
             failed_check_count: 95,
             monitor_count: 12,
