@@ -3,6 +3,7 @@
 //! later. Alerts and owners are created here through the service every write runs through.
 
 use crate::grouping_rule_episodes_pg::{create, execute, on_a_deep_stack, seed, service};
+use crate::on_call_world::let_ai_fix;
 use crate::rule_patterns_pg::{a_project, row};
 use crate::who_is_told_pg::{monitor_steps, object_id, state_of};
 use chrono::{DateTime, Duration, Utc};
@@ -370,26 +371,16 @@ fn a_rule_that_matches_later_pages_the_way_it_says_pg() -> TestResult {
 async fn a_rule_that_matches_later() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = World::new(&pool).await?;
-    // OneUptime AI may respond first to the project's less severe alerts.
-    execute(
-        &pool,
-        &format!(
-            r#"UPDATE "Project" SET "enableAi" = TRUE, "enableAutomaticAlertInvestigation" = TRUE,
-                   "enableAutomaticAlertRemediation" = TRUE WHERE "_id" = '{}'"#,
-            world.project()
-        ),
-    )
-    .await?;
+    // OneUptime AI may respond first to the project's less severe alerts about its cluster.
+    let cluster = let_ai_fix(&pool, world.project()).await?;
     let project = world.rows.get("Project");
-    let fixes = json!({ "triggerEntityType": "Alert", "isEnabled": true,
-        "executionMode": "FullAuto" });
-    row(&pool, "AutoRemediationRule", project, fixes).await?;
     let minor = json!({ "color": "#ff0000", "order": 2 });
     let minor = row(&pool, "AlertSeverity", project, minor).await?;
     let monitor = json!({ "monitorType": "Website",
         "currentMonitorStatusId": world.rows["MonitorStatus"] });
     let monitor = row(&pool, "Monitor", project, monitor).await?;
-    let of_monitor = json!({ "monitorId": monitor, "alertSeverityId": minor });
+    let of_monitor = json!({ "monitorId": monitor, "alertSeverityId": minor,
+        "kubernetesClusters": [{ "_id": cluster }] });
 
     let begins = Utc::now() + Duration::hours(2);
     let hours = |at: DateTime<Utc>| json!({ "_type": "DateTime", "value": at });

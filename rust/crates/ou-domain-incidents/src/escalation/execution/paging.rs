@@ -381,8 +381,8 @@ impl EscalationEngine {
             .collect();
 
         let mut skipped_rule_ids: Vec<String> = Vec::new();
-        // When the first schedule nobody is on call in is on call again.
-        let mut on_call_hours_begin_at: Option<DateTime<Utc>> = None;
+        // Until when the first schedule nobody is on call in is on call again.
+        let mut off_hours: Option<PagingHold> = None;
         let LevelsAhead {
             levels: mut candidates,
             mut pass_reached,
@@ -422,13 +422,13 @@ impl EscalationEngine {
             for rule in candidates {
                 let first = std::mem::take(&mut first_user_ids);
                 let named = NamedTargets::of_level(&rule, &first);
-                let targets = self
+                let mut targets = self
                     .resolve_targets(&policy.project_id, Some(&policy.id), named, &overrides, now)
                     .await?;
-                on_call_hours_begin_at = on_call_hours_begin_at
+                off_hours = off_hours
                     .into_iter()
-                    .chain(targets.on_call_hours_begin_at)
-                    .min();
+                    .chain(targets.off_hours.take())
+                    .reduce(PagingHold::earlier);
                 // Recorded before it pages: a server that stops part way is taken over from
                 // here (#14414 F2), and nobody else starts the level.
                 cur_log.last_executed_escalation_rule_order = rule.order;
@@ -561,15 +561,12 @@ impl EscalationEngine {
         }
 
         // A pass that reached nobody waits for the on-call hours of its schedules to begin.
-        if let Some(hold_until) =
-            on_call_hours_begin_at.filter(|_| !pass_reached && !cur_log.is_test_page)
-        {
+        if let Some(hold) = off_hours.filter(|_| !pass_reached && !cur_log.is_test_page) {
             cur_log.status = OnCallDutyPolicyStatus::Waiting;
-            cur_log.wait_until = Some(hold_until);
+            cur_log.wait_until = Some(hold.until);
             cur_log.last_executed_escalation_rule_order = 0;
             cur_log.last_executed_escalation_rule_id = None;
-            cur_log.status_message =
-                "Targeted schedule is in off-hours; holding until active hours.".to_string();
+            cur_log.status_message = hold.message(now);
         } else {
             let (status, message) = self.ending_of(&cur_log).await?;
             cur_log.status = status;

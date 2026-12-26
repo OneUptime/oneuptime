@@ -13,6 +13,7 @@
 //!   `acknowledgement_clocks` starts those timeouts.
 //! - `page_endings`: which runs and pages an acknowledged record ends, and which only an
 //!   answer does.
+//! - `run_wait`: until when a run waits to page, why, and how it says so.
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
 //! - [`run_message`]: the chat message that follows a run, read and put into words.
@@ -40,6 +41,7 @@ pub(crate) mod page_endings;
 mod rounds;
 pub mod run_message;
 pub mod run_starter;
+pub(crate) mod run_wait;
 pub mod runs;
 pub mod schedule_handoff;
 pub mod schedule_roster;

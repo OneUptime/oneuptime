@@ -37,9 +37,9 @@ use ou_domain_incidents::paging_feed::runs::{
 };
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::ai_holds::{
-    release_ai_holds_now, review_ai_first_responder_holds, AiHeldRecordKind, ReviewAiHoldsDeps,
-    AI_HOLD_HANDED_OFF, AI_HOLD_HANDLED_BY_PERSON, AI_HOLD_HOLDING, AI_HOLD_RECOVERED_ON_ITS_OWN,
-    AI_HOLD_RESOLVED_BY_AI, AI_HOLD_TIME_RAN_OUT,
+    release_ai_holds_now, review_ai_first_responder_holds, AiHeldRecordKind, HeldPages,
+    ReviewAiHoldsDeps, AI_HOLD_HANDED_OFF, AI_HOLD_HANDLED_BY_PERSON, AI_HOLD_HOLDING,
+    AI_HOLD_RECOVERED_ON_ITS_OWN, AI_HOLD_RESOLVED_BY_AI, AI_HOLD_TIME_RAN_OUT,
 };
 use ou_domain_incidents::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, POLICY_DELETED_NOT_STARTED_MESSAGE,
@@ -623,8 +623,7 @@ async fn wave4_ai_holds_review_release_and_classify_pg() -> TestResult {
     let released = release_ai_holds_now(
         &pool,
         seed.project_id,
-        AiHeldRecordKind::Alert,
-        alert_release,
+        HeldPages::OfRecord(AiHeldRecordKind::Alert, alert_release),
         "Operator clicked Page now",
         now,
     )

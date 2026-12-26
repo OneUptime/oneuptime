@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::policy_runs::ai_holds::{release_ai_holds_in_an_outage, start_released_runs};
 
 #[async_trait]
 impl ModelHooks for RecordHooks {
@@ -1118,11 +1119,13 @@ impl RecordHooks {
         match self.record {
             Record::Incident => {
                 release_created_notification(self.postgres.as_ref(), names, created).await;
-                let scheduled = schedule_on_call_policies_for_record(
+                let scheduled = schedule_on_call_policies_for_new_record(
                     pool,
+                    &self.first_responder,
                     TriggeredRecordKind::Incident,
                     proj_uuid,
                     rec_uuid,
+                    creator,
                 )
                 .await;
                 if let Ok(scheduled) = &scheduled {
@@ -1235,6 +1238,7 @@ impl RecordHooks {
                     release_created_notification(self.postgres.as_ref(), names, created).await;
                     let scheduled = schedule_on_call_policies_for_new_record(
                         pool,
+                        &self.first_responder,
                         TriggeredRecordKind::Alert,
                         proj_uuid,
                         rec_uuid,
@@ -1254,7 +1258,31 @@ impl RecordHooks {
                 }
             }
         }
+        if stage != StartingStage::Resolved {
+            self.let_held_pages_go_in_an_outage(ctx, pool, proj_uuid)
+                .await;
+        }
         is_quiet
+    }
+
+    /// A new record that is not over: with enough others just before it, that looks like an outage,
+    /// and people take every page that OneUptime AI holds in the project.
+    async fn let_held_pages_go_in_an_outage(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) {
+        let released = or_logged(
+            release_ai_holds_in_an_outage(pool, project_id, Utc::now()).await,
+            Vec::new(),
+            &format!(
+                "Outage check failed in {}.onCreateSuccess",
+                self.record.names().service
+            ),
+        );
+        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+        start_released_runs(feed, &self.run_starter, released).await;
     }
 
     /// Runs the on-call policies again of the episode that a grouping rule opened again for the new
