@@ -3,8 +3,10 @@
 
 use super::chat_products::{in_every_product, places, ChatProducts, PRODUCTS};
 use super::{Failure, NewAlert, ScriptedModel, Step, TestResult, World, REPORT};
+use ou_ai::analysis_metrics::{install_analysis_metrics, AnalysisMetrics};
 use ou_ai::check_incidents_again;
 use ou_db_pg::workspace_messaging::WorkspaceRecord;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
@@ -198,7 +200,7 @@ async fn a_second_look_says_everywhere_which_alert_it_is_for() -> TestResult {
     let slack: Value = serde_json::from_str(&slack.ok_or("nothing in Slack")?.body)?;
     assert_eq!(
         slack["text"],
-        "🧠 AI — Automated Root Cause Analysis: Checked again after alert ALR-7 opened on host web-1, 2 minutes after this incident was declared: [Host] High CPU Utilization (>80%) - web-1."
+        "🧠 AI — Automated Root Cause Analysis: Checked again after alert ALR-7 opened on host web-1, 2 minutes after this incident was declared: [Host] High CPU Utilization (&gt;80%) - web-1."
     );
     Ok(())
 }
@@ -279,5 +281,45 @@ async fn a_second_look_asks_no_rule_to_fix_the_incident() -> TestResult {
     let model = ScriptedModel::that_reads("NO_CODE_FIX");
     outage.world.work_off(run, &model).await?;
     assert_eq!(decisions().await?, ["WaitingForInvestigation"]);
+    Ok(())
+}
+
+/// What is told to the metrics: each incident whose analysis was posted, and its project.
+#[derive(Debug, Default)]
+struct Measured(Mutex<Vec<(Uuid, Uuid)>>);
+
+impl AnalysisMetrics for Measured {
+    fn incident_analysed(&self, project_id: Uuid, incident_id: Uuid) {
+        self.0.lock().push((project_id, incident_id));
+    }
+}
+
+/// `oneuptime.incident.time-to-rca` says how long an incident waited for its analysis (#17978).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn how_long_an_incident_waited_is_measured_at_its_first_analysis_alone() -> TestResult {
+    let outage = ou_testkit::or_skip!(Outage::new().await?);
+    let measured = Arc::new(Measured::default());
+    assert!(install_analysis_metrics(
+        Arc::clone(&measured) as Arc<dyn AnalysisMetrics>
+    ));
+    let of_the_project = || {
+        let measured = measured.0.lock();
+        let incidents = measured
+            .iter()
+            .filter(|(project, _)| *project == outage.world.project);
+        incidents
+            .map(|(_, incident)| incident.to_string())
+            .collect::<Vec<_>>()
+    };
+    let (alert, run) = outage.is_looked_at_again().await?;
+    assert_eq!(of_the_project(), std::slice::from_ref(&outage.incident.id));
+
+    let model = ScriptedModel::that_reads("NO_CODE_FIX");
+    outage.world.work_off(run, &model).await?;
+    let model = ScriptedModel::that_reads("NO_CODE_FIX");
+    outage.world.investigate(&alert.record, &model).await?;
+    let analyses = outage.world.analyses_of(&outage.incident).await?;
+    assert_eq!(analyses.len(), 2);
+    assert_eq!(of_the_project(), std::slice::from_ref(&outage.incident.id));
     Ok(())
 }

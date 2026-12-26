@@ -784,14 +784,12 @@ impl RecordHooks {
         let sev_keys = severity_keys_for(self.record);
         let sev_written = self.record == Record::Incident && is_present(data, &sev_keys);
         let anchor_written = is_analytics_update_written(self.record, data);
-        let root_cause_written = self.record == Record::Incident && data.contains_key("rootCause");
         let postmortem_posted_at = if self.record == Record::Incident {
             data.get("postmortemPostedAt").and_then(moment_of)
         } else {
             None
         };
-        if !anchor_written && !sev_written && !root_cause_written && postmortem_posted_at.is_none()
-        {
+        if !anchor_written && !sev_written && postmortem_posted_at.is_none() {
             return;
         }
         let measured_kind = match self.record {
@@ -832,27 +830,6 @@ impl RecordHooks {
                                 .await;
                         }
                     }
-                }
-            }
-            if root_cause_written {
-                let after_rc = data
-                    .get("rootCause")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                let before_rc = before_row
-                    .and_then(|row| row.get("rootCause"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                if !after_rc.is_empty() && before_rc.is_empty() {
-                    self.analytics
-                        .record_incident_milestone_metric(
-                            proj_uuid,
-                            rec_id,
-                            IncidentAnalyticsMilestone::RootCausePosted,
-                        )
-                        .await;
                 }
             }
             if let Some(posted_at) = postmortem_posted_at {

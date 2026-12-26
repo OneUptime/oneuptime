@@ -14,6 +14,7 @@
 use super::analytics_sink::{MeasuredRecordRef, MetricsError, RecordMetrics};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::analysis_metrics::AnalysisMetrics;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
@@ -59,11 +60,12 @@ enum What {
         at: DateTime<Utc>,
         point_id: Uuid,
     },
-    /// A milestone it reached, and when that was told.
+    /// A milestone it reached.
     Milestone {
         milestone: IncidentAnalyticsMilestone,
-        at: DateTime<Utc>,
     },
+    /// The first analysis of OneUptime AI, and when it was posted.
+    FirstAnalysis { at: DateTime<Utc> },
     /// That it is gone.
     Tombstone,
 }
@@ -288,27 +290,28 @@ impl Shared {
 
     async fn write(&self, work: Work) -> Result<(), MetricsError> {
         let record = work.record;
+        // The service is gone when the server is.
+        let service = self.service.get().and_then(Weak::upgrade);
+        let service = service.as_deref();
         match work.what {
             What::Refresh => {
-                // The service is gone when the server is.
-                let Some(service) = self.service.get().and_then(Weak::upgrade) else {
+                let Some(service) = service else {
                     return Ok(());
                 };
-                self.metrics.refresh(&service, record).await
+                self.metrics.refresh(service, record).await
             }
             What::Severity {
                 severity_id,
                 at,
                 point_id,
             } => {
-                let change = self
-                    .metrics
-                    .severity_change(record, severity_id, at, point_id);
+                let change =
+                    self.metrics
+                        .severity_change(service, record, severity_id, at, point_id);
                 change.await
             }
-            What::Milestone { milestone, at } => {
-                self.metrics.milestone(record, milestone, at).await
-            }
+            What::Milestone { milestone } => self.metrics.milestone(record, milestone).await,
+            What::FirstAnalysis { at } => self.metrics.first_analysis(service, record, at).await,
             What::Tombstone => self.metrics.tombstone(record).await,
         }
     }
@@ -395,11 +398,10 @@ impl MeasurementAndAnalyticsSink for MetricsBehind {
         incident_id: Uuid,
         milestone: IncidentAnalyticsMilestone,
     ) {
-        let what = What::Milestone {
-            milestone,
-            at: Utc::now(),
-        };
-        self.add(incident(project_id, incident_id), what);
+        self.add(
+            incident(project_id, incident_id),
+            What::Milestone { milestone },
+        );
     }
 
     async fn tombstone_deleted_records(
@@ -416,6 +418,13 @@ impl MeasurementAndAnalyticsSink for MetricsBehind {
             };
             self.add(record, What::Tombstone);
         }
+    }
+}
+
+impl AnalysisMetrics for MetricsBehind {
+    fn incident_analysed(&self, project_id: Uuid, incident_id: Uuid) {
+        let what = What::FirstAnalysis { at: Utc::now() };
+        self.add(incident(project_id, incident_id), what);
     }
 }
 

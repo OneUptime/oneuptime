@@ -35,7 +35,7 @@ const INCIDENT_DURATION: &str = "oneuptime.incident.duration";
 pub(super) const INCIDENT_TIME_IN_STATE: &str = "oneuptime.incident.time-in-state";
 pub(super) const INCIDENT_SEVERITY_CHANGE: &str = "oneuptime.incident.severity-change";
 const INCIDENT_POSTMORTEM_TIME: &str = "oneuptime.incident.postmortem-completion-time";
-const INCIDENT_TIME_TO_RCA: &str = "oneuptime.incident.time-to-rca";
+pub(super) const INCIDENT_TIME_TO_RCA: &str = "oneuptime.incident.time-to-rca";
 
 const ALERT_COUNT: &str = "oneuptime.alert.count";
 const ALERT_TTA: &str = "oneuptime.alert.time-to-acknowledge";
@@ -830,9 +830,10 @@ fn catalog_entry(name: &str, description: &str, unit: &str) -> MetricTypeEntry {
 
 impl RecordMetrics {
     /// Writes one point, `point_id`, for a severity an incident was given at `at`
-    /// (`oneuptime.incident.severity-change`).
+    /// (`oneuptime.incident.severity-change`), and lists the metric through `service`.
     pub(super) async fn severity_change(
         &self,
+        service: Option<&PgService>,
         incident: MeasuredRecordRef,
         new_severity_id: Uuid,
         at: DateTime<Utc>,
@@ -862,47 +863,84 @@ impl RecordMetrics {
             1.0,
             attrs,
         );
-        self.write_point(incident, point).await
+        self.write_point(incident, point).await?;
+        let listed = catalog_entry(
+            INCIDENT_SEVERITY_CHANGE,
+            "Count of incident severity changes",
+            "",
+        );
+        self.list_metric(service, incident, listed).await;
+        Ok(())
     }
 
-    /// Writes one point for a milestone `incident` reached, at `at` where the milestone does not
-    /// say when.
-    pub(super) async fn milestone(
+    /// Writes how long `incident` had waited when OneUptime AI posted its first analysis of it,
+    /// at `at` (`recordTimeToRootCausePostedMetric`), and lists the metric through `service`.
+    pub(super) async fn first_analysis(
         &self,
+        service: Option<&PgService>,
         incident: MeasuredRecordRef,
-        milestone: IncidentAnalyticsMilestone,
         at: DateTime<Utc>,
     ) -> Result<(), MetricsError> {
         let context = self.load_incident_base_context(incident.project_id, incident.id);
         let Some(context) = context.await? else {
             return Ok(());
         };
-        let point = match milestone {
-            IncidentAnalyticsMilestone::RootCausePosted => {
-                let start = context.created_at.or(context.declared_at).unwrap_or(at);
-                let mut attrs = context.base_attributes;
-                attrs.insert("aiInvestigated".into(), "true".into());
-                point(
-                    INCIDENT_TIME_TO_RCA,
-                    INCIDENT_TIME_TO_RCA,
-                    at,
-                    diff_seconds(at, start),
-                    attrs,
-                )
-            }
-            IncidentAnalyticsMilestone::PostmortemPosted { posted_at } => {
-                let Some(resolved_at) = self.resolved_at(incident).await? else {
-                    return Ok(());
-                };
-                point(
-                    INCIDENT_POSTMORTEM_TIME,
-                    INCIDENT_POSTMORTEM_TIME,
-                    posted_at,
-                    diff_seconds(posted_at, resolved_at),
-                    context.base_attributes,
-                )
-            }
+        let start = context.created_at.or(context.declared_at).unwrap_or(at);
+        let mut attrs = context.base_attributes;
+        // Every point is of an analysis of OneUptime AI.
+        attrs.insert("aiInvestigated".into(), "true".into());
+        let point = point(
+            INCIDENT_TIME_TO_RCA,
+            INCIDENT_TIME_TO_RCA,
+            at,
+            diff_seconds(at, start),
+            attrs,
+        );
+        self.write_point(incident, point).await?;
+        let listed = catalog_entry(
+            INCIDENT_TIME_TO_RCA,
+            "Time from incident creation to the AI investigation's posted root-cause analysis",
+            "seconds",
+        );
+        self.list_metric(service, incident, listed).await;
+        Ok(())
+    }
+
+    /// Lists `metric`, a point of which was written for `incident`. Without a service, which goes
+    /// before the server does, the next point lists it.
+    async fn list_metric(
+        &self,
+        service: Option<&PgService>,
+        incident: MeasuredRecordRef,
+        metric: MetricTypeEntry,
+    ) {
+        if let Some(service) = service {
+            let project_id = incident.project_id.to_string();
+            self.list_metrics(service, &project_id, &[metric]).await;
+        }
+    }
+
+    /// Writes one point for a milestone `incident` reached.
+    pub(super) async fn milestone(
+        &self,
+        incident: MeasuredRecordRef,
+        milestone: IncidentAnalyticsMilestone,
+    ) -> Result<(), MetricsError> {
+        let context = self.load_incident_base_context(incident.project_id, incident.id);
+        let Some(context) = context.await? else {
+            return Ok(());
         };
+        let IncidentAnalyticsMilestone::PostmortemPosted { posted_at } = milestone;
+        let Some(resolved_at) = self.resolved_at(incident).await? else {
+            return Ok(());
+        };
+        let point = point(
+            INCIDENT_POSTMORTEM_TIME,
+            INCIDENT_POSTMORTEM_TIME,
+            posted_at,
+            diff_seconds(posted_at, resolved_at),
+            context.base_attributes,
+        );
         self.write_point(incident, point).await
     }
 
