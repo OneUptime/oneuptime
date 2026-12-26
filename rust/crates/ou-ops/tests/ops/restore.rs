@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 
+use axum::routing::post;
+use axum::Router;
 use ou_crypto::encrypt;
 use ou_ops::encryption_key_check::ENCRYPTION_KEY_CHECK_TEXT;
 use ou_ops::restore::{
@@ -13,7 +15,7 @@ use ou_ops::restore::{
 use ou_ops::runner::{Command, Finished, Runner};
 use tempfile::TempDir;
 
-use crate::common::{Terminal, TestResult};
+use crate::common::{serve, Terminal, TestResult};
 use crate::world::{context, failed, ok, Overrides, World, DDL};
 
 pub const DUMP: &str = "db-2026-12-12T1100Z-v18.7.0.backup";
@@ -365,6 +367,92 @@ async fn clickhouse_is_restored_or_left_as_it_was() -> TestResult {
                 "ClickHouse's oneuptime holds the export clickhouse-2026-12-12T1100Z-v18.7.0.\n"
             )
     );
+    Ok(())
+}
+
+/// #19240: a restore that cannot work ends while OneUptime still runs.
+#[tokio::test]
+async fn a_native_backup_that_is_not_there_is_seen_before_oneuptime_stops() -> TestResult {
+    let native = |folder: &Path, destination: &str| RestoreArgs {
+        with_clickhouse: true,
+        clickhouse_native_restore: Some(destination.to_string()),
+        ..args(folder)
+    };
+    let looked_for = |path: &str| {
+        format!("docker compose exec -T clickhouse test -f {path}/.backup -o -f {path}")
+    };
+    let folder = install("")?;
+    for (destination, why, looked) in [
+        ("File('clickhouse-1/')", "There is no native ClickHouse backup at File('clickhouse-1/'): ClickHouse's /var/lib/clickhouse/backups/clickhouse-1 holds none. See what is there with docker compose exec clickhouse ls /var/lib/clickhouse/backups", 1),
+        ("Null", "Null is no ClickHouse backup to restore from: a native backup is at S3(...), Disk(...), File(...) or AzureBlobStorage(...), with no semicolons.", 0),
+        ("BadEngine('x')", "BadEngine(...) is no ClickHouse backup to restore from: ", 0),
+    ] {
+        let world = World::with(&[("exec -T clickhouse test", failed(1, ""))]);
+        let restored =
+            restore_with(&native(folder.path(), destination), &world, &[YES], "").await;
+        assert_eq!(restored.code, 1, "{destination}: {}", restored.said);
+        assert!(
+            restored
+                .warned
+                .contains(&format!("Restore failed at: Checking ClickHouse.\n{why}"))
+                && restored.warned.contains("ClickHouse's oneuptime was not changed."),
+            "{destination}: {}",
+            restored.warned
+        );
+        assert_eq!(
+            world.ran(&looked_for("/var/lib/clickhouse/backups/clickhouse-1")),
+            looked,
+            "{destination}"
+        );
+        assert_eq!(world.ran("compose stop"), 0, "{destination}");
+        assert_eq!(world.ran("pg_dump"), 0, "{destination}");
+    }
+
+    // One that is there, a folder or an archive, is restored.
+    let world = World::with(&[
+        (
+            "RESTORE DATABASE",
+            ok("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\tRESTORING\n"),
+        ),
+        ("system.backups", ok("RESTORED\t\n")),
+    ]);
+    let archive = native(folder.path(), "File('clickhouse-1.zip')");
+    let restored = restore_with(&archive, &world, &[YES], "").await;
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert_eq!(
+        world.ran(&looked_for("/var/lib/clickhouse/backups/clickhouse-1.zip")),
+        1
+    );
+
+    // At a URL there is no container to look in: ClickHouse itself says what it finds.
+    let clickhouse = Router::new().route(
+        "/",
+        post(|sql: String| async move {
+            if sql.contains("_restore_") {
+                "0\n"
+            } else {
+                "1\n"
+            }
+        }),
+    );
+    let at_url = RestoreArgs {
+        clickhouse_url: Some(format!("http://{}", serve(clickhouse).await?)),
+        ..native(folder.path(), "File('clickhouse-1/')")
+    };
+    let world = World::with(&[("exec -T clickhouse test", failed(1, ""))]);
+    let restored = restore_with(&at_url, &world, &[], "no\n").await;
+    assert!(
+        restored
+            .said
+            .contains("ClickHouse answers, and its native backup is at File('clickhouse-1/').\n")
+            && restored
+                .said
+                .ends_with("Restore aborted. Nothing was changed.\n"),
+        "{}{}",
+        restored.said,
+        restored.warned
+    );
+    assert_eq!(world.ran("exec -T clickhouse test"), 0);
     Ok(())
 }
 
