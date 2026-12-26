@@ -11,6 +11,7 @@ pub(crate) mod ingest;
 pub(crate) mod jobs;
 pub(crate) mod pacing;
 pub(crate) mod session;
+pub(crate) mod status;
 
 use crate::framework::AgentError;
 use crate::health::HealthState;
@@ -194,6 +195,7 @@ impl AiAgent {
 
     async fn register(&self) -> IngestResponse {
         let mut body = self.kind.registration();
+        self.note_report(&body);
         if let Some(key) = self.session.last_key() {
             body["previousAgentKey"] = json!(key);
         }
@@ -202,8 +204,12 @@ impl AiAgent {
     }
 
     async fn beat(&self, identity: &AgentIdentity) -> IngestResponse {
-        let body = Self::signed(identity, self.kind.heartbeat());
-        self.ingest.post(IngestCall::new("/heartbeat", body)).await
+        let body = self.kind.heartbeat();
+        self.note_report(&body);
+        let call = IngestCall::new("/heartbeat", Self::signed(identity, body));
+        let answer = self.ingest.post(call).await;
+        self.note_heartbeat(&answer);
+        answer
     }
 
     async fn claim(&self, identity: &AgentIdentity, wait_seconds: u64) -> IngestResponse {
@@ -231,6 +237,9 @@ impl AiAgent {
     /// agent registers again.
     fn note_answer(&self, identity: &Arc<AgentIdentity>, answer: &IngestResponse) {
         if self.session.note_answer(identity, answer) {
+            self.note_error(&answer.message);
+            self.health
+                .set_api_missing(answer.kind == IngestOutcomeKind::ApiMissing);
             warn!(last_answer = %answer.message, "OneUptime rejected this agent's identity 3 times in a row (it was reset or replaced); registering again.");
         }
     }

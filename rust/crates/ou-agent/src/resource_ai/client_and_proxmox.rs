@@ -180,6 +180,7 @@ impl ResourceAiIngestClient {
             agent_id,
             agent_key,
             resource_id: registered.resource_id.clone(),
+            resource_name: None,
         }));
         Ok(registered)
     }

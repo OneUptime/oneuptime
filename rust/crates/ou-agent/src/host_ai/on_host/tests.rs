@@ -568,6 +568,11 @@ async fn a_host_name_that_is_not_the_hosts_and_a_shared_one_are_said_once() -> T
 async fn an_agent_without_a_name_registers_as_the_hosts_hostname() -> TestResult {
     let logs = LogCapture::start()?;
     let (stop, mut shutdown) = watch::channel(false);
+    let health = HealthState::new("test");
+    let problems = || {
+        let said = health.snapshot().ai_agent;
+        said.map(|said| (said.config_problems, said.last_error))
+    };
     for (answers, name) in [
         (
             "\nhostname) echo node-17.example.com ;;",
@@ -579,8 +584,9 @@ async fn an_agent_without_a_name_registers_as_the_hosts_hostname() -> TestResult
         ),
     ] {
         let host = Host::answering(&DOCKER, answers)?;
-        let served = await_hostname(&host.process, &mut shutdown).await;
+        let served = await_hostname(&host.process, &health, &mut shutdown).await;
         assert_eq!(served.as_deref(), Some(name));
+        assert_eq!(problems(), Some((Vec::new(), None)));
     }
     assert!(logs.text()?.contains(
         "HOST_NAME is not set; serving the host \"minimal\", which is this host's hostname."
@@ -598,26 +604,24 @@ async fn an_agent_without_a_name_registers_as_the_hosts_hostname() -> TestResult
             "the host has no usable hostname (uname -n printed \"(none)\").",
         ),
     ] {
-        stop.send(false)?;
-        let stop_once_it_says_why = async {
-            for _ in 0..1000 {
-                if logs.text()?.contains(why) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        health.set_phase("starting");
+        let stop_once_asked = async {
+            while health.snapshot().phase != "misconfigured" {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            stop.send(true)?;
-            TestResult::Ok(())
+            stop.send_replace(true);
         };
-        let (served, stopped) = tokio::join!(
-            await_hostname(&host.process, &mut shutdown),
-            stop_once_it_says_why
-        );
-        stopped?;
+        let asking = await_hostname(&host.process, &health, &mut shutdown);
+        let (served, ()) = tokio::join!(asking, stop_once_asked);
         assert_eq!(served, None);
+        stop.send_replace(false);
+        let unknown = "HOST_NAME is not set, and the agent could not read this host's name itself. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the name the host's collector reports. It asks again, less and less often, until it can.";
         let text = logs.text()?;
-        assert!(text.contains("HOST_NAME is not set, and the agent could not read this Host's name itself. It asks again"));
-        assert!(text.contains(why), "{text}");
+        assert!(text.contains(unknown) && text.contains(why), "{text}");
+        assert_eq!(health.snapshot().phase, "misconfigured");
+        let (said, reason) = problems().ok_or("the status says nothing")?;
+        assert_eq!(said, [unknown]);
+        assert!(reason.is_some_and(|reason| reason.contains(why)));
     }
     assert_eq!(refused.started(), Vec::<String>::new());
 
