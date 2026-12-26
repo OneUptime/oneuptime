@@ -23,6 +23,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ mod coverage_tests;
 pub const DEFAULT_MAX_NETWORK_DEVICE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Default ping timeout borrowed when a device carries no SNMP timeout (`5s`).
 pub const DEFAULT_DEVICE_PING_TIMEOUT_MS: u64 = 5_000;
+/// How long one poll reads a device over SNMP at most.
+const LONGEST_SNMP_READING: Duration = Duration::from_secs(60 * 60);
 
 /// Reachability check verdict reported inside `NetworkDevicePollReport.pingResponse`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,7 +251,7 @@ pub async fn poll_network_device(
         if let Some(ip) = executor.filter_approved_ips(&approved_ips).first() {
             cfg.hostname = ip.to_string();
         }
-        Some(poll_snmp_monitor(&cfg).await)
+        Some(read_within(LONGEST_SNMP_READING, poll_snmp_monitor(&cfg)).await)
     };
 
     let (ping_response, snmp_response) = tokio::join!(ping_fut, snmp_fut);
@@ -261,6 +264,24 @@ pub async fn poll_network_device(
         ping_response,
         snmp_response,
         monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+    })
+}
+
+/// What `reading` a device over SNMP comes to. One that takes longer than `longest` is broken off:
+/// the device is reported with what its ping said, and with the reason why there is no more.
+async fn read_within(
+    longest: Duration,
+    reading: impl Future<Output = SnmpMonitorResponse>,
+) -> SnmpMonitorResponse {
+    let read = tokio::time::timeout(longest, reading).await;
+    read.unwrap_or_else(|_| SnmpMonitorResponse {
+        is_online: false,
+        failure_cause: format!(
+            "Reading this device over SNMP took longer than {} minutes, so the probe stopped.",
+            longest.as_secs() / 60
+        ),
+        is_timeout: Some(true),
+        ..SnmpMonitorResponse::default()
     })
 }
 
@@ -903,6 +924,17 @@ mod tests {
     use tokio::net::UdpSocket;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_is_still_read_after_an_hour_is_reported_with_the_reason() {
+        let read = read_within(LONGEST_SNMP_READING, std::future::pending()).await;
+        assert!(!read.is_online);
+        assert_eq!(read.is_timeout, Some(true));
+        assert_eq!(
+            read.failure_cause,
+            "Reading this device over SNMP took longer than 60 minutes, so the probe stopped."
+        );
+    }
 
     #[tokio::test]
     async fn polls_snmp_device_and_runs_snmp_walk_diagnostic() -> TestResult {

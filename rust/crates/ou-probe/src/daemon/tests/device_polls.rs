@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::monitors::network::HostResolver;
+use crate::monitors::snmp::{SnmpValue, SnmpVarbind};
+use crate::test_support::{loopback_ssrf_policy, spawn_mock_snmp_walk_agent};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 
@@ -66,8 +68,8 @@ impl HostResolver for Names {
     }
 }
 
-/// Gives each name an address that the probe does not ping: a poll ends with its one lookup, and
-/// the device is reported offline.
+/// Gives each name this machine's own address, which the probe does not ping unless it is let to: a
+/// poll ends with its one lookup, and the device is reported offline.
 #[derive(Debug)]
 struct NotToBePinged(Names);
 
@@ -93,7 +95,9 @@ fn devices(kind: &str, count: usize) -> Vec<String> {
 struct Fleet {
     due: Arc<Mutex<VecDeque<String>>>,
     asked_for: Arc<Mutex<Vec<u64>>>,
-    reported: Arc<Mutex<Vec<String>>>,
+    reports: Arc<Mutex<Vec<Value>>>,
+    /// Where the devices are read over SNMP. They are only pinged without it.
+    agent_port: Option<u16>,
     /// An older one hands out all that is due, and does not say whether more is.
     is_older: bool,
 }
@@ -124,8 +128,11 @@ impl Fleet {
                 json!({
                     "networkDeviceId": id,
                     "hostname": host_of(&id),
-                    "pollMode": "ping",
-                    "snmpMonitor": { "timeout": 60_000, "retries": 0 }
+                    "pollMode": if self.agent_port.is_some() { "snmp" } else { "ping" },
+                    "snmpMonitor": {
+                        "snmpVersion": "2c", "communityString": "public",
+                        "port": self.agent_port, "timeout": 60_000, "retries": 0
+                    }
                 })
             })
             .collect();
@@ -137,9 +144,17 @@ impl Fleet {
     }
 
     fn reported(&self) -> Vec<String> {
-        let mut reported = self.reported.lock().clone();
-        reported.sort();
-        reported
+        let reports = self.reports.lock();
+        let ids = reports
+            .iter()
+            .filter_map(|it| it["networkDeviceId"].as_str());
+        sorted(ids.map(str::to_string).collect())
+    }
+
+    fn report_of(&self, device: &str) -> Value {
+        let reports = self.reports.lock();
+        let report = reports.iter().find(|it| it["networkDeviceId"] == device);
+        report.cloned().unwrap_or_default()
     }
 
     fn routes(&self) -> Router {
@@ -156,11 +171,8 @@ impl Fleet {
                 "/probe-ingest/probe/network-device/response/ingest-batch",
                 post(
                     |State(fleet): State<Fleet>, Json(body): Json<Value>| async move {
-                        let responses = body["responses"].as_array().cloned().unwrap_or_default();
-                        let ids = responses
-                            .iter()
-                            .filter_map(|report| report["networkDeviceId"].as_str());
-                        fleet.reported.lock().extend(ids.map(str::to_string));
+                        let reports = body["responses"].as_array().cloned();
+                        fleet.reports.lock().extend(reports.unwrap_or_default());
                         Json(json!({ "ok": true }))
                     },
                 ),
@@ -171,10 +183,23 @@ impl Fleet {
 
 /// The probe of the OneUptime at `app`, which polls 25 devices at once.
 async fn probe_of(app: Router, names: &Names) -> Result<ProbeDaemon, Box<dyn std::error::Error>> {
-    let at_once = [("PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS", "0")];
-    let cfg = daemon_config(&format!("http://{}", serve(app).await?), &at_once)?;
+    probe_with(app, names, "25", SsrfPolicy::default()).await
+}
+
+/// The same with `places` for the polls, which reaches what `policy` lets it.
+async fn probe_with(
+    app: Router,
+    names: &Names,
+    places: &str,
+    policy: SsrfPolicy,
+) -> Result<ProbeDaemon, Box<dyn std::error::Error>> {
+    let env = [
+        ("PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS", "0"),
+        ("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", places),
+    ];
+    let cfg = daemon_config(&format!("http://{}", serve(app).await?), &env)?;
     let executor = MonitorExecutor::from_config(&cfg)
-        .with_ssrf_policy(SsrfPolicy::default())
+        .with_ssrf_policy(policy)
         .with_host_resolver(NotToBePinged(names.clone()));
     Ok(ProbeDaemon::new(cfg)?.with_executor(executor))
 }
@@ -221,6 +246,39 @@ async fn a_slow_device_holds_up_neither_the_others_nor_the_next_round() -> TestR
     assert_eq!(probe.poll_and_execute_network_devices_once().await?, 1);
     assert_eq!(names.times_asked("slow-1"), 2);
     assert_eq!(places.in_use(), 0);
+    Ok(())
+}
+
+/// The lookup of its name takes long. It answers once it is asked, so it is not offline.
+#[tokio::test]
+async fn a_poll_that_takes_very_long_gives_its_place_away_and_is_reported_when_it_ends(
+) -> TestResult {
+    let (agent, serving, stop) = spawn_mock_snmp_walk_agent(vec![SnmpVarbind {
+        oid: "1.3.6.1.2.1.1.1.0".to_string(),
+        value: SnmpValue::OctetString(b"Core router".to_vec()),
+    }])
+    .await?;
+    let names = Names::new();
+    let mut fleet = Fleet::with_due(["slow-1", "quick-1"].map(str::to_string));
+    fleet.agent_port = Some(agent.port());
+    let mut probe = probe_with(fleet.routes(), &names, "1", loopback_ssrf_policy()).await?;
+    probe.network_device_poll_deadline = Duration::from_millis(50);
+    let places = Arc::clone(&probe.device_poll_places);
+    let round = tokio::spawn(async move { probe.poll_and_execute_network_devices_once().await });
+
+    // The slow one has the only place first. The other gets it while the slow one is polled on.
+    wait_until(&|| !fleet.reported().is_empty()).await?;
+    assert_eq!(fleet.reported(), ["quick-1"]);
+    wait_until(&|| places.in_use() == 0).await?;
+
+    names.let_go.add_permits(1);
+    let started = joined(round).await?;
+    assert_eq!(started.map_err(|error| error.to_string())?, 2);
+    let report = fleet.report_of("slow-1");
+    assert_eq!(report["isOnline"], true, "{report}");
+    assert_eq!(report["snmpResponse"]["isOnline"], true, "{report}");
+    let _ = stop.send(());
+    joined(serving).await?;
     Ok(())
 }
 
