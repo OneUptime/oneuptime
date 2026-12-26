@@ -492,6 +492,88 @@ fn name_patterns(name: &str) -> Vec<(String, String)> {
     found
 }
 
+/// Where no more names than this have a word, one mistake can have made most of the stores there
+/// are, so only a word they begin with is taken for the company's.
+const HANDFUL_OF_NAMES: usize = 10;
+
+/// How many of a cloud's store names have a word.
+#[derive(Debug, Clone, Copy, Default)]
+struct WordCount {
+    names: usize,
+    /// Those whose first word it is, but for words such as `prod`.
+    first: usize,
+}
+
+impl WordCount {
+    /// Whether too many of the stores have the word for a group of it to be made: more than half
+    /// begin with it or, of more than a handful, a third begin with it or half have it.
+    fn is_common(&self, stores: usize) -> bool {
+        self.first * 2 > stores
+            || (self.names > HANDFUL_OF_NAMES
+                && (self.names * 2 > stores || self.first * 3 > stores))
+    }
+
+    /// Whether they are too many for a group of it that stands: a fifth over those limits, and by
+    /// more than one store that came or went. Between the two, nothing changes.
+    fn is_clearly_common(&self, stores: usize) -> bool {
+        (self.first * 5 >= stores * 3 && self.first * 2 > stores + 1)
+            || (self.names * 5 >= HANDFUL_OF_NAMES * 6
+                && (self.names * 5 >= stores * 3 || self.first * 5 >= stores * 2))
+    }
+}
+
+/// The words that too many of a cloud's stores have in their names to tell what made some of
+/// them, such as the company's own name, and whether each is so clearly. A pattern of one makes
+/// no group. A clear one also takes a group apart that stands.
+#[derive(Debug, Clone, Default)]
+pub struct CommonWords(HashMap<String, HashMap<String, bool>>);
+
+impl CommonWords {
+    /// Read from all the stores of a project, each its cloud and its name: those without an
+    /// issue count too.
+    pub fn of<'a>(stores: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut clouds: HashMap<String, (usize, HashMap<String, WordCount>)> = HashMap::new();
+        for (provider, name) in stores {
+            let (stores, words) = clouds.entry(provider.to_lowercase()).or_default();
+            *stores += 1;
+            let mut seen = HashSet::new();
+            for NameWord { word, .. } in name_words(name) {
+                if is_distinctive(&word) && seen.insert(word.clone()) {
+                    let count = words.entry(word).or_default();
+                    count.names += 1;
+                    count.first += usize::from(seen.len() == 1);
+                }
+            }
+        }
+        let common = |(stores, words): (usize, HashMap<String, WordCount>)| {
+            words
+                .into_iter()
+                .filter(|(_, count)| count.is_common(stores))
+                .map(|(word, count)| (word, count.is_clearly_common(stores)))
+                .collect()
+        };
+        Self(
+            clouds
+                .into_iter()
+                .map(|(provider, words)| (provider, common(words)))
+                .collect(),
+        )
+    }
+
+    /// Whether a pattern of the word makes no group or, where its group `stands`, holds nothing
+    /// in it.
+    fn holds(&self, provider: &str, word: &str, stands: bool) -> bool {
+        let found = self.0.get(provider).and_then(|words| words.get(word));
+        found.is_some_and(|is_clear| *is_clear || !stands)
+    }
+
+    /// Whether the group of this key, which stands, is of a pattern that takes it apart.
+    pub fn is_fact_of(&self, group_key: &str) -> bool {
+        let provider = group_key.split('|').nth(1).unwrap_or_default();
+        key_pattern(Some(group_key)).is_some_and(|(_, word)| self.holds(provider, &word, true))
+    }
+}
+
 /// `matchesNamePattern`: whether a name matches a pattern of words and `*`.
 fn matches_pattern(name: &str, pattern: &str) -> bool {
     let name = js_trim(name).to_lowercase();
@@ -857,7 +939,12 @@ struct Bucket<'a> {
 /// group stays in it while its store still shares the group's fact; of the rest, the strongest
 /// fact takes its stores first and, of two as strong, the one more stores share. A new group
 /// needs [`MIN_ISSUES_PER_GROUP`] issues; one an issue stays in is returned however few it holds.
-pub fn group_issues(issues: &[GroupIssue], stores: &[GroupStore]) -> Vec<GroupDraft> {
+/// The `common` words of the stores' names make no group, and the clear ones hold no issue in one.
+pub fn group_issues(
+    issues: &[GroupIssue],
+    stores: &[GroupStore],
+    common: &CommonWords,
+) -> Vec<GroupDraft> {
     let by_id: HashMap<&str, &GroupStore> = stores
         .iter()
         .map(|store| (store.id.as_str(), store))
@@ -876,7 +963,7 @@ pub fn group_issues(issues: &[GroupIssue], stores: &[GroupStore]) -> Vec<GroupDr
     let mut drafts: Vec<GroupDraft> = partitions
         .iter()
         .flat_map(|((check_id, provider), issues)| {
-            group_partition(check_id, provider, issues, &by_id)
+            group_partition(check_id, provider, issues, &by_id, common)
         })
         .collect();
     drafts.sort_by(|a, b| {
@@ -892,11 +979,20 @@ fn group_partition(
     provider: &str,
     issues: &[&GroupIssue],
     by_id: &HashMap<&str, &GroupStore>,
+    common: &CommonWords,
 ) -> Vec<GroupDraft> {
     let mut buckets: Vec<Bucket<'_>> = Vec::new();
     let mut bucket_at: HashMap<String, usize> = HashMap::new();
     // The bucket each issue ended up in.
     let mut assigned: HashMap<&str, usize> = HashMap::new();
+    let standing: HashSet<&str> = issues
+        .iter()
+        .filter_map(|issue| issue.group_key.as_deref())
+        .collect();
+    let is_common = |key: &str, candidate: &Candidate| {
+        let pattern = candidate.pattern.as_ref();
+        pattern.is_some_and(|(_, word)| common.holds(provider, word, standing.contains(key)))
+    };
     for issue in issues {
         let Some(store) = by_id.get(issue.data_store_id.as_str()) else {
             continue;
@@ -907,6 +1003,7 @@ fn group_partition(
                 let key = group_key(check_id, provider, &candidate.origin_key);
                 (key, candidate)
             })
+            .filter(|(key, candidate)| !is_common(key, candidate))
             .collect();
         let stays_in = issue
             .group_key
@@ -1198,18 +1295,21 @@ mod tests {
         }
     }
 
+    /// An issue of the same check on each store, in the group of this key.
+    fn issues_on(stores: &[GroupStore], group_key: Option<&str>) -> Vec<GroupIssue> {
+        let issue = |store: &GroupStore| GroupIssue {
+            id: format!("issue-{}", store.id),
+            check_id: "access-not-logged".to_string(),
+            data_store_id: store.id.clone(),
+            group_key: group_key.map(str::to_string),
+        };
+        stores.iter().map(issue).collect()
+    }
+
     /// The one group these stores make, whole.
     fn whole_group(stores: &[GroupStore]) -> Result<GroupDraft, String> {
-        let issues: Vec<GroupIssue> = stores
-            .iter()
-            .map(|store| GroupIssue {
-                id: format!("issue-{}", store.id),
-                check_id: "access-not-logged".to_string(),
-                data_store_id: store.id.clone(),
-                group_key: None,
-            })
-            .collect();
-        let mut drafts = group_issues(&issues, stores);
+        let common = CommonWords::of(stores.iter().map(|store| ("aws", store.name.as_str())));
+        let mut drafts = group_issues(&issues_on(stores, None), stores, &common);
         match (drafts.pop(), drafts.is_empty()) {
             (Some(draft), true) => Ok(draft),
             _ => Err("not one group".to_string()),
@@ -1346,6 +1446,153 @@ mod tests {
             assert_eq!(cut.pattern.as_deref(), Some("acme-exports-*"), "{key:?}");
         }
         Ok(())
+    }
+
+    /// The patterns, and how many stores each holds, of the groups that the stores of these names
+    /// make where each has an issue, in a project that has `others` too.
+    fn patterns(
+        names: &[String],
+        others: &[String],
+        group_key: Option<&str>,
+    ) -> Vec<(String, usize)> {
+        let store = |(at, name): (usize, &String)| reader_store(&format!("store-{at}"), name);
+        let stores: Vec<GroupStore> = names.iter().enumerate().map(store).collect();
+        let common = CommonWords::of(
+            names
+                .iter()
+                .chain(others)
+                .map(|name| ("AWS", name.as_str())),
+        );
+        group_issues(&issues_on(&stores, group_key), &stores, &common)
+            .into_iter()
+            .map(|draft| {
+                let pattern = draft.facts.pattern.unwrap_or_default();
+                (pattern, draft.issue_ids.len())
+            })
+            .collect()
+    }
+
+    fn named(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    /// `{before}{number}`, this many of them.
+    fn numbered(before: &str, count: usize) -> Vec<String> {
+        (0..count).map(|at| format!("{before}{at:02}")).collect()
+    }
+
+    /// The company's name, which most of its stores have, is what made none of them (#18792).
+    #[test]
+    fn a_word_that_most_stores_have_makes_no_group() {
+        let buckets = named(&[
+            "acme-invoices",
+            "acme-photos",
+            "acme-hr-documents",
+            "acme-static-site-eu",
+            "acme-static-site-us",
+            "acme-static-site-ap",
+        ]);
+        let static_site = vec![("acme-static-site-*".to_string(), 3)];
+        assert_eq!(patterns(&buckets, &[], None), static_site);
+        // The issues that are in its group leave it.
+        let old = Some("access-not-logged|aws|name:acme-*");
+        assert_eq!(patterns(&buckets, &[], old), static_site);
+        // The stores without an issue count too, on either side.
+        assert_eq!(patterns(&buckets[..3], &buckets[3..], None), []);
+        assert_eq!(patterns(&buckets[..3], &[], None), []);
+        let others = numbered("ledger", 9);
+        let acme = vec![("acme-*".to_string(), 3)];
+        assert_eq!(patterns(&buckets[..3], &others, None), acme);
+        // All that a project with a handful of stores has can be what one mistake made.
+        assert_eq!(patterns(&buckets[3..], &[], None), static_site);
+    }
+
+    #[test]
+    fn a_word_of_many_stores_is_common_by_its_share() {
+        let sites = numbered("acme-site-", 12);
+        let made = vec![("acme-site-*".to_string(), 12)];
+        let (few, many) = (numbered("acme-", 6), numbered("acme-", 18));
+        assert_eq!(patterns(&sites, &few, None), []);
+        assert_eq!(patterns(&sites, &many, None), made);
+        // A company of two names.
+        let (acme, globex) = (numbered("acme-shop", 12), numbered("globex-site", 12));
+        let both: Vec<String> = acme.iter().chain(&globex).cloned().collect();
+        assert_eq!(patterns(&both, &numbered("ledger", 6), None), []);
+        // Words such as `prod` do not hide which one the names begin with.
+        let prod = named(&["prod-acme-invoices", "prod-acme-photos", "dev-acme-photos"]);
+        assert_eq!(patterns(&prod[..2], &prod[2..], None), []);
+    }
+
+    /// A group is made up to a limit and taken apart a fifth above it, so that one store more or
+    /// less moves no issue.
+    #[test]
+    fn a_group_that_stands_stays_while_a_store_comes_or_goes() {
+        let check = |stores: (&str, &str), key: &str, cases: &[(usize, usize, bool, bool)]| {
+            let (before, others_before) = stores;
+            for (with_word, others, is_made, stays) in cases {
+                let names = numbered(before, *with_word);
+                let others = numbered(others_before, *others);
+                let group = [(format!("{before}*"), *with_word)];
+                for (group_key, is_there) in [(None, is_made), (Some(key), stays)] {
+                    let expected = if *is_there { group.as_slice() } else { &[] };
+                    assert_eq!(
+                        patterns(&names, &others, group_key),
+                        expected,
+                        "{with_word} of {before} and {} others, in {group_key:?}",
+                        others.len()
+                    );
+                }
+            }
+        };
+        // How many stores have the word, how many others there are, whether a group of it is made,
+        // and whether one that stands stays. First a word that the names begin with.
+        let half = [
+            (2, 2, true, true),
+            (2, 1, false, true),
+            (3, 2, false, true),
+            (3, 1, false, false),
+            (5, 5, true, true),
+            (5, 4, false, true),
+            (6, 5, false, true),
+            (6, 4, false, false),
+        ];
+        let third = [
+            (11, 22, true, true),
+            (11, 21, false, true),
+            (12, 22, false, true),
+            (14, 21, false, false),
+        ];
+        let key = "access-not-logged|aws|name:acme-*";
+        check(("acme-", "ledger"), key, &half);
+        check(("acme-", "ledger"), key, &third);
+        // Then one that comes after the company's: up to a handful, then up to half.
+        let key = "access-not-logged|aws|name:*-site-*";
+        let cases = [
+            (10, 2, true, true),
+            (11, 2, false, true),
+            (12, 2, false, false),
+            (12, 12, true, true),
+            (12, 11, false, true),
+            (13, 12, false, true),
+            (15, 10, false, false),
+        ];
+        check(("acme-site-", "acme-"), key, &cases);
+    }
+
+    #[test]
+    fn a_group_s_key_says_whether_its_word_is_common() {
+        let names = ["acme-invoices", "acme-photos", "acme-videos", "ledger"];
+        let common = CommonWords::of(names.map(|name| ("aws", name)));
+        for (key, is_common) in [
+            ("access-not-logged|aws|name:acme-*", true),
+            ("access-not-logged|aws|name:*-acme-*", true),
+            ("access-not-logged|gcp|name:acme-*", false),
+            ("access-not-logged|aws|name:*-photos", false),
+            ("access-not-logged|aws|tag:module=acme", false),
+        ] {
+            assert_eq!(common.is_fact_of(key), is_common, "{key}");
+        }
+        assert!(!CommonWords::default().is_fact_of("access-not-logged|aws|name:acme-*"));
     }
 
     #[test]

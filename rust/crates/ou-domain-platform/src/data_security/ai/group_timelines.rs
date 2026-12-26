@@ -33,6 +33,8 @@ pub const MAX_TIMELINE_BATCH: usize = 20;
 pub enum GroupProposalExpiry {
     /// None of the group's issues is open any more.
     NoLongerNeeded,
+    /// What the group stood for no longer says what made its issues.
+    NoLongerGrouped,
     /// The fix of that part was asked for from the Issues list, or by a security playbook.
     FixAskedForAnotherWay,
 }
@@ -142,6 +144,8 @@ pub fn group_expired_line(
 ) -> MarkdownText {
     let text = if why == GroupProposalExpiry::NoLongerNeeded {
         "OneUptime AI's proposal to fix this issue's cause expired: it is no longer needed."
+    } else if why == GroupProposalExpiry::NoLongerGrouped {
+        "OneUptime AI's proposal to fix this issue's cause expired: the issues it was for are no longer taken to have one cause."
     } else if by_playbook {
         "OneUptime AI's proposal to fix this issue's cause expired: a security playbook asked for the fix instead."
     } else if by_person {
@@ -557,6 +561,10 @@ mod tests {
         assert_eq!(
             group_expired_line(GroupProposalExpiry::NoLongerNeeded, false, false).as_str(),
             "OneUptime AI's proposal to fix this issue's cause expired: it is no longer needed."
+        );
+        assert_eq!(
+            group_expired_line(GroupProposalExpiry::NoLongerGrouped, false, false).as_str(),
+            "OneUptime AI's proposal to fix this issue's cause expired: the issues it was for are no longer taken to have one cause."
         );
         assert_eq!(
             group_expired_line(GroupProposalExpiry::FixAskedForAnotherWay, true, false).as_str(),
