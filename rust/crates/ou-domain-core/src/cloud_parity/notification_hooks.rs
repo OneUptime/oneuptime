@@ -10,6 +10,9 @@ use ou_model_hooks::global_config::{
     settle_project_twilio, used_for_error,
 };
 use ou_model_hooks::js;
+use ou_notifications::email_settings::{
+    is_aws_role_arn, AMAZON_SES_ROLE_ARN_INVALID_MESSAGE, AMAZON_SES_ROLE_REGION_REQUIRED_MESSAGE,
+};
 
 // ---------- 9. ProjectCallSMSConfigHooks ----------
 
@@ -568,7 +571,6 @@ pub(super) fn apply_amazon_ses_rules(
     data: &mut Map<String, Value>,
     existing: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
-    const ROLE_ARN_INVALID: &str = "Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.";
     let bad = |refusal: &str| Err(DbError::BadData(refusal.to_string()));
     match data.get("amazonSesAuthenticationType") {
         None | Some(Value::Null) => {}
@@ -585,13 +587,13 @@ pub(super) fn apply_amazon_ses_rules(
         None | Some(Value::Null) => {}
         Some(Value::String(arn)) => {
             let arn = arn.trim();
-            if !arn.is_empty() && !is_valid_role_arn_str(arn) {
-                return bad(ROLE_ARN_INVALID);
+            if !arn.is_empty() && !is_aws_role_arn(arn) {
+                return bad(AMAZON_SES_ROLE_ARN_INVALID_MESSAGE);
             }
             let arn = Some(arn).filter(|arn| !arn.is_empty()).map(str::to_string);
             data.insert("amazonSesRoleArn".to_string(), json!(arn));
         }
-        Some(_) => return bad(ROLE_ARN_INVALID),
+        Some(_) => return bad(AMAZON_SES_ROLE_ARN_INVALID_MESSAGE),
     }
 
     let after = |column: &str| {
@@ -602,13 +604,11 @@ pub(super) fn apply_amazon_ses_rules(
         return Ok(());
     }
     if after("transportType") == "Amazon SES" {
-        if !is_valid_role_arn_str(after("amazonSesRoleArn")) {
-            return bad(ROLE_ARN_INVALID);
+        if !is_aws_role_arn(after("amazonSesRoleArn")) {
+            return bad(AMAZON_SES_ROLE_ARN_INVALID_MESSAGE);
         }
         if !is_aws_region(&after("amazonSesRegion").to_lowercase()) {
-            return bad(
-                "Enter the AWS Region your sender's identity is verified in, such as us-east-1.",
-            );
+            return bad(AMAZON_SES_ROLE_REGION_REQUIRED_MESSAGE);
         }
     }
     data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
@@ -702,15 +702,14 @@ impl ModelHooks for ProjectSMTPConfigHooks {
             return Ok(());
         }
         if let Some(pool) = ctx.service.primary_pool() {
-            for &id in updated_ids {
-                let _ = sqlx::query(
-                    r#"UPDATE "ProjectSMTPConfig"
-                       SET "sendingHealth" = NULL, "failingNoticeSentToOwners" = FALSE
-                       WHERE "_id" = $1"#,
-                )
-                .bind(id)
-                .execute(pool)
-                .await;
+            let untested = sqlx::query(
+                r#"UPDATE "ProjectSMTPConfig"
+                   SET "sendingHealth" = NULL, "failingNoticeSentToOwners" = FALSE
+                   WHERE "_id" = ANY($1)"#,
+            );
+            if let Err(error) = untested.bind(updated_ids).execute(pool).await {
+                // Saved all the same: the next email through it says how it does.
+                tracing::warn!(%error, "Could not start a saved SMTP config again at untested after its settings were saved.");
             }
         }
         Ok(())

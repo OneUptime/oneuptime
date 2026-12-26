@@ -442,6 +442,60 @@ async fn no_rule_is_saved_with_conditions_that_are_none() -> TestResult {
     Ok(())
 }
 
+/// The field that `answer` says may not be written.
+fn refused_field(answer: &str) -> Option<&str> {
+    let (_, named) = answer.split_once("olumn '")?;
+    named.split_once('\'').map(|(field, _)| field)
+}
+
+/// What a record's hooks write themselves is not checked as if whoever saves the record had sent
+/// it: a field that nobody may change would make each of their saves fail (#16944).
+#[tokio::test]
+async fn no_save_is_refused_for_a_field_it_does_not_send() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (mut sent, mut saved) = (0, 0);
+    let mut wrong = Vec::new();
+    for record in world.ids.keys() {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        let columns = table
+            .columns()
+            .iter()
+            .filter(|column| !column.update_permissions().is_empty())
+            .map(|column| {
+                let names = table
+                    .relations()
+                    .iter()
+                    .find(|relation| relation.join_column == Some(column.name));
+                let value = match (names, column.sql_type) {
+                    (Some(relation), _) => json!(world.id(relation.target_table)),
+                    (None, "bool" | "boolean") => json!(true),
+                    (None, sql_type) => a_value(record, column.name, sql_type, "new"),
+                };
+                (column.name, value)
+            });
+        let lists = table
+            .relations()
+            .iter()
+            .filter(|list| list.join_table.is_some() && !list.update_permissions().is_empty())
+            .map(|list| (list.property_name, json!([world.id(list.target_table)])));
+        for (field, value) in columns.chain(lists) {
+            let written = object(json!({ field: value }));
+            let answer = world.update(record, &PgRow::new(), written).await?;
+            sent += 1;
+            saved += usize::from(answer == "saved");
+            if refused_field(&answer).is_some_and(|refused| refused != field) {
+                wrong.push(format!("{record} {field}: {answer}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        saved * 2 > sent,
+        "only {saved} of {sent} saves went through"
+    );
+    Ok(())
+}
+
 /// What a project may send is divided inside it: neither its admins nor an ingestion key get more
 /// than there is (#17538).
 #[tokio::test]

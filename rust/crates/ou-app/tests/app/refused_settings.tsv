@@ -275,6 +275,8 @@ ProjectCallSMSConfig	usedFor	12345	create+update		Used For must be "Calls and SM
 ProjectOIDC	signOutOfIdentityProvider	true	create+update	{"discoveryURL": "https://127.0.0.1:9/"}	OneUptime could not read this identity provider's discovery document, so it cannot tell whether the provider can sign people out. Check the discovery URL and try again, or leave Sign out of the identity provider too off.	
 ProjectSMTPConfig	amazonSesAuthenticationType	"   "	create+update		Amazon SES's Authentication Type must be "Access Key" or "IAM Role".	
 ProjectSMTPConfig	amazonSesRoleArn	12345	create		Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.	
+ProjectSMTPConfig	amazonSesRoleArn	"arn:aws:iam::123456789012:role/OneUptimeSes/"	create+update		Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.	
+ProjectSMTPConfig	amazonSesRoleArn	"not-an-arn"	create+update		Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.	
 ProjectSMTPConfig	hostname	"   "	create		Hostname is not in valid format.	
 ProjectSMTPConfig	port	-1	create		positiveNumber cannot be less than 0	
 ProjectSSO	signOutOfIdentityProvider	true	create		This identity provider has no Sign Out URL, so OneUptime cannot sign people out of it. Enter the identity provider's single sign-out URL as the Sign Out URL, or leave Sign Out of the Identity Provider Too off.	

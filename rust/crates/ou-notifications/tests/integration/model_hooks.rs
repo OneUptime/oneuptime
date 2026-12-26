@@ -101,7 +101,6 @@ fn the_hooks_register_once() -> Result<(), HookRegistryError> {
             "IncidentVideoCall",
             "IncomingCallPolicy",
             "IncomingCallPolicyEscalationRule",
-            "ProjectSMTPConfig",
             "UserIncomingCallNumber",
             VIDEO_CALL_CONNECTION_TABLE,
             "WorkspaceNotificationSummary",

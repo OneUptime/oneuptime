@@ -45,7 +45,7 @@ use ou_notifications::model_hooks::{
     only_links_made_by_sign_in, register_model_hooks, release_twilio_numbers_for_call_sms_config,
     workspace_user_group_no_schedule_message, VideoCallConnectionOAuthRevocationHooks,
     INCOMING_CALL_POLICY_ESCALATION_RULE_TABLE, INCOMING_CALL_POLICY_TABLE,
-    PROJECT_SMTP_CONFIG_TABLE, USER_INCOMING_CALL_NUMBER_TABLE, VIDEO_CALL_CONNECTION_TABLE,
+    USER_INCOMING_CALL_NUMBER_TABLE, VIDEO_CALL_CONNECTION_TABLE,
     WORKSPACE_NOTIFICATION_SUMMARY_TABLE, WORKSPACE_USER_AUTH_TOKEN_TABLE,
     WORKSPACE_USER_GROUP_TABLE, WRITTEN_BY_SIGN_IN_ONLY_MESSAGE,
 };
@@ -2490,39 +2490,6 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
             .map(str::len),
         Some(64)
     );
-
-    // ProjectSmtpConfigSesRoleHooks: rejects bad ARN, accepts valid ARN, resets sendingHealth on credential change.
-    let psc = find_table(PROJECT_SMTP_CONFIG_TABLE).ok_or("missing psc")?;
-    assert!(service
-        .update_by(
-            psc,
-            UpdateBy::new(
-                obj(json!({ "_id": smtp_id })),
-                obj(json!({ "amazonSesRoleArn": "not-an-arn" })),
-                InteractionProps::root(),
-            ),
-        )
-        .await
-        .is_err());
-    service
-        .update_by(
-            psc,
-            UpdateBy::new(
-                obj(json!({ "_id": smtp_id })),
-                obj(json!({
-                    "amazonSesRoleArn": "arn:aws:iam::123456789012:role/oneuptime-ses",
-                    "hostname": "smtp2.hp.test"
-                })),
-                InteractionProps::root(),
-            ),
-        )
-        .await?;
-    let cleared_health: Option<Value> =
-        sqlx::query_scalar(r#"SELECT "sendingHealth" FROM "ProjectSMTPConfig" WHERE "_id" = $1"#)
-            .bind(smtp_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(cleared_health.is_none());
 
     // VideoCallConnectionOAuthRevocationHooks: shared account keeps token on 1st delete, revokes on last!
     let vcc = find_table(VIDEO_CALL_CONNECTION_TABLE).ok_or("missing vcc")?;

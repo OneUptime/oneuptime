@@ -23,7 +23,6 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::aws_sts::is_valid_aws_iam_role_arn;
 use crate::policy_phone_numbers::PolicyNumbers;
 use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
 use crate::voice_sms::{CALL_LANGUAGE_VOICES, CALL_VOICES};
@@ -962,79 +961,11 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     ]
 }
 
-/// Table name for `ProjectSMTPConfig` (`#14452` Finding 3).
-pub const PROJECT_SMTP_CONFIG_TABLE: &str = "ProjectSMTPConfig";
-
-/// Validates `ProjectSMTPConfig.amazonSesRoleArn` on create/update and resets
-/// `sendingHealth` when credentials change (`#14452` Finding 3).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProjectSmtpConfigSesRoleHooks;
-
-fn validate_project_smtp_ses_role(data: &Map<String, Value>) -> Result<(), DbError> {
-    if let Some(arn) = non_empty_field_str(data, "amazonSesRoleArn") {
-        if !is_valid_aws_iam_role_arn(arn) {
-            return Err(DbError::BadData(format!(
-                "Invalid Amazon SES IAM Role ARN \"{arn}\". Expected an ARN like arn:aws:iam::123456789012:role/oneuptime-ses."
-            )));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ProjectSmtpConfigSesRoleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_project_smtp_ses_role(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_project_smtp_ses_role(&update_by.data)?;
-        let credential_changed = [
-            "hostname",
-            "port",
-            "username",
-            "password",
-            "clientId",
-            "clientSecret",
-            "tokenUrl",
-            "amazonSesAccessKeyId",
-            "amazonSesSecretAccessKey",
-            "amazonSesRoleArn",
-            "amazonSesRegion",
-            "sendgridApiKey",
-            "mailgunApiKey",
-            "postmarkServerToken",
-            "resendApiKey",
-        ]
-        .iter()
-        .any(|col| update_by.data.contains_key(*col));
-        if credential_changed && !update_by.data.contains_key("sendingHealth") {
-            update_by
-                .data
-                .insert("sendingHealth".to_owned(), Value::Null);
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
 /// Registers the hooks of every model this crate owns into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
-    registry.register_additional(
-        PROJECT_SMTP_CONFIG_TABLE,
-        Arc::new(ProjectSmtpConfigSesRoleHooks),
-    )?;
     registry.register_additional(
         VIDEO_CALL_CONNECTION_TABLE,
         Arc::new(VideoCallConnectionOAuthRevocationHooks::from_env()),
