@@ -4,7 +4,7 @@
 //! caller. And on a card the owners that a record takes from a resource its reader may not read:
 //! a detail of one resource shown on another follows the first resource's permissions.
 
-use super::model::{is_event_hidden, Event, WhoIsToldResult};
+use super::model::{Event, Readership, WhoIsToldResult};
 use crate::state::DomainError;
 use ou_db_pg::record_privacy::should_bypass_record_privacy;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService, UserType};
@@ -104,17 +104,16 @@ pub struct HiddenFromCaller {
 }
 
 impl HiddenFromCaller {
-    /// Whether `event` is hidden from the caller (`isWhoIsToldEventHidden`): private, and not
+    /// Whether a record is hidden from the caller (`isWhoIsToldEventHidden`): private, and not
     /// theirs to read by the owners the resolver worked out for it.
-    pub fn is_hidden(&self, event: &Event) -> bool {
-        is_event_hidden(event, &|event| {
-            can_read_private_record_with_owners(
+    pub fn is_hidden(&self, record: Readership<'_>) -> bool {
+        record.is_private
+            && !can_read_private_record_with_owners(
                 &self.props,
-                &event.owner_ids.user_ids,
-                &event.owner_ids.team_ids,
+                &record.owner_ids.user_ids,
+                &record.owner_ids.team_ids,
                 &self.accepted_team_ids,
             )
-        })
     }
 }
 
@@ -128,8 +127,9 @@ pub async fn read_hidden_from_caller(
     let private_owner_team_ids: HashSet<String> = chains
         .iter()
         .flat_map(WhoIsToldResult::all_events)
-        .filter(|event| event.is_private)
-        .flat_map(|event| event.owner_ids.team_ids.iter().cloned())
+        .flat_map(Event::readerships)
+        .filter(|record| record.is_private)
+        .flat_map(|record| record.owner_ids.team_ids.iter().cloned())
         .collect();
     Ok(HiddenFromCaller {
         props: props.clone(),

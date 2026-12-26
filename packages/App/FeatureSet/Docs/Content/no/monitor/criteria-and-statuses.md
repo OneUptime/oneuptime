@@ -219,7 +219,7 @@ Eiere som ikke får e-post, står etter bruddene, hver med årsaken og stedet de
 
 Svaret er høyst ett minutt gammelt, og **Kontroller på nytt** finner det på nytt. Når en ny kontroll mislykkes, beholder kortet det siste svaret og forteller under hvorfor.
 
-Kortet nevner bare det du har lov til å lese. En vaktpolicy, en regel, en statusside eller en monitorgruppe du ikke kan se, beholder plassen sin uten navnet, og en privat hendelse eller et privat varsel du ikke vil kunne se, sier bare at det åpnes og at det er privat. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
+Kortet nevner bare det du har lov til å lese. En vaktpolicy, en regel, en statusside eller en monitorgruppe du ikke kan se, beholder plassen sin uten navnet. Om en privat hendelse, et privat varsel eller en privat episode du ikke vil kunne se, sier kortet bare at det åpnes, hvor alvorlig det er og at det er privat, med personvernregelen som gjør det privat. Når en eier kommer fra en nettverksenhet, vert, klynge eller tjeneste du ikke kan se, sier kortet at eiere du ikke kan se, også får e-post, uten navnene deres.
 
 ## Hva en hendelse eller et varsel tar vare på av kontrollen
 

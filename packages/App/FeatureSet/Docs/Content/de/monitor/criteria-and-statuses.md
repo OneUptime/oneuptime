@@ -219,7 +219,7 @@ Eigentümer, die keine E-Mail erhalten, stehen nach den Unterbrechungen, jeweils
 
 Die Antwort ist höchstens eine Minute alt, und **Erneut prüfen** ermittelt sie neu. Schlägt eine erneute Prüfung fehl, behält die Karte die letzte Antwort und sagt darunter, warum.
 
-Die Karte nennt nur, was Sie lesen dürfen. Eine Bereitschaftsrichtlinie, eine Regel, eine Statusseite oder eine Monitor-Gruppe, die Sie nicht sehen können, behält ihren Platz ohne ihren Namen, und ein privater Vorfall oder eine private Warnung, die Sie nicht sehen werden, sagt nur, dass er geöffnet wird und privat ist. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
+Die Karte nennt nur, was Sie lesen dürfen. Eine Bereitschaftsrichtlinie, eine Regel, eine Statusseite oder eine Monitor-Gruppe, die Sie nicht sehen können, behält ihren Platz ohne ihren Namen. Zu einem privaten Vorfall, einer privaten Warnung oder einer privaten Episode, die Sie nicht sehen werden, steht dort nur, dass sie geöffnet wird, wie schwer sie ist und dass sie privat ist, mit der Datenschutzregel, die sie privat macht. Wenn ein Eigentümer von einem Netzwerkgerät, Host, Cluster oder Dienst kommt, den Sie nicht sehen können, sagt die Karte, dass auch Eigentümer, die Sie nicht sehen können, eine E-Mail erhalten, ohne ihre Namen.
 
 ## Was ein Vorfall oder eine Warnung von der Prüfung behält
 

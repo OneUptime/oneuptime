@@ -33,6 +33,7 @@ import {
   getGroupingRuleSentence,
   getLaterLevelHeading,
   getMaintenanceWindowText,
+  getNothingStopsSentence,
   getNotifiesInsteadSentence,
   getOwnerMatchSentence,
   getOwnerNotEmailedFixLink,
@@ -655,13 +656,54 @@ const SentenceLines: FunctionComponent<{
  * episode shows on (#20123) and the chats that post it. One that pages
  * nobody has no policy row: that is no gap while the record pages for itself.
  */
-const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
+const EpisodeBlock: FunctionComponent<{
   episode: WhoIsToldEpisode;
+  // Of the records its rule groups.
+  kind: OnCallTestPageRecordKind;
+}> = (props: {
+  episode: WhoIsToldEpisode;
+  kind: OnCallTestPageRecordKind;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const episode: WhoIsToldEpisode = props.episode;
   const hiddenRuleName: string =
     translator.translateText("A rule you can't see") || "";
+
+  /*
+   * A private episode the reader won't be able to see once it exists
+   * (#20484), told as a private record is: that it opens, and that it is
+   * private - nothing of whom it tells.
+   */
+  if (episode.isHidden) {
+    return (
+      <div
+        className="ms-3 border-s-2 border-gray-100 ps-3"
+        data-testid="who-is-told-episode"
+        data-hidden="true"
+      >
+        <ChainRow label={translator.translateText("Opens") || "Opens"}>
+          <span>
+            {translator.translateTemplate(
+              OPENS_CHAIN_LINES.episode,
+              {
+                severity: getWhoIsToldSeverityValue({
+                  kind: props.kind,
+                  severityName: episode.severityName || "",
+                }),
+              },
+              { setsValuesApart: true },
+            )}
+          </span>
+        </ChainRow>
+        <ChainRow
+          label={translator.translateText("Private") || "Private"}
+          testId="who-is-told-episode-private"
+        >
+          <SentenceLines lines={getPrivateSentences(episode, translator)} />
+        </ChainRow>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -758,7 +800,8 @@ const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
  * tells, under it (#12124): how many matching records it waits for first,
  * then the episode's own rows. A rule that notifies on the episode instead
  * of each alert says what the alerts no longer tell themselves (#18921).
- * An older server says of an episode only whom it pages.
+ * An older server says of an episode only whom it pages, and a newer one
+ * nothing of whom one tells that the reader can't see (#20484).
  */
 const GroupingRuleRows: FunctionComponent<{
   rule: WhoIsToldGroupingRule;
@@ -766,7 +809,10 @@ const GroupingRuleRows: FunctionComponent<{
   const translator: Translator = useTranslator();
   const rule: WhoIsToldGroupingRule = props.rule;
   const episode: WhoIsToldEpisode | undefined =
-    rule.episode && (rule.episode.owners || rule.episode.policies.length > 0)
+    rule.episode &&
+    (rule.episode.isHidden ||
+      rule.episode.owners ||
+      rule.episode.policies.length > 0)
       ? rule.episode
       : undefined;
   const notifiesInsteadLine: string | null = getNotifiesInsteadSentence(
@@ -806,7 +852,7 @@ const GroupingRuleRows: FunctionComponent<{
           <></>
         )}
       </ChainRow>
-      {episode ? <EpisodeBlock episode={episode} /> : <></>}
+      {episode ? <EpisodeBlock episode={episode} kind={rule.kind} /> : <></>}
     </>
   );
 };
@@ -998,6 +1044,13 @@ const EventBlock: FunctionComponent<{
             data-testid="who-is-told-episode-pages-instead"
           >
             {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwn)}
+          </span>
+        ) : event.groupingRule?.episode?.isHidden ? (
+          <span
+            className="text-gray-600"
+            data-testid="who-is-told-episode-may-page"
+          >
+            {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwnHidden)}
           </span>
         ) : (
           <span className="text-amber-700">
@@ -1647,7 +1700,7 @@ const MonitorWhoIsToldCard: FunctionComponent<ComponentProps> = (
             data-testid="who-is-told-no-breaks"
           >
             <Icon icon={IconProp.CheckCircle} className="h-4 w-4 shrink-0" />
-            <span>{translator.translateText("Nothing stops the chain.")}</span>
+            <span>{getNothingStopsSentence(result, translator)}</span>
           </div>
         )}
 

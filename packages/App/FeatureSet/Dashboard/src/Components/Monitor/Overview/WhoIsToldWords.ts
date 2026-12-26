@@ -8,6 +8,7 @@ import Dictionary from "Common/Types/Dictionary";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
+  WhoIsToldCriteria,
   WhoIsToldDeclaration,
   WhoIsToldDependency,
   WhoIsToldEscalationLevel,
@@ -93,12 +94,17 @@ export const OPENS_SENTENCES: Readonly<
   alert: translationKey("OneUptime opens an alert ({{severity}})."),
 };
 
-// The chain's Opens row: what the criteria opens, its severity in brackets.
-export const OPENS_CHAIN_LINES: Readonly<Record<"incident" | "alert", string>> =
-  {
-    incident: translationKey("An incident ({{severity}})"),
-    alert: translationKey("An alert ({{severity}})"),
-  };
+/*
+ * The chain's Opens row: what the criteria opens, its severity in brackets -
+ * and the episode of it, when the reader is told no more of that.
+ */
+export const OPENS_CHAIN_LINES: Readonly<
+  Record<"incident" | "alert" | "episode", string>
+> = {
+  incident: translationKey("An incident ({{severity}})"),
+  alert: translationKey("An alert ({{severity}})"),
+  episode: translationKey("An episode ({{severity}})"),
+};
 
 /*
  * An event's severity as a value of these sentences, by its kind's list
@@ -213,15 +219,19 @@ const NOBODY_PAGED_SENTENCE: string = translationKey("Nobody is paged.");
  * paging, the grouping rule by name; one the reader can't see as such.
  * A rule that waits for more matching records opens the episode only once
  * that many are ongoing, and the card says so - and what an alert no longer
- * tells itself, when its rule notifies on the episode instead (#18921).
+ * tells itself, when its rule notifies on the episode instead (#18921). An
+ * episode that is private and not the reader's to see is said to be that, in
+ * place of whom it pages (#20484).
  */
 export const EPISODE_WORDS: Readonly<{
   pagesPeople: string;
   pagesMany: PluralTemplate;
   pagingHidden: string;
   pagingUnreachable: string;
+  hidden: string;
   hiddenRule: string;
   noPolicyOfItsOwn: string;
+  noPolicyOfItsOwnHidden: string;
   opensOnceAlerts: PluralTemplate;
   opensOnceIncidents: PluralTemplate;
   notifiesInstead: string;
@@ -241,9 +251,15 @@ export const EPISODE_WORDS: Readonly<{
   pagingUnreachable: translationKey(
     "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.",
   ),
+  hidden: translationKey(
+    "It's grouped into an episode by {{rule}}. The episode is private, so you can't see who it tells.",
+  ),
   hiddenRule: translationKey("a grouping rule you can't see"),
-  // The chain's On-call policy row of a record its episode pages for.
+  // The chain's On-call policy row of a record its episode pages, or may page, for.
   noPolicyOfItsOwn: translationKey("None of its own: its episode pages"),
+  noPolicyOfItsOwnHidden: translationKey(
+    "None of its own: its episode is private, so you can't see who it pages",
+  ),
   opensOnceAlerts: {
     one: "The episode opens only once {{count}} matching alert is ongoing.",
     other: "The episode opens only once {{count}} matching alerts are ongoing.",
@@ -992,9 +1008,10 @@ export function getNotifiesInsteadSentence(
 /*
  * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124), as getPagingSentence says
  * whom it pages itself: the grouping rule by name, and the people its
- * policies reach - then how many matching records it waits for, and that
- * from then on it notifies instead of the alerts. Empty when no grouping
- * rule groups it, or its episode pages no policy.
+ * policies reach, or that the reader can't see the episode - then how many
+ * matching records it waits for, and that from then on it notifies instead of
+ * the alerts. Empty when no grouping rule groups it, or its episode pages no
+ * policy.
  */
 function getEpisodeSentences(
   event: WhoIsToldEvent,
@@ -1002,8 +1019,9 @@ function getEpisodeSentences(
 ): Array<string> {
   const rule: WhoIsToldGroupingRule | undefined = event.groupingRule;
   const policies: Array<WhoIsToldPolicy> = getWhoIsToldEpisodePolicies(event);
+  const isHidden: boolean = Boolean(rule?.episode?.isHidden);
 
-  if (!rule || policies.length === 0) {
+  if (!rule || (policies.length === 0 && !isHidden)) {
     return [];
   }
 
@@ -1022,7 +1040,13 @@ function getEpisodeSentences(
 
   let paging: string;
 
-  if (state === WhoIsToldPagingState.Hidden) {
+  if (isHidden) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.hidden,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else if (state === WhoIsToldPagingState.Hidden) {
     paging = translator.translateTemplate(
       EPISODE_WORDS.pagingHidden,
       { rule: ruleValue },
@@ -1085,8 +1109,8 @@ function getEpisodeSentences(
 
 /*
  * Who what opens pages: itself, then through its episode (#12124). Its own
- * "Nobody is paged." is left out when its episode pages, and when
- * `saysNobody` is off.
+ * "Nobody is paged." is left out when its episode pages, or may for all the
+ * reader can see, and when `saysNobody` is off.
  */
 function getPagingSentences(
   event: WhoIsToldEvent,
@@ -1200,13 +1224,47 @@ export function getWhoIsToldToldSentences(
 }
 
 /*
+ * What the card says when nothing breaks the chain: of all of it, or of what
+ * the reader can see, when something that opens is private and not theirs to
+ * see - whether that tells anybody is not said to them (#20484).
+ */
+export const NOTHING_STOPS_WORDS: Readonly<{ all: string; seen: string }> = {
+  all: translationKey("Nothing stops the chain."),
+  seen: translationKey("Nothing you can see stops the chain."),
+};
+
+// Whether an incident or alert is hidden from the reader, or what opens with it.
+function hidesARecord(event: WhoIsToldEvent): boolean {
+  return Boolean(
+    event.isHidden ||
+      event.groupingRule?.episode?.isHidden ||
+      (event.declares && hidesARecord(event.declares.incident)),
+  );
+}
+
+export function getNothingStopsSentence(
+  result: Pick<WhoIsToldResult, "criteria">,
+  translator: Translator,
+): string {
+  const hidesSomething: boolean = result.criteria.some(
+    (item: WhoIsToldCriteria): boolean => {
+      return item.events.some(hidesARecord);
+    },
+  );
+
+  return translator.translateTemplate(
+    hidesSomething ? NOTHING_STOPS_WORDS.seen : NOTHING_STOPS_WORDS.all,
+  );
+}
+
+/*
  * Why a private record is private, and who can see it, for the chain's
  * Private row (#7213): the privacy rules by name - one the reader can't
- * see as such - or the criteria. A record the reader can't see says only
- * that they can't see who it tells.
+ * see as such - or the criteria. A record the reader can't see, or an
+ * episode (#20484), says only that they can't see who it tells.
  */
 export function getPrivateSentences(
-  event: WhoIsToldEvent,
+  event: Pick<WhoIsToldEvent, "privacyRules" | "isHidden">,
   translator: Translator,
 ): Array<string> {
   const rules: Array<WhoIsToldRule> = event.privacyRules || [];

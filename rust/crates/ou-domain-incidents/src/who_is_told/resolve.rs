@@ -13,8 +13,9 @@ use super::criteria::{
 };
 use super::declarations::{declared_description, declared_incident_severity, declared_title};
 use super::episodes::{
-    add_rule_labels, episode_owner_additions, is_made_private, matching_episode_rules,
-    plan_new_episode, read_episode_rules, EpisodeRule, EpisodeRuleEngine, PlannedEpisode,
+    add_rule_labels, episode_owner_additions, matching_episode_rules, plan_new_episode,
+    read_episode_privacy_rules, read_episode_rules, rules_making_private, EpisodeRule,
+    EpisodeRuleEngine, PlannedEpisode,
 };
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
@@ -36,6 +37,7 @@ use super::record_rules::{
 use super::resources::{labels_of, resource_table, RecordResources, ResourcesRead};
 use crate::grouping::NamedAfter;
 use crate::readiness::PersonReadiness;
+use crate::rules::PrivacyRules;
 use crate::state::{DomainError, IncidentsDomainState};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -126,6 +128,7 @@ struct RulesOfKind {
     owners: Vec<RecordRule>,
     grouping: Vec<RecordRule>,
     episode_on_call: Vec<EpisodeRule>,
+    episode_privacy: Option<PrivacyRules>,
     episode_labels: Vec<EpisodeRule>,
     episode_owners: Vec<EpisodeRule>,
 }
@@ -156,6 +159,12 @@ impl RulesOfKind {
             owners: read_enabled_rules(pool, project, kind, RuleEngine::Owner).await?,
             grouping,
             episode_on_call: episode_rules(EpisodeRuleEngine::OnCall).await,
+            // Not none when they cannot be read: they say who may be told of an episode.
+            episode_privacy: if opens_episodes {
+                read_episode_privacy_rules(pool, project, kind).await?
+            } else {
+                None
+            },
             episode_labels: episode_rules(EpisodeRuleEngine::Label).await,
             episode_owners: episode_rules(EpisodeRuleEngine::Owner).await,
         })
@@ -631,9 +640,10 @@ impl<'a> Resolve<'a> {
     }
 
     /// The grouping rule that matches the record, and the episode it opens for it, as its create
-    /// opens it (`matchAlertGroupingRule`, `resolveEpisode`): owned by the rule's Episode Owners
-    /// and whom its episode owner rules add, then labelled by its episode label rules, it pages the
-    /// rule's own policies and those of the episode on-call rules that match it.
+    /// opens it (`matchAlertGroupingRule`, `resolveEpisode`): made private by the episode privacy
+    /// rules, owned by the rule's Episode Owners and whom its episode owner rules add, then labelled
+    /// by its episode label rules, it pages the rule's own policies and those of the episode on-call
+    /// rules that match it.
     async fn grouping_rule(
         &mut self,
         record: &DraftRecord<'_>,
@@ -680,11 +690,13 @@ impl<'a> Resolve<'a> {
         } else {
             Vec::new()
         };
-        // Its privacy says on which status pages it shows and which workflows it starts: a card
-        // alone says those.
-        let project_id = self.context.project_id;
-        let is_private = self.reader.is_some()
-            && is_made_private(self.pool, project_id, kind, &unlabelled).await;
+        let privacy_rules = rules_making_private(
+            self.pool,
+            self.context.project_id,
+            rules.episode_privacy.as_ref(),
+            &unlabelled,
+        )
+        .await?;
         let matched: Vec<PagingRule> = matched.into_iter().map(PagingRule::from).collect();
         let grouping = Rule::from(rule);
         let shows_on_status_pages = rule.shows_episode_on_status_pages;
@@ -715,6 +727,9 @@ impl<'a> Resolve<'a> {
                 episode: Some(Episode {
                     policies: paging.policies,
                     owners_not_reached: std::mem::take(&mut owners.not_reached),
+                    is_private: !privacy_rules.is_empty(),
+                    owner_ids: owners.owner_ids.clone(),
+                    is_hidden: false,
                 }),
             },
             ResolvedCardGroupingMeta {
@@ -722,9 +737,9 @@ impl<'a> Resolve<'a> {
                 episode_policies,
                 episode_rules: paging.rules,
                 label_rules,
+                privacy_rules,
                 episode,
                 owners,
-                is_private,
                 shows_on_status_pages,
             },
         )))
@@ -954,13 +969,12 @@ pub(crate) struct ResolvedCardGroupingMeta {
     pub(crate) episode_rules: Vec<Rule>,
     /// The episode label rules whose labels change which of those match.
     pub(crate) label_rules: Vec<Rule>,
+    /// The episode privacy rules that make it private.
+    pub(crate) privacy_rules: Vec<Rule>,
     /// The episode, with the labels its label rules add.
     pub(crate) episode: PlannedEpisode,
     /// Who owns the episode, and whom its Created email goes to.
     pub(crate) owners: EventOwners,
-    /// Whether a privacy rule makes the episode private: what opens it may be private and the
-    /// episode not.
-    pub(crate) is_private: bool,
     /// Whether the rule shows its episodes on status pages.
     pub(crate) shows_on_status_pages: bool,
 }

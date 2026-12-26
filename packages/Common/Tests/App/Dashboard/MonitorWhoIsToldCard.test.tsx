@@ -63,6 +63,7 @@ import {
   getBreakSentence,
   getDeclaresSentence,
   getFixLink,
+  getNothingStopsSentence,
   getOwnerMatchSentence,
   getOwnersSentences,
   getPagedOwnersSentence,
@@ -3258,6 +3259,141 @@ describe("what the record's own rules make of it", () => {
         expect(
           within(chain).queryByTestId("who-is-told-episode-notifies-instead"),
         ).not.toBeInTheDocument();
+      });
+    });
+
+    /*
+     * A PRIVATE EPISODE THE READER CAN'T SEE (#20484) is told as a private
+     * incident or alert is: that it opens, how bad it is and what makes it
+     * private - nothing of whom it tells.
+     */
+    describe("that is private, and not the reader's to see (#20484)", () => {
+      const HIDDEN: WhoIsToldEpisode = {
+        severityName: "Warning",
+        rules: [],
+        policies: [],
+        isPrivate: true,
+        privacyRules: [PRIVACY_RULE, { id: "hidden-rule", name: "" }],
+        isHidden: true,
+      };
+      const CANT_SEE: string =
+        "It's grouped into an episode by Checkout outages. The episode is private, so you can't see who it tells.";
+
+      // What the server answers them: no break is about what they can't see.
+      function answer(item: WhoIsToldEvent): WhoIsToldResult {
+        return result([offline({ events: [item] })], { breaks: [] });
+      }
+
+      test("the first words say that it is private, after whom the alert pages itself, and never that nobody is paged", () => {
+        const alone: WhoIsToldEvent = groupedAlert({ episode: HIDDEN });
+
+        expect(summaryOf(alone)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). ${CANT_SEE}`,
+        );
+        expect(summaryOf({ ...alone, policies: [policy()] })).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It pages Ana Lopez through Primary. ${CANT_SEE}`,
+        );
+        expect(
+          summaryOf(groupedAlert({ name: "", episode: HIDDEN })),
+        ).toContain(
+          "It's grouped into an episode by a grouping rule you can't see. The episode is private, so you can't see who it tells.",
+        );
+      });
+
+      test.each([
+        { kind: OnCallTestPageRecordKind.Incident },
+        { kind: OnCallTestPageRecordKind.Alert },
+      ])(
+        "the chain of an $kind says how bad its episode is and what makes it private, and nothing of whom it tells",
+        async (grouped: { kind: OnCallTestPageRecordKind }) => {
+          renderWith(
+            answer({
+              ...groupedAlert({ kind: grouped.kind, episode: HIDDEN }),
+              kind: grouped.kind,
+            }),
+          );
+
+          const chain: HTMLElement = await openChain();
+          const shown: HTMLElement = within(chain).getByTestId(
+            "who-is-told-episode",
+          );
+
+          expect(shown).toHaveAttribute("data-hidden", "true");
+          expect(shown.textContent).toBe(
+            "OpensAn episode (Warning)PrivatePrivacy rules Payments are private and A rule you can't see make it private.It's private, so you can't see who it tells.",
+          );
+          expect(
+            within(chain).getByTestId("who-is-told-grouping-rule"),
+          ).toHaveTextContent("Checkout outages");
+          // Whom it pages is not known to them, so not said to be nobody.
+          expect(
+            within(chain).getByTestId("who-is-told-episode-may-page"),
+          ).toHaveTextContent(
+            "None of its own: its episode is private, so you can't see who it pages",
+          );
+          expect(chain).not.toHaveTextContent("None: nobody is paged");
+        },
+      );
+
+      test("a rule that waits for more alerts, and notifies on it instead of them, says so of it too", async () => {
+        const waiting: WhoIsToldEvent = groupedAlert({
+          notifiesOnEpisodeOnly: true,
+          episode: { ...HIDDEN, recordsToOpen: 3 },
+        });
+        const opens: string =
+          "The episode opens only once 3 matching alerts are ongoing.";
+        const fromThenOn: string =
+          "From then on, alerts in it no longer page, email owners or post in chat themselves.";
+
+        expect(summaryOf(waiting)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). ${CANT_SEE} ${opens} ${fromThenOn}`,
+        );
+
+        renderWith(answer(waiting));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(opens);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(fromThenOn);
+      });
+
+      test("nothing is said to stop the chain only of what they can see", async () => {
+        const seen: WhoIsToldEvent = groupedAlert();
+        const hidden: WhoIsToldEvent = groupedAlert({ episode: HIDDEN });
+
+        for (const [item, sentence] of [
+          [seen, "Nothing stops the chain."],
+          [hidden, "Nothing you can see stops the chain."],
+          [
+            event({ isPrivate: true, isHidden: true }),
+            "Nothing you can see stops the chain.",
+          ],
+          [
+            {
+              ...seen,
+              declares: {
+                rule: { id: "declares", name: "Lasting alerts" },
+                waitInMinutes: 0,
+                incident: hidden,
+              },
+            },
+            "Nothing you can see stops the chain.",
+          ],
+        ] as Array<[WhoIsToldEvent, string]>) {
+          expect(getNothingStopsSentence(answer(item), translator)).toBe(
+            sentence,
+          );
+        }
+
+        renderWith(answer(hidden));
+
+        expect(
+          await screen.findByTestId("who-is-told-no-breaks"),
+        ).toHaveTextContent("Nothing you can see stops the chain.");
       });
     });
   });
