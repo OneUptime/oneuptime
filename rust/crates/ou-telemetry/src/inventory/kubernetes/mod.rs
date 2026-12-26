@@ -82,8 +82,9 @@ impl KubernetesLogBatch {
 
     /// Writes each cluster's objects: those only seen again are touched
     /// (`touchUnchanged`), the others written in full, the deleted ones deleted with
-    /// their pods' containers, and every pod's containers upserted. Each step's
-    /// failure is logged; the next snapshot writes it again.
+    /// their pods' containers, the cluster's own counts brought up to date, and every
+    /// pod's containers upserted. Each step's failure is logged; the next snapshot
+    /// writes it again.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
         for (cluster_id, objects) in self.clusters {
             let seen: Vec<ParsedResource> = objects
@@ -129,6 +130,8 @@ impl KubernetesLogBatch {
                 }
             }
 
+            let is_counted = changed.iter().any(|object| store::is_counted(&object.kind))
+                || deleted.iter().any(|object| store::is_counted(&object.kind));
             if !changed.is_empty() {
                 if let Err(err) = store::bulk_upsert(pool, project_id, &cluster_id, changed).await {
                     tracing::error!(
@@ -145,6 +148,19 @@ impl KubernetesLogBatch {
                         cluster_id,
                         error = %err,
                         "Error deleting KubernetesResource inventory"
+                    );
+                }
+            }
+
+            // Every object is written in full once an hour, so the counts of a cluster in which
+            // nothing comes or goes are right within the hour, too.
+            if is_counted {
+                let cluster = std::slice::from_ref(&cluster_id);
+                if let Err(err) = store::refresh_counts(pool, cluster).await {
+                    tracing::error!(
+                        cluster_id,
+                        error = %err,
+                        "Error writing how much a KubernetesCluster holds"
                     );
                 }
             }

@@ -567,6 +567,95 @@ async fn live_k8sobjects_records_write_touch_rewrite_and_delete_the_inventory() 
     Ok(())
 }
 
+/// How many nodes, pods and namespaces the cluster's own row says it holds.
+async fn counts(pool: &PgPool, cluster: &str) -> Result<Vec<Option<i32>>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT ARRAY["nodeCount", "podCount", "namespaceCount"] FROM "KubernetesCluster"
+            WHERE "_id" = $1::uuid"#,
+    )
+    .bind(cluster)
+    .fetch_one(pool)
+    .await
+}
+
+#[tokio::test]
+async fn a_clusters_own_row_says_how_many_nodes_pods_and_namespaces_it_holds() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let wal_dir = tempdir()?;
+    let svc = make_ingest_service(pool.clone(), wal_dir.path())?;
+    let auth = test_auth(&project_id);
+
+    // Two minutes of one hour of each object, so that its second snapshot is only a touch.
+    let keys = [
+        inventory_key("Node", "", "node-a"),
+        inventory_key("Pod", "shop", "web-0"),
+        inventory_key("Pod", "shop", "web-1"),
+        inventory_key("Namespace", "", "shop"),
+    ];
+    let first = (0..60)
+        .map(|minutes| Utc::now() - Duration::minutes(180 + minutes))
+        .find(|first| {
+            let again = *first + Duration::minutes(1);
+            keys.iter()
+                .all(|key| full_snapshot_due_after(key, again) <= *first)
+        })
+        .ok_or("no two minutes of one hour")?;
+    let web_1 = |version: &str| {
+        let mut object = pod(version, "pod-uid-2", json!({}));
+        object["metadata"]["name"] = json!("web-1");
+        object
+    };
+    let namespace = |name: &str| {
+        json!({
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": name, "uid": format!("{name}-uid"), "resourceVersion": "5"},
+            "status": {"phase": "Active"}
+        })
+    };
+    let snapshot = |at: DateTime<Utc>| {
+        object_logs(vec![
+            ("nodes", node(), at),
+            ("pods", pod("100", "pod-uid-1", json!({})), at),
+            ("pods", web_1("101"), at),
+            ("persistentvolumeclaims", claim("data-web-0", None), at),
+            ("namespaces", namespace("shop"), at),
+        ])
+    };
+    svc.ingest_typed_logs(&auth, &snapshot(first), None).await?;
+    let cluster = cluster_id(&pool, &project_id).await?;
+    assert_eq!(counts(&pool, &cluster).await?, [Some(1), Some(2), Some(1)]);
+
+    // A snapshot that says the same writes nothing: whatever the row says, stays.
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "podCount" = 99 WHERE "_id" = $1::uuid"#)
+        .bind(&cluster)
+        .execute(&pool)
+        .await?;
+    let again = first + Duration::minutes(1);
+    svc.ingest_typed_logs(&auth, &snapshot(again), None).await?;
+    assert_eq!(counts(&pool, &cluster).await?, [Some(1), Some(99), Some(1)]);
+
+    // A pod goes, then a namespace comes.
+    let gone = watch("DELETED", web_1("102"));
+    svc.ingest_typed_logs(&auth, &object_logs(vec![("pods", gone, again)]), None)
+        .await?;
+    assert_eq!(counts(&pool, &cluster).await?, [Some(1), Some(1), Some(1)]);
+    let come = object_logs(vec![("namespaces", namespace("payments"), again)]);
+    svc.ingest_typed_logs(&auth, &come, None).await?;
+    assert_eq!(counts(&pool, &cluster).await?, [Some(1), Some(1), Some(2)]);
+
+    // A cluster in which nothing changes: its counts are right within the hour.
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "podCount" = 0 WHERE "_id" = $1::uuid"#)
+        .bind(&cluster)
+        .execute(&pool)
+        .await?;
+    let an_hour_later = object_logs(vec![("nodes", node(), again + Duration::minutes(60))]);
+    svc.ingest_typed_logs(&auth, &an_hour_later, None).await?;
+    assert_eq!(counts(&pool, &cluster).await?, [Some(1), Some(1), Some(2)]);
+    Ok(())
+}
+
 fn gauge(name: &str, unit: &str, value: NumberValue, at: DateTime<Utc>) -> OtlpMetric {
     OtlpMetric {
         name: name.to_string(),
