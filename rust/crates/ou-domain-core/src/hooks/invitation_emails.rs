@@ -7,6 +7,7 @@ use crate::invitation_email::{Invitation, InvitationMailer};
 use ou_auth::invitation_email_window::{
     InvitationEmailWindow, InvitationEmailWindowClaim, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
+use ou_auth::message_limits::write_refusal;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_model_hooks::state_changes::in_background;
@@ -215,7 +216,7 @@ impl TeamMemberHooks {
                 Ok(permit) => planned.permit = Some(permit),
                 Err(refusal) => {
                     self.take_back(planned).await;
-                    return Err(invitation_limit_refusal(refusal));
+                    return Err(write_refusal(refusal));
                 }
             }
         }
