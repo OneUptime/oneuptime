@@ -13,6 +13,7 @@ use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate};
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
+use crate::writes_with_record::WritesWithRecord;
 use crate::written_rows::WrittenRowsListener;
 use async_trait::async_trait;
 use ou_schema_ir::PgTableDescriptor;
@@ -225,6 +226,9 @@ pub struct UpdateBy {
     /// secret, is recorded as changed and never with its value. Only server code / hooks set
     /// them.
     pub audit_log_include_columns: Vec<String>,
+    /// What else changes with each row it writes, in the transaction that writes the row. Only
+    /// server code / hooks set them.
+    pub writes: Vec<Arc<dyn WritesWithRecord>>,
 }
 
 impl UpdateBy {
@@ -243,6 +247,7 @@ impl UpdateBy {
             row_write_sql: BTreeMap::new(),
             server_set_columns: PgRow::new(),
             audit_log_include_columns: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
