@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +59,8 @@ struct Server {
     sent: Mutex<Vec<Sent>>,
     kept_alive: Mutex<Vec<String>>,
     kept_alive_at: Mutex<Vec<Instant>>,
+    /// Whether it never answers that the run is still working.
+    leaves_unanswered: AtomicBool,
 }
 
 impl fmt::Debug for Server {
@@ -75,6 +78,7 @@ impl Server {
             sent: Mutex::new(Vec::new()),
             kept_alive: Mutex::new(Vec::new()),
             kept_alive_at: Mutex::new(Vec::new()),
+            leaves_unanswered: AtomicBool::new(false),
         })
     }
 
@@ -139,6 +143,9 @@ impl CodeAgentServer for Server {
     async fn keep_run_alive(&self, task_id: &str) {
         self.kept_alive.lock().push(task_id.to_string());
         self.kept_alive_at.lock().push(Instant::now());
+        if self.leaves_unanswered.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
     }
 
     async fn open_pull_request(
@@ -605,6 +612,35 @@ async fn a_command_that_runs_long_keeps_the_run_alive() -> TestResult {
         !server.kept_alive.lock().is_empty(),
         "the run was never kept alive while its command ran"
     );
+    Ok(())
+}
+
+/// A command is not held up by a server that takes its time to answer that the run still works.
+#[tokio::test]
+async fn a_command_goes_on_while_the_server_answers_that_the_run_still_works() -> TestResult {
+    let workspace = workspace(&[])?;
+    let server = Server::scripted([
+        calling(vec![call(
+            "run_command",
+            json!({ "command": "sleep 1; echo built" }),
+            "c1",
+        )]),
+        done("Done."),
+    ]);
+    server.leaves_unanswered.store(true, Ordering::Relaxed);
+    let (agent, _waits) = agent(server.clone());
+    let agent = agent.with_keep_alive_interval(Duration::from_millis(100));
+
+    let run = run(&agent, &workspace);
+    let outcome = tokio::time::timeout(Duration::from_secs(60), run).await??;
+
+    assert_eq!(outcome.summary, "Done.");
+    assert_eq!(server.kept_alive.lock().len(), 1);
+    // The model is told what the command wrote meanwhile.
+    let messages = server.sent(1).messages;
+    let is_told =
+        |message: &LlmMessage| message.role == "tool" && message.content.contains("built");
+    assert!(messages.iter().any(is_told), "{messages:?}");
     Ok(())
 }
 

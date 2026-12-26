@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::fmt;
 use std::fs;
 use std::future::Future;
@@ -730,23 +731,29 @@ impl InHouseCodeAgent {
     }
 
     /// `work`, telling the server every keep-alive interval while it is not done that the run is
-    /// still working (Node's `startAgentCommandKeepAlive`).
+    /// still working (Node's `startAgentCommandKeepAlive`). The work goes on while the server
+    /// answers, which can take a minute.
     pub(super) async fn keeping_run_alive<T>(
         &self,
         task_id: &str,
         work: impl Future<Output = T>,
     ) -> T {
-        let mut work = std::pin::pin!(work);
+        tokio::select! {
+            done = work => done,
+            never = self.telling_it_works(task_id) => match never {},
+        }
+    }
+
+    /// Tells the server every keep-alive interval, without an end, that the run is still working.
+    async fn telling_it_works(&self, task_id: &str) -> Infallible {
         let mut beats = tokio::time::interval_at(
             tokio::time::Instant::now() + self.keep_alive_interval,
             self.keep_alive_interval,
         );
         beats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                done = &mut work => return done,
-                _ = beats.tick() => self.server.keep_run_alive(task_id).await,
-            }
+            beats.tick().await;
+            self.server.keep_run_alive(task_id).await;
         }
     }
 
