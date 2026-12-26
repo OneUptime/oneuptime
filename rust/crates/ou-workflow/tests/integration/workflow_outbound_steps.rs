@@ -617,6 +617,38 @@ async fn a_message_that_slack_cannot_take_for_the_moment_is_sent_again() -> Test
     Ok(())
 }
 
+// Discord takes five messages of a webhook in two seconds, and asks to wait before the next: in an
+// alert storm none is lost.
+#[tokio::test]
+async fn a_message_to_discord_or_teams_waits_when_it_is_asked_to() -> TestResult {
+    let port_of = |run: &WorkflowLogRecord| chat_step_of(run).map(|(port, _)| port);
+    let too_many = (StatusCode::TOO_MANY_REQUESTS, Some("1"), "");
+    let gone = (StatusCode::NOT_FOUND, None, "");
+    for step in [
+        "discord-send-message-to-channel",
+        "microsoft-teams-send-message-to-channel",
+    ] {
+        let (url, tool) = Webhook::answering(&[too_many, BUSY]).await?;
+        let run = run_chat_step(step, &url).await?;
+        assert_eq!(port_of(&run).as_deref(), Some("success"), "{}", run.logs);
+        {
+            let tool = tool.lock();
+            assert_eq!(tool.taken.len(), 1, "{step}");
+            let [first, second, _] = tool.asked_at[..] else {
+                return Err(format!("{step} asked {} times", tool.asked_at.len()).into());
+            };
+            assert!(second - first >= Duration::from_secs(1), "{step}");
+        }
+
+        let (url, tool) = Webhook::answering(&[gone]).await?;
+        let run = run_chat_step(step, &url).await?;
+        assert_eq!(port_of(&run).as_deref(), Some("error"), "{}", run.logs);
+        let tool = tool.lock();
+        assert_eq!((tool.asked_at.len(), tool.taken.len()), (1, 0), "{step}");
+    }
+    Ok(())
+}
+
 // A run ends when its time is over, and what follows the step's Error output never runs then.
 #[tokio::test]
 async fn a_slack_message_is_not_sent_again_when_the_run_has_no_time_for_it() -> TestResult {
