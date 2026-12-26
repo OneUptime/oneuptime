@@ -124,6 +124,7 @@ impl Evaluator {
                     let func = self.make_function(def, &env, None);
                     JsValue::Function(func)
                 }
+                Expr::NamedFunction(def) => JsValue::Function(self.make_named_function(def, &env)),
                 Expr::Class(class_def) => {
                     let class = self
                         .eval_class(class_def, Arc::clone(&env), depth + 1)
@@ -950,7 +951,7 @@ impl Evaluator {
                     primitive => {
                         return Err(SandboxError::RuntimeError(format!(
                             "TypeError: Cannot use 'in' operator to search for '{}' in {}",
-                            left.to_js_string(),
+                            written_key(&left.to_js_string()),
                             primitive.to_js_string()
                         )));
                     }

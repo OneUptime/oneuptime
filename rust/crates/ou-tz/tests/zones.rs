@@ -333,3 +333,26 @@ fn times_past_what_the_database_covers_are_read_with_the_zone_s_rules() -> TestR
         .is_some());
     Ok(())
 }
+
+#[test]
+fn a_zone_tells_its_summer_time_and_when_its_clocks_change() -> TestResult {
+    let berlin = zone("Europe/Berlin")?;
+    let summer = at("2024-07-15T12:00:00Z")?;
+    let winter = at("2024-01-15T12:00:00Z")?;
+    assert!(summer.with_timezone(&berlin).offset().is_daylight());
+    assert!(!winter.with_timezone(&berlin).offset().is_daylight());
+    assert_eq!(
+        berlin.change_before(summer),
+        Some(at("2024-03-31T01:00:00Z")?)
+    );
+    assert_eq!(
+        berlin.change_after(summer),
+        Some(at("2024-10-27T01:00:00Z")?)
+    );
+    // India's clocks have not changed since 1945.
+    let kolkata = zone("Asia/Kolkata")?;
+    assert_eq!(kolkata.change_after(winter), None);
+    assert!(kolkata.change_before(winter).is_some());
+    assert_eq!(UTC.change_before(winter), None);
+    Ok(())
+}
