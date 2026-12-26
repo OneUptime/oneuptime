@@ -21,9 +21,10 @@ use ou_auth::router::{
     build_identity_router, managing_sso_provider_names, names_on_a_profile, CreateSessionInput,
     DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
     IdentityAppState, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
-    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    SignUpProfile, SsoManagedBy, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserLink,
+    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
+    SessionRenewal, SignUpProfile, SsoManagedBy, TotpAuthenticatorRecord, UserRecord,
+    UserSessionRecord,
 };
 use ou_auth::saml::SsoTeamMembershipOutcome;
 use ou_auth::server_sending::ServerEmailConfig;
@@ -441,6 +442,26 @@ impl IdentityStore for MinimalTraitStore {
     ) -> Result<PrivateUserRecord, AuthError> {
         self.0.upsert_private_user(user).await
     }
+    async fn keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.0
+            .keep_private_user_link(kind, user_id, link, token_hash, expires_at)
+            .await
+    }
+    async fn reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.0.reset_private_user_password(read, hash, salt).await
+    }
     async fn upgrade_private_user_password_hash(
         &self,
         kind: PrivateResourceKind,
@@ -632,12 +653,6 @@ async fn identity_store_default_trait_methods_return_safe_defaults() -> TestResu
         .create_private_session_with_sso(PrivateResourceKind::StatusPage, "sp-1", "pu-1", None)
         .await?;
     assert_eq!(ps.resource_id, "sp-1");
-    assert_eq!(
-        store
-            .revoke_all_private_sessions(PrivateResourceKind::StatusPage, "pu-1", "test")
-            .await?,
-        0
-    );
     Ok(())
 }
 

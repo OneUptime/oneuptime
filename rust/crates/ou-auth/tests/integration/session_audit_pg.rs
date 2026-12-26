@@ -3,7 +3,7 @@
 //! issues #6762 and #6790): by the identity store as it signs people in and out, and by the
 //! model hooks for a session revoked through the API, a hook or a job.
 
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::request_origin::{
     RequestDeviceInfo, RequestOrigin, SecondFactor, SessionSignIn, SignInMethod,
@@ -11,6 +11,7 @@ use ou_auth::request_origin::{
 use ou_auth::session_audit::register_session_audit_hooks;
 use ou_auth::store::{
     CreateSessionInput, IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod,
+    PrivateUserLink,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
@@ -310,10 +311,20 @@ async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &Worl
         .store
         .create_private_session(kind, &page_id, &reader_id)
         .await?;
-    world
+    let (link, in_a_day) = (
+        PrivateUserLink::ResetPassword,
+        Utc::now() + Duration::days(1),
+    );
+    let read = world
         .store
-        .revoke_all_private_sessions(kind, &reader_id, "Password changed")
+        .keep_private_user_link(kind, &reader_id, link, "the-link", in_a_day)
+        .await?
+        .ok_or("nobody to send the link to")?;
+    let reset = world
+        .store
+        .reset_private_user_password(&read, "the-password", "the-salt")
         .await?;
+    assert!(reset.is_some());
     let revoked = world.last()?;
     assert_eq!(
         (revoked.action, revoked.reason.as_deref()),
