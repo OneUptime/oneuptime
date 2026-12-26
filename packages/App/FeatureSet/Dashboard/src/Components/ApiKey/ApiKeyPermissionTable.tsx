@@ -185,8 +185,7 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
         await formRef.current.setFieldValue("labels", [], true);
       },
       title: "Permission",
-      description:
-        "Pick one or more permissions for exactly what the key needs.",
+      description: "One permission, for exactly what the key needs.",
       fieldType: FormFieldSchemaType.CustomComponent,
       required: true,
       placeholder: "Search permissions...",
@@ -252,10 +251,6 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
   const roleFormFields: Array<ModelField<ApiKeyPermission>> = [
     getRolePickerFormField<ApiKeyPermission>({
       doNotShowWhenEditing: true,
-      isMultiSelect: !isEditingRow,
-      onMultiChange: (values: Array<Permission>): void => {
-        selectedMultiPermissionsRef.current = values;
-      },
     }),
     ...granularFormFields.map(
       (field: ModelField<ApiKeyPermission>): ModelField<ApiKeyPermission> => {
@@ -329,7 +324,8 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
         modalType?: ModalType,
       ): Promise<ApiKeyPermission> => {
         const extras: Array<Permission> =
-          modalType === ModalType.Create
+          modalType === ModalType.Create &&
+          (isBlock || createPermissionType === CreatePermissionType.Granular)
             ? selectedMultiPermissionsRef.current.filter(
                 (perm: Permission): boolean => {
                   return perm !== createdItem.permission;

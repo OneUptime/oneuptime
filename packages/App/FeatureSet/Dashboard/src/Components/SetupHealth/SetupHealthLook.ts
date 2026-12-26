@@ -122,6 +122,7 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.ScheduleHasNobodyOnCall]: IconProp.Calendar,
   [SetupHealthCheck.LowBalance]: IconProp.Billing,
   [SetupHealthCheck.MonitorNotChecked]: IconProp.AltGlobe,
+  [SetupHealthCheck.MonitorConditionWithoutQuery]: IconProp.AltGlobe,
   [SetupHealthCheck.MonitorOffForLong]: IconProp.AltGlobe,
   [SetupHealthCheck.StatusPageShowsNoMonitor]: IconProp.Window,
   [SetupHealthCheck.StatusPageDomainNotVerified]: IconProp.Link,

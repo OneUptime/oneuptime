@@ -169,18 +169,30 @@ pub(crate) async fn hold_active_hours_of_monitor(
     let Err(refusal) = hold_active_hours(steps, &held) else {
         return Ok(());
     };
-    let (Some(template_id), Some(table)) = (template_id, find_table("MonitorTemplate")) else {
+    let Some(template_id) = template_id else {
         return Err(refusal);
+    };
+    let of_template = steps_of_template(service, template_id).await?;
+    let held: Vec<&Value> = stored.into_iter().chain(&of_template).collect();
+    hold_active_hours(steps, &held)
+}
+
+/// The steps a monitor template holds, to compare what one of its monitors is written with.
+pub(crate) async fn steps_of_template(
+    service: &PgService,
+    template_id: &str,
+) -> Result<Option<Value>, DbError> {
+    let Some(table) = find_table("MonitorTemplate") else {
+        return Ok(None);
     };
     let query = Map::from_iter([("_id".to_string(), json!(template_id))]);
     let select = Map::from_iter([(STEPS.to_string(), Value::Bool(true))]);
     let root = InteractionProps::root_no_hooks();
-    let found = service
+    let mut found = service
         .find_by(table, query, Some(&select), None, 0, 1, &root, false)
         .await?;
-    let of_template = found.rows.first().and_then(|template| template.get(STEPS));
-    let held: Vec<&Value> = stored.into_iter().chain(of_template).collect();
-    hold_active_hours(steps, &held)
+    let template = found.rows.first_mut();
+    Ok(template.and_then(|template| template.remove(STEPS)))
 }
 
 /// The steps a write sends; none for one that clears them.

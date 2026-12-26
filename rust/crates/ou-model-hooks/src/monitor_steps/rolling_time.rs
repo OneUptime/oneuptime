@@ -34,7 +34,7 @@ const ROLLING_TIMES: [(&str, f64); 20] = [
 ];
 
 /// Where each monitor type that has a rolling time keeps its step's settings.
-const SETTINGS_BY_TYPE: [(&str, &str); 13] = [
+pub(super) const SETTINGS_BY_TYPE: [(&str, &str); 13] = [
     ("Metrics", "metricMonitor"),
     ("Kubernetes", "kubernetesMonitor"),
     ("Docker", "dockerMonitor"),

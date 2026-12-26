@@ -1,12 +1,8 @@
 import ProductAccessMatrix from "../Permission/ProductAccessMatrix";
 import {
-  buildProductAccessLabelRefs,
-  serializeLabelIdsForUpdate,
-} from "../Permission/ProductAccessLabelSerializer";
-import {
   ProductAccessLabelRef,
   ProductAccessRow,
-  TEAM_PRODUCT_ACCESS_PRESETS,
+  STARTER_TEAM_PRESETS,
   UNIFIED_PRODUCT_ACCESS_PERMISSION_VALUES,
 } from "../Permission/UnifiedProductAccess";
 import { TeamProductLevel } from "./TeamProductLevels";
@@ -155,13 +151,11 @@ const TeamProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
-      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       const row: TeamPermission = new TeamPermission();
       row.teamId = new ObjectID(teamIdStr);
@@ -184,19 +178,14 @@ const TeamProductAccess: FunctionComponent<ComponentProps> = (
       });
       const id: string =
         (response.data as TeamPermission | undefined)?.id?.toString() || "";
-      const labelIds: Array<string> =
-        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: id,
         permission: data.permission,
         isBlockPermission: false,
         scope: data.scope,
-        labelIds: labelIds,
-        labels:
-          data.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(labelIds, data.labels)
-            : [],
+        labelIds:
+          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
         isFromCustomRole: false,
       };
     },
@@ -208,14 +197,12 @@ const TeamProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       id: string;
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
-      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       await ModelAPI.updateById<TeamPermission>({
         modelType: TeamPermission,
@@ -224,23 +211,20 @@ const TeamProductAccess: FunctionComponent<ComponentProps> = (
           scope: data.scope,
           labels:
             data.scope === PermissionScope.Labels
-              ? serializeLabelIdsForUpdate(data.labelIds)
+              ? data.labelIds.map((id: string): { _id: string } => {
+                  return { _id: id };
+                })
               : [],
         },
       });
-      const labelIds: Array<string> =
-        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: data.id,
         permission: data.permission,
         isBlockPermission: false,
         scope: data.scope,
-        labelIds: labelIds,
-        labels:
-          data.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(labelIds, data.labels)
-            : [],
+        labelIds:
+          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
         isFromCustomRole: false,
       };
     },
@@ -283,7 +267,7 @@ const TeamProductAccess: FunctionComponent<ComponentProps> = (
       lockReason={lockReason}
       refreshToggle={props.refreshToggle}
       onLevelChange={props.onLevelChange}
-      presets={TEAM_PRODUCT_ACCESS_PRESETS}
+      presets={STARTER_TEAM_PRESETS}
     />
   );
 };

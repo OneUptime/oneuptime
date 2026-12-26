@@ -1,5 +1,6 @@
 use super::*;
 use crate::history::OverTimeType;
+use ou_model_hooks::monitor_steps::metric_names::{unknown_query, UnknownQuery};
 use serde_json::json;
 
 pub(crate) mod compared;
@@ -286,9 +287,8 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
     let is_wanted = |variable: Option<&Value>| {
         let variable = variable.and_then(Value::as_str);
         variable.zip(wanted).is_some_and(|(variable, wanted)| {
-            variable
-                .trim_start_matches('$')
-                .eq_ignore_ascii_case(wanted)
+            let variable = variable.trim().trim_start_matches('$');
+            variable.eq_ignore_ascii_case(wanted)
         })
     };
     let place_in = |configs: &[Value]| {
@@ -344,6 +344,15 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
     }
 }
 
+/// What a condition names, when the check has no query or formula of that name. It is judged by
+/// the first one then.
+pub(crate) fn unknown_query_of(
+    check: &Value,
+    condition: &Map<String, Value>,
+) -> Option<UnknownQuery> {
+    unknown_query(check.get("metricViewConfig")?, condition)
+}
+
 /// The place of the query an anomaly condition is about: the first one's when it names none of
 /// the step's, and none when it is about a formula, which has no history of its own.
 pub(crate) fn query_of_condition(check: &Value, condition: &Map<String, Value>) -> Option<usize> {
@@ -362,20 +371,24 @@ pub(crate) struct ComparedResult {
     pub(crate) metric_name: Option<String>,
 }
 
-/// What the first condition on a metric that names a query or formula compares.
-pub(crate) fn compared_result(
+/// What a criteria compares: the query or formula that its first condition on a metric names, and
+/// the first query when that is gone or none of them names one.
+pub(crate) fn compared_result<'a>(
     check: &Value,
-    criteria: &Map<String, Value>,
+    criteria: &'a Map<String, Value>,
 ) -> Option<ComparedResult> {
-    let conditions = criteria.get("filters").and_then(Value::as_array);
-    let conditions = conditions
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object);
-    let alias = conditions
-        .filter(|condition| text_of(condition, "checkOn") == extra_check_on::METRIC_VALUE)
-        .find_map(|condition| option_text(condition.get("metricMonitorOptions"), "metricAlias"))?;
-    let meta = resolve_metric_alias_meta(check, Some(alias));
+    let conditions = criteria.get("filters").and_then(Value::as_array)?;
+    let on_metrics = || {
+        let conditions = conditions.iter().filter_map(Value::as_object);
+        conditions.filter(|one| text_of(one, "checkOn") == extra_check_on::METRIC_VALUE)
+    };
+    let name_in = |condition: &'a Map<String, Value>| {
+        option_text(condition.get("metricMonitorOptions"), "metricAlias")
+    };
+    let naming = on_metrics().find(|condition| name_in(condition).is_some());
+    let condition = naming.or_else(|| on_metrics().next())?;
+    let is_known = unknown_query_of(check, condition).is_none();
+    let meta = resolve_metric_alias_meta(check, name_in(condition).filter(|_| is_known));
     let index = meta.index;
     Some(ComparedResult {
         index,
@@ -695,10 +708,10 @@ impl MetricReadings {
         let unit = option_text(options, "thresholdUnit").or(meta.unit());
         let points = extract_metric_timestamped_points(response, meta.index);
         let first = response.pointer("/metricViewConfig/queryConfigs/0/metricAliasData");
+        let judged_by = unknown_query_of(response, filter).map(|query| query.judged_by);
+        let named = || alias.or_else(|| option_text(first, "metricVariable"));
         Self {
-            variable: alias
-                .or_else(|| option_text(first, "metricVariable"))
-                .map(str::to_string),
+            variable: judged_by.or_else(|| named().map(str::to_string)),
             values: points
                 .into_iter()
                 .map(|(_, value)| convert_metric_unit(value, meta.unit(), unit))

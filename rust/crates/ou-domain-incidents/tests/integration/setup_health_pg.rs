@@ -603,6 +603,65 @@ async fn a_monitors_chain_is_checked_with_the_owners_its_rules_inherit_from_its_
     Ok(())
 }
 
+/// The query of a criteria was deleted while the criteria still compared it (#20119).
+#[tokio::test]
+async fn a_monitor_that_compares_a_query_it_does_not_have_is_worth_fixing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let (status, monitor) = (Uuid::new_v4(), Uuid::new_v4());
+    exec(
+        &project.pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#22c55e', 1, TRUE, NOW(), NOW(), 1)"#,
+        &[status, project.id],
+    )
+    .await?;
+    let criteria = json!({ "_type": "MonitorCriteriaInstance", "value": {
+        "id": "slow", "name": "Too slow", "filters": [{
+            "checkOn": "Metric Value", "filterType": "Greater Than", "value": 5,
+            "metricMonitorOptions": { "metricAlias": "b" },
+        }],
+    } });
+    let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{
+        "_type": "MonitorStep", "value": {
+            "id": "step-1",
+            "metricMonitor": { "metricViewConfig": {
+                "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }],
+                "formulaConfigs": [],
+            } },
+            "monitorCriteria": { "_type": "MonitorCriteria", "value": {
+                "monitorCriteriaInstanceArray": [criteria],
+            } },
+        },
+    }] } });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "monitorSteps", "currentMonitorStatusId", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Checkout', 'checkout', 'Metrics', $3, $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(monitor)
+    .bind(project.id)
+    .bind(steps)
+    .bind(status)
+    .execute(&project.pool)
+    .await?;
+
+    let page = format!("/setup-health/record?kind=Monitor&id={monitor}");
+    let (code, page) = project.get(&page).await?;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    let mut findings = page["findings"].as_array().into_iter().flatten();
+    let found = findings
+        .find(|finding| finding["check"] == "monitor_condition_without_query")
+        .ok_or_else(|| format!("nothing is said of the query: {page}"))?;
+    let expected = json!([
+        "worth_fixing",
+        "MonitorCriteria",
+        "Checkout has no query or formula \"b\", which its criteria \"Too slow\" compares. It is judged by \"a\" instead.",
+    ]);
+    let shown = json!([found["level"], found["fix"], found["sentence"]]);
+    assert_eq!(shown, expected);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_private_incidents_breaks_and_owners_are_said_only_to_whoever_may_read_it() -> TestResult
 {

@@ -128,7 +128,7 @@ describe("what each Add dialog is called", () => {
 describe("the help under a single permission's picker", () => {
   test("says what it is for in the Dashboard's words, not the API's", () => {
     expect(SINGLE_PERMISSION_FIELD_DESCRIPTION).toBe(
-      "Pick one or more permissions for exactly what the role needs.",
+      "A single permission, for exactly what the role needs.",
     );
 
     // No permission's code name ("IncidentMember"), as the API's had.

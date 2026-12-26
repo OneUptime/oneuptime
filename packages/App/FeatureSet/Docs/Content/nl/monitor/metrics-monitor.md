@@ -67,7 +67,7 @@ Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zij
 | **Filteren op attributen** (onder **Filters en groepering**) | Alleen reeksen waarvan de attributen aan deze voorwaarden voldoen. | Geen filter |
 | **Groeperen op** (onder **Filters en groepering**) | Eén reeks per unieke waarde van deze attributen (zie [Waarschuwingen per reeks](#waarschuwingen-per-reeks-group-by)). | Eén reeks |
 
-Elke query en formule krijgt een variabele (`a`, `b`, `c` enzovoort), in de volgorde waarin u ze toevoegt.
+Elke query en formule krijgt een variabele (`a`, `b`, `c` enzovoort), in de volgorde waarin u ze toevoegt. Een criterium noemt de query of formule die het vergelijkt bij deze variabele, en wordt niet opgeslagen als de monitor er geen met die naam heeft. Een monitor die is opgeslagen voordat OneUptime dit controleerde, kan nog zo'n criterium hebben: het wordt in plaats daarvan beoordeeld met de eerste query, en de pagina van de monitor en het logboek van de controles zeggen dat totdat u een andere kiest.
 
 ### Formules
 

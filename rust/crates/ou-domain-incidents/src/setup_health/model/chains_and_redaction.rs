@@ -487,7 +487,7 @@ pub fn has_private_event(facts: &Facts) -> bool {
 
 /// Every rule's findings, in the order Node's `SETUP_HEALTH_RULES` runs them.
 pub(super) fn rule_findings(facts: &Facts) -> Vec<Finding> {
-    let rules: [fn(&Facts) -> Vec<Finding>; 23] = [
+    let rules: [fn(&Facts) -> Vec<Finding>; 24] = [
         chains_findings,
         responder_findings,
         responder_phone_findings,
@@ -498,6 +498,7 @@ pub(super) fn rule_findings(facts: &Facts) -> Vec<Finding> {
         schedule_findings,
         low_balance_findings,
         monitor_not_checked_findings,
+        monitor_condition_without_query_findings,
         monitor_off_for_long_findings,
         status_page_findings,
         |facts| domain_not_verified_findings(facts, &facts.status_page_domains),

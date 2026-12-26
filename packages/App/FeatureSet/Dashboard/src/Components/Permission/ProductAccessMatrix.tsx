@@ -1,19 +1,14 @@
-import { buildProductAccessLabelRefs } from "./ProductAccessLabelSerializer";
 import {
   AppliedUnifiedChange,
   applyUnifiedChange,
-  BulkUnifiedPlanResult,
   getUnifiedApplicableScopes,
   getUnifiedEntriesShownFirst,
   getUnifiedProductAccessEntries,
-  getUnifiedProductLevelOfPermission,
   getUnifiedProductNotes,
   getUnifiedProductsChangedBetween,
   groupUnifiedEntriesAsTheMenuDoes,
   isUnifiedNoChange,
   ManagedAccessRow,
-  OPERATIONAL_PRODUCT_KEYS,
-  planBulkUnifiedProductAccessChanges,
   planUnifiedProductAccessChange,
   ProductAccessLabelRef,
   ProductAccessRow,
@@ -99,8 +94,6 @@ export const SCOPE_SHORT_TITLES: Readonly<Record<PermissionScope, string>> = {
   [PermissionScope.Labels]: "Specific labels",
 };
 
-export const BULK_CLEAR_LEVEL_VALUE: string = "__clear__";
-
 export interface ProductAccessMatrixProps {
   title?: string | undefined;
   description: string;
@@ -110,14 +103,12 @@ export interface ProductAccessMatrixProps {
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow>;
   updateRow: (data: {
     id: string;
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow>;
   deleteRow: (id: string) => Promise<void>;
   supportsOwnedScope: boolean;
@@ -157,23 +148,18 @@ interface MatrixRowProps {
   menuItem: MoreMenuItem | undefined;
   supportsOwnedScope: boolean;
   isLocked: boolean;
-  isBulkMode: boolean;
-  isSelected: boolean;
-  onToggleSelected: (productKey: UnifiedProductKey) => void;
   projectLabels: Array<ProductAccessLabelRef>;
   onNeedLabels: () => void;
   createRow: (data: {
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow>;
   updateRow: (data: {
     id: string;
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow>;
   deleteRow: (id: string) => Promise<void>;
   onApplied: (applied: AppliedUnifiedChange) => void;
@@ -208,30 +194,6 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
     null,
   );
 
-  // Combine lazily loaded project labels with any labels already attached to this row.
-  const allKnownLabels: Array<ProductAccessLabelRef> =
-    useMemo((): Array<ProductAccessLabelRef> => {
-      const byId: Map<string, ProductAccessLabelRef> = new Map();
-
-      for (const label of props.entry.labels) {
-        if (label.id) {
-          byId.set(label.id, label);
-        }
-      }
-
-      for (const label of props.projectLabels) {
-        if (label.id) {
-          byId.set(label.id, label);
-        }
-      }
-
-      return Array.from(byId.values());
-    }, [props.entry.labels, props.projectLabels]);
-
-  const allKnownLabelsRef: MutableRefObject<Array<ProductAccessLabelRef>> =
-    useRef<Array<ProductAccessLabelRef>>(allKnownLabels);
-  allKnownLabelsRef.current = allKnownLabels;
-
   const setting: SaveOnChange<UnifiedProductAccessSelection> =
     useSaveOnChange<UnifiedProductAccessSelection>({
       initialValue: initialSelection,
@@ -259,17 +221,9 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
 
         // Create the new row before deleting old rows so partial failures never reduce access.
         if (change.create) {
-          const createLabels: Array<ProductAccessLabelRef> =
-            change.create.scope === PermissionScope.Labels
-              ? buildProductAccessLabelRefs(
-                  change.create.labelIds,
-                  allKnownLabelsRef.current,
-                )
-              : [];
-          const created: ProductAccessRow = await props.createRow({
-            ...change.create,
-            labels: createLabels,
-          });
+          const created: ProductAccessRow = await props.createRow(
+            change.create,
+          );
 
           rowsRef.current = [
             ...rowsRef.current,
@@ -284,17 +238,9 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
         }
 
         if (change.update) {
-          const updateLabels: Array<ProductAccessLabelRef> =
-            change.update.scope === PermissionScope.Labels
-              ? buildProductAccessLabelRefs(
-                  change.update.labelIds,
-                  allKnownLabelsRef.current,
-                )
-              : [];
-          const updated: ProductAccessRow = await props.updateRow({
-            ...change.update,
-            labels: updateLabels,
-          });
+          const updated: ProductAccessRow = await props.updateRow(
+            change.update,
+          );
 
           rowsRef.current = rowsRef.current.map(
             (row: ManagedAccessRow): ManagedAccessRow => {
@@ -385,6 +331,26 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
         };
       });
     }, [applicableScopes]);
+
+  // Combine lazily loaded project labels with any labels already attached to this row.
+  const allKnownLabels: Array<ProductAccessLabelRef> =
+    useMemo((): Array<ProductAccessLabelRef> => {
+      const byId: Map<string, ProductAccessLabelRef> = new Map();
+
+      for (const label of props.entry.labels) {
+        if (label.id) {
+          byId.set(label.id, label);
+        }
+      }
+
+      for (const label of props.projectLabels) {
+        if (label.id) {
+          byId.set(label.id, label);
+        }
+      }
+
+      return Array.from(byId.values());
+    }, [props.entry.labels, props.projectLabels]);
 
   const labelDropdownOptions: Array<DropdownOption> =
     useMemo((): Array<DropdownOption> => {
@@ -487,24 +453,6 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
       data-testid={rowTestId}
     >
       <div className="flex min-w-0 flex-1 items-start gap-3">
-        {props.isBulkMode && !props.isLocked ? (
-          <div className="flex h-8 flex-none items-center">
-            <input
-              type="checkbox"
-              checked={props.isSelected}
-              onChange={() => {
-                props.onToggleSelected(props.entry.product.key);
-              }}
-              aria-label={translator.translateTemplate("Select {{name}}", {
-                name: title,
-              })}
-              data-testid={`${rowTestId}-select`}
-              className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-            />
-          </div>
-        ) : (
-          <></>
-        )}
         <div className="flex h-8 w-8 flex-none items-center justify-center rounded-md bg-gray-100">
           <Icon
             icon={props.menuItem?.icon || props.entry.product.icon}
@@ -794,18 +742,6 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
   >([]);
   const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string>("");
-  const [isBulkMode, setIsBulkMode] = useState<boolean>(false);
-  const [selectedProductKeys, setSelectedProductKeys] = useState<
-    Set<UnifiedProductKey>
-  >(new Set<UnifiedProductKey>());
-  const [bulkLevel, setBulkLevel] = useState<string>(ProductLevel.Member);
-  const [bulkScope, setBulkScope] = useState<PermissionScope>(
-    PermissionScope.All,
-  );
-  const [bulkLabelIds, setBulkLabelIds] = useState<Array<string>>([]);
-  const [isApplyingBulk, setIsApplyingBulk] = useState<boolean>(false);
-  const [bulkError, setBulkError] = useState<string>("");
-  const [bulkSkippedCount, setBulkSkippedCount] = useState<number>(0);
 
   const hasRequestedLabelsRef: MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -915,63 +851,6 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
     return held;
   }, [rows]);
 
-  const executeUnifiedChange: (
-    change: UnifiedProductAccessChange,
-    labelRefs: Array<ProductAccessLabelRef>,
-  ) => Promise<void> = async (
-    change: UnifiedProductAccessChange,
-    labelRefs: Array<ProductAccessLabelRef>,
-  ): Promise<void> => {
-    if (change.create) {
-      const created: ProductAccessRow = await props.createRow({
-        ...change.create,
-        labels:
-          change.create.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(change.create.labelIds, labelRefs)
-            : [],
-      });
-
-      onApplied({ created: created, deletedIds: [] });
-    }
-
-    if (change.update) {
-      const updated: ProductAccessRow = await props.updateRow({
-        ...change.update,
-        labels:
-          change.update.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(change.update.labelIds, labelRefs)
-            : [],
-      });
-
-      onApplied({ created: null, updated: updated, deletedIds: [] });
-    }
-
-    for (const id of change.delete) {
-      await props.deleteRow(id);
-      onApplied({ created: null, deletedIds: [id] });
-    }
-  };
-
-  const bumpGenerationsForKeys: (
-    keys: ReadonlyArray<UnifiedProductKey>,
-  ) => void = (keys: ReadonlyArray<UnifiedProductKey>): void => {
-    if (keys.length === 0) {
-      return;
-    }
-
-    setGenerations(
-      (current: Record<string, number>): Record<string, number> => {
-        const next: Record<string, number> = { ...current };
-
-        for (const key of keys) {
-          next[key] = (next[key] || 0) + 1;
-        }
-
-        return next;
-      },
-    );
-  };
-
   const handleApplyPreset: (
     preset: StarterTeamPreset,
   ) => Promise<void> = async (preset: StarterTeamPreset): Promise<void> => {
@@ -984,65 +863,30 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
           return !heldWholeProjectPermissions.has(permission);
         },
       );
-      const currentEntries: Array<UnifiedProductAccessEntry> =
-        getUnifiedProductAccessEntries(rowsRef.current || []);
-      const entryByKey: Map<UnifiedProductKey, UnifiedProductAccessEntry> =
-        new Map();
-
-      for (const entry of currentEntries) {
-        entryByKey.set(entry.product.key, entry);
-      }
-
-      const touchedKeys: Array<UnifiedProductKey> = [];
 
       for (const permission of missing) {
-        const productMatch: {
-          product: { key: UnifiedProductKey };
-          level: ProductLevel;
-        } | null = getUnifiedProductLevelOfPermission(permission);
-
-        if (productMatch) {
-          const entry: UnifiedProductAccessEntry | undefined = entryByKey.get(
-            productMatch.product.key,
-          );
-
-          if (entry && entry.replacedRows.length > 0) {
-            const change: UnifiedProductAccessChange =
-              planUnifiedProductAccessChange(entry, {
-                level: productMatch.level,
-                scope: PermissionScope.All,
-                labelIds: [],
-              });
-
-            if (!isUnifiedNoChange(change)) {
-              await executeUnifiedChange(change, []);
-              touchedKeys.push(productMatch.product.key);
-            }
-
-            continue;
-          }
-
-          touchedKeys.push(productMatch.product.key);
-        }
-
         const created: ProductAccessRow = await props.createRow({
           permission: permission,
           scope: PermissionScope.All,
           labelIds: [],
-          labels: [],
         });
 
         onApplied({ created: created, deletedIds: [] });
       }
 
-      bumpGenerationsForKeys(
-        touchedKeys.length > 0
-          ? touchedKeys
-          : getUnifiedProductAccessEntries(rowsRef.current || []).map(
-              (entry: UnifiedProductAccessEntry): UnifiedProductKey => {
-                return entry.product.key;
-              },
-            ),
+      // Refresh affected product rows so dropdowns immediately reflect applied roles.
+      setGenerations(
+        (current: Record<string, number>): Record<string, number> => {
+          const next: Record<string, number> = { ...current };
+
+          for (const entry of getUnifiedProductAccessEntries(
+            rowsRef.current || [],
+          )) {
+            next[entry.product.key] = (next[entry.product.key] || 0) + 1;
+          }
+
+          return next;
+        },
       );
 
       props.onLevelChange?.();
@@ -1050,74 +894,6 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
       setPresetError(API.getFriendlyMessage(error as Exception));
     } finally {
       setApplyingPresetId(null);
-    }
-  };
-
-  const toggleProductSelected: (key: UnifiedProductKey) => void = (
-    key: UnifiedProductKey,
-  ): void => {
-    setSelectedProductKeys(
-      (current: Set<UnifiedProductKey>): Set<UnifiedProductKey> => {
-        const next: Set<UnifiedProductKey> = new Set(current);
-
-        if (next.has(key)) {
-          next.delete(key);
-        } else {
-          next.add(key);
-        }
-
-        return next;
-      },
-    );
-  };
-
-  const handleApplyBulk: () => Promise<void> = async (): Promise<void> => {
-    if (selectedProductKeys.size === 0) {
-      return;
-    }
-
-    setIsApplyingBulk(true);
-    setBulkError("");
-    setBulkSkippedCount(0);
-
-    try {
-      const targetLevel: ProductLevel | null =
-        bulkLevel === BULK_CLEAR_LEVEL_VALUE
-          ? null
-          : (bulkLevel as ProductLevel);
-      const currentEntries: Array<UnifiedProductAccessEntry> =
-        getUnifiedProductAccessEntries(rowsRef.current || []);
-      const plan: BulkUnifiedPlanResult = planBulkUnifiedProductAccessChanges({
-        entries: currentEntries,
-        selectedProductKeys: selectedProductKeys,
-        targetLevel: targetLevel,
-        targetScope: bulkScope,
-        targetLabelIds: bulkLabelIds,
-        supportsOwnedScope: props.supportsOwnedScope,
-        mayGive: (permission: Permission): boolean => {
-          return GrantablePermission.canCurrentUserGrant(permission);
-        },
-      });
-
-      const resolvedLabels: Array<ProductAccessLabelRef> =
-        bulkScope === PermissionScope.Labels
-          ? buildProductAccessLabelRefs(bulkLabelIds, projectLabels)
-          : [];
-      const touchedKeys: Array<UnifiedProductKey> = [];
-
-      for (const action of plan.actions) {
-        await executeUnifiedChange(action.change, resolvedLabels);
-        touchedKeys.push(action.productKey);
-      }
-
-      bumpGenerationsForKeys(touchedKeys);
-      setBulkSkippedCount(plan.skippedUngrantable.length);
-      setSelectedProductKeys(new Set<UnifiedProductKey>());
-      props.onLevelChange?.();
-    } catch (error: unknown) {
-      setBulkError(API.getFriendlyMessage(error as Exception));
-    } finally {
-      setIsApplyingBulk(false);
     }
   };
 
@@ -1303,335 +1079,6 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
     );
   };
 
-  const bulkLevelOptions: Array<DropdownOption> =
-    useMemo((): Array<DropdownOption> => {
-      return [
-        {
-          value: ProductLevel.Viewer,
-          label: LEVEL_TITLES[ProductLevel.Viewer],
-        },
-        {
-          value: ProductLevel.Member,
-          label: LEVEL_TITLES[ProductLevel.Member],
-        },
-        {
-          value: ProductLevel.Admin,
-          label: LEVEL_TITLES[ProductLevel.Admin],
-        },
-        {
-          value: BULK_CLEAR_LEVEL_VALUE,
-          label: NO_ACCESS_TEXT,
-        },
-      ];
-    }, []);
-
-  const bulkScopeOptions: Array<DropdownOption> =
-    useMemo((): Array<DropdownOption> => {
-      const scopes: Array<PermissionScope> = props.supportsOwnedScope
-        ? [PermissionScope.All, PermissionScope.Owned, PermissionScope.Labels]
-        : [PermissionScope.All, PermissionScope.Labels];
-
-      return scopes.map((scope: PermissionScope): DropdownOption => {
-        return {
-          value: scope,
-          label: SCOPE_SHORT_TITLES[scope],
-        };
-      });
-    }, [props.supportsOwnedScope]);
-
-  const bulkLabelOptions: Array<DropdownOption> =
-    useMemo((): Array<DropdownOption> => {
-      return projectLabels.map(
-        (label: ProductAccessLabelRef): DropdownOption => {
-          return {
-            value: label.id,
-            label: label.name || label.id,
-            isUserContent: true,
-            ...(label.color ? { color: new Color(label.color) } : {}),
-          };
-        },
-      );
-    }, [projectLabels]);
-
-  const selectedBulkLabelOptions: Array<DropdownOption> = bulkLabelIds.map(
-    (id: string): DropdownOption => {
-      const existing: DropdownOption | undefined = bulkLabelOptions.find(
-        (option: DropdownOption): boolean => {
-          return option.value === id;
-        },
-      );
-
-      if (existing) {
-        return existing;
-      }
-
-      return {
-        value: id,
-        label: id,
-        isUserContent: true,
-      };
-    },
-  );
-
-  const isBulkClear: boolean = bulkLevel === BULK_CLEAR_LEVEL_VALUE;
-  const bulkNeedsLabels: boolean =
-    !isBulkClear &&
-    bulkScope === PermissionScope.Labels &&
-    bulkLabelIds.length === 0;
-
-  const getBulkBar: () => ReactElement = (): ReactElement => {
-    if (!isBulkMode || props.isLocked) {
-      return <></>;
-    }
-
-    const visibleKeys: Array<UnifiedProductKey> = groups.flatMap(
-      (group: UnifiedProductGroup<MoreMenuItem>): Array<UnifiedProductKey> => {
-        return group.rows.map(
-          (row: UnifiedProductRow<MoreMenuItem>): UnifiedProductKey => {
-            return row.entry.product.key;
-          },
-        );
-      },
-    );
-
-    return (
-      <div
-        className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
-        data-testid={`${props.testIdPrefix}-bulk-bar`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className="text-xs font-medium text-gray-900"
-              data-testid={`${props.testIdPrefix}-bulk-count`}
-            >
-              {translator.translatePlural(
-                {
-                  one: "{{count}} product selected",
-                  other: "{{count}} products selected",
-                },
-                selectedProductKeys.size,
-              )}
-            </span>
-            <Button
-              title="Operational products"
-              buttonSize={ButtonSize.Small}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              dataTestId={`${props.testIdPrefix}-bulk-select-operational`}
-              onClick={() => {
-                setIsShowingAll(true);
-                setSelectedProductKeys(
-                  new Set<UnifiedProductKey>(OPERATIONAL_PRODUCT_KEYS),
-                );
-              }}
-            />
-            <Button
-              title="All visible"
-              buttonSize={ButtonSize.Small}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              dataTestId={`${props.testIdPrefix}-bulk-select-visible`}
-              onClick={() => {
-                setSelectedProductKeys(new Set<UnifiedProductKey>(visibleKeys));
-              }}
-            />
-            {selectedProductKeys.size > 0 ? (
-              <Button
-                title="Clear selection"
-                buttonSize={ButtonSize.Small}
-                buttonStyle={ButtonStyleType.SECONDARY_LINK}
-                dataTestId={`${props.testIdPrefix}-bulk-clear-selection`}
-                onClick={() => {
-                  setSelectedProductKeys(new Set<UnifiedProductKey>());
-                }}
-              />
-            ) : (
-              <></>
-            )}
-          </div>
-          <Button
-            title="Done"
-            buttonSize={ButtonSize.Small}
-            buttonStyle={ButtonStyleType.OUTLINE}
-            dataTestId={`${props.testIdPrefix}-bulk-done`}
-            onClick={() => {
-              setIsBulkMode(false);
-              setSelectedProductKeys(new Set<UnifiedProductKey>());
-              setBulkError("");
-              setBulkSkippedCount(0);
-            }}
-          />
-        </div>
-
-        <div className="flex flex-wrap items-end gap-2">
-          <div
-            className="w-full sm:w-44"
-            data-testid={`${props.testIdPrefix}-bulk-level`}
-          >
-            <label className="mb-1 block text-xs font-medium text-gray-700">
-              {translator.translateText("Level")}
-            </label>
-            <Dropdown
-              options={bulkLevelOptions}
-              value={bulkLevelOptions.find(
-                (option: DropdownOption): boolean => {
-                  return option.value === bulkLevel;
-                },
-              )}
-              isClearable={false}
-              ariaLabel="Level"
-              className="relative w-full overflow-visible rounded-md"
-              onChange={(
-                value: DropdownValue | Array<DropdownValue> | null,
-              ) => {
-                if (Array.isArray(value) || !value) {
-                  return;
-                }
-
-                setBulkLevel(String(value));
-              }}
-            />
-          </div>
-
-          {!isBulkClear ? (
-            <div
-              className="w-full sm:w-44"
-              data-testid={`${props.testIdPrefix}-bulk-scope`}
-            >
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                {translator.translateText("Scope")}
-              </label>
-              <Dropdown
-                options={bulkScopeOptions}
-                value={bulkScopeOptions.find(
-                  (option: DropdownOption): boolean => {
-                    return option.value === bulkScope;
-                  },
-                )}
-                isClearable={false}
-                ariaLabel="Scope"
-                className="relative w-full overflow-visible rounded-md"
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  if (Array.isArray(value) || !value) {
-                    return;
-                  }
-
-                  const nextScope: PermissionScope = value as PermissionScope;
-                  setBulkScope(nextScope);
-
-                  if (nextScope === PermissionScope.Labels) {
-                    ensureLabelsLoaded();
-                  } else {
-                    setBulkLabelIds([]);
-                  }
-                }}
-              />
-            </div>
-          ) : (
-            <></>
-          )}
-
-          {!isBulkClear && bulkScope === PermissionScope.Labels ? (
-            <div
-              className="w-full sm:w-72"
-              data-testid={`${props.testIdPrefix}-bulk-labels`}
-            >
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                {translator.translateText("Labels")}
-              </label>
-              <Dropdown
-                options={bulkLabelOptions}
-                value={selectedBulkLabelOptions}
-                isMultiSelect={true}
-                isClearable={true}
-                placeholder="Select labels"
-                ariaLabel="Labels"
-                onFocus={ensureLabelsLoaded}
-                className="relative w-full overflow-visible rounded-md"
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  const nextLabelIds: Array<string> = Array.isArray(value)
-                    ? value.map((item: DropdownValue): string => {
-                        return String(item);
-                      })
-                    : value
-                      ? [String(value)]
-                      : [];
-
-                  setBulkLabelIds(nextLabelIds);
-                }}
-              />
-            </div>
-          ) : (
-            <></>
-          )}
-
-          <div className="flex-none">
-            <Button
-              title="Apply"
-              buttonSize={ButtonSize.Small}
-              buttonStyle={ButtonStyleType.PRIMARY}
-              isLoading={isApplyingBulk}
-              disabled={
-                selectedProductKeys.size === 0 ||
-                isApplyingBulk ||
-                bulkNeedsLabels
-              }
-              dataTestId={`${props.testIdPrefix}-bulk-apply`}
-              onClick={() => {
-                void handleApplyBulk();
-              }}
-            />
-          </div>
-        </div>
-
-        {bulkNeedsLabels ? (
-          <p
-            className="text-xs text-amber-700"
-            data-testid={`${props.testIdPrefix}-bulk-labels-hint`}
-          >
-            {translator.translateText(
-              "Pick at least one label to apply this scope.",
-            )}
-          </p>
-        ) : (
-          <></>
-        )}
-
-        {bulkSkippedCount > 0 ? (
-          <p
-            className="text-xs text-amber-700"
-            data-testid={`${props.testIdPrefix}-bulk-skipped`}
-          >
-            {translator.translatePlural(
-              {
-                one: "Skipped {{count}} product you cannot grant.",
-                other: "Skipped {{count}} products you cannot grant.",
-              },
-              bulkSkippedCount,
-            )}
-          </p>
-        ) : (
-          <></>
-        )}
-
-        {bulkError ? (
-          <p
-            className="text-sm text-red-600"
-            role="alert"
-            data-testid={`${props.testIdPrefix}-bulk-error`}
-          >
-            <ErrorInSentence message={bulkError} showWhereToLook={true} />
-          </p>
-        ) : (
-          <></>
-        )}
-      </div>
-    );
-  };
-
   const getContent: () => ReactElement = (): ReactElement => {
     if (loadError) {
       return <ErrorMessage message={loadError} onRefreshClick={loadOrSay} />;
@@ -1656,37 +1103,17 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
 
         {getPresetsSection()}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="w-full max-w-sm">
-            <Input
-              placeholder="Filter products..."
-              isSearchOrFilter={true}
-              value={searchQuery}
-              onChange={(value: string): void => {
-                setSearchQuery(value);
-              }}
-              dataTestId={`${props.testIdPrefix}-search`}
-            />
-          </div>
-          {!props.isLocked && !isBulkMode ? (
-            <Button
-              title="Bulk edit"
-              icon={IconProp.CheckCircle}
-              buttonSize={ButtonSize.Small}
-              buttonStyle={ButtonStyleType.OUTLINE}
-              dataTestId={`${props.testIdPrefix}-bulk-toggle`}
-              onClick={() => {
-                setIsBulkMode(true);
-                setBulkError("");
-                setBulkSkippedCount(0);
-              }}
-            />
-          ) : (
-            <></>
-          )}
+        <div className="max-w-sm">
+          <Input
+            placeholder="Filter products..."
+            isSearchOrFilter={true}
+            value={searchQuery}
+            onChange={(value: string): void => {
+              setSearchQuery(value);
+            }}
+            dataTestId={`${props.testIdPrefix}-search`}
+          />
         </div>
-
-        {getBulkBar()}
 
         {groups.length === 0 ? (
           <p className="py-4 text-sm text-gray-500">
@@ -1698,64 +1125,13 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
               const category: string = group.isCategoryTranslated
                 ? group.category
                 : translator.translateText(group.category) || group.category;
-              const categoryKeys: Array<UnifiedProductKey> = group.rows.map(
-                (row: UnifiedProductRow<MoreMenuItem>): UnifiedProductKey => {
-                  return row.entry.product.key;
-                },
-              );
-              const allCategorySelected: boolean =
-                categoryKeys.length > 0 &&
-                categoryKeys.every((key: UnifiedProductKey): boolean => {
-                  return selectedProductKeys.has(key);
-                });
 
               return (
                 <section key={group.category || "other"}>
-                  {category || (isBulkMode && !props.isLocked) ? (
-                    <div className="flex items-center justify-between gap-2">
-                      {category ? (
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                          {category}
-                        </h3>
-                      ) : (
-                        <span />
-                      )}
-                      {isBulkMode && !props.isLocked ? (
-                        <Button
-                          title={
-                            allCategorySelected
-                              ? "Deselect category"
-                              : "Select category"
-                          }
-                          buttonSize={ButtonSize.Small}
-                          buttonStyle={ButtonStyleType.SECONDARY_LINK}
-                          dataTestId={`${props.testIdPrefix}-bulk-category-${group.category || "other"}`}
-                          onClick={() => {
-                            setSelectedProductKeys(
-                              (
-                                current: Set<UnifiedProductKey>,
-                              ): Set<UnifiedProductKey> => {
-                                const next: Set<UnifiedProductKey> = new Set(
-                                  current,
-                                );
-
-                                for (const key of categoryKeys) {
-                                  if (allCategorySelected) {
-                                    next.delete(key);
-                                  } else {
-                                    next.add(key);
-                                  }
-                                }
-
-                                return next;
-                              },
-                            );
-                          }}
-                        />
-                      ) : (
-                        <></>
-                      )}
-                    </div>
+                  {category ? (
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                      {category}
+                    </h3>
                   ) : (
                     <></>
                   )}
@@ -1772,11 +1148,6 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
                             menuItem={row.menuItem}
                             supportsOwnedScope={props.supportsOwnedScope}
                             isLocked={props.isLocked}
-                            isBulkMode={isBulkMode}
-                            isSelected={selectedProductKeys.has(
-                              row.entry.product.key,
-                            )}
-                            onToggleSelected={toggleProductSelected}
                             projectLabels={projectLabels}
                             onNeedLabels={ensureLabelsLoaded}
                             createRow={props.createRow}

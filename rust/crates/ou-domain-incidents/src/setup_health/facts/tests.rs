@@ -25,6 +25,47 @@ fn a_host_monitor_watches_each_of_its_steps_hosts() {
 }
 
 #[test]
+fn a_condition_whose_query_is_gone_is_found_among_the_criteria_that_are_on() {
+    let criteria = |name: &str, alias: &str, is_enabled: bool| {
+        json!({"_type": "MonitorCriteriaInstance", "value": {
+            "name": name, "isEnabled": is_enabled, "filters": [{
+                "checkOn": "Metric Value", "filterType": "Greater Than", "value": 5,
+                "metricMonitorOptions": {"metricAlias": alias},
+            }],
+        }})
+    };
+    let steps = |criteria: Vec<Value>| {
+        let queries = [json!({"metricAliasData": {"metricVariable": "a"}})];
+        json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [
+            {"_type": "MonitorStep", "value": {
+                "hostMonitor": {"metricViewConfig": {"queryConfigs": queries, "formulaConfigs": []}},
+                "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": criteria,
+                }},
+            }},
+        ]}})
+    };
+    let gone = steps(vec![
+        criteria("Off", "b", false),
+        criteria("Busy", "a", true),
+        criteria("Full", "$c", true),
+    ]);
+    let expected = ConditionWithoutQueryFact {
+        criteria: "Full".to_string(),
+        name: "c".to_string(),
+        judged_by: "a".to_string(),
+    };
+    assert_eq!(condition_without_query(Some("Host"), &gone), Some(expected));
+    let all_there = steps(vec![
+        criteria("Off", "b", false),
+        criteria("Busy", "a", true),
+    ]);
+    assert_eq!(condition_without_query(Some("Host"), &all_there), None);
+    // A step is read as its monitor's type is judged.
+    assert_eq!(condition_without_query(Some("Docker"), &gone), None);
+}
+
+#[test]
 fn a_notice_is_read_only_when_whole() {
     let notice = json!({
         "state": "renewal-failing",

@@ -108,7 +108,7 @@ describe("every Add Role uses the one role field", () => {
     const table: string = readSource(KEY_TABLE);
 
     expect(table).toContain(
-      "getRolePickerFormField<ApiKeyPermission>({ doNotShowWhenEditing: true, isMultiSelect: !isEditingRow,",
+      "getRolePickerFormField<ApiKeyPermission>({ doNotShowWhenEditing: true, }),",
     );
     expect(table).toContain(
       "setCreatePermissionType(CreatePermissionType.Granular);",
@@ -128,7 +128,7 @@ describe("every Add Role uses the one role field", () => {
       const table: string = readSource(file);
 
       expect(table).toContain("isMoreFieldsShownFor: isScopeShownFor,");
-      expect(table).toContain('isScopeShownFor(values["permission"])');
+      expect(table).toContain('return isScopeShownFor(values["permission"]);');
       expect(table).toContain(
         'import { getPermissionScopeFields, getPermissionScopes, getRoleScopes, getScopeKeptOnPermissionChange, isScopeShownFor, isScopeShownForPermission, } from "../Permission/PermissionScopeChoice";',
       );

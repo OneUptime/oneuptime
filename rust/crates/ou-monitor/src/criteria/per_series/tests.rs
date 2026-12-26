@@ -856,9 +856,19 @@ async fn the_series_card_shows_the_value_that_is_compared() -> TestResult {
             None,
             Some("http.errors"),
         ),
-        // One that names none of them, and one that is not there: the formula.
-        (vec![("failing", "offline", of_errors)], 2.0, None, None),
-        (vec![("failing", "offline", compares("d"))], 2.0, None, None),
+        // One that names none of them, and one that is not there, are judged by the first.
+        (
+            vec![("failing", "offline", of_errors)],
+            4.0,
+            None,
+            Some("http.errors"),
+        ),
+        (
+            vec![("failing", "offline", compares("d"))],
+            4.0,
+            None,
+            Some("http.errors"),
+        ),
     ] {
         let (_, summary) = judge("Metrics", &step_with(&criteria), &response).await?;
         let card = summary.series.ok_or("a Series card")?;
