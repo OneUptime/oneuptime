@@ -20,6 +20,7 @@ use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, ProjectCallSms
 use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
+use crate::installation_brand::installation_brand;
 use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
     telephony_failure_reason, OutgoingMessage, Sender, TelephonyError, TelephonyProviderKind,
@@ -245,12 +246,13 @@ impl TestSend<'_> {
         let (from_number, status) = (from.map(str::to_owned), "Sending".to_owned());
         let (provider_type, status_callback_token) =
             (Some(provider.to_owned()), Some(callback_token.clone()));
+        let brand = installation_brand();
         let created = if self.calls {
             let log = NewCallLog {
                 project_id,
                 to_number,
                 from_number,
-                call_data: json!([{ "sayMessage": TEST_CALL }]),
+                call_data: json!([{ "sayMessage": brand.text(TEST_CALL) }]),
                 status,
                 provider_type,
                 status_callback_token,
@@ -262,7 +264,7 @@ impl TestSend<'_> {
                 project_id,
                 to_number,
                 from_number,
-                sms_text: TEST_SMS.to_owned(),
+                sms_text: brand.text(TEST_SMS).into_owned(),
                 status,
                 provider_type,
                 status_callback_token,

@@ -7,6 +7,7 @@ use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::telephony_config::{
     count_sms_segments, is_gsm7_outside_links, to_gsm7_message, to_ucs2_text,
 };
+use ou_notifications::{installation_brand, InstallationBrand};
 use unicode_normalization::char::is_combining_mark;
 
 const PRODUCT: &str = "OneUptime";
@@ -32,6 +33,8 @@ struct Parts<'a> {
     /// Who paged whom, for a page that somebody asked for.
     lead: String,
     link: &'a str,
+    /// The text is written as it is sent: with the installation's own name in it.
+    brand: InstallationBrand,
 }
 
 fn on_one_line(text: &str) -> String {
@@ -114,7 +117,8 @@ impl Parts<'_> {
             } else {
                 "Ack or escalate:"
             });
-        format!("{sentence} {} {}", self.words(&action), self.link)
+        let text = format!("{sentence} {} {}", self.words(&action), self.link);
+        self.brand.text(&text).into_owned()
     }
 
     fn english_head(&self, project: &str) -> String {
@@ -246,6 +250,7 @@ pub(crate) fn text_message(page: &PageWords<'_>, link: &str) -> String {
         title: written(page.title, in_gsm7).chars().collect(),
         lead: written(&lead, in_gsm7),
         link: link.trim(),
+        brand: installation_brand(),
     };
     let whole_title = parts.cut(parts.title.len());
     let everything = parts.with(&whole_title, false, true);

@@ -34,6 +34,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
+use ou_notifications::{installation_brand, InstallationBrand};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -404,8 +405,25 @@ fn format_utc_timestamp(dt: DateTime<Utc>) -> String {
     dt.format("%-I:%M %p UTC").to_string()
 }
 
+/// The installation's own logo, its name where it has none, else OneUptime's name.
+fn render_product_logo(brand: &InstallationBrand) -> String {
+    let name = escape_html(brand.name());
+    let shown = match &brand.logo_url {
+        Some(logo) => format!(r#"<img src="{}" alt="{name}">"#, escape_html(logo)),
+        None => name,
+    };
+    format!(r#"<div class="brand" data-testid="product-logo">{shown}</div>"#)
+}
+
 fn render_page_shell(page_title: &str, body_inner: &str) -> String {
     let safe_title = escape_html(page_title);
+    let brand = installation_brand();
+    let logo = render_product_logo(&brand);
+    let icon = brand.icon_url.as_deref().map(|icon| {
+        let icon = escape_html(icon);
+        format!("<link rel=\"icon\" href=\"{icon}\">\n")
+    });
+    let icon = icon.unwrap_or_default();
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -413,10 +431,11 @@ fn render_page_shell(page_title: &str, body_inner: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
-<style>
+{icon}<style>
 body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f3f4f6; color: #111827; }}
 main {{ max-width: 44rem; margin: 0 auto; padding: 2.5rem 1rem 3rem; }}
 .brand {{ text-align: center; margin-bottom: 2rem; font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; color: #111827; }}
+.brand img {{ height: 3rem; max-width: 100%; object-fit: contain; }}
 .card {{ background: #ffffff; border-radius: 0.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 1.5rem; }}
 .heading-row {{ display: flex; align-items: flex-start; gap: 0.75rem; }}
 .status-check {{ display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; border-radius: 9999px; background: #dcfce7; color: #15803d; font-weight: 700; flex: none; }}
@@ -445,7 +464,7 @@ legend {{ font-size: 0.875rem; font-weight: 600; margin-bottom: 0.5rem; }}
 </head>
 <body>
 <main>
-<div class="brand" data-testid="product-logo">OneUptime</div>
+{logo}
 <div class="card">{body_inner}</div>
 </main>
 </body>
@@ -610,14 +629,15 @@ fn render_link_refusal(
     message: &str,
 ) -> Response {
     let dashboard_url = format!("{}/dashboard", public_base_url(state));
+    let brand = installation_brand();
     render_view_message(
         status,
         title,
-        message,
+        &brand.text(message),
         false,
         None,
         None,
-        Some((&dashboard_url, OPEN_ONEUPTIME_LABEL)),
+        Some((&dashboard_url, &brand.text(OPEN_ONEUPTIME_LABEL))),
     )
 }
 
@@ -809,8 +829,10 @@ pub async fn render_acknowledge_page(
             false,
             "acknowledge",
         );
+        let brand = installation_brand();
+        let message = escape_html(&brand.text(TEST_PAGE_ACKNOWLEDGE_MESSAGE));
         let inner = format!(
-            r#"<section aria-labelledby="acknowledge-heading"><h2 id="acknowledge-heading">{TEST_PAGE_ACKNOWLEDGE_TITLE}</h2><p class="subtitle">{TEST_PAGE_ACKNOWLEDGE_MESSAGE}</p><div class="mt-6">{ack_form}</div></section>"#
+            r#"<section aria-labelledby="acknowledge-heading"><h2 id="acknowledge-heading">{TEST_PAGE_ACKNOWLEDGE_TITLE}</h2><p class="subtitle">{message}</p><div class="mt-6">{ack_form}</div></section>"#
         );
         return Ok(html_link_response(
             StatusCode::OK,

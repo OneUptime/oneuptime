@@ -73,6 +73,33 @@ pub enum TwimlStep {
     Hangup,
 }
 
+impl TwimlStep {
+    /// All that the step says.
+    pub(crate) fn said_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            Self::Say { message } | Self::SaySpoken { message, .. } => vec![message],
+            Self::Gather {
+                intro_message,
+                no_input_message,
+                ..
+            } => std::iter::once(intro_message)
+                .chain(no_input_message.as_mut())
+                .collect(),
+            Self::SayAndAsk {
+                sentences,
+                question,
+                no_input_message,
+                ..
+            } => sentences
+                .iter_mut()
+                .map(|sentence| &mut sentence.text)
+                .chain([question, no_input_message])
+                .collect(),
+            Self::Pause { .. } | Self::Dial { .. } | Self::Hangup => Vec::new(),
+        }
+    }
+}
+
 /// One sentence of a call that asks for a key ([`TwimlStep::SayAndAsk`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSentence {

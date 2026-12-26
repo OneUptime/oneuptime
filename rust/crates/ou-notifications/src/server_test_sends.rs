@@ -141,8 +141,9 @@ pub async fn send_server_test_email(
     let email = OutgoingEmail {
         to_email: to.to_owned(),
         envelope: EmailEnvelope {
+            // Named as the rest of the email is, by the branding it is written with.
             subject: "Test Email from OneUptime".to_owned(),
-            is_subject_literal: true,
+            is_subject_literal: false,
             template_type: Some(TEST_EMAIL_TEMPLATE.to_owned()),
             vars: Map::new(),
             body: Some(String::new()),

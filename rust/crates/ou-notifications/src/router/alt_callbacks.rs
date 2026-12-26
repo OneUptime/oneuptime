@@ -27,9 +27,6 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
-/// Fallback Plivo XML matching Node `PlivoDeliveryCallback.ts` (`FALLBACK_PLIVO_XML`).
-pub const FALLBACK_PLIVO_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Response><Speak>OneUptime alert notification.</Speak><Hangup/></Response>"#;
-
 /// Maximum clock skew accepted on Telnyx Ed25519 webhook timestamps (seconds).
 const TELNYX_MAX_SKEW_SECS: i64 = 300;
 

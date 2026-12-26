@@ -21,8 +21,9 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_notifications::chat_ai::{
     ChatAiAnswer, ChatAiAnswerer, ChatAiCitation, ChatAiOutcome, ChatAiRequest, ChatAiRole,
-    ChatAiSurface, DEFAULT_PRODUCT_NAME,
+    ChatAiSurface,
 };
+use ou_notifications::installation_brand;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -76,7 +77,6 @@ pub struct LiveChatAiAnswerer {
     run_limits: Arc<dyn AiRunLimitsSource>,
     external_mcp: Option<ExternalMcpAccess>,
     dashboard_url: Option<String>,
-    product_name: String,
 }
 
 impl std::fmt::Debug for LiveChatAiAnswerer {
@@ -85,7 +85,6 @@ impl std::fmt::Debug for LiveChatAiAnswerer {
             .field("has_clickhouse", &self.has_clickhouse)
             .field("has_external_mcp", &self.external_mcp.is_some())
             .field("dashboard_url", &self.dashboard_url)
-            .field("product_name", &self.product_name)
             .finish_non_exhaustive()
     }
 }
@@ -109,7 +108,6 @@ impl LiveChatAiAnswerer {
             run_limits,
             external_mcp: None,
             dashboard_url: None,
-            product_name: DEFAULT_PRODUCT_NAME.to_owned(),
         }
     }
 
@@ -125,16 +123,6 @@ impl LiveChatAiAnswerer {
     #[must_use]
     pub fn with_dashboard_url(mut self, dashboard_url: Option<String>) -> Self {
         self.dashboard_url = dashboard_url;
-        self
-    }
-
-    /// Sets the installation product name used in chat prompt instructions.
-    #[must_use]
-    pub fn with_product_name(mut self, product_name: impl Into<String>) -> Self {
-        let name = product_name.into();
-        if !name.trim().is_empty() {
-            self.product_name = name;
-        }
         self
     }
 
@@ -399,18 +387,18 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
                 )
             }
             ChatAiSurface::MicrosoftTeams { bot_name } => {
+                let brand = installation_brand();
+                let product = brand.name();
                 let note = match bot_name
                     .as_deref()
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
                 {
                     Some(bot) => format!(
-                        "typed to the {} bot; in a channel or a group chat, mention @{bot} first",
-                        self.product_name
+                        "typed to the {product} bot; in a channel or a group chat, mention @{bot} first"
                     ),
                     None => format!(
-                        "typed to the {} bot; in a channel or a group chat, mention it first",
-                        self.product_name
+                        "typed to the {product} bot; in a channel or a group chat, mention it first"
                     ),
                 };
                 (

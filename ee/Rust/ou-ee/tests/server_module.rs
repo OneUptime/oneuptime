@@ -481,6 +481,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     // A trial allows no white label: the name, the logo and the emails stay OneUptime's own,
     // whatever is stored (#16862).
     assert!(module.product_branding().await.is_none());
+    assert!(module.held_product_branding().is_none());
     assert!(module.product_branding_logo().is_none());
     assert!(!module.is_white_label_allowed());
 
@@ -542,6 +543,11 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
             dark_logo_url: Some("/api/branding/dark-logo".to_string()),
             favicon_url: Some("/api/branding/favicon".to_string()),
         })
+    );
+    // Text messages, calls and push messages go by the same.
+    assert_eq!(
+        wl_module.held_product_branding(),
+        wl_module.product_branding().await
     );
     let logo_bytes = wl_module
         .product_branding_logo()
@@ -611,6 +617,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     assert_eq!(lapsed_module.init(&parts.context()).await, Ok(()));
     assert_eq!(lapsed_module.help_and_support_settings().await?, None);
     assert!(lapsed_module.product_branding().await.is_none());
+    assert!(lapsed_module.held_product_branding().is_none());
     assert!(lapsed_module.product_branding_logo().is_none());
     assert!(!lapsed_module.is_white_label_allowed());
     Ok(())

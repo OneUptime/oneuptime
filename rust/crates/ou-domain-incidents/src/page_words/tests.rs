@@ -10,7 +10,9 @@ use ou_markdown::render_email_markdown;
 use ou_notifications::email_templates::{render_email, EmailEnvelope, EmailRenderSettings};
 use ou_notifications::subscriber_messages::DefaultNames;
 use ou_notifications::telephony_config::count_sms_segments;
+use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -596,6 +598,58 @@ fn a_text_message_keeps_to_one_part_where_it_can() {
         long.contains(": Checkout API is down. ") && long.ends_with(&link),
         "{long}"
     );
+}
+
+fn go_by(name: &'static str) {
+    set_installation_brand(Arc::new(move || InstallationBrand {
+        product_name: Some(name.to_string()),
+        ..InstallationBrand::default()
+    }));
+}
+
+/// A longer name of the installation's own takes the project's place, not a second part.
+#[test]
+fn a_text_message_makes_room_for_the_installation_s_name() {
+    let title = "Checkout API is down in eu-west-1 since noon today";
+    let incident = PageWords {
+        title,
+        ..page(PendingRecordKind::Incident, "en")
+    };
+    let of_oneuptime = text(&incident, "Critical Incident");
+    assert_eq!(
+        of_oneuptime,
+        format!(
+            "OneUptime: Critical Incident INC-42 in Acme Prod: {title}. Ack or escalate: {LINK}"
+        )
+    );
+    assert_eq!(count_sms_segments(&of_oneuptime), 1);
+
+    go_by("Acme Operations Center");
+    let named = text(&incident, "Critical Incident");
+    assert_eq!(
+        named,
+        format!(
+            "Acme Operations Center: Critical Incident INC-42: {title}. Ack or escalate: {LINK}"
+        )
+    );
+    assert_eq!(count_sms_segments(&named), 1);
+}
+
+#[test]
+fn a_chat_message_opens_the_record_in_the_installation_by_its_name() {
+    let incident = page(PendingRecordKind::Incident, "en");
+    let german = page(PendingRecordKind::Incident, "de");
+    go_by("Acme & Sons");
+    assert!(incident
+        .telegram_html(&LINKS)
+        .contains(">View incident in Acme &amp; Sons</a>"));
+    assert!(german
+        .telegram_html(&LINKS)
+        .contains(">Vorfall in Acme &amp; Sons ansehen</a>"));
+    go_by("Acme Ops");
+    assert!(incident
+        .chat_markdown(&LINKS)
+        .contains("[View incident in Acme Ops]("));
 }
 
 #[test]

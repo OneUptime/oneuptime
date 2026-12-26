@@ -2,8 +2,8 @@
 
 use super::twiml_speech::{escape_twiml_attribute, escape_twiml_text, to_twiml_text, TwimlStep};
 use super::{
-    hmac_sha256, AlternativeCallGather, TelephonyError, CALL_KEYPAD_FINISH_ON_KEY, PROMPT_REPEATS,
-    PROMPT_REPEAT_PAUSE_SECONDS,
+    hmac_sha256, words_of_an_unknown_call, AlternativeCallGather, TelephonyError,
+    CALL_KEYPAD_FINISH_ON_KEY, PROMPT_REPEATS, PROMPT_REPEAT_PAUSE_SECONDS,
 };
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
@@ -473,7 +473,8 @@ pub fn build_polly_ssml(message: &str) -> String {
         })
         .collect();
     if lines.is_empty() {
-        return "<speak>OneUptime alert notification.</speak>".to_owned();
+        let nothing_known = words_of_an_unknown_call();
+        return format!("<speak>{}</speak>", escape_twiml_text(&nothing_known));
     }
     format!(
         r#"<speak>{}</speak>"#,

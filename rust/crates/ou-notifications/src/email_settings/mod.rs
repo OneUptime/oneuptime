@@ -37,14 +37,11 @@ use thiserror::Error;
 use crate::email_address::is_valid_email_address;
 use crate::email_providers::MailgunRegion;
 use crate::handlebars::{is_js_space, js_number_to_string};
+use crate::installation_brand::installation_brand;
 use ou_db_pg::typed_values::{
     hostname_from_text, is_valid_hostname, is_valid_port, port_from_text, refused_value,
     url_from_string,
 };
-
-/// OneUptime's own name, which an email is from when its settings name nobody
-/// (`ProductBrandingText.getProductName` on a server that is not renamed).
-pub const DEFAULT_FROM_NAME: &str = "OneUptime";
 
 /// What everyone but the server's admin reads while the server's email is not set up
 /// (`SERVER_EMAIL_NOT_SET_UP_MESSAGE`): the project's Email Log, the on-call log, the
@@ -663,13 +660,12 @@ pub fn global_email_provider_server(
         if from_email.trim_matches(is_js_space).is_empty() {
             return Err(not_set("From Email"));
         }
-        let from_name = trimmed(from_name);
-        let from_name = if from_name.is_empty() {
-            DEFAULT_FROM_NAME
-        } else {
-            from_name
+        // Where the settings name nobody, it is from the installation.
+        let from_name = match trimmed(from_name) {
+            "" => installation_brand().name().to_owned(),
+            name => name.to_owned(),
         };
-        Ok((from_email, from_name.to_string()))
+        Ok((from_email, from_name))
     };
     let base = |(from_email, from_name): (String, String)| EmailServer {
         transport_type,

@@ -80,7 +80,7 @@ pub use alt_callbacks::{
     parse_custom_provider_config, parse_telephony_provider_kind,
     project_call_sms_config_to_alternative_config, provider_kind_db_name,
     verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
-    verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret, FALLBACK_PLIVO_XML,
+    verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
 };
 pub use call_keypad::{
     ask_again_twiml, keypad_answer_text, read_wrong_key_count, say_twiml,
