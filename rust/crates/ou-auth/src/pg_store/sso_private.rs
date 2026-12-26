@@ -2,6 +2,7 @@
 
 use super::identity_store::ACCEPTED_INVITATION_COLUMNS;
 use super::*;
+use crate::joined_and_left::{tell_who_joined_with, MemberJoined};
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
 
 impl PgIdentityStore {
@@ -368,11 +369,11 @@ impl PgIdentityStore {
         if teams.is_empty() {
             return Ok(SsoTeamMembershipOutcome::NoTeams);
         }
-        if !self
+        let was_member = self
             .user_projects(user_id)
             .await?
-            .contains(&project.to_string())
-        {
+            .contains(&project.to_string());
+        if !was_member {
             // The project's seats (`seatLimit`), counted by its people.
             let room = sqlx::query(
                 r#"SELECT p."seatLimit", (SELECT count(DISTINCT m."userId") FROM "TeamMember" m
@@ -394,6 +395,7 @@ impl PgIdentityStore {
                 }
             }
         }
+        let mut memberships = Vec::new();
         for team in teams.iter().filter_map(|team| id_of(team)) {
             let membership = Uuid::new_v4();
             let joined = sqlx::query(
@@ -414,6 +416,7 @@ impl PgIdentityStore {
             .map_err(failed)?;
             if joined.rows_affected() > 0 {
                 announce_insert("TeamMember", &[membership]).await;
+                memberships.push(membership);
             }
         }
         self.milestones()
@@ -425,6 +428,19 @@ impl PgIdentityStore {
             .await
         {
             tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO team join");
+        }
+        if was_member {
+            for membership in memberships {
+                let joined = MemberJoined {
+                    project_id: project,
+                    user_id: user,
+                    membership_id: Some(membership),
+                };
+                joined.queue(&self.pool).await;
+            }
+        } else {
+            // They hear of all their teams at once.
+            tell_who_joined_with(&self.pool, project, user, &memberships).await;
         }
         Ok(SsoTeamMembershipOutcome::Added)
     }
@@ -565,6 +581,7 @@ impl PgIdentityStore {
             {
                 tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO invitation accept");
             }
+            tell_who_joined_with(&self.pool, project, user, &accepted).await;
         }
         Ok(accepted.len())
     }
