@@ -388,7 +388,7 @@ pub(super) async fn spend_sign_in_link(
 ) -> Result<(), AuthError> {
     let secret = &state.config.encryption_secret;
     spend_link_in(state.store.as_ref(), secret, user, token).await?;
-    confirm_proved_address(state, user).await
+    confirm_proved_address(state, user).await.map(drop)
 }
 
 /// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.
