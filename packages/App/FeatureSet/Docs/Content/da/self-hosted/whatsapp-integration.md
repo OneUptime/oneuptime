@@ -82,7 +82,7 @@ Teammedlemmer åbner **Brugerindstillinger → Notifikationsmetoder → WhatsApp
 
 ### Vælg hændelser og vagtregler
 
-Når nummeret er bekræftet, tilføjes standardvagtregler med det samme. Vagthavende kan vælge opdateringer under **Brugerindstillinger → Notifikationsindstillinger** og tilpasse deres eskaleringsstige under **Brugerindstillinger → Sådan når du mig**.
+Når nummeret er bekræftet, tilføjes standardvagtregler med det samme. Vagthavende kan vælge, hvilke opdateringer der kommer på WhatsApp, under **Brugerindstillinger → Notifikationsindstillinger** og tilpasse deres eskaleringsstige under **Brugerindstillinger → Sådan når du mig**.
 :::
 
 ## Leveringsstatus-webhooks (valgfrit)

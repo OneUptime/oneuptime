@@ -375,7 +375,7 @@ OneUptime sert OTLP/gRPC sur le même hôte que l'application web, sur le port 4
 
 Une installation auto-hébergée accepte OTLP/gRPC en TLS sur le port 443 quand elle sert elle-même HTTPS, et sans TLS sur le port 4317, celui par défaut d'OpenTelemetry : définissez `OTEL_EXPORTER_OTLP_ENDPOINT` à `http://your-oneuptime-host:4317`, dont le `http://` désactive TLS, ou, dans l'exportateur `otlp` d'un collector, définissez `tls.insecure: true`. Sur le port 443, une connexion HTTP en clair (h2c) est refusée. Sous Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publie le port 4317 (voir [Envoyer l'OTLP sur gRPC](/docs/installation/docker-compose#envoyer-lotlp-sur-grpc)), et sous Kubernetes, la valeur `nginx.ports.otlpGrpc` du chart Helm.
 
-Deux réglages d'une clé ne s'appliquent qu'à OTLP/HTTP : sa **Limite de requêtes par minute** et son **Nom du service épinglé**. Les données envoyées en gRPC gardent le `service.name` avec lequel elles ont été envoyées et ne sont pas comptées dans la limite.
+Un réglage d'une clé ne s'applique qu'à OTLP/HTTP : son **Nom du service épinglé**. Les données envoyées en gRPC gardent le `service.name` avec lequel elles ont été envoyées.
 
 ### Réponses
 
@@ -409,7 +409,7 @@ La page de chaque clé, sous **Paramètres du projet → Télémétrie & APM →
 | **Nom du service épinglé** | Lorsqu'il est défini, remplace `service.name` sur tout ce qui est envoyé avec cette clé en OTLP/HTTP. |
 | **Activé** | Désactivez-le pour cesser immédiatement d'accepter les données envoyées avec la clé, sans la supprimer. |
 | **Expire le** | Après cette date, la clé est refusée. Vide signifie qu'elle n'expire jamais. |
-| **Limite de requêtes par minute** | Le nombre maximal de requêtes OTLP/HTTP par minute acceptées avec la clé, pour l'ensemble des clients qui l'utilisent. Vide signifie aucune limite sur une clé Serveur, et 6 000 sur une clé Navigateur. |
+| **Limite de requêtes par minute** | Le nombre maximal de requêtes OTLP par minute acceptées avec la clé, pour l'ensemble des clients qui l'utilisent. Vide signifie aucune limite sur une clé Serveur, et 6 000 sur une clé Navigateur. |
 | **Dernière utilisation le** | Quand des données ont été acceptées pour la dernière fois avec la clé. Utilisez-le pour repérer les clés que vous pouvez renouveler ou supprimer sans risque. |
 
 **Réinitialiser la clé secrète** sur la page de la clé remplace le secret. Toute application et tout collector qui envoie avec l'ancien est refusé jusqu'à ce que vous le mettiez à jour. Pour les clés de navigateur, la rotation sûre d'une clé et ce que signifie chaque refus, voir [Clés d'ingestion](/docs/telemetry/ingestion-keys).

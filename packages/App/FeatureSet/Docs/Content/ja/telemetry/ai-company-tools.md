@@ -118,7 +118,7 @@ OpenAI は Compliance API をリクエストに応じてワークスペースに
 
 ### Gemini for Google Workspace
 
-Google はユーザーの Gemini のチャットを読み取る API を提供していません。Google Vault が電子情報開示のためにチャットを保管します。
+Google はユーザーの Gemini のチャットを読み取る API を提供していません。Google Vault が電子情報開示 (eDiscovery) のためにチャットを保管します。
 
 ### コーディングアシスタント
 

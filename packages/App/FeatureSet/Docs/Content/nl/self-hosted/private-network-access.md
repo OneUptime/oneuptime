@@ -118,7 +118,7 @@ Een tweede beveiliging dekt uitgaande verbindingen waarvan een projectlid het do
 - HTTP-stappen in runbooks
 - de URL van de Grafana OnCall-API waaruit een import leest (**Projectinstellingen** > **Geavanceerd** > **Importeren uit een andere tool**)
 
-Deze beveiliging werkt andersom dan de webhookinstellingen. Bij een zelf gehoste installatie **staat** ze het privéniveau standaard **toe**, omdat de database, mailserver of modelserver waarmee deze verbindingen maken meestal in uw eigen netwerk staat. Het verboden niveau – loopback, link-local en het cloudmetadata-eindpunt – wordt hoe dan ook geweigerd, en er bestaat geen allowlist voor.
+Deze beveiliging werkt andersom dan de webhookinstellingen. Bij een zelf gehoste installatie is het privéniveau standaard **toegestaan**, omdat de database, mailserver of modelserver waarmee deze verbindingen maken meestal in uw eigen netwerk staat. Het verboden niveau – loopback, link-local en het cloudmetadata-eindpunt – wordt hoe dan ook geweigerd, en er bestaat geen allowlist voor.
 
 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` maakt haar strenger. Stel de variabele in op `true` om het privéniveau ook voor deze verbindingen te weigeren, bijvoorbeeld wanneer de projecten op uw instantie toebehoren aan mensen die uw interne netwerk niet mogen bereiken:
 

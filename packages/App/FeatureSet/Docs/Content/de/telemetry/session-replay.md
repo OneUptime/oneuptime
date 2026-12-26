@@ -408,7 +408,7 @@ Unter _Mask all text_ werden die Werte von `track()`-Eigenschaften und `metric()
 
 ### Was Ihre eigenen Anfragen tragen
 
-Der Recorder zeichnet nie die Header oder den Body einer Anfrage auf, aber er **fügt** einigen eigenen Anfragen Ihrer Seite Trace-Kontext **hinzu**, und der geht an Ihr Backend statt an OneUptime. Das verknüpft Backend-Telemetrie mit einer Aufzeichnung (siehe [Mit Ihrer übrigen Telemetrie verknüpfen](#mit-ihrer-übrigen-telemetrie-verknüpfen)):
+Der Recorder zeichnet nie die Header oder den Body einer Anfrage auf, aber er **ergänzt** einige eigene Anfragen Ihrer Seite um Trace-Kontext, und der geht an Ihr Backend statt an OneUptime. Das verknüpft Backend-Telemetrie mit einer Aufzeichnung (siehe [Mit Ihrer übrigen Telemetrie verknüpfen](#mit-ihrer-übrigen-telemetrie-verknüpfen)):
 
 ```text
 traceparent: 00-<32 hex trace id>-<16 hex parent id>-01

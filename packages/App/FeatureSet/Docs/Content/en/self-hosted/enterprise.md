@@ -47,7 +47,7 @@ This page covers what each edition includes, how to run the Enterprise Edition, 
 | IP allowlists for status pages, public dashboards and forms | No | Yes | Scale plan and above |
 | Status page access controls: how long readers of a private status page stay signed in, and who can subscribe | No | Yes | Scale plan and above |
 | Hiding "Powered by OneUptime" on status pages | No | Yes | Scale plan and above |
-| Admin **Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster and telemetry ingestion | No | Yes | Not applicable |
+| Admin **OneUptime Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster and telemetry ingestion | No | Yes | Not applicable |
 | Admin **Query Console** | No | Yes | Not available |
 | PostgreSQL and Valkey (Redis) health alerts | No | Yes | Not applicable |
 | [Backups](/docs/installation/backups) of PostgreSQL and ClickHouse to storage you own, on a schedule, with restore | No | Yes | Not applicable |
@@ -236,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Valid license** | Every enterprise feature works. New users cannot be added beyond the licensed number of seats. Existing users are never removed. |
 | **Trial or grace period** (the first 14 days of an unlicensed install, or 30 days after a license expires), or an install that holds a license whose expiry was never recorded | Every enterprise feature works, and the edition label shows a warning. During the grace period after an expiry, the seat limit still applies. An install holding a license with no recorded expiry runs the same 14-day trial as an unlicensed install, and the seat limit is not enforced, because the license record it holds is already incomplete. |
-| **After the trial or grace period** (expired, missing or invalid license, or a license that does not include the feature) | SCIM provisioning, audit logging and retention overrides **stop** (see below). Enterprise configuration becomes **read-only**: you can view and delete it, but not create or change it. One change always works, so you can respond to an incident: replacing a SCIM bearer token. The SCIM settings pages offer it while everything else is read-only: **Reset Bearer Token** on a SCIM configuration, which shows the new token once. Through the API, send `bearerToken` on its own (at least 32 characters). Audit logging cannot be turned on or widened. The enterprise Health dashboards and the Query Console are locked. The seat limit is no longer enforced. |
+| **After the trial or grace period** (expired, missing or invalid license, or a license that does not include the feature) | SCIM provisioning, audit logging and retention overrides **stop** (see below). Enterprise configuration becomes **read-only**: you can view and delete it, but not create or change it. One change always works, so you can respond to an incident: replacing a SCIM bearer token. The SCIM settings pages offer it while everything else is read-only: **Reset Bearer Token** on a SCIM configuration, which shows the new token once. Through the API, send `bearerToken` on its own (at least 32 characters). Audit logging cannot be turned on or widened. The enterprise OneUptime Health dashboards and the Query Console are locked. The seat limit is no longer enforced. |
 
 What stops when a license lapses:
 
@@ -275,7 +275,7 @@ Your configuration stays in the database. Switching back to the Enterprise image
 - **Session lengths stop.** Every sign-in lasts as it does on the Community Edition. The lengths stay in the database and apply again when you switch back.
 - **Help and Support returns to OneUptime's defaults.** Your saved settings stay in the database and apply again when you switch back.
 - **Enterprise settings pages show an upgrade prompt.** Through the API you can still read and delete enterprise configuration and reset a SCIM bearer token, but not create or change anything else. Audit logging cannot be turned on.
-- **The enterprise Health dashboards, the Query Console, and the PostgreSQL and Valkey health alerts stop.** ClickHouse capacity monitoring and pruning, migration status and the support bundle keep working.
+- **The enterprise OneUptime Health dashboards, the Query Console, and the PostgreSQL and Valkey health alerts stop.** ClickHouse capacity monitoring and pruning, migration status and the support bundle keep working.
 
 > [!CAUTION]
 > **Before you switch an install whose identity provider deprovisions users through SCIM to the Community image, review who has access.** Without SCIM, the people you remove at your identity provider keep their OneUptime accounts, and unless "Require SSO to sign in" applies to them, anyone who can still reach such an account's email inbox can set a password and sign in. Remove those users first.

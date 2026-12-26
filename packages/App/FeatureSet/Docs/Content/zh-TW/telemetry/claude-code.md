@@ -161,7 +161,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 標準屬性包括 `session.id`、`app.version`、`app.entrypoint`、`organization.id`、`user.account_uuid`、`user.account_id`、`user.id`、`user.email` 和 `terminal.type`，以及你的 `OTEL_RESOURCE_ATTRIBUTES`。其中一些可以關閉：請參閱 [降低指標量](#降低指標量)。
 
-- 快取 token 類型使用駝峰式命名：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它們，因此 OneUptime 也會把它們計為輸入 token。
+- 快取 token 類型使用駝峰式命名（camelCase）：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它們，因此 OneUptime 也會把它們計為輸入 token。
 - 在成本和 token 指標上，除非設定了 `OTEL_LOG_TOOL_DETAILS=1`（Claude Code 2.1.273 或更新版本），否則你自己的代理程式和 MCP 伺服器，以及第三方外掛程式和技能的名稱會顯示為 `custom` 或 `third-party`。
 
 ## 事件

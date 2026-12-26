@@ -375,7 +375,7 @@ OneUptime erbjuder OTLP/gRPC på samma värd som webbappen, på port 443 över T
 
 En installation i egen drift tar emot OTLP/gRPC över TLS på port 443 när den själv levererar HTTPS, och utan TLS på port 4317, OpenTelemetrys standard: sätt `OTEL_EXPORTER_OTLP_ENDPOINT` till `http://your-oneuptime-host:4317`, vars `http://` stänger av TLS, eller sätt `tls.insecure: true` i en collectors `otlp`-exportör. På port 443 nekas en okrypterad HTTP-anslutning (h2c). På Docker Compose publicerar `ONEUPTIME_OTLP_GRPC_PORT` port 4317 (se [Skicka OTLP över gRPC](/docs/installation/docker-compose#skicka-otlp-över-grpc)), och på Kubernetes gör Helm-diagrammets `nginx.ports.otlpGrpc` det.
 
-Två av en nyckels inställningar gäller bara OTLP/HTTP: dess **Gräns för förfrågningar per minut** och dess **Fäst tjänstnamn**. Data som skickas över gRPC behåller det `service.name` de skickades med och räknas inte mot gränsen.
+En av en nyckels inställningar gäller bara OTLP/HTTP: dess **Fäst tjänstnamn**. Data som skickas över gRPC behåller det `service.name` de skickades med.
 
 ### Svar
 
@@ -409,7 +409,7 @@ Varje nyckels sida, under **Projektinställningar → Telemetri och APM → Inta
 | **Fäst tjänstnamn** | När den är satt ersätter den `service.name` på allt som skickas med den här nyckeln över OTLP/HTTP. |
 | **Aktiverad** | Stäng av den för att genast sluta acceptera data som skickas med nyckeln, utan att radera den. |
 | **Upphör** | Efter detta datum nekas nyckeln. Tomt betyder att den aldrig går ut. |
-| **Gräns för förfrågningar per minut** | Det högsta antalet OTLP/HTTP-begäranden per minut som accepteras med nyckeln, sammanlagt för alla klienter som använder den. Tomt betyder ingen gräns på en servernyckel och 6 000 på en webbläsarnyckel. |
+| **Gräns för förfrågningar per minut** | Det högsta antalet OTLP-begäranden per minut som accepteras med nyckeln, sammanlagt för alla klienter som använder den. Tomt betyder ingen gräns på en servernyckel och 6 000 på en webbläsarnyckel. |
 | **Senast använd den** | När data senast accepterades med nyckeln. Använd den för att hitta nycklar som säkert kan roteras eller raderas. |
 
 **Återställ hemlig nyckel** på nyckelns sida ersätter hemligheten. Varje applikation och collector som skickar med den gamla nekas tills du uppdaterar den. Om webbläsarnycklar, säkert byte av en nyckel och vad varje avvisning betyder, se [Intagningsnycklar](/docs/telemetry/ingestion-keys).

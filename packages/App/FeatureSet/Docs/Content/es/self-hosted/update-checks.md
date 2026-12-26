@@ -3,7 +3,7 @@
 Una vez al día, un OneUptime autoalojado pregunta a GitHub si hay una versión más reciente y si algún aviso de seguridad publicado por OneUptime afecta a la versión que ejecutas. Cuando alguno la afecta, se pide a tus administradores maestros que actualicen. Esta página explica qué envía la comprobación, qué ves y cómo desactivarla.
 
 :::cards
-- [Qué envía la comprobación](#qué-envía-la-comprobación): Three public questions, and nothing about your installation.
+- [Qué envía la comprobación](#qué-envía-la-comprobación): Tres preguntas públicas, y nada sobre tu instalación.
 - [Qué ves](#qué-ves): El pie de página, el Admin Dashboard y un correo por aviso.
 - [Desactiva la comprobación](#desactiva-la-comprobación): Para una red sin acceso a internet, o para usar un espejo.
 :::

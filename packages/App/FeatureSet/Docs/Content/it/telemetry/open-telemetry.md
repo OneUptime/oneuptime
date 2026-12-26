@@ -375,7 +375,7 @@ OneUptime serve OTLP/gRPC sullo stesso host dell'app web, sulla porta 443 tramit
 
 Un'installazione self-hosted accetta OTLP/gRPC tramite TLS sulla porta 443 quando serve HTTPS da sé, e senza TLS sulla porta 4317, il valore predefinito di OpenTelemetry: imposta `OTEL_EXPORTER_OTLP_ENDPOINT` su `http://your-oneuptime-host:4317`, il cui `http://` disattiva TLS, oppure, nell'esportatore `otlp` di un collector, imposta `tls.insecure: true`. Sulla porta 443 una connessione HTTP in chiaro (h2c) viene rifiutata. Su Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` pubblica la porta 4317 (vedi [Inviare OTLP su gRPC](/docs/installation/docker-compose#inviare-otlp-su-grpc)), e su Kubernetes il valore `nginx.ports.otlpGrpc` del chart Helm.
 
-Due impostazioni di una chiave valgono solo per OTLP/HTTP: il suo **Limite di richieste al minuto** e il suo **Nome del servizio fissato**. I dati inviati tramite gRPC mantengono il `service.name` con cui sono stati inviati e non vengono contati nel limite.
+Un'impostazione di una chiave vale solo per OTLP/HTTP: il suo **Nome del servizio fissato**. I dati inviati tramite gRPC mantengono il `service.name` con cui sono stati inviati.
 
 ### Risposte
 
@@ -409,7 +409,7 @@ La pagina di ogni chiave, in **Impostazioni del progetto → Telemetria e APM �
 | **Nome del servizio fissato** | Se impostato, sostituisce `service.name` su tutto ciò che viene inviato con questa chiave tramite OTLP/HTTP. |
 | **Abilitato** | Disattivalo per smettere subito di accettare i dati inviati con la chiave, senza eliminarla. |
 | **Scade il** | Dopo questa data la chiave viene rifiutata. Vuoto significa che non scade mai. |
-| **Limite di richieste al minuto** | Il numero massimo di richieste OTLP/HTTP al minuto accettate con la chiave, considerando tutti i client che la usano. Vuoto significa nessun limite su una chiave Server e 6.000 su una chiave Browser. |
+| **Limite di richieste al minuto** | Il numero massimo di richieste OTLP al minuto accettate con la chiave, considerando tutti i client che la usano. Vuoto significa nessun limite su una chiave Server e 6.000 su una chiave Browser. |
 | **Ultimo utilizzo il** | Quando sono stati accettati per l'ultima volta dei dati con la chiave. Usalo per trovare le chiavi che puoi ruotare o eliminare senza rischi. |
 
 **Reimposta la chiave segreta** nella pagina della chiave sostituisce il segreto. Ogni applicazione e ogni collector che invia con quello vecchio viene rifiutato finché non lo aggiorni. Per le chiavi del browser, come ruotare una chiave in sicurezza e cosa significa ogni rifiuto, vedi [Chiavi di acquisizione](/docs/telemetry/ingestion-keys).

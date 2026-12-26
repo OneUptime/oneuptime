@@ -375,7 +375,7 @@ OneUptime leverer OTLP/gRPC på samme vært som webappen, på port 443 over TLS.
 
 En selvhostet installation tager imod OTLP/gRPC via TLS på port 443, når den selv leverer HTTPS, og uden TLS på port 4317, OpenTelemetrys standard: sæt `OTEL_EXPORTER_OTLP_ENDPOINT` til `http://your-oneuptime-host:4317`, hvis `http://` slår TLS fra, eller sæt `tls.insecure: true` i en collectors `otlp`-eksportør. På port 443 afvises en forbindelse med almindelig HTTP (h2c). På Docker Compose publicerer `ONEUPTIME_OTLP_GRPC_PORT` port 4317 (se [Send OTLP via gRPC](/docs/installation/docker-compose#send-otlp-via-grpc)), og på Kubernetes gør Helm-chartets `nginx.ports.otlpGrpc` det.
 
-To af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Grænse for anmodninger pr. minut** og dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med, og tælles ikke med i grænsen.
+Én af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med.
 
 ### Svar
 
@@ -409,7 +409,7 @@ Hver nøgles side under **Projektindstillinger → Telemetri og APM → Indtagel
 | **Fastgjort tjenestenavn** | Når den er sat, erstatter den `service.name` på alt, der sendes med denne nøgle over OTLP/HTTP. |
 | **Aktiveret** | Slå den fra for straks at holde op med at acceptere data, der sendes med nøglen, uden at slette den. |
 | **Udløber den** | Efter denne dato afvises nøglen. Tom betyder, at den aldrig udløber. |
-| **Grænse for anmodninger pr. minut** | Det højeste antal OTLP/HTTP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
+| **Grænse for anmodninger pr. minut** | Det højeste antal OTLP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
 | **Senest brugt den** | Hvornår der sidst blev accepteret data med nøglen. Brug den til at finde nøgler, der trygt kan roteres eller slettes. |
 
 **Nulstil hemmelig nøgle** på nøglens side erstatter hemmeligheden. Alle applikationer og collectors, der sender med den gamle, afvises, indtil du opdaterer dem. Om browsernøgler, sikker udskiftning af en nøgle og hvad hver afvisning betyder, se [Indtagelsesnøgler](/docs/telemetry/ingestion-keys).

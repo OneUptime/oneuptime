@@ -31,7 +31,7 @@ Deux connexions assurent le fonctionnement :
 
 - **Un rôle qui peut connecter le projet :** **Propriétaire du projet**, **Administrateur du projet** ou **Membre du projet**. La déconnexion requiert **Propriétaire du projet** ou **Administrateur du projet**.
 - **Un serveur Matrix** (Synapse, Dendrite, Conduit, ou une instance gérée Element, Tchap ou BwMessenger) sur lequel vous pouvez créer un compte bot dédié et obtenir son jeton d'accès.
-- **Salons d'incident non chiffrés** (recommandé pour les salons d'incident pilotés par bot) ou un proxy de chiffrement local tel que Pantalaimon si la politique de votre serveur Matrix impose le chiffrement de bout en bout sur tous les salons.
+- **Salons d'incident non chiffrés** (recommandé pour les salons d'incident pilotés par bot) ou un proxy de chiffrement local tel que Pantalaimon si la politique de votre serveur Matrix impose le chiffrement de bout en bout (E2EE) sur tous les salons.
 
 OneUptime communique directement avec votre serveur Matrix sans relais cloud externe ni service tiers.
 

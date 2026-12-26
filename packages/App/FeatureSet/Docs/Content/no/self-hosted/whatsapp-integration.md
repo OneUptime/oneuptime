@@ -82,7 +82,7 @@ Teammedlemmer åpner **Brukerinnstillinger → Varslingsmetoder → WhatsApp**, 
 
 ### Velg hendelser og vaktregler
 
-Bekreftelse legger til standard vaktregler med en gang. Vaktpersonell velger oppdateringer under **Brukerinnstillinger → Varslingsinnstillinger** og justerer varslingsstigen under **Brukerinnstillinger → Hvordan nå meg**.
+Bekreftelse legger til standard vaktregler med en gang. Vaktpersonell velger hvilke oppdateringer som kommer på WhatsApp, under **Brukerinnstillinger → Varslingsinnstillinger** og justerer varslingsstigen under **Brukerinnstillinger → Hvordan nå meg**.
 :::
 
 ## Leveringsstatus-webhooks (valgfritt)

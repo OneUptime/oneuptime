@@ -47,8 +47,8 @@ Denne siden beskriver hva hver utgave inneholder, hvordan du kjører Enterprise 
 | IP-tillatelseslister for statussider, offentlige dashbord og skjemaer | Nei | Ja | Abonnementet Scale og høyere |
 | Tilgangskontroll for statussider: hvor lenge lesere av en privat statusside forblir pålogget, og hvem som kan abonnere | Nei | Ja | Abonnementet Scale og høyere |
 | Skjule "Powered by OneUptime" på statussider | Nei | Ja | Abonnementet Scale og høyere |
-| Administrasjonens **Health**-dashbord: oversikt over instansen, bakgrunnskøer, PostgreSQL, Valkey, ClickHouse-klynge og telemetriinntak | Nei | Ja | Ikke aktuelt |
-| Administrasjonens **Query Console** | Nei | Ja | Ikke tilgjengelig |
+| Administrasjonens dashbord under **OneUptime-tilstand**: oversikt over instansen, bakgrunnskøer, PostgreSQL, Valkey, ClickHouse-klynge og telemetriinntak | Nei | Ja | Ikke aktuelt |
+| Administrasjonens **Spørringskonsoll** | Nei | Ja | Ikke tilgjengelig |
 | Helsevarsler for PostgreSQL og Valkey (Redis) | Nei | Ja | Ikke aktuelt |
 | [Sikkerhetskopier](/docs/installation/backups) av PostgreSQL og ClickHouse til din egen lagring, etter en tidsplan, med gjenoppretting | Nei | Ja | Ikke aktuelt |
 | [Egendefinerte varslingskanaler](/docs/self-hosted/custom-notification-channels): varsle folk gjennom din egen tjeneste, for eksempel bedriftens egen app | Nei | Ja | Ikke aktuelt |
@@ -236,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Gyldig lisens** | Alle enterprise-funksjoner virker. Nye brukere kan ikke legges til utover det lisensierte antallet plasser. Eksisterende brukere fjernes aldri. |
 | **Prøveperiode eller frist** (de første 14 dagene av en installasjon uten lisens, eller 30 dager etter at en lisens har utløpt), eller en installasjon med en lisens der utløpet aldri ble registrert | Alle enterprise-funksjoner virker, og utgavemerket viser en advarsel. I fristen etter et utløp gjelder plassgrensen fortsatt. En installasjon med en lisens uten registrert utløp kjører den samme prøveperioden på 14 dager som en installasjon uten lisens, og plassgrensen håndheves ikke, fordi lisensoppføringen den har, allerede er ufullstendig. |
-| **Etter prøveperioden eller fristen** (utløpt, manglende eller ugyldig lisens, eller en lisens som ikke omfatter funksjonen) | SCIM-klargjøring, revisjonslogging og overstyringer av oppbevaring **stopper** (se nedenfor). Enterprise-konfigurasjonen blir **skrivebeskyttet**: du kan se og slette den, men ikke opprette eller endre den. Én endring virker alltid, slik at du kan reagere på en hendelse: å bytte ut et SCIM-bærertoken. SCIM-innstillingssidene tilbyr den mens alt annet er skrivebeskyttet: **Tilbakestill bærertoken** på en SCIM-konfigurasjon, som viser det nye tokenet én gang. Via API-et sender du `bearerToken` alene (minst 32 tegn). Revisjonslogging kan ikke slås på eller utvides. Enterprise-dashbordene under Health og Query Console er låst. Plassgrensen håndheves ikke lenger. |
+| **Etter prøveperioden eller fristen** (utløpt, manglende eller ugyldig lisens, eller en lisens som ikke omfatter funksjonen) | SCIM-klargjøring, revisjonslogging og overstyringer av oppbevaring **stopper** (se nedenfor). Enterprise-konfigurasjonen blir **skrivebeskyttet**: du kan se og slette den, men ikke opprette eller endre den. Én endring virker alltid, slik at du kan reagere på en hendelse: å bytte ut et SCIM-bærertoken. SCIM-innstillingssidene tilbyr den mens alt annet er skrivebeskyttet: **Tilbakestill bærertoken** på en SCIM-konfigurasjon, som viser det nye tokenet én gang. Via API-et sender du `bearerToken` alene (minst 32 tegn). Revisjonslogging kan ikke slås på eller utvides. Enterprise-dashbordene under OneUptime-tilstand og Spørringskonsoll er låst. Plassgrensen håndheves ikke lenger. |
 
 Hva som stopper når en lisens utløper:
 
@@ -275,7 +275,7 @@ Konfigurasjonen din blir værende i databasen. Et bytte tilbake til Enterprise-i
 - **Øktlengder slutter å gjelde.** Hver pålogging varer som i Community Edition. Lengdene blir liggende i databasen og gjelder igjen når du bytter tilbake.
 - **Hjelp og støtte går tilbake til OneUptimes standardinnstillinger.** De lagrede innstillingene dine blir værende i databasen og gjelder igjen når du bytter tilbake.
 - **Enterprise-innstillingssider viser en oppfordring til å oppgradere.** Via API-et kan du fortsatt lese og slette enterprise-konfigurasjon og tilbakestille et SCIM-bærertoken, men ikke opprette eller endre noe annet. Revisjonslogging kan ikke slås på.
-- **Enterprise-dashbordene under Health, Query Console og helsevarslene for PostgreSQL og Valkey stopper.** Kapasitetsovervåking og opprydding for ClickHouse, migreringsstatus og støttepakken fortsetter å virke.
+- **Enterprise-dashbordene under OneUptime-tilstand, Spørringskonsoll og helsevarslene for PostgreSQL og Valkey stopper.** Kapasitetsovervåking og opprydding for ClickHouse, migreringsstatus og støttepakken fortsetter å virke.
 
 > [!CAUTION]
 > **Før du bytter en installasjon der identitetsleverandøren avregistrerer brukere via SCIM, over til Community-imaget, bør du gå gjennom hvem som har tilgang.** Uten SCIM beholder personene du fjerner hos identitetsleverandøren, OneUptime-kontoene sine, og med mindre "Require SSO to sign in" gjelder for dem, kan alle som fortsatt når innboksen til en slik konto, angi et passord og logge på. Fjern disse brukerne først.

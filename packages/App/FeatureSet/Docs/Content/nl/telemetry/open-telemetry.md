@@ -375,7 +375,7 @@ OneUptime biedt OTLP/gRPC aan op dezelfde host als de webapp, op poort 443 via T
 
 Een zelf gehoste installatie neemt OTLP/gRPC aan via TLS op poort 443 wanneer ze zelf HTTPS aanbiedt, en zonder TLS op poort 4317, de standaard van OpenTelemetry: stel `OTEL_EXPORTER_OTLP_ENDPOINT` in op `http://your-oneuptime-host:4317`, waarvan `http://` TLS uitzet, of stel in de `otlp`-exporter van een collector `tls.insecure: true` in. Op poort 443 wordt een onversleutelde HTTP-verbinding (h2c) geweigerd. Op Docker Compose publiceert `ONEUPTIME_OTLP_GRPC_PORT` poort 4317 (zie [OTLP via gRPC versturen](/docs/installation/docker-compose#otlp-via-grpc-versturen)), en op Kubernetes `nginx.ports.otlpGrpc` van de Helm-chart.
 
-Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Limiet voor verzoeken per minuut** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
+Eén instelling van een sleutel geldt alleen voor OTLP/HTTP: de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd.
 
 ### Antwoorden
 
@@ -409,7 +409,7 @@ De pagina van elke sleutel, onder **Projectinstellingen → Telemetrie & APM →
 | **Vastgezette servicenaam** | Indien ingesteld, vervangt `service.name` bij alles wat met deze sleutel via OTLP/HTTP wordt gestuurd. |
 | **Ingeschakeld** | Zet dit uit om met de sleutel gestuurde gegevens meteen niet meer te accepteren, zonder hem te verwijderen. |
 | **Verloopt om** | Na deze datum wordt de sleutel geweigerd. Leeg betekent dat hij nooit verloopt. |
-| **Limiet voor verzoeken per minuut** | Het maximale aantal OTLP/HTTP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
+| **Limiet voor verzoeken per minuut** | Het maximale aantal OTLP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
 | **Laatst gebruikt op** | Wanneer voor het laatst gegevens met de sleutel zijn geaccepteerd. Gebruik dit om sleutels te vinden die je veilig kunt roteren of verwijderen. |
 
 **Geheime sleutel opnieuw instellen** op de pagina van de sleutel vervangt het geheim. Elke applicatie en collector die met het oude stuurt, wordt geweigerd tot je hem bijwerkt. Voor browsersleutels, het veilig vervangen van een sleutel en wat elke weigering betekent, zie [Ingestiesleutels](/docs/telemetry/ingestion-keys).

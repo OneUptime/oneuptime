@@ -346,7 +346,7 @@ Sans Docker, interrogez `systemctl status oneuptime-openstack-agent oneuptime-op
 Ouvrez **Produits → Infrastructure → OpenStack**. Le cloud apparaît sous son `OPENSTACK_CLOUD_NAME` après sa première collecte, en quelques minutes. Compute, network, volume et Placement sont lus toutes les 2 minutes, identity et image toutes les 5.
 :::
 
-La **Vue d'ensemble** du cloud indique si ses données arrivent à OneUptime, ce qui demande d'abord de l'**Attention requise**, et comment va chaque service :
+La **Vue d'ensemble** du cloud indique si ses données arrivent à OneUptime, ce qui demande votre attention en premier, et comment va chaque service :
 
 ![Vue d'ensemble d'un cloud OpenStack : si ses données sont connectées, le nombre d'éléments qu'il rapporte, l'instance et le volume en échec qui demandent de l'attention, ainsi que ses API, hyperviseurs, vCPU, mémoire et stockage](/docs/static/images/OpenStackCloudOverview.png)
 

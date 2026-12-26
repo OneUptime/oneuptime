@@ -118,7 +118,7 @@ OpenAI 只會應要求為工作區開放其 Compliance API，且沒有公開其�
 
 ### Gemini for Google Workspace
 
-Google 沒有提供讀取員工 Gemini 聊天的 API。Google Vault 會為電子蒐證保留這些聊天。
+Google 沒有提供讀取員工 Gemini 聊天的 API。Google Vault 會為電子蒐證（eDiscovery）保留這些聊天。
 
 ### 程式設計助理
 

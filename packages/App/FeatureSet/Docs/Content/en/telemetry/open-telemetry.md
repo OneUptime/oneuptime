@@ -409,7 +409,7 @@ Each key's page, under **Project Settings → Telemetry & APM → Ingestion Keys
 | **Pinned Service Name** | When set, replaces `service.name` on everything sent with this key over OTLP/HTTP. |
 | **Enabled** | Turn it off to stop accepting data sent with the key at once, without deleting it. |
 | **Expires At** | After this date the key is refused. Empty means it never expires. |
-| **Requests Per Minute Limit** | The most OTLP/HTTP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
+| **Requests Per Minute Limit** | The most OTLP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
 | **Last Used At** | When data was last accepted with the key. Use it to find keys that are safe to rotate or delete. |
 
 **Reset Secret Key** on the key's page replaces the secret. Every application and collector that sends with the old one is refused until you update it. For Browser keys, rotating a key safely and what each refusal means, see [Ingestion Keys](/docs/telemetry/ingestion-keys).
