@@ -451,7 +451,6 @@ struct AnswersWithAList;
 impl McpToolBackend for AnswersWithAList {
     async fn execute_tool(
         &self,
-        _: &McpCatalog,
         _: &McpToolDescriptor,
         _: &serde_json::Map<String, Value>,
         _: &ToolExecutionContext,
@@ -474,7 +473,7 @@ async fn a_result_that_is_no_object_is_text_alone() -> TestResult {
     );
     let reply = post_rpc(
         &build_router(Arc::new(listing)),
-        rpc("tools/call", json!({"name": "oneuptime_help"})),
+        rpc("tools/call", json!({"name": "search_docs"})),
     )
     .await?;
     assert_eq!(
