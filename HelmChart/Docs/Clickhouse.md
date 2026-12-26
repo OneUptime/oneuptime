@@ -289,14 +289,19 @@ lost if a host lags too long: the queue cleaner evicts a task after
 host on a DDL-heavy cluster can permanently miss it. The end-of-run check
 below is what catches that.
 
-The migration runner sets `distributed_ddl_output_mode = null_status_on_timeout`
+OneUptime sends what it runs `ON CLUSTER`, in the migrations and in its jobs,
+with `distributed_ddl_output_mode = null_status_on_timeout`
 (requires ClickHouse >= 21.4), so a slow host degrades to an unconfirmed (NULL)
 status instead of aborting the run, while a real DDL failure on any host that
 executed within the window still fails loudly. A host that times out and then
 fails in the background reports nothing to the client — which is why the migrate
 Job ends by checking `system.distributed_ddl_queue` and **logging a warning**
-with the unfinished-task count when the cluster has not converged. Watch the
+with the unfinished-task count and the hosts when the cluster has not converged. Watch the
 Job logs for that warning; a count that never drops means the queue is wedged.
+
+A server that starts while a host is down uses the others, and says in its log
+how many of the hosts answer. What changes meanwhile waits in the queue for the
+host.
 
 All schema DDL is idempotent (`IF NOT EXISTS` / `CREATE OR REPLACE`), so
 re-running the migrate Job is safe for the schema — but a re-run enqueues new
