@@ -97,7 +97,7 @@ En allvarlighetsgrad som ditt projekt har arkiverat kommer efter de andra, marke
 
 ## Reglerna du börjar med
 
-Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig. När ditt projekt har en standardordning följer en metod som du verifierar den i stället: se [Standardordningen](#standardordningen).
+Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig. En allvarlighetsgrad som du har stängt av med avsikt förblir avstängd. När ditt projekt har en standardordning följer en metod som du verifierar den i stället: se [Standardordningen](#standardordningen).
 
 Det är en säker början, och oftast för mycket. Skala ned det till vad varje allvarlighetsgrad förtjänar:
 
@@ -167,7 +167,7 @@ En allvarlighetsgrad som ditt projekt lägger till senare får regler inom någr
 Ett larm som ändå inte hittar någon regel skickas till dina verifierade metoder i alla fall, och du får ett e-postmeddelande om det; se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
 
 :::details Stäng av en allvarlighetsgrad med avsikt
-API:et kan spara en avregistreringsregel, med `isOptOut` satt och utan metod: då larmas du inte alls för den typen av larm och den allvarlighetsgraden, och ingenting tar över. Raden visar **Tystad – aviseringar avstängda för den här regeln**, och att ta bort den slår på larmen igen. En allvarlighetsgrad som läggs till senare blir också tyst när varje regel du har på den fliken är en avregistrering.
+API:et kan spara en avregistreringsregel, med `isOptOut` satt och utan metod: då larmas du inte alls för den typen av larm och den allvarlighetsgraden, och ingenting tar över. Raden visar **Tystad – aviseringar avstängda för den här regeln**, och att ta bort den slår på larmen igen. Tills du tar bort den får en metod som du verifierar senare ingen regel där. En allvarlighetsgrad som läggs till senare blir också tyst när varje regel du har på den fliken är en avregistrering.
 :::
 
 :::details Stäng av reservlösningen för ett helt projekt

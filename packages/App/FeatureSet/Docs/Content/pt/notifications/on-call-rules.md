@@ -97,7 +97,7 @@ Uma gravidade que seu projeto arquivou aparece depois das outras, marcada como *
 
 ## As regras com que você começa
 
-Cada método que você verifica recebe uma regra em cada cartão de cada aba, enviada assim que você é acionado. O seu e-mail de login as tem desde o dia em que você entrou, para que um acionamento sempre chegue até você. Verifique um número de telefone para SMS, e todo acionamento também manda um SMS para você. Quando o seu projeto tem uma sequência padrão, um método que você verifica a segue em vez disso: veja [A sequência padrão](#a-sequência-padrão).
+Cada método que você verifica recebe uma regra em cada cartão de cada aba, enviada assim que você é acionado. O seu e-mail de login as tem desde o dia em que você entrou, para que um acionamento sempre chegue até você. Verifique um número de telefone para SMS, e todo acionamento também manda um SMS para você. Uma gravidade que você desativou de propósito continua desativada. Quando o seu projeto tem uma sequência padrão, um método que você verifica a segue em vez disso: veja [A sequência padrão](#a-sequência-padrão).
 
 É um começo seguro, e normalmente demais. Enxugue para o que cada gravidade merece:
 
@@ -167,7 +167,7 @@ Uma gravidade que o seu projeto adiciona depois recebe regras em poucos minutos,
 Um acionamento que mesmo assim não encontra regra é enviado aos seus métodos verificados de qualquer forma, e você recebe um e-mail sobre isso; veja [Quando nenhuma regra corresponde](/docs/notifications/index#quando-nenhuma-regra-corresponde).
 
 :::details Desativar uma gravidade de propósito
-A API pode salvar uma regra de exclusão, com `isOptOut` definido e sem método: aí você não é acionado para esse tipo de acionamento e essa gravidade, e nada assume no lugar. A linha mostra **Silenciado: notificações desativadas para esta regra**, e excluí-la reativa os acionamentos. Uma gravidade adicionada depois também fica silenciada quando todas as regras que você tem nessa aba são exclusões.
+A API pode salvar uma regra de exclusão, com `isOptOut` definido e sem método: aí você não é acionado para esse tipo de acionamento e essa gravidade, e nada assume no lugar. A linha mostra **Silenciado: notificações desativadas para esta regra**, e excluí-la reativa os acionamentos. Até você excluí-la, um método que você verificar depois não recebe nenhuma regra ali. Uma gravidade adicionada depois também fica silenciada quando todas as regras que você tem nessa aba são exclusões.
 :::
 
 :::details Desativar a alternativa para um projeto inteiro

@@ -365,19 +365,21 @@ async fn severity_ids(
 }
 
 /// The default rules `method` has not got yet: a rule at each of `steps` for every severity and
-/// on-call rule type it has none for, and the shift rules.
+/// on-call rule type it has none for, and the shift rules. Where its owner turned the notifications
+/// off, with an opt-out and no rule of any method beside it, they stay off.
 async fn missing_rules(
     conn: &mut PgConnection,
     owner: RuleOwner,
     method: VerifiedNotificationMethod,
     steps: &[DefaultRuleStep],
 ) -> Result<Vec<DefaultRule>, sqlx::Error> {
-    let existing: Vec<(String, Option<Uuid>, Option<Uuid>)> =
+    let settled: Vec<(String, Option<Uuid>, Option<Uuid>)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "ruleType", "incidentSeverityId", "alertSeverityId"
                FROM "UserNotificationRule"
-               WHERE "projectId" = $1 AND "userId" = $2 AND "{}" = $3
-                 AND "deletedAt" IS NULL"#,
+               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               GROUP BY "ruleType", "incidentSeverityId", "alertSeverityId"
+               HAVING bool_or("{}" = $3) OR bool_and(COALESCE("isOptOut", false))"#,
             method.column()
         )))
         .bind(owner.project_id)
@@ -399,11 +401,11 @@ async fn missing_rules(
                 &alert_severities
             };
             for &severity_id in severities {
-                let has_rule = existing.iter().any(|(kind, incident, alert)| {
+                let is_settled = settled.iter().any(|(kind, incident, alert)| {
                     kind == rule_type
                         && *(if is_incident { incident } else { alert }) == Some(severity_id)
                 });
-                if has_rule {
+                if is_settled {
                     continue;
                 }
                 missing.extend(steps.iter().map(|step| DefaultRule {
@@ -415,7 +417,7 @@ async fn missing_rules(
         }
     }
     for rule_type in SHIFT_RULE_TYPES {
-        if !existing.iter().any(|(kind, _, _)| kind == rule_type) {
+        if !settled.iter().any(|(kind, _, _)| kind == rule_type) {
             missing.push(DefaultRule {
                 rule_type,
                 severity: None,

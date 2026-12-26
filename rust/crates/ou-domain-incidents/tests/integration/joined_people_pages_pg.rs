@@ -587,3 +587,55 @@ async fn a_page_with_a_later_step_comes_once_at_the_start() -> TestResult {
     );
     Ok(())
 }
+
+/// Somebody who turned minor incidents and low alerts off is not paged for them by a phone they add
+/// either, and the log says why. The other severities page both.
+#[tokio::test]
+async fn a_severity_turned_off_on_purpose_does_not_page_a_new_phone() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let eve = world.joined("eve@example.com").await?;
+    sqlx::query(
+        r#"UPDATE "UserNotificationRule" SET "isOptOut" = true, "userEmailId" = NULL
+           WHERE "userId" = $1
+             AND ("incidentSeverityId" IN (SELECT "_id" FROM "IncidentSeverity" WHERE "name" = 'Minor')
+               OR "alertSeverityId" IN (SELECT "_id" FROM "AlertSeverity" WHERE "name" = 'Low'))"#,
+    )
+    .bind(eve)
+    .execute(&world.pool)
+    .await?;
+    let phone = world.phone(eve).await?;
+    world
+        .adds(eve, VerifiedNotificationMethod::Push(phone))
+        .await?;
+
+    let minor = (TriggeredRecordKind::Incident, "Minor");
+    let low = (TriggeredRecordKind::Alert, "Low");
+    for (kind, severity) in [minor, low] {
+        let pages = world.page(kind, severity, eve).await?;
+        assert_eq!(pages, (Vec::new(), Vec::new()), "{kind:?}");
+    }
+    let mut said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusMessage" FROM "OnCallDutyPolicyExecutionLogTimeline"
+           WHERE "alertSentToUserId" = $1"#,
+    )
+    .bind(eve)
+    .fetch_all(&world.pool)
+    .await?;
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "You have opted out of notifications for Low alerts.",
+            "You have opted out of notifications for Minor incidents.",
+        ]
+    );
+
+    let mut both = vec!["eve@example.com".to_string(), PHONE.to_string()];
+    both.sort();
+    let critical = (TriggeredRecordKind::Incident, "Critical");
+    let pages = world.page(critical.0, critical.1, eve).await?;
+    assert_eq!(pages, (both, Vec::new()));
+    Ok(())
+}
