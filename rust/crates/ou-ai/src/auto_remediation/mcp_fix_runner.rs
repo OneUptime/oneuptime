@@ -45,8 +45,8 @@ use crate::policy_gateway::types::{
 };
 use crate::policy_gateway::PolicyGateway;
 use crate::redaction::ToolResultSerializer;
-use crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
 
+use super::breakers::{get_rule_breaker_state, RoundReference};
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
 use super::lasting_fix::repositories_of_rule;
@@ -497,7 +497,7 @@ async fn fix_target(
         && rule_is_full_auto
         && names_servers
         && !asks_two_people_to_approve(pool, fix.project_id).await
-        && has_breaker_headroom(pool, rule_id).await;
+        && has_breaker_headroom(pool, rule_id, fix).await;
     Ok(Ok(FixTarget {
         allowance: allowance_of(servers),
         mode: if may_make_changes {
@@ -528,21 +528,18 @@ pub(super) async fn asks_two_people_to_approve(pool: &PgPool, project_id: Uuid) 
     }
 }
 
-/// The rule's hourly circuit breaker, shared with every other fix it makes without asking: the
-/// fixes it made through MCP servers in the last hour (`hasBreakerHeadroom`). A check that fails
-/// fails safe: the fix is proposed.
-async fn has_breaker_headroom(pool: &PgPool, rule_id: Uuid) -> bool {
-    let made: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AutoRemediationSuggestion"
-            WHERE "autoRemediationRuleId" = $1 AND "suggestionType" = 'McpToolCalls'
-              AND "status" = 'AutoExecuted' AND "createdAt" > now() - interval '1 hour'
-              AND "deletedAt" IS NULL"#,
-    )
-    .bind(rule_id)
-    .fetch_one(pool)
-    .await;
-    match made {
-        Ok(made) => made < MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR,
+/// Whether the rule's hourly circuit breaker lets `fix` go ahead without asking
+/// (`hasBreakerHeadroom`): by the fixes the rule made through MCP servers in the last hour, and
+/// those that came before this one and are still being worked out. A check that fails fails safe:
+/// the fix is proposed.
+async fn has_breaker_headroom(pool: &PgPool, rule_id: Uuid, fix: &Suggestion) -> bool {
+    let kind = Some(SuggestionType::McpToolCalls);
+    let this = fix.created_at.map(|created_at| RoundReference {
+        suggestion_id: fix.id,
+        created_at,
+    });
+    match get_rule_breaker_state(pool, rule_id, kind, this).await {
+        Ok(breaker) => breaker.has_headroom,
         Err(error) => {
             tracing::error!(%rule_id, "AI: the circuit-breaker check of an AI rule failed; proposing instead: {error}");
             false
