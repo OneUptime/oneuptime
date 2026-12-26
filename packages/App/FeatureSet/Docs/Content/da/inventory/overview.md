@@ -28,8 +28,8 @@ flowchart TB
 
 | Kilde | I API'et | Hvor det kommer fra | Hvor længe det bliver |
 | --- | --- | --- | --- |
-| **Opdaget** | `discovered` | OpenTelemetry-ressourceattributter, læst efterhånden som telemetri ankommer: en tjeneste, vært, et Kubernetes-objekt eller en virtuel maskine, der sender telemetri. | Registreres igen med hver batch. Fjernes, når det har været stille længere end vinduet for dets type (se nedenfor). |
-| **Spejlet** | `inventory` | En post, som en OneUptime-poller vedligeholder: netværksenheder, cloudressourcer, IoT-enheder, serverless-funktioner, RUM-applikationer, Docker-værter, Podman-værter og de enheder, som en MDM-forbindelse importerer. Kopieres hvert 15. minut. En administreret enhed, hver gang dens forbindelse læses. | Så længe dets post findes. Slet posten, og elementet forsvinder med den. |
+| **Opdaget** | `discovered` | OpenTelemetry-ressourceattributter, læst efterhånden som telemetri ankommer: en tjeneste, vært, et Kubernetes-objekt eller en virtuel maskine, der sender telemetri. | Registreres igen med hver batch. Fjernes, når det har været stille længere end vinduet for dets type, eller arkiveres, hvis du har skrevet noget på det (se nedenfor). |
+| **Spejlet** | `inventory` | En post, som en OneUptime-poller vedligeholder: netværksenheder, cloudressourcer, IoT-enheder, serverless-funktioner, RUM-applikationer, Docker-værter, Podman-værter og de enheder, som en MDM-forbindelse importerer. Kopieres hvert 15. minut. En administreret enhed, hver gang dens forbindelse læses. | Så længe dets post findes. Slet posten, og elementet forsvinder med den, eller arkiveres, hvis du har skrevet noget på det. |
 | **Tilføjet af dig** | `manual` | Tilføjet af dig, for noget OneUptime ikke kan se: en tredjeparts-API, en database, som en leverandør administrerer, en appliance i et rack. | Indtil du sletter det. Intet får det til at udløbe. |
 
 Et fundet eller spejlet element kan ikke omdøbes eller få en anden type: kilden ville overskrive ændringen ved næste gennemløb. Elementets side **Indstillinger** fortæller i stedet, hvor en varig ændring skal foretages. Det, du altid kan tilføje til ethvert element, uanset kilde, er værdier i brugerdefinerede felter: se [Brugerdefinerede inventarfelter](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Et fundet element har et hjerteslag. Hver gang der ankommer telemetri for det, r
 | **Nylig** | Set inden for det seneste døgn. |
 | **Forældet** | Ikke set i mere end et døgn. Siden **Blevet stille** viser dem. |
 
-Hver tredje time fjerner OneUptime de fundne elementer, der har været stille længere end vinduet for deres type, også de arkiverede, og deres værdier i brugerdefinerede felter forsvinder med dem. Spejlede elementer og dem, du har tilføjet, fjernes aldrig på denne måde.
+Hver tredje time fjerner OneUptime de fundne elementer, der har været stille længere end vinduet for deres type, også de arkiverede. Et element, der indeholder noget, du har skrevet (en værdi i et brugerdefineret felt, en beskrivelse eller en relation, du har tilføjet via API'et), arkiveres i stedet, og det er tilbage på listen, så snart der igen ankommer telemetri for det. Spejlede elementer og dem, du har tilføjet, fjernes aldrig på denne måde.
 
 | Type element | Fjernes efter så lang tid uden telemetri |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime finder en enheds element ud fra dens navn i Esper og derefter ud fra d
 
 En Android-enhed, der ikke har tjekket ind i 30 minutter, er **Offline** og viser, hvor længe siden den sidst gjorde det; en iPhone, iPad eller Apple TV, der tjekker ind, når Apples push-tjeneste vækker den, ofte med timers mellemrum, er **Offline** efter et døgn. Dens elements **Status** følger dens seneste check-in, eller dens telemetri, når den er nyere, så en enhed, der har været stille i et døgn, står på siden **Blevet stille**.
 
-En enhed, der fjernes fra Esper, markeres som **Fjernet**, og dens element arkiveres: det forsvinder fra listen og venter under **Avanceret → Arkiveret**. En enhed, der kommer tilbage til Esper, kommer tilbage på listen. 30 dage efter at den forsvandt, slettes enheden, og det samme gør dens element, medmindre telemetri eller du har tilføjet noget til det.
+En enhed, der fjernes fra Esper, markeres som **Fjernet**, og dens element arkiveres: det forsvinder fra listen og venter under **Avanceret → Arkiveret**. En enhed, der kommer tilbage til Esper, kommer tilbage på listen. 30 dage efter at den forsvandt, slettes enheden, og det samme gør dens element, medmindre telemetri også rapporterer det, eller du har skrevet noget på det. Et element, du har skrevet på, bliver under **Avanceret → Arkiveret**, indtil du sletter det. Kommer enheden senere tilbage til Esper, er elementet dens igen, tilbage på listen med alt, hvad du skrev.
 
 ### Få en advarsel, når en enhed holder op med at tjekke ind
 
@@ -280,7 +280,7 @@ Arkivering tager et element ud af listen, mens det beholder sin identitet, sin h
 For at arkivere elementer markerer du dem i **Alle elementer** og arkiverer dem på én gang, eller du åbner et element og bruger kortet **Arkiver** på dets side **Indstillinger**. Arkiverede elementer ligger under **Inventar → Avanceret → Arkiveret**, hvor du kan markere dem og gendanne dem.
 
 > [!NOTE]
-> Når en spejlet enhed fjernes fra sin egen post, fjerner OneUptime også dens element, medmindre elementet bærer værdier i brugerdefinerede felter, som du har indtastet. De værdier er den eneste kopi, og der er ingen fortryd, så elementet arkiveres i stedet for at blive slettet. Du finder det under **Avanceret → Arkiveret** med alt, hvad du skrev, intakt.
+> OneUptime sletter aldrig et element, der indeholder noget, du har skrevet: værdier i brugerdefinerede felter, en beskrivelse eller en relation, du har tilføjet via API'et. Det er den eneste kopi, og der er ingen fortryd, så når elementets post slettes, eller dets telemetri stopper, arkiveres elementet i stedet. Du finder det under **Avanceret → Arkiveret** med alt, hvad du skrev, intakt, indtil du sletter det.
 
 ## Relationer og topologi
 

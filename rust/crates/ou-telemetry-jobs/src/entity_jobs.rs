@@ -20,6 +20,7 @@ use crate::service_dependencies::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
+use ou_db_pg::inventory_items::written_by_a_person_sql;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -396,48 +397,56 @@ async fn projects_with_recent_telemetry(
 // 2. TelemetryEntity:PruneStaleEntities
 // ============================================================================
 
-/// Hard-deletes stale `source = 'discovered'` `"InventoryItem"` and
-/// `"InventoryItemRelationship"` rows matching Node's exact lowercase `EntityType` TTLs
-/// (`PruneStaleEntities.ts`), checking both `lastSeenAt` and `coarseLastSeenAt`.
+/// Takes the discovered items out of Inventory that have been silent for longer than their kind's
+/// window (`PruneStaleEntities.ts`), by both `lastSeenAt` and `coarseLastSeenAt`, and deletes the
+/// discovered relationships not seen for thirty days. An item that a person wrote on is archived,
+/// not deleted (#20444): once, so that one a person takes back stays in the list. Telemetry brings
+/// it back ([`ou_db_pg::inventory_items::bring_back`]).
 pub async fn prune_stale_entities(
     deps: &ExecutorDeps,
     deadline: &ou_workers::execution::JobDeadline,
 ) -> Result<u64, HandlerError> {
     let now = Utc::now();
-    let mut deleted = 0u64;
+    let mut taken_out = 0u64;
+    let silent = r#"i."source" = 'discovered' AND i."entityType" = $1 AND i."lastSeenAt" < $2
+                    AND (i."coarseLastSeenAt" IS NULL OR i."coarseLastSeenAt" < $2)"#;
+    let written = written_by_a_person_sql("i");
+    let archive = format!(
+        r#"UPDATE "InventoryItem" AS i
+           SET "isArchived" = TRUE, "archivedAt" = now(), "autoArchivedAt" = now(), "updatedAt" = now()
+           WHERE i."_id" IN (
+               SELECT i."_id" FROM "InventoryItem" AS i
+               WHERE {silent} AND NOT i."isArchived" AND i."autoArchivedAt" IS NULL AND {written}
+               ORDER BY i."_id" ASC
+               LIMIT $3
+           )"#
+    );
+    let delete = format!(
+        r#"DELETE FROM "InventoryItem" AS i
+           WHERE i."_id" IN (
+               SELECT i."_id" FROM "InventoryItem" AS i
+               WHERE {silent} AND NOT {written}
+               ORDER BY i."_id" ASC
+               LIMIT $3
+           ) AND NOT {written}"#
+    );
 
     for &(entity_type, ttl_hours) in &DISCOVERED_ENTITY_TTL_HOURS {
-        if deadline.has_passed() {
-            break;
-        }
         let cutoff = now - ChronoDuration::hours(ttl_hours);
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let res = sqlx::query(
-                r#"DELETE FROM "InventoryItem"
-                   WHERE "_id" IN (
-                       SELECT "_id"
-                       FROM "InventoryItem"
-                       WHERE "source" = 'discovered'
-                         AND "entityType" = $1
-                         AND "lastSeenAt" < $2
-                         AND ("coarseLastSeenAt" IS NULL OR "coarseLastSeenAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(entity_type)
-            .bind(cutoff)
-            .bind(PRUNE_BATCH_SIZE)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let n = res.rows_affected();
-            deleted = deleted.saturating_add(n);
-            if i64::try_from(n).unwrap_or(0) < PRUNE_BATCH_SIZE {
-                break;
+        for statement in [&archive, &delete] {
+            while !deadline.has_passed() {
+                let res = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                    .bind(entity_type)
+                    .bind(cutoff)
+                    .bind(PRUNE_BATCH_SIZE)
+                    .execute(&deps.pool)
+                    .await
+                    .map_err(failed)?;
+                let n = res.rows_affected();
+                taken_out = taken_out.saturating_add(n);
+                if i64::try_from(n).unwrap_or(0) < PRUNE_BATCH_SIZE {
+                    break;
+                }
             }
         }
     }
@@ -466,14 +475,14 @@ pub async fn prune_stale_entities(
             .await
             .map_err(failed)?;
             let n = res.rows_affected();
-            deleted = deleted.saturating_add(n);
+            taken_out = taken_out.saturating_add(n);
             if i64::try_from(n).unwrap_or(0) < PRUNE_BATCH_SIZE {
                 break;
             }
         }
     }
 
-    Ok(deleted)
+    Ok(taken_out)
 }
 
 #[cfg(test)]

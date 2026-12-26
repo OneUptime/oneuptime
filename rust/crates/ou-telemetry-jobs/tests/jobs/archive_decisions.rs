@@ -299,10 +299,13 @@ async fn a_silent_record_is_archived_unless_somebody_saved_its_label() -> TestRe
     queues.label_by_rule().await?;
 
     let kinds = [(clouds, false), (databases, true), (queues, true)];
-    // A kind that a job starts to archive belongs here as well.
+    // A kind that a job starts to archive belongs here as well. An item of the asset inventory does
+    // not: nobody saves a label on one and no rule puts one there, its labels are only what its
+    // telemetry says. What a person wrote on it keeps it (`ou_db_pg::inventory_items`).
     let archived_by_jobs: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.columns
-         WHERE table_schema = 'public' AND column_name = 'autoArchivedAt' ORDER BY 1",
+         WHERE table_schema = 'public' AND column_name = 'autoArchivedAt'
+           AND table_name <> 'InventoryItem' ORDER BY 1",
     )
     .fetch_all(&pool)
     .await?;

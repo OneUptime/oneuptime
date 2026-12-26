@@ -231,7 +231,7 @@ Non c'è un feed delle modifiche. Interroga l'endpoint di elenco all'intervallo 
 
 Per rileggere subito un dispositivo di rete, senza aspettare il prossimo polling e la prossima copia, premi **Aggiorna** nella scheda **Dettagli dell'asset** del suo elemento, oppure invia `POST /api/network-device/{id}/refresh` con una chiave che ha **Read Network Device** e **Edit Network Device**. La sua sonda lo interroga entro un minuto, la sua connessione Meraki rilegge l'organizzazione e il suo elemento viene copiato non appena arriva la nuova lettura.
 
-Un elemento che scompare tra due esecuzioni è scaduto (un elemento scoperto rimasto in silenzio oltre la sua finestra) oppure ha visto eliminare il suo record di origine. Un elemento replicato che porta valori di campi personalizzati viene archiviato invece che eliminato quando il suo record scompare, quindi interroga con `"isArchived": true` per vedere ciò che è stato dismesso senza perdere i dati di asset collegati.
+Un elemento che scompare tra due esecuzioni è scaduto (un elemento scoperto rimasto in silenzio oltre la sua finestra) oppure ha visto eliminare il suo record di origine. Un elemento che contiene qualcosa che hai scritto, come valori di campi personalizzati, viene archiviato invece che eliminato, quindi interroga con `"isArchived": true` per vedere ciò che è stato dismesso senza perdere i dati di asset collegati.
 
 ## Riscrivere
 
@@ -270,7 +270,7 @@ L'elenco restituisce solo le colonne che nomina `select`, più `_id`. Aggiungi a
 :::
 
 :::details Manca un elemento che mi aspettavo
-Gli elementi archiviati vengono omessi quando invii `"isArchived": false`. Un elemento scoperto viene rimosso quando resta in silenzio oltre la sua finestra, e uno replicato se ne va con il suo record. Chiedi `"isArchived": true` per vedere quelli archiviati.
+Gli elementi archiviati vengono omessi quando invii `"isArchived": false`. Un elemento scoperto viene rimosso quando resta in silenzio oltre la sua finestra, e uno replicato se ne va con il suo record; uno in cui hai scritto qualcosa viene invece archiviato. Chiedi `"isArchived": true` per vedere quelli archiviati.
 :::
 
 ## Passaggi successivi

@@ -5,7 +5,8 @@
 //! Only what OneUptime wrote is OneUptime's to change: a value a person, or the agent, put
 //! there stays. A host made for a device that turns out to be another is deleted when it holds
 //! nothing else, and let go otherwise. A device that is gone has its host archived, and back
-//! again if it returns.
+//! again if it returns, also once the device itself is deleted: a host people wrote on is kept
+//! until they delete it (#20444).
 
 use super::device::Provider;
 use super::identity::{
@@ -15,6 +16,7 @@ use super::sync::{Owner, StoredDevice};
 use crate::network_controller::meraki::{normalize_mac, substring_utf16};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::rollup::key_for_host;
+use ou_db_pg::inventory_items::{written_by_a_person_sql, IS_ARCHIVED_BY_ONEUPTIME_SQL};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -92,14 +94,34 @@ struct Item {
     resource_id: Option<Uuid>,
     display_name: String,
     attributes: Map<String, Value>,
-    has_custom_fields: bool,
+    /// Whether it holds what a person wrote.
+    is_written_on: bool,
+    /// Whether telemetry reports it too.
+    is_reported: bool,
     is_archived: bool,
+    /// Whether that was OneUptime, and no person since.
+    is_archived_by_oneuptime: bool,
+    /// Whether OneUptime ever archived it. In the list all the same, a person took it back.
+    was_archived_by_oneuptime: bool,
     last_seen_at: Option<DateTime<Utc>>,
 }
 
 impl Item {
     fn is_of(&self, device: &StoredDevice) -> bool {
         self.resource_type == RESOURCE_TYPE && self.resource_id == Some(device.id)
+    }
+
+    /// What OneUptime wrote on it, as its device says. On one kept of a device that is deleted, that
+    /// is all it says of itself.
+    fn written(&self, by_device: &Written) -> Written {
+        let mut written = by_device.clone();
+        if self.source == "inventory" && self.resource_id.is_none() {
+            let texts = self.attributes.iter();
+            written.attributes = texts
+                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+                .collect();
+        }
+        written
     }
 }
 
@@ -255,7 +277,7 @@ fn is_import_only(item: &Item, device: &StoredDevice, written: &Written) -> bool
     device.inventory_match.as_deref() == Some(HostMatch::Created.as_str())
         && device.inventory_item_id == Some(item.id)
         && item.is_of(device)
-        && !item.has_custom_fields
+        && !item.is_written_on
         && item.attributes.iter().all(|(key, value)| {
             value.as_str().is_some() && value.as_str() == written.attributes.get(key).map(|v| &**v)
         })
@@ -318,8 +340,20 @@ fn choose_host(
     choice
 }
 
-const ITEM_COLUMNS: &str = r#""_id", "entityKey", "source", "resourceType", "resourceId",
-  "displayName", "descriptiveAttributes", "customFields", "isArchived", "lastSeenAt""#;
+/// Reads the items `which` holds of. Telemetry reports a host too when it showed it in the last
+/// thirty days, as long as a silent one stays: a device's check-in moves `lastSeenAt` alone.
+fn select_items(which: &str) -> String {
+    format!(
+        r#"SELECT i."_id", i."entityKey", i."source", i."resourceType", i."resourceId",
+                  i."displayName", i."descriptiveAttributes", i."isArchived", i."lastSeenAt",
+                  {IS_ARCHIVED_BY_ONEUPTIME_SQL} AS "isArchivedByOneUptime",
+                  i."autoArchivedAt" IS NOT NULL AS "wasArchivedByOneUptime",
+                  COALESCE(i."coarseLastSeenAt" > now() - interval '30 days', FALSE) AS "isReported",
+                  {written} AS "isWrittenOn"
+           FROM "InventoryItem" AS i WHERE {which}"#,
+        written = written_by_a_person_sql("i"),
+    )
+}
 
 fn read_item(row: &sqlx::postgres::PgRow) -> Result<Item, sqlx::Error> {
     let text = |column: &str| -> Result<String, sqlx::Error> {
@@ -328,19 +362,6 @@ fn read_item(row: &sqlx::postgres::PgRow) -> Result<Item, sqlx::Error> {
             .unwrap_or_default())
     };
     let attributes: Option<Value> = row.try_get("descriptiveAttributes")?;
-    let custom_fields: Option<Value> = row.try_get("customFields")?;
-    // `hasCustomFieldValues`.
-    let has_custom_fields = custom_fields
-        .as_ref()
-        .and_then(Value::as_object)
-        .is_some_and(|fields| {
-            fields.values().any(|value| match value {
-                Value::Null => false,
-                Value::String(text) => !text.is_empty(),
-                Value::Array(items) => !items.is_empty(),
-                _ => true,
-            })
-        });
     Ok(Item {
         id: row.try_get("_id")?,
         entity_key: text("entityKey")?,
@@ -352,8 +373,11 @@ fn read_item(row: &sqlx::postgres::PgRow) -> Result<Item, sqlx::Error> {
             Some(Value::Object(attributes)) => attributes,
             _ => Map::new(),
         },
-        has_custom_fields,
+        is_written_on: row.try_get("isWrittenOn")?,
+        is_reported: row.try_get("isReported")?,
         is_archived: row.try_get("isArchived")?,
+        is_archived_by_oneuptime: row.try_get("isArchivedByOneUptime")?,
+        was_archived_by_oneuptime: row.try_get("wasArchivedByOneUptime")?,
         last_seen_at: row.try_get("lastSeenAt")?,
     })
 }
@@ -362,9 +386,7 @@ async fn items_by_id(pool: &PgPool, ids: &[Uuid]) -> Result<Vec<Item>, sqlx::Err
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let sql = format!(
-        r#"SELECT {ITEM_COLUMNS} FROM "InventoryItem" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#
-    );
+    let sql = select_items(r#"i."_id" = ANY($1) AND i."deletedAt" IS NULL"#);
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .fetch_all(pool)
@@ -430,10 +452,9 @@ impl Hosts {
         devices: &[StoredDevice],
         keys: Vec<String>,
     ) -> Result<Self, sqlx::Error> {
-        let sql = format!(
-            r#"SELECT {ITEM_COLUMNS} FROM "InventoryItem"
-               WHERE "projectId" = $1 AND "entityType" = 'host' AND "deletedAt" IS NULL
-                 AND "entityKey" = ANY($2::text[])"#
+        let sql = select_items(
+            r#"i."projectId" = $1 AND i."entityType" = 'host' AND i."deletedAt" IS NULL
+               AND i."entityKey" = ANY($2::text[])"#,
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(owner.project_id)
@@ -583,7 +604,8 @@ async fn archive_removed(
     }
     sqlx::query(
         r#"WITH archived AS (
-             UPDATE "InventoryItem" SET "isArchived" = true, "archivedAt" = $3, "updatedAt" = now()
+             UPDATE "InventoryItem"
+             SET "isArchived" = true, "archivedAt" = $3, "autoArchivedAt" = $3, "updatedAt" = now()
              WHERE "_id" = $2
            )
            UPDATE "ManagedDevice" SET "isInventoryItemArchivedOnRemoval" = true, "updatedAt" = now()
@@ -637,7 +659,7 @@ async fn record_device(
     );
     if let Some((id, delete_it)) = choice.release {
         if let Some(item) = hosts.by_id.get(&id) {
-            release_host(pool, item, delete_it).await?;
+            release_host(pool, item, device, delete_it).await?;
         }
     }
     let item = choice.item_id.and_then(|id| hosts.by_id.get(&id));
@@ -656,7 +678,8 @@ async fn record_device(
             (id, written)
         }
         Some(item) => {
-            let written = update_host(pool, device, item, &desired, &written, shown).await?;
+            let before = item.written(&written);
+            let written = update_host(pool, device, item, &desired, &before, shown).await?;
             (item.id, written)
         }
     };
@@ -737,13 +760,15 @@ async fn update_host(
         item.last_seen_at
             .is_none_or(|held| *at - held >= last_seen_bump())
     });
-    let is_back = device.is_item_archived_on_removal && item.is_archived;
+    let is_back =
+        item.is_archived && (device.is_item_archived_on_removal || item.is_archived_by_oneuptime);
     let is_changed = item.source != "inventory"
         || !item.is_of(device)
         || merged.is_some()
         || next_name.is_some()
         || last_seen.is_some()
-        || is_back;
+        || is_back
+        || item.was_archived_by_oneuptime;
     if is_changed {
         sqlx::query(
             r#"UPDATE "InventoryItem"
@@ -753,7 +778,7 @@ async fn update_host(
                    "lastSeenAt" = COALESCE($6, "lastSeenAt"),
                    "isArchived" = CASE WHEN $7 THEN false ELSE "isArchived" END,
                    "archivedAt" = CASE WHEN $7 THEN NULL ELSE "archivedAt" END,
-                   "updatedAt" = now()
+                   "autoArchivedAt" = NULL, "updatedAt" = now()
                WHERE "_id" = $1"#,
         )
         .bind(item.id)
@@ -789,33 +814,63 @@ async fn update_host(
     })
 }
 
-/// `releaseHost`: a host a device no longer is. One made for it alone is deleted; another
-/// goes back to what telemetry says of it.
-async fn release_host(pool: &PgPool, item: &Item, delete_it: bool) -> Result<(), sqlx::Error> {
+/// `releaseHost`: a host a device no longer is. One that holds only what OneUptime wrote for the
+/// device is deleted. One that people wrote on and telemetry does not report is kept for them: it
+/// copies no record any more, as that of any other record that is gone
+/// (`infra_jobs::inventory_items`), and is archived, once. Another goes back to what telemetry says.
+async fn release_host(
+    pool: &PgPool,
+    item: &Item,
+    device: &StoredDevice,
+    delete_it: bool,
+) -> Result<(), sqlx::Error> {
+    let mut is_written_on = item.is_written_on;
     if delete_it {
-        sqlx::query(r#"DELETE FROM "InventoryItem" WHERE "_id" = $1 AND "resourceType" = $2"#)
+        let sql = format!(
+            r#"DELETE FROM "InventoryItem" AS i
+               WHERE i."_id" = $1 AND i."resourceType" = $2 AND NOT {}"#,
+            written_by_a_person_sql("i")
+        );
+        let deleted = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(item.id)
             .bind(RESOURCE_TYPE)
             .execute(pool)
             .await?;
-        return Ok(());
+        if deleted.rows_affected() > 0 {
+            return Ok(());
+        }
+        // Somebody wrote on it since it was read.
+        is_written_on = true;
     }
+    let is_kept = is_written_on && !item.is_reported;
+    let was_archived = device.is_item_archived_on_removal || item.was_archived_by_oneuptime;
+    let archives = is_kept && !item.is_archived && !was_archived;
     let mut attributes = item.attributes.clone();
     for namespace in NAMESPACES {
         for key in ["device.id", "device.name", "group"] {
             attributes.remove(&format!("{namespace}.{key}"));
         }
     }
+    // An earlier version left it to the device to say that OneUptime archived the item.
     sqlx::query(
         r#"UPDATE "InventoryItem"
-           SET "source" = 'discovered', "resourceType" = NULL, "resourceId" = NULL,
-               "descriptiveAttributes" = $2,
-               "coarseLastSeenAt" = COALESCE("lastSeenAt", "coarseLastSeenAt"),
+           SET "source" = CASE WHEN $3 THEN 'inventory' ELSE 'discovered' END,
+               "resourceType" = NULL, "resourceId" = NULL, "descriptiveAttributes" = $2,
+               "coarseLastSeenAt" = CASE WHEN $3 THEN "coarseLastSeenAt"
+                                         ELSE COALESCE("lastSeenAt", "coarseLastSeenAt") END,
+               "isArchived" = "isArchived" OR $4,
+               "archivedAt" = CASE WHEN $4 THEN now() ELSE "archivedAt" END,
+               "autoArchivedAt" = CASE WHEN $4 THEN now()
+                                       WHEN $5 THEN COALESCE("autoArchivedAt", "archivedAt", now())
+                                  END,
                "updatedAt" = now()
            WHERE "_id" = $1"#,
     )
     .bind(item.id)
     .bind(Value::Object(attributes))
+    .bind(is_kept)
+    .bind(archives)
+    .bind(was_archived)
     .execute(pool)
     .await?;
     Ok(())
@@ -842,7 +897,7 @@ pub async fn release_devices(
         };
         let written = Written::read(device.inventory_attributes.as_ref());
         let delete_it = is_import_only(item, device, &written);
-        if let Err(error) = release_host(pool, item, delete_it).await {
+        if let Err(error) = release_host(pool, item, device, delete_it).await {
             tracing::error!(
                 "Managed device {}: its host in Inventory could not be let go: {error}",
                 device.id
@@ -874,8 +929,11 @@ pub async fn release_connection(pool: &PgPool, owner: Owner) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
+    use super::super::sync::load_devices;
     use super::*;
     use ou_db_pg::testing::Outage;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     fn device(number: u128) -> StoredDevice {
         StoredDevice {
@@ -1022,7 +1080,7 @@ mod tests {
             }
         );
         // One a person added to is not given up: it is the device's host by its name.
-        made.has_custom_fields = true;
+        made.is_written_on = true;
         assert_eq!(
             choose(&made),
             Choice {
@@ -1111,7 +1169,7 @@ mod tests {
         .execute(&pool)
         .await?;
         let cf_items = items_by_id(&pool, &[item_cf]).await?;
-        assert!(cf_items[0].has_custom_fields);
+        assert!(cf_items[0].is_written_on);
         assert!(items_by_id(&pool, &[]).await?.is_empty());
 
         let items = items_by_id(&pool, &[item_delete, item_keep]).await?;
@@ -1151,8 +1209,243 @@ mod tests {
             .iter()
             .any(|i| i.id == item_keep && i.source == "discovered"));
         if let Some(to_del) = remaining.iter().find(|i| i.id == item_delete) {
-            release_host(&pool, to_del, true).await?;
+            release_host(&pool, to_del, &dev1, true).await?;
         }
+        Ok(())
+    }
+
+    /// A connection to a device manager, and the items of its devices.
+    struct Fleet {
+        pool: PgPool,
+        owner: Owner,
+    }
+
+    impl Fleet {
+        async fn connect(pool: PgPool) -> TestResult<Self> {
+            let project_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "Project" ("name", "slug", "version") VALUES ('Stores', 'stores', 1)
+                   RETURNING "_id""#,
+            )
+            .fetch_one(&pool)
+            .await?;
+            let connection_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "DeviceManagementConnection"
+                     ("projectId", "version", "name", "provider", "secrets")
+                   VALUES ($1, 1, 'Esper', 'esper', 'sealed') RETURNING "_id""#,
+            )
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+            let owner = Owner {
+                project_id,
+                connection_id,
+            };
+            Ok(Self { pool, owner })
+        }
+
+        /// Enrols a device that runs `version` of Android.
+        async fn enroll(&self, name: &str, version: &str) -> TestResult {
+            sqlx::query(
+                r#"INSERT INTO "ManagedDevice" ("projectId", "connectionId", "version",
+                     "providerDeviceId", "deviceName", "platform", "osVersion", "lastCheckInAt")
+                   VALUES ($1, $2, 1, gen_random_uuid()::text, $3, 'android', $4, now())"#,
+            )
+            .bind(self.owner.project_id)
+            .bind(self.owner.connection_id)
+            .bind(name)
+            .bind(version)
+            .execute(&self.pool)
+            .await?;
+            self.read().await
+        }
+
+        /// A read of the connection, as far as the items go.
+        async fn read(&self) -> TestResult {
+            let devices = load_devices(&self.pool, self.owner).await?;
+            let now = Utc::now();
+            record_hosts(&self.pool, self.owner, Provider::Esper, &devices, now).await?;
+            Ok(())
+        }
+
+        /// Runs `sql` on the item or the device `name`.
+        async fn change(&self, sql: &'static str, name: &str) -> TestResult {
+            let changed = sqlx::query(sql).bind(name).execute(&self.pool).await?;
+            assert_eq!(changed.rows_affected(), 1, "{name}");
+            Ok(())
+        }
+
+        /// Somebody enters the asset tag `A-<name>` on the item `name`.
+        async fn tag(&self, name: &str) -> TestResult {
+            let sql = r#"UPDATE "InventoryItem"
+                         SET "customFields" = jsonb_build_object('Asset tag', 'A-' || $1::text)
+                         WHERE "displayName" = $1"#;
+            self.change(sql, name).await
+        }
+
+        /// The items: the name, the source, the record, the list it is in, and the asset tag.
+        async fn items(&self) -> Result<Vec<String>, sqlx::Error> {
+            sqlx::query_scalar(
+                r#"SELECT concat_ws(', ', "displayName", "source",
+                     CASE WHEN "resourceId" IS NULL THEN 'of no device' ELSE 'of a device' END,
+                     CASE WHEN "isArchived" THEN 'archived' ELSE 'listed' END,
+                     "customFields" ->> 'Asset tag')
+                   FROM "InventoryItem" ORDER BY "displayName""#,
+            )
+            .fetch_all(&self.pool)
+            .await
+        }
+    }
+
+    const ARCHIVE: &str = r#"UPDATE "InventoryItem"
+        SET "isArchived" = true, "archivedAt" = now() - interval '1 day' WHERE "displayName" = $1"#;
+    const TAKE_BACK: &str = r#"UPDATE "InventoryItem"
+        SET "isArchived" = false, "archivedAt" = NULL WHERE "displayName" = $1"#;
+
+    /// What somebody entered on a device's item outlives the device, and is the device's again
+    /// when it comes back, however much later. Whether an item is archived is up to people first.
+    #[tokio::test]
+    async fn an_item_people_wrote_on_outlives_its_device_and_is_given_back_to_it() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let fleet = Fleet::connect(pool).await?;
+        for name in ["Till 1", "Till 2", "Till 3", "Till 4"] {
+            fleet.enroll(name, "13").await?;
+        }
+        for name in ["Till 1", "Till 3", "Till 4"] {
+            fleet.tag(name).await?;
+        }
+        fleet.change(ARCHIVE, "Till 4").await?;
+
+        sqlx::query(r#"UPDATE "ManagedDevice" SET "removedAt" = now() - interval '30 days'"#)
+            .execute(&fleet.pool)
+            .await?;
+        fleet.read().await?;
+        assert_eq!(
+            fleet.items().await?,
+            [
+                "Till 1, inventory, of a device, archived, A-Till 1",
+                "Till 2, inventory, of a device, archived",
+                "Till 3, inventory, of a device, archived, A-Till 3",
+                "Till 4, inventory, of a device, archived, A-Till 4",
+            ]
+        );
+
+        // Thirty days later the devices themselves are deleted.
+        fleet.change(TAKE_BACK, "Till 3").await?;
+        let devices = load_devices(&fleet.pool, fleet.owner).await?;
+        let gone: Vec<&StoredDevice> = devices.iter().collect();
+        assert!(release_devices(&fleet.pool, &gone).await?.is_empty());
+        sqlx::query(r#"DELETE FROM "ManagedDevice""#)
+            .execute(&fleet.pool)
+            .await?;
+        let kept = [
+            "Till 1, inventory, of no device, archived, A-Till 1",
+            "Till 3, inventory, of no device, listed, A-Till 3",
+            "Till 4, inventory, of no device, archived, A-Till 4",
+        ];
+        assert_eq!(fleet.items().await?, kept);
+
+        for name in ["Till 1", "Till 4"] {
+            fleet.enroll(name, "14").await?;
+        }
+        assert_eq!(
+            fleet.items().await?,
+            [
+                "Till 1, inventory, of a device, listed, A-Till 1",
+                kept[1],
+                "Till 4, inventory, of a device, archived, A-Till 4",
+            ]
+        );
+        let version: String = sqlx::query_scalar(
+            r#"SELECT "descriptiveAttributes" ->> 'os.version' FROM "InventoryItem"
+               WHERE "displayName" = 'Till 1'"#,
+        )
+        .fetch_one(&fleet.pool)
+        .await?;
+        assert_eq!(version, "14");
+        Ok(())
+    }
+
+    /// A connection that is deleted takes only those items with it that nobody wrote on. One that
+    /// telemetry reports too goes on without what the device manager said of it.
+    #[tokio::test]
+    async fn a_deleted_connection_leaves_the_items_people_wrote_on() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let fleet = Fleet::connect(pool).await?;
+        for name in ["Till 1", "Till 2", "Till 3", "Till 4", "Till 5"] {
+            fleet.enroll(name, "13").await?;
+        }
+        fleet.tag("Till 1").await?;
+        let describe = r#"UPDATE "InventoryItem" SET "description" = 'By the front door'
+                          WHERE "displayName" = $1"#;
+        fleet.change(describe, "Till 2").await?;
+        let link = r#"INSERT INTO "InventoryItemRelationship" ("projectId", "version",
+                        "fromEntityKey", "toEntityKey", "relationshipType", "source")
+                      SELECT "projectId", 1, "entityKey", 'appliance', 'hosted-on', 'manual'
+                      FROM "InventoryItem" WHERE "displayName" = $1"#;
+        fleet.change(link, "Till 3").await?;
+        fleet.tag("Till 4").await?;
+        let report = r#"UPDATE "InventoryItem"
+                        SET "coarseLastSeenAt" = date_trunc('day', now()),
+                            "descriptiveAttributes" = "descriptiveAttributes" || '{"host.arch":"arm64"}'
+                        WHERE "displayName" = $1"#;
+        fleet.change(report, "Till 4").await?;
+
+        release_connection(&fleet.pool, fleet.owner).await?;
+        assert_eq!(
+            fleet.items().await?,
+            [
+                "Till 1, inventory, of no device, archived, A-Till 1",
+                "Till 2, inventory, of no device, archived",
+                "Till 3, inventory, of no device, archived",
+                "Till 4, discovered, of no device, listed, A-Till 4",
+            ]
+        );
+        let said: Vec<String> = sqlx::query_scalar(
+            r#"SELECT jsonb_object_keys("descriptiveAttributes") FROM "InventoryItem"
+               WHERE "displayName" = 'Till 4' ORDER BY 1"#,
+        )
+        .fetch_all(&fleet.pool)
+        .await?;
+        assert_eq!(said, ["host.arch", "os.name", "os.version"]);
+        Ok(())
+    }
+
+    /// A device renamed at its device manager is another host from then on. What somebody entered
+    /// on the item it was stays, also when that is as the item is let go.
+    #[tokio::test]
+    async fn a_device_that_becomes_another_host_leaves_what_people_wrote() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let fleet = Fleet::connect(pool).await?;
+        fleet.enroll("Till 1", "13").await?;
+        fleet.tag("Till 1").await?;
+        let rename =
+            r#"UPDATE "ManagedDevice" SET "deviceName" = 'Till 9' WHERE "deviceName" = $1"#;
+        fleet.change(rename, "Till 1").await?;
+        fleet.read().await?;
+        let kept = "Till 1, inventory, of no device, archived, A-Till 1";
+        assert_eq!(
+            fleet.items().await?,
+            [kept, "Till 9, inventory, of a device, listed"]
+        );
+
+        let devices = load_devices(&fleet.pool, fleet.owner).await?;
+        let ids: Vec<Uuid> = devices
+            .iter()
+            .filter_map(|of| of.inventory_item_id)
+            .collect();
+        let read = items_by_id(&fleet.pool, &ids).await?;
+        fleet.tag("Till 9").await?;
+        release_host(&fleet.pool, &read[0], &devices[0], true).await?;
+        assert_eq!(
+            fleet.items().await?,
+            [kept, "Till 9, inventory, of no device, archived, A-Till 9"]
+        );
         Ok(())
     }
 }

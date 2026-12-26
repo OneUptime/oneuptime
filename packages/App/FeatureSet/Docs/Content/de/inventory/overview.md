@@ -28,8 +28,8 @@ flowchart TB
 
 | Quelle | In der API | Woher es kommt | Wie lange es bleibt |
 | --- | --- | --- | --- |
-| **Erkannt** | `discovered` | OpenTelemetry-Ressourcenattribute, gelesen, sobald Telemetrie eintrifft: ein Dienst, ein Host, ein Kubernetes-Objekt oder eine virtuelle Maschine, die Telemetrie senden. | Wird mit jedem Batch erneut registriert. Wird entfernt, sobald es länger als das Zeitfenster seiner Art still war (siehe unten). |
-| **Gespiegelt** | `inventory` | Ein Datensatz, den ein OneUptime-Poller pflegt: Netzwerkgeräte, Cloud-Ressourcen, IoT-Geräte, Serverless-Funktionen, RUM-Anwendungen, Docker-Hosts, Podman-Hosts und die Geräte, die eine Verbindung zu einer Geräteverwaltung importiert. Wird alle 15 Minuten kopiert, ein verwaltetes Gerät jedes Mal, wenn seine Verbindung gelesen wird. | So lange wie sein Datensatz. Löschen Sie den Datensatz, verschwindet das Element mit ihm. |
+| **Erkannt** | `discovered` | OpenTelemetry-Ressourcenattribute, gelesen, sobald Telemetrie eintrifft: ein Dienst, ein Host, ein Kubernetes-Objekt oder eine virtuelle Maschine, die Telemetrie senden. | Wird mit jedem Batch erneut registriert. Wird entfernt, sobald es länger als das Zeitfenster seiner Art still war, oder archiviert, wenn Sie etwas dazu eingetragen haben (siehe unten). |
+| **Gespiegelt** | `inventory` | Ein Datensatz, den ein OneUptime-Poller pflegt: Netzwerkgeräte, Cloud-Ressourcen, IoT-Geräte, Serverless-Funktionen, RUM-Anwendungen, Docker-Hosts, Podman-Hosts und die Geräte, die eine Verbindung zu einer Geräteverwaltung importiert. Wird alle 15 Minuten kopiert, ein verwaltetes Gerät jedes Mal, wenn seine Verbindung gelesen wird. | So lange wie sein Datensatz. Löschen Sie den Datensatz, verschwindet das Element mit ihm oder wird archiviert, wenn Sie etwas dazu eingetragen haben. |
 | **Von Ihnen hinzugefügt** | `manual` | Von Ihnen hinzugefügt, für etwas, das OneUptime nicht sehen kann: eine Drittanbieter-API, eine vom Anbieter verwaltete Datenbank, eine Appliance im Rack. | Bis Sie es löschen. Nichts lässt es ablaufen. |
 
 Ein erkanntes oder gespiegeltes Element kann nicht umbenannt werden und keinen anderen Typ bekommen: Seine Quelle würde die Änderung beim nächsten Durchlauf überschreiben. Die Seite **Einstellungen** des Elements sagt stattdessen, wo eine dauerhafte Änderung hingehört. Was Sie jedem Element jederzeit hinzufügen können, egal aus welcher Quelle, sind Werte benutzerdefinierter Felder: siehe [Benutzerdefinierte Inventarfelder](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Ein erkanntes Element hat einen Herzschlag. Jedes Mal, wenn Telemetrie für es e
 | **Neueste** | Innerhalb des letzten Tages gesehen. |
 | **Veraltet** | Seit mehr als einem Tag nicht gesehen. Die Seite **Verstummt** listet diese auf. |
 
-Alle drei Stunden entfernt OneUptime die erkannten Elemente, die länger als das Zeitfenster ihrer Art still waren, auch archivierte, und ihre Werte benutzerdefinierter Felder gehen mit ihnen. Gespiegelte Elemente und die von Ihnen hinzugefügten werden auf diese Weise nie entfernt.
+Alle drei Stunden entfernt OneUptime die erkannten Elemente, die länger als das Zeitfenster ihrer Art still waren, auch archivierte. Ein Element, zu dem Sie etwas eingetragen haben (den Wert eines benutzerdefinierten Felds, eine Beschreibung oder eine über die API hinzugefügte Beziehung), wird stattdessen archiviert und steht wieder in der Liste, sobald erneut Telemetrie für es eintrifft. Gespiegelte Elemente und die von Ihnen hinzugefügten werden auf diese Weise nie entfernt.
 
 | Art des Elements | Entfernt nach so langer Zeit ohne Telemetrie |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime findet das Element eines Geräts über seinen Namen in Esper, dann üb
 
 Ein Android-Gerät, das sich 30 Minuten lang nicht bei Esper gemeldet hat, ist **Offline** und zeigt, wie lange sein letzter Kontakt her ist; ein iPhone, iPad oder Apple TV, das sich meldet, wenn der Push-Dienst von Apple es weckt, oft Stunden auseinander, ist nach einem Tag **Offline**. Der **Status** seines Elements folgt seinem letzten Kontakt oder seiner Telemetrie, wenn diese neuer ist, sodass ein Gerät, das einen Tag lang still war, auf der Seite **Verstummt** steht.
 
-Ein aus Esper entferntes Gerät wird als **Entfernt** markiert, und sein Element wird archiviert: Es verschwindet aus der Liste und wartet unter **Erweitert → Archiviert**. Ein Gerät, das zu Esper zurückkehrt, kehrt auch in die Liste zurück. 30 Tage, nachdem es Esper verlassen hat, wird das Gerät gelöscht und mit ihm sein Element, es sei denn, Telemetrie oder Sie haben dem Element etwas hinzugefügt.
+Ein aus Esper entferntes Gerät wird als **Entfernt** markiert, und sein Element wird archiviert: Es verschwindet aus der Liste und wartet unter **Erweitert → Archiviert**. Ein Gerät, das zu Esper zurückkehrt, kehrt auch in die Liste zurück. 30 Tage, nachdem es Esper verlassen hat, wird das Gerät gelöscht und mit ihm sein Element, es sei denn, auch Telemetrie meldet es oder Sie haben etwas dazu eingetragen. Ein Element, zu dem Sie etwas eingetragen haben, bleibt unter **Erweitert → Archiviert**, bis Sie es löschen. Kehrt das Gerät später zu Esper zurück, gehört das Element wieder zu ihm und steht mit allem, was Sie eingetragen haben, wieder in der Liste.
 
 ### Eine Warnung erhalten, wenn sich ein Gerät nicht mehr meldet
 
@@ -280,7 +280,7 @@ Archivieren nimmt ein Element aus der Liste, während es seine Identität, seine
 Um Elemente zu archivieren, wählen Sie sie in **Alle Elemente** aus und archivieren Sie sie in einem Schritt, oder öffnen Sie ein Element und verwenden Sie die Karte **Archivieren** auf seiner Seite **Einstellungen**. Archivierte Elemente liegen unter **Inventar → Erweitert → Archiviert**, wo Sie sie auswählen und dearchivieren können.
 
 > [!NOTE]
-> Wenn ein gespiegeltes Gerät aus seinem zugehörigen Datensatz entfernt wird, entfernt OneUptime auch sein Element, es sei denn, das Element trägt Werte benutzerdefinierter Felder, die Sie eingegeben haben. Diese Werte sind die einzige Kopie, und es gibt kein Rückgängig, also wird das Element archiviert statt gelöscht. Sie finden es unter **Erweitert → Archiviert**, mit allem, was Sie eingetippt haben.
+> OneUptime löscht nie ein Element, zu dem Sie etwas eingetragen haben: Werte benutzerdefinierter Felder, eine Beschreibung oder eine über die API hinzugefügte Beziehung. Das ist die einzige Kopie, und es gibt kein Rückgängig. Wird der Datensatz des Elements gelöscht oder bleibt seine Telemetrie aus, wird das Element deshalb archiviert statt gelöscht. Sie finden es unter **Erweitert → Archiviert**, mit allem, was Sie eingetippt haben, bis Sie es löschen.
 
 ## Beziehungen und Topologie
 

@@ -30,6 +30,7 @@ pub mod heap_future;
 pub mod hooks;
 mod id_values;
 pub mod instance_change_events;
+pub mod inventory_items;
 pub mod job_with_record;
 mod kept_columns;
 pub mod kept_values;

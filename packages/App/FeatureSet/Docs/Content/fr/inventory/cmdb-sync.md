@@ -231,7 +231,7 @@ Il n'y a pas de flux de changements. Interrogez le point de terminaison de liste
 
 Pour relire un équipement réseau maintenant, sans attendre sa prochaine interrogation ni la prochaine copie, cliquez sur **Actualiser** sur la carte **Détails de l’actif** de son élément, ou envoyez `POST /api/network-device/{id}/refresh` avec une clé qui a **Read Network Device** et **Edit Network Device**. Sa sonde l'interroge dans la minute, sa connexion Meraki relit l'organisation, et son élément est copié dès que la nouvelle lecture arrive.
 
-Un élément qui disparaît entre deux exécutions a soit expiré (un élément découvert resté silencieux au-delà de sa fenêtre), soit vu son enregistrement d'origine supprimé. Un élément répliqué qui porte des valeurs de champs personnalisés est archivé plutôt que supprimé quand son enregistrement disparaît, donc interrogez avec `"isArchived": true` pour voir ce qui a été retiré sans perdre les données d'actif qui y sont rattachées.
+Un élément qui disparaît entre deux exécutions a soit expiré (un élément découvert resté silencieux au-delà de sa fenêtre), soit vu son enregistrement d'origine supprimé. Un élément qui contient quelque chose que vous avez écrit, comme des valeurs de champs personnalisés, est archivé plutôt que supprimé, donc interrogez avec `"isArchived": true` pour voir ce qui a été retiré sans perdre les données d'actif qui y sont rattachées.
 
 ## Réécrire
 
@@ -270,7 +270,7 @@ La liste ne renvoie que les colonnes que nomme `select`, plus `_id`. Ajoutez à 
 :::
 
 :::details Un élément attendu est absent
-Les éléments archivés sont omis quand vous envoyez `"isArchived": false`. Un élément découvert est retiré une fois resté silencieux au-delà de sa fenêtre, et un élément répliqué part avec son enregistrement. Demandez `"isArchived": true` pour voir les éléments archivés.
+Les éléments archivés sont omis quand vous envoyez `"isArchived": false`. Un élément découvert est retiré une fois resté silencieux au-delà de sa fenêtre, et un élément répliqué part avec son enregistrement ; un élément où vous avez écrit quelque chose est archivé à la place. Demandez `"isArchived": true` pour voir les éléments archivés.
 :::
 
 ## Prochaines étapes

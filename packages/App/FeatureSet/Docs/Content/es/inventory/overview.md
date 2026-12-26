@@ -28,8 +28,8 @@ flowchart TB
 
 | Origen | En la API | De dónde viene | Cuánto tiempo se queda |
 | --- | --- | --- | --- |
-| **Descubierto** | `discovered` | Atributos de recurso de OpenTelemetry, leídos al llegar la telemetría: un servicio, host, objeto de Kubernetes o máquina virtual que envía telemetría. | Se vuelve a registrar con cada lote. Se elimina cuando lleva más tiempo en silencio que la ventana de su tipo (ver más abajo). |
-| **Replicado** | `inventory` | Un registro que mantiene un sondeo de OneUptime: dispositivos de red, recursos en la nube, dispositivos IoT, funciones serverless, aplicaciones RUM, hosts Docker, hosts Podman y los dispositivos que importa una conexión con un gestor de dispositivos. Se copia cada 15 minutos; un dispositivo gestionado, cada vez que se lee su conexión. | Mientras exista su registro. Elimina el registro y el elemento se va con él. |
+| **Descubierto** | `discovered` | Atributos de recurso de OpenTelemetry, leídos al llegar la telemetría: un servicio, host, objeto de Kubernetes o máquina virtual que envía telemetría. | Se vuelve a registrar con cada lote. Se elimina cuando lleva más tiempo en silencio que la ventana de su tipo, o se archiva si escribiste algo en él (ver más abajo). |
+| **Replicado** | `inventory` | Un registro que mantiene un sondeo de OneUptime: dispositivos de red, recursos en la nube, dispositivos IoT, funciones serverless, aplicaciones RUM, hosts Docker, hosts Podman y los dispositivos que importa una conexión con un gestor de dispositivos. Se copia cada 15 minutos; un dispositivo gestionado, cada vez que se lee su conexión. | Mientras exista su registro. Elimina el registro y el elemento se va con él, o se archiva si escribiste algo en él. |
 | **Añadido por ti** | `manual` | Añadido por ti, para algo que OneUptime no puede ver: una API de terceros, una base de datos gestionada por un proveedor, un appliance en un rack. | Hasta que lo elimines. Nada lo hace caducar. |
 
 Un elemento descubierto o replicado no se puede renombrar ni cambiar de tipo: su origen sobrescribiría el cambio en su siguiente pasada. La página **Ajustes** del elemento indica dónde hacer en su lugar un cambio duradero. Lo que siempre puedes añadir a cualquier elemento, sea cual sea su origen, son valores de campos personalizados: consulta [Campos personalizados del inventario](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Un elemento descubierto tiene latido. Cada vez que llega telemetría para él, s
 | **Recientes** | Visto durante el último día. |
 | **Obsoleto** | Sin ver desde hace más de un día. La página **Sin actividad** los muestra. |
 
-Cada tres horas, OneUptime elimina los elementos descubiertos que llevan más tiempo en silencio que la ventana de su tipo, también los archivados, y sus valores de campos personalizados se van con ellos. Los elementos replicados y los que añadiste nunca se eliminan de esta forma.
+Cada tres horas, OneUptime elimina los elementos descubiertos que llevan más tiempo en silencio que la ventana de su tipo, también los archivados. Un elemento que contiene algo que escribiste (un valor de campo personalizado, una descripción o una relación añadida a través de la API) no se elimina, sino que se archiva, y vuelve a la lista en cuanto llega de nuevo telemetría suya. Los elementos replicados y los que añadiste nunca se eliminan de esta forma.
 
 | Tipo de elemento | Se elimina tras este tiempo sin telemetría |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime encuentra el elemento de un dispositivo por su nombre en Esper y luego
 
 Un dispositivo Android que no ha contactado con Esper en 30 minutos está **Sin conexión** e indica cuánto hace de su último contacto; un iPhone, un iPad o un Apple TV, que contacta con Esper cuando el servicio push de Apple lo despierta, a menudo con horas de diferencia, está **Sin conexión** tras un día. El **Estado** de su elemento sigue su último contacto, o su telemetría cuando es más reciente, así que un dispositivo sin actividad durante un día aparece en la página **Sin actividad**.
 
-Un dispositivo eliminado de Esper se marca como **Eliminado**, y su elemento se archiva: sale de la lista y espera en **Avanzado → Archivado**. Un dispositivo que vuelve a Esper vuelve a la lista. 30 días después de su salida, el dispositivo se elimina, y también su elemento, salvo que se le haya añadido algo, por telemetría o a mano.
+Un dispositivo eliminado de Esper se marca como **Eliminado**, y su elemento se archiva: sale de la lista y espera en **Avanzado → Archivado**. Un dispositivo que vuelve a Esper vuelve a la lista. 30 días después de su salida, el dispositivo se elimina, y también su elemento, salvo que la telemetría también informe de él o que hayas escrito algo en él. Un elemento en el que escribiste algo sigue en **Avanzado → Archivado** hasta que lo elimines. Si el dispositivo vuelve a Esper más adelante, ese elemento vuelve a ser el suyo y está de nuevo en la lista con todo lo que escribiste.
 
 ### Recibir una alerta cuando un dispositivo deja de comunicarse
 
@@ -280,7 +280,7 @@ Archivar saca un elemento de la lista mientras conserva su identidad, su histori
 Para archivar elementos, selecciónalos en **Todos los elementos** y archívalos de una vez, o abre un elemento y usa la tarjeta **Archivar** de su página **Ajustes**. Los elementos archivados están en **Inventario → Avanzado → Archivado**, donde puedes seleccionarlos y desarchivarlos.
 
 > [!NOTE]
-> Cuando un dispositivo replicado se quita de su registro de origen, OneUptime también elimina su elemento, salvo que el elemento lleve valores de campos personalizados que introdujiste. Esos valores son la única copia y no se puede deshacer, así que el elemento se archiva en lugar de eliminarse. Lo encontrarás en **Avanzado → Archivado** con todo lo que escribiste intacto.
+> OneUptime nunca elimina un elemento que contiene algo que escribiste: valores de campos personalizados, una descripción o una relación añadida a través de la API. Es la única copia y no se puede deshacer, así que cuando se elimina el registro del elemento o deja de llegar su telemetría, el elemento se archiva en lugar de eliminarse. Lo encontrarás en **Avanzado → Archivado** con todo lo que escribiste intacto, hasta que lo elimines.
 
 ## Relaciones y topología
 
