@@ -30,7 +30,7 @@ const AROUND: [&str; 5] = [
 ];
 
 /// The files that do so, and why.
-const ALLOWED: [(&str, &str); 14] = [
+const ALLOWED: [(&str, &str); 15] = [
     (
         "crates/ou-ai/src/external_mcp/egress.rs",
         "asks the rule itself, and sends directly where there is no proxy for the server",
@@ -54,6 +54,10 @@ const ALLOWED: [(&str, &str); 14] = [
     (
         "crates/ou-domain-platform/src/tool_import/http.rs",
         "a server of a test, in the place of a tool's",
+    ),
+    (
+        "crates/ou-ingress/src/own_telemetry.rs",
+        "the ingress's own telemetry, which goes to its collector directly, as the app's does",
     ),
     (
         "crates/ou-notifications/src/aws_credentials/mod.rs",

@@ -18,8 +18,9 @@
 # #12834) - the service's disableTelemetryCollection not true, and
 # skipAgentPodLogs not false.
 # Otherwise the annotation would hide logs that go nowhere else. The ingress
-# (nginx) never exports, so it never carries it, and neither does the test
-# server, which runs none of OneUptime's telemetry code (#14400).
+# never carries it: it exports what its certificate sidecar logs, and nginx's
+# own lines, its access log included, are in the pod's log alone (#18649). Nor
+# does the test server, which runs none of OneUptime's telemetry code (#14400).
 suite: OneUptime's own pods skip the agent's pod logs while they export
 release:
   name: oneuptime
@@ -141,7 +142,7 @@ tests:
       - notExists:
           path: spec.template.metadata.annotations
 
-  - it: never annotates the ingress, which exports nothing
+  - it: never annotates the ingress, as nginx's own lines are in the pod's log alone
     templates:
       - templates/nginx.yaml
     documentSelector:

@@ -45,8 +45,10 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 
 use crate::files::{node_error, write_if_changed, KeyOwner};
+use crate::from_database::Job;
 use crate::host_certificate::{self, fix_of, where_of, Level, SERVER_CERTS_FOLDER};
 use crate::nginx::configure_primary_host;
+use crate::own_telemetry::count_run;
 use crate::readiness::{nginx_problem, FirstCopies};
 use crate::status::Readiness;
 use crate::{
@@ -103,6 +105,16 @@ impl Set {
         match self {
             Self::PrimaryHost => SERVER_CERTS_FOLDER,
             Self::CustomDomains => "StatusPageCerts",
+        }
+    }
+
+    /// The job that copies the set, as the metrics name its runs: the
+    /// primary host's has the name of the database sidecar's, which writes
+    /// the same files.
+    pub fn job(self) -> &'static str {
+        match self {
+            Self::PrimaryHost => Job::PrimaryHost.name(),
+            Self::CustomDomains => "StatusPageCerts:WriteCertsToDisk",
         }
     }
 
@@ -721,8 +733,12 @@ impl FromApp {
             // Your own certificate for HOST, from its files: ready once they
             // have been read, whatever they hold, as a pair that cannot be
             // served is said in the log.
+            let began = self.clock.now();
+            let count = |copied: bool| count_run(set.job(), self.clock.as_ref(), began, copied);
             if set == Set::PrimaryHost && self.settings.own_certificate {
-                if let Err(error) = self.copy_own_certificate().await {
+                let copied = self.copy_own_certificate().await;
+                count(copied.as_ref().is_ok_and(|copied| copied.certificates > 0));
+                if let Err(error) = copied {
                     self.say(
                         LogLevel::Error,
                         &format!("Could not copy your own certificate for HOST to disk: {error}. Trying again in a minute."),
@@ -737,7 +753,9 @@ impl FromApp {
                 self.mark_copied(set);
                 return Ok(());
             }
-            match self.copy_set(set).await {
+            let copied = self.copy_set(set).await;
+            count(copied.is_ok());
+            match copied {
                 Ok(copied) => {
                     let first = {
                         let mut state = self.state.lock();
