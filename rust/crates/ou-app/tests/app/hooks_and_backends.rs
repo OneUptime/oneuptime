@@ -170,7 +170,7 @@ async fn database_telemetry_validation_hooks_enforce_rules_on_create_and_update(
             obj(json!({
                 "projectId": project_id.to_string(),
                 "name": "Mask Tokens",
-                "patternType": "CustomRegex",
+                "patternType": "custom",
                 "customRegex": "tok_[0-9]+",
                 "fieldsToScrub": "body",
                 "attributeKeys": ["http.auth"]
@@ -192,7 +192,7 @@ async fn database_telemetry_validation_hooks_enforce_rules_on_create_and_update(
             obj(json!({
                 "projectId": project_id.to_string(),
                 "name": "Bad Regex",
-                "patternType": "CustomRegex",
+                "patternType": "custom",
                 "customRegex": "[unclosed",
                 "fieldsToScrub": "body",
                 "attributeKeys": "[\"a\"]"
@@ -238,7 +238,7 @@ async fn database_telemetry_validation_hooks_enforce_rules_on_create_and_update(
             obj(json!({
                 "projectId": project_id.to_string(),
                 "name": "Bad Trace Scrub",
-                "patternType": "CustomRegex",
+                "patternType": "custom",
                 "customRegex": "[broken"
             })),
             &root,
