@@ -10,6 +10,12 @@
 //! - ASCII `\w`, `\W`, `\d`, `\D`, `\b`, `\B` and identity escapes in non-unicode mode
 //! - ECMAScript 2025 modifier groups (`(?i:...)`, `(?-i:...)`, `(?ims-ims:...)`), which turn the
 //!   `i`, `m` and `s` flags on or off inside the group alone
+//! - Unicode properties (`\p{L}`, `\P{Script=Han}`) with the `u` or the `v` flag, and the letter
+//!   `p` without
+//!
+//! Its parser reads the patterns of every engine: what `regex-automata` runs (`regexp_automaton`)
+//! and what `regexp_linear` does is made of what it read. What a class matches is worked out while
+//! it is read (`regexp_class`).
 //!
 //! Execution is strictly step-bounded (`MAX_BACKTRACK_STEPS`) so catastrophic backtracking
 //! terminates cleanly instead of stalling the sandbox thread.
@@ -17,12 +23,18 @@
 use crate::error::SandboxError;
 use crate::host::HostRuntime;
 use crate::js::regexp::MatchGroups;
-use crate::js::regexp_case;
+use crate::js::regexp_automaton::Automaton;
+use crate::js::regexp_case::CaseMatching;
+use crate::js::regexp_class::{
+    class_escape, property_in_braces, CharacterClass, ClassPart, ClassParts, PropertyFlags,
+};
 use crate::js::regexp_linear::{
     self, assertion_holds, char_after, char_before, LinearReader, LinearRegex,
 };
+use regex_automata::nfa::thompson::WhichCaptures;
+use regex_syntax::hir::ClassUnicode;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy)]
 struct RepeatSpec<'r> {
@@ -137,10 +149,7 @@ pub(super) enum Node {
     Alt(Vec<Node>),
     Literal(char),
     Dot,
-    CharClass {
-        negated: bool,
-        items: Vec<ClassItem>,
-    },
+    CharClass(Arc<CharacterClass>),
     Anchor(AnchorKind),
     Group {
         index: Option<usize>,
@@ -175,13 +184,20 @@ pub(super) struct Flags {
     pub(super) dot_all: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum ClassItem {
-    Single(char),
-    Range(char, char),
-    Digit(bool),
-    Word(bool),
-    Space(bool),
+impl Flags {
+    /// Those among `flags`, as `RegExp.prototype.flags` writes them.
+    fn of(flags: &str) -> Self {
+        Self {
+            ignore_case: flags.contains('i'),
+            multiline: flags.contains('m'),
+            dot_all: flags.contains('s'),
+        }
+    }
+}
+
+/// Whether an expression with these flags is read by code points: with `u`, or with `v`.
+fn is_unicode(flags: &str) -> bool {
+    flags.contains(['u', 'v'])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,76 +208,15 @@ pub(super) enum AnchorKind {
     NonWordBoundary,
 }
 
+/// The characters that end a line.
+pub(super) const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
 pub(super) fn is_line_terminator(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+    LINE_TERMINATORS.contains(&ch)
 }
 
 pub(super) fn is_ascii_word(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
-}
-
-fn is_js_whitespace(ch: char) -> bool {
-    ou_config::js::is_whitespace(ch)
-}
-
-/// How characters of another case match: not at all, as JavaScript's `i` flag does without the
-/// `u` flag (`regexp_case`), or with it, as Unicode folds case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CaseMatching {
-    Exact,
-    JavaScript,
-    Unicode,
-}
-
-impl CaseMatching {
-    const fn of(ignore_case: bool, unicode: bool) -> Self {
-        match (ignore_case, unicode) {
-            (false, _) => Self::Exact,
-            (true, false) => Self::JavaScript,
-            (true, true) => Self::Unicode,
-        }
-    }
-}
-
-fn chars_equal(a: char, b: char, case: CaseMatching) -> bool {
-    if a == b {
-        return true;
-    }
-    match case {
-        CaseMatching::Exact => false,
-        CaseMatching::JavaScript => regexp_case::matches(a, b),
-        CaseMatching::Unicode if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(&b),
-        CaseMatching::Unicode => a.to_lowercase().eq(b.to_lowercase()),
-    }
-}
-
-fn class_item_matches(item: &ClassItem, ch: char, case: CaseMatching) -> bool {
-    match item {
-        ClassItem::Single(target) => chars_equal(*target, ch, case),
-        ClassItem::Range(lo, hi) => {
-            if case == CaseMatching::Exact {
-                ch >= *lo && ch <= *hi
-            } else if case == CaseMatching::JavaScript {
-                regexp_case::in_range(ch, *lo, *hi)
-            } else if lo.is_ascii() && hi.is_ascii() && ch.is_ascii() {
-                let c = ch.to_ascii_lowercase();
-                let l = lo.to_ascii_lowercase();
-                let h = hi.to_ascii_lowercase();
-                (ch >= *lo && ch <= *hi)
-                    || (l <= h && c >= l && c <= h)
-                    || (ch.to_ascii_uppercase() >= lo.to_ascii_uppercase()
-                        && ch.to_ascii_uppercase() <= hi.to_ascii_uppercase())
-            } else {
-                let c_lo = ch.to_lowercase().next().unwrap_or(ch);
-                let l_lo = lo.to_lowercase().next().unwrap_or(*lo);
-                let h_lo = hi.to_lowercase().next().unwrap_or(*hi);
-                (ch >= *lo && ch <= *hi) || (l_lo <= h_lo && c_lo >= l_lo && c_lo <= h_lo)
-            }
-        }
-        ClassItem::Digit(neg) => ch.is_ascii_digit() ^ *neg,
-        ClassItem::Word(neg) => is_ascii_word(ch) ^ *neg,
-        ClassItem::Space(neg) => is_js_whitespace(ch) ^ *neg,
-    }
 }
 
 impl Node {
@@ -270,11 +225,9 @@ impl Node {
     pub(super) fn reads(&self, ch: char, flags: Flags, unicode: bool) -> bool {
         let case = CaseMatching::of(flags.ignore_case, unicode);
         match self {
-            Node::Literal(expected) => chars_equal(*expected, ch, case),
+            Node::Literal(expected) => case.matches(*expected, ch),
             Node::Dot => flags.dot_all || !is_line_terminator(ch),
-            Node::CharClass { negated, items } => {
-                items.iter().any(|item| class_item_matches(item, ch, case)) ^ *negated
-            }
+            Node::CharClass(class) => class.has(ch),
             _ => false,
         }
     }
@@ -282,8 +235,11 @@ impl Node {
 
 struct Parser<'a> {
     src: &'a str,
+    /// The expression's flags, as `RegExp.prototype.flags` writes them.
+    source_flags: &'a str,
     chars: Vec<(usize, char)>,
     pos: usize,
+    /// Whether it is read by code points: it has the `u` or the `v` flag.
     unicode: bool,
     /// The flags the part of the pattern being read is read with.
     flags: Flags,
@@ -295,14 +251,15 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, unicode: bool, flags: Flags) -> Self {
+    fn new(src: &'a str, source_flags: &'a str) -> Self {
         let chars: Vec<(usize, char)> = src.char_indices().collect();
         Self {
             src,
+            source_flags,
             chars,
             pos: 0,
-            unicode,
-            flags,
+            unicode: is_unicode(source_flags),
+            flags: Flags::of(source_flags),
             group_count: 0,
             named_groups: Vec::new(),
             named_lookup: HashMap::new(),
@@ -326,7 +283,10 @@ impl<'a> Parser<'a> {
     }
 
     fn syntax_err(&self, msg: &str) -> SandboxError {
-        SandboxError::SyntaxError(format!("Invalid regular expression: /{}/: {msg}", self.src))
+        SandboxError::SyntaxError(format!(
+            "Invalid regular expression: /{}/{}: {msg}",
+            self.src, self.source_flags
+        ))
     }
 
     fn parse_all(mut self) -> Result<ParsedPattern, SandboxError> {
@@ -641,30 +601,6 @@ impl<'a> Parser<'a> {
         match ch {
             'b' => Ok(Node::Anchor(AnchorKind::WordBoundary)),
             'B' => Ok(Node::Anchor(AnchorKind::NonWordBoundary)),
-            'd' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Digit(false)],
-            }),
-            'D' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Digit(true)],
-            }),
-            'w' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Word(false)],
-            }),
-            'W' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Word(true)],
-            }),
-            's' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Space(false)],
-            }),
-            'S' => Ok(Node::CharClass {
-                negated: false,
-                items: vec![ClassItem::Space(true)],
-            }),
             'k' if self.peek() == Some('<') => {
                 self.bump();
                 let mut name = String::new();
@@ -701,7 +637,44 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Node::Backref(num))
             }
-            other => Ok(Node::Literal(self.decode_char_escape(other)?)),
+            other => match self.parse_class_escape(other, "Invalid property name")? {
+                Some(set) => Ok(Node::CharClass(Arc::new(CharacterClass::of_escape(set)))),
+                None => Ok(Node::Literal(self.decode_char_escape(other)?)),
+            },
+        }
+    }
+
+    /// How case is matched where the pattern is being read.
+    const fn case_matching(&self) -> CaseMatching {
+        CaseMatching::of(self.flags.ignore_case, self.unicode)
+    }
+
+    /// `\d`, `\w`, `\s` and what they leave out, and `\p{...}` and `\P{...}` with the `u` or the
+    /// `v` flag, the letter `escape` just read; none for an escape that is one character. A name
+    /// that no property has is refused as `unknown` says.
+    fn parse_class_escape(
+        &mut self,
+        escape: char,
+        unknown: &str,
+    ) -> Result<Option<Arc<ClassUnicode>>, SandboxError> {
+        if !(self.unicode && matches!(escape, 'p' | 'P')) {
+            return Ok(class_escape(escape, self.case_matching()));
+        }
+        let flags = PropertyFlags {
+            ignore_case: self.flags.ignore_case,
+            unicode_sets: self.source_flags.contains('v'),
+        };
+        let braces = self
+            .chars
+            .get(self.pos)
+            .map_or("", |(start, _)| &self.src[*start..]);
+        match property_in_braces(braces, escape == 'P', flags) {
+            Some((property, length)) => {
+                // A property's name is ASCII: as many characters as bytes.
+                self.pos += length;
+                Ok(Some(property))
+            }
+            None => Err(self.syntax_err(unknown)),
         }
     }
 
@@ -818,58 +791,56 @@ impl<'a> Parser<'a> {
 
     fn parse_char_class(&mut self) -> Result<Node, SandboxError> {
         self.bump(); // '['
-        let negated = if self.peek() == Some('^') {
+        let negated = self.peek() == Some('^');
+        if negated {
             self.bump();
-            true
-        } else {
-            false
-        };
-        let mut items = Vec::new();
-        while let Some(ch) = self.peek() {
-            if ch == ']' {
-                self.bump();
-                return Ok(Node::CharClass { negated, items });
-            }
+        }
+        let mut parts = ClassParts::default();
+        while self.peek() != Some(']') {
             let first = self.parse_class_atom()?;
-            if self.peek() == Some('-') && self.peek_at(1).is_some_and(|c| c != ']') {
-                if let ClassItem::Single(lo) = first {
-                    let save = self.pos;
-                    self.bump(); // '-'
-                    let second = self.parse_class_atom()?;
-                    if let ClassItem::Single(hi) = second {
-                        if lo > hi {
-                            return Err(self.syntax_err("Range out of order in character class"));
-                        }
-                        items.push(ClassItem::Range(lo, hi));
-                        continue;
+            if self.peek() != Some('-') || self.peek_at(1).is_none_or(|c| c == ']') {
+                parts.add(first);
+                continue;
+            }
+            self.bump(); // '-'
+            let second = self.parse_class_atom()?;
+            match (first, second) {
+                (ClassPart::Character(low), ClassPart::Character(high)) => {
+                    if low > high {
+                        return Err(self.syntax_err("Range out of order in character class"));
                     }
-                    self.pos = save;
+                    parts.add_range(low, high);
+                }
+                // `[+-\d]`: no range where either end is a class, but the two and the hyphen.
+                (first, second) => {
+                    parts.add(first);
+                    parts.add(ClassPart::Character('-'));
+                    parts.add(second);
                 }
             }
-            items.push(first);
         }
-        Err(self.syntax_err("Unterminated character class"))
+        self.bump(); // ']'
+        let class = CharacterClass::new(negated, parts, self.case_matching());
+        Ok(Node::CharClass(Arc::new(class)))
     }
 
-    fn parse_class_atom(&mut self) -> Result<ClassItem, SandboxError> {
+    fn parse_class_atom(&mut self) -> Result<ClassPart, SandboxError> {
         let Some(ch) = self.bump() else {
             return Err(self.syntax_err("Unterminated character class"));
         };
         if ch != '\\' {
-            return Ok(ClassItem::Single(ch));
+            return Ok(ClassPart::Character(ch));
         }
-        let Some(esc) = self.bump() else {
+        let Some(escape) = self.bump() else {
             return Err(self.syntax_err("Unterminated character class"));
         };
-        match esc {
-            'd' => Ok(ClassItem::Digit(false)),
-            'D' => Ok(ClassItem::Digit(true)),
-            'w' => Ok(ClassItem::Word(false)),
-            'W' => Ok(ClassItem::Word(true)),
-            's' => Ok(ClassItem::Space(false)),
-            'S' => Ok(ClassItem::Space(true)),
-            'b' => Ok(ClassItem::Single('\x08')),
-            other => Ok(ClassItem::Single(self.decode_char_escape(other)?)),
+        if escape == 'b' {
+            return Ok(ClassPart::Character('\x08'));
+        }
+        let unknown = "Invalid property name in character class";
+        match self.parse_class_escape(escape, unknown)? {
+            Some(set) => Ok(ClassPart::Escape(set)),
+            None => Ok(ClassPart::Character(self.decode_char_escape(escape)?)),
         }
     }
 
@@ -1027,7 +998,7 @@ struct Matcher<'a> {
 }
 
 fn is_single_char_atom(node: &Node) -> bool {
-    matches!(node, Node::Literal(_) | Node::Dot | Node::CharClass { .. })
+    matches!(node, Node::Literal(_) | Node::Dot | Node::CharClass(_))
 }
 
 /// Returns `true` when two single-character atoms cannot both match any
@@ -1036,37 +1007,11 @@ fn is_single_char_atom(node: &Node) -> bool {
 /// backtracking counts.
 fn single_char_atoms_disjoint(a: &Node, b: &Node, cm: CaseMatching) -> bool {
     match (a, b) {
-        (Node::Literal(x), Node::Literal(y)) => !chars_equal(*x, *y, cm),
-        (
-            Node::CharClass {
-                negated: true,
-                items,
-            },
-            Node::Literal(y),
-        )
-        | (
-            Node::Literal(y),
-            Node::CharClass {
-                negated: true,
-                items,
-            },
-        ) => items
-            .iter()
-            .any(|it| matches!(it, ClassItem::Single(x) if chars_equal(*x, *y, cm))),
-        (
-            Node::CharClass {
-                negated: false,
-                items,
-            },
-            Node::Literal(y),
-        )
-        | (
-            Node::Literal(y),
-            Node::CharClass {
-                negated: false,
-                items,
-            },
-        ) => !items.iter().any(|it| class_item_matches(it, *y, cm)),
+        (Node::Literal(x), Node::Literal(y)) => !cm.matches(*x, *y),
+        // A class matches every case of what it matches.
+        (Node::CharClass(class), Node::Literal(c)) | (Node::Literal(c), Node::CharClass(class)) => {
+            !class.has(*c)
+        }
         _ => false,
     }
 }
@@ -1182,7 +1127,7 @@ impl<'a> Matcher<'a> {
                 }
                 Ok(None)
             }
-            Node::Literal(_) | Node::Dot | Node::CharClass { .. } => match self.read(node, pos) {
+            Node::Literal(_) | Node::Dot | Node::CharClass(_) => match self.read(node, pos) {
                 Some(next) => cont(self, next),
                 None => Ok(None),
             },
@@ -1272,7 +1217,7 @@ impl<'a> Matcher<'a> {
                 let mut at = pos;
                 for expected in self.text[start..end].chars() {
                     match char_after(self.text, at) {
-                        Some(c) if chars_equal(expected, c, self.case_matching()) => {
+                        Some(c) if self.case_matching().matches(expected, c) => {
                             at += c.len_utf8();
                         }
                         _ => return Ok(None),
@@ -1465,23 +1410,14 @@ impl<'a> Matcher<'a> {
 }
 
 impl BacktrackRegex {
-    pub fn compile(
-        pattern: &str,
-        ignore_case: bool,
-        multiline: bool,
-        dot_all: bool,
-        unicode: bool,
-    ) -> Result<Self, SandboxError> {
-        let parser = Parser::new(
-            pattern,
-            unicode,
-            Flags {
-                ignore_case,
-                multiline,
-                dot_all,
-            },
-        );
-        let (root, group_count, named_groups) = parser.parse_all()?;
+    /// The expression `pattern` with these flags, as `RegExp.prototype.flags` writes them.
+    pub fn compile(pattern: &str, flags: &str) -> Result<Self, SandboxError> {
+        let (root, group_count, named_groups) = Parser::new(pattern, flags).parse_all()?;
+        let Flags {
+            ignore_case,
+            multiline,
+            dot_all,
+        } = Flags::of(flags);
         Ok(Self {
             root,
             group_count,
@@ -1489,7 +1425,7 @@ impl BacktrackRegex {
             ignore_case,
             multiline,
             dot_all,
-            unicode,
+            unicode: is_unicode(flags),
             linear: OnceLock::new(),
         })
     }
@@ -1518,6 +1454,12 @@ impl BacktrackRegex {
     /// be read so.
     pub(super) fn reader(&self) -> Option<LinearReader> {
         LinearReader::compile(&self.root, self.group_count, self.flags(), self.unicode)
+    }
+
+    /// The pattern as `regex-automata` runs it, with these of its groups; none for one that it
+    /// cannot run, and for one that takes more memory than an automaton may.
+    pub(super) fn automaton(&self, groups: WhichCaptures) -> Option<Automaton> {
+        Automaton::of(&self.root, self.flags(), self.unicode, groups)
     }
 
     fn flags(&self) -> Flags {
@@ -1575,17 +1517,17 @@ mod tests {
 
     #[test]
     fn match_at_and_unicode_case_ranges_work() {
-        let re = BacktrackRegex::compile("(?=[a-z])[a-z]+", true, false, false, true).ok();
+        let re = BacktrackRegex::compile("(?=[a-z])[a-z]+", "iu").ok();
         let m = re.as_ref().and_then(|r| r.match_at("123ABC", 0, false));
         assert_eq!(m, Some(vec![Some((3, 6))]));
 
-        let gr = BacktrackRegex::compile("(?=[α-ω])[α-ω]", true, false, false, true).ok();
+        let gr = BacktrackRegex::compile("(?=[α-ω])[α-ω]", "iu").ok();
         assert!(gr
             .as_ref()
             .and_then(|r| r.match_at("Ω", 0, false))
             .is_some());
 
-        assert!(BacktrackRegex::compile("(?=a)a)", false, false, false, false).is_err());
-        assert!(BacktrackRegex::compile("(?=a)\\k<missing>", false, false, false, false).is_err());
+        assert!(BacktrackRegex::compile("(?=a)a)", "").is_err());
+        assert!(BacktrackRegex::compile("(?=a)\\k<missing>", "").is_err());
     }
 }
