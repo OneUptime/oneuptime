@@ -26,9 +26,10 @@ use crate::another_try::AnotherTry;
 use crate::email_log::clip_text;
 use crate::installation_brand::installation_brand;
 use crate::messaging_push::{
-    is_expo_push_token, parse_unified_push_subscription, scrub_expo_push_tokens, send_unified_push,
-    send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError, PushDeliveryLevel,
-    PushEndpointOutcome, EXPO_DEVICE_NOT_REGISTERED, EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
+    expo_device_gone_message, is_expo_push_token, parse_unified_push_subscription,
+    scrub_expo_push_tokens, send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient,
+    ExpoPushTarget, MessagingError, PushDeliveryLevel, PushEndpointOutcome,
+    EXPO_DEVICE_NOT_REGISTERED,
 };
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
@@ -845,7 +846,7 @@ async fn send_expo_push_to_device(
     let code = ticket.error_code.filter(|code| !code.is_empty());
     result.device_gone = code.as_deref() == Some(EXPO_DEVICE_NOT_REGISTERED);
     result.status_message = if result.device_gone {
-        format!("{EXPO_DEVICE_NOT_REGISTERED_EXPLANATION} The device is marked as not receiving notifications; open the mobile app on it to register it again.")
+        expo_device_gone_message()
     } else {
         let said = ticket.message.filter(|said| !said.is_empty());
         let said = said.or_else(|| code.clone()).unwrap_or_default();

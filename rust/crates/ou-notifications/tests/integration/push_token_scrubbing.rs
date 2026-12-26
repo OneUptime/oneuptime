@@ -111,18 +111,32 @@ async fn receipt_ids_are_kept_and_a_failed_answer_names_no_token(
     let server = FakeServer::start(vec![
         Answer::json(
             200,
-            &json!({ "data": { "0f0e0d0c-0b0a-4000-8000-000000000001": { "status": "ok" } } }),
+            &json!({ "data": {
+                "0f0e0d0c-0b0a-4000-8000-000000000001": { "status": "ok" },
+                "0f0e0d0c-0b0a-4000-8000-000000000002": {
+                    "status": "error",
+                    "message": "\"ExponentPushToken[abc]\" is not a registered push notification recipient",
+                    "details": { "error": "DeviceNotRegistered" }
+                }
+            }}),
         ),
         Answer::new(500, "failed for 0f0e0d0c-0b0a-4000-8000-000000000002"),
     ])
     .await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);
     let receipts = client
-        .poll_receipts(&["0f0e0d0c-0b0a-4000-8000-000000000001".to_owned()])
+        .poll_receipts(&[
+            "0f0e0d0c-0b0a-4000-8000-000000000001".to_owned(),
+            "0f0e0d0c-0b0a-4000-8000-000000000002".to_owned(),
+        ])
         .await?;
     assert_eq!(
         receipts[0].ticket_id,
         "0f0e0d0c-0b0a-4000-8000-000000000001"
+    );
+    assert_eq!(
+        receipts[1].message.as_deref(),
+        Some("\"[push token]\" is not a registered push notification recipient")
     );
     let failed = client.poll_receipts(&["r".to_owned()]).await;
     assert!(matches!(

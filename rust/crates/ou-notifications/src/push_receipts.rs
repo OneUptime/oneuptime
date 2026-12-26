@@ -18,7 +18,8 @@ use uuid::Uuid;
 use crate::delivery_reports::count_push_receipt;
 use crate::email_log::clip_text;
 use crate::messaging_push::{
-    ExpoPushClient, ExpoPushReceipt, MessagingError, EXPO_DEVICE_NOT_REGISTERED,
+    expo_device_gone_message, ExpoPushClient, ExpoPushReceipt, MessagingError,
+    EXPO_DEVICE_NOT_REGISTERED,
 };
 use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::push_support::{
@@ -49,6 +50,9 @@ const ASKED_AT_ONCE: usize = 300;
 /// How many one run reads at most, and for how long it goes on: the rest is the next one's.
 const MOST_IN_A_RUN: usize = 9_000;
 const LONGEST_RUN: Duration = Duration::from_secs(3 * 60);
+
+/// What is said of a push whose phone was gone then and is back.
+const REGISTERED_AGAIN: &str = "Expo said this device was not registered for push notifications when it was sent (DeviceNotRegistered). The mobile app has registered the device again since then, so it still receives notifications.";
 
 /// Without Valkey there is this process alone, which changes its list one change at a time.
 static ONE_CHANGE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
@@ -421,21 +425,7 @@ async fn read_receipts(
             continue;
         }
         summary.errors += 1;
-        let code = receipt.error_code.as_deref().unwrap_or("Error");
-        let why = clip_text(
-            &format!("Push notification was not delivered ({code})."),
-            500,
-        );
-        if code == EXPO_DEVICE_NOT_REGISTERED {
-            let sent_at = DateTime::from_timestamp_millis(push.sent_at);
-            match deactivate_gone_push_device(pool, &push.device_token, sent_at).await {
-                Ok(devices) => summary.devices_unverified += devices,
-                Err(error) => {
-                    tracing::warn!(%error, "A phone that has no app any more could not be marked.");
-                }
-            }
-        }
-        if let Err(error) = write_not_delivered(pool, service, &push, &why).await {
+        if let Err(error) = settle_not_delivered(pool, service, &push, receipt, summary).await {
             tracing::warn!(%error, "That a push did not reach its phone could not be written down; its receipt is read again later.");
             again.push(PendingExpoPushReceipt {
                 is_delivery_counted: true,
@@ -444,6 +434,63 @@ async fn read_receipts(
         }
     }
     (again, read)
+}
+
+/// Does what follows from a push that did not reach its phone: a phone that is gone gets no more
+/// of them, and the log of the push and its on-call page say why.
+async fn settle_not_delivered(
+    pool: &PgPool,
+    service: &PgService,
+    push: &PendingExpoPushReceipt,
+    receipt: &ExpoPushReceipt,
+    summary: &mut ExpoReceiptSweepSummary,
+) -> Result<(), String> {
+    let why = if receipt.error_code.as_deref() == Some(EXPO_DEVICE_NOT_REGISTERED) {
+        let sent_at = DateTime::from_timestamp_millis(push.sent_at);
+        summary.devices_unverified +=
+            deactivate_gone_push_device(pool, &push.device_token, sent_at)
+                .await
+                .map_err(|error| error.to_string())?;
+        if is_back(pool, push)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            REGISTERED_AGAIN.to_owned()
+        } else {
+            expo_device_gone_message()
+        }
+    } else {
+        why_undeliverable(receipt)
+    };
+    let why = clip_text(&format!("Push notification not delivered. {why}"), 500);
+    write_not_delivered(pool, service, push, &why).await
+}
+
+/// Whether the app registered the phone of a push again since the push was sent. The devices it did
+/// not register again are marked by now.
+async fn is_back(pool: &PgPool, push: &PendingExpoPushReceipt) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "UserPush"
+               WHERE "deviceToken" = $1 AND "isVerified" = TRUE AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "projectId" = $2))"#,
+    )
+    .bind(push.device_token.trim())
+    .bind(push.project_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Why Expo could not deliver a push that it took, in its own words where it says any.
+fn why_undeliverable(receipt: &ExpoPushReceipt) -> String {
+    let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+    let code = given(&receipt.error_code).map(|code| format!(" ({code})"));
+    let said = given(&receipt.message).map(|said| format!(": {said}"));
+    format!(
+        "Expo could not deliver it to the device{}{}",
+        code.unwrap_or_default(),
+        said.as_deref().unwrap_or(".")
+    )
 }
 
 /// Writes on the log of a push and on its on-call page that it did not reach the phone, where they
@@ -512,6 +559,30 @@ mod tests {
         assert_eq!(open.len(), 10_000);
         assert_eq!(open[0].1.receipt_id, "5");
         Ok(())
+    }
+
+    #[test]
+    fn a_push_that_expo_could_not_deliver_says_why_in_expos_words() {
+        for (code, message, says) in [
+            (
+                Some("MessageTooBig"),
+                Some("The notification is too big."),
+                " (MessageTooBig): The notification is too big.",
+            ),
+            (Some("InvalidCredentials"), None, " (InvalidCredentials)."),
+            (None, Some("Apple is away."), ": Apple is away."),
+            (Some(""), Some(""), "."),
+            (None, None, "."),
+        ] {
+            let receipt = ExpoPushReceipt {
+                ticket_id: "push".to_owned(),
+                status: "error".to_owned(),
+                error_code: code.map(str::to_owned),
+                message: message.map(str::to_owned),
+            };
+            let why = format!("Expo could not deliver it to the device{says}");
+            assert_eq!(why_undeliverable(&receipt), why);
+        }
     }
 
     #[test]
