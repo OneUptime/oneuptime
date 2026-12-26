@@ -33,7 +33,10 @@ fn silence_cutoff(
     };
     let received: Vec<ReceivingPeriod> = received.iter().map(period).collect();
     let lost: Vec<IngestLossPeriod> = lost.iter().map(loss).collect();
-    let gaps = with_loss_gaps(&gaps_from_periods(&received, None, now), &lost);
+    let gaps = with_loss_gaps(
+        &gaps_from_periods(&received, None, now - ChronoDuration::days(1), now),
+        &lost,
+    );
     get_receiving_window_start(&gaps, now, minutes * 60_000, None)
 }
 
