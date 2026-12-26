@@ -117,7 +117,7 @@ impl InMemoryMcpBackend {
         if let Some(each) = found.first() {
             return Err(asks_in_every_mode_refusal(each.change, &tool.name, None).into());
         }
-        request.send(&api, &[]).await
+        request.send(&api, &ctx.sort_order, &[]).await
     }
 }
 

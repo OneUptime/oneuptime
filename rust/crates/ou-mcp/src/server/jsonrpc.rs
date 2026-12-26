@@ -18,6 +18,8 @@ use chrono::Utc;
 use ou_config::js_json::JsValue;
 use ou_runtime::app_metrics::automation;
 use ou_security::qs;
+use ou_wire::keys_as_written;
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Instant;
@@ -86,12 +88,15 @@ pub(super) async fn mcp_post_handler(
     //    labelled JSON as it reads it, and the route then parses one it relabelled uncounted,
     //    which would let any caller past the limit by labelling its body text/plain.
     let read = match read_as_json {
-        true => decode_bounded_body(&headers, &raw_body, limit, true)
-            .and_then(|decoded| parse_json_body(&decoded)),
-        false => Ok(Value::Null),
+        true => decode_bounded_body(&headers, &raw_body, limit, true).and_then(|decoded| {
+            let parsed = parse_json_body(&decoded)?;
+            let sort_orders = sort_orders(&parsed, &decoded);
+            Ok((parsed, sort_orders))
+        }),
+        false => Ok((Value::Null, Vec::new())),
     };
-    let parsed = match read {
-        Ok(v) => v,
+    let (parsed, sort_orders) = match read {
+        Ok(read) => read,
         Err(refusal) => return refusal.into_response(),
     };
 
@@ -188,10 +193,13 @@ pub(super) async fn mcp_post_handler(
 
     // 9. Each request answered in turn; notifications and responses are answered with nothing
     let mut responses = Vec::new();
-    for message in &messages {
+    for (index, message) in messages.iter().enumerate() {
         if let JsonRpcMessage::Request(request) = message {
             let explicit = explicit_toolsets.as_deref();
-            responses.push(dispatch_jsonrpc_request(&state, request, explicit, &cred).await);
+            let sort_order = sort_orders.get(index).map(Vec::as_slice);
+            let sort_order = sort_order.unwrap_or_default();
+            let answer = dispatch_jsonrpc_request(&state, request, sort_order, explicit, &cred);
+            responses.push(answer.await);
         }
     }
 
@@ -221,6 +229,37 @@ pub(super) async fn mcp_post_handler(
             };
             (StatusCode::OK, Json(body)).into_response()
         }
+    }
+}
+
+/// For each message of `body`, which holds one or a batch and is read as `parsed`, the columns
+/// that its call sorts by ([`ToolExecutionContext::sort_order`]).
+fn sort_orders(parsed: &Value, body: &[u8]) -> Vec<Vec<String>> {
+    let Value::Array(messages) = parsed else {
+        return vec![sort_order_of(parsed, body)];
+    };
+    let texts: Vec<&RawValue> = serde_json::from_slice(body).unwrap_or_default();
+    messages
+        .iter()
+        .zip(texts)
+        .map(|(message, text)| sort_order_of(message, text.get().as_bytes()))
+        .collect()
+}
+
+/// The columns the `sort` of a list tool's call names, in the order `text`, the call's message as
+/// it was sent, names them: `message` holds them by name.
+fn sort_order_of(message: &Value, text: &[u8]) -> Vec<String> {
+    let tool = message.pointer("/params/name").and_then(Value::as_str);
+    let path: &[&str] = match tool {
+        Some(CALL_READ_TOOL_NAME) => &["params", "arguments", "arguments", "sort"],
+        _ => &["params", "arguments", "sort"],
+    };
+    let sort = path
+        .iter()
+        .try_fold(message, |value, member| value.get(member));
+    match sort.and_then(Value::as_object) {
+        Some(columns) if columns.len() > 1 => keys_as_written(text, path),
+        _ => Vec::new(),
     }
 }
 
@@ -371,6 +410,7 @@ pub(super) fn joined_header(headers: &HeaderMap, name: HeaderName) -> Option<Str
 async fn dispatch_jsonrpc_request(
     state: &McpState,
     request: &JsonRpcRequest<'_>,
+    sort_order: &[String],
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Value {
@@ -422,7 +462,8 @@ async fn dispatch_jsonrpc_request(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            match call_tool(state, name, &arguments, explicit_toolsets, cred).await {
+            let called = call_tool(state, name, &arguments, sort_order, explicit_toolsets, cred);
+            match called.await {
                 Ok(result) => jsonrpc_ok(id, result),
                 // As the SDK Node uses words its own errors (`McpError`).
                 Err(message) => jsonrpc_error(
@@ -446,11 +487,13 @@ async fn call_tool(
     state: &McpState,
     name: &str,
     arguments: &Map<String, Value>,
+    sort_order: &[String],
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Result<Value, String> {
     let started = Instant::now();
-    let answered = call_tool_uncounted(state, name, arguments, explicit_toolsets, cred).await;
+    let answered =
+        call_tool_uncounted(state, name, arguments, sort_order, explicit_toolsets, cred).await;
     count_tool_call(state, name, &answered, started);
     answered
 }
@@ -489,6 +532,7 @@ async fn call_tool_uncounted(
     state: &McpState,
     name: &str,
     arguments: &Map<String, Value>,
+    sort_order: &[String],
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Result<Value, String> {
@@ -546,7 +590,10 @@ async fn call_tool_uncounted(
         return Ok(tool_error_result(name, message, None));
     }
 
-    let ctx = cred.to_execution_context();
+    let ctx = ToolExecutionContext {
+        sort_order: sort_order.to_vec(),
+        ..cred.to_execution_context()
+    };
     // Removing a store's owners deletes them: refused when MCP_ALLOW_DESTRUCTIVE=false.
     if !state.write_policy.allow_destructive
         && ctx.is_oauth

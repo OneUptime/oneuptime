@@ -6,6 +6,7 @@ mod closed_loop_tools;
 mod data_security_tools;
 mod data_table_tools;
 mod docs_tools;
+mod list_tool_sorts;
 mod mcp_events_and_webhooks;
 mod mcp_server_http;
 mod mcp_transport;
