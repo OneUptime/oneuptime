@@ -149,13 +149,27 @@ pub(super) async fn run_aws_read(
             )
         })?
         .unwrap_or_default();
+    let state = pull_state_of(connection.row);
+    let provider = normalize_cloud_provider(connection.provider);
+    // The accounts other connections found and left to this one, before their resources are listed.
+    if let Some(provider) = provider.filter(|_| is_inventory_due(&state, now)) {
+        let CloudReadConnection {
+            project_id,
+            connection_id,
+            ..
+        } = connection;
+        if let Err(error) = holders::take_over(pool, project_id, connection_id, provider, now).await
+        {
+            tracing::error!(
+                "Cloud connection {connection_id}: the accounts other connections do not read any more could not be taken over: {error}"
+            );
+        }
+    }
     let linked = load_held(pool, connection.project_id, connection.connection_id)
         .await
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget =
         ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION).within(connection.job);
-    let state = pull_state_of(connection.row);
-    let provider = normalize_cloud_provider(connection.provider);
     // What this connection's streams delivered lately (only while the connection streams).
     let streams = connection
         .row
