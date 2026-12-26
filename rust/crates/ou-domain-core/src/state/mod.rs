@@ -25,8 +25,9 @@ use crate::cloud_parity::{
     CloudAddedMetric, CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
     AZURE_ONLY_STREAMING_MESSAGE,
 };
+use crate::custom_domain_certificates::reach::DnsLookup;
 use crate::custom_domain_certificates::CustomDomainServices;
-use crate::custom_domains::LiveDomainVerifier;
+use crate::custom_domains::{LiveDnsResolver, LiveDomainVerifier};
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::monitor_uptime::{Span, StatusPeriod};
@@ -374,6 +375,9 @@ pub struct CoreDomainState {
     /// What the Custom Domains routes check, order and reissue certificates with, shared with
     /// the certificate jobs' steps. `None` on a state without a database.
     pub custom_domains: Option<CustomDomainServices>,
+    /// Where the host names that monitors check are looked up. With `None`, as on a state with
+    /// in-memory providers, each stands for itself only.
+    pub dns: Option<Arc<dyn DnsLookup>>,
     /// AI monitor query converter.
     pub ai_converter: Arc<dyn AiQueryConverter>,
     /// Probe notification dispatcher.
@@ -575,6 +579,7 @@ impl CoreDomainState {
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             custom_domains: None,
+            dns: None,
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
@@ -708,6 +713,7 @@ impl CoreDomainState {
             clock: Arc::new(SystemClock),
             domain_verifier: Arc::new(LiveDomainVerifier::new()),
             custom_domains: None,
+            dns: Some(Arc::new(LiveDnsResolver::from_system_resolv_conf())),
             ai_converter: not_served,
             probe_notifier,
             github_client,
