@@ -29,9 +29,9 @@ export interface StatusPageAnnouncement {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   projectId?: string;
-  shouldStatusPageSubscribersBeNotified?: boolean | null;
+  shouldStatusPageSubscribersBeNotified?: boolean;
   showAnnouncementAt?: Date;
-  subscriberNotificationStatus?: string | null;
+  subscriberNotificationStatus?: string;
   subscriberNotificationStatusMessage?: string | null;
   subscriberNotificationStatusMessageOnAnnouncementUpdated?: string | null;
   subscriberNotificationStatusOnAnnouncementUpdated?: string | null;
@@ -128,9 +128,9 @@ export const StatusPageAnnouncementDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     showAnnouncementAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatus: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessageOnAnnouncementUpdated: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusOnAnnouncementUpdated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },

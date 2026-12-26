@@ -23,14 +23,14 @@ export interface User {
   disableDashboardRecording?: boolean | null;
   disableFeedbackQuestions?: boolean | null;
   email?: string;
-  enableTwoFactorAuth?: boolean | null;
+  enableTwoFactorAuth?: boolean;
   firstTouchAttribution?: JSONValue | null;
   gadCampaignId?: string | null;
   gadSource?: string | null;
   isBlocked?: boolean;
   isCompanyPhoneNumberAddedByAdmin?: boolean;
   isDisabled?: boolean;
-  isEmailVerified?: boolean | null;
+  isEmailVerified?: boolean;
   jobRole?: string | null;
   language?: string | null;
   name?: string | null;
@@ -150,14 +150,14 @@ export const UserDescriptor: DatabaseModelDescriptor<
     disableDashboardRecording: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     disableFeedbackQuestions: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     email: { type: "Email", sqlType: "varchar", tsType: "string", required: true, unique: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
-    enableTwoFactorAuth: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: ["CurrentUser"], read: TABLE_READ, update: TABLE_UPDATE } },
+    enableTwoFactorAuth: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: ["CurrentUser"], read: TABLE_READ, update: TABLE_UPDATE } },
     firstTouchAttribution: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: ["Public"] } },
     gadCampaignId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
     gadSource: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
     isBlocked: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["CustomerSupport"], update: ["CustomerSupport"] } },
     isCompanyPhoneNumberAddedByAdmin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     isDisabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["CustomerSupport"], update: ["CustomerSupport"] } },
-    isEmailVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isEmailVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     jobRole: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     name: { type: "Name", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 50, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },

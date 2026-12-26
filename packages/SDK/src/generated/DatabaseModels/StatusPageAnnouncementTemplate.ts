@@ -26,7 +26,7 @@ export interface StatusPageAnnouncementTemplate {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   projectId?: string;
-  shouldStatusPageSubscribersBeNotified?: boolean | null;
+  shouldStatusPageSubscribersBeNotified?: boolean;
   templateDescription?: string | null;
   templateName?: string;
   title?: string;
@@ -113,7 +113,7 @@ export const StatusPageAnnouncementTemplateDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     templateDescription: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     templateName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     title: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

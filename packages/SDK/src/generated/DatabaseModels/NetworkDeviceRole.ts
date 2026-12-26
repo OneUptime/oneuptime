@@ -19,8 +19,8 @@ export interface NetworkDeviceRole {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   description?: string | null;
-  isCoreLayer?: boolean | null;
-  isSnmpWalkable?: boolean | null;
+  isCoreLayer?: boolean;
+  isSnmpWalkable?: boolean;
   key?: string;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -110,8 +110,8 @@ export const NetworkDeviceRoleDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isCoreLayer: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isSnmpWalkable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isCoreLayer: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSnmpWalkable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     key: { type: "Text", sqlType: "varchar", tsType: "string", required: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

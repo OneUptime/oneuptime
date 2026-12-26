@@ -10,6 +10,7 @@ mod bridge_migrations_pg_edge;
 mod checks_elsewhere;
 mod copied_values;
 mod deeply_nested_json;
+mod empty_values;
 mod explicit_nulls;
 mod file_references;
 mod join_tables;

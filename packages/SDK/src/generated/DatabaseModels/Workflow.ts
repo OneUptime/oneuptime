@@ -29,7 +29,7 @@ export interface Workflow {
   graphRevision?: number;
   incomingEmailSecretKey?: string | null;
   isArchived?: boolean;
-  isEnabled?: boolean | null;
+  isEnabled?: boolean;
   isWebhookSigningSecretSet?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -154,7 +154,7 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     graphRevision: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, unique: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "EditWorkflow", "WorkflowAdmin"], update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isWebhookSigningSecretSet: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
