@@ -48,6 +48,7 @@ mod custom_field_option_usage_pg;
 mod custom_notification_channels_pg;
 mod device_monitors_pg;
 mod discovered_devices_pg;
+mod discovery_scan_run_pg;
 mod file_access_pg;
 mod file_uploads;
 mod github_connect_state_valkey;
