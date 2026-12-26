@@ -449,8 +449,8 @@ impl RecordFacts {
 }
 
 /// Something the project's rules will post about, before it happens: an incident or alert that a
-/// monitor would open, or the monitor itself with its status changed. What one of its kind does not
-/// have stays empty.
+/// monitor would open, the episode that opens with it (#19183), or the monitor itself with its
+/// status changed. What one of its kind does not have stays empty.
 #[derive(Debug, Clone, Default)]
 pub struct ComingRecord {
     /// Its title; a monitor's name.

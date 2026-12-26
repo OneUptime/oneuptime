@@ -16,6 +16,8 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkspaceEventKind,
+  WhoIsToldWorkspaceRule,
   getChannelsSwitchedOff,
   getReachablePeople,
   getWhoIsToldEpisodePolicies,
@@ -2924,18 +2926,26 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
       }),
     });
 
-    function redacted(readable: {
-      policies?: Array<string>;
-      episodeRules?: Array<string>;
-      episodeLabelRules?: Array<string>;
-      groupingRules?: Array<string>;
-    }): WhoIsToldResult {
+    function redacted(
+      readable: {
+        policies?: Array<string>;
+        episodeRules?: Array<string>;
+        episodeLabelRules?: Array<string>;
+        groupingRules?: Array<string>;
+        ownerRules?: Array<string>;
+        workspaceRules?: Array<string>;
+      },
+      opened: WhoIsToldEvent = withEpisode,
+    ): WhoIsToldResult {
       return redactWhoIsTold({
-        result: resultWith([criteria({ events: [withEpisode] })]),
+        result: resultWith([criteria({ events: [opened] })]),
         readablePolicyIds: new Set<string>(readable.policies || []),
         readableRuleIds: new Set<string>(),
-        readableOwnerRuleIds: new Set<string>(),
+        readableOwnerRuleIds: new Set<string>(readable.ownerRules || []),
         readableStatusPageIds: new Set<string>(),
+        readableWorkspaceRuleIds: new Set<string>(
+          readable.workspaceRules || [],
+        ),
         readableGroupingRuleIds: new Set<string>(readable.groupingRules || []),
         readableEpisodeRuleIds: new Set<string>(readable.episodeRules || []),
         readableEpisodeLabelRuleIds: new Set<string>(
@@ -2987,6 +2997,79 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
           },
         ),
       ).not.toContain(WhoIsToldBreakKind.NobodyPaged);
+    });
+
+    test("whom it emails, the rules that add them and the chats that post it are told as a record's own are (#19183)", () => {
+      const ownerRuleId: string = "6810bbbb-0000-4000-8000-000000000014";
+      const chatRule: WhoIsToldWorkspaceRule = {
+        id: "6810bbbb-0000-4000-8000-000000000015",
+        name: "Checkout episodes",
+        workspaceType: "Slack",
+        channelNames: ["checkout"],
+        createsNewChannel: false,
+        eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+      };
+      const telling: WhoIsToldEvent = grouped({
+        episode: episode({
+          policies: [
+            policy({
+              pagesAtOnce: true,
+              people: [person({ channelsAtOnce: [OnCallPageChannel.Email] })],
+            }),
+          ],
+          owners: {
+            source: WhoIsToldOwnersSource.Named,
+            userNames: ["Ana Lopez", "Ben Ito"],
+            teamNames: [],
+            recipients: [
+              { userId: ANA, name: "Ana Lopez", isNamed: true, teamNames: [] },
+              { userId: BEN, name: "Ben Ito", isNamed: true, teamNames: [] },
+            ],
+          },
+          ownerRules: [{ id: ownerRuleId, name: "Owners of checkout" }],
+          workspaceRules: [chatRule],
+        }),
+      });
+      const episodeTold: (shown: WhoIsToldResult) => WhoIsToldEpisode = (
+        shown: WhoIsToldResult,
+      ): WhoIsToldEpisode => {
+        return shown.criteria[0]!.events[0]!.groupingRule!.episode!;
+      };
+
+      const whole: WhoIsToldEpisode = episodeTold(
+        redacted(
+          {
+            policies: [POLICY_ID],
+            ownerRules: [ownerRuleId],
+            workspaceRules: [chatRule.id],
+          },
+          telling,
+        ),
+      );
+
+      // Its page reaches Ana first.
+      expect(whole.owners).toEqual({
+        source: WhoIsToldOwnersSource.Named,
+        userNames: ["Ben Ito"],
+        teamNames: [],
+        pagedOwners: [{ userId: ANA, name: "Ana Lopez" }],
+      });
+      expect(whole.ownerRules).toEqual([
+        { id: ownerRuleId, name: "Owners of checkout" },
+      ]);
+      expect(whole.workspaceRules).toEqual([chatRule]);
+
+      const cut: WhoIsToldEpisode = episodeTold(redacted({}, telling));
+
+      expect(cut.owners).toEqual({
+        source: WhoIsToldOwnersSource.Named,
+        userNames: ["Ana Lopez", "Ben Ito"],
+        teamNames: [],
+      });
+      expect(cut.ownerRules).toEqual([{ id: ownerRuleId, name: "" }]);
+      expect(cut.workspaceRules).toEqual([
+        { ...chatRule, name: "", channelNames: [] },
+      ]);
     });
   });
 });

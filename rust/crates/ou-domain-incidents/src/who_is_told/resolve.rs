@@ -13,15 +13,16 @@ use super::criteria::{
 };
 use super::declarations::{declared_description, declared_incident_severity, declared_title};
 use super::episodes::{
-    add_rule_labels, matching_episode_rules, plan_new_episode, read_episode_rules, EpisodeRule,
+    add_rule_labels, episode_owner_additions, matching_episode_rules, plan_new_episode,
+    read_episode_rules, EpisodeRule, EpisodeRuleEngine, PlannedEpisode,
 };
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
     OwnersSource, ProjectFacts, RecordKind, Rule, WhoIsToldResult,
 };
 use super::owners::{
-    device_id_for_monitor, event_owners, owner_rule_additions, EmailedOwners, NamedOwners,
-    OwnerIdLists, OwnersReached,
+    device_id_for_monitor, event_owners, owner_rule_additions, EmailedOwners, EventOwners,
+    NamedOwners, OwnerIdLists, OwnersReached,
 };
 use super::paging::{Paging, PagingRule};
 use super::plans::{
@@ -125,6 +126,7 @@ struct RulesOfKind {
     grouping: Vec<RecordRule>,
     episode_on_call: Vec<EpisodeRule>,
     episode_labels: Vec<EpisodeRule>,
+    episode_owners: Vec<EpisodeRule>,
 }
 
 impl RulesOfKind {
@@ -138,13 +140,13 @@ impl RulesOfKind {
             });
         // The episode rules only of a kind a grouping rule opens episodes of; ones that cannot
         // be read are none, and the failure is logged (`readEpisodeRules`, `readRulesIf`).
-        let (episode_on_call, episode_labels) = if grouping.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            (
-                episode_rules_or_none(read_episode_rules(pool, project, kind, true).await),
-                episode_rules_or_none(read_episode_rules(pool, project, kind, false).await),
-            )
+        let opens_episodes = !grouping.is_empty();
+        let episode_rules = |engine: EpisodeRuleEngine| async move {
+            if opens_episodes {
+                episode_rules_or_none(read_episode_rules(pool, project, kind, engine).await)
+            } else {
+                Vec::new()
+            }
         };
         Ok(Self {
             on_call: read_enabled_rules(pool, project, kind, RuleEngine::OnCall).await?,
@@ -152,8 +154,9 @@ impl RulesOfKind {
             labels: read_enabled_rules(pool, project, kind, RuleEngine::Label).await?,
             owners: read_enabled_rules(pool, project, kind, RuleEngine::Owner).await?,
             grouping,
-            episode_on_call,
-            episode_labels,
+            episode_on_call: episode_rules(EpisodeRuleEngine::OnCall).await,
+            episode_labels: episode_rules(EpisodeRuleEngine::Label).await,
+            episode_owners: episode_rules(EpisodeRuleEngine::Owner).await,
         })
     }
 }
@@ -565,8 +568,9 @@ impl<'a> Resolve<'a> {
     }
 
     /// The grouping rule that matches the record, and the episode it opens for it, as its create
-    /// opens it (`matchAlertGroupingRule`, `resolveEpisode`): labelled by its episode label rules,
-    /// it pages the rule's own policies and those of the episode on-call rules that match it.
+    /// opens it (`matchAlertGroupingRule`, `resolveEpisode`): owned by the rule's Episode Owners
+    /// and whom its episode owner rules add, then labelled by its episode label rules, it pages the
+    /// rule's own policies and those of the episode on-call rules that match it.
     async fn grouping_rule(
         &mut self,
         record: &DraftRecord<'_>,
@@ -582,6 +586,19 @@ impl<'a> Resolve<'a> {
             return Ok(None);
         };
         let unlabelled = plan_new_episode(rule, opened_by, record.severity_id);
+        let owners = event_owners(
+            self.pool,
+            self.context.project_id,
+            &mut self.owners,
+            &NamedOwners {
+                user_ids: rule.episode_owner_user_ids.clone(),
+                team_ids: rule.episode_owner_team_ids.clone(),
+                added_by: None,
+            },
+            None,
+            &episode_owner_additions(kind, &unlabelled, &rules.episode_owners),
+        )
+        .await?;
         let mut episode = unlabelled.clone();
         let adding = add_rule_labels(kind, &mut episode, &rules.episode_labels);
         let matched = matching_episode_rules(kind, &episode, &rules.episode_on_call);
@@ -634,6 +651,8 @@ impl<'a> Resolve<'a> {
                 episode_policies,
                 episode_rules: paging.rules,
                 label_rules,
+                episode,
+                owners,
             },
         )))
     }
@@ -854,6 +873,10 @@ pub(crate) struct ResolvedCardGroupingMeta {
     pub(crate) episode_rules: Vec<Rule>,
     /// The episode label rules whose labels change which of those match.
     pub(crate) label_rules: Vec<Rule>,
+    /// The episode, with the labels its label rules add.
+    pub(crate) episode: PlannedEpisode,
+    /// Who owns the episode, and whom its Created email goes to.
+    pub(crate) owners: EventOwners,
 }
 
 /// The incident an alert incident rule declares from an alert.

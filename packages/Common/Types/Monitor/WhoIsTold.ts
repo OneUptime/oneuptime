@@ -287,6 +287,9 @@ export enum WhoIsToldWorkspaceEventKind {
   MonitorStatus = "MonitorStatus",
   Incident = "Incident",
   Alert = "Alert",
+  // The episode a grouping rule opens (#19183).
+  IncidentEpisode = "IncidentEpisode",
+  AlertEpisode = "AlertEpisode",
 }
 
 // A Slack, Microsoft Teams or Mattermost notification rule that will post.
@@ -298,7 +301,7 @@ export interface WhoIsToldWorkspaceRule {
   workspaceType: string;
   // Existing channel names the rule posts to; empty while unreadable.
   channelNames: Array<string>;
-  // Whether the rule creates a dedicated channel for the incident or alert.
+  // Whether the rule creates a dedicated channel for the incident, alert or episode.
   createsNewChannel: boolean;
   eventKind: WhoIsToldWorkspaceEventKind;
 }
@@ -359,14 +362,14 @@ export interface WhoIsToldGroupingRule {
    */
   notifiesOnEpisodeOnly?: boolean | undefined;
   /*
-   * The episode the rule opens, and whom it pages (#12124). Absent from an
+   * The episode the rule opens, and whom it tells (#12124). Absent from an
    * older server's answer.
    */
   episode?: WhoIsToldEpisode | undefined;
 }
 
 /*
- * THE EPISODE A GROUPING RULE OPENS, AND WHOM IT PAGES (#12124). A new
+ * THE EPISODE A GROUPING RULE OPENS, AND WHOM IT TELLS (#12124). A new
  * episode runs on-call policies of its own (AlertEpisodeService and
  * IncidentEpisodeService .onCreateSuccess): the grouping rule's, and those
  * of its episode on-call rules that match it - on the title and
@@ -375,6 +378,9 @@ export interface WhoIsToldGroupingRule {
  * incident or alert that pages nobody itself is still paged through its
  * episode. Its people are reached as an episode's page reaches them: by
  * their on-call rules for incident or alert episodes, at that severity.
+ *
+ * It has owners of its own too, who get its Created email, and is posted by
+ * the chat notification rules for episodes that match it (#19183).
  *
  * The first record that matches the rule with no open episode of its group
  * opens it; the records after it join it, and page nothing more.
@@ -400,6 +406,19 @@ export interface WhoIsToldEpisode {
    * one opens it.
    */
   recordsToOpen?: number | undefined;
+  /*
+   * Whom its Created email goes to, as WhoIsToldEvent.owners: the grouping
+   * rule's Episode Owners and whom its episode owner rules add, or the
+   * Project Owners when it has none. Absent from an older server's answer.
+   */
+  owners?: WhoIsToldOwners | undefined;
+  /*
+   * The episode owner rules that add its owners. They run before its label
+   * rules, so the labels those add change nothing here.
+   */
+  ownerRules?: Array<WhoIsToldRule> | undefined;
+  // The chat notification rules that post it as it opens. Left out when none does.
+  workspaceRules?: Array<WhoIsToldWorkspaceRule> | undefined;
 }
 
 // An on-call or owner rule that matches what opens.
@@ -1883,7 +1902,7 @@ export function redactWhoIsTold(data: {
   readablePolicyIds: ReadonlySet<string>;
   // The on-call rules (incident and alert) the caller may read.
   readableRuleIds: ReadonlySet<string>;
-  // The owner rules (incident and alert) the caller may read.
+  // The owner rules (incident, alert and their episodes') the caller may read.
   readableOwnerRuleIds: ReadonlySet<string>;
   readableStatusPageIds: ReadonlySet<string>;
   readableMonitorGroupIds?: ReadonlySet<string> | undefined;
@@ -2011,6 +2030,30 @@ export function redactWhoIsTold(data: {
 
     if (labelRules) {
       redacted.labelRules = labelRules;
+    }
+
+    if (episode.owners) {
+      redacted.owners = getWhoIsToldOwnersAsTold({
+        owners: episode.owners,
+        policies: redacted.policies,
+        channels: data.result.channels,
+      });
+    }
+
+    const ownerRules: Array<WhoIsToldRule> | undefined = redactRules(
+      episode.ownerRules,
+      data.readableOwnerRuleIds,
+    );
+
+    if (ownerRules) {
+      redacted.ownerRules = ownerRules;
+    }
+
+    const workspaceRules: Array<WhoIsToldWorkspaceRule> | undefined =
+      redactWorkspaceRules(episode.workspaceRules);
+
+    if (workspaceRules) {
+      redacted.workspaceRules = workspaceRules;
     }
 
     return redacted;
