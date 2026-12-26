@@ -194,7 +194,7 @@ pub async fn coverage(
     of: MetricOf<'_>,
 ) -> Result<(f64, Option<NaiveDate>), ClickHouseError> {
     let mut stmt = Statement::from_sql(
-        "SELECT countMerge(sampleCountState) AS totalSamples, toString(min(day)) AS oldestDay",
+        "SELECT countMerge(sampleCountState) AS totalSamples, toString(toDate(min(day))) AS oldestDay",
     );
     push_source(&mut stmt, client.database(), of);
     stmt.push_sql(&format!(
