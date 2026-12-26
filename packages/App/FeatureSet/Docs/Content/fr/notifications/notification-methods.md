@@ -179,7 +179,7 @@ Tant qu'un canal est désactivé, personne dans le projet ne peut y ajouter de m
 
 ## Supprimer une méthode
 
-Cliquez sur **Supprimer** dans la ligne de la méthode. Supprimer une méthode supprime chaque règle d'astreinte qui l'utilise, donc la boîte de dialogue compte d'abord ces règles et nomme toute gravité que la suppression laisserait sans aucune règle.
+Cliquez sur **Supprimer** dans la ligne de la méthode. Supprimer une méthode supprime chaque règle d'astreinte qui l'utilise, donc la boîte de dialogue compte d'abord ces règles et nomme toute gravité que la suppression laisserait sans aucune règle. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Dépannage
 

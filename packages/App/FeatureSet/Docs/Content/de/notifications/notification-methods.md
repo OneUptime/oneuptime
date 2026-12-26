@@ -179,7 +179,7 @@ Solange ein Kanal ausgeschaltet ist, kann niemand im Projekt eine Methode darauf
 
 ## Eine Methode löschen
 
-Klicken Sie in der Zeile der Methode auf **Löschen**. Eine Methode zu löschen löscht jede Bereitschaftsregel, die sie nutzt, daher zählt der Dialog diese Regeln zuerst und nennt jeden Schweregrad, den das Löschen ganz ohne Regel lassen würde.
+Klicken Sie in der Zeile der Methode auf **Löschen**. Eine Methode zu löschen löscht jede Bereitschaftsregel, die sie nutzt, daher zählt der Dialog diese Regeln zuerst und nennt jeden Schweregrad, den das Löschen ganz ohne Regel lassen würde. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Fehlerbehebung
 

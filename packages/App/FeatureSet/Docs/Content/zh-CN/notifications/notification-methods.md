@@ -179,7 +179,7 @@ Webhook 无需验证，因此添加后会立即添加其规则。私有地址和
 
 ## 删除通知方式
 
-点击该方式所在行的 **删除**。删除一种方式会删除所有使用它的值班规则，因此对话框会先统计这些规则，并列出删除后将完全没有规则的严重级别。
+点击该方式所在行的 **删除**。删除一种方式会删除所有使用它的值班规则，因此对话框会先统计这些规则，并列出删除后将完全没有规则的严重级别。 It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## 故障排除
 

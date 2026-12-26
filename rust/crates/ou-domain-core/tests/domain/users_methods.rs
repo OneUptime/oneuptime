@@ -84,6 +84,20 @@ async fn managing_somebody_elses_methods_takes_a_project_owner_or_admin() -> Tes
     Ok(())
 }
 
+/// The dialog in which somebody deletes a method of their own asks as well (#18749).
+#[tokio::test]
+async fn everybody_may_ask_what_the_removal_of_their_own_method_costs() -> TestResult {
+    let fx = Fixture::new()?;
+    let number = channel(VerificationChannelKind::Sms, ROW, MEMBER);
+    fx.store.insert_notification_channel(number);
+    let impact = format!("{}/deletion-impact", admin_method(MEMBER, "SMS", ROW));
+    let reply = fx.get(&impact).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["verifiedMethodCountAfterDeletion"], 0);
+    assert_eq!(reply.json["reachability"], "NotReachable");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_method_route_refuses_unknown_kinds_and_malformed_ids() -> TestResult {
     let fx = Fixture::new()?;

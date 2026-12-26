@@ -179,7 +179,7 @@ Så lenge en kanal er slått av, kan ingen i prosjektet legge til en metode på 
 
 ## Slett en metode
 
-Klikk **Slett** i metodens rad. Å slette en metode sletter hver vaktregel som bruker den, så dialogen teller først disse reglene og nevner hver alvorlighetsgrad som slettingen ville latt stå helt uten regel.
+Klikk **Slett** i metodens rad. Å slette en metode sletter hver vaktregel som bruker den, så dialogen teller først disse reglene og nevner hver alvorlighetsgrad som slettingen ville latt stå helt uten regel. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Feilsøking
 

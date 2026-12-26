@@ -107,6 +107,7 @@ import {
   DeletionImpactModal,
   NotificationRuleFacts,
   OnCallExposure,
+  UNKNOWN_DELETION_OUTLOOK,
   UNKNOWN_ON_CALL_EXPOSURE,
   buildCoverageCells,
   computeMethodDeletionImpact,
@@ -907,6 +908,23 @@ describe("Delete guards: the sentences", () => {
     );
   });
 
+  // A page that finds no rule is sent to every verified method (#18749).
+  test("a method that is paged without a rule is not called harmless", () => {
+    const sentence: string = describeMethodDeletion({
+      methodLabel: "SMS: +15550100",
+      impact: computeMethodDeletionImpact({
+        rules: [],
+        methodId: SMS_METHOD_ID,
+      }),
+      exposure: UNKNOWN_ON_CALL_EXPOSURE,
+      outlook: { ...UNKNOWN_DELETION_OUTLOOK, isPagedWithoutRule: true },
+    });
+
+    expect(sentence).toBe(
+      "No rule in How to Reach Me uses SMS: +15550100. Pages that find no rule will no longer be sent to it.",
+    );
+  });
+
   test("one rule and one cell are singular", () => {
     const sentence: string = describeMethodDeletion({
       methodLabel: "Email: jane@example.com",
@@ -1207,6 +1225,92 @@ describe("Delete guards: the confirmation an admin actually reads", () => {
     expect(
       screen.getByTestId("confirm-modal-description"),
     ).not.toHaveTextContent("on-call responder");
+  });
+
+  /*
+   * The rules alone say nothing of it: each severity below keeps its SMS rule,
+   * and the server says that no page goes out by it (#18749).
+   */
+  test("it says when no page will reach the reader any more, and why", async () => {
+    const readiness: JSONObject = readinessJson({
+      status: "Ready",
+      methods: [
+        {
+          methodId: EMAIL_METHOD_ID,
+          methodType: "Email",
+          maskedIdentifier: "j\u2022\u2022\u2022@example.com",
+          isVerified: true,
+        },
+      ],
+    });
+
+    for (const [left, reachability, warning] of [
+      [
+        0,
+        "NotReachable",
+        "You will have no verified notification method left, so nothing will be able to page you until you add one.",
+      ],
+      [
+        1,
+        "NotReachable",
+        "The only methods you will have left are ones whose last pages were not delivered, so pages may not reach you until you add another method.",
+      ],
+      [
+        1,
+        "ChannelsSwitchedOff",
+        "The only methods left that could reach you will be on channels that are switched off, so pages will not reach you until a channel is switched on or you add another method.",
+      ],
+      [1, "DependsOnProjectSettings", ""],
+      [1, "Reachable", ""],
+    ] as Array<[number, string, string]>) {
+      mockRules([EMAIL_ON_SEV1_INCIDENT, SMS_ON_SEV1_INCIDENT]);
+      getMock.mockImplementation((...args: Array<any>) => {
+        const isOutlook: boolean = String(args[0].url).endsWith(
+          `/user-notification-method-admin/user/${USER_ALEX}/Email/${EMAIL_METHOD_ID}/deletion-impact`,
+        );
+
+        return Promise.resolve(
+          okResponse(
+            isOutlook
+              ? {
+                  verifiedMethodCountAfterDeletion: left,
+                  reachability: reachability,
+                  isFallbackEnabled: true,
+                }
+              : readiness,
+          ),
+        );
+      });
+
+      render(
+        <DeletionImpactModal
+          target={{
+            type: "method",
+            methodId: EMAIL_METHOD_ID,
+            methodLabel: "Email: jane@example.com",
+          }}
+          userId={new ObjectID(USER_ALEX)}
+          projectId={PROJECT_ID}
+          title="Delete Email"
+          submitButtonText="Delete"
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("confirm-modal-description"),
+        ).toHaveTextContent(
+          "Deleting Email: jane@example.com removes 1 rule from How to Reach Me.",
+        );
+      });
+
+      expect(screen.queryByTestId("deletion-outlook")?.textContent || "").toBe(
+        warning,
+      );
+      cleanup();
+    }
   });
 
   /*
