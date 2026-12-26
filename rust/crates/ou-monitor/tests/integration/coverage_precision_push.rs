@@ -1605,18 +1605,11 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     }];
     assert!(!evaluate_metric_formula("$a * 2", &g_series, &ZeroFill::default())?.is_empty());
 
-    // Disconnected Valkey client branches on all 3 incoming_request_stores
+    // Disconnected Valkey client branches of the incoming_request_stores
     let disc_cfg = fred::prelude::Config::from_url("redis://127.0.0.1:1")?;
     let disc_client = fred::clients::Client::new(disc_cfg, None, None, None);
     let d_recv = IncomingRequestReceivedAtStore::valkey(disc_client.clone());
-    let d_latest = IncomingRequestLatestPayloadStore::valkey(disc_client.clone());
-    let d_pend = IncomingRequestPendingStore::valkey(
-        disc_client,
-        PendingRequestLimits {
-            max_requests: 5,
-            max_bytes: 1024,
-        },
-    );
+    let d_latest = IncomingRequestLatestPayloadStore::valkey(disc_client);
     d_recv.advance_if_tracked("k", now).await;
     assert!(!d_recv.is_tracked("k").await);
     let _ = d_recv.track(Some("k"), now).await;
@@ -1625,14 +1618,20 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     let _ = d_latest.store("k", "id1", &json!({})).await;
     let _ = d_latest.get_latest("k").await;
     let _ = d_latest.clear_if_unchanged("k", "id1").await;
-    let _ = d_pend.push("k", "id1", &json!({}), None).await;
-    let _ = d_pend.peek_oldest("h").await;
-    let _ = d_pend.peek_newest("h").await;
-    let _ = d_pend.get_skipped("h").await;
-    let _ = d_pend.remove("h", "id1").await;
-    let _ = d_pend.remove_through("h", "id1").await;
-    let _ = d_pend.count_failure("h", "id1").await;
-    let _ = d_pend.has_pending("h").await;
+
+    // A database that does not answer is no empty list.
+    let nowhere = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(50))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    let d_pend = IncomingRequestPendingStore::postgres(nowhere, PendingRequestLimits::default());
+    assert!(d_pend.push("k", "id1", &json!({}), None).await.is_err());
+    assert!(d_pend.peek_oldest("h").await.is_err());
+    assert!(d_pend.peek_newest("h").await.is_err());
+    assert!(d_pend.get_skipped("h").await.is_err());
+    assert!(d_pend.remove("h", "id1").await.is_err());
+    assert!(d_pend.remove_through("h", "id1").await.is_err());
+    assert!(d_pend.count_failure("h", "id1").await.is_err());
+    assert!(d_pend.has_pending("h").await.is_err());
 
     // --- 10. Final crisp public-API tail checks: schedule Dec wrap, active_hours dayRestrictionTimes,
     //         criteria PQ/revoked/ESP, monitor_log Debug + non-object + persist_server_monitor_response,

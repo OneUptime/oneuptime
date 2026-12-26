@@ -2875,14 +2875,14 @@ sessionReplay:
   trustedGeoHeader: ""
 
 # Incoming Request monitors whose criteria group by a payload field evaluate
-# every request they receive, in order: each waits in Valkey until its
+# every request they receive, in order: each waits in PostgreSQL until its
 # monitor's job reaches it. How many requests, and how many megabytes of them,
 # one monitor keeps waiting - past either, the oldest waiting are skipped, and
 # the monitor's next evaluation says how many, and which limit skipped them -
 # and how many one job evaluates before the monitor's job is queued again,
 # behind every job already waiting. The defaults suit most installs: raise the
 # first two for senders that burst harder (one core switch down that fires
-# thousands of alerts), and lower the second for a small Valkey. Every pod
+# thousands of alerts), and lower the second for a small database. Every pod
 # that takes requests or works the queues gets the same values.
 incomingRequests:
   # Requests one monitor keeps waiting: a whole number from 10 to 100000.

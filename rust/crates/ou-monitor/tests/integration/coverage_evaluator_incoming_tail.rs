@@ -43,8 +43,7 @@ use ou_monitor::grouping::{
 };
 use ou_monitor::history::CriteriaInEffect;
 use ou_monitor::incoming_request_stores::{
-    IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
-    PendingRequestLimits,
+    IncomingRequestLatestPayloadStore, IncomingRequestReceivedAtStore,
 };
 use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::{build_expression_storage_map, describe_met_expression};
@@ -311,10 +310,6 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     ));
 
     // --- incoming_request_stores: InMemory + live Valkey (with full cleanup!) ---
-    let limits = PendingRequestLimits {
-        max_requests: 3,
-        max_bytes: 512,
-    };
     let mem_recv = IncomingRequestReceivedAtStore::in_memory();
     let mem_latest = IncomingRequestLatestPayloadStore::in_memory();
     let _ = format!("{mem_recv:?} {mem_latest:?}");
@@ -341,11 +336,9 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
         let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
         let v_recv = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
         let v_latest = IncomingRequestLatestPayloadStore::valkey(valkey.client().clone());
-        let v_pend = IncomingRequestPendingStore::valkey(valkey.client().clone(), limits);
-        let _ = format!("{v_recv:?} {v_latest:?} {v_pend:?}");
+        let _ = format!("{v_recv:?} {v_latest:?}");
 
         let sk_v = format!("cov-m5-vk-{}", Uuid::new_v4().simple());
-        let sk_v_hash = IncomingRequestPendingStore::get_secret_key_hash(&sk_v);
         let _ = v_recv.track(Some(&sk_v), monday_noon).await;
         v_recv
             .advance_if_tracked(&sk_v, monday_noon + ChronoDuration::seconds(5))
@@ -360,27 +353,9 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
         assert!(v_latest.get_latest(&sk_v).await?.is_some());
         assert!(v_latest.clear_if_unchanged(&sk_v, "vr1").await);
 
-        let _ = v_pend.push(&sk_v, "vr1", &json!({ "n": 1 }), None).await?;
-        let _ = v_pend.push(&sk_v, "vr2", &json!({ "n": 2 }), None).await?;
-        let _ = v_pend.push(&sk_v, "vr3", &json!({ "n": 3 }), None).await?;
-        let _ = v_pend
-            .push(&sk_v, "vr4", &json!({ "big": "y".repeat(300) }), None)
-            .await?;
-        assert!(v_pend.peek_newest(&sk_v_hash).await?.is_some());
-        let _ = v_pend.count_failure(&sk_v_hash, "vr1").await?;
-        let _ = v_pend.skip_after_failures(&sk_v_hash, "vr1").await?;
-        let skipped_vk = v_pend.get_skipped(&sk_v_hash).await?;
-        let _ = v_pend.acknowledge_skipped(&sk_v_hash, &skipped_vk).await;
-        let _ = v_pend.remove_through(&sk_v_hash, "vr4").await?;
-        let _ = v_pend.has_pending(&sk_v_hash).await?;
-
         // Clean up our own Valkey keys per AGENTS.md!
         use fred::interfaces::KeysInterface as _;
-        let mut del_keys = vec![
-            IncomingRequestPendingStore::get_list_key(&sk_v_hash),
-            IncomingRequestPendingStore::get_requests_key(&sk_v_hash),
-            IncomingRequestLatestPayloadStore::redis_key(&sk_v),
-        ];
+        let mut del_keys = vec![IncomingRequestLatestPayloadStore::redis_key(&sk_v)];
         if let Some(rk) = IncomingRequestReceivedAtStore::redis_key(&sk_v) {
             del_keys.push(rk);
         }

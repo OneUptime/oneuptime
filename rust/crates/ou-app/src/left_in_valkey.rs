@@ -1,7 +1,8 @@
 //! What a release of OneUptime up to 18.7 kept in Valkey alone, and this one keeps in PostgreSQL
-//! on every server (#18722): the values [`KEPT_IN_POSTGRES`] names, and the approvals that
-//! workflows wait for. Each is moved once. From then on a Valkey that is emptied, evicts what it
-//! holds, is away or is taken out of the settings takes none of them along.
+//! on every server (#18722): the values [`KEPT_IN_POSTGRES`] names, the approvals that workflows
+//! wait for, and the requests to Incoming Request monitors that wait for their turn. Each is moved
+//! once. From then on a Valkey that is emptied, evicts what it holds, is away or is taken out of
+//! the settings takes none of them along.
 //!
 //! While a server of such a release still runs beside this one, as during a rolling update, both
 //! go by what Valkey holds, so that what one of them claims or says once the other knows. As soon
@@ -25,6 +26,7 @@ use ou_cache::{
 use ou_config::EnvSource;
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::node_takeover::{is_marked, taken_over_at, NODE_CACHE_MOVED};
+use ou_monitor::incoming_request_stores::{IncomingRequestPendingStore, PendingRequestLimits};
 use ou_runtime::StartupGate;
 use ou_telemetry::openstack_log_defaults;
 use ou_telemetry_jobs::rum::tombstone::ERASED_SESSIONS_NAMESPACE;
@@ -94,6 +96,7 @@ pub struct LeftInValkey {
     valkey: ValkeyCacheBackend,
     kept: PgKeptValues,
     approvals: PgApprovalStorage,
+    requests: IncomingRequestPendingStore,
     pool: PgPool,
     /// The release this server runs.
     release: String,
@@ -105,7 +108,8 @@ pub struct LeftInValkey {
 }
 
 impl LeftInValkey {
-    /// Those in `valkey`, which go to `kept` and to the approvals of the database behind `pool`.
+    /// Those in `valkey`, which go to `kept`, and to the approvals and the waiting requests of the
+    /// database behind `pool`.
     pub fn new(
         valkey: ValkeyCacheBackend,
         kept: PgKeptValues,
@@ -113,9 +117,14 @@ impl LeftInValkey {
         release: String,
     ) -> Self {
         Self {
-            valkey,
             kept,
             approvals: PgApprovalStorage::new(pool.clone()),
+            requests: IncomingRequestPendingStore::postgres(
+                pool.clone(),
+                PendingRequestLimits::default(),
+            )
+            .with_those_left_in(valkey.clone()),
+            valkey,
             pool,
             release,
             is_the_servers: true,
@@ -134,6 +143,12 @@ impl LeftInValkey {
     /// The Valkey, when the server's settings do not name it.
     pub fn found_running(&self) -> Option<Arc<ValkeyCacheBackend>> {
         (!self.is_the_servers).then(|| Arc::new(self.valkey.clone()))
+    }
+
+    /// The requests to Incoming Request monitors that wait for their turn. A job that works through
+    /// a monitor's list has what waits in this Valkey first.
+    pub fn waiting_requests(&self) -> IncomingRequestPendingStore {
+        self.requests.clone()
     }
 
     /// Whether the value of `key` is asked for and written in PostgreSQL now, and not in Valkey.
@@ -312,10 +327,13 @@ impl LeftInValkey {
         if stage == Stage::Shared {
             stage = self.is_at(self.look().await?);
         }
-        match stage {
-            Stage::Moved => return Ok(Some(0)),
-            Stage::Shared => return Ok(None),
-            Stage::Moving => {}
+        if stage == Stage::Moved {
+            return Ok(Some(0));
+        }
+        // Also while an older server still takes requests: its workers may have stopped before it.
+        let are_requests_over = self.requests.take_over_all().await?;
+        if stage == Stage::Shared || !are_requests_over {
+            return Ok(None);
         }
         let mut moved = 0;
         for key in self.valkey.keys_where(is_left).await? {
