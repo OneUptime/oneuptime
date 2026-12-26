@@ -185,7 +185,7 @@ pub(crate) async fn link_cluster_to_incident(
     Ok(())
 }
 
-async fn seed_docker_host(
+pub(crate) async fn seed_docker_host(
     world: &World,
     name: &str,
     mode: &str,
@@ -216,7 +216,7 @@ async fn seed_docker_host(
     Ok((host_id, agent_id))
 }
 
-async fn seed_second_incident(world: &World, title: &str) -> TestResult<Uuid> {
+pub(crate) async fn seed_second_incident(world: &World, title: &str) -> TestResult<Uuid> {
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Incident" (version, "projectId", title, slug,
                "currentIncidentStateId", "incidentSeverityId")

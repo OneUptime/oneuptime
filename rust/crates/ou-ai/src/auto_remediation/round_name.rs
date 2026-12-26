@@ -12,6 +12,9 @@ pub const CLUSTER_ROUND_NAME_PREFIX: &str = "AI remediation for cluster";
 /// What ends the name of every round after the first, before its number.
 const ROUND_OPENING: &str = " (round ";
 
+/// The most characters of a name the round keeps.
+const MAX_NAME_CHARS: usize = 100;
+
 /// ` (round N)` after a name, for every round after the first.
 fn round_suffix(round: u32) -> String {
     if round > 1 {
@@ -21,12 +24,22 @@ fn round_suffix(round: u32) -> String {
     }
 }
 
+/// The name of the `round`th round on `target`. Of one that is too long, the target's name is
+/// shortened: the round is told by the number that ends it.
+fn round_name(prefix: &str, target: &str, round: u32) -> String {
+    let suffix = round_suffix(round);
+    let taken = prefix.chars().count() + " \"\"".len() + suffix.chars().count();
+    let room = MAX_NAME_CHARS.saturating_sub(taken);
+    if target.chars().count() <= room {
+        return format!("{prefix} \"{target}\"{suffix}");
+    }
+    let shortened: String = target.chars().take(room.saturating_sub(1)).collect();
+    format!("{prefix} \"{shortened}…\"{suffix}")
+}
+
 /// The name a cluster-level round carries (`getClusterRoundNameSnapshot`).
 pub fn cluster_round_name_snapshot(cluster_name: &str, round: u32) -> String {
-    format!(
-        "{CLUSTER_ROUND_NAME_PREFIX} \"{cluster_name}\"{}",
-        round_suffix(round)
-    )
+    round_name(CLUSTER_ROUND_NAME_PREFIX, cluster_name, round)
 }
 
 /// The name a resource-level round carries (`getResourceRoundNameSnapshot`).
@@ -35,11 +48,8 @@ pub fn resource_round_name_snapshot(
     resource_name: &str,
     round: u32,
 ) -> String {
-    format!(
-        "AI remediation for {} \"{resource_name}\"{}",
-        resource_type.noun(),
-        round_suffix(round)
-    )
+    let prefix = format!("AI remediation for {}", resource_type.noun());
+    round_name(&prefix, resource_name, round)
 }
 
 /// The round number carried by a cluster or resource round name, or 1 if unnamed / round 1
@@ -125,6 +135,32 @@ mod tests {
             1
         );
         assert_eq!(parse_round_number(Some("unrelated (round 2)")), 1);
+    }
+
+    #[test]
+    fn a_long_name_is_shortened_and_the_round_keeps_its_number() {
+        let arn = format!(
+            "arn:aws:eks:eu-central-1:000000000000:cluster/{}",
+            "é".repeat(80)
+        );
+        let names = [
+            cluster_round_name_snapshot(&arn, 2),
+            resource_round_name_snapshot(AiResourceType::DockerHost, &arn, 2),
+        ];
+        for name in names {
+            assert_eq!(name.chars().count(), 100, "{name}");
+            assert!(name.ends_with("…\" (round 2)"), "{name}");
+            assert_eq!(parse_round_number(Some(&name)), 2);
+        }
+        let first = cluster_round_name_snapshot(&arn, 1);
+        assert_eq!(first.chars().count(), 100);
+        assert!(cluster_in_round_name(&first).is_some_and(|name| name.ends_with('…')));
+        // One that just fits stays whole.
+        let fits = "c".repeat(100 - "AI remediation for cluster \"\"".len());
+        assert_eq!(
+            cluster_in_round_name(&cluster_round_name_snapshot(&fits, 1)),
+            Some(fits.as_str())
+        );
     }
 
     #[test]

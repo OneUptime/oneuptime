@@ -19,6 +19,7 @@ mod plan;
 mod queue;
 mod recent_changes;
 mod rollback_rules;
+mod rounds;
 mod service;
 mod signals;
 mod stopped_kubectl;
