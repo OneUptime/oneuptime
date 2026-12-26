@@ -3751,7 +3751,6 @@
   "Add to Team": "添加到团队",
   "Invited At": "邀请时间",
   "Accepted Invitation At": "接受邀请时间",
-  "test@example.com": "test@example.com",
   "SMS and Call Provider": "短信和电话提供商",
   "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.": "OneUptime 发送短信和电话所用的渠道：下方的 Twilio 账号，或你自己的网关。拥有自己 Twilio 配置的项目仍通过该配置发送。",
   "Send Test": "发送测试",

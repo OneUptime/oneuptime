@@ -3751,7 +3751,6 @@
   "Add to Team": "Añadir al equipo",
   "Invited At": "Invitado el",
   "Accepted Invitation At": "Invitación aceptada el",
-  "test@example.com": "test@example.com",
   "SMS and Call Provider": "Proveedor de SMS y llamadas",
   "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.": "Por dónde envía OneUptime los SMS y las llamadas: la cuenta de Twilio de abajo o su propia puerta de enlace. Los proyectos con una configuración de Twilio propia siguen enviando por ella.",
   "Send Test": "Enviar prueba",
