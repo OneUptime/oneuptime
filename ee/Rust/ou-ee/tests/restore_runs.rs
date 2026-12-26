@@ -20,15 +20,17 @@ use backups::{
     add_master_admin, add_project, destination_at, projects, Fallible, Installation, Run,
     TestResult, TELEMETRY,
 };
+use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
+use futures::stream::{self, StreamExt};
 use logged::Logged;
 use ou_base_api::{ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START};
 use ou_cache::testing::each_server_cache;
 use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
-use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
+use ou_ee::postgres_tools::{list_archive, restore_archive, PostgresToolEnvironment};
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
 use ou_testkit::{or_skip, TestPgRole};
 use postgres_tools::{database_of, PostgresTools};
@@ -36,6 +38,7 @@ use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -275,6 +278,34 @@ async fn a_backup_and_a_restore_log_in_with_the_password_the_file_holds_by_then(
     drop_kept(&pool).await
 }
 
+/// A server backs up, and restores, a database larger than the room on its disk (#18506): the dump
+/// goes from pg_dump to the storage, and from there to pg_restore, and is never a file here.
+#[tokio::test]
+async fn a_dump_is_never_a_file_on_this_server() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    add_project(&pool, "Shop").await?;
+    let backup = acme.back_up(false).await?;
+    let held = data_of_a_backup(backup_pool, &["Shop"], None, "").await?;
+    acme.tools.every_dump_holds(&held);
+    for (kind, restored) in [("drill", None), ("restore", Some(backup.id))] {
+        let id = acme.queue(kind, false, restored, None).await?;
+        acme.run_next().await?;
+        let run = acme.run(id).await?;
+        assert_eq!(run.status, "succeeded", "{run:?}");
+    }
+    // pg_dump's; and pg_restore's for the check of the backup, the drill and the restore.
+    let archives = acme.tools.archives()?;
+    assert_eq!(archives.lines().count(), 4, "{archives}");
+    assert!(
+        archives.lines().all(|archive| archive.starts_with("pipe:")),
+        "{archives}"
+    );
+    drop_kept(&pool).await
+}
+
 #[tokio::test]
 async fn postgresql_alone_is_restored_and_the_data_it_replaced_is_kept_without_a_backup_of_it(
 ) -> TestResult {
@@ -456,18 +487,22 @@ async fn a_restore_that_fails_puts_back_what_it_changed() -> TestResult {
         Ok::<_, Box<dyn std::error::Error>>(run)
     };
 
-    // The dump changed at the destination since it was written.
+    // The dump changed at the destination since it was written, and restores all the same: the
+    // database it was restored into goes, as the checksum of what was read is not the dump's.
     let dump = acme
         .storage
         .read(&format!("{folder}postgres.dump"))
         .ok_or("a dump")?;
+    let mut changed = dump.clone();
+    changed[5..].fill(b'x');
     acme.storage
-        .write(&format!("{folder}postgres.dump"), vec![b'x'; dump.len()]);
+        .write(&format!("{folder}postgres.dump"), changed);
     let run = restore().await?;
     assert_eq!(
         run.error(),
         "The PostgreSQL dump at the destination does not match the checksum it was written with: it changed, or was damaged, after the backup."
     );
+    assert_eq!(acme.tools.restored_into().len(), 1);
     let told = acme.mailbox.take();
     assert_eq!(told.len(), 1);
     assert_eq!(
@@ -477,6 +512,14 @@ async fn a_restore_that_fails_puts_back_what_it_changed() -> TestResult {
     assert_eq!(
         told[0].vars["detail1Text"],
         json!("A restore started from the Admin Dashboard")
+    );
+    // It is none any more: pg_restore says so.
+    acme.storage
+        .write(&format!("{folder}postgres.dump"), vec![b'x'; dump.len()]);
+    let run = restore().await?;
+    assert_eq!(
+        run.error(),
+        "pg_restore: error: input file does not appear to be a valid archive."
     );
     acme.storage.write(&format!("{folder}postgres.dump"), dump);
 
@@ -1299,32 +1342,27 @@ async fn pg_restore_test_tools_reject_missing_or_corrupted_archives() -> TestRes
     ]))
     .postgres;
     let env = PostgresToolEnvironment::new(&pg_cfg)?;
-    let scratch = tempfile::TempDir::new()?;
-    let missing = scratch.path().join("missing.dump");
-    let corrupt = scratch.path().join("corrupt.dump");
-    std::fs::write(&corrupt, b"not-a-pg-custom-archive")?;
-
-    let missing_list = verify_dump(&pg_restore, &missing, &env).await;
-    assert!(
-        missing_list
-            .as_ref()
-            .is_err_and(|err| err.contains("could not open input file")),
-        "expected missing archive failure, got {missing_list:?}"
-    );
-    let corrupt_list = verify_dump(&pg_restore, &corrupt, &env).await;
-    assert!(
-        corrupt_list
-            .as_ref()
-            .is_err_and(|err| err.contains("does not appear to be a valid archive")),
-        "expected invalid archive failure on --list, got {corrupt_list:?}"
-    );
-    let corrupt_restore = restore_dump(&pg_restore, &corrupt, "unused_target", &env).await;
-    assert!(
-        corrupt_restore
-            .as_ref()
-            .is_err_and(|err| err.contains("does not appear to be a valid archive")),
-        "expected invalid archive failure on restore, got {corrupt_restore:?}"
-    );
+    let archive = |holds: &'static str| stream::iter([Ok(Bytes::from(holds))]).boxed();
+    for (holds, said) in [
+        ("", "input file is too short"),
+        (
+            "not-a-pg-custom-archive",
+            "does not appear to be a valid archive",
+        ),
+    ] {
+        let listed = list_archive(&pg_restore, archive(holds), &env).await;
+        assert!(
+            listed.as_ref().is_err_and(|err| err.contains(said)),
+            "expected {said} on --list, got {listed:?}"
+        );
+        let read = AtomicU64::new(0);
+        let restored =
+            restore_archive(&pg_restore, archive(holds), "unused_target", &env, &read).await;
+        assert!(
+            restored.as_ref().is_err_and(|err| err.contains(said)),
+            "expected {said} on restore, got {restored:?}"
+        );
+    }
     assert!(
         tools.restored_into().is_empty(),
         "corrupted archive must never trigger database restore"

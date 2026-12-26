@@ -29,11 +29,10 @@ use crate::backup_recorder::{
     RunIdentity, RunRecorder, RunStop, StepKey, StepProgress, RESTORE_STEPS,
 };
 use crate::backup_runner::{
-    fields, sentence, stop_if_cancelled, unless_cancelled, BackupRunner, StagingDir,
-    TRIGGER_BEFORE_RESTORE,
+    fields, sentence, stop_if_cancelled, unless_cancelled, BackupRunner, TRIGGER_BEFORE_RESTORE,
 };
 use crate::backup_store::BackupFailure;
-use crate::postgres_tools::{file_sha256, restore_dump};
+use crate::postgres_tools::restore_archive;
 use crate::restore_preview::{issues_text, major_of, unacknowledged_warnings, BackupRow};
 use chrono::Utc;
 use futures::future::try_join_all;
@@ -45,6 +44,7 @@ use ou_jobs::PgJobQueue;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::sync::atomic::AtomicU64;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -460,8 +460,9 @@ impl BackupRunner<'_> {
         }
     }
 
-    /// The dump at the destination, on this server, checked against the checksum it was written
-    /// with, and restored into a new database `database`.
+    /// The dump at the destination, restored into a new database `database` as it is read, and
+    /// checked against the checksum it was written with: until that is done, nothing may take
+    /// the database for the backup's.
     pub(crate) async fn restore_dump_into(
         &self,
         recorder: &RunRecorder,
@@ -482,20 +483,17 @@ impl BackupRunner<'_> {
             ..StepProgress::default()
         };
         recorder.progress(step, total).await;
-        let staging = StagingDir::new(recorder.identity().id).await?;
-        let dump = staging.dump();
-        let key = destination.postgres_key(&manifest.name);
-        destination.storage.get_to_file(&key, &dump).await?;
-        let (read, sha256) = file_sha256(&dump).await?;
+        let read = AtomicU64::new(0);
+        let restored = async {
+            let key = destination.postgres_key(&manifest.name);
+            let dump = destination.storage.get_stream(&key).await?;
+            let (pg_restore, environment) = (&tools.set.pg_restore, &tools.environment);
+            restore_archive(pg_restore, dump, database, environment, &read).await
+        };
+        let sha256 = self.with_progress(recorder, step, &read, restored).await?;
         if sha256 != postgres.sha256 {
             return Err(RunStop::Failed("The PostgreSQL dump at the destination does not match the checksum it was written with: it changed, or was damaged, after the backup.".to_string()));
         }
-        let done = StepProgress {
-            done_bytes: Some(read),
-            ..StepProgress::default()
-        };
-        recorder.progress(step, done).await;
-        restore_dump(&tools.set.pg_restore, &dump, database, &tools.environment).await?;
         Ok(())
     }
 
