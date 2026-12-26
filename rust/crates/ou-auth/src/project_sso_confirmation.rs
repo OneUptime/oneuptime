@@ -159,6 +159,7 @@ async fn send_link(
         status_page_delivery: None,
         sso_projects: Vec::new(),
         has_more_sso_projects: false,
+        language: None,
     };
     state.mailer.send_extended(mail).await;
     Ok(())

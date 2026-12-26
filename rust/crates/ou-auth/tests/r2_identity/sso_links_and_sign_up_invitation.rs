@@ -15,6 +15,7 @@ use ou_auth::invitation_sso_sign_in::{
     mint_registration_token, MAX_EMAILED_SSO_PROJECTS, SIGN_UP_INVITATION_PROJECT_KEY,
 };
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_auth::request_origin::{EmailReader, RequestOriginEmailVars};
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord, UserRecord,
 };
@@ -230,6 +231,78 @@ async fn send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alik
     }
     let origin = mail.origin.as_ref().ok_or("missing origin")?;
     assert_eq!(origin.request_ip_address, "198.51.100.55");
+    Ok(())
+}
+
+/// The email with the sign-in links is in the language on the account, and in English without one:
+/// its subject, when the links were asked for, and what a device that nobody knows is called.
+async fn sso_sign_in_links_are_emailed_in_the_language_on_the_account() -> TestResult {
+    let app = App::new()?;
+    app.store.set_server_email_config(Some(smtp_config()));
+    let (project, team) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    app.store.seed_project(&project, vec![team.clone()], None);
+    app.store.name_project(&project, "Walk Co");
+    let mut saml = saml_provider(&Uuid::new_v4().to_string(), &Idp::new()?, &[&team]);
+    saml.owner_id = Some(project.clone());
+    app.store.seed_saml_provider(saml);
+
+    for (address, language, subject, device) in [
+        (
+            "ada@example.com",
+            None,
+            "Your OneUptime SSO sign-in links",
+            "Unknown device",
+        ),
+        (
+            "bea@example.com",
+            Some("de"),
+            "Ihre OneUptime-SSO-Anmeldelinks",
+            "Unbekanntes Gerät",
+        ),
+        (
+            "salma@example.com",
+            Some("ar"),
+            "روابط تسجيل الدخول الموحّد (SSO) الخاصة بك في OneUptime",
+            "جهاز غير معروف",
+        ),
+    ] {
+        let mut user = claimed_user(address, "Somebody")?;
+        user.language = language.map(str::to_string);
+        user.timezone = Some("Europe/Berlin".to_string());
+        let user = app.store.upsert_user(user).await?;
+        app.store
+            .add_user_to_project_teams(&project, &user.id, std::slice::from_ref(&team))
+            .await?;
+        let on_their_clock = |language| {
+            let reader = EmailReader {
+                timezone: Some("Europe/Berlin"),
+                clock_format: None,
+                language,
+            };
+            RequestOriginEmailVars::written_for(reader, None, Utc::now()).requested_at
+        };
+        let before = on_their_clock(language);
+        let (status, _, answer) = app
+            .post(
+                "/api/identity/send-sso-sign-in-links",
+                json!({ "data": { "email": address } }),
+            )
+            .await?;
+        assert_eq!((status, answer), (StatusCode::OK, json!({})), "{address}");
+
+        let sent = app.extended_outbox().await?;
+        let mail = sent.last().ok_or("no email")?;
+        assert_eq!(mail.to, address);
+        assert_eq!(mail.subject, subject);
+        assert_eq!(mail.language.as_deref(), language);
+        let origin = mail.origin.as_ref().ok_or("no origin")?;
+        assert_eq!(origin.request_device, device);
+        let asked_at = &origin.requested_at;
+        assert!([&before, &on_their_clock(language)].contains(&asked_at));
+        if language.is_some() {
+            assert_ne!(asked_at, &on_their_clock(None));
+        }
+    }
     Ok(())
 }
 
@@ -544,5 +617,6 @@ ou_auth::twin_tests!(
     on_cloud_an_invitation_to_a_disposable_address_makes_no_account,
     send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alike,
     sign_up_invitation_reads_metadata_and_sso_providers_without_spending_token,
+    sso_sign_in_links_are_emailed_in_the_language_on_the_account,
     signup_with_registration_token_claims_unclaimed_account_even_when_signup_is_off,
 );

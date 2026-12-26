@@ -842,6 +842,7 @@ pub(super) async fn email_private_password_link(
             status_page_delivery: status_page_delivery(details),
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            language: None,
         })
         .await;
     Ok(())
@@ -920,6 +921,7 @@ pub(super) async fn private_reset_password_common(
             status_page_delivery: status_page_delivery(&details),
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            language: None,
         })
         .await;
     Ok(empty_success())
@@ -1183,6 +1185,7 @@ pub(super) async fn email_status_page_sign_in_link(
             status_page_delivery: status_page_delivery(details),
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            language: None,
         })
         .await;
     Ok(())
