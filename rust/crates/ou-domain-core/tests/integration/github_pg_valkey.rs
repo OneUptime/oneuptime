@@ -35,6 +35,10 @@ const JWT_SECRET: &str = "github-pg-valkey-jwt-secret";
 const ENCRYPTION_SECRET: &str = "github-pg-valkey-enc-secret";
 const WEBHOOK_SECRET: &str = "github-pg-valkey-webhook-secret";
 
+/// What a code host shows of an event that failed.
+const FAILED_JUST_NOW: &str =
+    "OneUptime could not handle this event just now. Send it again in a few minutes.";
+
 /// One event Code was handed: its name, its delivery and its payload.
 type HandedEvent = (String, Option<String>, Value);
 
@@ -602,8 +606,8 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
         )]
     );
 
-    // 4. One Code could not deal with is answered as an error, and the same delivery, sent
-    //    again, is read again.
+    // 4. One Code could not deal with is told as failed, so that GitHub shows it so, and the
+    //    same delivery, sent again, is read again.
     let d_fails = format!("dlv-fails-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_fails}"));
     for _ in 0..2 {
@@ -614,9 +618,8 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
             &json!({ "action": "labeled", "fails": true }),
         )
         .await?;
-        assert_eq!(status, StatusCode::OK, "body={body}");
-        assert_eq!(body["handled"], json!(false));
-        assert_eq!(body["outcome"], json!("error"));
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body={body}");
+        assert_eq!(body["message"], json!(FAILED_JUST_NOW));
     }
     assert_eq!(code.seen().len(), 3);
 
@@ -843,8 +846,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
 
     assert_eq!(code.seen().len(), 1, "a redelivery is not handed on");
 
-    // One Code could not deal with is answered as an error, and read again when it is sent
-    // again.
+    // One Code could not deal with is told as failed, so that GitLab shows it so, and read again
+    // when it is sent again.
     let failing = serde_json::to_vec(&json!({
         "object_kind": "note",
         "fails": true,
@@ -863,10 +866,10 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
                     .body(Body::from(failing.clone()))?,
             )
             .await?;
-        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
         let answer: Value =
             serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
-        assert_eq!(answer["outcome"], json!("error"));
+        assert_eq!(answer["message"], json!(FAILED_JUST_NOW));
     }
     assert_eq!(code.seen().len(), 3);
     // The secret of one project's repository verifies no delivery of another's.
@@ -990,6 +993,26 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
             format!("Gitea:{forgejo_repo_id}:issue_comment"),
         ]
     );
+    let fails = serde_json::to_vec(&json!({
+        "fails": true,
+        "repository": { "full_name": "team-eng/worker" },
+    }))?;
+    let signature = compute_code_host_hmac_sha256(&fails, forgejo_secret).ok_or("hmac failed")?;
+    for host in ["forgejo", "gitea"] {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/{host}/webhook"))
+                    .header("content-type", "application/json")
+                    .header(format!("x-{host}-signature"), &signature)
+                    .header(format!("x-{host}-event"), "issue_comment")
+                    .body(Body::from(fails.clone()))?,
+            )
+            .await?;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{host}");
+    }
 
     // 4. `#16139`: Undecryptable ciphertext (`U2FsdGVkX1...` encrypted with a wrong/rotated-out
     //    secret) MUST fail closed — never authenticating against the raw ciphertext string — while

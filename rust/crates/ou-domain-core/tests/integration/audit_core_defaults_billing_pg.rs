@@ -2653,7 +2653,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("ds-non-act"),
         &json!({ "action": "edited" }),
     )
-    .await;
+    .await?;
     assert_eq!(ds_not_act.outcome, "deployment-status-not-actionable");
 
     let ds_unres = handle_interactive_webhook_event(
@@ -2666,7 +2666,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
             "deployment_status": { "id": 501, "state": "success", "environment": "prod" }
         }),
     )
-    .await;
+    .await?;
     assert_eq!(ds_unres.outcome, "unresolvable-context");
 
     let ds_disconn = handle_interactive_webhook_event(
@@ -2681,7 +2681,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
             "deployment_status": { "id": 502, "state": "success", "environment": "prod" }
         }),
     )
-    .await;
+    .await?;
     assert_eq!(ds_disconn.outcome, "repository-not-connected");
 
     let ds_valid_payload = json!({
@@ -2697,7 +2697,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("ds-ok-1"),
         &ds_valid_payload,
     )
-    .await;
+    .await?;
     assert!(ds_ok.handled);
     assert_eq!(ds_ok.outcome, "deployment-status-recorded");
     // Duplicate delivery ID
@@ -2707,7 +2707,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("ds-ok-1"),
         &ds_valid_payload,
     )
-    .await;
+    .await?;
     assert_eq!(ds_dup_del.outcome, "duplicate-delivery");
     // New delivery ID, same deployment_status.id -> duplicate-deployment-status
     let ds_dup_id = handle_interactive_webhook_event(
@@ -2716,7 +2716,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("ds-ok-2"),
         &ds_valid_payload,
     )
-    .await;
+    .await?;
     assert_eq!(ds_dup_id.outcome, "duplicate-deployment-status");
 
     // release: non-actionable, unresolvable, disconnected, connected + CH write, duplicate
@@ -2726,7 +2726,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("rel-non"),
         &json!({ "action": "created" }),
     )
-    .await;
+    .await?;
     assert_eq!(rel_non.outcome, "release-not-actionable");
 
     let rel_unres = handle_interactive_webhook_event(
@@ -2738,7 +2738,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
             "release": { "id": 801, "tag_name": "v1.0.0", "name": "v1.0.0", "draft": false }
         }),
     )
-    .await;
+    .await?;
     assert_eq!(rel_unres.outcome, "unresolvable-context");
 
     let rel_disconn = handle_interactive_webhook_event(
@@ -2752,7 +2752,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
             "release": { "id": 802, "tag_name": "v1.0.0", "name": "v1.0.0", "draft": false }
         }),
     )
-    .await;
+    .await?;
     assert_eq!(rel_disconn.outcome, "repository-not-connected");
 
     let rel_payload = json!({
@@ -2762,11 +2762,11 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         "release": { "id": 803, "tag_name": "v2.0.0", "name": "Release 2.0", "draft": false, "prerelease": false }
     });
     let rel_ok =
-        handle_interactive_webhook_event(&state, "release", Some("rel-ok-1"), &rel_payload).await;
+        handle_interactive_webhook_event(&state, "release", Some("rel-ok-1"), &rel_payload).await?;
     assert!(rel_ok.handled);
     assert_eq!(rel_ok.outcome, "release-recorded");
     let rel_dup =
-        handle_interactive_webhook_event(&state, "release", Some("rel-ok-2"), &rel_payload).await;
+        handle_interactive_webhook_event(&state, "release", Some("rel-ok-2"), &rel_payload).await?;
     assert_eq!(rel_dup.outcome, "duplicate-release");
 
     // Interactive event delegated to CodeWebhookHandler: error releases fence so redelivery succeeds!
@@ -2778,22 +2778,24 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         &json!({ "action": "created" }),
     )
     .await;
-    assert!(!ic_err.handled);
-    assert_eq!(ic_err.outcome, "error");
+    assert!(
+        matches!(ic_err, Err(DomainError::ServiceUnavailable(_))),
+        "{ic_err:?}"
+    );
     let ic_ok = handle_interactive_webhook_event(
         &state,
         "issue_comment",
         Some("ic-retry-1"),
         &json!({ "action": "created" }),
     )
-    .await;
+    .await?;
     assert!(ic_ok.handled);
     assert_eq!(ic_ok.outcome, "code-handled");
     assert_eq!(code_handler.github_calls.load(Ordering::SeqCst), 2);
 
     // Non-interactive event
     let non_int =
-        handle_interactive_webhook_event(&state, "star", Some("star-1"), &json!({})).await;
+        handle_interactive_webhook_event(&state, "star", Some("star-1"), &json!({})).await?;
     assert_eq!(non_int.outcome, "event-not-interactive");
 
     // 3. GitLab / Forgejo / Gitea webhooks against real PG CodeRepository with encrypted secretToken
@@ -2877,8 +2879,11 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         &gl_hdrs,
         gl_body.clone(),
     )
-    .await?;
-    assert_eq!(gl_err_res.0["outcome"], json!("error"));
+    .await;
+    assert!(
+        matches!(gl_err_res, Err(DomainError::ServiceUnavailable(_))),
+        "{gl_err_res:?}"
+    );
 
     let gl_ok_res = handle_code_host_webhook(
         &state,
@@ -2950,7 +2955,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         Some("ic-no-code"),
         &json!({ "action": "created" }),
     )
-    .await;
+    .await?;
     assert_eq!(not_served.outcome, "code-not-served");
 
     fg_hdrs.insert("x-forgejo-delivery", HeaderValue::from_static("fg-del-2"));

@@ -48,6 +48,15 @@ pub(super) async fn once<T>(
     handled.map(Some)
 }
 
+/// What a code host is answered for an event that failed. No host sends one again by itself: it
+/// shows the event as failed, with these words, and sends it again when a person asks it to.
+pub(super) fn failed_just_now() -> DomainError {
+    DomainError::ServiceUnavailable(
+        "OneUptime could not handle this event just now. Send it again in a few minutes."
+            .to_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -172,9 +181,12 @@ mod tests {
         state.code_webhooks = Some(Arc::new(Code::default()));
         let comment = json!({ "action": "created" });
         let sent = || async {
-            handle_interactive_webhook_event(&state, "issue_comment", Some("d1"), &comment)
+            match handle_interactive_webhook_event(&state, "issue_comment", Some("d1"), &comment)
                 .await
-                .outcome
+            {
+                Ok(handled) => handled.outcome,
+                Err(error) => error.status_code().to_string(),
+            }
         };
 
         // Its server stops while it handles the event. Until its time is over it may still be at it.
@@ -182,8 +194,8 @@ mod tests {
         assert!(cut_off.is_err(), "{cut_off:?}");
         assert_eq!(sent().await, "duplicate-delivery");
         cache.later(5 * MINUTE);
-        // One that failed is handled as soon as it is sent again.
-        assert_eq!(sent().await, "error");
+        // One that failed is told as failed, and handled as soon as it is sent again.
+        assert_eq!(sent().await, "503 Service Unavailable");
         assert_eq!(sent().await, "replied");
         // One that was handled is not, for hours.
         for hours in [0, 1, 4] {

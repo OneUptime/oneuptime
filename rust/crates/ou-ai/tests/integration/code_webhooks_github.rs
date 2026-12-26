@@ -71,6 +71,8 @@ struct FakeGitHub {
     pulls: Arc<Mutex<HashMap<i64, Value>>>,
     /// A login -> its permission; anyone else is no collaborator.
     permissions: Arc<Mutex<HashMap<String, Value>>>,
+    /// Whether what a login may do is answered with a failure just now.
+    fails_permissions: Arc<Mutex<bool>>,
     /// The check runs of `HEAD_SHA`, or none when GitHub may not be asked for them.
     check_runs: Arc<Mutex<Option<Vec<Value>>>>,
     /// Whether comments are refused.
@@ -202,6 +204,9 @@ impl FakeGitHub {
             }
             ("GET", ["repos", "acme", "web"]) => answer(200, json!({ "id": 77 })),
             ("GET", ["repos", "acme", "web", "collaborators", login, "permission"]) => {
+                if *self.fails_permissions.lock() {
+                    return answer(502, json!({ "message": "Server Error" }));
+                }
                 match self.permissions.lock().get(*login) {
                     Some(permission) => answer(200, permission.clone()),
                     None => answer(404, json!({ "message": "Not Found" })),
@@ -881,6 +886,59 @@ async fn people_who_cannot_write_get_one_reaction_and_bots_nothing() -> TestResu
         assert!(h.github.seen().is_empty(), "{:?}", h.github.seen());
     }
     assert!(h.runs().await?.is_empty());
+    Ok(())
+}
+
+/// GitHub not saying just now who may write fails the event: nobody is answered as somebody who
+/// may not, and it is handled when it is sent again.
+#[tokio::test]
+async fn an_event_is_handled_once_github_says_who_may_write() -> TestResult {
+    let Some(mut h) = harness().await? else {
+        return Ok(());
+    };
+    h.webhooks = h
+        .webhooks
+        .clone()
+        .with_production_reviews(ProductionReviewQueue::new(
+            h.pool.clone(),
+            Semaphore::in_process(),
+        ));
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = true WHERE "_id" = $1"#,
+    )
+    .bind(h.repository_id)
+    .execute(&h.pool)
+    .await?;
+    let opened = json!({
+        "action": "opened",
+        "pull_request": {
+            "number": 7,
+            "state": "open",
+            "title": "Faster checkout",
+            "user": { "login": "octo", "type": "User" },
+            "head": { "ref": "faster", "sha": HEAD_SHA, "repo": { "full_name": "acme/web" } },
+        },
+    });
+    let events = [
+        (
+            "issue_comment",
+            issue_comment("octo", 42, "@oneuptime-ai implement this"),
+        ),
+        ("pull_request", delivered("octo", opened)),
+    ];
+
+    *h.github.fails_permissions.lock() = true;
+    for (event, payload) in &events {
+        let failed = h.event(event, payload).await;
+        assert!(failed.is_err(), "{event}: {failed:?}");
+    }
+    assert!(h.github.reactions().is_empty());
+    assert!(h.runs().await?.is_empty());
+
+    *h.github.fails_permissions.lock() = false;
+    for (event, payload) in &events {
+        assert_eq!(h.event(event, payload).await?.outcome, "queued", "{event}");
+    }
     Ok(())
 }
 
