@@ -8,6 +8,7 @@ use crate::batcher::{is_retryable_client_error, MAX_QUEUED_BYTES, NETWORK_DEVICE
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::monitors::network_path::DEFAULT_MAX_HOPS;
+use crate::monitors::ping::{Echoes, DEVICE_RETRIES};
 use crate::monitors::snmp::{
     poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest, GLOBAL_SNMP_INVENTORY_CACHE,
 };
@@ -190,7 +191,9 @@ pub async fn poll_network_device(
         80
     };
 
-    let retries = snmp_cfg.as_ref().map_or(0, |cfg| cfg.retries);
+    // One lookup that fails does not make a device Down, however its SNMP is set.
+    let snmp_retries = snmp_cfg.as_ref().map_or(0, |cfg| cfg.retries);
+    let retries = snmp_retries.max(DEVICE_RETRIES);
     let host_check = executor
         .resolve_monitor_target_host(&host, ping_port, ping_timeout, retries)
         .await;
@@ -392,8 +395,10 @@ pub async fn run_network_device_diagnostic(
                     }));
                 }
             };
+            // Once: somebody waits for the answer.
+            let echoes = Echoes::OF_A_CHECK;
             let (reach, ping_response) = executor
-                .check_device_reachability_pinned(hostname, &approved_ips, timeout)
+                .check_device_reachability_pinned(hostname, &approved_ips, timeout, echoes, 0)
                 .await;
             // `NetworkDeviceDiagnosticPingResult`: without packets when ping could not run.
             let cause = match &reach.ping_fallback {

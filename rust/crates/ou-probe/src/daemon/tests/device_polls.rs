@@ -6,8 +6,8 @@ use crate::monitors::network::HostResolver;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 
-/// The names of the devices, which nobody knows: a poll ends with its lookup, and the device is
-/// reported offline. The lookup of a slow one ends when the test lets it.
+/// The names of the devices, which nobody knows. The lookup of a slow one ends when the test lets
+/// it.
 #[derive(Debug, Clone)]
 pub(super) struct Names {
     asked: Arc<Mutex<Vec<String>>>,
@@ -63,6 +63,19 @@ impl HostResolver for Names {
             std::io::ErrorKind::NotFound,
             "no such host",
         ))
+    }
+}
+
+/// Gives each name an address that the probe does not ping: a poll ends with its one lookup, and
+/// the device is reported offline.
+#[derive(Debug)]
+struct NotToBePinged(Names);
+
+#[async_trait::async_trait]
+impl HostResolver for NotToBePinged {
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let _ = self.0.lookup(host, port).await;
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
     }
 }
 
@@ -160,7 +173,9 @@ impl Fleet {
 async fn probe_of(app: Router, names: &Names) -> Result<ProbeDaemon, Box<dyn std::error::Error>> {
     let at_once = [("PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS", "0")];
     let cfg = daemon_config(&format!("http://{}", serve(app).await?), &at_once)?;
-    let executor = MonitorExecutor::from_config(&cfg).with_host_resolver(names.clone());
+    let executor = MonitorExecutor::from_config(&cfg)
+        .with_ssrf_policy(SsrfPolicy::default())
+        .with_host_resolver(NotToBePinged(names.clone()));
     Ok(ProbeDaemon::new(cfg)?.with_executor(executor))
 }
 

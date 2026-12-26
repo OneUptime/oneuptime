@@ -37,7 +37,7 @@ use crate::config::ProbeConfig;
 use crate::monitors::check_budget::{cap_attempt_timeout, CheckLimit};
 use crate::monitors::custom_code::{execute_custom_code, script_without_result, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
-use crate::monitors::device_pings::DevicePings;
+use crate::monitors::device_pings::{DevicePings, Reached};
 use crate::monitors::dns_domain::{
     is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
     DEFAULT_WHOIS_SERVER, DNS_PORT,
@@ -52,7 +52,7 @@ use crate::monitors::network::{
 };
 use crate::monitors::network_path::{NetworkPathMonitor, RouteTo, MAX_HOPS_AFTER_A_FAILED_CHECK};
 use crate::monitors::online_check::OnlineCheck;
-use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
+use crate::monitors::ping::{ping, Echoes, PingCheck, PingProgram, PingTarget, DEVICE_RETRIES};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
 use crate::monitors::retry_hints::{criteria_array, resolve_step_retry_hints, retry_hints_of};
 use crate::monitors::revocation::RevocationEgress;
@@ -357,9 +357,10 @@ impl MonitorExecutor {
         host: &str,
         timeout: Duration,
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+        let echoes = Echoes::OF_A_CHECK;
         if PingTarget::new(host).is_none() {
             return self
-                .check_device_reachability_pinned(host, &[], timeout)
+                .check_device_reachability_pinned(host, &[], timeout, echoes, 0)
                 .await;
         }
         let port = if self.icmp.is_fallback_active() {
@@ -372,7 +373,7 @@ impl MonitorExecutor {
             .await
         {
             Ok(approved_ips) => {
-                self.check_device_reachability_pinned(host, &approved_ips, timeout)
+                self.check_device_reachability_pinned(host, &approved_ips, timeout, echoes, 0)
                     .await
             }
             Err(refusal) => device_reachability_refused(refusal.failure_cause),
@@ -381,7 +382,7 @@ impl MonitorExecutor {
 
     /// Whether a network device whose poll starts now answers a ping. The devices with an IPv4
     /// address whose polls start together are pinged by one `fping`; one that does not answer
-    /// that, and any other, is pinged on its own.
+    /// that, and any other, is pinged on its own. Each is tried twice before it is offline.
     pub(crate) async fn check_polled_device(
         &self,
         host: &str,
@@ -394,21 +395,32 @@ impl MonitorExecutor {
             let permitted_ips = self.filter_approved_ips(approved_ips);
             !self.icmp.is_fallback_active() && permitted_ips.contains(&IpAddr::V4(*address))
         };
-        if let Some(address) = address.filter(may_be_pinged) {
-            if let Some(check) = self.device_pings.reach(address, timeout).await {
-                return check;
-            }
-        }
-        let alone = self.check_device_reachability_pinned(host, approved_ips, timeout);
+        let reached = match address.filter(may_be_pinged) {
+            Some(address) => self.device_pings.reach(address, timeout).await,
+            None => Reached::NotPinged,
+        };
+        let retries = match reached {
+            Reached::Answered(check) => return check,
+            // That was its first try.
+            Reached::Silent => 0,
+            Reached::NotPinged => DEVICE_RETRIES,
+        };
+        let echoes = Echoes::OF_A_POLL;
+        let alone =
+            self.check_device_reachability_pinned(host, approved_ips, timeout, echoes, retries);
         alone.await.0
     }
 
-    /// Runs a bounded ping check using pre-validated, pinned IP addresses (no unvalidated DNS).
+    /// Runs a bounded ping check using pre-validated, pinned IP addresses (no unvalidated DNS):
+    /// sends `echoes`, and again `retries` times while none of them is answered. A probe that
+    /// cannot ping connects to a port once: within `timeout` the system asks again by itself.
     pub(crate) async fn check_device_reachability_pinned(
         &self,
         host: &str,
         approved_ips: &[IpAddr],
         timeout: Duration,
+        echoes: Echoes,
+        retries: u32,
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
         let Some(target) = PingTarget::new(host) else {
             return (
@@ -475,8 +487,9 @@ impl MonitorExecutor {
         let check = PingCheck {
             program: &self.ping_program,
             resolver: Some(&resolver),
+            echoes,
             timeout,
-            retries: 0,
+            retries,
             monitor_id: None,
             online_check: None,
         };

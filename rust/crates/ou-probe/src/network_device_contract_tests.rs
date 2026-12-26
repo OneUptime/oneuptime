@@ -358,8 +358,10 @@ rtt min/avg/max/mdev = 12.100/24.766/48.300/16.656 ms
         let packets = &expected["pingResponse"];
         assert_eq!(polled["packetLossPercent"], packets["packetLossPercent"]);
         assert_eq!(polled["avgRttMs"], packets["avgRoundTripTimeInMs"]);
+        // It sends two echoes, the button five.
+        let of_button = expected["failureCause"].as_str().unwrap_or_default();
         let cause = polled["failureCause"].as_str().unwrap_or_default();
-        assert_eq!(cause, expected["failureCause"]);
+        assert_eq!(cause, of_button.replace("(5 sent)", "(2 sent)"));
     }
     Ok(())
 }
