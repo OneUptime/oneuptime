@@ -542,7 +542,7 @@ async fn execute_matrix_appservice_command(
             let Some(action_id) = action_id else {
                 return Err("unsupported record type.".to_owned());
             };
-            execute_chat_record_move(pool, service, answers, member, action_id, record_id)
+            execute_chat_record_move(pool, service, answers, member, action_id, record_id, None)
                 .await
                 .map(|_| done)
                 .map_err(|refusal| refusal.text(workspace))

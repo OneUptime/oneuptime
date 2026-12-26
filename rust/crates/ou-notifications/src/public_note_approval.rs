@@ -8,6 +8,7 @@
 //! to, by the engine the Dashboard decides with ([`PublicNoteApprovalPresses`]).
 
 use crate::chat_members::{ChatMember, ChatRecordKind, ChatRefusal};
+use crate::record_channels::log::{log_button_press, PressedAt};
 use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,6 +16,7 @@ use base64::Engine as _;
 use ou_markdown::MarkdownText;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -134,7 +136,9 @@ pub enum PublicNotePress<'a> {
 /// What a press came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicNotePressed {
-    /// Said to whoever pressed: what they decided, or what happened to the note before.
+    /// They decided the note, and are told what came of it.
+    Decided(MarkdownText),
+    /// They decided nothing, and are told what happened to the note before.
     Answer(MarkdownText),
     /// They may reject the note: the form for the reason is opened.
     AskForReason,
@@ -152,6 +156,28 @@ pub trait PublicNoteApprovalPresses: Send + Sync + fmt::Debug {
         value: &PublicNoteApprovalValue,
         press: PublicNotePress<'_>,
     ) -> Result<PublicNotePressed, ChatRefusal>;
+}
+
+/// Hands a press to what decides public notes. Notification Logs say who decided a note, and
+/// where they pressed.
+pub async fn press_in_chat(
+    pool: &PgPool,
+    presses: &dyn PublicNoteApprovalPresses,
+    member: &ChatMember,
+    value: &PublicNoteApprovalValue,
+    press: PublicNotePress<'_>,
+    pressed_at: PressedAt<'_>,
+) -> Result<PublicNotePressed, ChatRefusal> {
+    let pressed = presses.press(member, value, press).await?;
+    if matches!(pressed, PublicNotePressed::Decided(_)) {
+        let button = match press {
+            PublicNotePress::Approve => "approve_public_note",
+            PublicNotePress::StartReject | PublicNotePress::Reject { .. } => "reject_public_note",
+        };
+        let record = (value.kind.record_kind(), value.record_id);
+        log_button_press(pool, member, pressed_at, button, Some(record)).await;
+    }
+    Ok(pressed)
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
