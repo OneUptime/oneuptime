@@ -1,62 +1,52 @@
 //! External provider traits and in-memory reference implementations.
 
 use super::*;
+use crate::custom_domains::DnsRecordCheck;
+#[cfg(any(test, feature = "testkit"))]
+use crate::custom_domains::{txt_check, DnsLookupAnswer};
 
 // ============================================================================
 // External Provider Traits & Reference In-Memory Implementations
 // ============================================================================
 
-/// Outcome of a DNS TXT verification check.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DnsVerificationOutcome {
-    /// Whether the expected DNS record was found.
-    pub verified: bool,
-    /// Observed DNS values.
-    pub observed_records: Vec<String>,
-    /// Human-readable message describing the check.
-    pub message: String,
-}
-
-/// Pluggable DNS TXT verification service.
+/// Looks up the TXT record that verifies a project's domain.
 #[async_trait]
 pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
-    /// Verifies that `domain` publishes TXT `token`.
-    async fn verify_txt(
+    /// What the TXT records of `domain` say of the one it has to have, `expected_value`, looked
+    /// up at `now_ms`.
+    async fn check_txt(
         &self,
         domain: &str,
-        token: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError>;
+        expected_value: &str,
+        now_ms: i64,
+    ) -> Result<DnsRecordCheck, DomainError>;
 }
 
-/// In-memory `DomainVerifier` for tests.
+/// In-memory `DomainVerifier` for tests: every domain has the record it is asked for, but for
+/// those with an answer of their own.
 #[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryDomainVerifier {
-    /// Domains explicitly configured as failing verification.
-    pub failing_domains: RwLock<HashSet<String>>,
+    /// What the lookup of a domain answers.
+    pub answers: RwLock<HashMap<String, DnsLookupAnswer>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl DomainVerifier for InMemoryDomainVerifier {
-    async fn verify_txt(
+    async fn check_txt(
         &self,
         domain: &str,
-        token: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
-        if self.failing_domains.read().contains(domain) {
-            return Ok(DnsVerificationOutcome {
-                verified: false,
-                observed_records: Vec::new(),
-                message: format!("TXT record for {domain} did not match."),
-            });
-        }
-        Ok(DnsVerificationOutcome {
-            verified: true,
-            observed_records: vec![token.to_string()],
-            message: format!("TXT record for {domain} verified."),
-        })
+        expected_value: &str,
+        now_ms: i64,
+    ) -> Result<DnsRecordCheck, DomainError> {
+        let answer = self.answers.read().get(domain).cloned();
+        let answer = answer.unwrap_or_else(|| DnsLookupAnswer {
+            values: vec![expected_value.to_string()],
+            failure: None,
+            error_code: None,
+        });
+        Ok(txt_check(domain, expected_value, answer, now_ms))
     }
 }
 

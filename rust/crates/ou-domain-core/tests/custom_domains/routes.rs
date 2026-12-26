@@ -373,20 +373,16 @@ async fn a_record_that_is_gone_is_said_and_written_down() -> TestResult {
     let row = world.row(kind, gone).await?;
     assert!(!row.verified && !row.ordered && !row.provisioned, "{row:?}");
 
-    // verify-cname refuses it, with what was looked up and when it is looked up again.
+    // verify-cname refuses it, with what was looked up, what answered in OneUptime's place and
+    // when it is looked up again.
     world.dns.point("gone.acme.test", "elsewhere.test");
+    let address = verification_url(kind, "http", "gone.acme.test", &token(gone));
+    world.reach.answer(&address, 404);
     let (status, refusal) = site.get(&path(kind, "verify-cname", gone)).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
-    let said = message(&refusal);
-    assert!(
-        said.contains("elsewhere.test") && said.contains(TARGET),
-        "{said}"
-    );
-    assert!(
-        said.ends_with(
-            "We keep checking every 15 minutes for the next hour, and less often after that."
-        ),
-        "{said}"
+    assert_eq!(
+        message(&refusal),
+        format!("We looked up the CNAME record of gone.acme.test and got elsewhere.test, but expected {TARGET}. Change the record's value to {TARGET}. A request to gone.acme.test did not reach OneUptime: it answered with HTTP 404. We keep checking every 15 minutes for the next hour, and less often after that.")
     );
     assert!(world.ca.ordered().is_empty());
     Ok(())

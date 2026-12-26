@@ -316,16 +316,10 @@ pub(super) async fn domain_check_txt(
         ));
     }
 
-    let outcome = state
+    let check = state
         .domain_verifier
-        .verify_txt(&domain.domain, &expected_token)
+        .check_txt(&domain.domain, &expected_token, state.now_ms())
         .await?;
-    let check = custom_domains::txt_check_from_outcome(
-        &domain.domain,
-        &expected_token,
-        &outcome,
-        state.now_ms(),
-    );
     if check.is_found() {
         domain.is_verified = true;
         state.store.upsert_domain(domain).await?;

@@ -2,10 +2,11 @@
 //! record's check, and the RFC 1035 DNS client they look records up with (#13944, #14163,
 //! #13889). The steps themselves are [`crate::custom_domain_certificates`]'.
 
-use crate::state::{DnsVerificationOutcome, DomainVerifier};
+use crate::state::DomainVerifier;
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_model_hooks::resource_defaults::is_test_domain;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -18,9 +19,6 @@ pub const MAX_CNAME_HOPS: usize = 8;
 pub const MAX_ADDRESSES_SHOWN: usize = 4;
 /// Interval mentioned in Node's `verify-cname` refusal message.
 pub const CNAME_CHECK_RUN_INTERVAL_IN_MINUTES: u64 = 15;
-
-/// Reserved IANA test domain suffixes matching Node's `Domain.TEST_DOMAIN_SUFFIXES`.
-const TEST_DOMAIN_SUFFIXES: &[&str] = &[".example.com", ".example.org", ".example.net", ".test"];
 
 const DNS_TYPE_A: u16 = 1;
 const DNS_TYPE_CNAME: u16 = 5;
@@ -187,14 +185,6 @@ pub fn normalize_dns_name(name: &str) -> String {
     normalized
 }
 
-/// Returns `true` for IANA reserved test domains (Node's `Domain.isTestDomain`).
-pub fn is_test_domain(domain: &str) -> bool {
-    let normalized = normalize_dns_name(domain);
-    TEST_DOMAIN_SUFFIXES
-        .iter()
-        .any(|suffix| normalized.ends_with(suffix))
-}
-
 /// Formats a Unix millisecond timestamp as an ISO-8601 UTC string with milliseconds.
 fn iso_now_from_ms(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
@@ -202,87 +192,97 @@ fn iso_now_from_ms(ms: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Formats `check` in English matching Node's `describeDnsRecordCheckInEnglish`.
+/// What was looked up, what came back and what to change, in English
+/// (`describeDnsRecordCheckInEnglish`). The Dashboard says the same in the reader's language, from
+/// `packages/Common/Types/CustomDomain/DnsRecordCheckWords.ts`; a file that both sides' tests read
+/// holds the two to each other.
 pub fn describe_dns_record_check_in_english(check: &DnsRecordCheck) -> String {
-    let is_cname = matches!(check.record_type, DnsRecordType::CNAME);
+    const SHOWS_UP: &str =
+        "A new record usually shows up within minutes, and at most within 48 hours.";
     let name = &check.name;
     let expected = &check.expected_value;
+    let is_cname = check.record_type == DnsRecordType::CNAME;
+    // A CNAME chain hop by hop, or the TXT values one after the other.
     let found = if is_cname {
         check.found_values.join(" → ")
     } else {
-        check
+        let quoted: Vec<String> = check
             .found_values
             .iter()
-            .map(|v| format!("\"{v}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
+            .map(|value| format!("\"{value}\""))
+            .collect();
+        quoted.join(", ")
     };
+    let addresses = check.addresses.as_deref().unwrap_or_default().join(", ");
+    let add_cname = format!(
+        "Add a CNAME record with the name {name} and the value {expected} at your DNS provider. {SHOWS_UP}"
+    );
 
-    match check.outcome {
-        DnsRecordCheckOutcome::Found => {
-            if is_cname {
-                if check.found_values.is_empty() {
-                    format!("{name} reaches OneUptime.")
-                } else {
-                    format!("{name} points to {expected}.")
-                }
+    match (check.outcome, is_cname) {
+        (DnsRecordCheckOutcome::Found, true) => {
+            let looked_up = if found.is_empty() {
+                format!("Requests to {name} reach OneUptime.")
             } else {
-                format!("{name} has the TXT record \"{expected}\".")
+                format!("We looked up the CNAME record of {name} and found {found}.")
+            };
+            match (check.reached_oneuptime, check.http_status) {
+                (Some(false), Some(status)) => format!(
+                    "{looked_up} But a request to {name} did not reach OneUptime: it answered with HTTP {status}. If a proxy or load balancer is in front of OneUptime, it must pass requests for {name} on to OneUptime."
+                ),
+                (Some(false), None) => format!(
+                    "{looked_up} But a request to {name} got no answer. {name} must reach OneUptime on port 80 for its certificate to be issued."
+                ),
+                _ => looked_up,
             }
         }
-        DnsRecordCheckOutcome::WrongValue => {
-            if is_cname {
-                format!(
-                    "{name} points to {found} instead of {expected}. Change the CNAME record for {name} to point to {expected}."
-                )
-            } else {
-                format!(
-                    "{name} has TXT records ({found}), but none of them match \"{expected}\". Add a TXT record on {name} with the value \"{expected}\"."
-                )
-            }
+        (DnsRecordCheckOutcome::Found, false) => {
+            format!("We looked up the TXT records of {name} and found {expected}.")
         }
-        DnsRecordCheckOutcome::NotFound => {
-            if !is_cname {
-                return format!(
-                    "No TXT record was found for {name}. Add a TXT record on {name} with the value \"{expected}\"."
-                );
-            }
-            if let Some(addresses) = check.addresses.as_ref().filter(|a| !a.is_empty()) {
-                let addrs = addresses.join(", ");
-                format!(
-                    "{name} has no CNAME record and resolves to {addrs} instead. Replace the A or AAAA record for {name} with a CNAME pointing to {expected}."
-                )
-            } else {
-                format!(
-                    "No CNAME record was found for {name}. Add a CNAME record for {name} pointing to {expected}."
-                )
-            }
+        (DnsRecordCheckOutcome::WrongValue, true) => format!(
+            "We looked up the CNAME record of {name} and got {found}, but expected {expected}. Change the record's value to {expected}."
+        ),
+        (DnsRecordCheckOutcome::WrongValue, false) => format!(
+            "We looked up the TXT records of {name} and got {found}, but none of them is {expected}. Add a TXT record with the value {expected}. The TXT records already there can stay."
+        ),
+        (DnsRecordCheckOutcome::NotFound, true) if addresses.is_empty() => format!(
+            "We looked up the CNAME record of {name} and got nothing. {add_cname}"
+        ),
+        (DnsRecordCheckOutcome::NotFound, true) => format!(
+            "We looked up the CNAME record of {name} and got nothing, but the name answers with the address {addresses}. Either {name} has an A record, or your DNS provider proxies or flattens it (Cloudflare's orange cloud does), which hides the CNAME record. Replace the A record with a CNAME record whose value is {expected}, or set the name to DNS only."
+        ),
+        (DnsRecordCheckOutcome::NotFound, false) => format!(
+            "We looked up the TXT records of {name} and got nothing. Add a TXT record with the name {name} and the value {expected} at your DNS provider. {SHOWS_UP}"
+        ),
+        (DnsRecordCheckOutcome::NameNotFound, true) => format!(
+            "We looked up {name}, and it does not exist in DNS yet. {add_cname}"
+        ),
+        (DnsRecordCheckOutcome::NameNotFound, false) => format!(
+            "We looked up {name}, and it does not exist in DNS yet. Check that {name} is your domain, and add a TXT record with the value {expected} at its DNS provider."
+        ),
+        (DnsRecordCheckOutcome::LookupFailed, _) => {
+            let record_type = if is_cname { "CNAME" } else { "TXT" };
+            format!(
+                "We could not look up the {record_type} record of {name}: the DNS server did not answer. Try again in a few minutes."
+            )
         }
-        DnsRecordCheckOutcome::NameNotFound => {
-            if is_cname {
-                format!(
-                    "{name} was not found in DNS. Add a CNAME record for {name} pointing to {expected}."
-                )
-            } else {
-                format!(
-                    "{name} was not found in DNS. Add a TXT record on {name} with the value \"{expected}\"."
-                )
-            }
-        }
-        DnsRecordCheckOutcome::LookupFailed => {
-            format!("Could not look up DNS records for {name}. Please try again in a few moments.")
-        }
-        DnsRecordCheckOutcome::NotCheckedYet => {
-            format!("{name} has not been checked yet.")
+        (DnsRecordCheckOutcome::NotCheckedYet, _) => {
+            "Not checked yet: we check it once the TXT record is found.".to_string()
         }
     }
 }
 
-/// Refusal message for `verify-cname` when the CNAME record is not verified
-/// (Node's `CustomDomainRoutes.getNotVerifiedMessage`).
+/// What `verify-cname` says of a domain whose CNAME record is not verified
+/// (`CustomDomainRoutes.getNotVerifiedMessage`), and what the name answered with when something
+/// else than OneUptime did.
 pub fn not_verified_cname_message(check: &DnsRecordCheck) -> String {
+    let answered = check.http_status.map_or_else(String::new, |status| {
+        format!(
+            " A request to {} did not reach OneUptime: it answered with HTTP {status}.",
+            check.name
+        )
+    });
     format!(
-        "{} We keep checking every {CNAME_CHECK_RUN_INTERVAL_IN_MINUTES} minutes for the next hour, and less often after that.",
+        "{}{answered} We keep checking every {CNAME_CHECK_RUN_INTERVAL_IN_MINUTES} minutes for the next hour, and less often after that.",
         describe_dns_record_check_in_english(check)
     )
 }
@@ -296,7 +296,7 @@ pub fn not_verified_cname_message(check: &DnsRecordCheck) -> String {
 pub enum DnsLookupFailure {
     /// NXDOMAIN (RCODE 3).
     NameNotFound,
-    /// Timeout, SERVFAIL, REFUSED, or transport error.
+    /// No server answered, or each said that it failed or refuses.
     NoAnswer,
 }
 
@@ -307,8 +307,44 @@ pub struct DnsLookupAnswer {
     pub values: Vec<String>,
     /// Failure category when lookup did not cleanly succeed.
     pub failure: Option<DnsLookupFailure>,
-    /// Short error code (e.g. `SERVFAIL`, `TIMEOUT`, `REFUSED`).
+    /// The resolver's own code when it failed (e.g. `ESERVFAIL`, `ETIMEOUT`, `EREFUSED`).
     pub error_code: Option<String>,
+}
+
+/// What a TXT lookup of `domain` says of the record it has to have, as its owner reads it
+/// (`CustomDomainDnsCheck.checkTxt`).
+pub fn txt_check(
+    domain: &str,
+    expected_value: &str,
+    answer: DnsLookupAnswer,
+    checked_at_ms: i64,
+) -> DnsRecordCheck {
+    let expected = expected_value.trim().to_string();
+    let outcome = if answer.values.iter().any(|value| value.trim() == expected) {
+        DnsRecordCheckOutcome::Found
+    } else if !answer.values.is_empty() {
+        DnsRecordCheckOutcome::WrongValue
+    } else {
+        match answer.failure {
+            Some(DnsLookupFailure::NameNotFound) => DnsRecordCheckOutcome::NameNotFound,
+            Some(DnsLookupFailure::NoAnswer) => DnsRecordCheckOutcome::LookupFailed,
+            None => DnsRecordCheckOutcome::NotFound,
+        }
+    };
+    DnsRecordCheck {
+        record_type: DnsRecordType::TXT,
+        name: normalize_dns_name(domain),
+        expected_value: expected,
+        found_values: answer.values,
+        outcome,
+        addresses: None,
+        reached_oneuptime: None,
+        http_status: None,
+        lookup_error: answer
+            .error_code
+            .filter(|_| outcome == DnsRecordCheckOutcome::LookupFailed),
+        checked_at: Some(iso_now_from_ms(checked_at_ms)),
+    }
 }
 
 /// Pure-Rust RFC 1035 DNS resolver with UDP transport and automatic TCP
@@ -399,7 +435,7 @@ impl LiveDnsResolver {
             return DnsLookupAnswer {
                 values,
                 failure: Some(DnsLookupFailure::NameNotFound),
-                error_code: Some("NXDOMAIN".to_string()),
+                error_code: Some("ENOTFOUND".to_string()),
             };
         }
         DnsLookupAnswer {
@@ -409,65 +445,15 @@ impl LiveDnsResolver {
         }
     }
 
-    /// Performs a full TXT check returning Node's `DnsRecordCheck`.
+    /// Looks the TXT records of `domain` up for the one it has to have.
     pub async fn check_txt(
         &self,
         domain: &str,
         expected_value: &str,
         checked_at_ms: i64,
     ) -> DnsRecordCheck {
-        let name = normalize_dns_name(domain);
-        let expected = expected_value.trim().to_string();
-        let checked_at = Some(iso_now_from_ms(checked_at_ms));
-
-        let answer = self.resolve_txt(&name).await;
-        if answer.values.iter().any(|v| v.trim() == expected) {
-            return DnsRecordCheck {
-                record_type: DnsRecordType::TXT,
-                name,
-                expected_value: expected,
-                found_values: answer.values,
-                outcome: DnsRecordCheckOutcome::Found,
-                addresses: None,
-                reached_oneuptime: None,
-                http_status: None,
-                lookup_error: None,
-                checked_at,
-            };
-        }
-        if !answer.values.is_empty() {
-            return DnsRecordCheck {
-                record_type: DnsRecordType::TXT,
-                name,
-                expected_value: expected,
-                found_values: answer.values,
-                outcome: DnsRecordCheckOutcome::WrongValue,
-                addresses: None,
-                reached_oneuptime: None,
-                http_status: None,
-                lookup_error: None,
-                checked_at,
-            };
-        }
-        let (outcome, lookup_error) = match answer.failure {
-            Some(DnsLookupFailure::NameNotFound) => (DnsRecordCheckOutcome::NameNotFound, None),
-            Some(DnsLookupFailure::NoAnswer) => {
-                (DnsRecordCheckOutcome::LookupFailed, answer.error_code)
-            }
-            None => (DnsRecordCheckOutcome::NotFound, None),
-        };
-        DnsRecordCheck {
-            record_type: DnsRecordType::TXT,
-            name,
-            expected_value: expected,
-            found_values: Vec::new(),
-            outcome,
-            addresses: None,
-            reached_oneuptime: None,
-            http_status: None,
-            lookup_error,
-            checked_at,
-        }
+        let answer = self.resolve_txt(domain).await;
+        txt_check(domain, expected_value, answer, checked_at_ms)
     }
 
     async fn query(&self, name: &str, qtype: u16) -> DnsLookupAnswer {
@@ -476,7 +462,7 @@ impl LiveDnsResolver {
             return DnsLookupAnswer {
                 values: Vec::new(),
                 failure: Some(DnsLookupFailure::NameNotFound),
-                error_code: Some("INVALID_NAME".to_string()),
+                error_code: Some("EBADNAME".to_string()),
             };
         }
 
@@ -485,13 +471,15 @@ impl LiveDnsResolver {
             return DnsLookupAnswer {
                 values: Vec::new(),
                 failure: Some(DnsLookupFailure::NameNotFound),
-                error_code: Some("INVALID_NAME".to_string()),
+                error_code: Some("EBADNAME".to_string()),
             };
         };
 
-        let mut last_error = "NO_NAMESERVER".to_string();
-        for server in &self.nameservers {
-            for _attempt in 0..self.retries.max(1) {
+        // A server that fails, refuses or stays silent is followed by the next one, and all are
+        // asked once more when none answered.
+        let mut last_error = "ECONNREFUSED".to_string();
+        for _attempt in 0..self.retries.max(1) {
+            for server in &self.nameservers {
                 match self.exchange(*server, &packet, tx_id, qtype).await {
                     Ok(answer) => return answer,
                     Err(code) => last_error = code,
@@ -520,21 +508,21 @@ impl LiveDnsResolver {
         };
         let socket = UdpSocket::bind(bind_addr)
             .await
-            .map_err(|_| "UDP_BIND_ERROR".to_string())?;
+            .map_err(|_| "ECONNREFUSED".to_string())?;
         socket
             .connect(server)
             .await
-            .map_err(|_| "UDP_CONNECT_ERROR".to_string())?;
+            .map_err(|_| "ECONNREFUSED".to_string())?;
         socket
             .send(packet)
             .await
-            .map_err(|_| "UDP_SEND_ERROR".to_string())?;
+            .map_err(|_| "ECONNREFUSED".to_string())?;
 
         let mut buf = vec![0u8; 4096];
         let received = tokio::time::timeout(self.timeout, socket.recv(&mut buf))
             .await
-            .map_err(|_| "TIMEOUT".to_string())?
-            .map_err(|_| "UDP_RECV_ERROR".to_string())?;
+            .map_err(|_| "ETIMEOUT".to_string())?
+            .map_err(|_| "ECONNREFUSED".to_string())?;
         buf.truncate(received);
 
         let (parsed, truncated) = parse_dns_response(&buf, tx_id, qtype)?;
@@ -553,22 +541,22 @@ impl LiveDnsResolver {
     ) -> Result<DnsLookupAnswer, String> {
         let mut stream = tokio::time::timeout(self.timeout, TcpStream::connect(server))
             .await
-            .map_err(|_| "TCP_TIMEOUT".to_string())?
-            .map_err(|_| "TCP_CONNECT_ERROR".to_string())?;
+            .map_err(|_| "ETIMEOUT".to_string())?
+            .map_err(|_| "ECONNREFUSED".to_string())?;
         let len = u16::try_from(packet.len()).map_err(|_| "PACKET_TOO_LARGE".to_string())?;
         let mut framed = Vec::with_capacity(2 + packet.len());
         framed.extend_from_slice(&len.to_be_bytes());
         framed.extend_from_slice(packet);
         tokio::time::timeout(self.timeout, stream.write_all(&framed))
             .await
-            .map_err(|_| "TCP_TIMEOUT".to_string())?
-            .map_err(|_| "TCP_WRITE_ERROR".to_string())?;
+            .map_err(|_| "ETIMEOUT".to_string())?
+            .map_err(|_| "ECONNREFUSED".to_string())?;
 
         let mut len_buf = [0u8; 2];
         tokio::time::timeout(self.timeout, stream.read_exact(&mut len_buf))
             .await
-            .map_err(|_| "TCP_TIMEOUT".to_string())?
-            .map_err(|_| "TCP_READ_ERROR".to_string())?;
+            .map_err(|_| "ETIMEOUT".to_string())?
+            .map_err(|_| "ECONNREFUSED".to_string())?;
         let resp_len = usize::from(u16::from_be_bytes(len_buf));
         if resp_len == 0 || resp_len > 65_535 {
             return Err("TCP_INVALID_LENGTH".to_string());
@@ -576,8 +564,8 @@ impl LiveDnsResolver {
         let mut resp = vec![0u8; resp_len];
         tokio::time::timeout(self.timeout, stream.read_exact(&mut resp))
             .await
-            .map_err(|_| "TCP_TIMEOUT".to_string())?
-            .map_err(|_| "TCP_READ_ERROR".to_string())?;
+            .map_err(|_| "ETIMEOUT".to_string())?
+            .map_err(|_| "ECONNREFUSED".to_string())?;
 
         let (parsed, _) = parse_dns_response(&resp, tx_id, qtype)?;
         Ok(parsed)
@@ -667,7 +655,9 @@ fn decode_dns_name(buf: &[u8], start: usize) -> Result<(String, usize), String> 
     Ok((labels.join("."), next_after_name))
 }
 
-/// Parses an RFC 1035 response packet, returning `(answer, truncated_flag)`.
+/// Parses an RFC 1035 response packet, returning `(answer, truncated_flag)`. "No such name" and
+/// "no such record" are answers; a server that says that it failed, or that it refuses, has given
+/// none, and its code is the error.
 pub fn parse_dns_response(
     buf: &[u8],
     expected_tx_id: u16,
@@ -704,27 +694,20 @@ pub fn parse_dns_response(
             DnsLookupAnswer {
                 values: Vec::new(),
                 failure: Some(DnsLookupFailure::NameNotFound),
-                error_code: Some("NXDOMAIN".to_string()),
+                error_code: Some("ENOTFOUND".to_string()),
             },
             false,
         ));
     }
     if rcode != 0 {
         let code = match rcode {
-            1 => "FORMERR",
-            2 => "SERVFAIL",
-            4 => "NOTIMP",
-            5 => "REFUSED",
-            _ => "RCODE_ERROR",
+            1 => "EFORMERR",
+            2 => "ESERVFAIL",
+            4 => "ENOTIMP",
+            5 => "EREFUSED",
+            _ => "EBADRESP",
         };
-        return Ok((
-            DnsLookupAnswer {
-                values: Vec::new(),
-                failure: Some(DnsLookupFailure::NoAnswer),
-                error_code: Some(code.to_string()),
-            },
-            false,
-        ));
+        return Err(code.to_string());
     }
 
     let qdcount = read_u16_be(buf, 4).unwrap_or(0);
@@ -831,53 +814,25 @@ impl LiveDomainVerifier {
 
 #[async_trait]
 impl DomainVerifier for LiveDomainVerifier {
-    async fn verify_txt(
+    async fn check_txt(
         &self,
         domain: &str,
-        expected_txt: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
-        let now_ms = Utc::now().timestamp_millis();
+        expected_value: &str,
+        now_ms: i64,
+    ) -> Result<DnsRecordCheck, DomainError> {
         if is_test_domain(domain) {
-            return Ok(DnsVerificationOutcome {
-                verified: true,
-                observed_records: vec![expected_txt.trim().to_string()],
-                message: format!("{domain} has the TXT record \"{expected_txt}\"."),
-            });
+            // Nobody can add a record to a name that is reserved for tests.
+            let there = DnsLookupAnswer {
+                values: vec![expected_value.trim().to_string()],
+                failure: None,
+                error_code: None,
+            };
+            return Ok(txt_check(domain, expected_value, there, now_ms));
         }
-        let check = self.resolver.check_txt(domain, expected_txt, now_ms).await;
-        Ok(DnsVerificationOutcome {
-            verified: check.is_found(),
-            observed_records: check.found_values.clone(),
-            message: describe_dns_record_check_in_english(&check),
-        })
-    }
-}
-
-/// Builds a TXT record's `DnsRecordCheck` from a `DomainVerifier` outcome.
-pub fn txt_check_from_outcome(
-    name: &str,
-    expected_value: &str,
-    outcome: &DnsVerificationOutcome,
-    now_ms: i64,
-) -> DnsRecordCheck {
-    let check_outcome = if outcome.verified {
-        DnsRecordCheckOutcome::Found
-    } else if !outcome.observed_records.is_empty() {
-        DnsRecordCheckOutcome::WrongValue
-    } else {
-        DnsRecordCheckOutcome::NotFound
-    };
-    DnsRecordCheck {
-        record_type: DnsRecordType::TXT,
-        name: normalize_dns_name(name),
-        expected_value: expected_value.trim().to_string(),
-        found_values: outcome.observed_records.clone(),
-        outcome: check_outcome,
-        addresses: None,
-        reached_oneuptime: None,
-        http_status: None,
-        lookup_error: None,
-        checked_at: Some(iso_now_from_ms(now_ms)),
+        Ok(self
+            .resolver
+            .check_txt(domain, expected_value, now_ms)
+            .await)
     }
 }
 
@@ -1058,157 +1013,114 @@ mod tests {
         assert!(parse_dns_response(&malformed, 0x1234, DNS_TYPE_CNAME).is_err());
     }
 
+    /// The sentences are the Dashboard's, which
+    /// `packages/Common/Tests/Types/CustomDomain/RustDnsRecordCheckWordsGuard.test.ts` holds to
+    /// the same file.
     #[test]
-    fn describe_dns_record_check_in_english_and_helpers_cover_all_outcomes() {
-        let make =
-            |record_type, outcome, found: Vec<&str>, addrs: Option<Vec<&str>>| DnsRecordCheck {
-                record_type,
-                name: "status.acme.io".to_string(),
-                expected_value: "target.oneuptime.com".to_string(),
-                found_values: found.into_iter().map(str::to_string).collect(),
-                outcome,
-                addresses: addrs.map(|v| v.into_iter().map(str::to_string).collect()),
-                reached_oneuptime: None,
-                http_status: None,
-                lookup_error: None,
-                checked_at: None,
-            };
+    fn a_check_is_said_in_the_dashboards_words() -> Result<(), serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Said {
+            check: DnsRecordCheck,
+            english: String,
+        }
+        let words = include_str!("../tests/fixtures/dns_record_check_words.json");
+        let said: Vec<Said> = serde_json::from_str(words)?;
+        assert!(!said.is_empty());
+        for Said { check, english } in said {
+            assert_eq!(describe_dns_record_check_in_english(&check), english);
+        }
+        Ok(())
+    }
 
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::Found,
-            vec![],
-            None,
-        ))
-        .contains("reaches OneUptime"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::Found,
-            vec!["target.oneuptime.com"],
-            None,
-        ))
-        .contains("points to target.oneuptime.com"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::TXT,
-            DnsRecordCheckOutcome::Found,
-            vec!["target.oneuptime.com"],
-            None,
-        ))
-        .contains("has the TXT record"));
-
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::WrongValue,
-            vec!["a.io", "b.io"],
-            None,
-        ))
-        .contains("a.io → b.io"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::TXT,
-            DnsRecordCheckOutcome::WrongValue,
-            vec!["wrong1", "wrong2"],
-            None,
-        ))
-        .contains("\"wrong1\", \"wrong2\""));
-
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::TXT,
-            DnsRecordCheckOutcome::NotFound,
-            vec![],
-            None,
-        ))
-        .contains("No TXT record"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::NotFound,
-            vec![],
-            Some(vec!["203.0.113.1"]),
-        ))
-        .contains("resolves to 203.0.113.1"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::NotFound,
-            vec![],
-            None,
-        ))
-        .contains("No CNAME record"));
-
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::NameNotFound,
-            vec![],
-            None,
-        ))
-        .contains("Add a CNAME record"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::TXT,
-            DnsRecordCheckOutcome::NameNotFound,
-            vec![],
-            None,
-        ))
-        .contains("Add a TXT record"));
-
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::LookupFailed,
-            vec![],
-            None,
-        ))
-        .contains("Could not look up"));
-        assert!(describe_dns_record_check_in_english(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::NotCheckedYet,
-            vec![],
-            None,
-        ))
-        .contains("not been checked yet"));
-
-        let not_verified = not_verified_cname_message(&make(
-            DnsRecordType::CNAME,
-            DnsRecordCheckOutcome::NotFound,
-            vec![],
-            None,
-        ));
-        assert!(not_verified.contains("15 minutes"));
-
-        // txt_check_from_outcome covers Found, WrongValue, NotFound
-        let found = txt_check_from_outcome(
-            "Verify.Acme.IO.",
-            " tok ",
-            &DnsVerificationOutcome {
-                verified: true,
-                observed_records: vec!["tok".to_string()],
-                message: String::new(),
-            },
-            1_767_225_600_000,
+    #[test]
+    fn verify_cname_refuses_with_what_was_found_and_what_answered() {
+        let mut check = DnsRecordCheck {
+            record_type: DnsRecordType::CNAME,
+            name: "status.acme.test".to_string(),
+            expected_value: "statuspage.oneuptime.test".to_string(),
+            found_values: vec!["elsewhere.test".to_string()],
+            outcome: DnsRecordCheckOutcome::WrongValue,
+            addresses: None,
+            reached_oneuptime: Some(false),
+            http_status: None,
+            lookup_error: None,
+            checked_at: None,
+        };
+        assert_eq!(
+            not_verified_cname_message(&check),
+            "We looked up the CNAME record of status.acme.test and got elsewhere.test, but expected statuspage.oneuptime.test. Change the record's value to statuspage.oneuptime.test. We keep checking every 15 minutes for the next hour, and less often after that."
         );
-        assert_eq!(found.outcome, DnsRecordCheckOutcome::Found);
-        assert_eq!(found.name, "verify.acme.io");
-        assert_eq!(found.expected_value, "tok");
-
-        let wrong = txt_check_from_outcome(
-            "verify.acme.io",
-            "tok",
-            &DnsVerificationOutcome {
-                verified: false,
-                observed_records: vec!["other".to_string()],
-                message: String::new(),
-            },
-            1_767_225_600_000,
+        check.http_status = Some(404);
+        assert_eq!(
+            not_verified_cname_message(&check),
+            "We looked up the CNAME record of status.acme.test and got elsewhere.test, but expected statuspage.oneuptime.test. Change the record's value to statuspage.oneuptime.test. A request to status.acme.test did not reach OneUptime: it answered with HTTP 404. We keep checking every 15 minutes for the next hour, and less often after that."
         );
-        assert_eq!(wrong.outcome, DnsRecordCheckOutcome::WrongValue);
+    }
 
-        let missing = txt_check_from_outcome(
-            "verify.acme.io",
-            "tok",
-            &DnsVerificationOutcome {
-                verified: false,
-                observed_records: vec![],
-                message: String::new(),
-            },
-            1_767_225_600_000,
+    /// A DNS server that answers every question with this code, and with this TXT record.
+    async fn server_saying(rcode: u16, txt: Option<&str>) -> std::io::Result<SocketAddr> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let mut records = Vec::new();
+        if let Some(text) = txt {
+            let mut data = vec![u8::try_from(text.len()).unwrap_or(0)];
+            data.extend_from_slice(text.as_bytes());
+            records.push((DNS_TYPE_TXT, data));
+        }
+        tokio::spawn(async move {
+            let mut question = [0u8; 512];
+            while let Ok((length, peer)) = socket.recv_from(&mut question).await {
+                let answer = build_dns_response(&question[..length], rcode, records.clone());
+                let _ = socket.send_to(&answer, peer).await;
+            }
+        });
+        Ok(address)
+    }
+
+    /// What the TXT lookup of a domain finds that asks these servers.
+    async fn looked_up_at(servers: [SocketAddr; 2]) -> (DnsRecordCheckOutcome, Option<String>) {
+        let check = LiveDnsResolver::with_nameservers(servers.to_vec())
+            .check_txt("Acme.IO.", " verification-1 ", 1_767_225_600_000)
+            .await;
+        assert_eq!(check.name, "acme.io");
+        assert_eq!(check.expected_value, "verification-1");
+        (check.outcome, check.lookup_error)
+    }
+
+    #[tokio::test]
+    async fn a_server_that_fails_or_refuses_is_followed_by_the_next_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let has_it = server_saying(0, Some("verification-1")).await?;
+        let found = (DnsRecordCheckOutcome::Found, None);
+        for code in [1, 2, 4, 5, 9] {
+            let fails = server_saying(code, None).await?;
+            assert_eq!(looked_up_at([fails, has_it]).await, found, "code {code}");
+        }
+        let gone = UdpSocket::bind("127.0.0.1:0").await?.local_addr()?;
+        assert_eq!(looked_up_at([gone, has_it]).await, found);
+
+        // "No such name" and "no such record" are answers, and nobody else is asked.
+        let no_such_name = server_saying(3, None).await?;
+        let no_such_record = server_saying(0, None).await?;
+        assert_eq!(
+            looked_up_at([no_such_name, has_it]).await,
+            (DnsRecordCheckOutcome::NameNotFound, None)
         );
-        assert_eq!(missing.outcome, DnsRecordCheckOutcome::NotFound);
+        assert_eq!(
+            looked_up_at([no_such_record, has_it]).await,
+            (DnsRecordCheckOutcome::NotFound, None)
+        );
+
+        let fails = server_saying(2, None).await?;
+        let refuses = server_saying(5, None).await?;
+        assert_eq!(
+            looked_up_at([fails, refuses]).await,
+            (
+                DnsRecordCheckOutcome::LookupFailed,
+                Some("EREFUSED".to_string())
+            )
+        );
+        Ok(())
     }
 
     #[test]
@@ -1246,19 +1158,21 @@ mod tests {
         assert!(is_tc);
         assert!(ans.values.is_empty());
 
-        // Non-zero rcodes: 1=FORMERR, 2=SERVFAIL, 4=NOTIMP, 5=REFUSED, 9=RCODE_ERROR
+        // A server that says that it failed or refuses has given no answer.
         for (rcode, expected) in [
-            (1u8, "FORMERR"),
-            (2, "SERVFAIL"),
-            (4, "NOTIMP"),
-            (5, "REFUSED"),
-            (9, "RCODE_ERROR"),
+            (1u8, "EFORMERR"),
+            (2, "ESERVFAIL"),
+            (4, "ENOTIMP"),
+            (5, "EREFUSED"),
+            (9, "EBADRESP"),
         ] {
             let pkt = [0x12, 0x34, 0x81, 0x80 | rcode, 0, 0, 0, 0, 0, 0, 0, 0];
-            let (ans, tc) = parse_dns_response(&pkt, 0x1234, DNS_TYPE_A)?;
-            assert!(!tc);
-            assert_eq!(ans.failure, Some(DnsLookupFailure::NoAnswer));
-            assert_eq!(ans.error_code.as_deref(), Some(expected));
+            assert_eq!(
+                parse_dns_response(&pkt, 0x1234, DNS_TYPE_A)
+                    .err()
+                    .as_deref(),
+                Some(expected)
+            );
         }
 
         // Bad pointer (offset out of bounds), bad label bits (0x40), truncated question/answer
@@ -1404,7 +1318,7 @@ mod tests {
             .check_txt("servfail.example.io", "tok", 1_767_225_600_000)
             .await;
         assert_eq!(sf.outcome, DnsRecordCheckOutcome::LookupFailed);
-        assert_eq!(sf.lookup_error.as_deref(), Some("SERVFAIL"));
+        assert_eq!(sf.lookup_error.as_deref(), Some("ESERVFAIL"));
 
         // resolve_addresses merges A + AAAA, handles both NXDOMAIN, and handles SERVFAIL.
         let dual = resolver.resolve_addresses("dual.example.io").await;
@@ -1416,21 +1330,24 @@ mod tests {
 
         // Empty / invalid name and empty nameservers list
         let empty_name = resolver.resolve_txt("   ").await;
-        assert_eq!(empty_name.error_code.as_deref(), Some("INVALID_NAME"));
+        assert_eq!(empty_name.error_code.as_deref(), Some("EBADNAME"));
         let bad_label = resolver.resolve_txt("bad..host.io").await;
-        assert_eq!(bad_label.error_code.as_deref(), Some("INVALID_NAME"));
+        assert_eq!(bad_label.error_code.as_deref(), Some("EBADNAME"));
         let no_ns = LiveDnsResolver::with_nameservers(vec![]);
         let no_ns_res = no_ns.resolve_txt("valid.io").await;
-        assert_eq!(no_ns_res.error_code.as_deref(), Some("NO_NAMESERVER"));
+        assert_eq!(no_ns_res.error_code.as_deref(), Some("ECONNREFUSED"));
 
         // LiveDomainVerifier: test domain short-circuit + real TXT via mock nameserver
         let verifier = LiveDomainVerifier::with_nameservers(vec![addr]);
-        let test_dom = verifier.verify_txt("status.example.com", "any-tok").await?;
-        assert!(test_dom.verified);
-        let live_dom = verifier
-            .verify_txt("tcp.example.io", "tcp-verified-token")
+        let now_ms = 1_767_225_600_000;
+        let test_dom = verifier
+            .check_txt("status.example.com", "any-tok", now_ms)
             .await?;
-        assert!(live_dom.verified);
+        assert!(test_dom.is_found());
+        let live_dom = verifier
+            .check_txt("tcp.example.io", "tcp-verified-token", now_ms)
+            .await?;
+        assert!(live_dom.is_found());
 
         udp_task.abort();
         tcp_task.abort();
