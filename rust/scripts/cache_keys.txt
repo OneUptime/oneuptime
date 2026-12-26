@@ -39,6 +39,7 @@ firehose:dedup
 huntress-workflow-delivery
 incoming-request-signature-seen
 monitor-series-behind-status
+monitor-status-of-steps
 network-device-answers-connection
 notification-delivery-failed-projects
 notification-delivery-hours
@@ -245,7 +246,6 @@ address-check-last
 cloud-stream-readings
 monitor-criteria-not-judged
 monitor-probe-newest-result
-monitor-status-of-steps
 monitor-step-without-answer
 network-check-last
 openstack-instance-metrics
