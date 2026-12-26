@@ -1,5 +1,6 @@
 //! Push, WhatsApp, Telegram, and signed personal webhook delivery and log persistence.
 
+use super::what_became::{MessageLog, TelegramLogEntry, WhatBecame};
 use chrono::Utc;
 use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
@@ -12,8 +13,7 @@ use ou_notifications::messaging_push::{
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
-use ou_notifications::project_messaging::MessageForProject;
-use ou_notifications::project_messaging::{deduct_project_messaging_balance, PaidMessagingChannel};
+use ou_notifications::project_messaging::{MessageForProject, PaidMessagingChannel};
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
 use ou_notifications::push_support::{
     deactivate_gone_push_device, push_failure_reason, push_provider, send_push_to_device,
@@ -45,17 +45,6 @@ struct WhatsAppLogEntry<'a> {
     status_message: &'a str,
     cost_cents: i32,
     whatsapp_message_id: Option<&'a str>,
-    attempts: i32,
-}
-
-struct TelegramLogEntry<'a> {
-    to_chat_id: &'a str,
-    from_bot_username: Option<&'a str>,
-    message_text: &'a str,
-    status: &'a str,
-    status_message: &'a str,
-    cost_cents: i32,
-    telegram_message_id: Option<&'a str>,
     attempts: i32,
 }
 
@@ -382,11 +371,11 @@ impl ChannelDispatcher {
                 },
                 about,
             )
-            .await
-            .ok();
+            .await;
+        let log_id = MessageLog::WhatsApp.of_a_message(log_id);
 
         delivery.set_provider(DeliveryProvider::MetaWhatsApp);
-        let outcome = match self
+        match self
             .whatsapp_client
             .send_template_message(
                 &access_token,
@@ -404,31 +393,14 @@ impl ChannelDispatcher {
             Ok(msg_id) => {
                 let charged = if should_charge { cost_cents } else { 0 };
                 let msg = message_id_line(&msg_id);
-                if let Some(lid) = log_id {
-                    if !lid.is_nil() {
-                        let _ = sqlx::query(
-                            r#"UPDATE "WhatsAppLog"
-                               SET "status" = 'Sent',
-                                   "statusMessage" = $2,
-                                   "whatsAppMessageId" = $3,
-                                   "whatsAppCostInUSDCents" = $4,
-                                   "updatedAt" = NOW(),
-                                   "version" = "version" + 1
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(lid)
-                        .bind(clip_text(&msg, MAX_STATUS_MSG_LEN))
-                        .bind(&msg_id)
-                        .bind(charged)
-                        .execute(&self.pool)
-                        .await;
-                    }
-                }
-                if let Some(pid) = about.project_id {
-                    if charged > 0 {
-                        let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
-                    }
-                }
+                let became = WhatBecame {
+                    status: "Sent",
+                    status_message: msg.clone(),
+                    provider_id: Some(msg_id.clone()),
+                    cost_cents: charged,
+                };
+                self.write_what_became(MessageLog::WhatsApp, log_id, became, about)
+                    .await;
                 let went = went_out(ServerSendingChannel::WhatsApp, to_number);
                 let _ = record_server_sending_outcome(&self.pool, &went).await;
                 ChannelDeliveryOutcome {
@@ -441,33 +413,16 @@ impl ChannelDispatcher {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 let failed = WhatsAppSendRefusal::of(&err, &access_token).outcome(to_number);
                 let _ = record_server_sending_outcome(&self.pool, &failed).await;
-                if let Some(lid) = log_id {
-                    if !lid.is_nil() {
-                        let _ = sqlx::query(
-                            r#"UPDATE "WhatsAppLog"
-                               SET "status" = 'Error',
-                                   "statusMessage" = $2,
-                                   "updatedAt" = NOW(),
-                                   "version" = "version" + 1
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(lid)
-                        .bind(&msg)
-                        .execute(&self.pool)
-                        .await;
-                    }
-                }
+                let failed = WhatBecame::failed(&msg);
+                self.write_what_became(MessageLog::WhatsApp, log_id, failed, about)
+                    .await;
                 let not_sent = NotSent {
                     why: msg,
                     another_try: err.another_try(),
                 };
                 ChannelDeliveryOutcome::unsent("Error", not_sent)
             }
-        };
-        if let Some(id) = log_id.filter(|id| !id.is_nil()) {
-            announce_insert("WhatsAppLog", &[id]).await;
         }
-        outcome
     }
 
     /// Logs a WhatsApp message that was handed to nobody.
@@ -653,6 +608,13 @@ impl ChannelDispatcher {
             // Its links open OneUptime for one person: a preview would fetch them.
             disable_web_page_preview: Some(true),
         };
+        let entry = TelegramLogEntry {
+            to_chat_id: chat_id.to_owned(),
+            from_bot_username: bot_username,
+            message_text: logged_text(message_text, about).into_owned(),
+            attempts: 1,
+            about: about.clone(),
+        };
         match self
             .telegram_client
             .send(&bot_token, &message)
@@ -663,26 +625,13 @@ impl ChannelDispatcher {
                 let msg_id_str = msg_id.to_string();
                 let charged = if should_charge { cost_cents } else { 0 };
                 let msg = message_id_line(&msg_id_str);
-                let _ = self
-                    .insert_telegram_log(
-                        &TelegramLogEntry {
-                            to_chat_id: chat_id,
-                            from_bot_username: bot_username.as_deref(),
-                            message_text,
-                            status: "Sent",
-                            status_message: &msg,
-                            cost_cents: charged,
-                            telegram_message_id: Some(&msg_id_str),
-                            attempts: 1,
-                        },
-                        about,
-                    )
-                    .await;
-                if let Some(pid) = about.project_id {
-                    if charged > 0 {
-                        let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
-                    }
-                }
+                let became = WhatBecame {
+                    status: "Sent",
+                    status_message: msg.clone(),
+                    provider_id: Some(msg_id_str.clone()),
+                    cost_cents: charged,
+                };
+                self.log_telegram(entry, became).await;
                 let went = went_out(ServerSendingChannel::Telegram, chat_id);
                 let _ = record_server_sending_outcome(&self.pool, &went).await;
                 ChannelDeliveryOutcome {
@@ -696,21 +645,7 @@ impl ChannelDispatcher {
                 let failed = FailedSend::of_telegram(&err);
                 let failed = failed.outcome(ServerSendingChannel::Telegram, chat_id);
                 let _ = record_server_sending_outcome(&self.pool, &failed).await;
-                let _ = self
-                    .insert_telegram_log(
-                        &TelegramLogEntry {
-                            to_chat_id: chat_id,
-                            from_bot_username: bot_username.as_deref(),
-                            message_text,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            telegram_message_id: None,
-                            attempts: 1,
-                        },
-                        about,
-                    )
-                    .await;
+                self.log_telegram(entry, WhatBecame::failed(&msg)).await;
                 let not_sent = NotSent {
                     why: msg,
                     another_try: err.another_try(),
@@ -725,23 +660,22 @@ impl ChannelDispatcher {
         &self,
         to_chat_id: &str,
         message_text: &str,
-        log_status: &str,
+        log_status: &'static str,
         not_sent: NotSent,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let entry = TelegramLogEntry {
-            to_chat_id,
+            to_chat_id: to_chat_id.to_owned(),
             from_bot_username: None,
-            message_text,
-            status: log_status,
-            status_message: &not_sent.why,
-            cost_cents: 0,
-            telegram_message_id: None,
+            message_text: logged_text(message_text, about).into_owned(),
             attempts: 0,
+            about: about.clone(),
         };
-        if let Err(error) = self.insert_telegram_log(&entry, about).await {
-            tracing::warn!(%error, "Could not log a Telegram message that was not sent: {}", not_sent.why);
-        }
+        let became = WhatBecame {
+            status: log_status,
+            ..WhatBecame::failed(&not_sent.why)
+        };
+        self.log_telegram(entry, became).await;
         ChannelDeliveryOutcome::unsent(log_status, not_sent)
     }
 
@@ -762,71 +696,6 @@ impl ChannelDispatcher {
         })?;
         bot.and_then(|(token, username)| Some((self.decrypt_secret(token)?, username)))
             .ok_or_else(|| NotSent::for_good("Telegram bot token is not configured."))
-    }
-
-    async fn insert_telegram_log(
-        &self,
-        entry: &TelegramLogEntry<'_>,
-        about: &NotificationAbout,
-    ) -> Result<Uuid, sqlx::Error> {
-        let TelegramLogEntry {
-            to_chat_id,
-            from_bot_username,
-            message_text,
-            status,
-            status_message,
-            cost_cents,
-            telegram_message_id,
-            attempts,
-        } = *entry;
-        let Some(project_id) = about.project_id else {
-            return Ok(Uuid::nil());
-        };
-        let message_text = logged_text(message_text, about);
-        let id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "TelegramLog" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "toChatId", "fromBotUsername", "messageText", "telegramMessageId",
-                   "status", "statusMessage", "telegramCostInUSDCents", "attempts",
-                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
-                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
-                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId", "createdByActorType"
-               ) VALUES (
-                   $1, NOW(), NOW(), 1, $2,
-                   $3, $4, $5, $6,
-                   $7, $8, $9, $10,
-                   $11, $12, $13, $14,
-                   $15, $16, $17, $18,
-                   $19, $20, $21, 'System'
-               )"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(clip_text(to_chat_id, 100))
-        .bind(from_bot_username.map(|s| clip_text(s, 100)))
-        .bind(message_text)
-        .bind(telegram_message_id)
-        .bind(status)
-        .bind(clip_text(status_message, MAX_STATUS_MSG_LEN))
-        .bind(cost_cents)
-        .bind(attempts)
-        .bind(about.incident_id)
-        .bind(about.alert_id)
-        .bind(about.monitor_id)
-        .bind(about.scheduled_maintenance_id)
-        .bind(about.status_page_id)
-        .bind(about.status_page_announcement_id)
-        .bind(about.user_id)
-        .bind(about.team_id)
-        .bind(about.on_call_duty_policy_id)
-        .bind(about.on_call_duty_policy_escalation_rule_id)
-        .bind(about.on_call_duty_policy_schedule_id)
-        .execute(&self.pool)
-        .await?;
-        announce_insert("TelegramLog", &[id]).await;
-        Ok(id)
     }
 
     /// Sends a signed JSON webhook (`UserWebhook` / `CustomNotificationChannel`),
