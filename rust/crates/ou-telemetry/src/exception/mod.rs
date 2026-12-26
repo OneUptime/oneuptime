@@ -20,13 +20,16 @@ pub(super) use crate::apple_crash_match::{
 };
 pub(super) use crate::apple_crash_register::{build_signature, RegisteredAppleCrash};
 pub(super) use crate::apple_crash_report::{
-    get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report, AppleCrashFrame,
-    AppleCrashReport,
+    get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report,
+    shorten_apple_report, AppleCrashFrame, AppleCrashReport,
 };
-pub(super) use crate::apple_symbolication::{symbolicate_stack_trace, AppleSymbolTableSource};
+pub(super) use crate::apple_symbolication::{
+    symbolicate_stack_trace, AppleSymbolTableSource, TIMES_OF_A_REPORT,
+};
 pub(super) use crate::billable::{
     EXCEPTION_SOURCE_ATTRIBUTE, EXCEPTION_SOURCE_LOG, EXCEPTION_SOURCE_SPAN,
 };
+pub(super) use crate::long_readings::read_now;
 pub(super) use crate::mobile_app_telemetry::with_app_installation_id;
 pub(super) use crate::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
@@ -46,6 +49,7 @@ pub(super) use crate::stack_trace_parser::{
 pub(super) use crate::swift_demangle::{js_trim, to_apple_symbol_display_name};
 pub(super) use chrono::{DateTime, Utc};
 use ou_config::js::is_whitespace;
+pub(super) use ou_config::js::utf16_len;
 pub(super) use std::borrow::Cow;
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::sync::Arc;

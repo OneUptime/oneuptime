@@ -27,6 +27,11 @@
 
 use crate::apple_symbols::is_js_space;
 use crate::swift_demangle::js_trim;
+use std::collections::HashMap;
+
+mod shortened;
+
+pub(crate) use shortened::shorten_apple_report;
 
 /// One frame of a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +97,14 @@ pub struct AppleCrashReport {
     pub last_exception_backtrace: Option<Vec<AppleCrashFrame>>,
     /// The text's lines, as read (split at `\n`).
     pub lines: Vec<String>,
+}
+
+impl AppleCrashReport {
+    /// Every frame of it: its threads', then those of what threw an uncaught exception.
+    pub(crate) fn frames(&self) -> impl Iterator<Item = &AppleCrashFrame> {
+        let threads = self.threads.iter().flat_map(|thread| thread.frames.iter());
+        threads.chain(self.last_exception_backtrace.iter().flatten())
+    }
 }
 
 /// The longest text read, in UTF-16 code units, and the most threads, frames and images kept.
@@ -860,10 +873,47 @@ pub fn find_apple_image<'a>(
     by_name
 }
 
+/// The images of a report by what a frame says of its binary: [`find_apple_image`] for each frame
+/// of a long report, without looking through its images again.
+pub(crate) struct ImagesOfFrames<'a> {
+    by_name: HashMap<&'a str, usize>,
+    by_load_address: HashMap<(&'a str, u64), usize>,
+}
+
+impl<'a> ImagesOfFrames<'a> {
+    pub(crate) fn new(images: impl IntoIterator<Item = &'a AppleBinaryImage>) -> Self {
+        let mut by_name = HashMap::new();
+        let mut by_load_address = HashMap::new();
+        for (position, image) in images.into_iter().enumerate() {
+            let name = image.name.as_str();
+            by_name.entry(name).or_insert(position);
+            if let Some(load_address) = image.load_address {
+                by_load_address
+                    .entry((name, load_address))
+                    .or_insert(position);
+            }
+        }
+        Self {
+            by_name,
+            by_load_address,
+        }
+    }
+
+    /// Which of the images, counted from 0, the frame's binary is.
+    pub(crate) fn position_of(&self, frame: &AppleCrashFrame) -> Option<usize> {
+        let name = frame.binary_name.as_str();
+        let loaded_there = frame
+            .load_address
+            .and_then(|load_address| self.by_load_address.get(&(name, load_address)));
+        loaded_there.or_else(|| self.by_name.get(name)).copied()
+    }
+}
+
 /// A frame KSCrash named by the device's symbol has no offset of its own; its binary's load
 /// address, from the images, gives it one.
 fn fill_offsets_from_images(report: &mut AppleCrashReport) {
     let mut fills: Vec<(Option<usize>, usize, u64, u64)> = Vec::new();
+    let images = ImagesOfFrames::new(&report.images);
     let threads = report
         .threads
         .iter()
@@ -885,7 +935,10 @@ fn fill_offsets_from_images(report: &mut AppleCrashReport) {
         let Some(address) = frame.address.filter(|_| frame.offset.is_none()) else {
             continue;
         };
-        if let Some(load) = find_apple_image(report, frame).and_then(|image| image.load_address) {
+        let image = images
+            .position_of(frame)
+            .and_then(|position| report.images.get(position));
+        if let Some(load) = image.and_then(|image| image.load_address) {
             if address >= load {
                 fills.push((thread, at, load, address - load));
             }

@@ -252,8 +252,27 @@ pub fn extract_exceptions_from_span(
 #[derive(Debug, Clone)]
 pub(super) struct ExtractedLogContent {
     pub(super) content: ExceptionContent,
+    /// The report of a mobile app's fault as it was sent, when it is longer than what is kept of
+    /// it: its frames are named before it is shortened.
+    pub(super) whole_report: Option<Arc<str>>,
     pub(super) parsed_frames: String,
     pub(super) escaped: Option<bool>,
+}
+
+/// What is kept of a mobile app's report. A long one of an iOS app is shortened, so that it still
+/// has the thread that crashed or hung and the images of its binaries, which stand at its end; any
+/// other is cut off.
+fn kept_report(report: &str) -> Cow<'_, str> {
+    if utf16_len(report) <= MAX_STORED_STACK_TRACE_LEN {
+        return Cow::Borrowed(report);
+    }
+    read_now(TIMES_OF_A_REPORT, report.len(), || {
+        shorten_apple_report(report, MAX_STORED_STACK_TRACE_LEN)
+    })
+    .map_or_else(
+        || truncate_utf16(report, MAX_STORED_STACK_TRACE_LEN),
+        Cow::Owned,
+    )
 }
 
 pub(super) fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
@@ -313,11 +332,17 @@ pub(super) fn extract_log_content(
         } else {
             raw_stack
         };
-        let clamped_stack = truncate_utf16(&stack_trace, MAX_STORED_STACK_TRACE_LEN);
-        let frames = if clamped_stack.is_empty() {
+        let whole_report: Option<Arc<str>> = fault
+            .filter(|_| utf16_len(&stack_trace) > MAX_STORED_STACK_TRACE_LEN)
+            .map(|_| Arc::from(stack_trace.as_str()));
+        let kept_stack = match &whole_report {
+            Some(report) => kept_report(report),
+            None => truncate_utf16(&stack_trace, MAX_STORED_STACK_TRACE_LEN),
+        };
+        let frames = if kept_stack.is_empty() {
             Vec::new()
         } else {
-            parse_stack_trace(&clamped_stack)
+            parse_stack_trace(&kept_stack)
         };
         let escaped = log
             .attributes
@@ -328,8 +353,9 @@ pub(super) fn extract_log_content(
             content: ExceptionContent {
                 exception_type,
                 message: truncate_utf16(&message, MAX_EXTRACTED_MESSAGE_LEN).into_owned(),
-                stack_trace: clamped_stack.into_owned(),
+                stack_trace: kept_stack.into_owned(),
             },
+            whole_report,
             parsed_frames: serialize_parsed_frames(&frames),
             escaped,
         });
@@ -352,6 +378,7 @@ pub(super) fn extract_log_content(
                         message: f.kind.default_message().unwrap_or("").to_string(),
                         stack_trace,
                     },
+                    whole_report: None,
                     parsed_frames,
                     escaped: Some(true),
                 });
@@ -360,6 +387,7 @@ pub(super) fn extract_log_content(
                 if let Some((content, parsed_frames)) = from_body {
                     return Some(ExtractedLogContent {
                         content,
+                        whole_report: None,
                         parsed_frames,
                         escaped: Some(true),
                     });
@@ -384,6 +412,7 @@ pub(super) fn extract_log_content(
     let (content, parsed_frames) = extract_from_raw_body(body)?;
     Some(ExtractedLogContent {
         content,
+        whole_report: None,
         parsed_frames,
         escaped: None,
     })
@@ -525,19 +554,20 @@ pub fn extract_log_exception_contents(
 }
 
 /// An extracted exception with another stack trace - an iOS crash's, symbolicated from its
-/// dSYMs - clamped as every stored stack trace is, and its frames parsed again from it (Node's
+/// dSYMs - as much of it as is kept, and its frames parsed again from it (Node's
 /// `LogExceptionExtractor.withStackTrace`).
 pub(super) fn with_stack_trace(
     extracted: &ExtractedLogContent,
     stack_trace: &str,
 ) -> ExtractedLogContent {
-    let clamped = truncate_utf16(stack_trace, MAX_STORED_STACK_TRACE_LEN);
-    let frames = parse_stack_trace(&clamped);
+    let kept = kept_report(stack_trace);
+    let frames = parse_stack_trace(&kept);
     ExtractedLogContent {
         content: ExceptionContent {
-            stack_trace: clamped.into_owned(),
+            stack_trace: kept.into_owned(),
             ..extracted.content.clone()
         },
+        whole_report: None,
         parsed_frames: serialize_parsed_frames(&frames),
         escaped: extracted.escaped,
     }
@@ -550,16 +580,12 @@ pub(super) async fn symbolicated(
     project_id: &str,
     exception: ExtractedLogContent,
 ) -> ExtractedLogContent {
-    if exception.content.stack_trace.is_empty() {
+    let whole = exception.whole_report.as_deref();
+    let report = whole.unwrap_or(&exception.content.stack_trace);
+    if report.is_empty() {
         return exception;
     }
-    match symbolicate_stack_trace(
-        Arc::clone(source),
-        project_id,
-        &exception.content.stack_trace,
-    )
-    .await
-    {
+    match symbolicate_stack_trace(Arc::clone(source), project_id, report).await {
         Some(symbolicated) => with_stack_trace(&exception, &symbolicated),
         None => exception,
     }
@@ -567,9 +593,10 @@ pub(super) async fn symbolicated(
 
 /// An iOS app's crash or hang (#9922): each frame whose binary has an uploaded dSYM named by its
 /// function before it is grouped, so it reads "CartViewController.checkout()" and groups by
-/// function across releases. A stack no dSYM resolves is kept as it was sent. The stack it
-/// arrived with is named too, once more only when a rule changed it. Anything but a mobile app's
-/// fault is left as it is.
+/// function across releases. One that is longer than what is kept of it is named whole, by the
+/// binary images at its end, and shortened after that. A stack no dSYM resolves is kept as it was
+/// sent. The stack it arrived with is named too, once more only when a rule changed it. Anything
+/// but a mobile app's fault is left as it is.
 pub async fn symbolicate_log_exception(
     contents: LogExceptionContents,
     source: Arc<dyn AppleSymbolTableSource>,
@@ -586,12 +613,15 @@ pub async fn symbolicate_log_exception(
         stored_by_earlier_rules,
     } = contents;
     let stored = symbolicated(&source, project_id, found.clone()).await;
-    let arrived = if arrived.content.stack_trace == found.content.stack_trace {
+    let is_unchanged = arrived.content.stack_trace == found.content.stack_trace
+        && arrived.whole_report == found.whole_report;
+    let arrived = if is_unchanged {
         ExtractedLogContent {
             content: ExceptionContent {
                 stack_trace: stored.content.stack_trace.clone(),
                 ..arrived.content
             },
+            whole_report: None,
             parsed_frames: stored.parsed_frames.clone(),
             escaped: arrived.escaped,
         }

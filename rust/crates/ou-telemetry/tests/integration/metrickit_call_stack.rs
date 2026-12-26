@@ -112,6 +112,26 @@ fn with_apple_s_addresses_a_frame_reads_its_address_and_its_binary_s_load_addres
     );
 }
 
+/// Each frame of Apple's shape is inside the one that it called.
+#[test]
+fn a_thread_of_many_frames_in_apple_s_shape_is_read_to_its_last_frame() {
+    let frames = 512;
+    let tree = format!(
+        r#"{{"callStackTree":{{"callStacks":[{{"threadAttributed":true,"callStackRootFrames":[{}{}]}}]}}}}"#,
+        r#"{"offsetIntoBinaryTextSegment":7,"binaryName":"MyApp","subFrames":["#.repeat(frames),
+        "]}".repeat(frames),
+    );
+    let text =
+        to_readable_metrickit_stack_trace(&tree, MobileAppFaultKind::Crash).unwrap_or_default();
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines.len(), frames + 4);
+    assert_eq!(lines[0], "Thread 0 Crashed:");
+    assert_eq!(
+        lines[1..=frames].last().copied(),
+        Some("511 MyApp                          MyApp + 7")
+    );
+}
+
 #[test]
 fn a_sampled_tree_s_stacks_are_call_stacks_and_an_empty_stack_is_left_out() {
     let sampled = json!({
