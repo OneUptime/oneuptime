@@ -19,6 +19,7 @@ mod password_upgrade;
 mod private_answers;
 mod private_links;
 mod private_refresh;
+mod private_sessions;
 mod proved_address;
 mod provider_pages;
 mod refresh;

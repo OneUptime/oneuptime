@@ -21,10 +21,10 @@ use ou_auth::router::{
     build_identity_router, managing_sso_provider_names, names_on_a_profile, CreateSessionInput,
     DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
     IdentityAppState, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserLink,
-    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SignUpProfile, SsoManagedBy, TotpAuthenticatorRecord, UserRecord,
-    UserSessionRecord,
+    PrivateResourceConfig, PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord,
+    PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig,
+    SamlSessionSignIn, SessionRenewal, SignUpProfile, SsoManagedBy, TotpAuthenticatorRecord,
+    UserRecord, UserSessionRecord,
 };
 use ou_auth::saml::SsoTeamMembershipOutcome;
 use ou_auth::server_sending::ServerEmailConfig;
@@ -500,8 +500,9 @@ impl IdentityStore for MinimalTraitStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        self.0.renew_private_session(kind, session_id).await
+        self.0.renew_private_session(kind, session_id, client).await
     }
     async fn end_private_session(
         &self,
@@ -511,8 +512,14 @@ impl IdentityStore for MinimalTraitStore {
     ) -> Result<(), AuthError> {
         self.0.end_private_session(kind, session_id, reason).await
     }
-    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        self.0.revoke_private_session(session_id).await
+    async fn revoke_private_session(
+        &self,
+        session_id: &str,
+        signed_out_from: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        self.0
+            .revoke_private_session(session_id, signed_out_from)
+            .await
     }
 }
 

@@ -12,6 +12,7 @@ pub(super) async fn issue_private_sso_login_code_redirect(
     resource_id: &str,
     email: &str,
     sso_binding: PrivateSsoBinding,
+    provider_name: &str,
 ) -> Result<Response, AuthError> {
     let res = state
         .store
@@ -47,6 +48,7 @@ pub(super) async fn issue_private_sso_login_code_redirect(
     let payload = json!({
         "userId": user.id,
         "ssoBinding": sso_binding,
+        "ssoProviderName": provider_name,
         "issuedAt": Utc::now().to_rfc3339(),
     })
     .to_string();
@@ -203,6 +205,7 @@ pub(super) async fn private_login_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    headers: &HeaderMap,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     password_resource(state, kind, resource_id, meta).await?;
@@ -258,33 +261,65 @@ pub(super) async fn private_login_common(
         })
         .await;
     }
-    issue_private_session_response(
-        state,
-        kind,
-        resource_id,
-        &user,
-        None,
-        true,
-        meta.cookie_protocol,
-    )
-    .await
+    let signed_in = PrivateSignIn {
+        sign_in: Some(SessionSignIn::simple(SignInMethod::Password)),
+        sso_binding: None,
+        client: private_session_client(headers, Some(data), meta),
+    };
+    issue_private_session_response(state, kind, resource_id, &user, signed_in, true, meta).await
 }
 
-/// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
-/// and the answer Node's route gives ([`private_user_answer`]), carrying
-/// the access token when `answers_token` (a status page's password sign-in).
+/// How somebody has just signed in to a private page, and from where.
+pub(super) struct PrivateSignIn {
+    /// How. `None` for a login code that names no provider.
+    sign_in: Option<SessionSignIn>,
+    /// The single sign-on provider that signed them in, when one did.
+    sso_binding: Option<PrivateSsoBinding>,
+    /// The address, browser and device.
+    client: PrivateSessionClient,
+}
+
+/// From where a request to a private page came, as the page's session keeps it: `data` is what
+/// it sent, which may name the device too.
+fn private_session_client(
+    headers: &HeaderMap,
+    data: Option<&Value>,
+    meta: &RequestMeta,
+) -> PrivateSessionClient {
+    let user_agent = headers.get(http::header::USER_AGENT);
+    PrivateSessionClient {
+        ip_address: meta.client_ip.clone(),
+        user_agent: user_agent
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string),
+        device: extract_device_info(headers, data),
+    }
+}
+
+/// Signs `user` in to `kind`'s `resource_id`: a new session that keeps how and from where
+/// they `signed_in`, its cookies, and the answer Node's route gives
+/// ([`private_user_answer`]), carrying the access token when `answers_token` (a status
+/// page's password sign-in).
 pub(super) async fn issue_private_session_response(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
     user: &PrivateUserRecord,
-    sso_binding: Option<PrivateSsoBinding>,
+    signed_in: PrivateSignIn,
     answers_token: bool,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let session = state
         .store
-        .create_private_session_with_sso(kind, resource_id, &user.id, sso_binding)
+        .create_private_session_with_options(CreatePrivateSessionInput {
+            kind,
+            resource_id: resource_id.to_string(),
+            user_id: user.id.clone(),
+            sso_binding: signed_in.sso_binding,
+            sign_in: signed_in.sign_in,
+            origin: Some(meta.origin.clone()),
+            client: signed_in.client,
+        })
         .await?;
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
     let (access_token, cookies) = build_private_tokens_and_cookies(
@@ -294,7 +329,7 @@ pub(super) async fn issue_private_session_response(
         user,
         &session,
         refresh_ttl,
-        cookie_protocol,
+        meta.cookie_protocol,
     )?;
     if kind == PrivateResourceKind::StatusPage {
         InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
@@ -520,7 +555,11 @@ pub(super) async fn private_refresh_common(
         end(words.user_gone_reason).await?;
         return refuse(words.user_gone);
     };
-    let Some(session) = store.renew_private_session(kind, &session.id).await? else {
+    let client = private_session_client(headers, None, meta);
+    let renewed = store
+        .renew_private_session(kind, &session.id, &client)
+        .await?;
+    let Some(session) = renewed else {
         return refuse(words.expired);
     };
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
@@ -651,8 +690,9 @@ pub(super) async fn private_logout_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
+    let cookie_protocol = meta.cookie_protocol;
     let mut removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
     if kind == PrivateResourceKind::StatusPage {
         removed.extend(build_status_page_sign_out_removal(
@@ -660,7 +700,9 @@ pub(super) async fn private_logout_common(
             cookie_protocol,
         ));
     }
-    let ended = end_private_session_signed_out_of(state, kind, resource_id, headers).await;
+    let signed_out_from = meta.client_ip.as_deref();
+    let ended =
+        end_private_session_signed_out_of(state, kind, resource_id, headers, signed_out_from).await;
     let answer = match ended {
         Ok(()) => empty_success(),
         Err(error) => error.into_response(),
@@ -676,6 +718,7 @@ pub(super) async fn end_private_session_signed_out_of(
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
+    signed_out_from: Option<&str>,
 ) -> Result<(), AuthError> {
     let store = &state.store;
     let cookies = request_cookies(headers);
@@ -686,13 +729,18 @@ pub(super) async fn end_private_session_signed_out_of(
         let session = store.find_live_private_session(kind, refresh_token).await?;
         let session = session.filter(|s| s.resource_id.eq_ignore_ascii_case(resource_id));
         if let Some(session) = session {
-            if store.revoke_private_session(&session.id).await? {
+            let has_ended = store
+                .revoke_private_session(&session.id, signed_out_from)
+                .await?;
+            if has_ended {
                 return Ok(());
             }
         }
     }
     if let Some(session_id) = private_session_to_sign_out(state, kind, resource_id, &cookies) {
-        store.revoke_private_session(&session_id).await?;
+        store
+            .revoke_private_session(&session_id, signed_out_from)
+            .await?;
     }
     Ok(())
 }
@@ -929,6 +977,7 @@ pub(super) async fn private_exchange_code_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    headers: &HeaderMap,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let code = CredentialGuard::assert_present(
@@ -949,24 +998,28 @@ pub(super) async fn private_exchange_code_common(
         .ok_or_else(|| {
             AuthError::BadData("This sign-in link is not valid or has expired.".to_string())
         })?;
-    let (user_id, sso_binding, issued_at) =
+    let (user_id, sso_binding, sign_in, issued_at) =
         if let Ok(parsed) = serde_json::from_str::<Value>(&stored_payload) {
             if let Some(uid) = parsed.get("userId").and_then(Value::as_str) {
                 let binding = parsed.get("ssoBinding").and_then(|value| {
                     serde_json::from_value::<PrivateSsoBinding>(value.clone()).ok()
                 });
+                let provider_name = parsed.get("ssoProviderName").and_then(Value::as_str);
+                let sign_in = binding
+                    .as_ref()
+                    .map(|binding| single_sign_on(binding, provider_name));
                 let issued_at = parsed
                     .get("issuedAt")
                     .and_then(Value::as_str)
                     .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(Utc::now);
-                (uid.to_string(), binding, issued_at)
+                (uid.to_string(), binding, sign_in, issued_at)
             } else {
-                (stored_payload, None, Utc::now())
+                (stored_payload, None, None, Utc::now())
             }
         } else {
-            (stored_payload, None, Utc::now())
+            (stored_payload, None, None, Utc::now())
         };
     let user = state
         .store
@@ -990,16 +1043,24 @@ pub(super) async fn private_exchange_code_common(
             "Sign-in code is invalid or expired.".to_string(),
         ));
     }
-    issue_private_session_response(
-        state,
-        kind,
-        resource_id,
-        &user,
+    let signed_in = PrivateSignIn {
+        sign_in,
         sso_binding,
-        false,
-        meta.cookie_protocol,
-    )
-    .await
+        client: private_session_client(headers, Some(data), meta),
+    };
+    issue_private_session_response(state, kind, resource_id, &user, signed_in, false, meta).await
+}
+
+/// A sign-in through the provider `binding` names, called `provider_name` then.
+fn single_sign_on(binding: &PrivateSsoBinding, provider_name: Option<&str>) -> SessionSignIn {
+    let method = match binding.method {
+        PrivateSsoMethod::Saml => SignInMethod::Saml,
+        PrivateSsoMethod::Oidc => SignInMethod::OpenIdConnect,
+    };
+    SessionSignIn {
+        sso_provider_name: provider_name.map(ToString::to_string),
+        ..SessionSignIn::simple(method)
+    }
 }
 
 pub(super) async fn private_sign_in_methods_common(
@@ -1026,12 +1087,14 @@ pub(super) async fn private_sign_in_methods_common(
 // StatusPage routes
 pub(super) async fn handle_sp_login(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_login_common(&state, PrivateResourceKind::StatusPage, sp_id, data, &meta).await
+    let kind = PrivateResourceKind::StatusPage;
+    private_login_common(&state, kind, sp_id, data, &headers, &meta).await
 }
 
 pub(super) async fn handle_sp_logout(
@@ -1045,7 +1108,7 @@ pub(super) async fn handle_sp_logout(
         PrivateResourceKind::StatusPage,
         &sp_id,
         &headers,
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1193,6 +1256,7 @@ pub(super) async fn email_status_page_sign_in_link(
 /// is, spending it (`consumeMagicLinkToken`).
 pub(super) async fn handle_sp_login_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(sp_id): Path<String>,
     Json(body): Json<Value>,
@@ -1203,7 +1267,8 @@ pub(super) async fn handle_sp_login_magic_link(
         ));
     }
     let invalid = || AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string());
-    let token = field_str(payload_data(&body), "token")
+    let data = payload_data(&body);
+    let token = field_str(data, "token")
         .filter(|token| is_hyphenated_uuid(token))
         .ok_or_else(invalid)?;
     magic_link_status_page(&state, &sp_id).await?;
@@ -1214,20 +1279,17 @@ pub(super) async fn handle_sp_login_magic_link(
         .consume_private_user_magic_link(kind, &sp_id, &token_hash, Utc::now())
         .await?
         .ok_or_else(invalid)?;
-    issue_private_session_response(
-        &state,
-        kind,
-        &sp_id,
-        &user,
-        None,
-        false,
-        meta.cookie_protocol,
-    )
-    .await
+    let signed_in = PrivateSignIn {
+        sign_in: Some(SessionSignIn::simple(SignInMethod::SignInLink)),
+        sso_binding: None,
+        client: private_session_client(&headers, Some(data), &meta),
+    };
+    issue_private_session_response(&state, kind, &sp_id, &user, signed_in, false, &meta).await
 }
 
 pub(super) async fn handle_sp_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(sp_id): Path<String>,
     Json(body): Json<Value>,
@@ -1237,6 +1299,7 @@ pub(super) async fn handle_sp_exchange_code(
         PrivateResourceKind::StatusPage,
         &sp_id,
         payload_data(&body),
+        &headers,
         &meta,
     )
     .await
@@ -1245,6 +1308,7 @@ pub(super) async fn handle_sp_exchange_code(
 // Dashboard Private User routes
 pub(super) async fn handle_dash_login(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(dash_id): Path<String>,
     Json(body): Json<Value>,
@@ -1254,6 +1318,7 @@ pub(super) async fn handle_dash_login(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
+        &headers,
         &meta,
     )
     .await
@@ -1270,7 +1335,7 @@ pub(super) async fn handle_dash_logout(
         PrivateResourceKind::Dashboard,
         &dash_id,
         &headers,
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -1322,6 +1387,7 @@ pub(super) async fn handle_dash_reset_password(
 
 pub(super) async fn handle_dash_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(dash_id): Path<String>,
     Json(body): Json<Value>,
@@ -1331,6 +1397,7 @@ pub(super) async fn handle_dash_exchange_code(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
+        &headers,
         &meta,
     )
     .await
@@ -1347,6 +1414,7 @@ pub(super) async fn handle_dash_sign_in_methods(
 // Form Private User routes
 pub(super) async fn handle_form_login(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(form_id): Path<String>,
     Json(body): Json<Value>,
@@ -1356,6 +1424,7 @@ pub(super) async fn handle_form_login(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
+        &headers,
         &meta,
     )
     .await
@@ -1367,14 +1436,7 @@ pub(super) async fn handle_form_logout(
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_logout_common(
-        &state,
-        PrivateResourceKind::Form,
-        &form_id,
-        &headers,
-        meta.cookie_protocol,
-    )
-    .await
+    private_logout_common(&state, PrivateResourceKind::Form, &form_id, &headers, &meta).await
 }
 
 pub(super) async fn handle_form_refresh(
@@ -1410,6 +1472,7 @@ pub(super) async fn handle_form_reset_password(
 
 pub(super) async fn handle_form_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Path(form_id): Path<String>,
     Json(body): Json<Value>,
@@ -1419,6 +1482,7 @@ pub(super) async fn handle_form_exchange_code(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
+        &headers,
         &meta,
     )
     .await

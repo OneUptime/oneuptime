@@ -22,13 +22,14 @@ use crate::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
 use crate::store::{
-    ConfirmedEmailChange, CreateSessionInput, DiscoveredProtocol, DiscoveredProvider,
-    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
-    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
-    PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding, PrivateUserLink,
-    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
+    ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
+    DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
+    InMemoryIdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceDetails, PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord,
+    PrivateSsoBinding, PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord,
+    SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SessionTimes, SignUpInvitationDetails,
+    SsoDomainRecord, TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject,
+    BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -1342,6 +1343,14 @@ impl IdentityStore for TwinStore {
             .await
     }
 
+    async fn create_private_session_with_options(
+        &self,
+        input: CreatePrivateSessionInput,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let store = self.ready().await?;
+        store.create_private_session_with_options(input).await
+    }
+
     async fn is_private_sign_in_sso_valid(
         &self,
         kind: PrivateResourceKind,
@@ -1368,13 +1377,14 @@ impl IdentityStore for TwinStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let store = self.ready().await?;
         let ending = self.ending_before_renewal.lock().clone();
         if let Some(reason) = ending {
             store.end_private_session(kind, session_id, &reason).await?;
         }
-        store.renew_private_session(kind, session_id).await
+        store.renew_private_session(kind, session_id, client).await
     }
 
     async fn end_private_session(
@@ -1387,12 +1397,19 @@ impl IdentityStore for TwinStore {
         store.end_private_session(kind, session_id, reason).await
     }
 
-    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
+    async fn revoke_private_session(
+        &self,
+        session_id: &str,
+        signed_out_from: Option<&str>,
+    ) -> Result<bool, AuthError> {
         if self.is_postgres_down(&self.is_revocation_down) {
             return Err(AuthError::ServiceUnavailable(
                 "The session could not be revoked.".to_string(),
             ));
         }
-        self.ready().await?.revoke_private_session(session_id).await
+        let store = self.ready().await?;
+        store
+            .revoke_private_session(session_id, signed_out_from)
+            .await
     }
 }

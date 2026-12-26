@@ -1803,7 +1803,7 @@ impl IdentityStore for PgIdentityStore {
         resource_id: &str,
         user_id: &str,
     ) -> Result<PrivateSessionRecord, AuthError> {
-        self.pg_create_private_session(kind, resource_id, user_id)
+        self.create_private_session_with_sso(kind, resource_id, user_id, None)
             .await
     }
 
@@ -1814,8 +1814,23 @@ impl IdentityStore for PgIdentityStore {
         user_id: &str,
         sso_binding: Option<PrivateSsoBinding>,
     ) -> Result<PrivateSessionRecord, AuthError> {
-        self.pg_create_private_session_with_sso(kind, resource_id, user_id, sso_binding)
-            .await
+        self.pg_create_private_session(&CreatePrivateSessionInput {
+            kind,
+            resource_id: resource_id.to_string(),
+            user_id: user_id.to_string(),
+            sso_binding,
+            sign_in: None,
+            origin: None,
+            client: PrivateSessionClient::default(),
+        })
+        .await
+    }
+
+    async fn create_private_session_with_options(
+        &self,
+        input: CreatePrivateSessionInput,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.pg_create_private_session(&input).await
     }
 
     async fn is_private_sign_in_sso_valid(
@@ -1841,8 +1856,10 @@ impl IdentityStore for PgIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        self.pg_renew_private_session(kind, session_id).await
+        self.pg_renew_private_session(kind, session_id, client)
+            .await
     }
 
     async fn end_private_session(
@@ -1854,7 +1871,12 @@ impl IdentityStore for PgIdentityStore {
         self.pg_end_private_session(kind, session_id, reason).await
     }
 
-    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        self.pg_revoke_private_session(session_id).await
+    async fn revoke_private_session(
+        &self,
+        session_id: &str,
+        signed_out_from: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        self.pg_revoke_private_session(session_id, signed_out_from)
+            .await
     }
 }
