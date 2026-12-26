@@ -206,6 +206,7 @@ fn base_ch_row(project: Uuid, entity: Uuid, extra: Value) -> Value {
 #[tokio::test]
 async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let (ch_db, ch) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&[
             "LogItemV3",
@@ -557,41 +558,39 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
     let unscoped =
         PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&ch_client)), shared_caller);
 
-    // Private incident & alert timelines refused for shared report on a different subject!
-    assert!(unscoped
-        .execute_observability_tool(
-            &pstr,
-            "get_incident_timeline",
-            &args(json!({ "incidentId": inc_priv.to_string() })),
-        )
-        .await
-        .is_err());
-    assert!(unscoped
-        .execute_observability_tool(
-            &pstr,
-            "get_alert_timeline",
-            &args(json!({ "alertId": alert_priv.to_string() })),
-        )
-        .await
-        .is_err());
-    assert!(unscoped
-        .execute_observability_tool(&pstr, "get_incident_timeline", &args(json!({})))
-        .await
-        .is_err());
-    assert!(unscoped
-        .execute_observability_tool(&pstr, "get_alert_timeline", &args(json!({})))
-        .await
-        .is_err());
+    // A report on another incident is told of no private one.
+    for (tool, id_key, id, told) in [
+        ("get_incident_timeline", "incidentId", inc_priv, "Incident"),
+        ("get_alert_timeline", "alertId", alert_priv, "Alert"),
+    ] {
+        let hidden = unscoped
+            .execute_observability_tool(&pstr, tool, &args(json!({ id_key: id.to_string() })))
+            .await?;
+        assert_eq!(
+            hidden.text,
+            format!("{told} {id} was not found in this project.")
+        );
+        let unnamed = unscoped
+            .execute_observability_tool(&pstr, tool, &args(json!({})))
+            .await?;
+        assert!(
+            unnamed
+                .text
+                .starts_with(&format!("Error: {id_key} is required.")),
+            "{}",
+            unnamed.text
+        );
+    }
 
     let pg_read_calls: Vec<(&str, Value)> = vec![
         ("lookup_context", json!({ "type": "services" })),
         (
             "query_incidents",
-            json!({ "searchText": "Checkout", "state": "Investigating" }),
+            json!({ "state": "active", "createdWithinHours": 24 }),
         ),
         (
             "search_incidents",
-            json!({ "incidentId": inc_pub.to_string() }),
+            json!({ "searchText": "checkout is failing" }),
         ),
         (
             "get_incident_timeline",
@@ -599,9 +598,9 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ),
         (
             "query_alerts",
-            json!({ "searchText": "Latency", "state": "Triggered" }),
+            json!({ "state": "active", "createdWithinHours": 24 }),
         ),
-        ("search_alerts", json!({ "alertId": alert_pub.to_string() })),
+        ("search_alerts", json!({ "searchText": "latency spike" })),
         (
             "get_alert_timeline",
             json!({ "alertId": alert_pub.to_string() }),

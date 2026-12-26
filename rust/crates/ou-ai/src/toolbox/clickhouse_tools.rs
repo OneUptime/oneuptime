@@ -427,6 +427,7 @@ impl PgClickHouseToolExecutor {
             text: serialized.text,
             row_count: Some(serialized.row_count),
             error_message: None,
+            details: None,
         })
     }
 

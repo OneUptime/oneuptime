@@ -12,9 +12,11 @@ use crate::workflow::test_support::{
 use ou_ai::agentic::ToolExecutionOutcome;
 use ou_ai::llm::{LLMToolCall, MessageRole, StopReason};
 use ou_ai::service::{AiLogRequest, AiLogResponse, LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS};
+use ou_ai::shared_tool_reads::install_shared_tool_reader;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_billing::{BillingProvider, MarketplaceBalanceType};
 use ou_db_pg::{InteractionProps, UserPermission, UserType};
+use ou_mcp::SharedToolReads;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -124,6 +126,7 @@ impl ObservabilityToolExecutor for RecordingTools {
             text: "One incident: API 500 spike".to_string(),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 
@@ -273,6 +276,8 @@ async fn a_steps_tools_read_what_the_workflow_may_read_and_nothing_private() -> 
         ),
     )
     .await?;
+    // As the server installs them when it starts.
+    install_shared_tool_reader(Arc::new(SharedToolReads::default()));
     let told = async |run: &RunPrincipal, tools: &[&str]| -> TestResult<Vec<String>> {
         let llm = ScriptedLlm::answering(vec![asks_for(tools, 10), answer("Done.", 10)]);
         let result = backend(&server, &llm)

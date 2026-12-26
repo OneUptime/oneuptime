@@ -465,7 +465,7 @@ fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
 
 /// Whether the person holds one of the group, and no block on any of it (`holdsAnyOf` with
 /// `labelledBlocksRefuse`).
-pub(crate) fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
+pub fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
     !is_blocked_from_any(held, group) && is_granted_any(held, group)
 }
 
@@ -496,9 +496,9 @@ pub(crate) fn permission_titles(permissions: &[&str]) -> String {
         .join(", ")
 }
 
-/// What the model is told when the person may not use the action, and why
+/// What the model is told when the person may not use the tool `name`, and why
 /// (`describePermissionRefusal`, `getPermissionRefusal`).
-pub(crate) fn permission_refusal(
+pub fn permission_refusal(
     name: &str,
     held: &HeldPermissions,
     groups: &[Vec<&'static str>],

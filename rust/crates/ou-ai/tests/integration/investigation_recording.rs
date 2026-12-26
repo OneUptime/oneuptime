@@ -418,6 +418,7 @@ async fn an_investigation_that_reads_two_files_back_to_back_comes_to_its_end() -
 async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_audience(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let project = seed_project(&pool).await?;
 
     // 1. Sample 0% (shipped default): completed incident writes NO AIRunRecording row.
@@ -450,8 +451,8 @@ async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_
         &pool,
         vec![
             ScriptedStep::Tool("query_incidents", json!({ "limit": 5 })),
-            // Missing required `incidentId` -> tool returns failure, recorded as success=false.
-            ScriptedStep::Tool("get_incident_timeline", json!({})),
+            // A state there is none of -> tool returns failure, recorded as success=false.
+            ScriptedStep::Tool("query_incidents", json!({ "state": "open" })),
             ScriptedStep::Report,
         ],
     );
@@ -514,16 +515,19 @@ async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_
     );
     assert!(text0.contains("Checkout returns 500s"));
     assert!(rec.tool_calls[0].row_count.is_some());
-    assert!(rec.tool_calls[0].citation_label.is_some());
+    assert_eq!(
+        rec.tool_calls[0].citation_label.as_deref(),
+        Some("Incidents, last 168h (2 total)")
+    );
     assert!(rec.tool_calls[0].duration_ms.is_some());
 
     // Second call failed: recorded as success=false with error text and no citation metadata.
-    assert_eq!(rec.tool_calls[1].tool_name, "get_incident_timeline");
+    assert_eq!(rec.tool_calls[1].tool_name, "query_incidents");
     assert!(!rec.tool_calls[1].success);
     assert!(rec.tool_calls[1]
         .text
         .as_deref()
-        .is_some_and(|t| t.contains("incidentId")));
+        .is_some_and(|t| t.contains("Use one of: active, resolved, any.")));
     assert_eq!(rec.tool_calls[1].row_count, None);
     assert_eq!(rec.tool_calls[1].citation_label, None);
     assert!(rec.tool_calls[1].duration_ms.is_some());

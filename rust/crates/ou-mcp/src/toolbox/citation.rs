@@ -41,7 +41,8 @@ impl CitationTarget {
             .map(|(_, value)| value.as_str())
     }
 
-    fn to_json(&self) -> Value {
+    /// As the dashboard reads one: `{"type": "IncidentView", "params": {"incidentId": ...}}`.
+    pub(crate) fn to_json(&self) -> Value {
         let mut target = Map::from_iter([("type".to_owned(), json!(self.kind))]);
         if !self.params.is_empty() {
             let params: Map<String, Value> = self

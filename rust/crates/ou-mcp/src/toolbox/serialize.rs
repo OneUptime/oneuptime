@@ -6,7 +6,7 @@
 //! Node also reads a phone number or a Social Security number by the name of the field it is in;
 //! `ou-ai`'s rules have neither yet, so no field is passed on to them.
 
-use ou_ai::{RedactionOptions, ToolResultSerializer};
+use ou_ai::{RedactionOptions, ToolResultSerializer, MAX_TOOL_RESULT_CHARS};
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::Value;
@@ -17,6 +17,9 @@ const MAX_ROWS: usize = 50;
 const MAX_FIELD_LENGTH: usize = 4000;
 /// The most one result holds, in bytes.
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+/// The most rows OneUptime AI's model is shown of one result, in UTF-16 units: the loop cuts the
+/// end off a longer one. A result says more than its rows, and has a frame around it.
+const MAX_SHOWN_ROWS_LENGTH: usize = MAX_TOOL_RESULT_CHARS - 2_000;
 
 /// A row's fields, in the order they are written.
 pub(crate) type Row = Vec<(&'static str, Value)>;
@@ -139,6 +142,28 @@ pub(crate) fn serialize_rows<K: AsRef<str>>(
     }
 }
 
+/// The last of `rows` that a model is shown whole together, as [`serialize_rows`] writes them: for
+/// rows in order of time, whose newest matter most, while a result that is too long is cut off at
+/// its end.
+pub(crate) fn serialize_last_rows(rows: &[Row], redaction: RedactionOptions) -> Serialized {
+    let (mut length, mut bytes) = (0, 0);
+    let shown = rows
+        .iter()
+        .rev()
+        .take(MAX_ROWS)
+        .take_while(|row| {
+            let line = serialize_rows(std::slice::from_ref(*row), redaction).text;
+            length += utf16_len(&line) + 1;
+            bytes += line.len() + 1;
+            length <= MAX_SHOWN_ROWS_LENGTH && bytes <= MAX_PAYLOAD_BYTES
+        })
+        .count()
+        .max(1);
+    let mut serialized = serialize_rows(&rows[rows.len().saturating_sub(shown)..], redaction);
+    serialized.is_truncated |= shown < rows.len();
+    serialized
+}
+
 /// Free text, such as a trace's tree (`serializeText`), of `row_count` rows.
 pub(crate) fn serialize_text(text: &str, row_count: usize) -> Serialized {
     let redacted = ToolResultSerializer::redact_and_omit_embedded_data(text, HIDE_ALL);
@@ -240,6 +265,38 @@ mod tests {
         assert!(written.is_truncated);
         assert_eq!(written.text.lines().count(), 51);
         assert!(written.text.contains("- n=49\n\u{2026} [showing the first 50 of 60 rows; narrow the query \u{2014} a shorter time range or more filters \u{2014} to see the rest]"));
+    }
+
+    #[test]
+    fn the_last_rows_are_the_ones_shown_when_not_all_fit() {
+        let rows = |count: usize, text: &str| -> Vec<Row> {
+            (0..count)
+                .map(|n| vec![("n", json!(n)), ("text", json!(text))])
+                .collect()
+        };
+        // All of them, while they fit.
+        let few = rows(20, "short");
+        assert_eq!(
+            serialize_last_rows(&few, HIDE_ALL),
+            serialize_rows(&few, HIDE_ALL)
+        );
+        assert_eq!(serialize_last_rows(&[], HIDE_ALL).text, "(no rows found)");
+        // The newest of long ones, whole, however many bytes a character takes.
+        for (letter, wanted) in [("a", 9), ("\u{4f60}", 8)] {
+            let long = rows(30, &format!("{letter} ").repeat(2_000));
+            let written = serialize_last_rows(&long, HIDE_ALL);
+            assert_eq!(written.row_count, wanted, "{letter}");
+            assert!(written.is_truncated);
+            assert!(written.text.starts_with(&format!("- n={} | ", 30 - wanted)));
+            assert!(written.text.contains("\n- n=29 | "));
+            assert!(!written.text.contains("[payload truncated]"));
+            assert!(utf16_len(&written.text) <= MAX_SHOWN_ROWS_LENGTH);
+        }
+        // No more rows than any result shows: the newest of them.
+        let many = serialize_last_rows(&rows(60, "short"), HIDE_ALL);
+        assert_eq!(many.row_count, MAX_ROWS);
+        assert!(many.text.starts_with("- n=10 | "));
+        assert!(many.text.ends_with("- n=59 | text=short"));
     }
 
     #[test]

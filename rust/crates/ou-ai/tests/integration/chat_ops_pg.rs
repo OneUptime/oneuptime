@@ -639,6 +639,7 @@ async fn slack_slash_command_ask_runs_tools_passes_context_and_posts_in_channel(
     let service = pg_service_on(&pool);
     let seeded =
         seed_chat_project(&pool, &service, "C_INCIDENT", "19:teams-inc@thread.tacv2").await?;
+    crate::shared_reads::install();
 
     let llm = Arc::new(ScriptedLlm::new(vec![
         tool_call_response("call-1", "query_incidents", json!({ "limit": 5 })),
@@ -710,7 +711,10 @@ async fn slack_slash_command_ask_runs_tools_passes_context_and_posts_in_channel(
         !text.contains("<script>"),
         "HTML tag must be neutralized: {text}"
     );
-    assert!(text.contains("*Sources*\n• Incidents (1 row)"), "{text}");
+    assert!(
+        text.contains("*Sources*\n• Incidents, last 168h (1 total) (1 row)"),
+        "{text}"
+    );
 
     // Verify system prompt sent to LLM had project AI context, channel incident context,
     // Slack action guidance (never "switch modes"), and read-only tools only.
@@ -964,6 +968,7 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     let service = pg_service_on(&pool);
     let teams_channel = "19:teams-inc-chan@thread.tacv2";
     let seeded = seed_chat_project(&pool, &service, "C_SLACK_X", teams_channel).await?;
+    crate::shared_reads::install();
 
     let llm = Arc::new(ScriptedLlm::new(vec![
         // Personal chat: 1 tool call + final answer containing fenced <script>
@@ -1140,7 +1145,7 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
         "fenced HTML must be neutralized in Teams: {answer_text}"
     );
     assert!(
-        answer_text.contains("**Sources**\n• Incidents (1 row)"),
+        answer_text.contains("**Sources**\n• Incidents, last 168h (1 total) (1 row)"),
         "{answer_text}"
     );
     assert!(
@@ -1345,6 +1350,7 @@ async fn refusals_before_placeholder_private_isolation_and_stop_note() -> TestRe
     let service = pg_service_on(&pool);
     let seeded =
         seed_chat_project(&pool, &service, "C_PUBLIC", "19:teams-pub@thread.tacv2").await?;
+    crate::shared_reads::install();
 
     // Seed a PRIVATE incident linked to channel C_PRIVATE (Bob Member is NOT on this incident).
     let private_inc_id = Uuid::new_v4();
