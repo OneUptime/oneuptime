@@ -76,6 +76,7 @@ async fn set_up_paging_covers_metadata_prepare_check_and_execute() -> TestResult
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     // Check refusal when nobody is named to page

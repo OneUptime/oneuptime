@@ -67,6 +67,7 @@ impl Named {
             citation: self.citation(template),
             citation_target: Some(self.view()),
             card: None,
+            record_seen: None,
         }
     }
 

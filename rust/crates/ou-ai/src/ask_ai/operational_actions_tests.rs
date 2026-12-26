@@ -106,13 +106,14 @@ async fn an_update_of_a_workflow_without_its_id_is_refused_as_a_mistake_of_the_c
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     // Prepare + check + execute (missing required workflowId -> ActionFailure::BadData)
-    let prep = UPDATE_WORKFLOW.prepare(Map::new(), &ctx).await;
+    let prep = UpdateWorkflow.prepare(Map::new(), &ctx).await;
     assert!(prep.arguments.is_empty());
-    assert!(UPDATE_WORKFLOW.check(&Map::new(), &ctx).await.is_none());
-    let exec_err = UPDATE_WORKFLOW.execute(&Map::new(), &ctx).await;
+    assert!(UpdateWorkflow.check(&Map::new(), &ctx).await.is_none());
+    let exec_err = UpdateWorkflow.execute(&Map::new(), &ctx).await;
     assert!(matches!(exec_err, Err(ActionFailure::BadData(_))));
 
     Ok(())

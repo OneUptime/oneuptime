@@ -48,7 +48,8 @@ use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::setup_actions::workflow::{
-    check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
+    check_workflow_draft_text, find_workflow_components, is_workflow_read, step_fingerprints,
+    CHECK_WORKFLOW_DRAFT,
 };
 use crate::setup_actions::{
     order_for_run, ActionOutcome, ConversationSoFar, PlannedCall, SetupAction, SetupActionContext,
@@ -56,6 +57,8 @@ use crate::setup_actions::{
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_frame::{fit_to_frame, frame};
 use crate::toolbox::TOOL_CREATES_NOT_WIRED_MESSAGE;
+use crate::workflow_draft::seen::see_workflow;
+use crate::workflow_reads::{query_workflows, StepsShown, WorkflowReader, QUERY_WORKFLOWS};
 
 use super::actions::{
     ask_ai_action, not_served_told_model, offered_actions, ActionDecision, ActionStatus,
@@ -224,6 +227,9 @@ struct Tally {
     counts: RunCounts,
     manifest: Option<Map<String, Value>>,
     citations: Vec<Value>,
+    /// How many of the citations the model had when it last answered: what it wrote the calls
+    /// of that answer with.
+    citations_answered_from: usize,
     egress: Vec<Value>,
     last_stop_reason: Option<StopReason>,
     /// Why the turn failed, in words for the person, when a model call or a write did.
@@ -359,12 +365,17 @@ impl Turn {
             .flatten()
     }
 
-    /// What the model has seen of workflows and code files across kept earlier turns and this
-    /// turn's citations (`ChatAgentRunner.getRecordsSeen`).
+    /// What the model had seen of workflows and code files when it wrote its last calls, across
+    /// kept earlier turns and this turn's citations (`ChatAgentRunner.getRecordsSeen`): what a
+    /// call beside them reads came too late for them.
     fn current_records_seen(&self) -> Vec<RecordSeen> {
         let tally = self.tally.lock();
         let mut combined = mark_from_earlier_answers(&tally.records_seen_before_turn);
-        combined.extend(extract_records_seen_from_citations(&tally.citations));
+        let answered_from = tally
+            .citations
+            .get(..tally.citations_answered_from)
+            .unwrap_or(&tally.citations);
+        combined.extend(extract_records_seen_from_citations(answered_from));
         latest_records_seen(combined)
     }
 
@@ -422,6 +433,7 @@ impl Turn {
             enterprise_features: deps.enterprise_features.clone(),
             page: self.page.get().cloned(),
             project_llm: Some(Arc::clone(&self.deps.llm)),
+            records_seen: Some(self.current_records_seen()),
         })
     }
 
@@ -527,6 +539,7 @@ impl LlmCompletionBackend for TurnLlm {
                 tally.manifest = Some(manifest_of(&answer));
             }
             tally.last_stop_reason = answer.stop_reason;
+            tally.citations_answered_from = tally.citations.len();
         }
         turn.emit(event("LlmCallCompleted")).await;
         // A call whose arguments the model garbled is refused to it by the loop; its line in
@@ -582,16 +595,19 @@ impl ObservabilityToolExecutor for TurnTools {
                 .run_action(action, arguments, tool_arguments, started, call_id)
                 .await);
         }
-        // The reads a workflow's draft is written with are Ask AI's own, read as the person.
+        // The reads a workflow is built and changed with are Ask AI's own, read as the person.
         let is_workflow_read = is_workflow_read(tool_name);
+        let workflow_read = self.run_workflow_read(tool_name, arguments).await;
         let incidents_read = self.run_incidents_read(tool_name, &tool_arguments).await;
-        let code_read = if incidents_read.is_none() && !is_workflow_read {
+        let code_read = if incidents_read.is_none() && workflow_read.is_none() {
             self.run_code_read(tool_name, arguments).await
         } else {
             None
         };
-        let executed = if is_workflow_read {
-            Ok(self.run_workflow_read(tool_name, arguments).await)
+        let mut steps_shown = None;
+        let executed = if let Some((read, shown)) = workflow_read {
+            steps_shown = shown;
+            Ok(read)
         } else if let Some(read) = incidents_read {
             read
         } else if let Some(read) = code_read {
@@ -654,13 +670,18 @@ impl ObservabilityToolExecutor for TurnTools {
             )
         };
         let row_count = outcome.row_count.unwrap_or(0);
-        let record_seen = record_seen_for_tool_result(
-            tool_name,
-            arguments,
-            &outcome.text,
-            turn.action_context(Vec::new()).as_ref(),
-        )
-        .await;
+        let record_seen = match steps_shown {
+            Some(shown) => self.workflow_seen(&shown).await,
+            None => {
+                record_seen_for_tool_result(
+                    tool_name,
+                    arguments,
+                    &outcome.text,
+                    turn.action_context(Vec::new()).as_ref(),
+                )
+                .await
+            }
+        };
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
@@ -757,45 +778,84 @@ impl TurnTools {
         crate::code_reads::run(None, request.project_id, &props, tool_name, arguments).await
     }
 
-    /// Runs one of the reads a workflow's draft is written with, as the person
-    /// (`AIToolbox.executeTool`): refused while the server has switched Workflows off, its
-    /// custom fields left out where the turn makes no actions.
+    /// Runs one of the reads a workflow is built and changed with, as the person
+    /// (`AIToolbox.executeTool`), and gives the steps it showed of a saved one; `None` for
+    /// another tool, and where the toolbox reads workflows because the turn makes no actions.
+    /// Refused while the server has switched Workflows off.
     async fn run_workflow_read(
         &self,
         tool_name: &str,
         arguments: &Map<String, Value>,
-    ) -> ToolExecutionOutcome {
+    ) -> Option<(ToolExecutionOutcome, Option<StepsShown>)> {
         let ctx = self.turn.action_context(Vec::new());
+        let saved = ctx.as_ref().filter(|_| tool_name == QUERY_WORKFLOWS);
+        if saved.is_none() && !is_workflow_read(tool_name) {
+            return None;
+        }
         if let Some(products) = ctx.as_ref().and_then(|ctx| ctx.products.as_ref()) {
             if let Some(off) = products.first_off(&[ProductKey::Workflows]).await {
                 let message = product_off_message(off);
-                return ToolExecutionOutcome {
+                let refused = ToolExecutionOutcome {
                     success: false,
                     text: format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
                     row_count: None,
                     error_message: Some(message),
                 };
+                return Some((refused, None));
             }
         }
-        let read = if tool_name == CHECK_WORKFLOW_DRAFT {
-            Ok(check_workflow_draft_text(arguments))
+        let read = if let Some(ctx) = saved {
+            let reader = WorkflowReader {
+                project_id: ctx.project_id,
+                service: &ctx.service,
+                props: &ctx.props,
+            };
+            query_workflows(&reader, arguments)
+                .await
+                .map(|read| (read.text, read.row_count, read.steps_shown))
+                .map_err(|error| failure_text(&error))
+        } else if tool_name == CHECK_WORKFLOW_DRAFT {
+            let read = check_workflow_draft_text(arguments);
+            Ok((read.text, read.row_count, None))
         } else {
-            find_workflow_components(arguments, ctx.as_ref()).await
+            find_workflow_components(arguments, ctx.as_ref())
+                .await
+                .map(|read| (read.text, read.row_count, None))
         };
-        match read {
-            Ok(read) => ToolExecutionOutcome {
-                success: true,
-                text: read.text,
-                row_count: Some(read.row_count),
-                error_message: None,
-            },
-            Err(error) => ToolExecutionOutcome {
-                success: false,
-                text: format!("Error executing {tool_name}: {error}. Adjust the arguments and try again, or answer with the data you already have."),
-                row_count: None,
-                error_message: Some(error),
-            },
-        }
+        Some(match read {
+            Ok((text, row_count, steps_shown)) => (
+                ToolExecutionOutcome {
+                    success: true,
+                    text,
+                    row_count: Some(row_count),
+                    error_message: None,
+                },
+                steps_shown,
+            ),
+            Err(error) => (
+                ToolExecutionOutcome {
+                    success: false,
+                    text: format!("Error executing {tool_name}: {error}. Adjust the arguments and try again, or answer with the data you already have."),
+                    row_count: None,
+                    error_message: Some(error),
+                },
+                None,
+            ),
+        })
+    }
+
+    /// What a read showed of a workflow's steps, as the answer keeps it: what a change of them is
+    /// held to before anyone approves it.
+    async fn workflow_seen(&self, shown: &StepsShown) -> Option<Value> {
+        let deps = self.turn.deps.actions.as_ref()?;
+        let fingerprints = step_fingerprints(&deps.pool, &deps.service).await.ok()?;
+        let seen = see_workflow(
+            &shown.workflow_id.to_string(),
+            shown.graph.as_ref(),
+            shown.graph_revision,
+            &fingerprints,
+        );
+        serde_json::to_value(seen).ok()
     }
 
     /// Runs a call a person approved on its card (`executeToolCall` from `runResumedTurn`), and
@@ -915,13 +975,18 @@ impl TurnTools {
             RedactionOptions::default(),
         );
         let row_count = result.row_count;
-        let record_seen = record_seen_for_tool_result(
-            tool_name,
-            arguments,
-            &result.text_for_llm,
-            turn.action_context(Vec::new()).as_ref(),
-        )
-        .await;
+        let record_seen = match &result.record_seen {
+            Some(seen) => serde_json::to_value(seen).ok(),
+            None => {
+                record_seen_for_tool_result(
+                    tool_name,
+                    arguments,
+                    &result.text_for_llm,
+                    turn.action_context(Vec::new()).as_ref(),
+                )
+                .await
+            }
+        };
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
@@ -1505,6 +1570,7 @@ fn restore_paused(turn: &Turn, state: &Value) -> Option<PausedTurn> {
         .and_then(|sequence| i32::try_from(sequence).ok())
         .unwrap_or(0);
     tally.citations = list("citations");
+    tally.citations_answered_from = tally.citations.len();
     tally.widgets = list("widgets");
     tally.egress = list("egressToolEntries");
     tally.tool_actions = ToolActions::from_json(state.get("toolActions"));

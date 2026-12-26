@@ -472,6 +472,7 @@ impl PgClickHouseToolExecutor {
             enterprise_features: self.enterprise_features.clone(),
             page: None,
             project_llm: None,
+            records_seen: None,
         })
     }
 
