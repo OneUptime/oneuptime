@@ -6,6 +6,7 @@
 //!   were added while adding one made no rules.
 //! - #16997: an email address or a number is sent the code that verifies it, or its person is told
 //!   why it cannot be.
+//! - #17460: the phone number typed with an invitation is a number of its person's.
 
 use crate::paging_ladder_pg::{start_page, webhook_server, PageSender};
 use async_trait::async_trait;
@@ -26,6 +27,7 @@ use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::users::compute_verification_code_digest;
 use ou_domain_core::{CoreDomainConfig, CoreDomainState};
@@ -116,6 +118,8 @@ struct Server {
     resolver: Arc<InMemoryAuthResolver>,
     mailbox: Mailbox,
     asked: Asked,
+    /// Where this server's Twilio and WhatsApp are.
+    outside: String,
 }
 
 impl Server {
@@ -204,6 +208,7 @@ impl Server {
                 .with_workspace_messaging(relay)
                 .with_schedule_change_teller(teller.clone()),
         )?;
+        register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
         let config = PgServiceConfig {
             hooks,
             encryption_secret: SECRET.to_string(),
@@ -229,7 +234,7 @@ impl Server {
             "https://oneuptime.example.com",
         )
         .with_twilio_base_url(outside.as_str())
-        .with_whatsapp_client(WhatsAppClient::new(outside));
+        .with_whatsapp_client(WhatsAppClient::new(outside.as_str()));
         assert!(teller.fill(Arc::new(ScheduleChangeTeller::new(
             pool.clone(),
             UserNotificationService::new(dispatcher),
@@ -256,6 +261,7 @@ impl Server {
             resolver,
             mailbox,
             asked,
+            outside,
         }))
     }
 
@@ -272,6 +278,16 @@ impl Server {
         path: &str,
         caller: Caller,
         data: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        self.create(path, caller, json!({ "data": data })).await
+    }
+
+    /// The same, with all that the request says.
+    async fn create(
+        &self,
+        path: &str,
+        caller: Caller,
+        body: Value,
     ) -> TestResult<(StatusCode, Value)> {
         let request = Request::builder()
             .method(Method::POST)
@@ -293,7 +309,7 @@ impl Server {
             ),
             Caller::ApiKey => request.header("apikey", API_KEY.to_string()),
         };
-        let body = Body::from(json!({ "data": data }).to_string());
+        let body = Body::from(body.to_string());
         let response = self.app.clone().oneshot(request.body(body)?).await?;
         let status = response.status();
         let answer = response.into_body().collect().await?.to_bytes();
@@ -1426,5 +1442,103 @@ async fn a_number_an_administrator_adds_is_sent_one_code_pg() -> TestResult {
     assert_eq!(answer["isUsableUnverified"], json!(true), "{answer}");
     assert_eq!(server.take_asked(), []);
     assert_eq!(server.count("SmsLog").await?, 1);
+    Ok(())
+}
+
+// ============================================================================
+// #17460: the phone number of an invitation
+// ============================================================================
+
+impl Server {
+    /// Bob invites the person at `email` with their phone number: who they are here.
+    async fn invite(&self, email: &str, phone: &str) -> TestResult<Uuid> {
+        let body = json!({
+            "data": { "projectId": PROJ, "teamId": PROJ },
+            "miscDataProps": { "email": email, "phone": phone },
+        });
+        let (status, answer) = self
+            .create("team-member", Caller::Member(BOB), body)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let person = answer["userId"]["value"].as_str().ok_or("no person")?;
+        Ok(person.parse()?)
+    }
+
+    /// The only number `person` has in `table`.
+    async fn number_of(&self, table: &str, person: Uuid) -> TestResult<Value> {
+        let id: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}" WHERE "userId" = $1"#
+        )))
+        .bind(person)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(json!(id))
+    }
+}
+
+/// An administrator typed the number with the invitation, and nobody was ever paged on it.
+#[tokio::test]
+async fn an_invited_person_is_paged_on_the_number_typed_with_the_invitation_pg() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    server.add_severities().await?;
+    server.turn_channels(true).await?;
+    server.set_up_accounts().await?;
+
+    // Each of the two numbers is sent the one code that verifies it.
+    let kim = server.invite("kim@example.com", "+1 415 555 0161").await?;
+    let asked = server.take_asked();
+    let [(texts, text), (calls, call)] = asked.as_slice() else {
+        return Err(format!("{asked:?}").into());
+    };
+    assert!(texts.ends_with("/Messages.json"), "{texts}");
+    assert!(calls.ends_with("/Calls.json"), "{calls}");
+    assert_eq!(
+        (&text["To"], &call["To"]),
+        (&json!("+14155550161"), &text["To"])
+    );
+    let written = digits(text["Body"].as_str().unwrap_or_default());
+    let spoken = call["Twiml"].as_str().unwrap_or_default();
+    let spoken = spoken
+        .split("Your verification code is ")
+        .nth(1)
+        .and_then(|rest| rest.split('<').next())
+        .map(digits)
+        .unwrap_or_default();
+    for (table, code) in [("UserSMS", written), ("UserCall", spoken)] {
+        let number = server.number_of(table, kim).await?;
+        assert!(
+            server.verifies(table, &number, &code).await?,
+            "{table}: {code}"
+        );
+    }
+
+    // Where the server pages such numbers as they are, none is sent a code. A page goes to those
+    // who have joined.
+    server
+        .set_up(r#""allowUnverifiedAdminPhoneNotifications" = TRUE"#)
+        .await?;
+    let lee = server.invite("lee@example.com", "+1 415 555 0162").await?;
+    assert_eq!(server.take_asked(), []);
+    server
+        .sql(format!(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = TRUE WHERE "userId" = '{lee}'"#
+        ))
+        .await?;
+    let start = Utc::now() - Duration::minutes(1);
+    start_page(&server.pool, PROJ, lee, CRITICAL, start).await?;
+    PageSender::new(&server.pool, None)
+        .with_twilio_at(&server.outside)
+        .run(start + Duration::minutes(1))
+        .await?;
+    let asked = server.take_asked();
+    let [(path, page)] = asked.as_slice() else {
+        return Err(format!("{asked:?}").into());
+    };
+    assert!(path.ends_with("/Messages.json"), "{path}");
+    assert_eq!(page["To"], json!("+14155550162"));
+    let words = page["Body"].as_str().unwrap_or_default();
+    assert!(words.contains("Checkout is down"), "{words}");
     Ok(())
 }
