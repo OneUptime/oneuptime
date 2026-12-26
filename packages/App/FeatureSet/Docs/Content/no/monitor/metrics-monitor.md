@@ -197,6 +197,8 @@ Hvert varsel per gruppe følger sin egen gruppe. Når vert A faller under terske
 
 En gruppe som ikke sender noe, har ikke kommet seg. Når etikettene nevner en vert, en klynge, en database eller en annen ressurs som OneUptime har på listene sine, og ingenting høres fra den ressursen mens andre rapporterer, forblir varselet åpent, og monitoren beholder statusen den har fått fra gruppen. Evalueringen i monitorens logger nevner ressursen og siden når den har vært taus. Varselet løses når ressursen rapporterer igjen og er i orden, når den arkiveres, eller når den har vært taus i 24 timer. En gruppe som tar slutt mens ressursen fortsatt rapporterer, som en slettet pod eller en avmontert disk, løses av seg selv. Med **Hvis ingen data** satt til **Treat As Zero** teller en taus gruppe som 0, så varselet løses, med mindre også 0 oppfyller kriteriet.
 
+En monitor som er gruppert etter vert, klynge eller en annen ressurs på listene, merker også en som slutter å sende, når kriteriet sier hva manglende data betyr. Den venter data fra høyst 10 000 ressurser, de første etter navn. Er det flere, kan en av de andre bli taus uten et varsel, og evalueringen sier det.
+
 ### Mange grupper på én gang
 
 En sjekk åpner et kriteriums varsel for høyst 50 grupper og dets hendelse for høyst 50. Når flere grupper kommer over terskelen samtidig, som når en node går ned med alle podene sine, får de første 50 sitt eget, og ett varsel (eller én hendelse) til åpnes for resten: tittelen sier hvor mange grupper det står for, og beskrivelsen nevner dem. Mens det er åpent, åpner de gruppene ingenting eget, og det løses så snart ingen av dem er over terskelen lenger. En gruppe som kommer over terskelen senere, får sitt eget, som enhver gruppe.

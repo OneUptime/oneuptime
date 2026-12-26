@@ -615,6 +615,78 @@ async fn a_registered_device_is_missed_until_its_credential_is_off() -> TestResu
     Ok(())
 }
 
+/// A monitor expects 10,000 hosts or devices to report at most. Its log says so when there are
+/// more, and nobody would hear of one of those that stops (#20120).
+#[tokio::test]
+async fn the_log_says_when_there_are_more_resources_than_are_expected() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let (project_id, fleet_id) = (project.seeded.project_id, Uuid::new_v4());
+    let long_ago = project.now - ChronoDuration::days(30);
+    for listed in [
+        r#"INSERT INTO "Host" ("_id", "version", "createdAt", "projectId", "name", "slug",
+                               "hostIdentifier", "lastSeenAt")
+           SELECT gen_random_uuid(), 1, $3, $1, 'web-' || n, $2::text || n, 'web-' || n, NOW()
+           FROM generate_series(1, 10001) n"#,
+        r#"INSERT INTO "IoTFleet" ("_id", "version", "createdAt", "projectId", "name", "slug")
+           VALUES ($2, 1, $3, $1, 'Building A', $2::text)"#,
+        r#"INSERT INTO "IoTDeviceCredential" ("_id", "version", "createdAt", "projectId",
+                                              "iotFleetId", "name", "externalId", "isEnabled",
+                                              "secretKey")
+           SELECT gen_random_uuid(), 1, $3, $1, $2, 'web-' || n, 'web-' || n, TRUE, 'unused'
+           FROM generate_series(1, 10001) n"#,
+    ] {
+        sqlx::query(listed)
+            .bind(project_id)
+            .bind(fleet_id)
+            .bind(long_ago)
+            .execute(&project.pool)
+            .await?;
+    }
+    let devices = Fleet::new(
+        monitor_type::IOT_DEVICE,
+        "iotMonitor",
+        ["", "", ""],
+        "device.id",
+    );
+    let limit = "A monitor expects at most 10000 resources to report: the first ones by name. \
+                 There are more here, so one of the others can stop reporting without an incident \
+                 or alert.";
+    for (fleet, one_fewer) in [
+        (
+            &FLEETS[0],
+            r#"UPDATE "Host" SET "isArchived" = TRUE WHERE "name" = 'web-7'"#,
+        ),
+        (
+            &devices,
+            r#"UPDATE "IoTDeviceCredential" SET "isEnabled" = FALSE WHERE "name" = 'web-7'"#,
+        ),
+    ] {
+        let (config_key, mut config) = fleet.averages("load", &[fleet.key], json!({}));
+        config["fleetIdentifier"] = json!("Building A");
+        let busy = json!({
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than",
+            "value": 5,
+            "metricMonitorOptions": { "metricAlias": "a", "onNoDataPolicy": "Treat As Zero" }
+        });
+        let monitor = project
+            .monitor(fleet.monitor_type, (config_key, config), busy)
+            .await?;
+        for (minutes, said) in [(0, vec![json!(limit)]), (1, vec![])] {
+            let at = project.now + ChronoDuration::minutes(minutes);
+            project.judge(monitor, at).await?;
+            let events = project.events_of_check(monitor, at).await?.into_iter();
+            let left_out = events.filter(|event| event["type"] == "series-left-out");
+            let words: Vec<Value> = left_out.map(|event| event["message"].clone()).collect();
+            assert_eq!(words, said, "{}", fleet.monitor_type);
+            sqlx::query(one_fewer).execute(&project.pool).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A monitor of all hosts that brings itself back when a value is low, and counts one that is
 /// missing as 0: the only host going down must not resolve what it was in the middle of.
 #[tokio::test]

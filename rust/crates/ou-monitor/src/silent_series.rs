@@ -32,8 +32,8 @@ pub(crate) use last_heard::{labels_of_resources, NamedResource, Registry, Silent
 /// (`HOST_ABSENCE_EXPECTED_WINDOW_MINUTES`).
 const EXPECTED_FOR_HOURS: i64 = 24;
 
-/// How many resources a monitor expects to hear from (`LIMIT_MAX`).
-const MAX_EXPECTED: i64 = 10_000;
+/// How many resources a monitor expects to hear from (`LIMIT_MAX`): the first ones by name.
+pub(crate) const MAX_EXPECTED: usize = 10_000;
 
 impl AbsenceKind {
     /// The attributes that name a resource of the kind in its telemetry: a monitor grouped by one
@@ -109,6 +109,16 @@ impl AbsenceKind {
     }
 }
 
+/// Who has no series in the window of a check.
+#[derive(Debug)]
+pub(crate) struct Missing {
+    /// The labels of a series for each resource that was expected and has none.
+    pub(crate) labels: Vec<Map<String, Value>>,
+    /// Whether there are more resources than [`MAX_EXPECTED`]: the silence of one of those is
+    /// not noticed.
+    pub(crate) has_more: bool,
+}
+
 /// The resources whose silence a grouped monitor tells of.
 #[derive(Debug)]
 pub(crate) struct ExpectedSeries {
@@ -160,35 +170,40 @@ impl ExpectedSeries {
         matches!(self.kind, AbsenceKind::IoTDevice { .. })
     }
 
-    /// The labels of the series that are missing among `reporting`: one for each resource that is
-    /// expected in a window that ended at `window_end` and has none there.
+    /// Who is missing among `reporting`, the series of a window that ended at `window_end`.
     pub(crate) async fn missing_among<'a>(
         &self,
         reporting: impl Iterator<Item = &'a Map<String, Value>>,
         pool: &PgPool,
         project_id: Uuid,
         window_end: DateTime<Utc>,
-    ) -> Result<Vec<Map<String, Value>>, sqlx::Error> {
+    ) -> Result<Missing, sqlx::Error> {
         let mut known: HashSet<String> = reporting
             .filter_map(|labels| labels.get(&self.key).and_then(Value::as_str))
             .map(|name| self.kind.in_telemetry(name))
             .collect();
-        let expected = self.expected(pool, project_id, window_end).await?;
-        Ok(expected
-            .iter()
+        let listed = self.listed(pool, project_id, window_end).await?;
+        let expected = listed.iter().take(MAX_EXPECTED);
+        let labels = expected
             .map(|name| self.kind.in_telemetry(name))
             .filter(|name| !name.is_empty() && known.insert(name.clone()))
             .map(|name| Map::from_iter([(self.key.clone(), Value::String(name))]))
-            .collect())
+            .collect();
+        Ok(Missing {
+            labels,
+            has_more: listed.len() > MAX_EXPECTED,
+        })
     }
 
-    /// The names of all that are expected to report by `window_end`.
-    async fn expected(
+    /// The names of those that should report by `window_end`: one more than are expected when
+    /// there are more.
+    async fn listed(
         &self,
         pool: &PgPool,
         project_id: Uuid,
         window_end: DateTime<Utc>,
     ) -> Result<Vec<String>, sqlx::Error> {
+        let most = MAX_EXPECTED as i64 + 1;
         if let AbsenceKind::IoTDevice { fleet_identifier } = &self.kind {
             return sqlx::query_scalar(
                 r#"SELECT device."externalId"
@@ -206,7 +221,7 @@ impl ExpectedSeries {
             .bind(project_id)
             .bind(fleet_identifier.trim().to_lowercase())
             .bind(window_end)
-            .bind(MAX_EXPECTED)
+            .bind(most)
             .fetch_all(pool)
             .await;
         }
@@ -228,7 +243,7 @@ impl ExpectedSeries {
             .bind(project_id)
             .bind(window_end - ChronoDuration::hours(EXPECTED_FOR_HOURS))
             .bind(window_end)
-            .bind(MAX_EXPECTED)
+            .bind(most)
             .fetch_all(pool)
             .await
     }
