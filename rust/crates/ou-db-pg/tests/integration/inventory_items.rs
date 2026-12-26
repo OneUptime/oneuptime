@@ -106,7 +106,8 @@ async fn custom_fields_a_description_and_links_drawn_by_hand_are_what_people_wri
 }
 
 /// Telemetry brings back what OneUptime archived. What a person archived stays archived, and the
-/// item of a device that left its device manager stays with the device.
+/// item of a device that left its device manager stays with the device. One that was kept after its
+/// record was deleted is telemetry's, whoever archived it.
 #[tokio::test]
 async fn what_oneuptime_archived_is_back_with_telemetry() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
@@ -182,5 +183,17 @@ async fn what_oneuptime_archived_is_back_with_telemetry() -> TestResult {
         assert_eq!(is_dated, after.ends_with("archived"), "{number}");
         assert_eq!(is_marked, after == "inventory, archived", "{number}");
     }
+
+    let kept = id(8);
+    let row =
+        json!({ "entityKey": "8", "source": "inventory", "isArchived": true, "archivedAt": then });
+    stored(&pool, "InventoryItem", kept, project, row).await?;
+    bring_back(&pool, kept).await?;
+    let is: (String, bool) =
+        sqlx::query_as(r#"SELECT "source", "isArchived" FROM "InventoryItem" WHERE "_id" = $1"#)
+            .bind(kept)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(is, ("discovered".to_string(), true));
     Ok(())
 }
