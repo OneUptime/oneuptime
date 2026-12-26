@@ -150,8 +150,10 @@ import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import ApiKey from "../../../Models/DatabaseModels/ApiKey";
 import ApiKeyPermission from "../../../Models/DatabaseModels/ApiKeyPermission";
+import Label from "../../../Models/DatabaseModels/Label";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
+import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
@@ -824,6 +826,55 @@ describe("someone who may read a key but not change what it can do", () => {
     await act(async (): Promise<void> => {});
 
     expect(screen.queryByTestId("modal")).toBeNull();
+  });
+});
+
+/*
+ * The API saves labels on any permission. A row's Scope says how far the
+ * server lets it reach, not that it was saved with some.
+ */
+describe("the Scope of a permission the API saved with labels", () => {
+  function labelled(
+    permission: Permission,
+    isBlockPermission?: boolean,
+  ): ApiKeyPermission {
+    const payments: Label = new Label();
+    payments._id = ObjectID.generate().toString();
+    payments.name = "Payments";
+    payments.color = new Color("#336699");
+
+    const row: ApiKeyPermission = permissionRow(permission, isBlockPermission);
+    row.labels = [payments];
+    return row;
+  }
+
+  function scopeOf(table: string, permission: Permission): string {
+    const row: HTMLElement | null = within(card(table))
+      .getAllByText(PermissionHelper.getTitle(permission))[0]!
+      .closest("tr");
+
+    return within(row!).getAllByTestId("permission-scope-cell")[0]!
+      .textContent!;
+  }
+
+  test("is its labels where they narrow it, the whole project where they do not, and a block's labels", async () => {
+    allowRows = [
+      labelled(Permission.CreateWorkflow),
+      labelled(Permission.CreateProjectTeam),
+    ];
+    blockRows = [labelled(Permission.CreateProjectTeam, true)];
+
+    await renderPage();
+
+    expect(scopeOf("Permissions", Permission.CreateWorkflow)).toBe(
+      "Only resources with certain labelsPayments",
+    );
+    expect(scopeOf("Permissions", Permission.CreateProjectTeam)).toBe(
+      "All resources in the project",
+    );
+    expect(scopeOf("Block Permissions", Permission.CreateProjectTeam)).toBe(
+      "Only resources with certain labelsPayments",
+    );
   });
 });
 

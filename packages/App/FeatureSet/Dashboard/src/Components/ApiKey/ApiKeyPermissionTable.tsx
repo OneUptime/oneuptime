@@ -471,6 +471,8 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
           getElement: (item: ApiKeyPermission): ReactElement => {
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
+                isBlock={isBlock}
                 labels={(item["labels"] || []) as Array<Label>}
               />
             );
