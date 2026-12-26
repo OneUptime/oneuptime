@@ -655,6 +655,14 @@ master admin turned off ClickHouse's disk notification.
   the error names the setting to change.
   [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql)
   lists what each value does.
+- **From 18.8.0, the `oneuptime` CLI prints a date in JSON and YAML as an
+  object, as the API sends it.** Up to 18.7 it was text. A record's
+  `"createdAt": "2026-10-14T09:12:44.000Z"` is now
+  `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`, so
+  let your scripts read `.createdAt.value`:
+  `oneuptime incident list -o json | jq -r '.[].createdAt.value'`. With
+  `jq -r '.[] | .createdAt.value? // .createdAt'`, a script reads the dates of
+  either CLI.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

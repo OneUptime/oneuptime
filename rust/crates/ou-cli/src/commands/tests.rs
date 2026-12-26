@@ -388,7 +388,7 @@ fn from_process_reads_config_under_home_and_reports_the_package_version(
     let home = dir.path().to_str().ok_or("temp dir path is not UTF-8")?;
     let rt = CliRuntime::from_process(EnvSource::from_pairs([("HOME", home)]), true);
     assert_eq!(
-        rt.config.path(),
+        rt.config.path()?,
         dir.path().join(".oneuptime").join("config.json")
     );
     assert!(rt.stdout_is_tty);
@@ -856,7 +856,7 @@ async fn login_takes_the_key_from_the_environment_without_a_shell_history_warnin
     );
     assert_eq!(out.stderr, "");
 
-    let cfg = rt.config.load();
+    let cfg = rt.config.load()?;
     assert_eq!(cfg.current_context, "ci");
     let saved = cfg.contexts.get("ci").ok_or("context ci was not saved")?;
     assert_eq!(saved.api_key, "test-key-123456");
@@ -909,6 +909,59 @@ async fn context_current_quiet_prints_just_the_name() -> Result<(), Box<dyn std:
     let out = run_cli(&args(&["oneuptime", "context", "current", "-q"]), &rt).await;
     assert_eq!(out.exit_code, CliExitCode::Success);
     assert_eq!(out.stdout, "staging");
+    Ok(())
+}
+
+/// REGRESSION (#18515): a configuration that could not be read was taken for an empty one, and
+/// the next `login` wrote over it.
+#[tokio::test]
+async fn a_configuration_that_cannot_be_read_is_named_and_kept(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let mut rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+    rt.env = EnvSource::from_pairs([
+        ("HOME", dir.path().to_str().ok_or("utf8")?),
+        ("NO_COLOR", "1"),
+    ]);
+    (rt.stdin_is_tty, rt.stdout_is_tty) = (true, true);
+    let prompter = ScriptedPrompter::new(&[]);
+    rt.prompter = SharedPrompter(prompter.clone());
+    let file = rt.config.path()?.to_path_buf();
+    fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+    let broken = r#"{"contexts": {prod"#;
+    fs::write(&file, broken)?;
+    let problem = format!(
+        "{} cannot be read: at line 1, column 15 it is not what the CLI writes there. It is left as it is: correct it, or move it away and run `oneuptime login` again.",
+        file.display()
+    );
+    let error = format!("Error: {problem}");
+    let no_key = format!("Authentication error: No credentials found. {problem}");
+    for (tokens, code, said) in [
+        (&["login"][..], CliExitCode::GeneralError, &error),
+        (&["context", "list"], CliExitCode::GeneralError, &error),
+        (&["context", "current"], CliExitCode::GeneralError, &error),
+        (&["whoami"], CliExitCode::AuthError, &no_key),
+        (&["incident", "count"], CliExitCode::AuthError, &no_key),
+    ] {
+        assert_fails(&rt, tokens, code, said).await;
+    }
+    assert_eq!(prompter.asked(), Vec::<String>::new());
+    assert_eq!(fs::read_to_string(&file)?, broken);
+
+    // A context that cannot be read is named beside those that can.
+    fs::write(
+        &file,
+        r#"{"contexts":{"prod":{"name":"prod"},"old":{"name":"old","apiKey":7}}}"#,
+    )?;
+    let out = run_cli(&args(&["oneuptime", "context", "list", "-q"]), &rt).await;
+    let problem = format!(
+        "Context \"old\" in {} cannot be read. Correct it there, or save it again with `oneuptime login --context-name old`.",
+        file.display()
+    );
+    assert_eq!(
+        (out.exit_code, out.stdout.as_str(), out.stderr),
+        (CliExitCode::Success, "prod", problem)
+    );
     Ok(())
 }
 
@@ -1585,7 +1638,9 @@ async fn doctor_skips_admin_health_that_redirects_to_another_server(
     assert!(
         last.starts_with(
             "[SKIP] server-health: Skipped /api/admin/health/doctor: Request failed to http://127.0.0.1:"
-        ) && last.contains("Refused redirect to different server: elsewhere.invalid"),
+        ) && last.contains(
+            "If the server is at http://elsewhere.invalid, set its address to that."
+        ),
         "{last}"
     );
     assert_eq!(
@@ -1684,7 +1739,7 @@ async fn an_answer_that_is_not_oneuptimes_fails_every_command(
     }
     // The login saved no address and no key, and the export wrote no file.
     let runtime = env_runtime(dir.path(), &page)?;
-    assert!(!runtime.config.path().exists());
+    assert!(!runtime.config.path()?.exists());
     assert!(!std::path::Path::new(&export).exists());
     Ok(())
 }
