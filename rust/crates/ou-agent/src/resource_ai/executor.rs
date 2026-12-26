@@ -5,6 +5,7 @@ use super::before_change::refusal_before_change;
 use super::*;
 use crate::ai_agent::jobs::StopRequest;
 use crate::ai_agent::stopped;
+use crate::host_ai::HostProcess;
 use std::future::Future;
 
 // ---------------------------------------------------------------------------
@@ -210,7 +211,7 @@ pub async fn execute_proxmox_api_command(
 }
 
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
-/// credential env mapping, container `nsenter` support, and native API clients.
+/// credential env mapping, the host's own programs, and native API clients.
 /// `stop` is asked where a change can still be held back: a cloud's, right before its call.
 pub(crate) async fn execute_resource_guarded_command(
     config: &ResourceAiConfig,
@@ -219,6 +220,19 @@ pub(crate) async fn execute_resource_guarded_command(
     program_override: Option<&str>,
     stop: &StopRequest,
 ) -> ResourceCommandExecutionResult {
+    // Asked before every command, a read too, and before what a change touches: that is read
+    // from the host's processes.
+    let host = if guarded.resource_type == AiResourceType::Host && program_override.is_none() {
+        match HostProcess::system().open() {
+            Ok(programs) => Some(programs),
+            Err(problem) => {
+                let refused = refusal_prefix(Some(guarded.resource_type));
+                return never_ran(format!("{refused}: {problem}"));
+            }
+        }
+    } else {
+        None
+    };
     if guarded.tier != ResourceCommandTier::Read {
         if let Some(refusal) = refusal_before_change(config, env, guarded, program_override).await {
             return never_ran(format!(
@@ -256,40 +270,10 @@ pub(crate) async fn execute_resource_guarded_command(
         AiResourceType::DatabaseServer => {
             crate::database_ai::execute_database_command(env, guarded).await
         }
-        AiResourceType::Host => {
-            let use_nsenter = program_override.is_none()
-                && env
-                    .get_non_empty("ONEUPTIME_HOST_NSENTER")
-                    .is_none_or(|v| !v.eq_ignore_ascii_case("false"))
-                && Path::new("/.dockerenv").exists()
-                && Path::new("/proc/1/ns/mnt").exists();
-            if use_nsenter {
-                let mut ns_args = vec![
-                    "-t".to_string(),
-                    "1".to_string(),
-                    "-m".to_string(),
-                    "-u".to_string(),
-                    "-i".to_string(),
-                    "-n".to_string(),
-                    "-p".to_string(),
-                    "--".to_string(),
-                    guarded.program.clone(),
-                ];
-                ns_args.extend(guarded.args.iter().cloned());
-                run_sandboxed(
-                    guarded.resource_type,
-                    &guarded.program,
-                    "nsenter",
-                    &ns_args,
-                    &[],
-                    timeout,
-                    |_| host_command_environment(),
-                )
-                .await
-            } else {
-                execute_guarded_command(guarded, program_override).await
-            }
-        }
+        AiResourceType::Host => match &host {
+            Some(programs) => programs.run(guarded).await,
+            None => execute_guarded_command(guarded, program_override).await,
+        },
         AiResourceType::VMwareVCenter => {
             let settings = crate::govc_ai::resolve_govc_settings(env);
             if let Some(problem) = settings.configuration_problem() {

@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use std::fs;
 use std::future::IntoFuture;
 use std::io::Read;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
@@ -780,7 +781,15 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
     assert!(snap.heartbeats >= 1);
     assert!(snap.disconnected);
     assert_eq!(snap.results.len(), 1);
-    assert_eq!(snap.results[0].get("success"), Some(&Value::Bool(true)));
+    // The machine the tests run on is a host to the agent when root runs them on the machine
+    // itself. In a container, and as anybody else, nothing runs there for a host.
+    let refusal = crate::host_ai::HostProcess::system().open().err();
+    let result = &snap.results[0];
+    assert_eq!(result["success"], json!(refusal.is_none()), "{result}");
+    if let Some(problem) = refusal {
+        let refused = format!("Refused by the Host AI agent: {problem}");
+        assert_eq!(result["errorMessage"], json!(refused), "{result}");
+    }
     assert_eq!(snap.data_obs_results.len(), 1);
     assert_eq!(snap.otlp_metrics.len(), 1);
     Ok(())
@@ -1985,7 +1994,6 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
         ("VCENTER_PASSWORD", "vcenter-password-value"),
         ("PVE_TOKEN_SECRET", "proxmox-secret-value"),
         ("CEPH_ARGS", "--keyring /etc/ceph/admin.keyring"),
-        ("ONEUPTIME_HOST_NSENTER", "false"),
     ]);
     let cases: [(&str, &str, &str, &[&str]); 4] = [
         (
@@ -2128,7 +2136,6 @@ async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
         ("VCENTER_ENDPOINT", "vcsa.example.com"),
         ("VCENTER_USERNAME", "reader@vsphere.local"),
         ("VCENTER_PASSWORD", "vcenter-password-value"),
-        ("ONEUPTIME_HOST_NSENTER", "false"),
     ]);
     // What each program printed, and what Node's ResourceOutputRedactor made of it: each
     // program's own rules mask what the generic rules alone leave (a container's whole Env
@@ -2755,13 +2762,41 @@ fn interval_env_vars_override_defaults_and_garbage_keeps_them() {
 fn resource_identifier_falls_back_to_hostname_then_a_default() {
     let named = ResourceAiConfig::from_env(
         &EnvSource::from_pairs([("HOSTNAME", "box-1")]),
-        Some(AiResourceType::Host),
+        Some(AiResourceType::CephCluster),
     );
     assert_eq!(named.resource_identifier, "box-1");
     assert_eq!(named.agent_id, "ou-resource-ai-box-1");
 
-    let unnamed = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
+    let unnamed = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::CephCluster));
     assert_eq!(unnamed.resource_identifier, "default-resource");
+}
+
+#[test]
+fn a_host_that_no_setting_names_is_left_to_say_its_name_itself() {
+    let host = |settings: &[(&str, &str)]| {
+        let env = EnvSource::from_pairs(settings.iter().copied());
+        ResourceAiConfig::from_env(&env, Some(AiResourceType::Host))
+    };
+    // What the agent's container is called, and another kind's setting, are not its name.
+    let container = ("HOSTNAME", "3f2a9c1b7d4e");
+    let mut unnamed = host(&[
+        container,
+        ("DOCKER_HOST_NAME", "docker-1"),
+        ("HOST_NAME", " "),
+    ]);
+    assert_eq!(unnamed.resource_identifier, "");
+    unnamed.adopt_resource_identifier("box-1");
+    assert_eq!(unnamed.resource_identifier, "box-1");
+    assert_eq!(unnamed.agent_id, "ou-resource-ai-box-1");
+    for setting in [
+        "HOST_NAME",
+        "ONEUPTIME_HOST_NAME",
+        "RESOURCE_IDENTIFIER",
+        "ONEUPTIME_AI_AGENT_RESOURCE_NAME",
+    ] {
+        let named = host(&[container, (setting, "box-2")]);
+        assert_eq!(named.resource_identifier, "box-2", "{setting}");
+    }
 }
 
 fn host_guard_config() -> ResourceAiConfig {
@@ -3296,21 +3331,19 @@ async fn a_database_agents_posture_says_what_its_executor_saw_of_the_database(
             }
         }
     }
-    // An agent whose executor has no look of its own reports what its configuration says.
+    // An agent without a look of its own reports what its configuration says.
     let (base, state) = start_loop_fake(false).await?;
+    let mut cfg = loop_config(&base);
+    cfg.resource_type = None;
     let (tx, rx) = watch::channel(false);
-    let run = tokio::spawn(run_resource_ai_loop(
-        "resource-ai",
-        loop_config(&base),
-        loop_ctx(EnvSource::new())?,
-        rx,
-    ));
+    let ctx = loop_ctx(EnvSource::new())?;
+    let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, ctx, rx));
     wait_until(|| !state.lock().heartbeat_postures.is_empty()).await?;
     tx.send(true)?;
     joined(run).await??;
-    let host = &state.lock().register_bodies[0]["posture"];
-    assert!(host.get("reachable").is_none(), "{host}");
-    assert!(host["reportedAt"].is_string());
+    let posture = &state.lock().register_bodies[0]["posture"];
+    assert!(posture.get("reachable").is_none(), "{posture}");
+    assert!(posture["reportedAt"].is_string());
     Ok(())
 }
 

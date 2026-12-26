@@ -448,10 +448,15 @@ pub(super) async fn run_resource_ai_loop(
     let mut config = config;
     if config.resource_identifier.is_empty() {
         ctx.health.set_phase("resolving identity");
-        let served = if config.resource_type == Some(AiResourceType::XcpNgPool) {
-            crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await
-        } else {
-            crate::cloud_ai::identity::await_account(&config, &ctx.env, &mut shutdown).await
+        let served = match config.resource_type {
+            Some(AiResourceType::XcpNgPool) => {
+                crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await
+            }
+            Some(AiResourceType::Host) => {
+                let host = crate::host_ai::HostProcess::system();
+                crate::host_ai::await_hostname(&host, &mut shutdown).await
+            }
+            _ => crate::cloud_ai::identity::await_account(&config, &ctx.env, &mut shutdown).await,
         };
         match served {
             Some(served) => config.adopt_resource_identifier(&served),
