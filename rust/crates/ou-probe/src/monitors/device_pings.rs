@@ -8,7 +8,7 @@
 //! `fping` cannot be used.
 
 use crate::discovery::probe_hosts_fping;
-use crate::monitors::ping::js_prefix;
+use crate::monitors::ping::{js_prefix, Echoes};
 use crate::network_device::DeviceReachabilityCheck;
 use futures::future::join_all;
 use parking_lot::Mutex;
@@ -28,8 +28,8 @@ use tokio::sync::oneshot;
 const TOGETHER: Duration = Duration::from_millis(20);
 
 /// How many echoes each device is sent, and how far apart.
-const ECHOES: usize = 2;
-const ECHO_SPACING: Duration = Duration::from_secs(1);
+const ECHOES: usize = Echoes::OF_A_POLL.count as usize;
+const ECHO_SPACING: Duration = Echoes::OF_A_POLL.spacing;
 
 /// The time between two echoes to different devices: the least that `fping` allows a user who
 /// is not root.
@@ -58,6 +58,17 @@ struct Device {
     echoes: BTreeMap<usize, Option<f64>>,
 }
 
+/// What came of the pings of a device whose poll starts with those of others.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Reached {
+    /// It answered an echo.
+    Answered(DeviceReachabilityCheck),
+    /// It answered none.
+    Silent,
+    /// No `fping` pinged it, or the one that did does not say how that went.
+    NotPinged,
+}
+
 /// Pings network devices, those whose polls start together with one `fping`.
 #[derive(Debug, Clone)]
 pub(crate) struct DevicePings {
@@ -84,14 +95,10 @@ impl DevicePings {
     }
 
     /// Pings `address` together with the devices whose polls start now, and waits `reply_wait`
-    /// for each reply. `None` for a device that is to be pinged with `ping`.
-    pub(crate) async fn reach(
-        &self,
-        address: Ipv4Addr,
-        reply_wait: Duration,
-    ) -> Option<DeviceReachabilityCheck> {
+    /// for each reply. A device that did not answer is to be pinged with `ping`.
+    pub(crate) async fn reach(&self, address: Ipv4Addr, reply_wait: Duration) -> Reached {
         if self.shared.is_unusable.load(Ordering::Relaxed) {
-            return None;
+            return Reached::NotPinged;
         }
         let whole_seconds = reply_wait.as_secs() + u64::from(reply_wait.subsec_nanos() > 0);
         let reply_wait = whole_seconds.max(1);
@@ -112,7 +119,10 @@ impl DevicePings {
             };
             tokio::spawn(run);
         }
-        read_round_trips(&round_trips.await.ok()?)
+        match round_trips.await {
+            Ok(round_trips) => read_round_trips(&round_trips),
+            Err(_) => Reached::NotPinged,
+        }
     }
 
     async fn ping(&self, mut devices: Devices, reply_wait: u64) {
@@ -195,15 +205,15 @@ impl DevicePings {
     }
 }
 
-/// What the round trips say of their device; nothing when none of its echoes was answered.
-fn read_round_trips(round_trips: &RoundTrips) -> Option<DeviceReachabilityCheck> {
+/// What the round trips say of their device.
+fn read_round_trips(round_trips: &RoundTrips) -> Reached {
     let answered: Vec<f64> = round_trips.iter().copied().flatten().collect();
     if answered.is_empty() {
-        return None;
+        return Reached::Silent;
     }
     let (sent, received) = (round_trips.len() as f64, answered.len() as f64);
     let average = answered.iter().sum::<f64>() / received;
-    Some(DeviceReachabilityCheck {
+    Reached::Answered(DeviceReachabilityCheck {
         is_online: true,
         // To the microsecond, as ping gives its average.
         avg_rtt_ms: Some((average * 1000.0).round() / 1000.0),
@@ -314,6 +324,9 @@ for device in "$@"; do
 done
 exit 1"#;
 
+    /// Two devices that `fping` said nothing of.
+    const NOT_PINGED: [Reached; 2] = [Reached::NotPinged, Reached::NotPinged];
+
     fn started(dir: &Path) -> std::io::Result<Vec<String>> {
         let args = std::fs::read_to_string(dir.join("fping.args"))?;
         Ok(args.lines().map(str::to_string).collect())
@@ -323,7 +336,7 @@ exit 1"#;
         pings: &DevicePings,
         devices: impl IntoIterator<Item = [u8; 4]>,
         reply_wait: Duration,
-    ) -> Vec<Option<DeviceReachabilityCheck>> {
+    ) -> Vec<Reached> {
         let devices = devices.into_iter().map(Ipv4Addr::from);
         join_all(devices.map(|device| pings.reach(device, reply_wait))).await
     }
@@ -349,7 +362,9 @@ exit 1"#;
         let said: Vec<_> = read
             .iter()
             .map(|read| {
-                let read = read.as_ref()?;
+                let Reached::Answered(read) = read else {
+                    return None;
+                };
                 let packets = (read.packets_sent, read.packets_received);
                 Some((
                     read.is_online,
@@ -362,6 +377,7 @@ exit 1"#;
         let both = Some((true, Some(0.623), Some(0.0), (Some(2), Some(2))));
         let one = Some((true, Some(0.512), Some(50.0), (Some(2), Some(1))));
         assert_eq!(said, [both, None, one, both, both]);
+        assert_eq!(read[1], Reached::Silent);
         Ok(())
     }
 
@@ -373,8 +389,9 @@ exit 1"#;
         let many = (0..=u8::MAX).map(|host| [10, 0, 0, host]);
         let two_more = [[10, 0, 1, 1], [10, 0, 1, 2]];
         let read = reach_all(&pings, many.clone().chain(two_more), wait).await;
-        // Only 10.0.0.9 is silent.
-        assert_eq!(read.iter().flatten().count(), 258 - 1);
+        let is_silent = |read: &&Reached| **read == Reached::Silent;
+        assert_eq!(read.iter().filter(is_silent).count(), 1, "10.0.0.9");
+        assert!(!read.contains(&Reached::NotPinged));
         let mut counts: Vec<usize> = started(dir.path())?
             .iter()
             .map(|args| args.split(' ').count() - 9)
@@ -385,8 +402,9 @@ exit 1"#;
         std::fs::remove_file(dir.path().join("fping.args"))?;
         // The one that is left over, and one that is polled on its own.
         let read = reach_all(&pings, many.chain([[10, 0, 1, 1]]), wait).await;
-        assert_eq!(read[256], None);
-        assert_eq!(pings.reach([10, 0, 0, 1].into(), wait).await, None);
+        assert_eq!(read[256], Reached::NotPinged);
+        let alone = pings.reach([10, 0, 0, 1].into(), wait).await;
+        assert_eq!(alone, Reached::NotPinged);
         assert_eq!(started(dir.path())?.len(), 1);
         Ok(())
     }
@@ -403,8 +421,10 @@ sleep 20"#;
         let silent = pings.clone();
         let silent = tokio::spawn(async move { silent.reach([10, 0, 0, 10].into(), wait).await });
         let asked = Instant::now();
-        let read = pings.reach([10, 0, 0, 1].into(), wait).await;
-        assert_eq!(read.and_then(|read| read.avg_rtt_ms), Some(10.0));
+        let Reached::Answered(read) = pings.reach([10, 0, 0, 1].into(), wait).await else {
+            return Err("no answer".into());
+        };
+        assert_eq!(read.avg_rtt_ms, Some(10.0));
         assert!(asked.elapsed() < Duration::from_secs(10));
         assert!(!silent.is_finished());
         silent.abort();
@@ -438,7 +458,7 @@ sleep 20"#;
             let devices = [[10, 0, 0, 1], [10, 0, 0, 2]];
             for _ in 0..2 {
                 let read = reach_all(&pings, devices, Duration::from_secs(1)).await;
-                assert_eq!(read, [None, None], "{script}");
+                assert_eq!(read, NOT_PINGED, "{script}");
             }
             assert_eq!(logs.count("WARN"), 1, "{script}");
             let told = format!("as they will be whenever it fails: {why}");
@@ -453,23 +473,23 @@ sleep 20"#;
         let devices = [[10, 0, 0, 19], [10, 0, 0, 29]];
         let wait = Duration::from_secs(1);
         let missing = DevicePings::new(dir.path().join("fping"));
-        assert_eq!(reach_all(&missing, devices, wait).await, [None, None]);
+        assert_eq!(reach_all(&missing, devices, wait).await, NOT_PINGED);
         write_script(dir.path(), "fping", FPING)?;
-        assert_eq!(reach_all(&missing, devices, wait).await, [None, None]);
+        assert_eq!(reach_all(&missing, devices, wait).await, NOT_PINGED);
         assert!(started(dir.path()).is_err());
 
         // Nobody answers this one, not even the probe itself.
         let deaf = "echo \"$*\" >> \"$0.args\"\nexit 1";
         let deaf = DevicePings::new(write_script(dir.path(), "fping", deaf)?);
         let is_unusable = || deaf.shared.is_unusable.load(Ordering::Relaxed);
-        assert_eq!(reach_all(&deaf, devices, wait).await, [None, None]);
+        assert_eq!(reach_all(&deaf, devices, wait).await, NOT_PINGED);
         let asked = Instant::now();
         while !is_unusable() {
             assert!(asked.elapsed() < Duration::from_secs(20));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let runs = started(dir.path())?.len();
-        assert_eq!(reach_all(&deaf, devices, wait).await, [None, None]);
+        assert_eq!(reach_all(&deaf, devices, wait).await, NOT_PINGED);
         assert_eq!(started(dir.path())?.len(), runs);
         Ok(())
     }
