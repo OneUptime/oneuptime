@@ -550,6 +550,14 @@ impl ModelHooks for TimelineHooks {
         )
         .await?;
         if let Some(deleted) = deleted {
+            if let Some(pool) = &self.postgres {
+                let kind = match self.record {
+                    Record::Incident => PendingRecordKind::Incident,
+                    Record::Alert => PendingRecordKind::Alert,
+                };
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                go_on_with_paging(pool, feed, kind, &deleted).await;
+            }
             if let (Ok(proj_uuid), Ok(rec_uuid)) = (
                 Uuid::parse_str(&deleted.project_id),
                 Uuid::parse_str(&deleted.record_id),

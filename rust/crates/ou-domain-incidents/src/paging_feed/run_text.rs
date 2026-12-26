@@ -12,6 +12,7 @@
 //! On-call policy PolicyX stopped paging because the incident is acknowledged or resolved.
 //! Workflow Escalate outages stopped paging: nobody acknowledged.
 //! On-call policy PolicyX stopped with an error.
+//! On-call policy PolicyX goes on paging: the incident is no longer acknowledged.
 //! ```
 //!
 //! The statuses a run passes through on its way - scheduled, started, executing - are not
@@ -314,6 +315,21 @@ pub struct DirectPageStatusFeedTextInput {
     pub status_message: Option<String>,
 }
 
+/// A run that goes on ([`run_goes_on_markdown`]'s input).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunGoesOnFeedTextInput {
+    /// The policy, as a link to it in the Dashboard; none for a direct page.
+    pub policy_link: Option<MarkdownText>,
+    /// Who started a direct page.
+    pub pager: DirectPagePager,
+    /// It has not paged yet, and goes on waiting for its moment.
+    pub is_waiting: bool,
+    /// `"incident"`, `"alert"`, `"incident episode"`, or `"alert episode"`.
+    pub record_kind: String,
+    /// The state that is gone had resolved the record; else it had acknowledged it.
+    pub was_resolved: bool,
+}
+
 /// " as observers", for an observer's page.
 fn as_observers(is_observer_page: bool) -> MarkdownText {
     if is_observer_page {
@@ -397,6 +413,37 @@ pub fn run_waiting_markdown(input: &RunWaitingFeedTextInput) -> String {
     join(&sentences, " ").to_string()
 }
 
+/// A run that goes on, because the state that had ended it was deleted from its record's state
+/// timeline (#17698): "On-call policy PolicyX goes on paging: the incident is no longer
+/// acknowledged."
+pub fn run_goes_on_markdown(input: &RunGoesOnFeedTextInput) -> String {
+    let goes_on = match &input.policy_link {
+        Some(link) if input.is_waiting => md(
+            &["", " goes on waiting to page"],
+            &[m(&policy(link, false))],
+        ),
+        Some(link) => md(&["", " goes on paging"], &[m(&policy(link, false))]),
+        None => {
+            let pager = direct_page_pager(&input.pager, false);
+            if is_started_by_person(&input.pager) {
+                md(&["The page from ", " goes on"], &[m(&pager)])
+            } else {
+                md(&["", " goes on paging"], &[m(&pager)])
+            }
+        }
+    };
+    let state = if input.was_resolved {
+        "resolved"
+    } else {
+        "acknowledged"
+    };
+    md(
+        &["", ": the ", " is no longer ", "."],
+        &[m(&goes_on), t(&input.record_kind), t(state)],
+    )
+    .to_string()
+}
+
 /// Whether a run's new status is news for its record's feed (`isRunStatusFeedNews`): how it
 /// ended - it stopped, paged nobody, or failed - never a status it passes through on its way.
 pub fn is_run_status_feed_news(status: Option<&str>) -> bool {
@@ -471,6 +518,11 @@ pub fn run_status_markdown(input: &RunStatusFeedTextInput) -> String {
     join(&run_status_sentences(input), "\n\n").to_string()
 }
 
+/// Whether a person started a direct page, and not a workflow's step.
+fn is_started_by_person(pager: &DirectPagePager) -> bool {
+    trimmed(pager.workflow_name.as_ref()).is_empty() && has_markdown(pager.started_by_user.as_ref())
+}
+
 /// How a direct page that ended says so (`getDirectPageStatusSentences`). A page a person
 /// started is "The page from **Simon Lee**"; a workflow's names the workflow.
 fn direct_page_status_sentences(input: &DirectPageStatusFeedTextInput) -> Vec<MarkdownText> {
@@ -483,8 +535,7 @@ fn direct_page_status_sentences(input: &DirectPageStatusFeedTextInput) -> Vec<Ma
         }
         sentences
     };
-    let is_started_by_person = trimmed(input.pager.workflow_name.as_ref()).is_empty()
-        && has_markdown(input.pager.started_by_user.as_ref());
+    let is_started_by_person = is_started_by_person(&input.pager);
     let stopped = if is_started_by_person {
         md(&["The page from ", " stopped"], &[m(&pager)])
     } else {
@@ -595,6 +646,58 @@ mod tests {
             format!(
                 "On-call policy **{policy}** started paging early. The alert now matches a rule."
             )
+        );
+    }
+
+    #[test]
+    fn a_run_that_goes_on_says_which_state_is_gone() {
+        let policy = link().to_string();
+        let goes_on = |policy_link: Option<MarkdownText>, pager: DirectPagePager, was_resolved| {
+            run_goes_on_markdown(&RunGoesOnFeedTextInput {
+                policy_link,
+                pager,
+                is_waiting: false,
+                record_kind: "alert episode".to_string(),
+                was_resolved,
+            })
+        };
+        let nobody = DirectPagePager::default();
+        assert_eq!(
+            goes_on(Some(link()), nobody.clone(), false),
+            format!(
+                "On-call policy **{policy}** goes on paging: the alert episode is no longer acknowledged."
+            )
+        );
+        assert_eq!(
+            run_goes_on_markdown(&RunGoesOnFeedTextInput {
+                policy_link: Some(link()),
+                is_waiting: true,
+                record_kind: "incident".to_string(),
+                was_resolved: true,
+                ..RunGoesOnFeedTextInput::default()
+            }),
+            format!(
+                "On-call policy **{policy}** goes on waiting to page: the incident is no longer resolved."
+            )
+        );
+        let person = DirectPagePager {
+            workflow_name: None,
+            started_by_user: Some(FeedMarkdown::link(
+                MarkdownArg::Text("Simon Lee"),
+                "https://oneuptime.example.com/dashboard/p/settings/users/1",
+            )),
+        };
+        assert_eq!(
+            goes_on(None, person, true),
+            "The page from **[Simon Lee](https://oneuptime.example.com/dashboard/p/settings/users/1)** goes on: the alert episode is no longer resolved."
+        );
+        let workflow = DirectPagePager {
+            workflow_name: Some("Page SRE".to_string()),
+            started_by_user: None,
+        };
+        assert_eq!(
+            goes_on(None, workflow, false),
+            "Workflow **Page SRE** goes on paging: the alert episode is no longer acknowledged."
         );
     }
 

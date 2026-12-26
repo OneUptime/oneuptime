@@ -91,7 +91,7 @@ Hver tilstandsendring for et varsel kontrolleres mot listen, uansett hvem som gj
 - **En endring til tilstanden det allerede er i, avvises**: "Alert state cannot be same as previous state."
 - **Velgere tilbyr bare tilstandene etter den nåværende**, så ingen blir tilbudt en endring som ville blitt avvist.
 
-Varselepisoder holdes til den samme listen, med egne meldinger ("Episode cannot transition to …"). Den eneste endringen tilbake opp i listen er OneUptimes egen: en grupperingsregel som gjenåpner en nylig løst episode. For å rette en tilstand som er satt ved en feil, sletter du raden på varselets side **Tilstandstidslinje**; varselet går tilbake til tilstanden i den nyeste gjenværende raden.
+Varselepisoder holdes til den samme listen, med egne meldinger ("Episode cannot transition to …"). Den eneste endringen tilbake opp i listen er OneUptimes egen: en grupperingsregel som gjenåpner en nylig løst episode. For å rette en tilstand som er satt ved en feil, sletter du raden på varselets side **Tilstandstidslinje**; varselet går tilbake til tilstanden i den nyeste gjenværende raden. Er varselet da ikke lenger bekreftet, fortsetter tilkallingen der den stoppet: hver vaktpolicy tilkaller sitt neste nivå, og personer der reglene fortsatt har noe å sende, får det.
 
 ## De forhåndsopprettede alvorlighetsgradene
 

@@ -94,6 +94,7 @@ mod severity_rule_backfill_pg;
 mod shift_reminders_pg;
 mod sla_breach_notice_pg;
 mod started_by_hand_pg;
+mod state_taken_back_pg;
 mod subscriber_messages_pg;
 mod subscribers_of_public_notes_pg;
 mod synthetic_records_pg;

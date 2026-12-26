@@ -24,6 +24,17 @@ pub(crate) async fn start_clocks_of_record(
     start_clocks(pool, project_id, (kind, record_id), None, at).await
 }
 
+/// Starts the clock of the policy whose latest run about the record is `run_id`, at `at`.
+pub(crate) async fn start_clock_of_run(
+    pool: &PgPool,
+    project_id: Uuid,
+    record: (PendingRecordKind, Uuid),
+    run_id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    start_clocks(pool, project_id, record, Some(run_id), at).await
+}
+
 /// Stops the clocks of a record that is resolved, or that nobody has acknowledged any more.
 pub(crate) async fn stop_clocks_of_record(
     pool: &PgPool,
@@ -80,7 +91,7 @@ pub(crate) async fn start_clock_of_answered_run(
     };
     match read_record_lifecycle_state(pool, project_id, kind, record_id).await? {
         RecordLifecycleState::Acknowledged => {
-            start_clocks(pool, project_id, (kind, record_id), Some(run_id), at).await
+            start_clock_of_run(pool, project_id, (kind, record_id), run_id, at).await
         }
         _ => Ok(()),
     }
@@ -136,9 +147,7 @@ async fn start_clocks(
     Ok(())
 }
 
-/// Who acknowledged a record last, by its state timeline (`readAcknowledger`): who moved it to
-/// a state that counts as acknowledged from one that does not. Moving on from there, to a state
-/// the project made itself, is no new acknowledgement. `None` when nobody did by name: an API
+/// Who acknowledged a record last (`readAcknowledger`). `None` when nobody did by name: an API
 /// key, a workflow.
 pub(crate) async fn read_acknowledger(
     pool: &PgPool,
@@ -146,6 +155,28 @@ pub(crate) async fn read_acknowledger(
     kind: PendingRecordKind,
     record_id: Uuid,
 ) -> Result<Option<Uuid>, DomainError> {
+    let last = read_last_acknowledgement(pool, project_id, kind, record_id).await?;
+    Ok(last.and_then(|last| last.by_user_id))
+}
+
+/// An acknowledgement of a record.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Acknowledgement {
+    /// When.
+    pub(crate) at: DateTime<Utc>,
+    /// Who; `None` for an API key, a workflow and OneUptime itself.
+    pub(crate) by_user_id: Option<Uuid>,
+}
+
+/// When a record was acknowledged last, and by whom, by its state timeline: when it was moved to
+/// a state that counts as acknowledged from one that does not. Moving on from there, to a state
+/// the project made itself, is no new acknowledgement.
+pub(crate) async fn read_last_acknowledgement(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<Option<Acknowledgement>, DomainError> {
     let (timeline, record_column, state_column) = match kind {
         PendingRecordKind::Incident => ("IncidentStateTimeline", "incidentId", "incidentStateId"),
         PendingRecordKind::Alert => ("AlertStateTimeline", "alertId", "alertStateId"),
@@ -161,8 +192,8 @@ pub(crate) async fn read_acknowledger(
         ),
     };
     let states = load_state_definitions(pool, kind.state_table(), project_id).await?;
-    let latest_first: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{state_column}", "createdByUserId" FROM "{timeline}"
+    let latest_first: Vec<TimelineRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{state_column}", "startsAt", "createdByUserId" FROM "{timeline}"
                WHERE "{record_column}" = $1 AND "startsAt" IS NOT NULL AND "deletedAt" IS NULL
                ORDER BY "startsAt" DESC, "createdAt" DESC"#
     )))
@@ -170,13 +201,15 @@ pub(crate) async fn read_acknowledger(
     .fetch_all(pool)
     .await
     .map_err(pg_err("acknowledgement_clocks"))?;
-    let is_acknowledged = |(state_id, _): &&(Uuid, Option<Uuid>)| {
-        is_acknowledged_among(&states, &state_id.to_string())
-    };
+    let is_acknowledged =
+        |(state_id, ..): &&TimelineRow| is_acknowledged_among(&states, &state_id.to_string());
     Ok(latest_first
         .iter()
         .skip_while(|row| !is_acknowledged(row))
         .take_while(is_acknowledged)
         .last()
-        .and_then(|(_, by_user_id)| *by_user_id))
+        .map(|&(_, at, by_user_id)| Acknowledgement { at, by_user_id }))
 }
+
+/// A row of a state timeline: the state, since when, and who moved the record there.
+type TimelineRow = (Uuid, DateTime<Utc>, Option<Uuid>);
