@@ -1243,6 +1243,8 @@ impl OnCallWorld {
                 registry.resolve(job).execute(job, &context).await?;
             }
         }
+        // A policy's channels are told behind the job.
+        on_their_way::finish().await;
         let mut sent = self.mail.sent().split_off(before);
         sent.sort();
         Ok(sent)

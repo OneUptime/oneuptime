@@ -40,6 +40,7 @@ use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMBER_JOINED_JOB};
+use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
 use ou_jobs::PgJobQueue;
@@ -92,15 +93,17 @@ fn holidays_digest(holidays: &[(String, String, String)]) -> String {
 /// Job name for refreshing on-call holiday calendars from linked ICS URLs (`#14089`).
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
 
-/// The jobs of on-call policies that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
-    tells_people(TELL_ADDED_OR_REMOVED_JOB),
-    tells_people(MEMBER_JOINED_JOB),
-    tells_people(MEMBERS_LEFT_JOB),
+/// The jobs of on-call policies that Node's catalog does not have. The first three tell people
+/// which policies page them; the last sees to it that a page can reach somebody at all.
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
+    of_people(TELL_ADDED_OR_REMOVED_JOB),
+    of_people(MEMBER_JOINED_JOB),
+    of_people(MEMBERS_LEFT_JOB),
+    of_people(SET_UP_JOB),
 ];
 
-/// A job that tells people which policies page them, when something queues it.
-const fn tells_people(name: &'static str) -> JobSpec {
+/// A job about the people whom policies page, when something queues it.
+const fn of_people(name: &'static str) -> JobSpec {
     JobSpec {
         name,
         domain: JobDomain::OnCallDuty,
@@ -167,10 +170,13 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         Arc::new(WeeklyReadinessDigest { deps: deps.clone() }),
     );
     for job in &JOBS_NODE_DID_NOT_HAVE {
-        registry.register_job(
-            job.name,
-            Arc::new(TellWhomPoliciesPage { deps: deps.clone() }),
-        );
+        let deps = deps.clone();
+        let executor: Arc<dyn DomainJobExecutor> = if job.name == SET_UP_JOB {
+            Arc::new(SetUpWhoJoined { deps })
+        } else {
+            Arc::new(TellWhomPoliciesPage { deps })
+        };
+        registry.register_job(job.name, executor);
     }
     registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
 }
@@ -957,6 +963,30 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),
+        })
+    }
+}
+
+/// Gives a member of a project what one starts with, where that could not be written as they
+/// joined: a page reaches them once this is done.
+#[derive(Debug)]
+struct SetUpWhoJoined {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SetUpWhoJoined {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
+        let member = NewMember::deserialize(data).map_err(failed)?;
+        member.set_up(&self.deps.pool).await.map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("{}: set up a member of a project", spec.name),
         })
     }
 }

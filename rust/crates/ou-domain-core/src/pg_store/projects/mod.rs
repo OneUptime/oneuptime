@@ -19,11 +19,10 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_auth::member_set_up::accepted_invitations_on;
 use ou_db_pg::product_usage::{read_product_usage, ProductUsage};
 use ou_db_pg::Slug;
 use serde_json::{json, Value};
-use tracing::warn;
 use uuid::Uuid;
 
 #[async_trait]
@@ -432,6 +431,15 @@ impl ProjectStore for PgCoreStore {
             ));
         };
         let user = self.member_user(&member).await?;
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        let was_accepted: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT "hasAcceptedInvitation" FROM "TeamMember"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE"#,
+        )
+        .bind(id)
+        .fetch_optional(&mut *write)
+        .await
+        .map_err(failed)?;
         sqlx::query(
             r#"INSERT INTO "TeamMember" AS m ("_id", "projectId", "teamId", "userId",
                "hasAcceptedInvitation", "invitationAcceptedAt", "inviteeEmail", "inviteeName",
@@ -452,22 +460,15 @@ impl ProjectStore for PgCoreStore {
         .bind(member.has_accepted_invitation)
         .bind(nonempty(member.email.trim()).map(str::to_ascii_lowercase))
         .bind(nonempty(&member.name))
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await
         .map_err(failed)?;
-        if member.has_accepted_invitation {
-            if let Err(err) =
-                seed_default_notification_settings_for_user(&self.pool, project, user).await
-            {
-                warn!(
-                    project_id = %project,
-                    user_id = %user,
-                    error = %err,
-                    "failed to seed default notification settings after team member upsert"
-                );
-            }
+        if member.has_accepted_invitation && was_accepted.flatten() != Some(true) {
+            let memberships = [id];
+            let set_up = accepted_invitations_on(&mut write, project, user, &memberships);
+            set_up.await.map_err(failed)?;
         }
-        Ok(())
+        write.commit().await.map_err(failed)
     }
 
     async fn delete_team_member(&self, id: &str) -> Result<bool, DomainError> {

@@ -50,7 +50,6 @@ pub(super) use crate::saas_analytics::{
 };
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
 pub(super) use ou_auth::message_limits::{InvitationPermit, MessageLimits};
 pub(super) use ou_auth::passkeys::ChallengeStore;
 pub(super) use ou_billing::{

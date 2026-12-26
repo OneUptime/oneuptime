@@ -6,7 +6,8 @@ use super::invitation_emails::{
 use super::invited_name::name_unclaimed_account;
 use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
 use super::*;
-use ou_auth::joined_and_left::{joins_with, tell_who_left, Leaver, MemberJoined};
+use crate::set_up_with_record::MembershipSetUp;
+use ou_auth::joined_and_left::{tell_who_left, Leaver};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_model_hooks::state_changes::in_background;
 
@@ -22,8 +23,9 @@ pub(crate) const SCIM_FEATURE: &str = "scim";
 ///   in the project; otherwise forces `hasAcceptedInvitation = false` for non-root
 ///   / non-master-admin callers.
 /// - Refreshes cached user permissions via [`PermissionRefreshRelay`] on create,
-///   update, and delete, and seeds all 55 default `UserNotificationSetting` rows
-///   when a membership is created already accepted or transitions to accepted (#14336).
+///   update, and delete.
+/// - Sets whoever becomes a member of the project up to be paged, in the transaction
+///   that writes the membership ([`MembershipSetUp`]).
 #[derive(Clone, Default)]
 pub struct TeamMemberHooks {
     pub(super) billing_enabled: Option<bool>,
@@ -572,6 +574,7 @@ impl ModelHooks for TeamMemberHooks {
                 .insert("inviteeEmail".to_string(), Value::String(address)),
             None => create_by.data.remove("inviteeEmail"),
         };
+        create_by.writes.push(Arc::<MembershipSetUp>::default());
 
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -622,31 +625,12 @@ impl ModelHooks for TeamMemberHooks {
         let is_accepted = created.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
 
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
-            let mut accepted_invitations = 0;
             if is_accepted {
-                accepted_invitations =
-                    accept_pending_invitations_in_project(&ctx, project_id, user_id).await;
+                accept_pending_invitations_in_project(&ctx, project_id, user_id).await;
             }
             self.refresh_permissions(user_id, project_id).await;
             if is_accepted {
-                if let Err(err) =
-                    seed_default_notification_settings_via_service(ctx.service, project_id, user_id)
-                        .await
-                {
-                    warn!(
-                        project_id = %project_id,
-                        user_id = %user_id,
-                        error = %err,
-                        "failed to seed default notification settings for accepted team member"
-                    );
-                }
                 open_on_call_time_logs_of_member(&ctx, project_id, user_id).await;
-                // Whoever had only invitations until now was no member: they join the project.
-                let membership = created
-                    .get("_id")
-                    .and_then(ou_db_pg::relation_id::read)
-                    .filter(|_| accepted_invitations == 0);
-                tell_who_joined(&ctx, project_id, user_id, membership.as_deref()).await;
                 // A public note waiting for a step that names the team asks them too.
                 if let Ok(project) = Uuid::parse_str(project_id.trim()) {
                     self.public_note_approver_reconciler
@@ -719,6 +703,15 @@ impl ModelHooks for TeamMemberHooks {
                     Some((row_id, project_id, user_id, was_accepted))
                 })
                 .collect();
+            if became_accepted {
+                let accepted = rows.iter().filter(|(.., was_accepted)| !was_accepted);
+                let invitations = accepted
+                    .filter_map(|(id, ..)| Uuid::parse_str(id.trim()).ok())
+                    .collect();
+                update_by
+                    .writes
+                    .push(Arc::new(MembershipSetUp { invitations }));
+            }
             if !rows.is_empty() {
                 return Ok(OnUpdate::with_carry_forward(
                     update_by,
@@ -769,27 +762,12 @@ impl ModelHooks for TeamMemberHooks {
             if !seen.insert(key) {
                 continue;
             }
-            let joins = carry.joins_project(&ctx, project_id, user_id).await;
             if carry.became_accepted {
                 accept_pending_invitations_in_project(&ctx, project_id, user_id).await;
             }
             self.refresh_permissions(user_id, project_id).await;
             if carry.became_accepted {
-                if let Err(err) =
-                    seed_default_notification_settings_via_service(ctx.service, project_id, user_id)
-                        .await
-                {
-                    warn!(
-                        project_id = %project_id,
-                        user_id = %user_id,
-                        error = %err,
-                        "failed to seed default notification settings on invitation acceptance"
-                    );
-                }
                 open_on_call_time_logs_of_member(&ctx, project_id, user_id).await;
-            }
-            if joins {
-                tell_who_joined(&ctx, project_id, user_id, None).await;
             }
         }
         // The notes waiting for a step that names one of these teams ask who is in it now.
@@ -1016,55 +994,6 @@ pub(super) async fn check_acceptance_change(
     Ok(())
 }
 
-impl TeamMemberUpdateCarry {
-    /// Whether `user_id` joins `project_id` with the invitations this update accepts. Asked before
-    /// the others they have there are accepted too.
-    async fn joins_project(&self, ctx: &HookContext<'_>, project_id: &str, user_id: &str) -> bool {
-        let (true, Some(pool), Ok(project), Ok(user)) = (
-            self.became_accepted,
-            ctx.service.primary_pool(),
-            Uuid::parse_str(project_id.trim()),
-            Uuid::parse_str(user_id.trim()),
-        ) else {
-            return false;
-        };
-        let accepted: Vec<Uuid> = self
-            .rows
-            .iter()
-            .filter(|(_, of_project, of_user, was_accepted)| {
-                !was_accepted
-                    && of_project.eq_ignore_ascii_case(project_id)
-                    && of_user.eq_ignore_ascii_case(user_id)
-            })
-            .filter_map(|(id, ..)| Uuid::parse_str(id.trim()).ok())
-            .collect();
-        joins_with(pool, project, user, &accepted).await
-    }
-}
-
-/// Tells somebody who is a member now, through the settings they have by now, which on-call
-/// policies page them from now on. `membership` is the one of a team that they were given without
-/// an invitation.
-async fn tell_who_joined(
-    ctx: &HookContext<'_>,
-    project_id: &str,
-    user_id: &str,
-    membership: Option<&str>,
-) {
-    if let (Some(pool), Ok(project_id), Ok(user_id)) = (
-        ctx.service.primary_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(user_id.trim()),
-    ) {
-        let joined = MemberJoined {
-            project_id,
-            user_id,
-            membership_id: membership.and_then(|id| Uuid::parse_str(id.trim()).ok()),
-        };
-        joined.queue(pool).await;
-    }
-}
-
 /// Who left which teams of each project, of the memberships a delete `removed`: an invitation
 /// that was taken back paged nobody.
 fn leavers_of_teams(removed: &[DeletedTeamMemberSnapshot]) -> BTreeMap<Uuid, Vec<Leaver>> {
@@ -1091,12 +1020,12 @@ fn leavers_of_teams(removed: &[DeletedTeamMemberSnapshot]) -> BTreeMap<Uuid, Vec
 }
 
 /// Accepts every remaining pending `TeamMember` invitation for `(user_id, project_id)`
-/// (`TeamMemberService.acceptPendingInvitationsInProject`): how many. Best effort: logs on error.
+/// (`TeamMemberService.acceptPendingInvitationsInProject`). Best effort: logs on error.
 async fn accept_pending_invitations_in_project(
     ctx: &HookContext<'_>,
     project_id: &str,
     user_id: &str,
-) -> u64 {
+) {
     let mut query = Map::new();
     query.insert(
         "projectId".to_string(),
@@ -1114,17 +1043,13 @@ async fn accept_pending_invitations_in_project(
 
     let mut update_by = UpdateBy::new(query, data, InteractionProps::root_no_hooks());
     update_by.limit = ou_wire::LIMIT_PER_PROJECT;
-    match ctx.service.update_by(ctx.table, update_by).await {
-        Ok(accepted) => accepted,
-        Err(err) => {
-            warn!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "failed to accept sibling pending TeamMember invitations in project"
-            );
-            0
-        }
+    if let Err(err) = ctx.service.update_by(ctx.table, update_by).await {
+        warn!(
+            project_id = %project_id,
+            user_id = %user_id,
+            error = %err,
+            "failed to accept sibling pending TeamMember invitations in project"
+        );
     }
 }
 

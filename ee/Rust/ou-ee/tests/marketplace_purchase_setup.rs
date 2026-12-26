@@ -38,6 +38,7 @@ use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use logged::Logged;
 use new_project::{unlike_one_made_in_the_dashboard, Hearers};
+use ou_auth::member_set_up::SET_UP_JOB;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -490,6 +491,16 @@ impl World {
                       WHERE "payload"->>'jobName' = $1 ORDER BY "id""#;
         let jobs = sqlx::query_scalar(jobs).bind(END_SUBSCRIPTIONS_JOB);
         Ok(jobs.fetch_all(&self.pool).await?)
+    }
+
+    /// The jobs that wait to give the buyer what a member of `project` starts with.
+    async fn waiting_set_ups(&self, project: &str) -> TestResult<i64> {
+        let jobs = r#"SELECT COUNT(*) FROM "ou_jobs"
+                      WHERE "payload"->>'jobName' = $1 AND "payload"->'data'->>'projectId' = $2
+                        AND "payload"->'data'->>'userId' = $3"#;
+        let jobs = sqlx::query_scalar(jobs).bind(SET_UP_JOB).bind(project);
+        let jobs = jobs.bind(self.buyer_id.to_string());
+        Ok(jobs.fetch_one(&self.pool).await?)
     }
 }
 
@@ -954,6 +965,8 @@ async fn a_project_bought_starts_as_one_made_in_the_dashboard() -> TestResult {
     let (records, pool) = (&world.records, &world.pool);
     let unlike = unlike_one_made_in_the_dashboard(records, pool, project, &of_the_purchase);
     assert_eq!(unlike.await?, Vec::<String>::new());
+    // They can be paged in it, and the job that would have seen to that is off the queue.
+    assert_eq!(world.waiting_set_ups(bought).await?, 0);
     let kept: (i32, Option<String>) = sqlx::query_as(
         r#"SELECT "incidentRetentionInDays", "utmCampaign" FROM "Project" WHERE _id = $1"#,
     )
@@ -997,14 +1010,14 @@ async fn a_project_bought_stands_when_what_follows_its_purchase_fails() -> TestR
     let (status, answer) = world.complete(claim, choice).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let bought = answer["projectId"].as_str().ok_or("a project")?;
-    for failed in [
-        "its default records were not made",
-        "its owner's notifications were not set up",
-        "nobody was told of it",
-    ] {
+    for failed in ["its default records were not made", "nobody was told of it"] {
         let line = format!("Project {bought} was bought on a marketplace, and {failed}: ");
         assert_eq!(logged.with(&line).len(), 1, "{:?}", logged.with(""));
     }
+    // The owner is set up to be paged by the job that was saved with their membership (#18856).
+    let line = "What the maker of a new project starts with could not be written; a job does it.";
+    assert_eq!(logged.with(line).len(), 1, "{:?}", logged.with(""));
+    assert_eq!(world.waiting_set_ups(bought).await?, 1);
     assert!(world.fakes.hearers.slack.seen().is_empty());
     let has: (i64, i64) = sqlx::query_as(
         r#"SELECT (SELECT COUNT(*) FROM "MonitorStatus" WHERE "projectId" = $1),
