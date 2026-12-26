@@ -6,7 +6,8 @@
 //! does not use; an address typed in a feed is held to what the server may reach; a feed takes
 //! an API token or a user name and password, never both; its source is fixed once it is made;
 //! and a feed pointed at another collection, list, connection or Local API, or a CrowdSec feed
-//! given another bouncer's key, starts reading again from the start of its new source.
+//! given another bouncer's key, starts reading again from the start of its new source. So does a
+//! feed whose **Minimum Confidence** or **Confidence** changes, for what it has read already.
 
 use super::common::{id_of, select, text_of};
 use super::egress::Egress;
@@ -53,6 +54,15 @@ impl Source {
             Self::List => "list",
             Self::GoogleSecOps => "google-secops",
             Self::CrowdSec => "crowdsec",
+        }
+    }
+
+    /// The field with the confidence that decides what a feed of this source keeps, or that each
+    /// of its indicators gets.
+    fn confidence_field(self) -> &'static str {
+        match self {
+            Self::Taxii | Self::GoogleSecOps => "minimumConfidence",
+            Self::List | Self::CrowdSec => "indicatorConfidence",
         }
     }
 
@@ -286,10 +296,10 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// What an update carries to its success: whether it repoints its feeds, and whether it writes a
-/// key.
-struct Repointed {
-    repointed: bool,
+/// What an update carries to its success: the feeds that read their source from the start again,
+/// and whether it writes a key.
+struct StartsAgain {
+    feeds: Vec<Uuid>,
     token_written: bool,
 }
 
@@ -467,13 +477,14 @@ impl ThreatIntelFeedHooks {
 
     /// `validateSourceOnUpdate`: an update is held to the rules of the source of each feed it
     /// writes, the feed as it will be with the update applied - read only when the update names
-    /// a source field. A value sent back as it is stored is no change: neither checked again nor
-    /// a repoint. Whether the update repoints its feeds.
+    /// a source field or a confidence. A value sent back as it is stored is no change: neither
+    /// checked again nor a repoint. The feeds that the update repoints, and those whose source
+    /// is read by another confidence with it.
     async fn validate_source_on_update(
         &self,
         ctx: &HookContext<'_>,
         update_by: &mut UpdateBy,
-    ) -> Result<bool, DbError> {
+    ) -> Result<Vec<Uuid>, DbError> {
         let mut data = update_by.data.clone();
         match written_connection_id(&update_by.data) {
             Some(id) => {
@@ -489,8 +500,10 @@ impl ThreatIntelFeedHooks {
                 .get("pollIntervalInMinutes")
                 .and_then(Value::as_f64)
                 .is_some_and(|minutes| minutes < LIST_MIN_POLL_INTERVAL_MINUTES);
-        if !names_source {
-            return Ok(false);
+        let names_confidence =
+            data.contains_key("minimumConfidence") || data.contains_key("indicatorConfidence");
+        if !names_source && !names_confidence {
+            return Ok(Vec::new());
         }
         let named_source = match data.get("feedType") {
             Some(value) => Some(read_source(Some(value))?),
@@ -511,15 +524,21 @@ impl ThreatIntelFeedHooks {
                     "listUrl",
                     "pollIntervalInMinutes",
                     "securityEventConnectionId",
+                    "minimumConfidence",
+                    "indicatorConfidence",
                 ]),
             )
             .await?;
-        let mut repointed = false;
+        let mut start_again = Vec::new();
         for feed in &feeds {
             let source = Source::read(feed.get("feedType"));
             if named_source.is_some_and(|named| named != source) {
                 return Err(bad_data(SOURCE_FIXED));
             }
+            let confidence = source.confidence_field();
+            let mut starts_again = data.get(confidence).is_some_and(|sent| {
+                whole_number(sent) != feed.get(confidence).and_then(whole_number)
+            });
             let stored: PgRow = STORED_FIELDS
                 .iter()
                 .map(|key| {
@@ -539,8 +558,12 @@ impl ThreatIntelFeedHooks {
                 }
                 written.insert(key.to_string(), value.clone());
             }
-            if ADDRESS_FIELDS.iter().any(|key| written.contains_key(*key)) {
-                repointed = true;
+            starts_again |= ADDRESS_FIELDS.iter().any(|key| written.contains_key(*key));
+            if starts_again {
+                start_again.extend(id_of(feed, "_id").and_then(|id| Uuid::parse_str(&id).ok()));
+            }
+            if !names_source {
+                continue;
             }
             let mut will_be = stored.clone();
             will_be.extend(written.clone());
@@ -555,7 +578,7 @@ impl ThreatIntelFeedHooks {
             )
             .await?;
         }
-        Ok(repointed)
+        Ok(start_again)
     }
 
     /// `validateCredentialExclusivity`: a feed takes a token or a user name and password, never
@@ -668,15 +691,16 @@ impl ModelHooks for ThreatIntelFeedHooks {
             .await?;
         // Repointing a feed invalidates its poll position: the cursor and page token are a place
         // in one collection, list or connection's timeline, so they are reset once the update is
-        // saved (they are OneUptime's to write).
-        let repointed = self.validate_source_on_update(&ctx, &mut update_by).await?;
+        // saved (they are OneUptime's to write). So they are for a feed given another confidence:
+        // what it has read already is read again.
+        let feeds = self.validate_source_on_update(&ctx, &mut update_by).await?;
         // A new key is another bouncer of a CrowdSec feed's Local API, at another place in its
         // decision stream.
         let token_written = !matches!(update_by.data.get("apiToken"), None | Some(Value::Null));
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(Repointed {
-                repointed,
+            CarryForward::new(StartsAgain {
+                feeds,
                 token_written,
             }),
         ))
@@ -688,15 +712,20 @@ impl ModelHooks for ThreatIntelFeedHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(carried) = on_update.carry_forward.take::<Repointed>() else {
+        let Some(carried) = on_update.carry_forward.take::<StartsAgain>() else {
             return Ok(());
         };
-        let repointed: Vec<Uuid> = if carried.repointed {
-            updated_ids.to_vec()
-        } else if carried.token_written && !updated_ids.is_empty() {
+        let mut start_again: Vec<Uuid> = updated_ids
+            .iter()
+            .copied()
+            .filter(|id| carried.feeds.contains(id))
+            .collect();
+        if carried.token_written {
             // The feeds a new key repoints: CrowdSec's, whose key is a bouncer.
-            let mut crowdsec = Vec::new();
             for id in updated_ids {
+                if start_again.contains(id) {
+                    continue;
+                }
                 let feed = ctx
                     .service
                     .find_one_by_id(
@@ -707,15 +736,13 @@ impl ModelHooks for ThreatIntelFeedHooks {
                     )
                     .await?;
                 if feed.is_some_and(|feed| Source::read(feed.get("feedType")) == Source::CrowdSec) {
-                    crowdsec.push(*id);
+                    start_again.push(*id);
                 }
             }
-            crowdsec
-        } else {
-            Vec::new()
-        };
-        for id in repointed {
-            // Names no source field and no key: its own update repoints nothing.
+        }
+        for id in start_again {
+            // Names no source field, no confidence and no key: its own update starts nothing
+            // again.
             ctx.service
                 .update_one_by_id(
                     ctx.table,

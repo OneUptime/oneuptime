@@ -87,7 +87,7 @@ Cada consulta pide los objetos añadidos desde la anterior, mediante el cursor `
 
 Las consultas se identifican con el user agent `OneUptime/<version> (+https://oneuptime.com)`. Si el firewall del proveedor responde `403`, pídele que lo permita: muchos firewalls bloquean las peticiones que parecen un script sin nombre.
 
-Un feed desactivado no se consulta ni se coteja. Los indicadores que ya tiene siguen marcando eventos nuevos hasta que caducan.
+Un feed desactivado no se consulta ni se coteja. Los indicadores que ya tiene siguen marcando eventos nuevos hasta que caducan. Al eliminar un feed, sus indicadores también dejan de coincidir.
 
 ### Cómo se lee una lista
 
@@ -154,6 +154,7 @@ Un indicador puede nombrar un rango de direcciones IPv4 o IPv6: el `198.51.100.0
 
 - Un indicador coincide desde su `valid_from` hasta su `valid_until`. Sin `valid_until`, sigue activo 365 días desde `valid_from`, y volver a consultarlo no lo alarga.
 - Un indicador revocado, o uno actualizado con un `valid_until` en el pasado, deja de coincidir en cuanto se consulta la actualización. Lo mismo un valor que el proveedor quita de un patrón actualizado.
+- Al cambiar la **Confianza mínima** o la **Confianza** de un feed, este vuelve a leer su fuente desde el principio, y el nuevo valor se aplica a todos sus indicadores. Los que quedan por debajo del nuevo mínimo dejan de coincidir.
 - Los valores se guardan en minúsculas y se cotejan sin importar sus mayúsculas.
 
 La tabla **Indicadores** lista los indicadores tal como están guardados, con un **Estado** de **Activo**, **Caducado** o **Revocado**. Un indicador consultado de nuevo puede aparecer dos veces durante un tiempo, y una fila caducada o revocada sigue en la lista hasta que la limpieza del almacenamiento la elimina, hasta un mes aproximadamente después de caducar. El cotejo siempre comprueba la validez y la revocación, así que una fila así nunca coincide.

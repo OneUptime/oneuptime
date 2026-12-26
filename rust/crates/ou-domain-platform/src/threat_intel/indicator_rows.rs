@@ -218,7 +218,8 @@ pub struct StoredVersion {
 }
 
 /// `findLatestVersionsByStixIds`: the latest stored version of every identity of these STIX
-/// objects in one feed - revoked or not, active or not.
+/// objects in one feed - revoked or not, active or not. Read from the primary: what is written
+/// next follows them.
 ///
 /// # Errors
 ///
@@ -251,6 +252,7 @@ pub async fn latest_versions_by_stix_ids(
     statement.push_text_in_list(stix_ids, true);
     statement.push_sql(" GROUP BY stixId, indicatorValue");
     let rows = ch
+        .reading_from_primary()
         .query_statement_json_values(&statement, &settings())
         .await
         .map_err(|error| format!("The feed's stored indicators could not be read: {error}"))?;

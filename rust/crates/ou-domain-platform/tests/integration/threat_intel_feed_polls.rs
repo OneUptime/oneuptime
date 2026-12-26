@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Looks every host up as one public address, as the feed form's save checks it.
 #[derive(Debug)]
@@ -44,7 +44,7 @@ impl HostResolver for Public {
     }
 }
 
-fn service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+pub(super) fn service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     hooks.register(
         "ThreatIntelFeed",
@@ -63,7 +63,7 @@ fn service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     )))
 }
 
-fn polls(
+pub(super) fn polls(
     pool: &PgPool,
     service: &Arc<PgService>,
     ch: &ClickHouseClient,
@@ -78,7 +78,7 @@ fn polls(
     ThreatIntelPolls::new(deps).with_transport(api.clone())
 }
 
-async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
+pub(super) async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
@@ -92,7 +92,11 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
 }
 
 /// A feed saved as the feed form saves it.
-async fn create_feed(service: &PgService, project: Uuid, fields: Value) -> TestResult<Uuid> {
+pub(super) async fn create_feed(
+    service: &PgService,
+    project: Uuid,
+    fields: Value,
+) -> TestResult<Uuid> {
     let mut data: Map<String, Value> = fields.as_object().cloned().unwrap_or_default();
     data.insert("projectId".to_string(), json!(project.to_string()));
     let created = service
@@ -113,7 +117,7 @@ async fn create_feed(service: &PgService, project: Uuid, fields: Value) -> TestR
 }
 
 /// What the feed's page says of its polls.
-async fn feed_of(pool: &PgPool, feed: Uuid) -> TestResult<sqlx::postgres::PgRow> {
+pub(super) async fn feed_of(pool: &PgPool, feed: Uuid) -> TestResult<sqlx::postgres::PgRow> {
     Ok(sqlx::query(
         r#"SELECT "lastPolledAt", "lastError", "lastPollSummary", "cursor", "nextPageToken"
            FROM "ThreatIntelFeed" WHERE "_id" = $1"#,
@@ -124,7 +128,7 @@ async fn feed_of(pool: &PgPool, feed: Uuid) -> TestResult<sqlx::postgres::PgRow>
 }
 
 /// Makes the feed due again.
-async fn make_due(pool: &PgPool, feed: Uuid) -> TestResult {
+pub(super) async fn make_due(pool: &PgPool, feed: Uuid) -> TestResult {
     sqlx::query(r#"UPDATE "ThreatIntelFeed" SET "lastPolledAt" = NOW() - INTERVAL '1 day' WHERE "_id" = $1"#)
         .bind(feed)
         .execute(pool)
@@ -133,7 +137,7 @@ async fn make_due(pool: &PgPool, feed: Uuid) -> TestResult {
 }
 
 /// Each identity of the feed at its latest version: (STIX id, value) -> (type, revoked).
-async fn identities(
+pub(super) async fn identities(
     ch: &ClickHouseClient,
     feed: Uuid,
 ) -> TestResult<BTreeMap<(String, String), (String, bool)>> {
@@ -162,7 +166,7 @@ async fn identities(
         .collect())
 }
 
-fn answer(status: u16, body: &str, headers: &[(&str, &str)]) -> Answer {
+pub(super) fn answer(status: u16, body: &str, headers: &[(&str, &str)]) -> Answer {
     Answer::new(
         status,
         body,
@@ -173,7 +177,7 @@ fn answer(status: u16, body: &str, headers: &[(&str, &str)]) -> Answer {
     )
 }
 
-fn indicator(id: &str, pattern: &str, extra: Value) -> Value {
+pub(super) fn indicator(id: &str, pattern: &str, extra: Value) -> Value {
     let mut object = json!({
         "type": "indicator",
         "id": id,
@@ -512,7 +516,7 @@ async fn a_poll_that_fails_says_why_on_the_feed() -> TestResult {
     Ok(())
 }
 
-fn google_service_account_json() -> TestResult<String> {
+pub(super) fn google_service_account_json() -> TestResult<String> {
     let pair = RsaKeyPair::generate(KeySize::Rsa2048)?;
     let der: Pkcs8V1Der<'_> = pair.as_der()?;
     let pem = format!(
@@ -528,7 +532,7 @@ fn google_service_account_json() -> TestResult<String> {
     .to_string())
 }
 
-async fn create_connection(
+pub(super) async fn create_connection(
     service: &PgService,
     project: Uuid,
     provider: &str,

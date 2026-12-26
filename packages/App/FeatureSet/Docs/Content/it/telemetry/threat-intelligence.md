@@ -87,7 +87,7 @@ Ogni interrogazione chiede gli oggetti aggiunti dalla precedente, tramite il cur
 
 Le interrogazioni si identificano con lo user agent `OneUptime/<version> (+https://oneuptime.com)`. Se il firewall del fornitore risponde `403`, chiedigli di consentirlo: molti firewall bloccano le richieste che sembrano uno script senza nome.
 
-Un feed disattivato non viene né interrogato né confrontato. Gli indicatori che ha già continuano a marcare i nuovi eventi finché non scadono.
+Un feed disattivato non viene né interrogato né confrontato. Gli indicatori che ha già continuano a marcare i nuovi eventi finché non scadono. Quando un feed viene eliminato, anche i suoi indicatori smettono di corrispondere.
 
 ### Come viene letto un elenco
 
@@ -154,6 +154,7 @@ Un indicatore può indicare un intervallo di indirizzi IPv4 o IPv6: il `198.51.1
 
 - Un indicatore corrisponde dal suo `valid_from` al suo `valid_until`. Senza `valid_until`, resta attivo 365 giorni da `valid_from`, e interrogarlo di nuovo non lo prolunga.
 - Un indicatore revocato, o aggiornato con un `valid_until` nel passato, smette di corrispondere appena l'aggiornamento viene interrogato. Lo stesso vale per un valore che il fornitore toglie da un pattern aggiornato.
+- Quando la **Confidenza minima** o la **Confidenza** di un feed cambia, il feed rilegge la sua fonte dall'inizio, e il nuovo valore vale per tutti i suoi indicatori. Quelli sotto il nuovo minimo smettono di corrispondere.
 - I valori vengono salvati in minuscolo e confrontati senza badare a maiuscole e minuscole.
 
 La tabella **Indicatori** elenca gli indicatori come sono salvati, con uno **Stato** **Attivo**, **Scaduto** o **Revocato**. Un indicatore interrogato di nuovo può comparire due volte per un po', e una riga scaduta o revocata resta in elenco finché la pulizia dello spazio di archiviazione non la rimuove, fino a circa un mese dopo la scadenza. Il confronto controlla sempre validità e revoca, quindi una riga così non corrisponde mai.

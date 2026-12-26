@@ -145,6 +145,7 @@ mod teams_app_package;
 mod teams_connect;
 mod threat_intel_feed_hooks;
 mod threat_intel_feed_polls;
+mod threat_intel_let_go;
 mod threat_intel_matches;
 mod threat_intel_stamps;
 mod tool_import_one_rotation_pg;
