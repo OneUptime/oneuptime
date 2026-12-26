@@ -6,10 +6,9 @@
 
 use async_trait::async_trait;
 use ou_http_kit::BodyBudget;
-use ou_sandbox::js::DEADLINE_GRACE_MS;
 use ou_sandbox::{
     HttpBridge, HttpBridgeAnswer, HttpBridgeRequest, HttpBridgeResponse, SandboxError,
-    SandboxOptions, SandboxResult, SandboxRunner, DEFAULT_SCRIPT_TIMEOUT_MS,
+    SandboxOptions, SandboxResult, SandboxRunner, DEADLINE_GRACE_MS, DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};

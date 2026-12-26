@@ -107,7 +107,7 @@ impl Waiting {
 
     /// Wakes the call `id` after `delay`.
     pub(super) fn sleep(&mut self, id: i32, delay: Duration) -> Result<(), SandboxError> {
-        let timer = self.host.timers.register(delay)?;
+        let timer = self.host.timers.register()?;
         let until = Instant::now() + delay.max(SHORTEST_SLEEP);
         self.sleeps.push(Sleep { id, timer, until });
         Ok(())

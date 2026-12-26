@@ -171,6 +171,16 @@ const LISTED: &[(&str, usize, &str)] = &[
         "a pattern of the website's own templates",
     ),
     (
+        "rust/crates/ou-js-regexp/src/automaton.rs",
+        1,
+        "a JavaScript regular expression, read as one: what linear_regexp runs",
+    ),
+    (
+        "rust/crates/ou-js-regexp/src/walk.rs",
+        1,
+        "the same expression, walked through a long text",
+    ),
+    (
         "rust/crates/ou-log-redaction/src/text.rs",
         1,
         "the file's own patterns",
@@ -214,16 +224,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "rust/crates/ou-runbook/src/governance.rs",
         3,
         "the file's own patterns",
-    ),
-    (
-        "rust/crates/ou-sandbox/src/js/regexp_automaton.rs",
-        1,
-        "a JavaScript regular expression, read as one: what linear_regexp runs",
-    ),
-    (
-        "rust/crates/ou-sandbox/src/js/regexp_walk.rs",
-        1,
-        "the same expression, walked through a long text",
     ),
     (
         "rust/crates/ou-security/src/connector_normalizers/crowdsec_scenarios.rs",

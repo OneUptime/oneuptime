@@ -1,7 +1,6 @@
 //! Bounded zero-unsafe JavaScript execution sandbox (`ou-sandbox`) implementing
-//! ADR-004, `VMRunner.ts`, and `VMHttpBridge.ts` parity bounds with a pluggable
-//! `ScriptEngineDriver` interface (supporting both the built-in bounded zero-unsafe
-//! ECMAScript interpreter and future QuickJS-in-WASM drivers).
+//! ADR-004, `VMRunner.ts`, and `VMHttpBridge.ts` parity bounds. The scripts run in QuickJS,
+//! compiled to WebAssembly (`ou-js-engine`), behind the `ScriptEngineDriver` interface.
 
 pub mod crypto_host;
 pub mod error;
@@ -19,8 +18,8 @@ pub use crypto_host::{
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{
     CapturedMetric, FuelTracker, HostRuntime, LogBuffer, MemoryTracker, TimerManager,
-    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_CHARACTERS,
-    MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
+    DEADLINE_GRACE_MS, MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES,
+    MAX_LOG_CHARACTERS, MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, AgentTlsOptions, BodyFailure,
@@ -29,7 +28,6 @@ pub use http_bridge::{
     TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
     MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
-pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
 use async_trait::async_trait;
 use ou_config::js_json::{JsObject, JsValue};
