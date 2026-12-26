@@ -7,6 +7,9 @@
 use super::kinds::{exposure_check_of, ExposureCheck};
 use serde_json::{Map, Value};
 
+/// The fact that lists a database's own manual snapshots, by id.
+pub const SNAPSHOT_IDS_FACT: &str = "snapshotIds";
+
 /// A fact of a store's posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
