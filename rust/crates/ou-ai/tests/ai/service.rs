@@ -1366,7 +1366,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
         ),
         (
             "model \"gpt-9\" not found, try pulling it first",
-            "OpenAI API error: model gpt-9 not found, try pulling it first",
+            "OpenAI API error: model gpt-9 not found, try pulling it first (HTTP 401 Unauthorized)",
         ),
         ("The model `another` does not exist", answered_401.as_str()),
     ] {
@@ -1392,7 +1392,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             provider_message: "Access denied due to invalid subscription key.".to_string(),
             hint: Some("Azure did not accept the API key.".to_string()),
         })),
-        "Azure OpenAI API error: Azure did not accept the API key. Access denied due to invalid subscription key."
+        "Azure OpenAI API error: Azure did not accept the API key. Access denied due to invalid subscription key. (HTTP 401 Unauthorized)"
     );
     assert_eq!(
         format(CallFailure::Llm(LlmError::ProviderHttp {
@@ -1402,7 +1402,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             provider_message: "<html>".to_string(),
             hint: Some("Azure did not accept the API key.".to_string()),
         })),
-        "Azure OpenAI API error: Azure did not accept the API key."
+        "Azure OpenAI API error: Azure did not accept the API key. (HTTP 401 Unauthorized)"
     );
 
     // OneUptime's own static errors, whole.

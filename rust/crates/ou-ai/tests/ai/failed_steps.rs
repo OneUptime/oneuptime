@@ -98,13 +98,15 @@ async fn a_failed_step_and_its_ai_log_say_what_the_provider_answered() -> TestRe
         json!({ "error": { "message": message, "type": "requests", "code": null } }).to_string()
     };
     for (answer, said) in [
+        // Words that do not tell what kind of failure it is: by the status behind them a run is
+        // tried again for as long as an outage may last.
         (
             Some((429, says("slow down"))),
-            "OpenAICompatible API error: slow down",
+            "OpenAICompatible API error: slow down (HTTP 429 Too Many Requests)",
         ),
         (
             Some((500, says("model is on fire"))),
-            "OpenAICompatible API error: model is on fire",
+            "OpenAICompatible API error: model is on fire (HTTP 500 Internal Server Error)",
         ),
         (
             Some((401, says(&format!("Incorrect API key provided: {key}.")))),
