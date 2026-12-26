@@ -97,6 +97,8 @@ Ten minutes without a fetch, and the chip says the firewall has not fetched the 
 
 A block that expires or is lifted is gone from the next fetch, and its chip waits for a firewall to fetch the list without it. When OneUptime cannot read which addresses are protected, the feed answers `503 Service Unavailable` with `Retry-After: 60` rather than a list that might hold one, and the firewall keeps the list it has.
 
+A feed serves at most 20,000 addresses and ranges. When more are blocked, it serves those that a person blocked first, then the newest, and its chip in **Enforced At** says that it is full on each block it has no room for.
+
 ## When a firewall stops reading
 
 OneUptime learns how often each feed is fetched. When a feed has not been fetched for three times its usual interval, and at least ten minutes, its status says **Stopped reading**, the **Blocklist** names it above its list, and the Project Owners get one email: "Your firewall stopped reading the blocklist feed _feed name_". Until a firewall has fetched a feed twice, OneUptime expects a fetch every five minutes, every hour from OPNsense and every day from pfSense.

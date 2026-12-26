@@ -1015,19 +1015,45 @@ async fn a_feed_says_a_blocks_case_and_until_when_and_lists_each_address_once_in
             .await?;
     assert_eq!(counts, [Some(3)]);
 
-    // 20,001 blocks made the day before: a feed holds the 20,000 oldest.
+    // A feed holds 20,000 addresses, first those a person blocked, however long ago, then the
+    // newest. A feed of one family keeps its places for that family.
     sqlx::query(
-        r#"INSERT INTO "SecurityBlock" ("version", "projectId", "indicatorType", "value", "createdAt")
-           SELECT 1, $1, 'IpAddress', host('1.0.0.0'::inet + n), now() - interval '1 day' + n * interval '1 second'
-           FROM generate_series(1, 20001) AS n"#,
+        r#"UPDATE "SecurityBlock" SET
+               "createdAt" = now() - interval '1 year',
+               "source" = CASE "indicatorType" || "value"
+                   WHEN 'IpAddress2001:db8:beef::1' THEN 'Playbook' ELSE 'Person' END"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" (
+               "version", "projectId", "indicatorType", "value", "source", "createdAt"
+           )
+           SELECT 1, $1, 'IpAddress', host('1.0.0.0'::inet + n), 'AutomaticResponse',
+                  now() - interval '1 day' + n * interval '1 second'
+           FROM generate_series(1, 20000) AS n"#,
     )
     .bind(project)
     .execute(&pool)
     .await?;
-    let feed = store.get_blocklist_feed(&feed_id).await?.ok_or("no feed")?;
-    assert_eq!(feed.entries.len(), 20_000);
-    let ends = [feed.entries.first(), feed.entries.last()]
-        .map(|entry| entry.map(|entry| entry.address.as_str()));
-    assert_eq!(ends, [Some("1.0.0.1"), Some("1.0.78.32")]);
+    for (family, count, ends) in [
+        ("Both", 20_000, ["1.0.0.3", "203.0.113.7"]),
+        ("IPv6", 1, ["2001:db8:beef::1", "2001:db8:beef::1"]),
+    ] {
+        sqlx::query(r#"UPDATE "SecurityBlocklistFeed" SET "family" = $1"#)
+            .bind(family)
+            .execute(&pool)
+            .await?;
+        let feed = store.get_blocklist_feed(&feed_id).await?.ok_or("no feed")?;
+        assert!(feed.entries.is_empty(), "read once a fetch is let in");
+        let feed = store.hold_blocklist_feed_to_protections(feed).await?;
+        let found = [feed.entries.first(), feed.entries.last()]
+            .map(|entry| entry.map(|entry| entry.address.as_str()));
+        assert_eq!(
+            (feed.entries.len(), found),
+            (count, ends.map(Some)),
+            "{family}"
+        );
+    }
     Ok(())
 }

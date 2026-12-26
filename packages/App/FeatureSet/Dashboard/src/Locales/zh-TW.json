@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "{{count}} 個命令中有 {{failed}} 個失敗",
   "{{failed}} of {{count}} failed in the last 7 days": "最近 7 天 {{count}} 次中有 {{failed}} 次失敗",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "其 {{checks}} 項檢查中有 {{failing}} 項在 {{stores}} 上未通過",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}} 已滿：一個來源最多提供 {{entries}} 個位址，先是由人封鎖的位址，然後是最新的位址。",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} and {{count}} other fields can only be set with Edit as JSON.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} and {{count}} other field can only be set with Edit as JSON.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} can only be set with Edit as JSON.",

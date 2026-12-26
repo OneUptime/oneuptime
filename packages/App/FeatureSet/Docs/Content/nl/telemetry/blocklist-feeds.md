@@ -97,6 +97,8 @@ Na tien minuten zonder ophaalactie zegt de chip dat de firewall de feed sindsdie
 
 Een blokkering die verloopt of wordt opgeheven, ontbreekt bij de volgende ophaalactie, en de chip wacht tot een firewall de lijst zonder die blokkering ophaalt. Als OneUptime niet kan lezen welke adressen beschermd zijn, antwoordt de feed met `503 Service Unavailable` en `Retry-After: 60` in plaats van een lijst waar er een in zou kunnen staan, en houdt de firewall de lijst die hij heeft.
 
+Een feed levert maximaal 20.000 adressen en bereiken. Zijn er meer geblokkeerd, dan levert hij eerst die welke iemand zelf heeft geblokkeerd en daarna de nieuwste, en de chip in **Toegepast bij** zegt bij elke blokkering waarvoor geen plaats is dat de feed vol is.
+
 ## Wanneer een firewall stopt met lezen
 
 OneUptime leert hoe vaak elke feed wordt opgehaald. Als een feed drie keer zijn gebruikelijke interval lang niet is opgehaald, en minstens tien minuten, toont de status **Gestopt met uitlezen**, noemt de **Blokkeerlijst** de feed boven de lijst, en krijgen de Projecteigenaars één e-mail: "Your firewall stopped reading the blocklist feed _feednaam_". Tot een firewall een feed twee keer heeft opgehaald, verwacht OneUptime elke vijf minuten een ophaalactie, van OPNsense elk uur en van pfSense elke dag.

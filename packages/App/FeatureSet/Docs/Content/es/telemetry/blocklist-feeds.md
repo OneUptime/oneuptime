@@ -97,6 +97,8 @@ Tras diez minutos sin obtención, el chip indica que el firewall no ha vuelto a 
 
 Un bloqueo que caduca o se levanta desaparece de la siguiente obtención, y su chip espera a que un firewall obtenga la lista sin él. Cuando OneUptime no puede leer qué direcciones están protegidas, el feed responde `503 Service Unavailable` con `Retry-After: 60` en lugar de una lista que podría contener alguna, y el firewall conserva la lista que tiene.
 
+Un feed sirve como máximo 20.000 direcciones y rangos. Cuando hay más bloqueados, sirve primero los que bloqueó una persona y después los más recientes, y su chip en **Aplicado en** indica que está lleno en cada bloqueo para el que no hay sitio.
+
 ## Cuando un firewall deja de leer
 
 OneUptime aprende con qué frecuencia se obtiene cada feed. Cuando un feed lleva sin obtenerse tres veces su intervalo habitual, y al menos diez minutos, su estado indica **Dejó de leer**, la **Lista de bloqueo** lo nombra encima de su lista, y los Propietarios del proyecto reciben un único correo: «Your firewall stopped reading the blocklist feed _nombre del feed_». Hasta que un firewall ha obtenido un feed dos veces, OneUptime espera una obtención cada cinco minutos, cada hora de OPNsense y cada día de pfSense.

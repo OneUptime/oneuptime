@@ -130,8 +130,7 @@ export const SECURITY_AUTOMATIC_RESPONSE_LIMIT_WINDOW_IN_MS: number =
  * hour - none at all is turning the policies off, which their switches
  * say - and at most 500, ten times the default. Blocks last an hour at
  * first and a day for an address that comes back, so 500 an hour stays
- * well inside the 20,000 active blocks one pass of the reconciler keeps at
- * a destination (SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS).
+ * well inside the 20,000 addresses a blocklist feed serves.
  */
 export const SECURITY_AUTOMATIC_RESPONSE_MAX_BLOCKS_PER_HOUR_MIN: number = 1;
 export const SECURITY_AUTOMATIC_RESPONSE_MAX_BLOCKS_PER_HOUR_MAX: number = 500;

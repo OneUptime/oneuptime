@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "{{failed}} av {{count}} kommando mislyktes",
   "{{failed}} of {{count}} failed in the last 7 days": "{{failed}} av {{count}} mislyktes de siste 7 dagene",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "{{failing}} av kravets {{checks}} kontroller feiler på {{stores}}",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}} er full: en feed leverer høyst {{entries}} adresser, først dem en person har blokkert, deretter de nyeste.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} and {{count}} other fields can only be set with Edit as JSON.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} and {{count}} other field can only be set with Edit as JSON.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} can only be set with Edit as JSON.",
