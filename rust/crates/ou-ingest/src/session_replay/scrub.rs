@@ -398,6 +398,82 @@ fn mask_page_text(text: Option<&mut Value>) {
     *text = hidden(text, signs);
 }
 
+/// The attributes whose value is a text that a person can read (`TEXT_LIKE_ATTRIBUTES`).
+const TEXT_ATTRIBUTES: [&str; 9] = [
+    "alt",
+    "title",
+    "placeholder",
+    "label",
+    "aria-label",
+    "aria-description",
+    "aria-valuetext",
+    "aria-placeholder",
+    "aria-roledescription",
+];
+
+/// The elements whose `value` is a text of the page (`VALUE_IS_TEXT_TAGS`).
+const TEXT_VALUE_TAGS: [&str; 3] = ["option", "data", "button"];
+
+/// The elements whose `href` is a link that somebody follows (`LINK_TAGS`).
+const LINK_TAGS: [&str; 2] = ["a", "area"];
+
+/// What the address of a person begins with (`CONTACT_HREF_PATTERN`).
+const CONTACT_SCHEMES: [&str; 5] = ["mailto", "tel", "sms", "callto", "facetime"];
+
+/// Whether the value of a `data-*` attribute is a short code, by which a style sheet tells
+/// elements apart (`SESSION_REPLAY_READABLE_VALUE_PATTERN`).
+fn is_short_code(value: &str) -> bool {
+    value.len() <= 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'-'))
+}
+
+/// Takes out of an address the person that it reaches, and out of a link what no address of a
+/// page is stored with (`maskHref`). Any other address stays whole: it can be that of a style
+/// sheet or an icon, which the page is drawn with.
+fn mask_address(address: &mut String, is_link: bool) {
+    let said = address.trim_start();
+    let scheme = said.split_once(':').map(|(scheme, _)| scheme);
+    let is = |known: &str| scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(known));
+    let contact = CONTACT_SCHEMES.into_iter().find(|known| is(known));
+    let is_page = is_link && (said.starts_with('/') || is("http") || is("https"));
+    if let Some(contact) = contact {
+        *address = format!("{contact}:{REDACTED}");
+    } else if is_page {
+        *address = scrub_replay_url(address);
+    }
+}
+
+/// Hides the texts that stand in the attributes of an element, as the recorder does under "Mask
+/// all text" (`Masking.maskAttributeValue`). What the page is drawn with stays. There is no `tag`
+/// for the attributes that a page changes: a change names its node by the id alone, by which the
+/// node's `value` is hidden.
+fn mask_text_attributes(tag: Option<&str>, attributes: &mut Map<String, Value>) {
+    let is_of = |tags: &[&str]| tag.is_some_and(|tag| tags.contains(&tag));
+    for (name, value) in attributes {
+        let Value::String(text) = value else {
+            continue;
+        };
+        let is = |known: &str| name.eq_ignore_ascii_case(known);
+        let is_data = name
+            .get(..5)
+            .is_some_and(|start| start.eq_ignore_ascii_case("data-"));
+        let is_text = TEXT_ATTRIBUTES.into_iter().any(is)
+            || (is("value") && is_of(&TEXT_VALUE_TAGS))
+            || (is("content") && tag.is_none_or(|tag| tag == "meta"))
+            || (is_data && !is_short_code(text));
+        if is_text {
+            mask_page_text(Some(value));
+        } else if is("srcdoc") {
+            // A document of its own, in whose place the player draws an empty frame.
+            text.clear();
+        } else if is("href") {
+            mask_address(text, is_of(&LINK_TAGS));
+        }
+    }
+}
+
 /// What the server hides of a piece of a recording.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Masking<'a> {
@@ -524,6 +600,10 @@ fn inspect_and_scrub_dom_node(
             }
             _ => {}
         }
+        // After the fields: a placeholder can say that a field holds a secret.
+        if masking.hides_texts {
+            mask_text_attributes(Some(tag.as_str()), attributes);
+        }
     }
 
     if let Some(children) = obj.get_mut("childNodes").and_then(Value::as_array_mut) {
@@ -582,12 +662,16 @@ pub(super) fn scrub_rrweb_events(
                     if let Some(attrs) = data.get_mut("attributes").and_then(Value::as_array_mut) {
                         for entry in attrs {
                             let id = entry.get("id").and_then(Value::as_i64);
+                            let Some(changed) =
+                                entry.get_mut("attributes").and_then(Value::as_object_mut)
+                            else {
+                                continue;
+                            };
                             if form_fields.is_hidden(id, masking.mode) {
-                                if let Some(changed) =
-                                    entry.get_mut("attributes").and_then(Value::as_object_mut)
-                                {
-                                    mask_value_attribute(changed);
-                                }
+                                mask_value_attribute(changed);
+                            }
+                            if masking.hides_texts {
+                                mask_text_attributes(None, changed);
                             }
                         }
                     }
@@ -917,10 +1001,10 @@ mod tests {
     /// option that is chosen.
     #[test]
     fn a_value_that_stands_below_its_field_is_hidden_with_it() {
-        for (mode, text, is_chosen) in [
-            ("MaskSensitiveInputsOnly", "Dear Alice", true),
-            ("MaskInputsOnly", "•••", false),
-            ("MaskAllText", "•••", false),
+        for (mode, text, is_chosen, value) in [
+            ("MaskSensitiveInputsOnly", "Dear Alice", true, "1"),
+            ("MaskInputsOnly", "•••", false, "1"),
+            ("MaskAllText", "•••", false, "••••"),
         ] {
             let page = json!({ "type": 0, "childNodes": [
                 { "type": 2, "id": 2, "tagName": "textarea", "childNodes": [
@@ -937,7 +1021,7 @@ mod tests {
             assert_eq!(fields[0]["childNodes"][0]["textContent"], text, "{mode}");
             let option = &fields[1]["childNodes"][0]["attributes"];
             assert_eq!(option["selected"] == true, is_chosen, "{mode}");
-            assert_eq!(option["value"], "1", "{mode}");
+            assert_eq!(option["value"], value, "{mode}");
         }
     }
 
@@ -1004,5 +1088,127 @@ mod tests {
             let style = &page[1]["childNodes"][0]["textContent"];
             assert_eq!(style, "h1 { color: red }");
         }
+    }
+
+    /// Under "Mask all text" a text is hidden in an attribute as it is on the page: at first, in
+    /// what the page adds and in what it changes. What the page is drawn with stays, and so does
+    /// all of a piece whose recorder hid the texts itself.
+    #[test]
+    fn a_text_is_hidden_in_an_attribute_too() {
+        const WORDS: &str = "Alice Smith, 12 Elm Street";
+        const MASK: &str = "••••••••••••••••";
+        const PAGE: &str = "https://shop.example.com/orders/507f1f77bcf86cd799439011?by=alice";
+        let long_code = "a".repeat(33);
+        let long_mask = HIDDEN_SIGN.to_string().repeat(40);
+        // An element, an attribute and its value; what is stored of it when the page has it or
+        // adds it, and when the page changes it.
+        for (tag, name, value, at_first, changed) in [
+            ("img", "alt", WORDS, MASK, MASK),
+            ("a", "title", WORDS, MASK, MASK),
+            ("input", "placeholder", WORDS, MASK, MASK),
+            ("optgroup", "label", WORDS, MASK, MASK),
+            ("nav", "aria-label", WORDS, MASK, MASK),
+            ("div", "aria-description", WORDS, MASK, MASK),
+            ("progress", "aria-valuetext", WORDS, MASK, MASK),
+            ("div", "aria-placeholder", WORDS, MASK, MASK),
+            ("div", "ARIA-RoleDescription", WORDS, MASK, MASK),
+            ("option", "value", WORDS, MASK, "•••"),
+            ("button", "value", WORDS, MASK, "•••"),
+            ("DATA", "value", WORDS, MASK, "•••"),
+            ("meta", "content", WORDS, MASK, MASK),
+            ("div", "data-customer", WORDS, MASK, MASK),
+            ("div", "Data-Email", "alice@example.com", MASK, MASK),
+            ("div", "data-key", &long_code, &long_mask, &long_mask),
+            ("iframe", "srcdoc", "<p>Alice Smith</p>", "", ""),
+            (
+                "a",
+                "href",
+                "mailto:alice@example.com",
+                "mailto:[redacted]",
+                "mailto:[redacted]",
+            ),
+            (
+                "area",
+                "href",
+                " TEL:+1-555-0100",
+                "tel:[redacted]",
+                "tel:[redacted]",
+            ),
+            (
+                "a",
+                "href",
+                PAGE,
+                "https://shop.example.com/orders/[redacted]",
+                PAGE,
+            ),
+            (
+                "a",
+                "href",
+                "/orders?by=alice",
+                "/orders",
+                "/orders?by=alice",
+            ),
+        ]
+        .into_iter()
+        .chain(
+            [
+                ("img", "src", "/people/alice.png?size=2"),
+                ("img", "srcset", "/a.png 1x, /b.png 2x"),
+                ("video", "poster", "/cover.png?size=2"),
+                ("p", "class", "note is wide"),
+                ("p", "style", "color: red"),
+                ("p", "id", "the first note"),
+                ("div", "data-state", "open"),
+                ("div", "data-part", &long_code[1..]),
+                ("link", "href", "https://shop.example.com/app.css?v=3"),
+                ("use", "href", "/icons.svg#sun"),
+                ("a", "href", "#top"),
+                ("a", "title", " "),
+            ]
+            .map(|(tag, name, value)| (tag, name, value, value, value)),
+        ) {
+            for has_hidden_texts in [false, true] {
+                let element = |id: i64| json!({ "type": 2, "id": id, "tagName": tag, "attributes": { name: value } });
+                let mut events = [
+                    json!({ "type": 2, "data": { "node": { "type": 0, "id": 1, "childNodes": [element(2)] } } }),
+                    json!({ "type": 3, "data": { "source": 0,
+                        "adds": [{ "parentId": 1, "node": element(3) }],
+                        "attributes": [{ "id": 2, "attributes": { name: value } }]
+                    } }),
+                ];
+                let masking = Masking::new("MaskAllText", has_hidden_texts);
+                scrub_rrweb_events(&mut events, masking, &mut ReplayFormFields::default());
+                let change = &events[1]["data"];
+                let stored = [
+                    &events[0]["data"]["node"]["childNodes"][0]["attributes"][name],
+                    &change["adds"][0]["node"]["attributes"][name],
+                    &change["attributes"][0]["attributes"][name],
+                ];
+                // The value of a node that is no field is hidden by its id, whoever recorded it.
+                let expected = match (has_hidden_texts, name) {
+                    (false, _) => [at_first, at_first, changed],
+                    (true, "value") => [value, value, changed],
+                    (true, _) => [value; 3],
+                };
+                assert_eq!(stored, expected, "{tag} {name}: {value} {has_hidden_texts}");
+            }
+        }
+    }
+
+    /// What a field is called can say that it holds a secret. The server knows that also when it
+    /// hides what the field is called.
+    #[test]
+    fn a_secret_field_is_known_by_the_placeholder_that_is_hidden() {
+        let mut fields = ReplayFormFields::default();
+        let mut events = [
+            json!({ "type": 2, "data": { "node": { "type": 2, "id": 2, "tagName": "input",
+            "attributes": { "placeholder": "Your password" } } } }),
+        ];
+        scrub(&mut events, "MaskAllText", &mut fields);
+        assert_eq!(
+            events[0]["data"]["node"]["attributes"]["placeholder"],
+            "••••••••••••••••"
+        );
+        assert!(fields.is_hidden(Some(2), "MaskSensitiveInputsOnly"));
     }
 }
