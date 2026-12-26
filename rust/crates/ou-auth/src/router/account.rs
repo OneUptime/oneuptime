@@ -169,63 +169,9 @@ pub(super) async fn handle_signup(
     // An invitation's registration token proves ownership of the invited mailbox
     // and claims an unclaimed account directly (`Authentication.ts:1052`, #13904),
     // even while public sign-up is turned off.
-    if let Some(reg_token) = registration_token {
-        let existing = state.store.find_user_by_email(&account.email).await?;
-        let consumed = invitation_sso_sign_in::consume_registration_token(
-            state.store.as_ref(),
-            reg_token,
-            &account.email,
-        )
-        .await?;
-        if let Some(read) = existing.filter(|u| consumed && u.password_hash.is_empty()) {
-            let mut unclaimed = read.clone();
-            if unclaimed.is_blocked {
-                return Err(AuthError::BadData(
-                    "This user is blocked. Please contact support.".to_string(),
-                ));
-            }
-            second_step::assert_may_change_local_sign_in(state.store.as_ref(), &unclaimed).await?;
-            let salt = PasswordHash::generate_salt();
-            unclaimed.password_hash =
-                PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
-            unclaimed.password_salt = Some(salt);
-            unclaimed.is_password_generated = false;
-            unclaimed.name = account.name;
-            unclaimed.is_email_verified = true;
-            unclaimed.reset_password_token = None;
-            unclaimed.reset_password_expires_at = None;
-            unclaimed.magic_link_token = None;
-            unclaimed.magic_link_expires_at = None;
-            state.store.update_user(&read, &unclaimed).await?;
-            let saved = unclaimed;
-            if account.profile.has_values() {
-                state
-                    .store
-                    .update_user_signup_profile(&saved.id, &account.profile)
-                    .await?;
-            }
-            state.store.revoke_all_sessions(&saved.id).await?;
-            if let Some(project_id) = invitation_project_id {
-                if let Err(error) = state
-                    .store
-                    .accept_project_invitations_for_user(project_id, &saved.id)
-                    .await
-                {
-                    tracing::error!(
-                        user_id = %saved.id,
-                        %project_id,
-                        %error,
-                        "Failed to accept project invitations for claimed account."
-                    );
-                }
-            }
-            if let Err(error) = state.store.on_email_verified(&saved.id).await {
-                tracing::error!(
-                    user_id = %saved.id,
-                    %error,
-                    "Failed to run email-verified hook for claimed account."
-                );
-            }
+    if let Some(token) = registration_token {
+        let claimed = claim_invited_account(&state, &account, token, invitation_project_id);
+        if let Some(saved) = claimed.await? {
             let device = extract_device_info(&headers, Some(&body));
             return sign_up_answer(&state, &saved, &headers, &meta, device).await;
         }
@@ -244,7 +190,7 @@ pub(super) async fn handle_signup(
     } else if is_first {
         false
     } else {
-        state.store.can_send_email_publicly().await.unwrap_or(false)
+        state.store.can_send_email_publicly().await?
     };
     if is_proved_by_email {
         // Enterprise seat limit: a fact about the server, checked before the
@@ -361,6 +307,77 @@ pub(super) async fn handle_signup(
     }
     let device = extract_device_info(&headers, Some(&body));
     sign_up_answer(&state, &user, &headers, &meta, device).await
+}
+
+/// Sets up the account that `account`'s address was invited to, with the registration `token`
+/// of the invitation's link: the address is confirmed by it, and the invitation accepted.
+/// `None` when that token is no longer the address's, or the account has a password already.
+/// When a part of it fails the account has no password yet, and the link still works.
+async fn claim_invited_account(
+    state: &IdentityAppState,
+    account: &NewAccount,
+    token: &str,
+    invitation_project_id: Option<&str>,
+) -> Result<Option<UserRecord>, AuthError> {
+    let (store, email) = (state.store.as_ref(), &account.email);
+    let found = invitation_sso_sign_in::find_live_registration_token(store, token, email).await?;
+    let Some(live) = found else {
+        return Ok(None);
+    };
+    let existing = store.find_user_by_email(email).await?;
+    let Some(read) = existing.filter(|user| user.password_hash.is_empty()) else {
+        return Ok(None);
+    };
+    if read.is_blocked {
+        return Err(AuthError::BadData(
+            "This user is blocked. Please contact support.".to_string(),
+        ));
+    }
+    second_step::assert_may_change_local_sign_in(store, &read).await?;
+    let salt = PasswordHash::generate_salt();
+    let secret = &state.config.encryption_secret;
+    let claimed = UserRecord {
+        name: account.name.clone(),
+        password_hash: PasswordHash::hash(&account.password, &salt, secret)?,
+        password_salt: Some(salt),
+        is_password_generated: false,
+        is_email_verified: true,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+        ..read.clone()
+    };
+    if account.profile.has_values() {
+        store
+            .update_user_signup_profile(&read.id, &account.profile)
+            .await?;
+    }
+    let is_claimed = store
+        .set_password_and_end_sessions(&read, &claimed, Some(&live.token))
+        .await?;
+    if !is_claimed {
+        return Ok(None);
+    }
+    if let Some(project_id) = invitation_project_id {
+        let accepted = store.accept_project_invitations_for_user(project_id, &claimed.id);
+        if let Err(error) = accepted.await {
+            tracing::error!(
+                user_id = %claimed.id,
+                %project_id,
+                %error,
+                "Failed to accept project invitations for claimed account."
+            );
+        }
+    }
+    if let Err(error) = store.on_email_verified(&claimed.id).await {
+        tracing::error!(
+            user_id = %claimed.id,
+            %error,
+            "Failed to run email-verified hook for claimed account."
+        );
+    }
+    Ok(Some(claimed))
 }
 
 /// What a sign-up made, when it made it; when it made nothing, nothing goes
@@ -1010,10 +1027,12 @@ pub(super) async fn handle_reset_password(
     user.magic_link_token = None;
     user.magic_link_expires_at = None;
     user.is_email_verified = true;
-    state.store.update_user(&read, &user).await?;
+    state
+        .store
+        .set_password_and_end_sessions(&read, &user, None)
+        .await?;
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
-    state.store.revoke_all_sessions(&user.id).await?;
     let _ = state.store.on_email_verified(&user.id).await;
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
     // password was changed, never when an account without one sets its first password.

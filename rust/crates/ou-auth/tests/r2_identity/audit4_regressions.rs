@@ -3,8 +3,8 @@
 //! - `A4-T1-11`: Non-fatal backup-code generation after saving WebAuthn credential
 //! - `A4-T1-12`: Dashboard and Form SAML/OIDC provider config validation before redirect
 //! - `A4-T3-21`: Live SSO validity check on `/exchange-login-code` and per-resource IP allowlist wording
-//! - `A4-T8-13 [ou-auth]`: Propagating `revoke_all_sessions` / `update_user_signup_profile` and logging
-//!   `accept_project_invitations_for_user` errors on signup account claim
+//! - `A4-T8-13 [ou-auth]`: An invited person's sign-up is refused when the sessions cannot be ended or
+//!   the profile cannot be saved, and logs `accept_project_invitations_for_user` errors
 
 use crate::common::{saml_provider, App, Idp, TestResult, HOST, ISSUER, SECRET};
 use async_trait::async_trait;
@@ -17,6 +17,7 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::invitation_sso_sign_in::{mint_registration_token, SIGN_UP_INVITATION_PROJECT_KEY};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::router::{
     build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
     InMemoryIdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
@@ -726,10 +727,9 @@ async fn exchange_login_code_refuses_code_issued_before_provider_sign_ins_ended(
     Ok(())
 }
 
-/// `A4-T8-13 [ou-auth]`: Signup account claim propagates `revoke_all_sessions` failure instead
-/// of silently swallowing it with `let _ = ...`.
-#[tokio::test]
-async fn signup_account_claim_propagates_revoke_all_sessions_error() -> TestResult {
+/// `A4-T8-13 [ou-auth]`: an invited person whose sign-up could not end their account's sessions
+/// is told to try again, and can: the account has no password yet, and the link still works.
+async fn an_invited_persons_sign_up_is_done_completely_or_not_at_all() -> TestResult {
     let app = App::new()?;
     let project_id = Uuid::new_v4().to_string();
     let user_id = Uuid::new_v4().to_string();
@@ -761,31 +761,36 @@ async fn signup_account_claim_propagates_revoke_all_sessions_error() -> TestResu
         .await?;
     let reg_token =
         mint_registration_token(app.store.as_ref(), &user_id, "claim-fail@acme.test").await?;
+    let before = serde_json::to_value(app.account("claim-fail@acme.test").await?)?;
+    let form = json!({
+        "data": {
+            "email": "claim-fail@acme.test",
+            "name": "Claimed User",
+            "password": "Very-Strong-Claim-Password-42!",
+        },
+        "miscDataProps": {
+            "registrationToken": reg_token,
+            SIGN_UP_INVITATION_PROJECT_KEY: project_id,
+        }
+    });
     app.store.simulate_session_revocation_outage(true);
+    let (status, _, body) = app.post("/api/identity/signup", form.clone()).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["message"], IDENTITY_STORE_UNAVAILABLE_MESSAGE);
+    let after = serde_json::to_value(app.account("claim-fail@acme.test").await?)?;
+    assert_eq!(after, before);
 
-    let (status, _, body) = app
-        .post(
-            "/api/identity/signup",
-            json!({
-                "data": {
-                    "email": "claim-fail@acme.test",
-                    "name": "Claimed User",
-                    "password": "Very-Strong-Claim-Password-42!",
-                },
-                "miscDataProps": {
-                    "registrationToken": reg_token,
-                    SIGN_UP_INVITATION_PROJECT_KEY: project_id,
-                }
-            }),
-        )
-        .await?;
-    assert_eq!(
-        status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "revoke_all_sessions outage must propagate on account claim, not return 200 OK: {body}"
-    );
+    app.store.simulate_session_revocation_outage(false);
+    let (status, _, body) = app.post("/api/identity/signup", form).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claimed = app.account("claim-fail@acme.test").await?;
+    assert!(!claimed.password_hash.is_empty() && claimed.is_email_verified);
+    let link = app.store.find_email_verification_token(&reg_token).await?;
+    assert!(link.is_none(), "{link:?}");
     Ok(())
 }
+
+ou_auth::twin_tests!(an_invited_persons_sign_up_is_done_completely_or_not_at_all);
 
 /// `A4-T8-13 [ou-auth]`: Signup account claim propagates `update_user_signup_profile` failures
 /// and logs (without failing signup) when `accept_project_invitations_for_user` fails.
@@ -851,6 +856,12 @@ async fn signup_account_claim_propagates_profile_error_and_logs_invitation_error
         StatusCode::SERVICE_UNAVAILABLE,
         "update_user_signup_profile failure must propagate on account claim"
     );
+    let unclaimed = mem.find_user_by_id(&user_id).await?.ok_or("no account")?;
+    assert!(unclaimed.password_hash.is_empty());
+    assert!(mem
+        .find_email_verification_token(&reg_token)
+        .await?
+        .is_some());
 
     // Now verify `accept_project_invitations_for_user` error is logged via tracing::error!
     // while signup still completes (matching Node's SignUpInvitation.acceptForClaimedAccount).

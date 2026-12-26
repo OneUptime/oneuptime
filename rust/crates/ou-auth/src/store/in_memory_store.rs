@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use crate::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use crate::pg_store::READER_PASSWORD_CHANGED;
 
 #[async_trait]
@@ -18,8 +19,10 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         let guard = self.inner.read();
-        if guard.settings.simulate_config_outage {
-            return Ok(false);
+        if guard.settings.simulate_config_outage || guard.is_server_email_config_down {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
         }
         Ok(eval_can_send_email_publicly(
             guard.server_email_config.as_ref(),
@@ -29,7 +32,7 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
         let guard = self.inner.read();
-        if guard.settings.simulate_config_outage {
+        if guard.settings.simulate_config_outage || guard.is_server_email_config_down {
             return Ok(false);
         }
         Ok(eval_is_email_known_not_set_up(
@@ -116,43 +119,35 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
+        write_account(&mut self.inner.write(), read, changed)
+    }
+
+    async fn set_password_and_end_sessions(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
         let mut inner = self.inner.write();
-        if inner.is_account_store_down {
-            let refusal = "The account could not be saved.".to_string();
-            return Err(AuthError::ServiceUnavailable(refusal));
+        if inner.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
         }
-        if let Some(kept) = inner.users.get_mut(&read.id) {
-            macro_rules! write_changed {
-                ($($field:ident),+ $(,)?) => {$(
-                    if read.$field != changed.$field {
-                        kept.$field = changed.$field.clone();
-                    }
-                )+};
+        let token = spends.map(str::to_ascii_lowercase);
+        if let Some(token) = &token {
+            if !inner.email_verification_tokens.contains_key(token) {
+                return Ok(false);
             }
-            write_changed!(
-                email,
-                name,
-                timezone,
-                clock_format,
-                language,
-                profile_pic_id,
-                password_hash,
-                password_salt,
-                is_password_generated,
-                is_email_verified,
-                is_blocked,
-                is_master_admin,
-                enable_two_factor_auth,
-                reset_password_token,
-                reset_password_expires_at,
-                magic_link_token,
-                magic_link_expires_at,
-            );
         }
-        if read.password_hash != changed.password_hash {
-            inner.pending_email_changes.remove(&read.id);
+        write_account(&mut inner, read, changed)?;
+        if let Some(token) = &token {
+            inner.email_verification_tokens.remove(token);
         }
-        Ok(())
+        for session in inner.sessions.values_mut() {
+            session.is_revoked |= session.user_id == read.id;
+        }
+        Ok(true)
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -537,23 +532,6 @@ impl IdentityStore for InMemoryIdentityStore {
         let mut count = 0;
         for s in guard.sessions.values_mut() {
             if s.user_id == user_id && s.id != except_session_id && !s.is_revoked {
-                s.is_revoked = true;
-                count += 1;
-            }
-        }
-        Ok(count)
-    }
-
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
-        let mut guard = self.inner.write();
-        if guard.is_session_revocation_down {
-            return Err(AuthError::ServiceUnavailable(
-                "The session could not be revoked.".to_string(),
-            ));
-        }
-        let mut count = 0;
-        for s in guard.sessions.values_mut() {
-            if s.user_id == user_id && !s.is_revoked {
                 s.is_revoked = true;
                 count += 1;
             }

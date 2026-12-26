@@ -155,9 +155,11 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
         ran_out.ended_at.map(|at| at.timestamp()),
         Some(expired_at.timestamp())
     );
+    let person = world.store.find_user_by_id(&world.user.to_string()).await?;
+    let person = person.ok_or("no account")?;
     world
         .store
-        .revoke_all_sessions(&world.user.to_string())
+        .set_password_and_end_sessions(&person, &person, None)
         .await?;
     let from = || Some("203.0.113.7".to_string());
     assert_eq!(
