@@ -86,7 +86,7 @@ Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Pr
 ### Als het abonnement of de licentie geen overschrijvingen meer omvat
 
 - **Op een zelfgehoste installatie** gelden overschrijvingen niet meer zodra de Enterprise-proefperiode of de respijtperiode afloopt zonder licentie. Nieuwe telemetrie wordt bewaard volgens de standaard van het project, de kaarten worden alleen-lezen, en niets wat u hebt ingesteld wordt verwijderd: activeer een licentie en ze gelden weer. Zie [Enterprise Edition](/docs/self-hosted/enterprise#als-een-licentie-verloopt-of-ontbreekt).
-- **Op OneUptime Cloud** blijft een overschrijving die een proefperiode liet staan gelden onder het Scale-abonnement. De pagina toont haar onder de upgradekaart, met een knop **Overschrijving verwijderen** die op elk abonnement werkt. Een overschrijving opnieuw instellen vraagt het Scale-abonnement.
+- **Op OneUptime Cloud** blijft een overschrijving die een proefperiode of een hoger abonnement liet staan, gelden onder het Scale-abonnement, en telemetrie wordt gefactureerd voor de dagen die ze instelt. U kunt haar op elk abonnement verwijderen: klik op **Overschrijving verwijderen** onder de upgradekaart. Die van het project staat onder **Meer instellingen** op **Gegevensbewaring**, en die van een service of resource onder **Meer instellingen** op de pagina **Instellingen** ervan. Zet via de API `telemetryRetentionConfig` op `null`, en bij een service of resource ook `retainTelemetryDataForDays`. Een overschrijving opnieuw instellen, ook met minder dagen, vraagt het Scale-abonnement.
 
 ## Andere gegevens met een eigen bewaring
 
@@ -114,7 +114,7 @@ Looptijd, statuspagina's en SLO's worden berekend uit de statuswijzigingen van e
 
 ## Wat bewaring kost
 
-- **Op OneUptime Cloud** wordt telemetrie gefactureerd per opgenomen GB, en de prijs per GB omvat 15 dagen bewaring. Langere bewaring kost naar verhouding meer: 30 dagen kost per GB twee keer zoveel als 15. Kortere bewaring kost naar verhouding minder, maar bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen. **Projectinstellingen → Telemetrie & APM → Gebruik** toont per dag hoeveel elke service stuurde en hoe lang dat wordt bewaard.
+- **Op OneUptime Cloud** wordt telemetrie gefactureerd per opgenomen GB, en de prijs per GB omvat 15 dagen bewaring. Langere bewaring kost naar verhouding meer: 30 dagen kost per GB twee keer zoveel als 15. Kortere bewaring kost naar verhouding minder, maar bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen. Elk record wordt gefactureerd voor de dagen dat het wordt bewaard: een soort telemetrie, een logboekernst, een spanstatus of een service die u langer bewaart, kost meer dan de rest, en wat u korter bewaart, kost minder. Een uitzondering kost niet meer als ze langer wordt bewaard met de logboekregel of span waar ze vandaan komt. Een overschrijving die een proefperiode of een hoger abonnement liet staan, telt ook mee, totdat u [haar verwijdert](#als-het-abonnement-of-de-licentie-geen-overschrijvingen-meer-omvat). **Projectinstellingen → Telemetrie & APM → Gebruik** toont per dag hoeveel elke service stuurde en hoe lang dat wordt bewaard.
 - **Bij zelf hosten** staat telemetrie in ClickHouse, en bewaring vermenigvuldigt de schijfruimte ervan. Zie [Sizing](/docs/installation/sizing#de-bewaartermijn-en-het-effect-op-opslag).
 
 Telemetrie die u niet nodig hebt, kost niets als ze nooit wordt opgeslagen: [Drop-filters en scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules) gooien haar weg zodra ze binnenkomt.

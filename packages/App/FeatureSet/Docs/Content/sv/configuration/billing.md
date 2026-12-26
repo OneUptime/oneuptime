@@ -65,6 +65,8 @@ Klicka på **Spara ändringar**. En betald plan faktureras från det ögonblick 
 
 API-nycklar kräver Growth-planen eller en högre plan, och under Scale-planen tar SCIM-anslutningar bara bort personer. En plan som stoppar dem säger hur många innan du väljer den, och sidan **Fakturering** visar **Ingår inte i det här abonnemanget** så länge de är stoppade. Ingenting tas bort: de fungerar igen på en plan som innehåller dem.
 
+Åsidosättningar av lagringstid som fortfarande är angivna gäller även under Scale-planen, och telemetri faktureras för de dagar de anger. Du kan [ta bort dem](/docs/telemetry/data-retention#när-planen-eller-licensen-inte-längre-omfattar-åsidosättningar) på alla planer.
+
 > [!NOTE]
 > Köpte du OneUptime via en återförsäljare eller en molnmarknadsplats (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace eller Vercel Marketplace)? Sidan **Fakturering** säger det. En återförsäljare byter din plan åt dig, och en marknadsplats fakturerar projektets plan och användning på din molnfaktura.
 
@@ -113,7 +115,7 @@ När din bank fortfarande behandlar en betalning säger OneUptime det: vissa ban
 | **Dag** | Dagen den skickades. |
 | **Tjänst** | Tjänsten, eller värden, klustret eller den andra resursen som skickade den. |
 | **Inmatad data (i GB)** | Hur mycket som kom in. |
-| **Datalagring (i dagar)** | Hur länge den lagras: genomsnittet, när en del av den lagras längre än resten. |
+| **Datalagring (i dagar)** | Hur länge den lagras: genomsnittet, när en del av den lagras längre än resten. Varje post faktureras för de dagar den sparas. |
 | **Total kostnad** | Vad den kostade, i amerikanska dollar. |
 
 En dags användning visas när dagen är slut, senast omkring 08:00 UTC nästa dag. Filtrera efter **Produkt**, **Dag** eller **Tjänst** för att hitta det som har växt.

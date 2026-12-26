@@ -65,6 +65,8 @@ Cliquez sur **Enregistrer les modifications**. Un forfait payant est facturé d�
 
 Les clés API ne fonctionnent qu'à partir du forfait Growth, et sous le forfait Scale, les connexions SCIM ne font plus que retirer des personnes. Un forfait qui les arrête indique combien sont concernées avant que vous le choisissiez, et la page **Facturation** affiche **Non inclus dans ce forfait** tant qu'elles sont arrêtées. Rien n'est supprimé : elles fonctionnent de nouveau avec un forfait qui les inclut.
 
+Les surcharges de rétention encore définies continuent de s'appliquer sous le forfait Scale, et la télémétrie est facturée pour les jours qu'elles fixent. Vous pouvez [les supprimer](/docs/telemetry/data-retention#quand-le-plan-ou-la-licence-ninclut-plus-les-remplacements) avec tous les forfaits.
+
 > [!NOTE]
 > Vous avez acheté OneUptime via un revendeur ou une marketplace cloud (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace ou Vercel Marketplace) ? La page **Facturation** l'indique. Un revendeur change votre forfait pour vous, et une marketplace facture le forfait et l'utilisation du projet sur votre facture cloud.
 
@@ -113,7 +115,7 @@ Quand votre banque traite encore un paiement, OneUptime l'indique : certaines ba
 | **Jour** | Le jour de l'envoi. |
 | **Service** | Le service, ou l'hôte, le cluster ou l'autre ressource, qui l'a envoyée. |
 | **Données ingérées (en GB)** | La quantité arrivée. |
-| **Conservation des données (en jours)** | La durée de conservation : la moyenne, quand une partie est conservée plus longtemps que le reste. |
+| **Conservation des données (en jours)** | La durée de conservation : la moyenne, quand une partie est conservée plus longtemps que le reste. Chaque enregistrement est facturé pour les jours où il est conservé. |
 | **Coût total** | Ce qu'elle a coûté, en dollars américains. |
 
 L'utilisation d'un jour apparaît une fois la journée terminée, au plus tard vers 08:00 UTC le lendemain. Filtrez par **Produit**, **Jour** ou **Service** pour trouver ce qui a augmenté.

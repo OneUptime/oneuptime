@@ -65,6 +65,8 @@ Klik på **Gem ændringer**. En betalt plan faktureres fra det øjeblik, du skif
 
 API-nøgler virker kun på Growth-planen eller en højere plan, og under Scale-planen fjerner SCIM-forbindelser kun folk. En plan, der stopper dem, siger hvor mange, før du vælger den, og siden **Fakturering** viser **Ikke inkluderet i dette abonnement**, så længe de er stoppet. Intet slettes: de virker igen på en plan, der omfatter dem.
 
+Tilsidesættelser af opbevaring, der stadig er angivet, bliver ved med at gælde under Scale-planen, og telemetri faktureres for de dage, de angiver. Du kan [fjerne dem](/docs/telemetry/data-retention#når-abonnementet-eller-licensen-ikke-længere-omfatter-tilsidesættelser) på alle planer.
+
 > [!NOTE]
 > Har du købt OneUptime via en forhandler eller en cloud-markedsplads (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace eller Vercel Marketplace)? Siden **Fakturering** siger det. En forhandler skifter din plan for dig, og en markedsplads fakturerer projektets plan og forbrug på din cloud-regning.
 
@@ -113,7 +115,7 @@ Når din bank stadig behandler en betaling, siger OneUptime det: nogle banker er
 | **Dag** | Den dag, den blev sendt. |
 | **Tjeneste** | Tjenesten, eller værten, klyngen eller den anden ressource, der sendte den. |
 | **Indtaget data (i GB)** | Hvor meget der kom ind. |
-| **Dataopbevaring (i dage)** | Hvor længe den opbevares: gennemsnittet, når noget af den opbevares længere end resten. |
+| **Dataopbevaring (i dage)** | Hvor længe den opbevares: gennemsnittet, når noget af den opbevares længere end resten. Hver post faktureres for de dage, den opbevares. |
 | **Samlede omkostninger** | Hvad den kostede, i amerikanske dollar. |
 
 En dags forbrug vises, når dagen er slut, senest omkring kl. 08:00 UTC dagen efter. Filtrér efter **Produkt**, **Dag** eller **Tjeneste** for at finde det, der er vokset.
