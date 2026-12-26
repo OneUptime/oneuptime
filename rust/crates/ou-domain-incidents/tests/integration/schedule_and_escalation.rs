@@ -1417,6 +1417,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     }
 
     // 9. Paging ladder apply-default & apply (rejects API key!).
+    members.add(PROJ_ID, USER_A).await?;
     state
         .oncall_store
         .set_default_paging_ladder(
