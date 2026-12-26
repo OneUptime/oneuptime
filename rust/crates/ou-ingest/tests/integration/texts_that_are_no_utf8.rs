@@ -280,9 +280,19 @@ fn log_shippers() -> [Way; 7] {
     ]
 }
 
+/// A delivery of AWS that holds one record, which is packed.
+fn delivery(uri: &'static str, record: impl Into<Vec<u8>>) -> std::io::Result<Way> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(&in_latin_1(record))?;
+    let record = json!({ "data": BASE64_STD.encode(packed.finish()?) });
+    let delivery = json!({ "requestId": "delivery-1", "timestamp": NOW, "records": [record] });
+    Ok(way(uri, JSON, delivery.to_string()))
+}
+
 /// What two clouds deliver, whose records are packed each for itself: a log entry a request, and
-/// three metrics, each an export after its length.
-fn clouds() -> std::io::Result<[Way; 2]> {
+/// of the other one three log lines as CloudWatch writes them and without anything around them,
+/// and three metrics in both of its forms, as lines of JSON and as exports, each after its length.
+fn clouds() -> std::io::Result<[Way; 5]> {
     let pushes = NAMES.map(|name| {
         let entry = json!({ "logName": "projects/acme/logs/orders", "textPayload": name });
         let data = BASE64_STD.encode(in_latin_1(entry.to_string()));
@@ -308,20 +318,36 @@ fn clouds() -> std::io::Result<[Way; 2]> {
         exports.push(export.len() as u8);
         exports.extend(export);
     }
-    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
-    packed.write_all(&in_latin_1(exports))?;
-    let record = json!({ "data": BASE64_STD.encode(packed.finish()?) });
-    let delivery = json!({ "requestId": "delivery-1", "timestamp": NOW, "records": [record] });
+    let events = NAMES.map(
+        |name| json!({ "id": name.len().to_string(), "timestamp": NOW * 1_000, "message": name }),
+    );
+    let document = json!({
+        "messageType": "DATA_MESSAGE", "owner": "123456789012", "logGroup": "/shop/orders",
+        "logStream": "web-1", "subscriptionFilters": ["OneUptime"], "logEvents": events
+    });
+    let updates = lines(|name| {
+        json!({
+            "metric_stream_name": "OneUptime", "account_id": "123456789012",
+            "region": "us-east-1", "namespace": "Shop", "metric_name": "Orders",
+            "dimensions": { "Item": name }, "timestamp": NOW * 1_000, "unit": "Count",
+            "value": { "max": 1.0, "min": 1.0, "sum": 1.0, "count": 1.0 }
+        })
+        .to_string()
+    });
+    let (logs, metrics) = ("/aws-firehose/v1/logs", "/aws-firehose/v1/metrics");
     Ok([
         Way {
             requests: pushes.into(),
             ..way("/gcp-pubsub/v1/logs", JSON, "")
         },
-        way("/aws-firehose/v1/metrics", JSON, delivery.to_string()),
+        delivery(logs, document.to_string())?,
+        delivery(logs, lines(str::to_string))?,
+        delivery(metrics, updates)?,
+        delivery(metrics, exports)?,
     ])
 }
 
-fn pyroscope() -> [Way; 3] {
+fn pyroscope() -> [Way; 4] {
     let stacks = "main;pay 1";
     let series = NAMES.map(|name| {
         let labels = json!([{ "name": "service_name", "value": name }]);
@@ -373,6 +399,11 @@ fn pyroscope() -> [Way; 3] {
             "/pyroscope/ingest?name=shop",
             "application/octet-stream",
             pprof,
+        ),
+        way(
+            "/pyroscope/ingest?name=shop&format=folded",
+            "text/plain",
+            lines(|name| format!("main;{name} 1")),
         ),
     ]
 }
