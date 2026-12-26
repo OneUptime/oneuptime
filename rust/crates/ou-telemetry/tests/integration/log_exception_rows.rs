@@ -959,7 +959,7 @@ async fn an_exception_s_release_and_environment_are_its_resource_s() -> TestResu
     assert_eq!(
         rows,
         [
-            json!({"message": "Card declined", "release": null, "environment": null}),
+            json!({"message": "Card declined", "release": "", "environment": ""}),
             json!({"message": "Something broke", "release": "2.0.1", "environment": "staging"}),
             json!({"message": "Upstream timed out", "release": "2.0.1", "environment": "staging"}),
         ]
