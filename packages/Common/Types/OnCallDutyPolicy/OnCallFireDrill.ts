@@ -2,7 +2,6 @@ import {
   WhoIsToldCriteria,
   WhoIsToldDeclaration,
   WhoIsToldEvent,
-  WhoIsToldPolicy,
   WhoIsToldResult,
   getWhoIsToldEpisodePolicies,
   isWhoIsToldLeftToEpisode,
@@ -29,8 +28,9 @@ import {
  *     failure pages (WhoIsToldService): the policies the criteria names and
  *     the ones the project's on-call rules add, matched by the rule engines'
  *     own matching (getMatchingRules) - the code a real failure is paged by.
- *     An alert whose grouping rule notifies on its episode instead runs none
- *     of these: the policies its episode pages are tested (#18921).
+ *     Then those of the episode its grouping rule opens with it (#19182),
+ *     each policy once. An alert whose grouping rule notifies on its episode
+ *     instead runs none of its own: only its episode's are tested (#18921).
  *     Read afresh as the drill starts, never from the dialog's copy.
  *   - A TEST, AND NOTHING ELSE. Each policy's first level is paged as a test
  *     of the policy pages it: every message says TEST first, on every
@@ -226,15 +226,19 @@ export interface OnCallFireDrillFailure {
 }
 
 /*
- * The policies a drill of an incident or alert tests: its own, or its
- * episode's for an alert that leaves everybody it would tell to its episode
- * (#18921). They are tested at the alert's severity, by each person's
- * on-call rules for alerts.
+ * Whether a drill of an incident or alert has a policy to test: its own -
+ * unless it leaves everybody it would tell to its episode (#18921) - or one
+ * of the episode its grouping rule opens with it (#19182). A rule that waits
+ * for more records opens no episode for one failure.
  */
-function getPoliciesToTest(event: WhoIsToldEvent): Array<WhoIsToldPolicy> {
-  return isWhoIsToldLeftToEpisode(event)
-    ? getWhoIsToldEpisodePolicies(event)
-    : event.policies;
+function hasPolicyToTest(event: WhoIsToldEvent): boolean {
+  const waitsForMore: boolean =
+    (event.groupingRule?.episode?.recordsToOpen || 0) > 1;
+
+  return (
+    (!isWhoIsToldLeftToEpisode(event) && event.policies.length > 0) ||
+    (!waitsForMore && getWhoIsToldEpisodePolicies(event).length > 0)
+  );
 }
 
 /*
@@ -245,7 +249,7 @@ function getPoliciesToTest(event: WhoIsToldEvent): Array<WhoIsToldPolicy> {
 function isDrillable(event: WhoIsToldEvent): boolean {
   return (
     event.isHidden !== true &&
-    getPoliciesToTest(event).length > 0 &&
+    hasPolicyToTest(event) &&
     Boolean(event.severityId)
   );
 }

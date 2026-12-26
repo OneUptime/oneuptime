@@ -588,7 +588,7 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
                 "recordKind": "Incident",
                 "severityName": "Critical",
                 "title": "Shop is down",
-                "policyCount": 2
+                "policyCount": 3
             },
             {
                 "key": "down:Incident:quiet:1",
@@ -596,7 +596,7 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
                 "recordKind": "Incident",
                 "severityName": "Low",
                 "title": "Quiet one",
-                "policyCount": 1
+                "policyCount": 2
             },
             {
                 "key": "slow:Alert:shop-slow:0",
@@ -604,7 +604,7 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
                 "recordKind": "Alert",
                 "severityName": "Critical",
                 "title": "Shop is slow",
-                "policyCount": 1
+                "policyCount": 2
             },
             {
                 "key": "slow:Incident:shop-slow:0:declared",
@@ -612,7 +612,7 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
                 "recordKind": "Incident",
                 "severityName": "Critical",
                 "title": "Shop is slow",
-                "policyCount": 1,
+                "policyCount": 2,
                 "declaredBy": { "ruleName": "Declare", "waitInMinutes": 7 }
             },
             {
@@ -621,10 +621,37 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
                 "recordKind": "Alert",
                 "severityName": "Critical",
                 "title": "Private slow",
-                "policyCount": 1
+                "policyCount": 2
             }
         ])
     );
+    Ok(())
+}
+
+/// The ids of the policies that a drill's preview or start lists.
+fn ids_of_policies(list: &Value) -> Value {
+    let policies = list.as_array().into_iter().flatten();
+    policies.map(|policy| policy["policyId"].clone()).collect()
+}
+
+/// A drill of an incident tests the policies that the incident pages, and those of the episode that
+/// its grouping rule opens with it.
+#[tokio::test]
+async fn a_drill_of_an_incident_tests_the_policies_of_the_episode_that_it_opens_too() -> TestResult
+{
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    let drill = json!({ "monitorId": shop.monitor, "eventKey": "down:Incident:shop-down:0" });
+    for (uri, list) in [(PREVIEW, "policies"), (START, "runs")] {
+        let body = Some(drill.clone());
+        let (status, answer) = shop.site.ask(&reader, Method::POST, uri, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            ids_of_policies(&answer[list]),
+            json!([shop.critical, shop.by_rule, shop.of_episodes]),
+            "{uri}"
+        );
+    }
     Ok(())
 }
 
@@ -703,14 +730,10 @@ async fn an_alert_left_to_its_episode_is_told_and_drilled_by_whom_the_episode_pa
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["eventKey"], key);
     let of_episodes = json!([shop.of_episodes]);
-    let ids = |list: &Value| -> Value {
-        let policies = list.as_array().into_iter().flatten();
-        policies.map(|policy| policy["policyId"].clone()).collect()
-    };
-    assert_eq!(ids(&preview["policies"]), of_episodes);
+    assert_eq!(ids_of_policies(&preview["policies"]), of_episodes);
     let (status, started) = ask(START).await?;
     assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(ids(&started["runs"]), of_episodes);
+    assert_eq!(ids_of_policies(&started["runs"]), of_episodes);
 
     // The episode pages nobody. "Shop is slow" becomes an incident that pages Bob; "Private slow"
     // becomes none, and the policy that its criteria names never runs.
