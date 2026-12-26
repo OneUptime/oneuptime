@@ -7,6 +7,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -52,6 +53,7 @@ const ACCESS_PERMISSIONS: Array<Permission> = [
   update: PlanType.Growth,
   delete: PlanType.Growth,
 })
+@OwnedThrough("rumApplicationId", RumApplication)
 @TenantColumn("projectId")
 @TableAccessControl({
   create: ACCESS_PERMISSIONS,

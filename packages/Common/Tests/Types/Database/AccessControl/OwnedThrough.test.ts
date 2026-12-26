@@ -87,6 +87,19 @@ describe("OwnedThrough", () => {
     ]);
   });
 
+  // A link between two network devices belongs to both of them.
+  test("records the second column of a row that belongs to two parents alike", () => {
+    @OwnedThrough("fromHostId", FakeHost, { orFkColumn: "toHostId" })
+    class LinkRow {}
+
+    @OwnedThrough("hostId", FakeHost)
+    class HostRow {}
+
+    expect(metadataOf(LinkRow).fkColumn).toBe("fromHostId");
+    expect(metadataOf(LinkRow).orFkColumn).toBe("toHostId");
+    expect(metadataOf(HostRow).orFkColumn).toBeUndefined();
+  });
+
   /*
    * The default is the restrictive one. includeProjectScope widens Owned to
    * rows tagged with the project id itself - the unattributed telemetry
