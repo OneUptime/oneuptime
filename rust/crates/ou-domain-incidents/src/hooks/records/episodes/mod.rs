@@ -1026,21 +1026,9 @@ impl ModelHooks for EpisodeHooks {
             )
             .await;
             if let Ok(scheduled) = &scheduled {
-                remember_created_record_runs_page_start(
-                    self.cache.as_deref(),
-                    &created,
-                    &scheduled.immediate_execution_log_ids,
-                )
-                .await;
-                let (kind, did) = (names.triggered_kind, &scheduled.rules_did);
-                tell_on_call_rules(pool, ctx.service, kind, (proj_uuid, rec_uuid), did).await;
-                tell_runs_created(
-                    run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
-                    &scheduled.execution_log_ids,
-                )
-                .await;
-                self.run_starter
-                    .start_in_background(scheduled.immediate_execution_log_ids.clone());
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                let episode = (names.triggered_kind, proj_uuid, rec_uuid);
+                start_runs(feed, &self.run_starter, episode, &created, scheduled).await;
             }
             or_logged(
                 scheduled.map(|_| ()),

@@ -60,6 +60,7 @@ mod follow_up;
 mod incident_changes;
 mod owner_changes;
 mod quiet_alerts;
+mod reopened_episodes;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -68,10 +69,11 @@ pub use follow_up::FollowUpPaging;
 pub(crate) use incident_changes::run_incident_rules_again;
 pub(crate) use owner_changes::{alert_owners_changed, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
+pub(crate) use reopened_episodes::schedule_on_call_policies_of_reopened_episode;
 use rules::{
     attach_rule_responder_policies, load_already_started_policy_ids, load_attached_policy_ids,
-    load_enabled_on_call_rules, load_policy_archive_flags, load_record_snapshot,
-    rule_matches_record, stamp_on_call_policies_started,
+    load_enabled_on_call_rules, load_grouping_rule_policy_ids, load_policy_archive_flags,
+    load_record_snapshot, rule_matches_record, stamp_on_call_policies_started,
 };
 /// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
 /// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
@@ -404,7 +406,8 @@ pub(crate) async fn schedule_on_call_policies_for_new_record(
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(SystemClock);
     let record = (project_id, record_id);
-    schedule_on_call_policies_with_clock(pool, kind, record, creator, clock, false).await
+    schedule_on_call_policies_with_clock(pool, kind, record, creator, clock, Occasion::Created)
+        .await
 }
 
 /// Same as [`schedule_on_call_policies_for_record`], pinned to `now` for deterministic tests
@@ -418,7 +421,19 @@ pub async fn schedule_on_call_policies_for_record_at(
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(ManualClock::new(now));
     let record = (project_id, record_id);
-    schedule_on_call_policies_with_clock(pool, kind, record, None, clock, false).await
+    schedule_on_call_policies_with_clock(pool, kind, record, None, clock, Occasion::Created).await
+}
+
+/// What has a record's policies start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Occasion {
+    /// It was created.
+    Created,
+    /// It was created, and its episode pages for it: its policies are found and count as started,
+    /// and none of them runs.
+    LeftToEpisode,
+    /// Its grouping rule opened it again at this moment. What ran before does not count.
+    Reopened(DateTime<Utc>),
 }
 
 struct RecordScheduleContext<'a> {
@@ -442,11 +457,37 @@ struct CollectedRecordPolicies {
     hold_by_policy: HashMap<Uuid, PolicyHoldState>,
 }
 
+/// The policies that are the record's own: they always page right away. The ones that on-call
+/// rules added when an episode opened are on it too by the time it is opened again, and wait as
+/// their rules, `matched`, say, unless its grouping rule names them itself.
+async fn direct_policies_of_record(
+    ctx: &RecordScheduleContext<'_>,
+    occasion: Occasion,
+    matched: &[LoadedOnCallRule],
+) -> Result<Vec<Uuid>, DomainError> {
+    let mut attached = load_attached_policy_ids(ctx.pool, ctx.spec, ctx.record_id).await?;
+    if matches!(occasion, Occasion::Reopened(_)) {
+        let own = load_grouping_rule_policy_ids(ctx.pool, ctx.spec, ctx.record_id).await?;
+        let is_added = |policy: &Uuid| {
+            matched
+                .iter()
+                .any(|rule| !rule.page_as_observers && rule.policy_ids.contains(policy))
+        };
+        attached.retain(|policy| own.contains(policy) || !is_added(policy));
+    }
+    Ok(attached)
+}
+
 async fn collect_policies_for_record(
     ctx: &RecordScheduleContext<'_>,
+    occasion: Occasion,
 ) -> Result<CollectedRecordPolicies, DomainError> {
-    // 1. Direct policies already attached via M2M join table (direct policies always page right away).
-    let direct_policies = load_attached_policy_ids(ctx.pool, ctx.spec, ctx.record_id).await?;
+    let mut matched_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
+    matched_rules
+        .retain(|rule| !rule.policy_ids.is_empty() && rule_matches_record(rule, ctx.snapshot));
+
+    // 1. The record's own policies.
+    let direct_policies = direct_policies_of_record(ctx, occasion, &matched_rules).await?;
     let mut responder_seen: HashSet<Uuid> = HashSet::new();
     let mut responder_policy_ids: Vec<Uuid> = Vec::new();
     let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
@@ -457,10 +498,7 @@ async fn collect_policies_for_record(
         hold_by_policy.insert(pid, PolicyHoldState::RightAway);
     }
 
-    // 2. Evaluate enabled project on-call rules and collect matching responder/observer policies.
-    let mut matched_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
-    matched_rules
-        .retain(|rule| !rule.policy_ids.is_empty() && rule_matches_record(rule, ctx.snapshot));
+    // 2. The responder and observer policies of the on-call rules that match it.
     let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = if matched_rules.is_empty() {
         HashMap::new()
     } else {
@@ -702,14 +740,13 @@ async fn schedule_single_candidate_policy(
     }
 }
 
-/// `is_left_to_episode`: the policies are found and count as started, and none of them runs.
 async fn schedule_on_call_policies_with_clock(
     pool: &PgPool,
     kind: TriggeredRecordKind,
     (project_id, record_id): (Uuid, Uuid),
     creator: Option<Uuid>,
     clock: Arc<dyn DomainClock>,
-    is_left_to_episode: bool,
+    occasion: Occasion,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(ScheduledRecordPolicies::default());
@@ -746,7 +783,7 @@ async fn schedule_on_call_policies_with_clock(
         oncall_store: &oncall_store,
         engine: &engine,
     };
-    let collected = collect_policies_for_record(&ctx).await?;
+    let collected = collect_policies_for_record(&ctx, occasion).await?;
     let matched_rule_ids = collected.matched_rules.iter().map(|rule| rule.id).collect();
 
     if collected.responder_policy_ids.is_empty() && collected.observer_policy_ids.is_empty() {
@@ -767,7 +804,7 @@ async fn schedule_on_call_policies_with_clock(
 
     // 4. Stamp `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes).
     let claimed_start = stamp_on_call_policies_started(pool, spec, record_id, now).await?;
-    if is_left_to_episode {
+    if occasion == Occasion::LeftToEpisode {
         attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders)
             .await;
         return Ok(ScheduledRecordPolicies {
@@ -780,7 +817,11 @@ async fn schedule_on_call_policies_with_clock(
     }
 
     // 5. Deduplicate per policy against existing execution logs for this record.
-    let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
+    let since = match occasion {
+        Occasion::Reopened(at) => Some(at),
+        Occasion::Created | Occasion::LeftToEpisode => None,
+    };
+    let already_started = load_already_started_policy_ids(pool, spec, record_id, since).await?;
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
     let mut immediate_execution_log_ids: Vec<Uuid> = Vec::new();
     let mut not_started: Vec<Uuid> = Vec::new();
@@ -1443,7 +1484,7 @@ async fn run_rules_on_change(
 
     // Responders take precedence over observers, and who was paged about the record before knows
     // about it.
-    let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
+    let already_started = load_already_started_policy_ids(pool, spec, record_id, None).await?;
     observer_ids.retain(|pid| !new_responder_seen.contains(pid) && !already_started.contains(pid));
     // One that another run put on the record meanwhile is that run's to page.
     let attached = attach_rule_responder_policies(pool, spec, record_id, &new_responder_ids).await;

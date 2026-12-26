@@ -264,16 +264,21 @@ impl RecordCreatedFollowUpConsumer {
         let mut created = Ok(());
         let is_quiet = match data.get("isQuiet").and_then(Value::as_bool) {
             Some(is_quiet) => is_quiet,
-            // The create ended before it said so.
+            // The create ended before it said so. It says so when it comes to its end now.
             None => {
+                let mut said = None;
                 if goes_on_with_create(kind) {
                     created = self.go_on_with_create(&record, id, &row, data).await;
                     let Some(as_it_is_now) = self.read(kind, id).await? else {
                         return Ok(());
                     };
                     row = as_it_is_now;
+                    said = self.what_the_create_said(&record).await?;
                 }
-                self.is_paged_by_episode(&record).await?
+                match said {
+                    Some(is_quiet) => is_quiet,
+                    None => self.is_paged_by_episode(&record).await?,
+                }
             }
         };
 
@@ -332,6 +337,27 @@ impl RecordCreatedFollowUpConsumer {
             .await
             .map(|_| ())
             .map_err(failed)
+    }
+
+    /// Whether the record is quiet, as its create wrote in the running job when it came to its end
+    /// (`record_follow_up::let_go`).
+    async fn what_the_create_said(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<Option<bool>, HandlerError> {
+        let Some(key) = record_created_follow_up_key(record) else {
+            return Ok(None);
+        };
+        let said: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT ("payload"->'data'->>'isQuiet')::boolean FROM "ou_jobs"
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'running'"#,
+        )
+        .bind(RECORD_FOLLOW_UP_QUEUE)
+        .bind(&key)
+        .fetch_optional(&self.deps.pool)
+        .await
+        .map_err(failed)?;
+        Ok(said.flatten())
     }
 
     async fn read(
