@@ -12,6 +12,7 @@ use super::{
     SYSTEM_ACTOR,
 };
 use crate::monitor_uptime::{read_status_periods, Span, StatusPeriod};
+use crate::network_import::rule_monitors::monitors_of_rule;
 use crate::shown_image_access::{enrich_props_for_project, is_access_refusal};
 use crate::state::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
@@ -370,32 +371,18 @@ impl MonitorStore for PgCoreStore {
         }))
     }
 
-    async fn list_monitors_for_auto_import_rule(
+    async fn list_monitor_ids_of_auto_import_rule(
         &self,
         project_id: &str,
         rule_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let Some(rule) = self.get_auto_import_rule(project_id, rule_id).await? else {
+    ) -> Result<Vec<String>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(rule_id)) else {
             return Ok(Vec::new());
         };
-        if rule.is_exclusion {
-            return Ok(Vec::new());
-        }
-        let Some(tid) = rule.monitor_template_id.as_deref().and_then(id_of) else {
-            return Ok(Vec::new());
-        };
-        let Some(pid) = id_of(project_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(monitors_where!(
-            r#""projectId" = $1 AND "monitorTemplateId" = $2 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "networkAlertPolicyId" IS NULL"#
-        ))
-        .bind(pid)
-        .bind(tid)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        self.monitors_from(rows).await
+        let ids = monitors_of_rule(&self.pool, pid, rid)
+            .await
+            .map_err(failed)?;
+        Ok(ids.iter().map(Uuid::to_string).collect())
     }
 
     async fn list_monitor_timeline(

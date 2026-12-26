@@ -11,6 +11,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PermissionRefreshRelay, PgService};
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_import::auto_import::AutoImporter;
+use ou_domain_core::network_import::rule_monitors::RuleMonitors;
 use ou_domain_core::network_rules::{
     register_network_rule_hooks, TEMPLATE_USED_BY_ALERT_POLICY_MESSAGE,
 };
@@ -204,7 +205,8 @@ impl Acme {
     /// The job runs the change, and whoever asked for it reads what came of it.
     async fn moves(&self, who: &Person, change: &str) -> TestResult<Value> {
         let cache = Arc::new(LocalCacheBackend::new(64));
-        let deps = ExecutorDeps::new(self.scene.pool.clone(), Arc::clone(&self.service), cache);
+        let deps = ExecutorDeps::new(self.scene.pool.clone(), Arc::clone(&self.service), cache)
+            .with_auto_import_rules(Arc::new(RuleMonitors::new(self.scene.pool.clone())));
         let mut jobs = DomainExecutorRegistry::ported_only();
         register_executors(&mut jobs, &deps);
         let job = find_job_spec(MOVE_JOB, false).ok_or("no such job")?;
@@ -222,6 +224,34 @@ impl Acme {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["change"]["status"], "Completed", "{answer}");
         Ok(answer["change"].clone())
+    }
+
+    /// The devices whose monitors are linked to `template`, and those whose monitors check
+    /// what it checks: a device by its address.
+    async fn devices_on(&self, template: Uuid) -> TestResult<(Vec<String>, Vec<String>)> {
+        const CHECKED: &str = r#"#>'{value,monitorStepsInstanceArray,0,value,monitorCriteria,value,monitorCriteriaInstanceArray,0,value,filters}'"#;
+        let devices_whose = |condition: String| {
+            sqlx::AssertSqlSafe(format!(
+                r#"SELECT d."hostname" FROM "Monitor" m
+                   JOIN "NetworkDevice" d ON d."_id" = m."autoProvisionedNetworkDeviceId"
+                   JOIN "MonitorTemplate" t ON t."_id" = $1
+                   WHERE {condition} ORDER BY d."hostname""#
+            ))
+        };
+        let linked = devices_whose(r#"m."monitorTemplateId" = t."_id""#.to_string());
+        let alike = devices_whose(format!(
+            r#"m."monitorSteps"{CHECKED} = t."monitorSteps"{CHECKED}"#
+        ));
+        Ok((
+            sqlx::query_scalar(linked)
+                .bind(template)
+                .fetch_all(&self.scene.pool)
+                .await?,
+            sqlx::query_scalar(alike)
+                .bind(template)
+                .fetch_all(&self.scene.pool)
+                .await?,
+        ))
     }
 
     async fn template_of_the_rule(&self) -> TestResult<Uuid> {
@@ -323,6 +353,7 @@ async fn a_change_says_how_many_monitors_keep_the_rule_on_its_old_template() -> 
 
     let change = acme.asks_to_move(&somebody).await?;
     let change = acme.moves(&somebody, &change).await?;
+    assert_eq!(change["progress"]["total"], 1, "{change}");
     assert_eq!(change["progress"]["changed"], 1, "{change}");
     assert_eq!(
         said_of_the_rule(&change),
@@ -360,5 +391,101 @@ async fn a_change_says_why_its_rule_could_not_get_the_template() -> TestResult {
         })
     );
     assert_eq!(acme.template_of_the_rule().await?, acme.device_health);
+    Ok(())
+}
+
+/// Every monitor below was made for a device from the template that the rule uses, or is linked
+/// to it. Only the first two are the rule's own.
+#[tokio::test]
+async fn a_move_takes_along_the_monitors_of_the_rule_s_own_devices_alone() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let pool = &acme.scene.pool;
+    let own = ["10.0.2.1", "10.0.2.2"];
+    let vetoed = "10.0.2.9";
+    let of_another_template = "10.0.2.5";
+    acme.finds(&[own[0], own[1], vetoed, of_another_template])
+        .await?;
+    acme.rule("No Spare Cameras", vetoed, None).await?;
+    let another = acme
+        .template("Interfaces", "SNMP Walk Is Succeeding")
+        .await?;
+    sqlx::query(
+        r#"UPDATE "Monitor" m SET "createdFromMonitorTemplateId" = $1 FROM "NetworkDevice" d
+           WHERE d."_id" = m."autoProvisionedNetworkDeviceId" AND d."hostname" = $2"#,
+    )
+    .bind(another)
+    .bind(of_another_template)
+    .execute(pool)
+    .await?;
+    let of_another_rule = "10.0.1.1";
+    acme.rule("Switches", "10.0.1.0/24", Some(acme.device_health))
+        .await?;
+    acme.finds(&[of_another_rule]).await?;
+    // The scan that found this one was deleted since.
+    let not_found_any_more = "10.0.2.7";
+    acme.finds(&[not_found_any_more]).await?;
+    sqlx::query(
+        r#"UPDATE "NetworkDeviceDiscoveryScan" SET "deletedAt" = NOW()
+           WHERE "discoveredDevices"::text LIKE '%' || $1 || '"%'"#,
+    )
+    .bind(not_found_any_more)
+    .execute(pool)
+    .await?;
+    let others = [
+        of_another_rule,
+        of_another_template,
+        not_found_any_more,
+        vetoed,
+    ]
+    .map(str::to_string)
+    .to_vec();
+
+    let uri = format!(
+        "/api/monitor-template-change/auto-import-rule/{}/monitors",
+        acme.cameras
+    );
+    let (status, form) = acme.scene.ask(&acme.owner, Method::GET, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{form}");
+
+    let change = acme.asks_to_move(&acme.owner).await?;
+    let change = acme.moves(&acme.owner, &change).await?;
+    let own = own.map(str::to_string).to_vec();
+    assert_eq!(
+        acme.devices_on(acme.camera_health).await?,
+        (own.clone(), own)
+    );
+    assert_eq!(
+        acme.devices_on(acme.device_health).await?,
+        (others.clone(), others)
+    );
+    // The number in the rule's form was that of the monitors that moved.
+    assert_eq!(form["count"], 2, "{form}");
+    assert_eq!(
+        said_of_the_rule(&change),
+        json!({ "isAutoImportRulePointed": true })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_that_the_rule_makes_meanwhile_is_moved_too() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1"]).await?;
+
+    let change = acme.asks_to_move(&acme.owner).await?;
+    acme.finds(&["10.0.2.2"]).await?;
+    let change = acme.moves(&acme.owner, &change).await?;
+    let both = ["10.0.2.1", "10.0.2.2"].map(str::to_string).to_vec();
+    assert_eq!(
+        acme.devices_on(acme.camera_health).await?,
+        (both.clone(), both)
+    );
+    assert_eq!(change["progress"]["total"], 2, "{change}");
+    assert_eq!(
+        said_of_the_rule(&change),
+        json!({ "isAutoImportRulePointed": true })
+    );
     Ok(())
 }
