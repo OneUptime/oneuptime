@@ -7,10 +7,10 @@
 //!
 //! Matches Node's `AcknowledgeUserOnCallNotification.ejs`, `PassOnUserOnCallNotification.ejs`,
 //! and `ViewMessage.ejs` pages:
-//! - Record title, number badge, description, metadata details, and Dashboard record link;
+//! - Record title, number badge, description, details (`record`), and Dashboard record link;
 //! - `/api/user-notification-log-timeline/...` POST form actions carrying the verified `pageToken`
 //!   in a hidden input (never acting on GET so mail scanners cannot acknowledge or escalate);
-//! - Already-acknowledged and already-resolved pages showing who answered and when;
+//! - Already-acknowledged and already-resolved pages showing who answered and when (`answer`);
 //! - Observer pages ("Mark as seen") that explicitly never acknowledge the record;
 //! - Pass-on pages with escalation level radio choices (`escalationRuleId`), warnings when
 //!   nobody else is left to page, and an "Acknowledge instead" form;
@@ -18,7 +18,10 @@
 //!   JSON API clients);
 //! - `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every link page response.
 
-use crate::call_keypad::{is_half_answered, record_acknowledgement};
+mod answer;
+mod record;
+
+use crate::call_keypad::record_acknowledgement;
 use crate::custom_channel_actions::NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE;
 use crate::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnReader,
@@ -26,14 +29,17 @@ use crate::escalation::{
     UserOnCallLogTimelineRecord,
 };
 use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, EpisodeKind, IncidentsDomainState,
     StateTimelineRecordKind,
 };
+use answer::{read_ending, Ended, RecordLabels, Standing};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_notifications::{installation_brand, InstallationBrand};
+use record::{read_details, shortened, Detail};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -91,6 +97,14 @@ pub fn is_json_request(headers: &HeaderMap) -> bool {
     lower.contains("application/json") && !lower.contains("text/html")
 }
 
+/// Whether a browser asks, which shows its person whatever it is answered with.
+fn is_browser(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
 fn parse_item_uuid(raw: &str) -> Option<String> {
     Uuid::parse_str(raw.trim()).ok().map(|u| u.to_string())
 }
@@ -143,26 +157,18 @@ fn dashboard_path_and_type(kind: TriggeredRecordKind) -> Option<(&'static str, &
     }
 }
 
-struct DetailRow {
-    label: String,
-    value: String,
-}
-
 struct RecordContext {
     notification_type: String,
     title: String,
     resource_number: String,
     description: String,
-    details: Vec<DetailRow>,
+    details: Vec<Detail>,
     view_details_url: String,
     view_details_text: String,
     is_observer: bool,
     is_test_page: bool,
-    is_resolved: bool,
-    is_acknowledged: bool,
-    answered_by_user_id: Option<String>,
-    answered_by_name: Option<String>,
-    answered_at: Option<DateTime<Utc>>,
+    /// How the page ended. None while it waits for an answer.
+    ended: Option<Ended>,
     /// The time zone of the person the page went to, when they chose one.
     timezone: Option<String>,
 }
@@ -195,6 +201,134 @@ impl RecordContext {
     fn noun_lower(&self) -> String {
         self.notification_type.to_lowercase()
     }
+
+    /// `heading`, with what the page is about: "Already resolved - Checkout is down".
+    fn titled(&self, heading: &str) -> String {
+        if self.title.is_empty() {
+            heading.to_string()
+        } else {
+            format!("{heading} - {}", self.title)
+        }
+    }
+
+    /// Who ended the page, and when, for the start of a sentence.
+    fn told(&self, ended: &Ended, now: DateTime<Utc>) -> String {
+        let (at_start, inside) = (self.label(), self.label_in_sentence());
+        let record = RecordLabels {
+            at_start: &at_start,
+            inside: &inside,
+        };
+        ended.words(record, self.is_observer, &self.pass_on_words(now))
+    }
+}
+
+/// What a record is called, and where it stands.
+#[derive(Default)]
+struct KnownRecord {
+    title: String,
+    number: String,
+    description: String,
+    standing: Standing,
+}
+
+/// The record a page is about. None for one that is gone.
+async fn read_known_record(
+    state: &IncidentsDomainState,
+    kind: TriggeredRecordKind,
+    record_id: &str,
+) -> Result<Option<KnownRecord>, DomainError> {
+    let store = &state.incidents_store;
+    let numbered = |with_prefix: String, number: i64| {
+        if !with_prefix.trim().is_empty() {
+            with_prefix
+        } else if number > 0 {
+            format!("#{number}")
+        } else {
+            String::new()
+        }
+    };
+    let (mut known, states_of, project_id, state_id) = match kind {
+        TriggeredRecordKind::Incident => {
+            let Some(found) = store.get_incident(record_id).await? else {
+                return Ok(None);
+            };
+            let known = KnownRecord {
+                title: found.title,
+                number: numbered(found.incident_number_with_prefix, found.incident_number),
+                description: found.description,
+                standing: Standing::default(),
+            };
+            let states_of = StateTimelineRecordKind::Incident;
+            let state_id = found.current_incident_state_id;
+            (known, states_of, found.project_id, state_id)
+        }
+        TriggeredRecordKind::Alert => {
+            let Some(found) = store.get_alert(record_id).await? else {
+                return Ok(None);
+            };
+            let known = KnownRecord {
+                title: found.title,
+                number: numbered(found.alert_number_with_prefix, found.alert_number),
+                description: found.description,
+                standing: Standing::default(),
+            };
+            let states_of = StateTimelineRecordKind::Alert;
+            (
+                known,
+                states_of,
+                found.project_id,
+                found.current_alert_state_id,
+            )
+        }
+        TriggeredRecordKind::IncidentEpisode | TriggeredRecordKind::AlertEpisode => {
+            let (episodes, states_of) = if kind == TriggeredRecordKind::IncidentEpisode {
+                (EpisodeKind::Incident, StateTimelineRecordKind::Incident)
+            } else {
+                (EpisodeKind::Alert, StateTimelineRecordKind::Alert)
+            };
+            let Some(found) = store.get_episode(episodes, record_id).await? else {
+                return Ok(None);
+            };
+            let known = KnownRecord {
+                title: found.title,
+                number: numbered(found.episode_number_with_prefix, found.episode_number),
+                description: found.description.unwrap_or_default(),
+                standing: Standing {
+                    is_acknowledged: false,
+                    is_resolved: found.resolved_at.is_some(),
+                },
+            };
+            (known, states_of, found.project_id, found.current_state_id)
+        }
+        TriggeredRecordKind::TestPage => return Ok(None),
+    };
+    let states = store.list_states(&project_id, states_of).await?;
+    known.standing.is_acknowledged = is_acknowledged_among(&states, &state_id);
+    known.standing.is_resolved |= is_resolved_among(&states, &state_id);
+    Ok(Some(known))
+}
+
+/// What the page tells of its record besides its name. Nothing when that cannot be read: nobody
+/// is kept from answering their page by it.
+async fn details_of(
+    state: &IncidentsDomainState,
+    run: &ExecutionLogRecord,
+    timezone: Option<&str>,
+) -> Vec<Detail> {
+    let (Some(pool), Some(kind), Ok(project_id), Ok(record_id)) = (
+        state.incidents_store.pg_pool(),
+        PendingRecordKind::of(run.record_kind),
+        Uuid::parse_str(&run.project_id),
+        Uuid::parse_str(&run.record_id),
+    ) else {
+        return Vec::new();
+    };
+    read_details(pool, project_id, (kind, record_id), timezone)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%record_id, %error, "Could not read the details of the record of a page: its page shows none.");
+            Vec::new()
+        })
 }
 
 async fn read_record_context(
@@ -213,186 +347,18 @@ async fn read_record_context(
         Some((p, t)) if !is_test_page => (Some(p), t.to_string()),
         _ => (None, "Test Page".to_string()),
     };
+    let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
 
-    let mut title = run.map(|r| r.trigger_title.clone()).unwrap_or_default();
-    let mut resource_number = String::new();
-    let mut description = String::new();
-    let mut details = Vec::new();
-    let mut is_resolved = false;
-    let mut record_acknowledged = false;
-
-    if !is_test_page && !record_id.is_empty() {
-        match record_kind {
-            TriggeredRecordKind::Incident => {
-                if let Some(inc) = state.incidents_store.get_incident(record_id).await? {
-                    if !inc.title.trim().is_empty() {
-                        title = inc.title.clone();
-                    }
-                    if !inc.incident_number_with_prefix.trim().is_empty() {
-                        resource_number = inc.incident_number_with_prefix.clone();
-                    } else if inc.incident_number > 0 {
-                        resource_number = format!("#{}", inc.incident_number);
-                    }
-                    description = inc.description.clone();
-                    let states = state
-                        .incidents_store
-                        .list_states(&inc.project_id, StateTimelineRecordKind::Incident)
-                        .await?;
-                    if let Some(st) = states
-                        .iter()
-                        .find(|s| s.id.eq_ignore_ascii_case(&inc.current_incident_state_id))
-                    {
-                        details.push(DetailRow {
-                            label: "State".to_string(),
-                            value: st.name.clone(),
-                        });
-                    }
-                    is_resolved = is_resolved_among(&states, &inc.current_incident_state_id);
-                    record_acknowledged =
-                        is_acknowledged_among(&states, &inc.current_incident_state_id);
-                    details.push(DetailRow {
-                        label: "Created".to_string(),
-                        value: format_utc_timestamp(inc.created_at),
-                    });
-                }
-            }
-            TriggeredRecordKind::Alert => {
-                if let Some(alert) = state.incidents_store.get_alert(record_id).await? {
-                    if !alert.title.trim().is_empty() {
-                        title = alert.title.clone();
-                    }
-                    if !alert.alert_number_with_prefix.trim().is_empty() {
-                        resource_number = alert.alert_number_with_prefix.clone();
-                    } else if alert.alert_number > 0 {
-                        resource_number = format!("#{}", alert.alert_number);
-                    }
-                    description = alert.description.clone();
-                    let states = state
-                        .incidents_store
-                        .list_states(&alert.project_id, StateTimelineRecordKind::Alert)
-                        .await?;
-                    if let Some(st) = states
-                        .iter()
-                        .find(|s| s.id.eq_ignore_ascii_case(&alert.current_alert_state_id))
-                    {
-                        details.push(DetailRow {
-                            label: "State".to_string(),
-                            value: st.name.clone(),
-                        });
-                    }
-                    is_resolved = is_resolved_among(&states, &alert.current_alert_state_id);
-                    record_acknowledged =
-                        is_acknowledged_among(&states, &alert.current_alert_state_id);
-                    details.push(DetailRow {
-                        label: "Created".to_string(),
-                        value: format_utc_timestamp(alert.created_at),
-                    });
-                }
-            }
-            TriggeredRecordKind::IncidentEpisode | TriggeredRecordKind::AlertEpisode => {
-                let ep_kind = if record_kind == TriggeredRecordKind::IncidentEpisode {
-                    EpisodeKind::Incident
-                } else {
-                    EpisodeKind::Alert
-                };
-                if let Some(ep) = state
-                    .incidents_store
-                    .get_episode(ep_kind, record_id)
-                    .await?
-                {
-                    if !ep.title.trim().is_empty() {
-                        title = ep.title.clone();
-                    }
-                    if !ep.episode_number_with_prefix.trim().is_empty() {
-                        resource_number = ep.episode_number_with_prefix.clone();
-                    } else if ep.episode_number > 0 {
-                        resource_number = format!("#{}", ep.episode_number);
-                    }
-                    let st_kind = if ep_kind == EpisodeKind::Incident {
-                        StateTimelineRecordKind::Incident
-                    } else {
-                        StateTimelineRecordKind::Alert
-                    };
-                    let states = state
-                        .incidents_store
-                        .list_states(&ep.project_id, st_kind)
-                        .await?;
-                    if let Some(st) = states
-                        .iter()
-                        .find(|s| s.id.eq_ignore_ascii_case(&ep.current_state_id))
-                    {
-                        details.push(DetailRow {
-                            label: "State".to_string(),
-                            value: st.name.clone(),
-                        });
-                    }
-                    is_resolved = ep.resolved_at.is_some()
-                        || is_resolved_among(&states, &ep.current_state_id);
-                    record_acknowledged = is_acknowledged_among(&states, &ep.current_state_id);
-                    details.push(DetailRow {
-                        label: "Created".to_string(),
-                        value: format_utc_timestamp(ep.created_at),
-                    });
-                }
-            }
-            TriggeredRecordKind::TestPage => {}
-        }
-    }
-
-    let user_log = state
-        .oncall_store
-        .get_user_on_call_log(&item.user_on_call_log_id)
-        .await?;
-
-    let (is_acknowledged, answered_by_user_id, answered_at) = if is_observer {
-        let seen_at = user_log
-            .as_ref()
-            .and_then(|u| u.seen_at)
-            .or(item.acknowledged_at);
-        let seen_by = seen_at.map(|_| item.user_id.clone());
-        (seen_at.is_some(), seen_by, seen_at)
-    } else if is_test_page {
-        let ack_at = item
-            .acknowledged_at
-            .or_else(|| run.and_then(|r| r.acknowledged_at))
-            .or_else(|| user_log.as_ref().and_then(|u| u.acknowledged_at));
-        let ack_by = run
-            .and_then(|r| r.acknowledged_by_user_id.clone())
-            .or_else(|| ack_at.map(|_| item.user_id.clone()));
-        (ack_at.is_some(), ack_by, ack_at)
-    } else {
-        let run_ack_at = run.and_then(|r| r.acknowledged_at);
-        let run_ack_by = run.and_then(|r| r.acknowledged_by_user_id.clone());
-        let item_ack_at = item.acknowledged_at;
-        let ack_at = run_ack_at.or(item_ack_at);
-        let ack_by = run_ack_by.or_else(|| item_ack_at.map(|_| item.user_id.clone()));
-        // Somebody acknowledging the record ends no page that goes on until it is answered.
-        let is_over_with_record =
-            record_acknowledged && !run.is_some_and(ExecutionLogRecord::ends_only_by_answer);
-        let is_answered = run_ack_at.is_some() || item_ack_at.is_some();
-        // One whose answer got no further than the page is not over: it can be answered again.
-        let is_half_way = match run {
-            Some(run) if !is_over_with_record => is_half_answered(state, item, run).await?,
-            _ => false,
-        };
-        let acked = is_over_with_record || (is_answered && !is_half_way);
-        (acked, ack_by, ack_at)
+    let paged_as = run.map(|r| r.trigger_title.clone()).unwrap_or_default();
+    let (known, details) = match run.filter(|_| !is_test_page && !record_id.is_empty()) {
+        Some(run) => (
+            read_known_record(state, record_kind, record_id).await?,
+            details_of(state, run, timezone.as_deref()).await,
+        ),
+        None => (None, Vec::new()),
     };
-
-    let answered_by_name = if let Some(ref uid) = answered_by_user_id {
-        if uid.eq_ignore_ascii_case(&item.user_id) {
-            Some("you".to_string())
-        } else {
-            let names = state
-                .oncall_store
-                .resolve_user_display_names(&item.project_id, std::slice::from_ref(uid))
-                .await
-                .unwrap_or_default();
-            names.get(&uid.to_lowercase()).cloned()
-        }
-    } else {
-        None
-    };
+    let known = known.unwrap_or_default();
+    let ended = read_ending(state, item, run, known.standing).await?;
 
     let view_details_url = match dashboard_path {
         Some(path) if !record_id.is_empty() => {
@@ -404,25 +370,20 @@ async fn read_record_context(
 
     Ok(RecordContext {
         notification_type,
-        title,
-        resource_number,
-        description,
+        // One that is gone is called what it was called as it paged.
+        title: Some(known.title)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(paged_as),
+        resource_number: known.number,
+        description: shortened(&known.description),
         details,
         view_details_url,
         view_details_text,
         is_observer,
         is_test_page,
-        is_resolved,
-        is_acknowledged,
-        answered_by_user_id,
-        answered_by_name,
-        answered_at,
-        timezone: state.oncall_store.timezone_of(&item.user_id).await?,
+        ended,
+        timezone,
     })
-}
-
-fn format_utc_timestamp(dt: DateTime<Utc>) -> String {
-    dt.format("%-I:%M %p UTC").to_string()
 }
 
 /// The installation's own logo, its name where it has none, else OneUptime's name.
@@ -467,6 +428,8 @@ h3 {{ margin: 0; font-size: 1rem; font-weight: 600; }}
 .details {{ margin: 1rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem 1.5rem; }}
 .details dt {{ font-size: 0.75rem; font-weight: 500; color: #6b7280; }}
 .details dd {{ margin: 0.2rem 0 0; font-size: 0.875rem; color: #111827; }}
+.description {{ white-space: pre-line; }}
+.swatch {{ display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem; border-radius: 9999px; }}
 .btn {{ display: flex; width: 100%; box-sizing: border-box; justify-content: center; padding: 0.55rem 1rem; border-radius: 0.375rem; font-size: 0.875rem; font-weight: 500; text-decoration: none; cursor: pointer; border: 1px solid transparent; }}
 .btn-ack {{ background: #ca8a04; color: #ffffff; }}
 .btn-primary {{ background: #111827; color: #ffffff; }}
@@ -510,17 +473,22 @@ fn render_record_details(ctx: &RecordContext) -> String {
     }
     if !ctx.description.is_empty() {
         inner.push_str(&format!(
-            r#"<p class="subtitle">{}</p>"#,
+            r#"<p class="subtitle description">{}</p>"#,
             escape_html(&ctx.description)
         ));
     }
     if !ctx.details.is_empty() {
         inner.push_str(r#"<dl class="details">"#);
-        for d in &ctx.details {
+        for detail in &ctx.details {
+            let swatch = detail.color.as_deref().map(|color| {
+                let color = escape_html(color);
+                format!(r#"<span class="swatch" style="background-color: {color}"></span>"#)
+            });
             inner.push_str(&format!(
-                "<div><dt>{}</dt><dd>{}</dd></div>",
-                escape_html(&d.label),
-                escape_html(&d.value)
+                "<div><dt>{}</dt><dd>{}{}</dd></div>",
+                escape_html(&detail.label),
+                swatch.unwrap_or_default(),
+                escape_html(&detail.value)
             ));
         }
         inner.push_str("</dl>");
@@ -650,79 +618,85 @@ fn render_view_message(
     html_link_response(status, render_page_shell(heading, &inner))
 }
 
-fn render_link_refusal(
-    state: &IncidentsDomainState,
-    status: StatusCode,
-    title: &str,
-    message: &str,
-) -> Response {
-    let dashboard_url = format!("{}/dashboard", public_base_url(state));
-    let brand = installation_brand();
-    render_view_message(
-        status,
-        title,
-        &brand.text(message),
-        false,
-        None,
-        None,
-        Some((&dashboard_url, &brand.text(OPEN_ONEUPTIME_LABEL))),
-    )
+/// Why a link leads to no message.
+#[derive(Debug, Clone, Copy)]
+enum LinkFault {
+    Incomplete,
+    NotAvailable,
 }
 
-fn answered_heading_and_sentence(ctx: &RecordContext, item_user_id: &str) -> (String, String) {
-    let label = ctx.label();
-    if ctx.is_resolved {
-        let heading = if ctx.title.is_empty() {
-            "Already resolved".to_string()
-        } else {
-            format!("Already resolved - {}", ctx.title)
+impl LinkFault {
+    /// The page a person reads, with the way to OneUptime itself.
+    fn page(self, state: &IncidentsDomainState) -> Response {
+        let (status, title, message) = match self {
+            Self::Incomplete => (
+                StatusCode::BAD_REQUEST,
+                LINK_INCOMPLETE_TITLE,
+                LINK_INCOMPLETE_MESSAGE,
+            ),
+            Self::NotAvailable => (
+                StatusCode::NOT_FOUND,
+                LINK_NOT_AVAILABLE_TITLE,
+                LINK_NOT_AVAILABLE_MESSAGE,
+            ),
         };
-        let message = format!("{label} is already resolved.");
-        return (heading, message);
+        let dashboard_url = format!("{}/dashboard", public_base_url(state));
+        let brand = installation_brand();
+        render_view_message(
+            status,
+            title,
+            &brand.text(message),
+            false,
+            None,
+            None,
+            Some((&dashboard_url, &brand.text(OPEN_ONEUPTIME_LABEL))),
+        )
     }
 
-    let time_part = ctx
-        .answered_at
-        .map(|at| format!(" at {}", format_utc_timestamp(at)))
-        .unwrap_or_default();
-
-    let by_you = ctx
-        .answered_by_user_id
-        .as_deref()
-        .is_some_and(|u| u.eq_ignore_ascii_case(item_user_id));
-
-    if ctx.is_observer {
-        let heading = if ctx.title.is_empty() {
-            "Already marked as seen".to_string()
-        } else {
-            format!("Already marked as seen - {}", ctx.title)
-        };
-        let message = if by_you {
-            format!(
-                "You already marked {} as seen{time_part}.",
-                ctx.label_in_sentence()
-            )
-        } else if let Some(ref who) = ctx.answered_by_name {
-            format!("{label} was already marked as seen by {who}{time_part}.")
-        } else {
-            format!("{label} was already marked as seen{time_part}.")
-        };
-        return (heading, message);
+    /// What a press of its button is answered with: the page in a browser, else the error.
+    fn of_press(
+        self,
+        state: &IncidentsDomainState,
+        headers: &HeaderMap,
+    ) -> Result<Response, DomainError> {
+        if is_browser(headers) {
+            return Ok(self.page(state));
+        }
+        Err(match self {
+            Self::Incomplete => {
+                DomainError::BadData("Invalid notification timeline item ID.".to_string())
+            }
+            Self::NotAvailable => {
+                DomainError::NotFound("Notification timeline item not found.".to_string())
+            }
+        })
     }
+}
 
-    let heading = if ctx.title.is_empty() {
-        "Already acknowledged".to_string()
-    } else {
-        format!("Already acknowledged - {}", ctx.title)
+/// The message a link leads to, or why it leads to none.
+async fn read_linked(
+    state: &IncidentsDomainState,
+    raw_item_id: &str,
+) -> Result<Result<UserOnCallLogTimelineRecord, LinkFault>, DomainError> {
+    let Some(item_id) = parse_item_uuid(raw_item_id) else {
+        return Ok(Err(LinkFault::Incomplete));
     };
-    let message = if by_you {
-        format!("{label} was already acknowledged by you{time_part}.")
-    } else if let Some(ref who) = ctx.answered_by_name {
-        format!("{label} was already acknowledged by {who}{time_part}.")
-    } else {
-        format!("{label} was already acknowledged{time_part}.")
-    };
-    (heading, message)
+    let store = &state.oncall_store;
+    let item = store.get_user_on_call_log_timeline(&item_id).await?;
+    Ok(item.ok_or(LinkFault::NotAvailable))
+}
+
+/// The page of a message whose page is over: who ended it, and when.
+fn render_ended(ctx: &RecordContext, ended: &Ended, now: DateTime<Utc>) -> Response {
+    render_view_message(
+        StatusCode::OK,
+        &ctx.titled(ended.heading(ctx.is_observer)),
+        &format!("{}.", ctx.told(ended, now)),
+        true,
+        None,
+        Some(ctx),
+        None,
+    )
 }
 
 fn refusal_heading(refusal: Option<PassOnRefusal>) -> &'static str {
@@ -755,6 +729,29 @@ fn pass_on_wording(
     (format!("{sentence} {not_paged_again}"), None)
 }
 
+/// Why the link of a message cannot acknowledge its page.
+const fn acknowledge_refusal(ctx: &RecordContext) -> &'static str {
+    if ctx.is_observer {
+        OBSERVER_LINK_REFUSED
+    } else {
+        ACKNOWLEDGE_LINK_REFUSED
+    }
+}
+
+/// The page of a link without its message's token, or with one that is over: `refusal`, and what
+/// the message was about.
+fn render_expired(status: StatusCode, ctx: &RecordContext, refusal: &str) -> Response {
+    render_view_message(
+        status,
+        &ctx.titled(LINK_EXPIRED_TITLE),
+        refusal,
+        false,
+        None,
+        (!ctx.is_test_page).then_some(ctx),
+        None,
+    )
+}
+
 fn is_valid_token(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
@@ -775,25 +772,9 @@ pub async fn render_acknowledge_page(
     raw_item_id: &str,
     page_token: Option<&str>,
 ) -> Result<Response, DomainError> {
-    let Some(item_id) = parse_item_uuid(raw_item_id) else {
-        return Ok(render_link_refusal(
-            state,
-            StatusCode::BAD_REQUEST,
-            LINK_INCOMPLETE_TITLE,
-            LINK_INCOMPLETE_MESSAGE,
-        ));
-    };
-    let Some(item) = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&item_id)
-        .await?
-    else {
-        return Ok(render_link_refusal(
-            state,
-            StatusCode::NOT_FOUND,
-            LINK_NOT_AVAILABLE_TITLE,
-            LINK_NOT_AVAILABLE_MESSAGE,
-        ));
+    let item = match read_linked(state, raw_item_id).await? {
+        Ok(item) => item,
+        Err(fault) => return Ok(fault.page(state)),
     };
     let run = state
         .oncall_store
@@ -802,7 +783,7 @@ pub async fn render_acknowledge_page(
     let ctx = read_record_context(state, &item, run.as_ref()).await?;
 
     // Test page already answered.
-    if ctx.is_test_page && ctx.is_acknowledged {
+    if ctx.is_test_page && ctx.ended.is_some() {
         return Ok(render_view_message(
             StatusCode::OK,
             TEST_PAGE_ANSWERED_TITLE,
@@ -815,40 +796,17 @@ pub async fn render_acknowledge_page(
     }
 
     // Non-test record already resolved, acknowledged, or seen (observer).
-    if !ctx.is_test_page && (ctx.is_resolved || ctx.is_acknowledged) {
-        let (heading, message) = answered_heading_and_sentence(&ctx, &item.user_id);
-        return Ok(render_view_message(
-            StatusCode::OK,
-            &heading,
-            &message,
-            true,
-            None,
-            Some(&ctx),
-            None,
-        ));
+    if let Some(ended) = &ctx.ended {
+        return Ok(render_ended(&ctx, ended, state.clock.now()));
     }
 
     // Verify page link token before rendering any action form.
     let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
     let Some(token) = valid_token else {
-        let heading = if ctx.title.is_empty() {
-            LINK_EXPIRED_TITLE.to_string()
-        } else {
-            format!("{LINK_EXPIRED_TITLE} - {}", ctx.title)
-        };
-        let refusal = if ctx.is_observer {
-            OBSERVER_LINK_REFUSED
-        } else {
-            ACKNOWLEDGE_LINK_REFUSED
-        };
-        return Ok(render_view_message(
+        return Ok(render_expired(
             StatusCode::OK,
-            &heading,
-            refusal,
-            false,
-            None,
-            (!ctx.is_test_page).then_some(&ctx),
-            None,
+            &ctx,
+            acknowledge_refusal(&ctx),
         ));
     };
 
@@ -872,24 +830,16 @@ pub async fn render_acknowledge_page(
     }
 
     let (title, message, button_text) = if ctx.is_observer {
-        let t = if ctx.title.is_empty() {
-            OBSERVER_ACKNOWLEDGE_LABEL.to_string()
-        } else {
-            format!("{OBSERVER_ACKNOWLEDGE_LABEL} - {}", ctx.title)
-        };
+        let t = ctx.titled(OBSERVER_ACKNOWLEDGE_LABEL);
         let noun = ctx.noun_lower();
         let m = format!(
             "You're paged as an observer: the people responding stay on this {noun}. Saying you've seen it does not acknowledge the {noun}."
         );
         (t, m, OBSERVER_ACKNOWLEDGE_LABEL.to_string())
     } else {
-        let t = if ctx.title.is_empty() {
-            format!("Acknowledge {}", ctx.notification_type)
-        } else {
-            format!("Acknowledge {} - {}", ctx.notification_type, ctx.title)
-        };
-        let m = format!("Do you want to acknowledge this {}?", ctx.notification_type);
         let b = format!("Acknowledge {}", ctx.notification_type);
+        let t = ctx.titled(&b);
+        let m = format!("Do you want to acknowledge this {}?", ctx.notification_type);
         (t, m, b)
     };
 
@@ -937,12 +887,52 @@ fn status_of(run: Option<&ExecutionLogRecord>) -> OnCallDutyPolicyStatus {
     run.map_or(OnCallDutyPolicyStatus::ExecutionCompleted, |run| run.status)
 }
 
+/// The message, its run and what its page shows, as they are now.
+async fn read_now(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+) -> Result<
+    (
+        UserOnCallLogTimelineRecord,
+        Option<ExecutionLogRecord>,
+        RecordContext,
+    ),
+    DomainError,
+> {
+    let store = &state.oncall_store;
+    let item = store
+        .get_user_on_call_log_timeline(&item.id)
+        .await?
+        .unwrap_or_else(|| item.clone());
+    let run = store.get_execution_log(&item.execution_log_id).await?;
+    let ctx = read_record_context(state, &item, run.as_ref()).await?;
+    Ok((item, run, ctx))
+}
+
+/// What the page shows once its button was pressed: the record as it is now. As it was `before`
+/// when that cannot be read, for what the button did stands.
+async fn context_after(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    before: RecordContext,
+) -> RecordContext {
+    match read_now(state, item).await {
+        Ok((_, _, now)) => now,
+        Err(error) => {
+            tracing::warn!(notification_id = %item.id, %error, "Could not read a page again after its button was pressed: it shows its record as it was.");
+            before
+        }
+    }
+}
+
 /// What a press answers when the page or its record was acknowledged, or the record resolved,
 /// already: who did, and when.
 fn already_acknowledged(
     ctx: &RecordContext,
+    ended: &Ended,
     item: &UserOnCallLogTimelineRecord,
     run: Option<&ExecutionLogRecord>,
+    now: DateTime<Utc>,
     wants_json: bool,
 ) -> Response {
     if wants_json {
@@ -953,16 +943,7 @@ fn already_acknowledged(
             "status": status_of(run),
         }));
     }
-    let (heading, message) = answered_heading_and_sentence(ctx, &item.user_id);
-    render_view_message(
-        StatusCode::OK,
-        &heading,
-        &message,
-        true,
-        None,
-        Some(ctx),
-        None,
-    )
+    render_ended(ctx, ended, now)
 }
 
 /// What a press answers that ended the page, but could not acknowledge its record: that it is
@@ -1011,19 +992,18 @@ pub async fn handle_acknowledge_post(
     headers: &HeaderMap,
     fields: &HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_item_uuid(raw_item_id).ok_or_else(|| {
-        DomainError::BadData("Invalid notification timeline item ID.".to_string())
-    })?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
+    let item = match read_linked(state, raw_item_id).await? {
+        Ok(item) => item,
+        Err(fault) => return fault.of_press(state, headers),
+    };
     let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
     if !is_valid_token(state, &item, token) {
-        return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
+        if !is_browser(headers) {
+            return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
+        }
+        let (_, _, ctx) = read_now(state, &item).await?;
+        let refusal = acknowledge_refusal(&ctx);
+        return Ok(render_expired(StatusCode::FORBIDDEN, &ctx, refusal));
     }
 
     let run = state
@@ -1035,7 +1015,7 @@ pub async fn handle_acknowledge_post(
 
     // Observer pages mark seen and NEVER acknowledge the execution or the underlying record.
     if ctx.is_observer {
-        record_acknowledgement(state, &item).await?;
+        let is_new = record_acknowledgement(state, &item).await?.is_some();
         if wants_json {
             return Ok(json_link_response(&json!({
                 "seen": true,
@@ -1044,11 +1024,10 @@ pub async fn handle_acknowledge_post(
                 "executionLogId": item.execution_log_id,
             })));
         }
-        let heading = if ctx.title.is_empty() {
-            "Marked as seen".to_string()
-        } else {
-            format!("Marked as seen - {}", ctx.title)
-        };
+        if let Some(ended) = ctx.ended.as_ref().filter(|_| !is_new) {
+            return Ok(render_ended(&ctx, ended, state.clock.now()));
+        }
+        let ctx = context_after(state, &item, ctx).await;
         let message = format!(
             "You marked {} as seen. The {} is not acknowledged by this.",
             ctx.label_in_sentence(),
@@ -1056,7 +1035,7 @@ pub async fn handle_acknowledge_post(
         );
         return Ok(render_view_message(
             StatusCode::OK,
-            &heading,
+            &ctx.titled("Marked as seen"),
             &message,
             true,
             None,
@@ -1066,8 +1045,16 @@ pub async fn handle_acknowledge_post(
     }
 
     // Already answered or resolved: do not acknowledge a second time.
-    if !ctx.is_test_page && (ctx.is_resolved || ctx.is_acknowledged) {
-        return Ok(already_acknowledged(&ctx, &item, run.as_ref(), wants_json));
+    if let Some(ended) = ctx.ended.as_ref().filter(|_| !ctx.is_test_page) {
+        let now = state.clock.now();
+        return Ok(already_acknowledged(
+            &ctx,
+            ended,
+            &item,
+            run.as_ref(),
+            now,
+            wants_json,
+        ));
     }
 
     let run_now = match record_acknowledgement(state, &item).await? {
@@ -1089,19 +1076,32 @@ pub async fn handle_acknowledge_post(
         // Not by this press: another one landing meanwhile answered it, and the page says what is
         // so now, or it was passed on, and nothing was acknowledged.
         None => {
-            let store = &state.oncall_store;
-            let item = store
-                .get_user_on_call_log_timeline(&item.id)
-                .await?
-                .unwrap_or(item);
-            let run = store.get_execution_log(&item.execution_log_id).await?;
-            let ctx = read_record_context(state, &item, run.as_ref()).await?;
-            if !(ctx.is_resolved || ctx.is_acknowledged) {
-                return Err(DomainError::BadData(
-                    NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE.to_string(),
+            let (item, run, ctx) = read_now(state, &item).await?;
+            let Some(ended) = &ctx.ended else {
+                if !is_browser(headers) {
+                    return Err(DomainError::BadData(
+                        NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE.to_string(),
+                    ));
+                }
+                return Ok(render_view_message(
+                    StatusCode::BAD_REQUEST,
+                    &ctx.titled("Not acknowledged"),
+                    NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE,
+                    false,
+                    None,
+                    Some(&ctx),
+                    None,
                 ));
-            }
-            return Ok(already_acknowledged(&ctx, &item, run.as_ref(), wants_json));
+            };
+            let now = state.clock.now();
+            return Ok(already_acknowledged(
+                &ctx,
+                ended,
+                &item,
+                run.as_ref(),
+                now,
+                wants_json,
+            ));
         }
     };
 
@@ -1125,15 +1125,11 @@ pub async fn handle_acknowledge_post(
         ));
     }
 
-    let heading = if ctx.title.is_empty() {
-        "Acknowledged".to_string()
-    } else {
-        format!("Acknowledged - {}", ctx.title)
-    };
+    let ctx = context_after(state, &item, ctx).await;
     let message = format!("You acknowledged {}.", ctx.label_in_sentence());
     Ok(render_view_message(
         StatusCode::OK,
-        &heading,
+        &ctx.titled("Acknowledged"),
         &message,
         true,
         None,
@@ -1148,25 +1144,9 @@ pub async fn render_pass_on_page(
     raw_item_id: &str,
     page_token: Option<&str>,
 ) -> Result<Response, DomainError> {
-    let Some(item_id) = parse_item_uuid(raw_item_id) else {
-        return Ok(render_link_refusal(
-            state,
-            StatusCode::BAD_REQUEST,
-            LINK_INCOMPLETE_TITLE,
-            LINK_INCOMPLETE_MESSAGE,
-        ));
-    };
-    let Some(item) = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&item_id)
-        .await?
-    else {
-        return Ok(render_link_refusal(
-            state,
-            StatusCode::NOT_FOUND,
-            LINK_NOT_AVAILABLE_TITLE,
-            LINK_NOT_AVAILABLE_MESSAGE,
-        ));
+    let item = match read_linked(state, raw_item_id).await? {
+        Ok(item) => item,
+        Err(fault) => return Ok(fault.page(state)),
     };
     let run = state
         .oncall_store
@@ -1176,20 +1156,7 @@ pub async fn render_pass_on_page(
 
     let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
     let Some(token) = valid_token else {
-        let heading = if ctx.title.is_empty() {
-            LINK_EXPIRED_TITLE.to_string()
-        } else {
-            format!("{LINK_EXPIRED_TITLE} - {}", ctx.title)
-        };
-        return Ok(render_view_message(
-            StatusCode::OK,
-            &heading,
-            PASS_ON_LINK_REFUSED,
-            false,
-            None,
-            (!ctx.is_test_page).then_some(&ctx),
-            None,
-        ));
+        return Ok(render_expired(StatusCode::OK, &ctx, PASS_ON_LINK_REFUSED));
     };
 
     if ctx.is_observer {
@@ -1276,6 +1243,7 @@ fn render_pass_on_outcome_html(
     now: DateTime<Utc>,
 ) -> Response {
     let words = ctx.pass_on_words(now);
+    let is_taken = outcome.refusal == Some(PassOnRefusal::RecordAcknowledged);
     let (heading, message, warning, is_checked) =
         match outcome.result.as_ref().filter(|_| outcome.passed_on) {
             Some(result) => {
@@ -1284,21 +1252,24 @@ fn render_pass_on_outcome_html(
                 let heading = format!("{} escalated", ctx.notification_type);
                 (heading, message, warning, is_checked)
             }
-            None => (
-                refusal_heading(outcome.refusal).to_string(),
-                words.answer(outcome, Some(&ctx.label())),
-                None,
-                outcome.refusal == Some(PassOnRefusal::RecordAcknowledged),
-            ),
+            None => match ctx.ended.as_ref().filter(|_| is_taken) {
+                Some(ended) => (
+                    ended.heading(false).to_string(),
+                    format!("{}, so there is nothing to escalate.", ctx.told(ended, now)),
+                    None,
+                    true,
+                ),
+                None => (
+                    refusal_heading(outcome.refusal).to_string(),
+                    words.answer(outcome, Some(&ctx.label())),
+                    None,
+                    is_taken,
+                ),
+            },
         };
-    let heading = if ctx.title.is_empty() {
-        heading
-    } else {
-        format!("{heading} - {}", ctx.title)
-    };
     render_view_message(
         StatusCode::OK,
-        &heading,
+        &ctx.titled(&heading),
         &message,
         is_checked,
         warning.as_deref(),
@@ -1314,19 +1285,21 @@ pub async fn handle_pass_on_post(
     headers: &HeaderMap,
     fields: &HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_item_uuid(raw_item_id).ok_or_else(|| {
-        DomainError::BadData("Invalid notification timeline item ID.".to_string())
-    })?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
+    let item = match read_linked(state, raw_item_id).await? {
+        Ok(item) => item,
+        Err(fault) => return fault.of_press(state, headers),
+    };
     let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
     if !is_valid_token(state, &item, token) {
-        return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
+        if !is_browser(headers) {
+            return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
+        }
+        let (_, _, ctx) = read_now(state, &item).await?;
+        return Ok(render_expired(
+            StatusCode::FORBIDDEN,
+            &ctx,
+            PASS_ON_LINK_REFUSED,
+        ));
     }
 
     let run = state
@@ -1375,6 +1348,7 @@ pub async fn handle_pass_on_post(
             &serde_json::to_value(&outcome).map_err(|e| DomainError::Internal(e.to_string()))?,
         ));
     }
+    let ctx = context_after(state, &item, ctx).await;
     // The level picked was not there to page: the person is still being paged, and picks again.
     if let (Some(PassOnRefusal::LevelNotAvailable), Some(token)) = (outcome.refusal, token) {
         let preview = engine.pass_on_preview_outcome(run_id, user_id).await?;

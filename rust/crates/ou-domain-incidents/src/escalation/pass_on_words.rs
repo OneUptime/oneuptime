@@ -174,25 +174,41 @@ impl<'a> PassOnWords<'a> {
     /// When the policy goes on, on the reader's clock (`getOnCallPassOnTime`): "5:28 AM UTC", and
     /// "Oct 17, 2026, 12:10 AM UTC" on another day than today.
     fn time(&self, at: DateTime<Utc>) -> String {
-        let name = self.reader.timezone.unwrap_or("UTC");
-        let zone: Tz = name.trim().parse().unwrap_or(ou_tz::UTC);
-        let local = at.with_timezone(&zone);
-        let today = self.reader.now.with_timezone(&zone).date_naive();
-        let time = if local.date_naive() == today {
+        let zone = self.zone();
+        let time = if self.is_today(at) {
             format!(
                 "{} {}",
-                local.format("%-I:%M %p"),
+                at.with_timezone(&zone).format("%-I:%M %p"),
                 zone_abbreviation(zone, at)
             )
         } else {
             date_in_timezone(
                 at,
-                name,
+                zone.name(),
                 DateShape::day_and_time(Clock::TwelveHour),
                 self.translator.language(),
             )
         };
         self.on_one_line(&time)
+    }
+
+    /// When something was done, in English (`getOnCallAcknowledgePageMoment`): "at 5:28 AM UTC",
+    /// and "on Oct 17, 2026, 12:10 AM UTC" on another day than today.
+    pub(crate) fn moment(&self, at: DateTime<Utc>) -> String {
+        let preposition = if self.is_today(at) { "at" } else { "on" };
+        format!("{preposition} {}", self.time(at))
+    }
+
+    /// The reader's time zone: UTC for one that nobody knows.
+    fn zone(&self) -> Tz {
+        let name = self.reader.timezone.unwrap_or_default();
+        name.trim().parse().unwrap_or(ou_tz::UTC)
+    }
+
+    fn is_today(&self, at: DateTime<Utc>) -> bool {
+        let zone = self.zone();
+        let today = self.reader.now.with_timezone(&zone).date_naive();
+        at.with_timezone(&zone).date_naive() == today
     }
 
     fn on_one_line(&self, phrase: &str) -> String {

@@ -735,7 +735,7 @@ async fn answer_page_of(
 }
 
 /// Whether the notification `item` of `run` was answered, and the answer got no further.
-pub(crate) async fn is_half_answered(
+async fn is_half_answered(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
     run: &ExecutionLogRecord,
