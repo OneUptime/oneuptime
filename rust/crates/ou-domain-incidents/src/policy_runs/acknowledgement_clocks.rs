@@ -13,7 +13,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Starts the clock of every policy that paged about a record acknowledged at `at`
-/// (`startClocksOfRecord`), on the policy's latest run about it.
+/// (`startClocksOfRecord`), on the policy's latest run about it. A policy that paged again since
+/// then has none until somebody answers that page, and a clock that was started later runs on.
 pub(crate) async fn start_clocks_of_record(
     pool: &PgPool,
     project_id: Uuid,
@@ -115,7 +116,8 @@ async fn start_clocks(
     let column = kind.run_column();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "OnCallDutyPolicyExecutionLog" AS run
-           SET "acknowledgementTimeoutStartedAt" = CASE WHEN run."_id" = policy.latest THEN $3 END,
+           SET "acknowledgementTimeoutStartedAt" = CASE WHEN run."_id" = policy.latest
+                   THEN GREATEST(run."acknowledgementTimeoutStartedAt", $3) END,
                "version" = run."version" + 1,
                "updatedAt" = now()
            FROM (
@@ -129,6 +131,8 @@ async fn start_clocks(
                  AND pol."acknowledgementTimeoutInMinutes" > 0
                GROUP BY log."onCallDutyPolicyId"
                HAVING COALESCE(MAX(log."pageAgainNumber"), 0) < $4
+                  AND ($5::uuid IS NOT NULL OR NOT COALESCE(
+                      BOOL_OR(log."pageAgainNumber" > 0 AND log."createdAt" > $3), FALSE))
            ) AS policy
            WHERE run."onCallDutyPolicyId" = policy.id
              AND ($5::uuid IS NULL OR policy.latest = $5)

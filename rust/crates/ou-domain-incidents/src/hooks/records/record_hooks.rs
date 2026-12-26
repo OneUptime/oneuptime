@@ -102,10 +102,11 @@ impl ModelHooks for RecordHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if is_rule_input_written && self.postgres.is_some() {
+            if (is_rule_input_written || reminders_written) && self.postgres.is_some() {
                 let kind = self.record.triggered_kind();
                 queue_pages_with_update(&mut update_by, kind, &before, |data, row| {
-                    detect_record_rule_changes(self.record, data, Some(row)).for_paging()
+                    detect_record_rule_changes(self.record, data, Some(row))
+                        .for_paging(is_rule_input_written)
                 });
             }
             return Ok(OnUpdate::with_carry_forward(
@@ -896,11 +897,6 @@ impl RecordHooks {
         let Some(ref pool) = self.postgres else {
             return;
         };
-        let reminder_kind = match self.record {
-            Record::Incident => ReminderRecordKind::Incident,
-            Record::Alert => ReminderRecordKind::Alert,
-        };
-        let now = Utc::now();
         for &rec_id in updated_ids {
             let rec_id_str = rec_id.to_string();
             let before_row = before
@@ -916,57 +912,28 @@ impl RecordHooks {
             };
             let changes = detect_record_rule_changes(self.record, &update_by.data, before_row);
 
-            if affects_on_call_rules {
+            if let Some(changed) = changes.for_paging(affects_on_call_rules) {
                 let change = RecordChange {
                     kind: self.record.triggered_kind(),
                     project_id: proj_uuid,
                     record_id: rec_id,
-                    changed: changes.for_paging(),
+                    changed,
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
                 page_for_update(feed, &self.run_starter, change, update_by).await;
-                if self.record == Record::Incident
-                    && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
-                {
-                    if changes.severity_changed {
-                        if let Err(err) =
-                            recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
-                        {
-                            tracing::error!(
-                                record_id = %rec_id,
-                                project_id = %proj_uuid,
-                                error = %err,
-                                "Failed to recalculate incident SLA on record update"
-                            );
-                        }
-                    }
-                    if !moved_state_ids.contains(&rec_id) {
-                        let ws_record = self
-                            .record
-                            .workspace(&proj_uuid.to_string(), &rec_id.to_string());
-                        self.feeds
-                            .workspace_messaging
-                            .start_video_calls_for_record(&ws_record)
-                            .await;
-                    }
-                }
             }
-            // Gate reminder schedule resets strictly on actual changes to severity, labels,
-            // or `enableReminders` (`IncidentService.ts:7777`, `AlertService.ts:4128`, `A4-T2-05`).
-            if changes.severity_changed
-                || changes.labels_changed
-                || changes.enable_reminders_changed
+            if affects_on_call_rules
+                && self.record == Record::Incident
+                && !moved_state_ids.contains(&rec_id)
+                && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
             {
-                if let Err(err) =
-                    refresh_reminder_schedule(pool, reminder_kind, proj_uuid, rec_id, now).await
-                {
-                    tracing::error!(
-                        record_id = %rec_id,
-                        project_id = %proj_uuid,
-                        error = %err,
-                        "Failed to refresh reminder schedule on record update"
-                    );
-                }
+                let ws_record = self
+                    .record
+                    .workspace(&proj_uuid.to_string(), &rec_id.to_string());
+                self.feeds
+                    .workspace_messaging
+                    .start_video_calls_for_record(&ws_record)
+                    .await;
             }
             if affects_on_call_rules {
                 let project_llm = self.project_llm.get();
@@ -1557,15 +1524,22 @@ struct RecordRuleFieldChanges {
 }
 
 impl RecordRuleFieldChanges {
-    /// What of it decides who is paged about the record.
-    const fn for_paging(self) -> Changed {
+    /// What of it decides who is paged about the record, or reminded of it, where
+    /// `is_rule_input_written` says whether something was written that on-call rules match on.
+    const fn for_paging(self, is_rule_input_written: bool) -> Option<Changed> {
         if self.severity_changed || self.labels_changed {
-            Changed::SeverityOrLabels {
+            Some(Changed::SeverityOrLabels {
                 severity: self.severity_changed,
                 labels: self.labels_changed,
-            }
+            })
+        } else if self.enable_reminders_changed {
+            Some(Changed::Reminders {
+                details: is_rule_input_written,
+            })
+        } else if is_rule_input_written {
+            Some(Changed::Details)
         } else {
-            Changed::Details
+            None
         }
     }
 }

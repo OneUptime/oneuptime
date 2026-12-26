@@ -6,6 +6,7 @@
 //! could leave one, gets them when its create is gone on with ([`go_on_with_line`]).
 
 use super::*;
+use crate::hooks::state_steps::job_of_line;
 use ou_schema_ir::PgTableDescriptor;
 use std::cmp::Reverse;
 
@@ -29,6 +30,27 @@ pub(super) async fn move_with_line(
         on_create.updates.push(state);
     }
     Ok(())
+}
+
+/// Queues with a line that moves its record on the job that goes on with what the move sets off
+/// ([`StateSteps`]). A record's first line belongs to the record's own create, whose job goes on
+/// with it.
+pub(super) fn queue_steps_with_line(
+    pool: Option<&PgPool>,
+    timeline: &str,
+    on_create: &mut OnCreate,
+) {
+    let line = &on_create.create_by.data;
+    let has_line_before = on_create
+        .carry_forward
+        .get::<TimelineCreate>()
+        .is_some_and(|held| held.before.is_some());
+    if pool.is_none() || !has_line_before || is_set(line, "endsAt") {
+        return;
+    }
+    if let Ok(line_id) = Uuid::parse_str(&id_of(line, "_id")) {
+        on_create.job = Some(job_of_line(timeline, line_id, &on_create.create_by));
+    }
 }
 
 /// Moves what `line`, which stands already, had not moved yet, under the lock of its record. `line`
@@ -93,7 +115,6 @@ pub(super) async fn go_on_with_line(
         after,
         lock,
         side_effects: StateTransitionSideEffects::default(),
-        is_grouping_reopen: false,
     }))
 }
 

@@ -13,7 +13,9 @@ use ou_db_pg::{
     find_table, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
-use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, FormFollowUpStateChangeRelay, IncidentsHookDeps,
+};
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_model_hooks::{
@@ -38,11 +40,11 @@ use uuid::Uuid;
 const RUNS: &str = "OnCallDutyPolicyExecutionLog";
 
 /// How many changes are made side by side.
-const AT_ONCE: usize = 6;
+pub(crate) const AT_ONCE: usize = 6;
 
 /// What goes wrong at one statement of a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// The connection breaks before the statement arrives.
     Lost,
     /// It breaks before the answer does: the statement is done, and the server does not know.
@@ -132,15 +134,25 @@ async fn message(from: &mut (impl AsyncReadExt + Unpin), kind: Option<u8>) -> io
 }
 
 /// Another server of the installation, whose statements go over a [`Wire`].
-struct Server {
-    service: PgService,
+pub(crate) struct Server {
+    pub(crate) service: Arc<PgService>,
     wire: Arc<Wire>,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     listening: JoinHandle<()>,
 }
 
 impl Server {
     async fn new(w: &OnCallWorld, failure: Failure, at: usize) -> TestResult<Self> {
+        Self::with_followers(w, failure, at, &FormFollowUpStateChangeRelay::new()).await
+    }
+
+    /// One that tells `followers`, who made a request in a form, of each state its record moves to.
+    pub(crate) async fn with_followers(
+        w: &OnCallWorld,
+        failure: Failure,
+        at: usize,
+        followers: &FormFollowUpStateChangeRelay,
+    ) -> TestResult<Self> {
         let options = w.pool.connect_options().as_ref().clone();
         let wire = Arc::new(Wire {
             postgres: (options.get_host().to_string(), options.get_port()),
@@ -181,15 +193,16 @@ impl Server {
                 .with_postgres(pool.clone())
                 .with_dashboard_url(dashboard)
                 .with_run_starter(run_starter)
+                .with_form_follow_up_state_changes(followers.clone())
                 .with_cache(Arc::clone(&w.cache) as Arc<dyn CacheBackend>),
         )?;
-        let service = PgService::new(
+        let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 ..PgServiceConfig::default()
             },
-        );
+        ));
         Ok(Self {
             service,
             wire,
@@ -203,7 +216,12 @@ impl Server {
         Self::new(w, Failure::Lost, usize::MAX).await
     }
 
-    async fn update(&self, kind: Kind, record: Uuid, data: Value) -> TestResult {
+    /// How many statements it sent.
+    pub(crate) fn statements(&self) -> usize {
+        self.wire.statements.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn update(&self, kind: Kind, record: Uuid, data: Value) -> TestResult {
         let table = table(kind.table())?;
         let props = InteractionProps::root();
         self.service
@@ -223,7 +241,7 @@ fn table(name: &str) -> TestResult<&'static PgTableDescriptor> {
     Ok(find_table(name).ok_or("no such table")?)
 }
 
-fn object(value: Value) -> Map<String, Value> {
+pub(crate) fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
@@ -405,19 +423,37 @@ async fn policies_without_run(w: &OnCallWorld, kind: Kind, record: Uuid) -> Test
 
 /// The worker of another server.
 async fn worker_of(w: &OnCallWorld) -> TestResult<WorkerRuntime> {
+    worker_with_service(w, &w.service).await
+}
+
+/// The worker of a server that writes through `service`.
+pub(crate) async fn worker_with_service(
+    w: &OnCallWorld,
+    service: &Arc<PgService>,
+) -> TestResult<WorkerRuntime> {
     let run_starter = RunStarterRelay::default();
     run_starter.fill(Arc::clone(&w.starter));
     let queue = Arc::new(PgQueueBackend::new(w.pool.clone()));
-    worker(&w.pool, &w.service, queue, run_starter).await
+    worker(&w.pool, service, queue, run_starter).await
 }
 
 /// Runs the jobs that wait as if their time had come: whether each came to a good end.
-async fn run_follow_up_jobs(w: &OnCallWorld, worker: &WorkerRuntime) -> TestResult<Vec<bool>> {
-    run_sql(
-        w,
-        r#"UPDATE "ou_jobs" SET "available_at" = now() WHERE "status" = 'queued'"#,
-    )
-    .await?;
+pub(crate) async fn run_follow_up_jobs(
+    w: &OnCallWorld,
+    worker: &WorkerRuntime,
+) -> TestResult<Vec<bool>> {
+    end_wait_of_jobs(w).await?;
+    take_jobs(worker).await
+}
+
+/// The time has come of the jobs that wait.
+pub(crate) async fn end_wait_of_jobs(w: &OnCallWorld) -> TestResult {
+    let sql = r#"UPDATE "ou_jobs" SET "available_at" = now() WHERE "status" = 'queued'"#;
+    run_sql(w, sql).await
+}
+
+/// Runs the jobs whose time has come, one after the other: whether each came to a good end.
+pub(crate) async fn take_jobs(worker: &WorkerRuntime) -> TestResult<Vec<bool>> {
     let mut ended = Vec::new();
     let queue = QueueName::RecordCreatedFollowUp;
     while let Some(outcome) = worker
@@ -452,7 +488,7 @@ async fn pages_once(change: Change, failure: Failure) -> TestResult {
         .await?;
     assert_eq!(people.len(), change.pages().len(), "{people:?}");
     assert_eq!(jobs_about(&w, record).await?, 0, "nothing is left to do");
-    let statements = sound.wire.statements.load(Ordering::SeqCst);
+    let statements = sound.statements();
     // Before the change is saved, a server that stops has changed nothing, and an answer that is
     // lost is a statement that is.
     let first = match failure {

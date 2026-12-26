@@ -12,6 +12,13 @@ pub(in crate::hooks::records) struct EpisodeTimelineHooks {
     pub(in crate::hooks::records) run_starter: RunStarterRelay,
 }
 
+/// Whether OneUptime opens an episode again for a grouping rule's reopen window, which no request
+/// does.
+fn is_grouping_reopen(create_by: &CreateBy) -> bool {
+    create_by.props.is_root
+        && create_by.misc_data_props.get(GROUPING_RULE_REOPEN_KEY) == Some(&json!(true))
+}
+
 #[async_trait]
 impl ModelHooks for EpisodeTimelineHooks {
     async fn on_before_create(
@@ -21,9 +28,7 @@ impl ModelHooks for EpisodeTimelineHooks {
     ) -> Result<OnCreate, DbError> {
         let names = self.episode.names();
         let [state_column, state_relation] = names.timeline_state_keys;
-        // OneUptime's own reopen for a grouping rule's reopen window, never a request's.
-        let is_grouping_reopen = create_by.props.is_root
-            && create_by.misc_data_props.get(GROUPING_RULE_REOPEN_KEY) == Some(&json!(true));
+        let is_grouping_reopen = is_grouping_reopen(&create_by);
         let data = &mut create_by.data;
         let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
             return refuse(format!("{} is null", names.record_column));
@@ -138,7 +143,6 @@ impl ModelHooks for EpisodeTimelineHooks {
             after,
             lock,
             side_effects,
-            is_grouping_reopen,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -151,7 +155,10 @@ impl ModelHooks for EpisodeTimelineHooks {
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        move_with_line(ctx, self.episode.names().delete_spec(), on_create).await
+        let names = self.episode.names();
+        move_with_line(ctx, names.delete_spec(), on_create).await?;
+        queue_steps_with_line(self.postgres.as_ref(), names.timeline_table, on_create);
+        Ok(())
     }
 
     async fn on_create_success(
@@ -175,7 +182,6 @@ impl ModelHooks for EpisodeTimelineHooks {
         let state_before = held.state_before(state_column);
         let has_state_after = held.after.is_some();
         let had_before = held.before.is_some();
-        let is_grouping_reopen = held.is_grouping_reopen;
         let mut taken = moved_together::Taken::default();
         let episode_id = id_of(&created, names.record_column);
         let project_id = id_of(&created, "projectId");
@@ -183,6 +189,13 @@ impl ModelHooks for EpisodeTimelineHooks {
         let is_current = !is_set(&created, "endsAt");
 
         held.lock.release().await;
+        let (steps, told) = StateSteps::begin(
+            self.postgres.as_ref(),
+            names.timeline_table,
+            on_create,
+            &created,
+            had_before && is_current,
+        );
         let side_effects = held.side_effects;
 
         let unsaved = lifecycle::apply_state_change_side_effects(
@@ -200,7 +213,7 @@ impl ModelHooks for EpisodeTimelineHooks {
         .await;
         on_create.shortfall = unsaved.into_answer();
 
-        if is_current {
+        if is_current || steps.are_by_its_job() {
             if let (Some(ref pool), Ok(proj_uuid), Ok(ep_uuid), Ok(state_uuid)) = (
                 &self.postgres,
                 Uuid::parse_str(&project_id),
@@ -222,24 +235,22 @@ impl ModelHooks for EpisodeTimelineHooks {
                     changed_by_user_id: changed_by(&created, &on_create.create_by.props),
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
-                match on_record_state_changed(pool, Some(feed), change, Utc::now()).await {
-                    Ok(true) => self.run_starter.answer_pages(change).await,
-                    Ok(false) => {}
-                    Err(err) => tracing::error!(
-                        episode_id = %ep_uuid,
-                        project_id = %proj_uuid,
-                        error = %err,
-                        "Failed to update on-call runs on episode state change"
-                    ),
-                }
-                if had_before && !is_grouping_reopen {
+                steps
+                    .page(feed, &self.run_starter, change, is_current)
+                    .await;
+                if is_current && had_before && !is_grouping_reopen(&on_create.create_by) {
+                    let episode = lifecycle::EpisodeMove {
+                        is_incident: self.episode == EpisodeRecord::Incident,
+                        project_id: proj_uuid,
+                        episode_id: ep_uuid,
+                        state_id: state_uuid,
+                        members_up_to: steps.only_up_to(),
+                    };
                     taken = lifecycle::cascade_episode_state_to_members(
                         ctx,
                         pool,
-                        self.episode == EpisodeRecord::Incident,
-                        proj_uuid,
-                        ep_uuid,
-                        state_uuid,
+                        episode,
+                        steps.left(),
                     )
                     .await;
                 }
@@ -260,20 +271,16 @@ impl ModelHooks for EpisodeTimelineHooks {
                 .filter(|member| member.record.event_type == names.member_type)
                 .count(),
         };
-        let is_told = is_told_already(ctx, &self.feeds, on_create, &created, &change).await?;
-        let posted_as = if is_told {
-            None
-        } else {
-            feeds::tell_state_changed(
-                ctx,
-                &self.feeds,
-                self.postgres.as_ref(),
-                &on_create.create_by.misc_data_props,
-                &id_of(&created, "_id"),
-                &change,
-            )
-            .await
-        };
+        let posted_as = feeds::tell_state_changed(
+            ctx,
+            &self.feeds,
+            self.postgres.as_ref(),
+            on_create,
+            &id_of(&created, "_id"),
+            &change,
+            &steps,
+        )
+        .await;
         let by = TakenAlongBy {
             record: change.record,
             posted_as,
@@ -282,7 +289,10 @@ impl ModelHooks for EpisodeTimelineHooks {
         if let Some(pool) = &self.postgres {
             lifecycle::follow_incidents(ctx, pool, &self.feeds, taken.incidents, by);
         }
-
+        steps.end().await;
+        if is_a_step_left(told).await {
+            on_create.steps_left.leave();
+        }
         Ok(created)
     }
 
