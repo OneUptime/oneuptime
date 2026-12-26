@@ -26,11 +26,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fred::prelude::*;
+use ou_db_pg::kept_values::CleanUps;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use sqlx::PgPool;
 
-use crate::approval::ApprovalRecord;
+use crate::approval::{ApprovalRecord, MAX_PENDING_PER_PROJECT};
 use crate::js;
 use crate::types::WorkflowError;
 
@@ -45,19 +46,46 @@ const CAS_SET_IF_EQUAL_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] the
      redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) return 1 \
      else return 0 end";
 
+/// Writes a request where none is kept, or one whose time is over, or still the older one, `$4`.
 const TAKE_REQUEST_OVER_SQL: &str = r#"
     INSERT INTO "ou_workflow_approvals" AS kept ("key", "value", "expires_at")
     VALUES ($1, $2, NOW() + make_interval(secs => $3))
     ON CONFLICT ("key") DO UPDATE
     SET "value" = EXCLUDED."value", "expires_at" = EXCLUDED."expires_at"
-    WHERE kept."expires_at" <= NOW()"#;
+    WHERE kept."expires_at" <= NOW() OR kept."value" = $4"#;
 
-const TAKE_LIST_OVER_SQL: &str = r#"
+/// Lists requests before those that are listed already, and keeps the first `$4` of them all. One
+/// statement, so of two requests made at the same moment both are listed.
+const LIST_FIRST_SQL: &str = r#"
     INSERT INTO "ou_workflow_approvals" AS kept ("key", "value", "expires_at")
-    VALUES ($1, $2, NOW() + make_interval(secs => $3))
+    VALUES ($1, array_to_json($2::text[])::text, NOW() + make_interval(secs => $3))
     ON CONFLICT ("key") DO UPDATE
-    SET "value" = EXCLUDED."value",
+    SET "value" = CASE WHEN kept."expires_at" <= NOW() THEN EXCLUDED."value" ELSE (
+            SELECT COALESCE(json_agg("id" ORDER BY "was_listed", "place"), '[]')::text
+            FROM (
+                SELECT "id", "place", FALSE AS "was_listed"
+                FROM unnest($2::text[]) WITH ORDINALITY AS added("id", "place")
+                UNION ALL
+                SELECT "id", "place", TRUE
+                FROM json_array_elements_text(kept."value"::json)
+                    WITH ORDINALITY AS listed("id", "place")
+                WHERE "id" <> ALL($2::text[])
+                ORDER BY "was_listed", "place"
+                LIMIT $4
+            ) AS newest
+        ) END,
         "expires_at" = GREATEST(kept."expires_at", EXCLUDED."expires_at")"#;
+
+const UNLIST_SQL: &str = r#"
+    UPDATE "ou_workflow_approvals" AS kept
+    SET "value" = (
+            SELECT COALESCE(json_agg("id" ORDER BY "place"), '[]')::text
+            FROM json_array_elements_text(kept."value"::json)
+                WITH ORDINALITY AS listed("id", "place")
+            WHERE "id" <> ALL($2::text[])
+        ),
+        "expires_at" = NOW() + make_interval(secs => $3)
+    WHERE "key" = $1 AND "expires_at" > NOW()"#;
 
 /// What Node's cache says when it cannot be reached (`GlobalCache`'s
 /// `DatabaseNotConnectedException`, a 500).
@@ -65,6 +93,8 @@ pub const CACHE_NOT_CONNECTED: &str = "Cache is not connected";
 /// Why a change to a request could not be saved (`compareAndSwap`'s
 /// `DatabaseNotConnectedException`).
 pub const CANNOT_SAVE: &str = "Workflow approvals cannot be saved right now: OneUptime's cache is not connected. Try again in a minute.";
+/// The same where they are kept in PostgreSQL.
+const DATABASE_CANNOT_SAVE: &str = "Workflow approvals cannot be saved right now: OneUptime's database does not answer. Try again in a minute.";
 /// Why a project's list of pending requests could not be read (`getStringArray`).
 pub const NOT_A_LIST: &str = "Expected String Array, but got something else";
 
@@ -110,8 +140,17 @@ pub trait ApprovalStorage: Send + Sync + Debug {
     /// The project's pending requests, newest first.
     async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError>;
 
-    /// Lists `approval_ids` as the project's pending requests, for `ttl_seconds`.
-    async fn set_pending_ids(
+    /// Lists `approval_id` once, first among the project's pending requests, and keeps the newest
+    /// 500 of them listed for `ttl_seconds`.
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError>;
+
+    /// Takes `approval_ids` off the project's list, which is kept for `ttl_seconds`.
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         approval_ids: &[String],
@@ -147,6 +186,20 @@ fn parse_record(raw: Option<String>) -> Option<StoredApproval> {
         record,
         raw_json: raw,
     })
+}
+
+/// How often the request kept as `raw` was written, or none when `raw` is not one.
+fn revision(raw: &str) -> Option<u64> {
+    let record = serde_json::from_str::<ApprovalRecord>(raw).ok()?;
+    Some(record.revision)
+}
+
+/// The list `ids` with `added` in front of it, once.
+fn listed_first(added: &str, mut ids: Vec<String>) -> Vec<String> {
+    ids.retain(|id| id != added);
+    ids.insert(0, added.to_string());
+    ids.truncate(MAX_PENDING_PER_PROJECT);
+    ids
 }
 
 /// `JSON.stringify(record)`. A request is text, numbers, dates and JSON, which
@@ -212,6 +265,18 @@ impl ValkeyApprovalStorage {
             .set(key, value, Some(expiration(ttl_seconds)), None, false)
             .await
             .map_err(cache_failed)
+    }
+
+    /// Keeps `ids` as the project's list of pending requests, written whole as Node's servers
+    /// write it beside this one (`setStringArray`).
+    async fn set_pending_ids(
+        &self,
+        project_id: &str,
+        ids: Vec<String>,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let ids = serde_json::Value::from(ids).to_string();
+        self.set_text(list_key(project_id), ids, ttl_seconds).await
     }
 }
 
@@ -279,15 +344,29 @@ impl ApprovalStorage for ValkeyApprovalStorage {
         serde_json::from_str(&raw).map_err(|_| WorkflowError::BadData(NOT_A_LIST.to_string()))
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let ids = listed_first(approval_id, self.get_pending_ids(project_id).await?);
+        self.set_pending_ids(project_id, ids, ttl_seconds).await
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         approval_ids: &[String],
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = list_key(project_id);
-        let ids = serde_json::Value::from(approval_ids.to_vec()).to_string();
-        self.set_text(key, ids, ttl_seconds).await
+        let mut ids = self.get_pending_ids(project_id).await?;
+        let listed = ids.len();
+        ids.retain(|id| !approval_ids.contains(id));
+        if ids.len() == listed {
+            return Ok(());
+        }
+        self.set_pending_ids(project_id, ids, ttl_seconds).await
     }
 }
 
@@ -345,25 +424,38 @@ impl ApprovalStorage for InMemoryApprovalStorage {
         Ok(self.indexes.lock().get(&key).cloned().unwrap_or_default())
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        _ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let mut indexes = self.indexes.lock();
+        let ids = indexes.entry(project_key(project_id)).or_default();
+        *ids = listed_first(approval_id, std::mem::take(ids));
+        Ok(())
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         approval_ids: &[String],
         _ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = project_key(project_id);
-        self.indexes.lock().insert(key, approval_ids.to_vec());
+        if let Some(ids) = self.indexes.lock().get_mut(&project_key(project_id)) {
+            ids.retain(|id| !approval_ids.contains(id));
+        }
         Ok(())
     }
 }
 
-/// [`ApprovalStorage`] backed by PostgreSQL (`"ou_workflow_approvals"`), used when
-/// Valkey is not configured (single-node mode) so `WorkflowEngine` workers and the
-/// `/workflow/*` HTTP router share approval state and preserve open approvals across
-/// restarts (`#14457` Finding 6).
+/// [`ApprovalStorage`] in PostgreSQL (`ou_workflow_approvals`), beside a Valkey and without one
+/// (#18762): what a worker asks for is decided over HTTP on any server, also after a restart
+/// (#14457), and a Valkey that is added, emptied or taken away changes nothing.
 #[derive(Clone)]
 pub struct PgApprovalStorage {
     pool: PgPool,
+    clean_ups: CleanUps,
 }
 
 impl Debug for PgApprovalStorage {
@@ -375,42 +467,75 @@ impl Debug for PgApprovalStorage {
 impl PgApprovalStorage {
     /// Creates a PostgreSQL-backed approval storage on `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            clean_ups: CleanUps::default(),
+        }
     }
 
-    /// Takes over the text that a Valkey held under `key`, a request or a project's list of them
-    /// (see the top of this file), where it had `left` to last. A request that is here stays. Of
-    /// two lists all requests stay listed, those of the Valkey's first.
+    /// Takes over the text that a Valkey holds under `key`, a request or a project's list of them
+    /// (see the top of this file), where it has `left` to last. Of a request that is here too the
+    /// one that was changed more often stays, so one that was decided is not asked again. Of two
+    /// lists all requests stay listed, those of the Valkey's first. Taking the same text over once
+    /// more changes nothing.
     pub async fn take_over(
         &self,
         key: &str,
         value: &str,
         left: Duration,
     ) -> Result<(), WorkflowError> {
-        let is_list = ou_cache::is_in_namespace(key, INDEX_NAMESPACE);
-        let (sql, value) = if is_list {
-            let ids = |list: &str| serde_json::from_str::<Vec<String>>(list).unwrap_or_default();
-            let mut all = ids(value);
-            for id in ids(&self.get_value(key).await?.unwrap_or_default()) {
-                if !all.contains(&id) {
-                    all.push(id);
-                }
+        if ou_cache::is_in_namespace(key, INDEX_NAMESPACE) {
+            let ids = serde_json::from_str::<Vec<String>>(value).unwrap_or_default();
+            return self.list_first(key, &ids, left).await;
+        }
+        // Again when the one here was changed between the read and the write.
+        loop {
+            let here = self.get_value(key).await?;
+            if here.as_deref().and_then(revision) >= revision(value) {
+                return Ok(());
             }
-            (TAKE_LIST_OVER_SQL, serde_json::Value::from(all).to_string())
-        } else {
-            (TAKE_REQUEST_OVER_SQL, value.to_string())
-        };
-        sqlx::query(sql)
+            let written = sqlx::query(TAKE_REQUEST_OVER_SQL)
+                .bind(key)
+                .bind(value)
+                .bind(left.as_secs_f64())
+                .bind(here)
+                .execute(&self.pool)
+                .await
+                .map_err(write_failed)?;
+            if written.rows_affected() > 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Lists `ids` first under `key`, for `ttl` at least.
+    async fn list_first(
+        &self,
+        key: &str,
+        ids: &[String],
+        ttl: Duration,
+    ) -> Result<(), WorkflowError> {
+        sqlx::query(LIST_FIRST_SQL)
             .bind(key)
-            .bind(value)
-            .bind(left.as_secs_f64())
+            .bind(ids)
+            .bind(ttl.as_secs_f64())
+            .bind(i64::try_from(MAX_PENDING_PER_PROJECT).unwrap_or(i64::MAX))
             .execute(&self.pool)
             .await
-            .map_err(|err| {
-                tracing::error!(%err, "PostgreSQL could not take a workflow approval over");
-                WorkflowError::Internal(format!("Workflow approval write failed: {err}"))
-            })?;
+            .map_err(write_failed)?;
         Ok(())
+    }
+
+    /// Deletes the requests and the lists whose time is over, when that is due.
+    async fn clean_up(&self) {
+        if !self.clean_ups.are_due() {
+            return;
+        }
+        let over =
+            sqlx::query(r#"DELETE FROM "ou_workflow_approvals" WHERE "expires_at" <= NOW()"#);
+        if let Err(error) = over.execute(&self.pool).await {
+            tracing::debug!(%error, "Could not delete the workflow approvals whose time is over");
+        }
     }
 
     async fn get_value(&self, key: &str) -> Result<Option<String>, WorkflowError> {
@@ -445,12 +570,16 @@ impl PgApprovalStorage {
         .bind(ttl)
         .execute(&self.pool)
         .await
-        .map_err(|err| {
-            tracing::error!(%err, "PostgreSQL failed a workflow approval write");
-            WorkflowError::Internal(format!("Workflow approval write failed: {err}"))
-        })?;
+        .map_err(write_failed)?;
+        self.clean_up().await;
         Ok(())
     }
+}
+
+/// A write PostgreSQL failed, logged here with the reason.
+fn write_failed(error: sqlx::Error) -> WorkflowError {
+    tracing::error!(%error, "PostgreSQL failed a workflow approval write");
+    WorkflowError::Internal(format!("Workflow approval write failed: {error}"))
 }
 
 #[async_trait]
@@ -497,7 +626,7 @@ impl ApprovalStorage for PgApprovalStorage {
         .await
         .map_err(|err| {
             tracing::error!(%err, "PostgreSQL failed a workflow approval compare-and-swap");
-            WorkflowError::Internal(CANNOT_SAVE.to_string())
+            WorkflowError::Internal(DATABASE_CANNOT_SAVE.to_string())
         })?;
         Ok(updated.rows_affected() == 1)
     }
@@ -510,14 +639,30 @@ impl ApprovalStorage for PgApprovalStorage {
         serde_json::from_str(&raw).map_err(|_| WorkflowError::BadData(NOT_A_LIST.to_string()))
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let ttl = Duration::from_secs(ttl_seconds.max(1));
+        self.list_first(&list_key(project_id), &[approval_id.to_string()], ttl)
+            .await
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         approval_ids: &[String],
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = list_key(project_id);
-        let ids = serde_json::Value::from(approval_ids.to_vec()).to_string();
-        self.put_value(&key, &ids, ttl_seconds).await
+        sqlx::query(UNLIST_SQL)
+            .bind(list_key(project_id))
+            .bind(approval_ids)
+            .bind(ttl_seconds.max(1) as f64)
+            .execute(&self.pool)
+            .await
+            .map_err(write_failed)?;
+        Ok(())
     }
 }
