@@ -150,16 +150,16 @@ impl ProbeDaemon {
     }
 }
 
-/// Waits for the next round: a tick of `minutes`, or `wake`. `false` once the probe stops.
-async fn next_round(
-    minutes: &mut tokio::time::Interval,
+/// Waits for the next round: a tick of `ticks`, or `wake`. `false` once the probe stops.
+pub(super) async fn next_round(
+    ticks: &mut tokio::time::Interval,
     wake: &Notify,
     shutdown: &ShutdownSignal,
 ) -> bool {
     tokio::select! {
         biased;
         () = shutdown.clone().wait() => false,
-        _ = minutes.tick() => true,
+        _ = ticks.tick() => true,
         () = wake.notified() => true,
     }
 }

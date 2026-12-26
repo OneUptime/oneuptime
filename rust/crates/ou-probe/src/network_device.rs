@@ -35,10 +35,6 @@ mod coverage_tests;
 pub const DEFAULT_MAX_NETWORK_DEVICE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Default ping timeout borrowed when a device carries no SNMP timeout (`5s`).
 pub const DEFAULT_DEVICE_PING_TIMEOUT_MS: u64 = 5_000;
-/// Maximum diagnostics claimed per tick (`NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT`).
-pub const NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT: usize = 10;
-/// Concurrent diagnostics executed at once (`DIAGNOSTIC_CONCURRENCY`).
-pub const DIAGNOSTIC_CONCURRENCY: usize = 5;
 
 /// Reachability check verdict reported inside `NetworkDevicePollReport.pingResponse`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
