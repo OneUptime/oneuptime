@@ -19,12 +19,15 @@
 //! - [`merge_back_splits`][]: `TelemetryException:MergeBackExceptionsSplitByFailedLookups`,
 //!   the duplicates a failed lookup made before #11027 merged back (`#14436`).
 //! - [`rum`][]: session replay's erasure (`Jobs/Rum`).
+//!
+//! Beside Node's, [`deleted_projects`][]: what is kept of deleted projects, deleted.
 
 pub mod clock;
 mod cloud_resource_archive;
 pub mod container_databases;
 pub mod database_cleanup;
 pub mod database_discovery;
+pub mod deleted_projects;
 pub mod entity_jobs;
 pub mod liveness_sweeps;
 pub mod measurement_backfill;
@@ -41,6 +44,7 @@ use ou_workers::ExecutorDeps;
 /// writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     telemetry_usage::register_executors(registry, deps);
+    deleted_projects::register_executors(registry, deps);
     entity_jobs::register_executors(registry, deps);
     liveness_sweeps::register_executors(registry, deps);
     measurement_backfill::register_executors(registry, deps);

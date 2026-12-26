@@ -181,7 +181,7 @@ Om niet meer voor plaatsen te betalen, zet u het project over op het gratis abon
 - **Gebruik wordt nog steeds gefactureerd.** Betalen naar gebruik gaat door op het gratis abonnement: de telemetrie die uw services sturen, en elke monitor die geen handmatige monitor is. Stop met het sturen van telemetrie en verwijder de monitors die u niet meer nodig hebt om ook die kosten te stoppen.
 - **Vragen over uw factuur?** Klik op dezelfde kaart op **Contact opnemen met support** om te schrijven naar support@oneuptime.com.
 
-Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
+Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed, de telemetrie binnen een dag: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
 
 ## Problemen oplossen
 

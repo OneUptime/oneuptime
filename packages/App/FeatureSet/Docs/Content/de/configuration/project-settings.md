@@ -124,7 +124,7 @@ Eine Beschriftung, die noch aus der Zeit, bevor Namen verschieden sein mussten, 
 
 ## Das Projekt löschen
 
-Das Löschen eines Projekts löscht alles darin, für jedes Mitglied: seine Monitore, Vorfälle, Statusseiten, Bereitschaftseinrichtung und Telemetrie. Nichts bringt es zurück.
+Das Löschen eines Projekts löscht alles darin, für jedes Mitglied: seine Monitore, Vorfälle, Statusseiten und Bereitschaftseinrichtung sofort, seine Telemetrie innerhalb eines Tages. Nichts bringt es zurück.
 
 :::steps
 ### Die Gefahrenzone öffnen

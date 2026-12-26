@@ -181,7 +181,7 @@ For at holde op med at betale for pladser flytter du projektet til gratisplanen.
 - **Forbrug faktureres stadig.** Betaling efter forbrug fortsætter på gratisplanen: den telemetri, dine tjenester sender, og hver monitor, der ikke er en manuel monitor. Stop med at sende telemetri, og slet de monitorer, du ikke længere har brug for, for også at stoppe de gebyrer.
 - **Spørgsmål til din regning?** Klik på **Kontakt support** på samme kort for at skrive til support@oneuptime.com.
 
-Når du sletter projektet, stopper al fakturering, og alt i det fjernes for altid: se [Slet projektet](/docs/configuration/project-settings#slet-projektet). Et projekt købt via en forhandler opsiges hos forhandleren, og et købt via en cloud-markedsplads på markedspladsen.
+Når du sletter projektet, stopper al fakturering, og alt i det fjernes for altid, telemetrien inden for et døgn: se [Slet projektet](/docs/configuration/project-settings#slet-projektet). Et projekt købt via en forhandler opsiges hos forhandleren, og et købt via en cloud-markedsplads på markedspladsen.
 
 ## Fejlfinding
 

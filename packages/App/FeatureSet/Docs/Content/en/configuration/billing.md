@@ -181,7 +181,7 @@ To stop paying for seats, move the project to the Free plan. On the **Cancel Pla
 - **Usage is still billed.** Pay as you go carries on on the Free plan: the telemetry your services send, and every monitor that is not a Manual monitor. Stop sending telemetry and delete the monitors you no longer need to stop those charges too.
 - **Questions about your bill?** Click **Contact Support** on the same card to write to support@oneuptime.com.
 
-Deleting the project stops all billing, and removes everything in it for good: see [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
+Deleting the project stops all billing, and removes everything in it for good, its telemetry within a day: see [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
 
 ## Troubleshooting
 

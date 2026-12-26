@@ -165,7 +165,7 @@ Na fatura, cada recurso tem uma linha para os usuários, os monitores ativos, a 
 | Exclui o projeto no OneUptime | O recurso também é excluído na Vercel. |
 
 > [!CAUTION]
-> Excluir um projeto exclui de vez os monitores, a página de status, os incidentes e a telemetria dele. Exporte primeiro tudo o que quiser manter.
+> Excluir um projeto exclui de vez os monitores, a página de status e os incidentes dele, e a telemetria em até um dia. Exporte primeiro tudo o que quiser manter.
 
 ## OneUptime auto-hospedado
 
