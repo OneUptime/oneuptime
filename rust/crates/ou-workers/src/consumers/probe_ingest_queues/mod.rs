@@ -9,6 +9,11 @@
 //! `INGEST_JOB_QUEUES` and persists results directly into PostgreSQL scoped to the
 //! authenticating `probeId` so no probe can mutate another probe's resources.
 
+mod check_readings;
+mod check_report;
+#[cfg(test)]
+mod check_tests;
+mod checks;
 #[cfg(test)]
 mod collection_tests;
 mod collections;
