@@ -116,7 +116,12 @@ describe("the migrations the release updated to has that the database has not ru
     );
     const release = releaseMigrationsOf({ cwd: ROOT, commit: null });
 
-    expect(registered.length).toBe(server.split("SqlMigration {").length - 1);
+    // Each stands there in full or as `migration!(…)`, whose own pattern is none.
+    const lists = server.replace(/macro_rules! migration \{[^]*?\n\}\n/, "");
+
+    expect(registered.length).toBe(
+      lists.split(/SqlMigration \{|migration!\(/).length - 1,
+    );
     expect(release.own).toEqual(registered);
     expect(release.own.length).toBeGreaterThan(20);
 

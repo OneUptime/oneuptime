@@ -805,7 +805,10 @@ export const expectRequireSsoForLoginEnforced: ExpectRequireSsoEnforcedFunction 
     expect(
       readJson(refused.body),
       `The refusal must be UserAuthorization's SSO requirement. ${refusedFound}`,
-    ).toEqual({ message: SSO_AUTHORIZATION_REQUIRED_MESSAGE });
+    ).toEqual({
+      error: SSO_AUTHORIZATION_REQUIRED_MESSAGE,
+      message: SSO_AUTHORIZATION_REQUIRED_MESSAGE,
+    });
 
     const control: ApiOutcome = await readProject({
       request: data.request,
