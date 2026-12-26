@@ -6,7 +6,7 @@ use crate::on_call_world::{
     policies_json, signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
     PROJECT,
 };
-use chrono::{Duration, Timelike, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
@@ -145,6 +145,208 @@ async fn an_episode_that_is_opened_again_pages_again_pg() -> TestResult {
     Ok(())
 }
 
+/// What makes a rule find an episode flapping: three alerts within a quarter of an hour.
+fn three_in_a_quarter() -> Value {
+    json!({
+        "enableFlappingDetection": true,
+        "flappingAlertCountThreshold": 3,
+        "flappingWindowMinutes": 15,
+        "flappingCooldownMinutes": 20,
+    })
+}
+
+async fn is_flapping(w: &OnCallWorld, episode: Uuid) -> TestResult<bool> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "isFlapping" FROM "AlertEpisode" WHERE "_id" = $1"#)
+            .bind(episode)
+            .fetch_one(&w.pool)
+            .await?,
+    )
+}
+
+/// As if twenty minutes had passed since the last alert joined its episode.
+async fn calm_time_passes(w: &OnCallWorld) -> TestResult {
+    let passed = r#"UPDATE "AlertEpisodeMember" SET "addedAt" = "addedAt" - interval '20 minutes'"#;
+    run_sql(w, passed).await
+}
+
+/// An episode stops to flap when it is resolved, and its feed says so. Opened again after a calm
+/// time, it pages again and tells its owners (#20537).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_that_flapped_pages_again_after_a_calm_time_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 5)]).await?;
+    let episodes = Kind::AlertEpisode;
+    grouping_rule(&w, Kind::Alert, &[policy], three_in_a_quarter()).await?;
+    let (_, episode) = one_more(&w, Kind::Alert).await?;
+    assert_eq!(w.wait_for_people(episodes, episode, 1).await?, ["Ada"]);
+    for _ in 0..2 {
+        one_more(&w, Kind::Alert).await?;
+    }
+    assert!(is_flapping(&w, episode).await?);
+
+    resolve(&w, episodes, episode).await?;
+    let has_ended: bool = sqlx::query_scalar(
+        r#"SELECT NOT "isFlapping" AND "flappingResolvedAt" = "resolvedAt"
+           FROM "AlertEpisode" WHERE "_id" = $1"#,
+    )
+    .bind(episode)
+    .fetch_one(&w.pool)
+    .await?;
+    assert!(has_ended);
+    let told: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "AlertEpisodeFeed"
+           WHERE "alertEpisodeId" = $1 AND "alertEpisodeFeedEventType" = 'EpisodeUpdated'
+             AND "feedInfoInMarkdown" LIKE '%Flapping%' ORDER BY "postedAt", "createdAt""#,
+    )
+    .bind(episode)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        told,
+        [
+            "⚠️ **Flapping detected** — 3 alerts arrived within 15 minutes.",
+            "✅ **Flapping stabilized** — Episode #1 resolved and is no longer flapping.",
+        ]
+    );
+
+    calm_time_passes(&w).await?;
+    let (_, same) = one_more(&w, Kind::Alert).await?;
+    assert_eq!(same, episode);
+    assert_eq!(
+        w.wait_for_people(episodes, episode, 2).await?,
+        ["Ada", "Ada"]
+    );
+    assert!(!is_flapping(&w, episode).await?);
+    let are_owners_told: bool = sqlx::query_scalar(
+        r#"SELECT NOT "isOwnerNotified" FROM "AlertEpisodeStateTimeline"
+           WHERE "alertEpisodeId" = $1 ORDER BY "startsAt" DESC LIMIT 1"#,
+    )
+    .bind(episode)
+    .fetch_one(&w.pool)
+    .await?;
+    assert!(
+        are_owners_told,
+        "they are told by the next run of their job"
+    );
+    Ok(())
+}
+
+/// The mark that a resolved episode still has keeps back no page: a server may have written it at
+/// the moment another one resolved the episode. The same when the rule looks for it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_left_on_a_resolved_episode_keeps_back_no_page_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 5)]).await?;
+    let episodes = Kind::AlertEpisode;
+    grouping_rule(&w, Kind::Alert, &[policy], three_in_a_quarter()).await?;
+    let (_, episode) = one_more(&w, Kind::Alert).await?;
+    for (looks_for_it, paged) in [(true, 2), (false, 3)] {
+        let rule =
+            format!(r#"UPDATE "AlertGroupingRule" SET "enableFlappingDetection" = {looks_for_it}"#);
+        run_sql(&w, &rule).await?;
+        resolve(&w, episodes, episode).await?;
+        calm_time_passes(&w).await?;
+        let mark = r#"UPDATE "AlertEpisode" SET "isFlapping" = TRUE,
+                      "flappingDetectedAt" = now() - interval '1 hour'"#;
+        run_sql(&w, mark).await?;
+
+        let (_, same) = one_more(&w, Kind::Alert).await?;
+        assert_eq!(same, episode);
+        let people = w.wait_for_people(episodes, episode, paged).await?;
+        assert_eq!(people.len(), paged, "looks for it: {looks_for_it}");
+    }
+    Ok(())
+}
+
+/// More alerts join right behind the one that opened the episode again, and make it flap, before
+/// its policies were started: they run all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alerts_right_behind_a_reopening_keep_back_no_page_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 5)]).await?;
+    let episodes = Kind::AlertEpisode;
+    grouping_rule(&w, Kind::Alert, &[policy], three_in_a_quarter()).await?;
+    let (_, episode) = one_more(&w, Kind::Alert).await?;
+    resolve(&w, episodes, episode).await?;
+    let (again, _) = one_more(&w, Kind::Alert).await?;
+    w.wait_for_people(episodes, episode, 2).await?;
+    w.settle().await;
+    let written = w.runs(episodes, episode).await?;
+    assert_eq!(written.len(), 2, "{written:?}");
+    let not_yet = format!(r#"DELETE FROM "{RUNS}" WHERE "_id" = '{}'"#, written[1].id);
+    run_sql(&w, &not_yet).await?;
+
+    let (_, same) = one_more(&w, Kind::Alert).await?;
+    assert_eq!(same, episode);
+    assert!(is_flapping(&w, episode).await?);
+    assert_eq!(w.runs(episodes, episode).await?.len(), 1);
+    let alerts = find_table("Alert").ok_or("no such table")?;
+    let create = CreateBy::new(PgRow::new(), InteractionProps::root());
+    w.service
+        .go_on_with_create(alerts, again, create, Value::Null)
+        .await?;
+    assert_eq!(w.runs(episodes, episode).await?.len(), 2);
+    Ok(())
+}
+
+async fn resolved_at(
+    w: &OnCallWorld,
+    kind: Kind,
+    episode: Uuid,
+) -> TestResult<Option<DateTime<Utc>>> {
+    let read = format!(
+        r#"SELECT "resolvedAt" FROM "{}" WHERE "_id" = $1"#,
+        kind.table()
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(read))
+        .bind(episode)
+        .fetch_one(&w.pool)
+        .await?)
+}
+
+/// An episode was resolved when it first came into a resolved state, also when it moves on from
+/// there to a state of the project's own (#20553). Opened and resolved again, it is since then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_that_moves_on_from_resolved_keeps_its_time_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    for (kind, episodes) in GROUPED {
+        grouping_rule(&w, kind, &[], json!({})).await?;
+        let closed = json!({
+            "projectId": PROJECT, "name": "Closed", "slug": "closed", "color": "#64748b", "order": 5
+        });
+        let states = format!("{}State", kind.table());
+        let closed = w.create_row(&states, closed).await?;
+        let (_, episode) = one_more(&w, kind).await?;
+        resolve(&w, episodes, episode).await?;
+        let first = resolved_at(&w, episodes, episode).await?;
+        assert!(first.is_some(), "{kind:?}");
+
+        let (timeline, episode_column, state_column) = episodes.state_timeline();
+        let change = json!({
+            "projectId": PROJECT, episode_column: episode, state_column: closed
+        });
+        w.create_row_as(timeline, change, &signed_in(DAN)).await?;
+        w.settle().await;
+        assert_eq!(
+            w.state_of(episodes, episode).await?,
+            Some(closed),
+            "{kind:?}"
+        );
+        assert_eq!(resolved_at(&w, episodes, episode).await?, first, "{kind:?}");
+
+        let (_, same) = one_more(&w, kind).await?;
+        assert_eq!(same, episode, "{kind:?}");
+        assert_eq!(resolved_at(&w, episodes, episode).await?, None, "{kind:?}");
+        resolve(&w, episodes, episode).await?;
+        assert!(
+            resolved_at(&w, episodes, episode).await? > first,
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
 /// An episode that flaps tells its owners nothing more when it is opened again, and pages nobody
 /// more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -152,13 +354,7 @@ async fn an_episode_that_flaps_does_not_page_again_pg() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
     let policy = w.policy("Payments", &[(&[ADA], 5)]).await?;
     let episodes = Kind::AlertEpisode;
-    let flapping = json!({
-        "enableFlappingDetection": true,
-        "flappingAlertCountThreshold": 3,
-        "flappingWindowMinutes": 15,
-        "flappingCooldownMinutes": 20,
-    });
-    grouping_rule(&w, Kind::Alert, &[policy], flapping).await?;
+    grouping_rule(&w, Kind::Alert, &[policy], three_in_a_quarter()).await?;
     let (_, episode) = one_more(&w, Kind::Alert).await?;
     resolve(&w, episodes, episode).await?;
     one_more(&w, Kind::Alert).await?;
