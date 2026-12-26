@@ -32,6 +32,7 @@ use ou_db_pg::{
     PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::IncidentsHookDeps;
+use ou_domain_platform::security_case_ai_runs::AiStep;
 use ou_domain_platform::security_case_notifications::SECURITY_CASE_NOTIFICATION_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_security::executors::NO_RUN_MESSAGE;
@@ -39,7 +40,7 @@ use ou_domain_security::playbook::engine::{
     INTERRUPTED_MESSAGE, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
 };
 use ou_domain_security::playbook::run_hooks::{
-    start_ai_step_run, start_one_step_run, AiStepRunRequest, OneStepRunRequest,
+    start_ai_step_run, start_one_step_run, OneStepRunRequest,
 };
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -2589,7 +2590,8 @@ async fn a_one_step_run_is_refused_unless_it_is_one_a_person_or_policy_may_start
 async fn oneuptime_ai_s_run_is_one_step_of_an_action_it_takes_once_at_a_time() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
-    let step = |action: &str, config: Value| AiStepRunRequest {
+    let step = |action: &str, config: Value| AiStep {
+        run_id: Uuid::new_v4(),
         project_id: w.project,
         security_case_id: w.case,
         step: json!({ "id": "ai", "action": action, "config": config }),

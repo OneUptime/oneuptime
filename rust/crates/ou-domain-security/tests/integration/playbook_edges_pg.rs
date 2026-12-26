@@ -17,6 +17,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::IncidentsHookDeps;
+use ou_domain_platform::security_case_ai_runs::AiStep;
 use ou_domain_platform::security_data_hooks::security_block_rules::{
     Action as BlockAction, BlockDuration,
 };
@@ -58,8 +59,8 @@ use ou_domain_security::playbook::result::{
     RunStatus, StepStatus, Target, TargetReason, TargetState,
 };
 use ou_domain_security::playbook::run_hooks::{
-    start_ai_step_run, start_one_step_run, AiStepRunRequest, EngineOneStepRunStarter,
-    OneStepRunRequest, SecurityPlaybookRunHooks,
+    start_ai_step_run, start_one_step_run, EngineOneStepRunStarter, OneStepRunRequest,
+    SecurityPlaybookRunHooks,
 };
 use ou_domain_security::playbook::step::{parse_steps, Step};
 use ou_domain_security::playbook::targets::describe_target;
@@ -1786,7 +1787,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
 
     assert!(start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Stop Run", "config": {} }),
@@ -1797,7 +1799,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
     .is_err());
     let ai_fail_run = start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": Uuid::new_v4() } }),
@@ -2150,7 +2153,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
     // start_ai_step_run missing case + concurrent different-action and duplicate-target AI runs
     assert!(start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: Uuid::new_v4(),
             step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": high_priority } }),
@@ -2161,7 +2165,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
     .is_err());
     let _ai_block_1 = start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Block Address", "config": { "blockAction": "Block" } }),
@@ -2177,7 +2182,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
     // Different action on same case succeeds even while another AI run is queued
     let _ai_prio_other = start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Set Case Priority", "config": { "priorityId": high_priority } }),
@@ -2188,7 +2194,8 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
     // Same action + same target is refused
     assert!(start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Block Address", "config": { "blockAction": "Block" } }),
@@ -2630,7 +2637,8 @@ async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult 
 
     let ai_ok = start_ai_step_run(
         &service,
-        &AiStepRunRequest {
+        &AiStep {
+            run_id: Uuid::new_v4(),
             project_id: project,
             security_case_id: case_id,
             step: json!({ "id": "s1", "action": "Set Case Status", "config": { "statusId": new_status } }),

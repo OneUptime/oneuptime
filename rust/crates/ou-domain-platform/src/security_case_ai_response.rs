@@ -12,6 +12,7 @@
 use crate::security_case_ai_hold::{
     end_hold, review, AiHoldOutcome, ACTIVE_AI_RESPONSE_STATES, EVENT_AI_RESPONSE, ORANGE_500,
 };
+use crate::security_case_ai_look::limits::HAND_OFF_STEP_KEY;
 use crate::security_case_ai_triage::AiVerdict;
 use crate::security_case_notifications::{
     ai_handed_off_job, hand_off_sentence, is_setup_test_grouping_key,
@@ -27,7 +28,7 @@ use ou_ai::ProjectLlm;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_db_pg::{DbError, InteractionProps, PgService, UpdateBy};
-use ou_markdown::FeedMarkdown;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::INDIGO_500;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -56,9 +57,9 @@ pub const ACTION_NOT_FOUND_MESSAGE: &str =
 pub const EXCEPTION_MISSING_VALUE_MESSAGE: &str =
     "OneUptime AI's exception names no value for the rule to skip. Add the exception on the rule's Exceptions page.";
 
-/// Hand-off reasons for which nobody is sent a separate `AiHandedOff` notification
+/// The hand-off nobody is told of: a person took the case, who knows
 /// (`SECURITY_CASE_HAND_OFFS_TOLD_NOBODY`).
-const HAND_OFFS_TOLD_NOBODY: [&str; 4] = ["TakenOver", "AiOff", "ProductOff", "NoLlmProvider"];
+const HAND_OFF_TOLD_NOBODY: &str = "TakenOver";
 
 /// Why OneUptime AI did not start working a case (`SecurityCaseResponseNotStartedCode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +203,16 @@ pub enum AiActionError {
     Internal(String),
 }
 
+impl std::fmt::Display for AiActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotFound(message)
+        | Self::BadData(message)
+        | Self::NotAuthorized(message)
+        | Self::Internal(message)) = self;
+        f.write_str(message)
+    }
+}
+
 fn is_same_utc_day(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month() && a.day() == b.day()
 }
@@ -210,7 +221,7 @@ fn is_response_active(state: Option<&str>) -> bool {
     state.is_some_and(|s| ACTIVE_AI_RESPONSE_STATES.contains(&s))
 }
 
-async fn is_security_events_off(service: &PgService, env: &EnvSource) -> bool {
+pub(crate) async fn is_security_events_off(service: &PgService, env: &EnvSource) -> bool {
     ServerProductsSource::from_env(env, &mut Vec::new())
         .off_through(service)
         .await
@@ -272,6 +283,19 @@ pub struct HandOffRequest<'a> {
     /// Current wall-clock timestamp.
     pub now: DateTime<Utc>,
 }
+
+/// What a hand-off leaves people, beside the case: the steps it is about, each by its key and as
+/// the plan words it, and the run OneUptime AI looked at the case in.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LeftToPeople<'a> {
+    /// The steps a person has to do, or that did not hold.
+    pub(crate) steps: &'a [(String, String)],
+    /// The look's run.
+    pub(crate) run_id: Option<Uuid>,
+}
+
+/// The most steps a hand-off names on its row (`SECURITY_CASE_AI_EVIDENCE_MAX_STEP_KEYS`).
+const MAX_LEFT_STEPS: usize = 20;
 
 impl std::fmt::Debug for HandOffRequest<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -351,7 +375,15 @@ impl std::fmt::Debug for AiActionDecision<'_> {
 ///
 /// Returns `true` when the case transitioned to `HandedToPeople`.
 pub async fn hand_to_people(req: &HandOffRequest<'_>) -> Result<bool, String> {
-    hand_to_people_inner(req, false).await
+    hand_to_people_leaving(req, LeftToPeople::default()).await
+}
+
+/// As [`hand_to_people`], saying on the timeline and on the log what is `left` to them.
+pub(crate) async fn hand_to_people_leaving(
+    req: &HandOffRequest<'_>,
+    left: LeftToPeople<'_>,
+) -> Result<bool, String> {
+    hand_to_people_inner(req, left, false).await
 }
 
 /// Takes a case over from OneUptime AI on behalf of a person (`SecurityCaseResponseDecisions.takeOver`).
@@ -377,6 +409,7 @@ pub async fn take_over_case(
             ai_name,
             now,
         },
+        LeftToPeople::default(),
         true,
     )
     .await
@@ -384,6 +417,7 @@ pub async fn take_over_case(
 
 async fn hand_to_people_inner(
     req: &HandOffRequest<'_>,
+    left: LeftToPeople<'_>,
     require_active_ai: bool,
 ) -> Result<bool, String> {
     let HandOffRequest {
@@ -436,13 +470,18 @@ async fn hand_to_people_inner(
 
     // Record the hand-off action row.
     let decided_at = by_user_id.map(|_| now);
+    let steps = left.steps.iter().take(MAX_LEFT_STEPS);
+    let step_keys: Vec<&str> = steps.map(|(key, _)| key.as_str()).collect();
+    let evidence = (!step_keys.is_empty()).then(|| json!({ "stepKeys": step_keys }));
     if let Err(error) = sqlx::query(
         r#"INSERT INTO "SecurityCaseAiAction" (
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "securityCaseId", "kind", "status", "reason",
-               "handOffReason", "stepKey", "doneAt", "decidedByUserId", "decidedAt"
+               "handOffReason", "stepKey", "doneAt", "decidedByUserId", "decidedAt",
+               "aiRunId", "evidence"
            )
-           VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, 'hand-to-people', $2, $6, $7)"#,
+           VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, $8, $2, $6, $7,
+                   $9, $10)"#,
     )
     .bind(Uuid::new_v4())
     .bind(now)
@@ -451,6 +490,9 @@ async fn hand_to_people_inner(
     .bind(reason)
     .bind(by_user_id)
     .bind(decided_at)
+    .bind(HAND_OFF_STEP_KEY)
+    .bind(left.run_id)
+    .bind(evidence)
     .execute(pool)
     .await
     {
@@ -471,6 +513,19 @@ async fn hand_to_people_inner(
         .text(sentence)
         .build()
         .into_string();
+    let titles: Vec<MarkdownArg<'_>> = left
+        .steps
+        .iter()
+        .map(|(_, title)| MarkdownArg::Text(title))
+        .collect();
+    let details = (!titles.is_empty()).then(|| {
+        let titles = FeedMarkdown::bullet_list(&titles, None);
+        FeedMarkdown::builder()
+            .lit("Left for a person:\n\n")
+            .markdown(&titles)
+            .build()
+            .into_string()
+    });
     let actor = by_user_id.map(|u| u.to_string());
     create_security_case_feed_item(
         service,
@@ -479,7 +534,7 @@ async fn hand_to_people_inner(
             security_case_id: &case_id.to_string(),
             feed_info_in_markdown: &markdown,
             event_type: EVENT_AI_RESPONSE,
-            more_information_in_markdown: None,
+            more_information_in_markdown: details.as_deref(),
             display_color: Some(ORANGE_500),
             user_id: actor.as_deref(),
             posted_at: Some(now),
@@ -505,7 +560,7 @@ async fn hand_to_people_inner(
     )
     .await;
 
-    if !is_hold_ended && !HAND_OFFS_TOLD_NOBODY.contains(&reason) {
+    if !is_hold_ended && reason != HAND_OFF_TOLD_NOBODY {
         let job = ai_handed_off_job(project_id, case_id, reason);
         let what = format!(
             "SecurityCaseHandOff: could not queue AiHandedOff notification for case {case_id}:"
@@ -717,7 +772,15 @@ pub(crate) async fn start_after_triage(
             "SecurityCaseResponse: could not take up a security case after its triage"
         );
     }
-    let reviewed = review(req.pool, req.service, req.project_id, req.case_id, req.now).await;
+    let reviewed = review(
+        req.pool,
+        req.service,
+        None,
+        req.project_id,
+        req.case_id,
+        req.now,
+    )
+    .await;
     if let Err(error) = reviewed {
         tracing::error!(
             project_id = %req.project_id,
@@ -860,7 +923,7 @@ pub async fn start_look(
             ai_name,
             now,
         };
-        if let Err(error) = stop_working(&hand_off).await {
+        if let Err(error) = stop_working(&hand_off, LeftToPeople::default()).await {
             tracing::warn!(
                 %project_id,
                 %case_id,
@@ -1000,9 +1063,23 @@ pub async fn start_look(
     Ok(Some(run_id))
 }
 
-/// Has OneUptime AI stop working a case for `reason`: it is handed to people, or Finished when it
-/// is closed (`SecurityCaseResponseProductOff.stopCase`). Whether it was at work on it.
-pub(crate) async fn stop_working(req: &HandOffRequest<'_>) -> Result<bool, String> {
+/// What became of a case OneUptime AI was to stop working (`SecurityCaseProductOffStop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    /// People have it now.
+    HandedOver,
+    /// It is closed, so nothing was left to hand over.
+    Finished,
+    /// OneUptime AI was not at work on it.
+    WasNotWorking,
+}
+
+/// Has OneUptime AI stop working a case for `reason`: it is handed to people with what is `left`,
+/// or Finished when it is closed (`SecurityCaseResponseProductOff.stopCase`). What became of it.
+pub(crate) async fn stop_working(
+    req: &HandOffRequest<'_>,
+    left: LeftToPeople<'_>,
+) -> Result<Stopped, String> {
     let HandOffRequest {
         pool,
         project_id,
@@ -1022,11 +1099,11 @@ pub(crate) async fn stop_working(req: &HandOffRequest<'_>) -> Result<bool, Strin
     .map_err(|e| format!("could not read security case {case_id} to stop working it: {e}"))?;
 
     let Some(row) = row else {
-        return Ok(false);
+        return Ok(Stopped::WasNotWorking);
     };
     let state: Option<String> = row.try_get("aiResponseState").ok().flatten();
     if !is_response_active(state.as_deref()) {
-        return Ok(false);
+        return Ok(Stopped::WasNotWorking);
     }
     let closed_at: Option<DateTime<Utc>> = row.try_get("closedAt").ok().flatten();
     let status_id: Option<Uuid> = row.try_get("securityCaseStatusId").ok().flatten();
@@ -1054,10 +1131,18 @@ pub(crate) async fn stop_working(req: &HandOffRequest<'_>) -> Result<bool, Strin
         .execute(pool)
         .await
         .map_err(|e| format!("could not mark closed case {case_id} Finished: {e}"))?;
-        return Ok(finished.rows_affected() > 0);
+        return Ok(if finished.rows_affected() > 0 {
+            Stopped::Finished
+        } else {
+            Stopped::WasNotWorking
+        });
     }
 
-    hand_to_people(req).await
+    Ok(if hand_to_people_leaving(req, left).await? {
+        Stopped::HandedOver
+    } else {
+        Stopped::WasNotWorking
+    })
 }
 
 /// Stops every active AI-worked case while Security Events is off on this server
@@ -1101,9 +1186,9 @@ pub async fn stop_every_case(
             ai_name,
             now,
         };
-        match stop_working(&hand_off).await {
-            Ok(true) => stopped += 1,
-            Ok(false) => {}
+        match stop_working(&hand_off, LeftToPeople::default()).await {
+            Ok(Stopped::HandedOver | Stopped::Finished) => stopped += 1,
+            Ok(Stopped::WasNotWorking) => {}
             Err(error) => {
                 tracing::error!(
                     %project_id,
@@ -1199,6 +1284,32 @@ pub async fn start_due_looks(
             continue;
         }
 
+        // A look that failed was tried again as every run is. One that failed for good says
+        // OneUptime AI cannot go on: people get the case, and no further look follows.
+        let hand_off = HandOffRequest {
+            pool,
+            service,
+            project_id,
+            case_id,
+            reason: "CannotTell",
+            by_user_id: None,
+            ai_name,
+            now,
+        };
+        match did_last_look_fail(pool, project_id, case_id).await {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Err(error) = stop_working(&hand_off, LeftToPeople::default()).await {
+                    tracing::error!(%project_id, %case_id, %error, "SecurityCaseResponse: could not hand over a case whose look failed; the next tick tries again");
+                }
+                continue;
+            }
+            Err(error) => {
+                tracing::error!(%project_id, %case_id, %error, "SecurityCaseResponse: could not read how the last look at a case went; the next tick tries again");
+                continue;
+            }
+        }
+
         match start_look(
             &StartLookRequest {
                 pool,
@@ -1228,6 +1339,30 @@ pub async fn start_due_looks(
     }
 
     Ok(started)
+}
+
+/// Whether OneUptime AI's last look at a case ended without coming to anything: it failed as often
+/// as it may, or its server stopped answering.
+async fn did_last_look_fail(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let status: Option<String> = sqlx::query_scalar(
+        r#"SELECT "status"
+           FROM "AIRun"
+           WHERE "projectId" = $1
+             AND "runType" = 'SecurityCaseResponse'
+             AND "triggeredBySecurityCaseId" = $2
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(status.is_some_and(|status| matches!(status.as_str(), "Error" | "Stale")))
 }
 
 // ---------- Decisions on waiting AI actions (approve / decline) ----------
@@ -1603,7 +1738,7 @@ async fn mark_action_done(
     Ok(())
 }
 
-async fn tick_response_step(
+pub(crate) async fn tick_response_step(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,

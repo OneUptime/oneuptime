@@ -42,7 +42,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::caller::principal_of;
-use crate::security_case_ai_hold::ACTIVE_AI_RESPONSE_STATES;
+use crate::security_case_ai_response::nudge_ai_look_now;
 use crate::security_data::SELF_APPROVAL_REFUSED_MESSAGE;
 use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::network_address_block;
@@ -99,31 +99,6 @@ pub struct StepDecision<'a> {
     /// Optional hooked `PgService` and caller `InteractionProps` to record the Update in the
     /// project's audit log (`SecurityPlaybookRunDecision.recordInAuditLog`).
     pub audit: Option<(&'a PgService, &'a InteractionProps)>,
-}
-
-/// Nudges OneUptime AI to look at `case_id` again within a minute if it is actively working the
-/// case (`SecurityCaseResponseNudge.lookNow`). Hookless, never fails the caller.
-pub async fn nudge_ai_look_now(pool: &PgPool, project_id: Uuid, case_id: Uuid) {
-    if let Err(error) = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "aiNextLookAt" = NOW()
-           WHERE "_id" = $1
-             AND "projectId" = $2
-             AND "aiResponseState" = ANY($3)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .bind(&ACTIVE_AI_RESPONSE_STATES[..])
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            case_id = %case_id,
-            error = %error,
-            "SecurityCaseResponseNudge: could not ask OneUptime AI to look at case again"
-        );
-    }
 }
 
 /// Security-domain evidence reader for Slack/Teams playbook approval messages
@@ -836,7 +811,7 @@ pub async fn decide_step(
     // A step OneUptime AI asked about, decided: nudge it to take its next look now
     // (`SecurityCaseResponseNudge.lookNow`).
     if let Some(case_id) = case_id {
-        nudge_ai_look_now(pool, decision.project_id, case_id).await;
+        nudge_ai_look_now(pool, decision.project_id, case_id, Utc::now()).await;
     }
 
     Ok(StepDecided {

@@ -452,6 +452,13 @@ impl CaseValues {
             .map(|row| row.id)
     }
 
+    /// The project's closed status (`getStatusOfStage(Closed)`).
+    pub(crate) fn closed_status(&self) -> Option<Uuid> {
+        built_in_rows(&self.statuses, &STATUS_FLAGS)
+            .get(CLOSED_STATUS)
+            .map(|row| row.id)
+    }
+
     /// The statuses a case is open in: those that have not reached the closed one
     /// (`getOpenStatusIds`).
     pub(crate) fn open_status_ids(&self) -> Vec<Uuid> {

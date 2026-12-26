@@ -2,7 +2,7 @@
 //! PostgreSQL database, with the server's hooks and its queue, and a language model that answers
 //! from a script.
 
-use crate::security_case_ai_runs::{run_security_case, CaseRunServices};
+use crate::security_case_ai_runs::{run_security_case, AiStepStarter, CaseRunServices};
 use crate::security_case_ingest::{
     record_detections_with_ai, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
@@ -181,12 +181,17 @@ pub struct AiProject {
 
 impl AiProject {
     /// One with the priorities and statuses every project starts with, an LLM provider, and
-    /// every switch of OneUptime AI's on. `service` keeps its records, with the server's hooks.
+    /// every switch of OneUptime AI's on. `service` keeps its records, with the server's hooks, and
+    /// `starter` takes the steps OneUptime AI has the playbook engine take.
     ///
     /// # Errors
     ///
     /// When its rows cannot be written.
-    pub async fn over(pool: &PgPool, service: Arc<PgService>) -> TestResult<Self> {
+    pub async fn over(
+        pool: &PgPool,
+        service: Arc<PgService>,
+        starter: Arc<dyn AiStepStarter>,
+    ) -> TestResult<Self> {
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project = Uuid::new_v4();
         let sql = format!(
@@ -231,6 +236,7 @@ impl AiProject {
                 recording_sample_percent: 0,
             },
             deps: ExecutorDeps::new(pool.clone(), service, cache),
+            starter,
         };
         Ok(Self {
             pool: pool.clone(),
