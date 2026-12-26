@@ -1269,14 +1269,15 @@ async fn live_clients_meraki_device_management_and_cloud_ai_access_work_end_to_e
     let user_id = insert_user(&pool, "meraki-dm@example.com", "Meraki Admin").await?;
     let project_id = insert_project(&pool, "LiveClientsMerakiDm", user_id).await?;
 
-    // Local Axum stub for Cisco Meraki Dashboard API v1
+    // Local Axum stub for Cisco Meraki Dashboard API v1, busy for no longer than an instant
     let app = Router::new().route(
-        "/{*rest}",
+        "/api/v1/{*rest}",
         any(|Path(rest): Path<String>, req: Request<Body>| async move {
             let auth = req
                 .headers()
-                .get("x-cisco-meraki-api-key")
+                .get("authorization")
                 .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
                 .unwrap_or("");
             if auth == "bad-key" {
                 return (StatusCode::UNAUTHORIZED, "{}".to_string());
@@ -1322,6 +1323,14 @@ async fn live_clients_meraki_device_management_and_cloud_ai_access_work_end_to_e
             (StatusCode::OK, "[]".to_string())
         }),
     );
+    let app = app.layer(axum::middleware::map_response(
+        |mut answer: axum::response::Response| async move {
+            answer
+                .headers_mut()
+                .insert("retry-after", axum::http::HeaderValue::from_static("0"));
+            answer
+        },
+    ));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let base = format!("http://{addr}");
@@ -1329,7 +1338,7 @@ async fn live_clients_meraki_device_management_and_cloud_ai_access_work_end_to_e
         let _ = axum::serve(listener, app).await;
     });
 
-    let prober = LiveControllerProber::with_meraki_base_url(pool.clone(), &base)
+    let prober = LiveControllerProber::with_meraki_at(pool.clone(), &base)
         .with_encryption_secrets(ENC_SECRET, None);
     let ctx = ConnectionTestContext {
         project_id: Some(project_id.to_string()),
