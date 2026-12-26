@@ -195,6 +195,9 @@ pub(super) async fn password_resource(
     Ok(details)
 }
 
+/// What somebody reads whose address or password is not right: never which of the two.
+const WRONG_CREDENTIALS: &str = "That email and password do not match. Try again, or use Forgot password to choose a new password.";
+
 pub(super) async fn private_login_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -224,9 +227,7 @@ pub(super) async fn private_login_common(
             &state.config.encryption_secret,
             state.config.previous_encryption_secret.as_deref(),
         )?;
-        return Err(AuthError::BadData(
-            "That email and password do not match.".to_string(),
-        ));
+        return Err(AuthError::BadData(WRONG_CREDENTIALS.to_string()));
     };
     let outcome = PasswordHash::verify_with_rotation(
         password,
@@ -236,9 +237,7 @@ pub(super) async fn private_login_common(
         state.config.previous_encryption_secret.as_deref(),
     )?;
     if !outcome.matched {
-        return Err(AuthError::BadData(
-            "That email and password do not match.".to_string(),
-        ));
+        return Err(AuthError::BadData(WRONG_CREDENTIALS.to_string()));
     }
     if outcome.needs_upgrade {
         let user_id = user.id.as_str();

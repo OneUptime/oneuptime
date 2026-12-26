@@ -248,9 +248,13 @@ fn validate_form_submission_validates_every_field_type_and_file_limit() -> Resul
     assert!(err1.contains("must be checked"), "{err1}");
     assert!(err1.contains("one of the options"), "{err1}");
     assert!(err1.contains("not an object"), "{err1}");
-    assert!(err1.contains("valid number"), "{err1}");
-    assert!(err1.contains("valid date"), "{err1}");
-    assert!(err1.contains("valid date and time"), "{err1}");
+    for refused in [
+        r#""Count" holds a number, but was sent "nan-str"."#,
+        r#""Day" holds a date, but was sent "not-a-date"."#,
+        r#""At" holds a date and time, but was sent "not-a-dt"."#,
+    ] {
+        assert!(err1.contains(refused), "{refused} is not in {err1}");
+    }
 
     let err2 = validate_form_submission(
         &fields,

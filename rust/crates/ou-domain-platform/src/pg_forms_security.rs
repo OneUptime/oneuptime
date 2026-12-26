@@ -475,22 +475,12 @@ impl PgPlatformStore {
         follower: &FormFollowerRecord,
     ) -> StoreResult<()> {
         let ids = FollowUpIds::of(detail)?;
-        let mut tx = self.pool().begin().await.map_err(failed)?;
-        // An address has one row in each submission, also after it stopped following.
-        sqlx::query(
-            r#"DELETE FROM "FormSubmissionFollower"
-               WHERE "formSubmissionId" = $1 AND "email" = $2 AND "deletedAt" IS NOT NULL"#,
-        )
-        .bind(ids.submission)
-        .bind(truncate_chars(follower.email.trim(), 100))
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        self.insert_follower(&mut tx, ids, follower).await?;
-        tx.commit().await.map_err(failed)
+        let mut connection = self.pool().acquire().await.map_err(failed)?;
+        self.insert_follower(&mut connection, ids, follower).await
     }
 
-    /// Takes one follower's row away, and touches nobody else's.
+    /// Takes one follower's row away, their address with it, and touches nobody else's. What they
+    /// wrote stays in the conversation, under their name.
     pub(crate) async fn pg_remove_follow_up_follower(
         &self,
         detail: &FormFollowUpDetail,
@@ -499,11 +489,8 @@ impl PgPlatformStore {
         let ids = FollowUpIds::of(detail)?;
         let follower_id = id_of(&follower.id).ok_or_else(not_follow_up_ids)?;
         sqlx::query(
-            r#"UPDATE "FormSubmissionFollower"
-               SET "deletedAt" = now(),
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "_id" = $1 AND "formSubmissionId" = $2 AND "deletedAt" IS NULL"#,
+            r#"DELETE FROM "FormSubmissionFollower"
+               WHERE "_id" = $1 AND "formSubmissionId" = $2"#,
         )
         .bind(follower_id)
         .bind(ids.submission)

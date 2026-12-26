@@ -55,6 +55,15 @@ pub(crate) fn quote_str(text: &str) -> String {
     }
 }
 
+/// What is said of a value that is not what the field `name` holds: "a number", "a date".
+pub fn value_refusal(name: &str, holds: &str, sent: &Value) -> String {
+    format!(
+        "{} holds {holds}, but was sent {}.",
+        quote_str(name),
+        quote_value(sent)
+    )
+}
+
 fn list_options(options: &[String]) -> String {
     let listed = options
         .iter()
@@ -113,11 +122,7 @@ fn is_date_value(value: &Value) -> bool {
 fn validate_dropdown(definition: &CustomFieldDefinition, value: &Value) -> Option<String> {
     let name = &definition.name;
     if !is_scalar(value) {
-        return Some(format!(
-            "{} holds one of its options, but was sent {}.",
-            quote_str(name),
-            quote_value(value)
-        ));
+        return Some(value_refusal(name, "one of its options", value));
     }
     let options = dropdown_options::values(definition.dropdown_options.as_deref());
     let as_str = scalar_to_string(value);
@@ -143,11 +148,7 @@ fn validate_multi_select(
         other => vec![other],
     };
     if entries.iter().any(|entry| !is_scalar(entry)) {
-        return Some(format!(
-            "{} holds a list of its options, but was sent {}.",
-            quote_str(name),
-            quote_value(value)
-        ));
+        return Some(value_refusal(name, "a list of its options", value));
     }
     let options = dropdown_options::values(definition.dropdown_options.as_deref());
     if options.is_empty() {
@@ -266,41 +267,17 @@ fn validate_one_value(
 ) -> Option<String> {
     let name = &definition.name;
     match definition.custom_field_type.as_deref() {
-        Some("Text" | "LongText" | "Markdown") => (!is_scalar(value)).then(|| {
-            format!(
-                "{} holds text, but was sent {}.",
-                quote_str(name),
-                quote_value(value)
-            )
-        }),
-        Some("Number") => (!is_number_value(value)).then(|| {
-            format!(
-                "{} holds a number, but was sent {}.",
-                quote_str(name),
-                quote_value(value)
-            )
-        }),
-        Some("Boolean") => (!is_boolean_value(value)).then(|| {
-            format!(
-                "{} holds true or false, but was sent {}.",
-                quote_str(name),
-                quote_value(value)
-            )
-        }),
-        Some("Date") => (!is_date_value(value)).then(|| {
-            format!(
-                "{} holds a date, but was sent {}.",
-                quote_str(name),
-                quote_value(value)
-            )
-        }),
-        Some("DateTime") => (!is_date_value(value)).then(|| {
-            format!(
-                "{} holds a date and time, but was sent {}.",
-                quote_str(name),
-                quote_value(value)
-            )
-        }),
+        Some("Text" | "LongText" | "Markdown") => {
+            (!is_scalar(value)).then(|| value_refusal(name, "text", value))
+        }
+        Some("Number") => (!is_number_value(value)).then(|| value_refusal(name, "a number", value)),
+        Some("Boolean") => {
+            (!is_boolean_value(value)).then(|| value_refusal(name, "true or false", value))
+        }
+        Some("Date") => (!is_date_value(value)).then(|| value_refusal(name, "a date", value)),
+        Some("DateTime") => {
+            (!is_date_value(value)).then(|| value_refusal(name, "a date and time", value))
+        }
         Some("Dropdown") => validate_dropdown(definition, value),
         Some("MultiSelectDropdown") => validate_multi_select(definition, value, stored_value),
         Some("File") => validate_file(definition, value),

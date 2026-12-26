@@ -358,6 +358,18 @@ async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
             (StatusCode::BAD_REQUEST, required),
             "{login}"
         );
+
+        // Whoever mistyped reads what to do next, and not whether the address is known.
+        let what_to_do = message("That email and password do not match. Try again, or use Forgot password to choose a new password.");
+        for email in [ADA, "nobody@example.com"] {
+            let wrong = json!({ "data": { "email": email, "password": "not the password" } });
+            let (status, _, answer) = app.post(&login, wrong).await?;
+            assert_eq!(
+                (status, &answer),
+                (StatusCode::BAD_REQUEST, &what_to_do),
+                "{login}"
+            );
+        }
     }
     Ok(())
 }
