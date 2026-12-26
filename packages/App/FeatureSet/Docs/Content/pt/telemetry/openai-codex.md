@@ -139,7 +139,7 @@ O custo por turno mais preciso, com a pessoa, é o registro de log `codex.turn_c
 
 `log_user_prompt` e `log_agent_responses` são `false` por padrão: deixe-os assim. O evento `codex.user_prompt` continua chegando, com o prompt substituído por `[REDACTED]`, então você mantém o turno, seus tokens e seu custo sem o texto do prompt. A pessoa (`user.email`, `user.account_id`) está nos registros de log não importa o que essas chaves digam.
 
-Se você ativar o conteúdo para uma investigação, as **Regras de mascaramento** e os **Filtros de descarte** dos traces, em **Traços → Configurações**, mascaram ou descartam o conteúdo antes que ele seja armazenado.
+Se você ativar o conteúdo para uma investigação, o Codex o envia em registros de log, então são as **Regras de mascaramento** e os **Filtros de descarte** dos logs, em **Registros → Configurações**, que mascaram ou descartam o conteúdo antes que ele seja armazenado. As regras dos traces não afetam os logs: veja [Mascarar dados sensíveis](/docs/telemetry/drop-filters-and-scrub-rules#mascarar-dados-sensíveis).
 
 ## Usar a API da OpenAI em vez do Codex
 

@@ -186,7 +186,7 @@ Windsurf, JetBrains AI, Bedrock 모델 API, Azure OpenAI처럼 자체 내보내�
 | GitHub Copilot | 꺼짐. `captureContent`이며, 관리 설정에서 `lockCaptureContent`로 고정할 수 있음 |
 | LiteLLM | 기본 `otel` 콜백에서는 켜짐(`turn_off_message_logging`으로 끔). OpenTelemetry v2 모드에서는 꺼짐 |
 
-Codex는 기본적으로 메트릭을 OpenAI에도 보냅니다. [OpenAI Codex](/docs/telemetry/openai-codex)를 참조하세요. 의도적으로 내용을 수집하는 곳에서도 트레이스의 **스크럽 규칙** 과 **드롭 필터** 가 다른 텔레메트리처럼 적용됩니다.
+Codex는 기본적으로 메트릭을 OpenAI에도 보냅니다. [OpenAI Codex](/docs/telemetry/openai-codex)를 참조하세요. 의도적으로 내용을 수집하는 곳에서는 내용이 도착하는 곳의 규칙으로 저장 전에 마스킹하거나 버리세요. Claude Code, Cursor, Codex, Gemini CLI는 내용을 로그 이벤트로 보내므로 로그의 **스크럽 규칙** 과 **드롭 필터** 가 적용되며 둘 다 **로그 → 설정** 에 있습니다. 도구나 게이트웨이가 스팬에 넣는 내용에는 **트레이스 → 설정** 에 있는 트레이스의 규칙이 적용됩니다. 한쪽의 규칙은 다른 쪽에 적용되지 않습니다. [민감한 데이터 스크럽](/docs/telemetry/drop-filters-and-scrub-rules#민감한-데이터-스크럽)을 참고하세요.
 
 ## OneUptime이 아직 하지 않는 것
 

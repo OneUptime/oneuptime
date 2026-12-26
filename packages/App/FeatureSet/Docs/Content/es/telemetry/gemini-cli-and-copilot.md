@@ -74,7 +74,7 @@ Tres ajustes de ese bloque importan más que el resto:
 - `logPrompts: false`. Lee la advertencia de abajo.
 
 > [!WARNING]
-> `logPrompts` es `true` por defecto, así que activar la telemetría envía el texto que escriben tus ingenieros: a menudo código fuente, datos de clientes y credenciales pegadas. Ponlo en `false` en el mismo cambio que activa la telemetría. Si quieres prompts para depurar, decídelo a propósito, y enmascara lo necesario con reglas de depuración en **Trazas → Ajustes**.
+> `logPrompts` es `true` por defecto, así que activar la telemetría envía el texto que escriben tus ingenieros: a menudo código fuente, datos de clientes y credenciales pegadas. Ponlo en `false` en el mismo cambio que activa la telemetría. Si quieres prompts para depurar, decídelo a propósito, y enmascara lo necesario con reglas de depuración: en **Registros → Ajustes** para los eventos de log y en **Trazas → Ajustes** para los spans, que también llevan el texto cuando `traces` está activado. Una regla de un lado no toca el otro: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ### Ajustes para una flota
 

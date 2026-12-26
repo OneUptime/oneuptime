@@ -139,7 +139,7 @@ OneUptime 會從 span 和指標資料點讀取人員，絕不從日誌記錄讀�
 
 `log_user_prompt` 和 `log_agent_responses` 預設為 `false`：請保持關閉。`codex.user_prompt` 事件仍會抵達，但提示被取代為 `[REDACTED]`，因此你保留了這一輪、它的 token 和成本，卻沒有提示文字。無論這些開關如何設定，人員（`user.email`、`user.account_id`）都在日誌記錄上。
 
-如果為了調查而開啟內容， **追蹤 → 設定** 下追蹤的 **清理規則** 和 **捨棄過濾器** 會在儲存前加以遮罩或捨棄。
+如果為了調查而開啟內容，Codex 會把它放在日誌記錄中傳送，所以在儲存前加以遮罩或捨棄的是 **日誌 → 設定** 下日誌的 **清理規則** 和 **捨棄過濾器**。追蹤的規則不會影響日誌：請參閱 [清理敏感資料](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感資料)。
 
 ## 使用 OpenAI API 取代 Codex
 

@@ -186,7 +186,7 @@ OneUptime 还会从 `gen_ai.client.token.usage`、`gen_ai.client.token.count`、
 | GitHub Copilot | 关闭：`captureContent`，托管设置可以用 `lockCaptureContent` 锁定 |
 | LiteLLM | 使用默认的 `otel` 回调时开启（用 `turn_off_message_logging` 关闭）；在 OpenTelemetry v2 模式下关闭 |
 
-Codex 默认还会把它的指标发送给 OpenAI：请参阅 [OpenAI Codex](/docs/telemetry/openai-codex)。在你有意采集内容的地方，追踪的 **清理规则** 和 **丢弃过滤器** 会像对其他遥测一样对其生效。
+Codex 默认还会把它的指标发送给 OpenAI：请参阅 [OpenAI Codex](/docs/telemetry/openai-codex)。在你有意采集内容的地方，请用内容到达之处的规则，在存储前将其屏蔽或丢弃。Claude Code、Cursor、Codex 和 Gemini CLI 以日志事件发送内容，所以适用的是日志的 **清理规则** 和 **丢弃过滤器**，两者都在 **日志 → 设置** 下。工具或网关放在 span 上的内容，适用的是 **追踪 → 设置** 下追踪自己的规则。一边的规则不会影响另一边：请参阅 [清理敏感数据](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感数据)。
 
 ## OneUptime 尚未做到的事
 

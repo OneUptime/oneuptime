@@ -74,7 +74,7 @@ Three settings in that block matter more than the rest:
 - `logPrompts: false`. Read the warning below.
 
 > [!WARNING]
-> `logPrompts` is `true` by default, so turning telemetry on sends the text your engineers type: often source code, customer data and pasted credentials. Set it to `false` in the same change that turns telemetry on. If you want prompts for debugging, decide that on purpose, and mask what you must with scrub rules under **Traces → Settings**.
+> `logPrompts` is `true` by default, so turning telemetry on sends the text your engineers type: often source code, customer data and pasted credentials. Set it to `false` in the same change that turns telemetry on. If you want prompts for debugging, decide that on purpose, and mask what you must with scrub rules: under **Logs → Settings** for log events, and under **Traces → Settings** for spans, which carry the text too when `traces` is on. A rule on one does not touch the other: see [Scrub sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data).
 
 ### Settings for a fleet
 

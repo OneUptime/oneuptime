@@ -74,7 +74,7 @@ Drie instellingen in dat blok wegen zwaarder dan de rest:
 - `logPrompts: false`. Lees de waarschuwing hieronder.
 
 > [!WARNING]
-> `logPrompts` is standaard `true`, dus wie telemetrie aanzet, verstuurt de tekst die je engineers typen: vaak broncode, klantgegevens en geplakte inloggegevens. Zet het op `false` in dezelfde wijziging die telemetrie aanzet. Wil je prompts om te debuggen, besluit dat dan bewust, en maskeer wat nodig is met opschoonregels onder **Traces → Instellingen**.
+> `logPrompts` is standaard `true`, dus wie telemetrie aanzet, verstuurt de tekst die je engineers typen: vaak broncode, klantgegevens en geplakte inloggegevens. Zet het op `false` in dezelfde wijziging die telemetrie aanzet. Wil je prompts om te debuggen, besluit dat dan bewust, en maskeer wat nodig is met opschoonregels: onder **Logboeken → Instellingen** voor log-events, en onder **Traces → Instellingen** voor spans, die de tekst ook bevatten als `traces` aan staat. Een regel op het ene raakt het andere niet: zie [Gevoelige gegevens opschonen](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen).
 
 ### Instellingen voor een vloot
 
