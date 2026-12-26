@@ -48,12 +48,12 @@ pub const INVENTORY_SYNC_PROJECTS_PER_PAGE: i64 = 100;
 pub const INVENTORY_SYNC_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 
 /// How long a walk's sighting is current (`ENDPOINT_WALK_WINDOW_MS`).
-fn walk_sighting_window() -> Duration {
+pub(crate) fn walk_sighting_window() -> Duration {
     Duration::minutes(60)
 }
 
 /// How long a controller's sighting is current (`CONTROLLER_SIGHTING_CURRENT_FOR_MS`).
-fn controller_sighting_window() -> Duration {
+pub(crate) fn controller_sighting_window() -> Duration {
     Duration::hours(6)
 }
 
