@@ -28,6 +28,7 @@ use ou_http_kit::{
     outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
 };
+use ou_model_hooks::runbook_step_ids::saved_step_id;
 use ou_model_hooks::runner_job_timeout::{
     describe_seconds, RunnerJobTimeoutKind, TimedOutRunnerJob, GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS,
 };
@@ -443,7 +444,7 @@ pub fn is_approval_needed_before_running(step_exec: &RunbookStepExecutionState) 
 /// execution viewer always read back valid `RunbookStep` objects.
 #[derive(Debug, Clone)]
 pub struct RunbookStep {
-    /// Unique step ID within the runbook.
+    /// The ID the step was saved with, empty for none. In a run no two steps have the same.
     pub id: String,
     /// Human-readable step name (`title` on the wire).
     pub name: String,
@@ -602,12 +603,6 @@ impl RunbookStep {
     fn read(saved: &Value) -> Option<Self> {
         let obj = saved.as_object()?;
 
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-
         let name = obj
             .get("title")
             .and_then(Value::as_str)
@@ -703,7 +698,7 @@ impl RunbookStep {
         let is_on = |flag: &str| obj.get(flag) == Some(&Value::Bool(true));
 
         Some(Self {
-            id,
+            id: saved_step_id(obj),
             name,
             step_type,
             script,

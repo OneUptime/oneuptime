@@ -1,5 +1,6 @@
 use super::*;
 use ou_model_hooks::runbook_execution::run_started_by;
+use ou_model_hooks::runbook_step_ids::step_ids_of_a_run;
 
 /// Why a run that could not be queued failed.
 const RUN_NOT_QUEUED_MESSAGE: &str =
@@ -295,10 +296,15 @@ impl RunbookExecutionEngine {
             normalized_steps = indexed.into_iter().map(|(_, s)| s).collect();
         }
 
+        let saved_ids: Vec<String> = normalized_steps
+            .iter()
+            .map(|step| step.id.clone())
+            .collect();
         let step_executions = normalized_steps
             .into_iter()
-            .map(|step| RunbookStepExecutionState {
-                step,
+            .zip(step_ids_of_a_run(&saved_ids))
+            .map(|(step, id)| RunbookStepExecutionState {
+                step: RunbookStep { id, ..step },
                 status: RunbookStepExecutionStatus::Pending,
                 runner_job_id: None,
                 output: None,

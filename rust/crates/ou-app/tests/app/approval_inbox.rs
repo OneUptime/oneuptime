@@ -624,6 +624,43 @@ async fn a_skipped_runbook_step_is_skipped() -> TestResult {
     Ok(())
 }
 
+/// A run that waits at the second of two steps that were saved with the same ID, or with none: the
+/// inbox names the step by the ID the run knows it by.
+#[tokio::test]
+async fn a_waiting_runbook_step_is_decided_by_an_id_of_its_own() -> TestResult {
+    let inbox = ou_testkit::or_skip!(inbox().await?);
+    for (saved, shown) in [(Some("check"), "check-2"), (None, "step-2")] {
+        let run = seed_waiting_run(&inbox.pool, inbox.project).await?;
+        let step = |title: &str, status: &str| json!({ "status": status, "step": { "id": saved, "type": "Manual", "title": title } });
+        sqlx::query(r#"UPDATE "RunbookExecution" SET "stepExecutions" = $2 WHERE "_id" = $1"#)
+            .bind(run)
+            .bind(json!([
+                step("Check", "Completed"),
+                step("Confirm", "WaitingForUser")
+            ]))
+            .execute(&inbox.pool)
+            .await?;
+
+        let (_, listing) = inbox.post("/api/unified-approval/list", json!({})).await?;
+        let source_record_id = format!("{run}:{shown}");
+        let waiting = item(&listing, &source_record_id).ok_or("the step is listed")?;
+        assert_eq!(waiting["title"], json!("Scale checkout: Confirm"));
+        let decision = json!({
+            "engine": "RunbookStep", "sourceRecordId": source_record_id, "action": "Approve",
+            "planFingerprint": waiting["planFingerprint"],
+        });
+        let (status, decided) = inbox.post("/api/unified-approval/decide", decision).await?;
+        assert_eq!(status, StatusCode::OK, "{decided}");
+        let after = inbox.runbook_store.get_execution(run).await?;
+        let after = after.ok_or("the run is kept")?;
+        assert_eq!(after.status, RunbookExecutionStatus::Scheduled);
+        let confirmed = &after.step_executions[1];
+        assert_eq!(confirmed.status, RunbookStepExecutionStatus::Completed);
+        assert_eq!(confirmed.completed_by_user_id, Some(inbox.owner));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_workflow_approval_is_approved_and_its_run_resumes() -> TestResult {
     let inbox = ou_testkit::or_skip!(inbox().await?);
