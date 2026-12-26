@@ -135,9 +135,8 @@ rust/crates/ou-domain-incidents/src/grouping/pg_helpers.rs
   write_joined_entries_in_tx: INSERT {feed} - told by announce_members
 
 rust/crates/ou-domain-incidents/src/hooks/feeds/episode_members.rs
-  count_episode_records: UPDATE {ep_table}, {ep_table} - told by sync_episode_count_and_templates
+  count_episode_records: UPDATE {ep_table}, {ep_table} - told by CountedWithout::tell where records leave; one that is added starts none, as in Node
   sync_episode_after_member_change: UPDATE {rec_table}, {ep_table} - only without the server's service, which the server always sets
-  count_episode_records: UPDATE {ep_table}, {ep_table} - told by sync_episode_count_and_templates
 
 rust/crates/ou-domain-incidents/src/hooks/lifecycle/model_hooks.rs
   recount_linked_alerts: UPDATE Incident - Node: IncidentAlertService.refreshLinkedAlertCount, raw SQL

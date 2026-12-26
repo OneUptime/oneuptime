@@ -7,8 +7,8 @@ use ou_cache::LocalCacheBackend;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_db_pg::service::{
     CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-    FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest, LockedList,
-    PgExecutor, UpdateExecRequest,
+    DeleteExecResult, FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest,
+    LockedList, PgExecutor, UpdateExecRequest,
 };
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
@@ -1292,7 +1292,7 @@ impl PgExecutor for NoPoolExecutor {
         self.0.update(req).await
     }
 
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
         self.0.delete(req).await
     }
 

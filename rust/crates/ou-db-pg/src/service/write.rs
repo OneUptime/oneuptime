@@ -1031,14 +1031,29 @@ impl PgService {
         };
 
         let branches = narrowed(checked.branches, &on_delete.delete_by.narrowed_by);
-        let (affected, deleted_ids) = self
+        let updates = std::mem::take(&mut on_delete.updates);
+        let updates = boxed(|| self.begin_updates_with_write(updates)).await?;
+        let statements = updates
+            .iter()
+            .flat_map(|update| update.statements.iter().cloned())
+            .collect();
+        let written = self
             .write_delete(
                 table,
                 &branches,
                 (&on_delete.delete_by, hard_delete),
+                statements,
                 statement,
             )
-            .await?;
+            .await;
+        let (affected, deleted_ids, updated) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                Self::tell_updates_failed(updates, &error, *statement).await;
+                return Err(error);
+            }
+        };
+        boxed(|| self.finish_updates_with_write(updates, updated)).await;
 
         match hooks {
             Some(hooks) if hard_delete => {
@@ -1056,16 +1071,17 @@ impl PgService {
         Ok(affected)
     }
 
-    /// Deletes the rows `branches` reach, and, unless the delete is hard, tells the audit log,
-    /// workflows and open pages of each. Returns how many it deleted, and the rows found to
-    /// delete.
+    /// Deletes the rows `branches` reach, with the `updates` that go with that, and, unless the
+    /// delete is hard, tells the audit log, workflows and open pages of each. Returns how many it
+    /// deleted, the rows found to delete, and how many rows each of the updates wrote.
     async fn write_delete(
         &self,
         table: &'static PgTableDescriptor,
         branches: &[ScopedQueryBranch],
         (delete_by, hard_delete): (&DeleteBy, bool),
+        updates: Vec<UpdateExecRequest>,
         statement: &mut FailedStatement,
-    ) -> Result<(u64, Vec<Uuid>), DbError> {
+    ) -> Result<(u64, Vec<Uuid>, Vec<u64>), DbError> {
         let props = &delete_by.props;
         let (branches, ids) = match single_pk_lookup_id(branches) {
             Some(id) => (branches.to_vec(), vec![id]),
@@ -1075,7 +1091,7 @@ impl PgService {
                     .read_ids(table, branches, props, page, delete_by.finds_deleted_rows)
                     .await?;
                 if ids.is_empty() {
-                    return Ok((0, ids));
+                    return Ok((0, ids, Vec::new()));
                 }
                 (branches_of_rows(branches, &ids), ids)
             }
@@ -1158,11 +1174,12 @@ impl PgService {
                 props: props.clone(),
                 jobs: delete_by.jobs.clone(),
                 reads: delete_by.reads.clone(),
+                updates,
                 entries: told.iter().filter_map(|(_, owed)| owed.clone()).collect(),
             })
             .await;
-        let affected = match deleted {
-            Ok(affected) => affected,
+        let (affected, updated) = match deleted {
+            Ok(written) => (written.deleted, written.updated),
             Err(error) => {
                 if let Some(pool) = self.primary_pool() {
                     rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
@@ -1185,7 +1202,7 @@ impl PgService {
             }
         }
         if affected == 0 {
-            return Ok((0, Vec::new()));
+            return Ok((0, Vec::new(), Vec::new()));
         }
         self.tell_of_written_rows(table, &record_tenants, Vec::new())
             .await;
@@ -1214,7 +1231,7 @@ impl PgService {
                     .await;
             }
         }
-        Ok((affected, ids))
+        Ok((affected, ids, updated))
     }
 
     /// The rows `ids` that `delete_by` is about to delete, by id: whole, where an audit log is

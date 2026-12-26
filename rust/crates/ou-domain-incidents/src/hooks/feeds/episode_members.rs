@@ -33,11 +33,31 @@ impl EpisodeMemberFeedHooks {
         };
         WorkspaceRecord::new(project_id, kind, episode_id)
     }
+
+    /// Writes the episode of `records` that name one they are not in any more: of two deletes that
+    /// take a record off two episodes at the same moment, neither knows of the other before.
+    async fn name_latest_episodes(
+        &self,
+        service: &PgService,
+        records: &[Uuid],
+        caller: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let Some(pool) = &self.postgres else {
+            return Ok(());
+        };
+        let updates = updates_to_latest_episode(pool, self.is_incident, records, &[], caller);
+        for (table, update) in updates.await? {
+            service.update_by(table, update).await?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
 struct DeletedEpisodeMembers {
     rows: Vec<PgRow>,
+    /// Counts their episodes again without them. `None` for a server without a pool.
+    counted: Option<Arc<CountedWithout>>,
 }
 
 /// Builds an internal root `InteractionProps` that preserves caller actor attribution (`user_id`,
@@ -123,40 +143,30 @@ pub(crate) async fn most_severe_severity_of_records(
     Ok(sev_id)
 }
 
-/// Recounts live episode members, updates `incidentCount`/`alertCount`, `last*AddedAt` (when
-/// `added` is true), and re-renders count-based title/description templates without triggering
-/// episode update hooks (matching Node's `countIncidentsAdded` / `countAlertsAdded`). Records
-/// that went from it start the episode's workflows, as they do in Node (`updateIncidentCount` /
-/// `updateAlertCount`); records added do not. A new title or description may let a policy of the
-/// episode page that waits. Returns the updated member count.
+/// Recounts live episode members, updates `incidentCount`/`alertCount` and `last*AddedAt`, and
+/// re-renders count-based title/description templates without triggering episode update hooks
+/// (matching Node's `countIncidentsAdded` / `countAlertsAdded`). A new title or description may let
+/// a policy of the episode page that waits. Returns the updated member count.
 pub(crate) async fn sync_episode_count_and_templates(
     pool: &PgPool,
     is_incident: bool,
     project_id: Uuid,
     episode_id: Uuid,
-    added: bool,
 ) -> Result<i32, DbError> {
-    let ep_table = if is_incident {
-        "IncidentEpisode"
-    } else {
-        "AlertEpisode"
-    };
     let failed = |error: sqlx::Error| DbError::Database(error.to_string());
     let mut tx = pool.begin().await.map_err(failed)?;
-    let (count, changed) =
-        count_episode_records(&mut tx, is_incident, (project_id, episode_id), added)
-            .await
-            .map_err(failed)?;
+    let counted = count_episode_records(&mut tx, is_incident, (project_id, episode_id), true);
+    let (count, _) = counted.await.map_err(failed)?;
     tx.commit().await.map_err(failed)?;
-    announce_update(ep_table, &[episode_id], &changed).await;
     Ok(count)
 }
 
-/// Does what [`sync_episode_count_and_templates`] does on `conn`, whose transaction may just have
-/// added a record to the episode. Of transactions that add records at the same moment, one counts
-/// after the other. Returns the count, and which of its columns the episode's workflows are told
-/// of.
-async fn count_episode_records(
+/// Does what [`sync_episode_count_and_templates`] does on `conn`, whose transaction has just added
+/// records to the episode, or (`added` is `false`) taken some off it. Of transactions that do so at
+/// the same moment, one counts after the other. Returns the count, and which of its columns the
+/// episode's workflows are told of: records that go from it start them, as they do in Node
+/// (`updateIncidentCount` / `updateAlertCount`), and records added do not.
+pub(super) async fn count_episode_records(
     conn: &mut PgConnection,
     is_incident: bool,
     (project_id, episode_id): (Uuid, Uuid),
@@ -223,14 +233,14 @@ async fn count_episode_records(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|tpl| {
-            let r = EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1));
+            let r = EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize);
             EpisodeTemplateVariables::fit_episode_title(&r)
         })
         .filter(|s| !s.is_empty());
     let rendered_desc = desc_template
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
+        .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize));
 
     let now = Utc::now();
     let mut changed: Vec<&'static str> = Vec::new();
@@ -400,7 +410,7 @@ pub(crate) async fn raise_episode_severity_via_service(
 /// The update of an incident's `incidentEpisodeId` or an alert's `alertEpisodeId`, made as an
 /// update of the record so `On Update Incident` / `On Update Alert` workflows watching that column
 /// fire (matching Node's `IncidentService.updateOneById` / `AlertService.updateOneById`).
-fn record_episode_pointer(
+pub(super) fn record_episode_pointer(
     is_incident: bool,
     project_id: &str,
     record_id: Uuid,
@@ -442,45 +452,6 @@ pub(crate) async fn update_record_episode_pointer_via_service(
         service.update_by(table, update).await?;
     }
     Ok(())
-}
-
-/// Points a record that left an episode at the latest episode it is still in, or at none (Node's
-/// `onDeleteSuccess`), through [`update_record_episode_pointer_via_service`]: open pages of the
-/// record are told.
-async fn point_record_at_latest_episode(
-    pool: &PgPool,
-    service: &PgService,
-    is_incident: bool,
-    project_id: &str,
-    record_id: Uuid,
-    caller: &InteractionProps,
-) -> Result<(), DbError> {
-    let (member_table, ep_col, rec_col) = if is_incident {
-        ("IncidentEpisodeMember", "incidentEpisodeId", "incidentId")
-    } else {
-        ("AlertEpisodeMember", "alertEpisodeId", "alertId")
-    };
-    let latest: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{ep_col}"
-           FROM "{member_table}"
-           WHERE "{rec_col}" = $1
-             AND "deletedAt" IS NULL
-           ORDER BY "addedAt" DESC, "createdAt" DESC
-           LIMIT 1"#
-    )))
-    .bind(record_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    update_record_episode_pointer_via_service(
-        service,
-        is_incident,
-        project_id,
-        record_id,
-        latest,
-        caller,
-    )
-    .await
 }
 
 /// Synchronizes episode member pointer (`incidentEpisodeId`/`alertEpisodeId`), member count,
@@ -877,10 +848,32 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(DeletedEpisodeMembers { rows }),
-        ))
+        let id = |row: &PgRow, column: &str| Uuid::parse_str(&id_of(row, column)).ok();
+        let mut counted = None;
+        let mut updates = Vec::new();
+        if let Some(pool) = &self.postgres {
+            let gone: Vec<Uuid> = rows.iter().filter_map(|row| id(row, "_id")).collect();
+            let records: Vec<Uuid> = rows.iter().filter_map(|row| id(row, rec_col)).collect();
+            let episodes: BTreeSet<(Uuid, Uuid)> = rows
+                .iter()
+                .filter_map(|row| Some((id(row, "projectId")?, id(row, ep_col)?)))
+                .collect();
+            updates = updates_to_latest_episode(
+                pool,
+                self.is_incident,
+                &records,
+                &gone,
+                &delete_by.props,
+            )
+            .await?;
+            let without = Arc::new(CountedWithout::members(self.is_incident, records, episodes));
+            delete_by.reads.push(without.clone());
+            counted = Some(without);
+        }
+        let deleted = DeletedEpisodeMembers { rows, counted };
+        let mut on_delete = OnDelete::with_carry_forward(delete_by, CarryForward::new(deleted));
+        on_delete.updates = updates;
+        Ok(on_delete)
     }
 
     async fn on_delete_success(
@@ -895,6 +888,17 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         let Some(carried) = on_delete.carry_forward.take::<DeletedEpisodeMembers>() else {
             return Ok(());
         };
+        if let Some(counted) = &carried.counted {
+            counted.tell().await;
+            let named = self.name_latest_episodes(
+                ctx.service,
+                counted.records(),
+                &on_delete.delete_by.props,
+            );
+            if let Err(error) = named.await {
+                error!(%error, "Failed updating record episode pointers after member delete");
+            }
+        }
         let (ep_col, rec_col) = self.columns();
         let deleted_set: HashSet<String> = deleted_ids
             .iter()
@@ -909,47 +913,6 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             let rec_id = id_of(&row, rec_col);
             if project_id.is_empty() || ep_id.is_empty() {
                 continue;
-            }
-            if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
-                self.postgres.as_ref(),
-                Uuid::parse_str(&project_id),
-                Uuid::parse_str(&ep_id),
-            ) {
-                if let Ok(rec_uuid) = Uuid::parse_str(&rec_id) {
-                    if let Err(err) = point_record_at_latest_episode(
-                        pool,
-                        ctx.service,
-                        self.is_incident,
-                        &project_id,
-                        rec_uuid,
-                        &on_delete.delete_by.props,
-                    )
-                    .await
-                    {
-                        error!(
-                            episode_id = %ep_uuid,
-                            record_id = %rec_uuid,
-                            error = %err,
-                            "Failed updating record episode pointer after member delete"
-                        );
-                    }
-                }
-                if let Err(err) = sync_episode_count_and_templates(
-                    pool,
-                    self.is_incident,
-                    proj_uuid,
-                    ep_uuid,
-                    false,
-                )
-                .await
-                {
-                    error!(
-                        episode_id = %ep_uuid,
-                        record_id = %rec_id,
-                        error = %err,
-                        "Failed syncing episode count/templates after member delete"
-                    );
-                }
             }
             self.feeds
                 .tell_member_removed(

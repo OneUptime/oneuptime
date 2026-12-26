@@ -605,8 +605,8 @@ mod tests {
     use crate::props::WorkflowRunAsAudit;
     use crate::service::{
         CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-        FindExecRequest, InMemoryPgExecutor, InsertExecRequest, InsertExecResult, ListChange,
-        ListChanges, LockListExecRequest, LockedList, PgExecutor, PgServiceConfig,
+        DeleteExecResult, FindExecRequest, InMemoryPgExecutor, InsertExecRequest, InsertExecResult,
+        ListChange, ListChanges, LockListExecRequest, LockedList, PgExecutor, PgServiceConfig,
         RecordingAuditEmitter, RecordingWorkflowEmitter, UpdateExecRequest,
     };
     use async_trait::async_trait;
@@ -671,7 +671,7 @@ mod tests {
             self.rows.update(req).await
         }
 
-        async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
             self.rows.delete(req).await
         }
 

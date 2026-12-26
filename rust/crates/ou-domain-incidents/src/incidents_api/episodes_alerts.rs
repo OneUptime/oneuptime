@@ -685,7 +685,7 @@ async fn finalize_episode_members_added(
     ) {
         if let Some(service) = record_service {
             if let Err(err) =
-                sync_episode_count_and_templates(pool, is_incident, proj_uuid, ep_uuid, true).await
+                sync_episode_count_and_templates(pool, is_incident, proj_uuid, ep_uuid).await
             {
                 tracing::error!(
                     episode_id = %ep_uuid,

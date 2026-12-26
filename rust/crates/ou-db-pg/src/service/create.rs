@@ -1,6 +1,6 @@
 //! Record creation pipeline, create permission checks, and private-parent guards.
 
-use super::updates_with_create::UpdateWithCreate;
+use super::updates_with_write::UpdateWithWrite;
 use super::*;
 use crate::archived_picks;
 use crate::creator_owner::is_owned_by_creator_first;
@@ -40,7 +40,7 @@ struct AfterCreateInsert<'a> {
     /// The lists it was made with, as a read answers them.
     lists: PgRow,
     /// The updates written with it, and how many rows each of their statements wrote.
-    updates: (Vec<UpdateWithCreate<'a>>, Vec<u64>),
+    updates: (Vec<UpdateWithWrite<'a>>, Vec<u64>),
     record_id_uuid: Uuid,
     is_owned_by_creator_first: bool,
     props: &'a InteractionProps,
@@ -524,7 +524,7 @@ impl PgService {
         let made = (record_id, &stored_row);
         let owed = boxed(|| self.entry_owed_of_create(table, made, &lists, &props)).await;
         let updates = std::mem::take(&mut on_create.updates);
-        let mut updates = boxed(|| self.begin_updates_with_create(updates)).await?;
+        let mut updates = boxed(|| self.begin_updates_with_write(updates)).await?;
         // Marked for the read replica's routing as it starts, and once it is done, in the
         // caller's project and the record's (Node's `markWriteForReadReplica`).
         let record_tenants: Vec<String> = Self::tenant_of_row(table, &stored_row)
@@ -772,7 +772,7 @@ impl PgService {
             )
         })
         .await;
-        boxed(|| self.finish_updates_with_create(updates, updated)).await;
+        boxed(|| self.finish_updates_with_write(updates, updated)).await;
         if let Some(hooks) = hooks {
             match hooks.on_create_success(ctx, on_create, persisted).await {
                 Ok(record) => persisted = record,

@@ -1587,7 +1587,7 @@ impl PgExecutor for InMemoryPgExecutor {
         Self::update_rows(&mut self.state.lock(), req)
     }
 
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
         let mut state = self.state.lock();
         state.executed_sql.push(req.compiled.clone());
         Self::take_injected_write_error(&mut state, req.table.table_name)?;
@@ -1613,7 +1613,9 @@ impl PgExecutor for InMemoryPgExecutor {
             })
             .unwrap_or_default();
 
-        let count = matching_indices.len() as u64;
+        let deleted = matching_indices.len() as u64;
+        let is_alone = req.updates.is_empty() || deleted == 0;
+        let before = (!is_alone).then(|| (state.tables.clone(), state.m2m.clone()));
         if let Some(rows) = state.tables.get_mut(req.table.table_name) {
             let to_remove: HashSet<usize> = matching_indices.into_iter().collect();
             let mut idx = 0usize;
@@ -1623,7 +1625,17 @@ impl PgExecutor for InMemoryPgExecutor {
                 keep
             });
         }
-        Ok(count)
+        let updates = req.updates.iter().filter(|_| !is_alone);
+        let updated = updates
+            .map(|update| Self::update_rows(&mut state, update))
+            .collect::<Result<Vec<u64>, DbError>>();
+        if let (Err(_), Some(before)) = (&updated, before) {
+            (state.tables, state.m2m) = before;
+        }
+        Ok(DeleteExecResult {
+            deleted,
+            updated: updated?,
+        })
     }
 
     async fn lock_list<'a>(
