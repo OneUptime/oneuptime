@@ -43,7 +43,7 @@ use ou_domain_incidents::domain_jobs::{
     check_sla_breaches, resolve_inactive_episodes, schedule_recurring_maintenance_events,
     send_sla_note_reminders,
 };
-use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::escalation::{TestedKind, TriggeredRecordKind};
 use ou_domain_incidents::grouping::{group_record_in_postgres, GroupingOutcome};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::link_pages::{
@@ -1284,7 +1284,7 @@ async fn wave6_pg_oncall_stores_and_live_holiday_refresh_pg() -> TestResult {
         .list_user_paging_rules_for_severity(
             &s.project_id.to_string(),
             &s.user1.to_string(),
-            "Incident",
+            TestedKind::Incident,
             Some(&s.inc_sev1.to_string()),
         )
         .await?;

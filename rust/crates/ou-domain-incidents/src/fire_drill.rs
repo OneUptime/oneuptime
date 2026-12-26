@@ -8,6 +8,7 @@
 //! the caller may read them. That service is not ported, so the routes cannot read the
 //! failures yet; what a drill does with them is here, for them to call once it is.
 
+use crate::escalation::TestedKind;
 use crate::incidents_api::is_uuid_text;
 use crate::state::{DomainError, MonitorSummary, OnCallRuleRecord};
 use crate::twilio::js_trim;
@@ -53,6 +54,14 @@ impl FireDrillRecordKind {
         match self {
             Self::Incident => "Incident",
             Self::Alert => "Alert",
+        }
+    }
+
+    /// The page of it, as a test stands in for it.
+    const fn tested(self) -> TestedKind {
+        match self {
+            Self::Incident => TestedKind::Incident,
+            Self::Alert => TestedKind::Alert,
         }
     }
 }
@@ -144,23 +153,36 @@ pub struct WhoIsToldEvent {
     pub grouping_rule: Option<WhoIsToldGroupingRule>,
 }
 
+/// One policy that a drill tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PolicyToTest<'a> {
+    pub(crate) policy: &'a WhoIsToldPolicy,
+    /// Which page the test stands in for: that of the failure, or of its episode.
+    pub(crate) kind: TestedKind,
+}
+
 impl WhoIsToldEvent {
     /// The policies a drill of it tests, each once: its own, unless it leaves everybody it would
     /// tell to its episode, then those of the episode that its grouping rule opens with it. A rule
-    /// that waits for more records opens none for one failure. They are tested at its severity, by
-    /// each person's on-call rules for incidents or alerts.
-    pub(crate) fn policies_to_test(&self) -> Vec<&WhoIsToldPolicy> {
+    /// that waits for more records opens none for one failure. Those that only the episode pages
+    /// are tested as pages of an episode, which go by other rules of each person, and all at the
+    /// severity that the failure has, and its episode with it.
+    pub(crate) fn policies_to_test(&self) -> Vec<PolicyToTest<'_>> {
         let rule = self.grouping_rule.as_ref();
         let episode = rule
             .and_then(|rule| rule.episode.as_ref())
             .filter(|episode| episode.records_to_open.unwrap_or(0) <= 1);
         let is_left_to_episode =
             episode.is_some() && rule.is_some_and(|rule| rule.notifies_on_episode_only);
+        let kind = self.kind.tested();
         let own = self.policies.iter().filter(|_| !is_left_to_episode);
+        let own = own.map(|policy| PolicyToTest { policy, kind });
+        let kind = kind.of_its_episode();
         let of_episode = episode.into_iter().flat_map(|episode| &episode.policies);
+        let of_episode = of_episode.map(|policy| PolicyToTest { policy, kind });
         let mut seen = HashSet::new();
         own.chain(of_episode)
-            .filter(|policy| seen.insert(policy.id.to_lowercase()))
+            .filter(|tested| seen.insert(tested.policy.id.to_lowercase()))
             .collect()
     }
 }
@@ -348,6 +370,8 @@ pub struct OnCallFireDrillPolicy {
     pub policy_name: String,
     /// Whether the caller may test it.
     pub may_test: bool,
+    /// Which page its test stands in for: that of the failure, or of its episode.
+    pub record_kind: TestedKind,
 }
 
 /// The policies a failure pages, each marked as the caller may test it or not (`getPreview`):
@@ -359,7 +383,7 @@ pub fn fire_drill_policies(
     event
         .policies_to_test()
         .into_iter()
-        .map(|policy| OnCallFireDrillPolicy {
+        .map(|PolicyToTest { policy, kind }| OnCallFireDrillPolicy {
             policy_id: policy.id.clone(),
             policy_name: if policy.is_hidden {
                 String::new()
@@ -367,6 +391,7 @@ pub fn fire_drill_policies(
                 policy.name.clone()
             },
             may_test: !policy.is_hidden && may_test(&policy.id),
+            record_kind: kind,
         })
         .collect()
 }
@@ -377,7 +402,7 @@ pub fn assert_may_test_every_policy(
     may_test: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), DomainError> {
     let policies = event.policies_to_test();
-    if policies.iter().all(|policy| may_test(&policy.id)) {
+    if policies.iter().all(|tested| may_test(&tested.policy.id)) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(

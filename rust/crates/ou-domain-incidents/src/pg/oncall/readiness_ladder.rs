@@ -101,21 +101,17 @@ impl PgOnCallStore {
         &self,
         project_id: &str,
         user_id: &str,
-        record_kind: &str,
+        kind: TestedKind,
         severity_id: Option<&str>,
     ) -> Result<TestPageUserPagingRules, DomainError> {
         let (Some(project_id), Some(user_id)) = (uuid_of(project_id), uuid_of(user_id)) else {
             return Ok(TestPageUserPagingRules::default());
         };
         let sev_uuid = severity_id.and_then(uuid_of);
-        let is_alert = record_kind.eq_ignore_ascii_case("Alert");
-        let (rule_type, sev_col) = if is_alert {
-            ("When alert on-call policy is executed", "alertSeverityId")
+        let sev_col = if kind.is_about_alerts() {
+            "alertSeverityId"
         } else {
-            (
-                "When incident on-call policy is executed",
-                "incidentSeverityId",
-            )
+            "incidentSeverityId"
         };
         let mut rules = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT COALESCE("isOptOut", false) AS is_opt_out,
@@ -134,7 +130,7 @@ impl PgOnCallStore {
         )))
         .bind(project_id)
         .bind(user_id)
-        .bind(rule_type)
+        .bind(kind.rule_type())
         .bind(sev_uuid)
         .fetch_all(&self.pool)
         .await

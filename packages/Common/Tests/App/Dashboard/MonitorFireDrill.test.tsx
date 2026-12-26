@@ -610,6 +610,52 @@ describe("before the drill starts", () => {
     expect(textOf(startButton())).toBe("Start Fire Drill");
   });
 
+  /*
+   * An episode pages each person by How to Reach Me for episodes, so its
+   * policy's test does too, and the dialog says so (#20121).
+   */
+  test.each([
+    [
+      OnCallTestPageRecordKind.IncidentEpisode,
+      "Paged by the episode this incident opens. The test reaches each person as their How to Reach Me says for incident episodes.",
+    ],
+    [
+      OnCallTestPageRecordKind.AlertEpisode,
+      "Paged by the episode this alert opens. The test reaches each person as their How to Reach Me says for alert episodes.",
+    ],
+  ])(
+    "a policy that only the episode pages is tested as the page of an %s, and says so",
+    async (recordKind: OnCallTestPageRecordKind, sentence: string) => {
+      previewMock.mockResolvedValue(
+        drill({
+          policies: [
+            {
+              ...policy(PRIMARY, "Primary", [person("Ana Lopez")]),
+              recordKind: OnCallTestPageRecordKind.Incident,
+            },
+            {
+              ...policy(PLATFORM, "Platform", [person("Bob Stone")]),
+              recordKind: recordKind,
+            },
+          ],
+        }),
+      );
+
+      await openDialog();
+
+      const policies: Array<HTMLElement> =
+        screen.getAllByTestId("fire-drill-policy");
+
+      expect(
+        within(policies[0]!).queryByTestId("fire-drill-policy-episode"),
+      ).not.toBeInTheDocument();
+      expect(
+        textOf(within(policies[1]!).getByTestId("fire-drill-policy-episode")),
+      ).toBe(sentence);
+      expect(startButton()).toBeEnabled();
+    },
+  );
+
   test("with more than one failure, picks one, and reads what that one pages", async () => {
     previewMock.mockResolvedValue(
       drill({

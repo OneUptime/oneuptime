@@ -18,6 +18,7 @@ import {
   OnCallTestPageDelivery,
   OnCallTestPageDeliveryStatus,
   OnCallTestPageLine,
+  OnCallTestPageRecordKind,
   OnCallTestPageResult,
   OnCallTestPageStatus,
   OnCallTestPageStep,
@@ -194,7 +195,11 @@ export const TEST_PAGE_DELIVERY_STATUS_TEST_ID: string =
 
 const DeliveryLine: FunctionComponent<{
   delivery: OnCallTestPageDelivery;
-}> = (props: { delivery: OnCallTestPageDelivery }): ReactElement => {
+  recordKind: OnCallTestPageRecordKind;
+}> = (props: {
+  delivery: OnCallTestPageDelivery;
+  recordKind: OnCallTestPageRecordKind;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const delivery: OnCallTestPageDelivery = props.delivery;
   const status: { text: string; color: Color } =
@@ -204,7 +209,11 @@ const DeliveryLine: FunctionComponent<{
       CHANNEL_NAMES[delivery.channel]
     : translator.translateText("Notification rule") || "";
   const fix: OnCallTestPageFixLink | null = delivery.fix
-    ? getFixLink({ fix: delivery.fix, channel: delivery.channel })
+    ? getFixLink({
+        fix: delivery.fix,
+        channel: delivery.channel,
+        recordKind: props.recordKind,
+      })
     : null;
   const isFailed: boolean = delivery.status === "Failed";
   // A call that rang out or met a busy line: how it ended, under it (#11524).
@@ -298,7 +307,11 @@ const DeliveryLine: FunctionComponent<{
 
 const StepBlock: FunctionComponent<{
   step: OnCallTestPageStep;
-}> = (props: { step: OnCallTestPageStep }): ReactElement => {
+  recordKind: OnCallTestPageRecordKind;
+}> = (props: {
+  step: OnCallTestPageStep;
+  recordKind: OnCallTestPageRecordKind;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const step: OnCallTestPageStep = props.step;
   const status: { text: string; color: Color } = STEP_STATUS_WORDS[step.status];
@@ -369,7 +382,13 @@ const StepBlock: FunctionComponent<{
       {step.deliveries.length > 0 ? (
         <ul className="mt-1 divide-y divide-gray-100">
           {step.deliveries.map((delivery: OnCallTestPageDelivery) => {
-            return <DeliveryLine key={delivery.id} delivery={delivery} />;
+            return (
+              <DeliveryLine
+                key={delivery.id}
+                delivery={delivery}
+                recordKind={props.recordKind}
+              />
+            );
           })}
         </ul>
       ) : (
@@ -418,7 +437,13 @@ export const TestPageResultView: FunctionComponent<{
       {result.steps.length > 0 ? (
         <div className="flex flex-col gap-2">
           {result.steps.map((step: OnCallTestPageStep) => {
-            return <StepBlock key={step.id} step={step} />;
+            return (
+              <StepBlock
+                key={step.id}
+                step={step}
+                recordKind={result.recordKind}
+              />
+            );
           })}
         </div>
       ) : (

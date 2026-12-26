@@ -6,6 +6,7 @@ use super::{
     DispatchChannel, DispatchTargetMethod, ExecutionMetaRow, LiveNotificationDispatcher,
     LoadedPageRow, PageContent, RuleScope, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
 };
+use crate::escalation::TestedKind;
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_notifications::custom_channel::{
     CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
@@ -857,15 +858,16 @@ impl LiveNotificationDispatcher {
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[3]], false, sev));
         }
-        // Test page: scope by `testPageRecordKind` (`Incident` vs `Alert`) and `testPageSeverityId`.
-        match page.test_page_record_kind.as_deref() {
-            Some(kind) if kind.eq_ignore_ascii_case("Alert") => {
-                Ok((vec![PAGE_RULE_TYPES[2]], false, page.test_page_severity_id))
-            }
-            Some(kind) if kind.eq_ignore_ascii_case("Incident") => {
-                Ok((vec![PAGE_RULE_TYPES[0]], true, page.test_page_severity_id))
-            }
-            _ => Ok((PAGE_RULE_TYPES.to_vec(), true, page.test_page_severity_id)),
-        }
+        // A test page goes by the rules of what it stands in for.
+        let kind = page.test_page_record_kind.as_deref();
+        let (rule_types, has_incident_severity) = match kind.and_then(TestedKind::read) {
+            Some(kind) => (vec![kind.rule_type()], !kind.is_about_alerts()),
+            None => (PAGE_RULE_TYPES.to_vec(), true),
+        };
+        Ok((
+            rule_types,
+            has_incident_severity,
+            page.test_page_severity_id,
+        ))
     }
 }

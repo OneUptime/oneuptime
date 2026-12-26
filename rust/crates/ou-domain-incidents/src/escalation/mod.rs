@@ -46,12 +46,14 @@ mod direct_page_and_exec_tests;
 #[cfg(test)]
 mod log_lines_tests;
 mod targets;
+mod tested_kind;
 
 pub use direct_page::{
     DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason,
     DirectPageOutcome, DirectPagePaged, DirectPageRequest, DirectPageRun, DirectPageTargets,
     DirectPageWorkflow,
 };
+pub use tested_kind::TestedKind;
 
 /// Triggered record kind for an escalation execution run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -390,8 +392,8 @@ pub struct ExecutionLogRecord {
     /// Whether this execution is a test page / fire drill.
     #[serde(default)]
     pub is_test_page: bool,
-    /// Kind of record a test page stands in for (`"Incident"` or `"Alert"`,
-    /// `OnCallDutyPolicyExecutionLog.testPageRecordKind`).
+    /// What a test page stands in for, as [`TestedKind`] writes it
+    /// (`OnCallDutyPolicyExecutionLog.testPageRecordKind`).
     #[serde(default)]
     pub test_page_record_kind: Option<String>,
     /// Optional `IncidentSeverity` or `AlertSeverity` UUID a test page stands in for
@@ -662,8 +664,7 @@ pub struct StartExecutionRequest {
 /// What a run that only tests a policy stands in for, and who sent it.
 #[derive(Debug, Clone)]
 pub struct TestRun {
-    /// `Incident` or `Alert`.
-    pub record_kind: String,
+    pub kind: TestedKind,
     pub severity_id: Option<String>,
     pub sent_by_user_id: Option<String>,
 }

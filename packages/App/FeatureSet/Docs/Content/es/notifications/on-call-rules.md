@@ -72,7 +72,7 @@ Haz clic en el momento de un paso, por ejemplo **De inmediato**, y elige otro, h
 Haz clic en **Guardar cambios**, que aparece en cuanto algo ha cambiado. Escribe las mismas reglas en cada tarjeta de cada pestaña: las reglas que añadirías a mano a cada tarjeta.
 :::
 
-**Prueba tus avisos**, al pie de la página, te envía un aviso de prueba a través de ellas.
+**Prueba tus avisos**, al pie de la página, te envía un aviso de prueba a través de ellas. En **Gravedad**, elige cuáles probar: las de los incidentes, los episodios de incidente, las alertas o los episodios de alerta de una gravedad.
 
 Cuando tu servidor no puede enviar ahora mismo correos, SMS ni llamadas telefónicas, un paso de ese tipo aparece marcado con **No se envía ahora mismo**, y la página dice una sola vez quién puede configurarlo.
 

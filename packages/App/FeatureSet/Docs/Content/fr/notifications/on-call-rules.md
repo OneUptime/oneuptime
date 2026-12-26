@@ -72,7 +72,7 @@ Cliquez sur le moment d'une étape, par exemple **Tout de suite**, et choisissez
 Cliquez sur **Enregistrer les modifications**, qui apparaît dès que quelque chose a changé. Les mêmes règles sont écrites dans chaque carte de chaque onglet : celles que vous ajouteriez à la main à chaque carte.
 :::
 
-**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles.
+**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles. Sous **Gravité**, choisissez lesquelles tester : celles des incidents, des épisodes d'incident, des alertes ou des épisodes d'alerte d'une gravité.
 
 Quand votre serveur ne peut pas envoyer d'e-mails, de SMS ou d'appels téléphoniques pour le moment, une étape de ce type est marquée **Non envoyé pour le moment**, et la page dit une seule fois qui peut le configurer.
 

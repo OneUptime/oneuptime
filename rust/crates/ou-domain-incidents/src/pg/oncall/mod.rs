@@ -23,7 +23,7 @@ pub(super) use super::{
     uuid_of, IN_ORDER, ROW_UNREADABLE_MESSAGE, SYSTEM_ACTOR,
 };
 pub(super) use crate::escalation::{
-    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
+    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace, TestedKind,
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
     UserOnCallLogTimelineRecord, PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE,
     PASS_ON_MOVES_ON_FROM,
@@ -762,10 +762,10 @@ impl OnCallStore for PgOnCallStore {
         &self,
         project_id: &str,
         user_id: &str,
-        record_kind: &str,
+        kind: TestedKind,
         severity_id: Option<&str>,
     ) -> Result<TestPageUserPagingRules, DomainError> {
-        self.list_user_paging_rules_for_severity_impl(project_id, user_id, record_kind, severity_id)
+        self.list_user_paging_rules_for_severity_impl(project_id, user_id, kind, severity_id)
             .await
     }
 

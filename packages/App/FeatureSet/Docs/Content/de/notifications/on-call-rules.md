@@ -72,7 +72,7 @@ Klicken Sie auf den Zeitpunkt eines Schritts, etwa **Sofort**, und wählen Sie e
 Klicken Sie auf **Änderungen speichern**, das erscheint, sobald sich etwas geändert hat. Das schreibt dieselben Regeln in jede Karte jedes Tabs: die Regeln, die Sie jeder Karte von Hand hinzufügen würden.
 :::
 
-**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie.
+**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie. Unter **Schweregrad** wählen Sie, welche davon Sie testen: die für Vorfälle, Vorfallsepisoden, Warnungen oder Warnungsepisoden eines Schweregrads.
 
 Kann Ihr Server gerade keine E-Mails, SMS oder Telefonanrufe senden, ist ein Schritt dieser Art mit **Wird gerade nicht gesendet** markiert, und die Seite sagt einmal, wer es einrichten kann.
 

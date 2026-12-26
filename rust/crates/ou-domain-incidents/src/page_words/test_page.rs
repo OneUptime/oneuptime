@@ -6,6 +6,7 @@
 use super::call::{who_calls, PageCall};
 use super::chat::Line;
 use super::{shortened, PushWords};
+use crate::escalation::TestedKind;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::email_preheader;
 use ou_notifications::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME as PRODUCT};
@@ -33,8 +34,8 @@ pub(crate) struct SentBy {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TestPageWords<'a> {
     pub(crate) translator: ServerTranslator,
-    /// Whether it stands in for the page of an alert, or else of an incident.
-    pub(crate) is_alert: bool,
+    /// Which page it stands in for.
+    pub(crate) kind: TestedKind,
     pub(crate) project: &'a str,
     /// The severity it stands in for, as the project calls it. Empty when none is known.
     pub(crate) severity: &'a str,
@@ -51,7 +52,7 @@ impl TestPageWords<'_> {
 
     /// The name of the severity. One of OneUptime's own is in the language of the page.
     fn severity(&self) -> String {
-        let names = if self.is_alert {
+        let names = if self.kind.is_about_alerts() {
             DefaultNames::AlertSeverities
         } else {
             DefaultNames::IncidentSeverities
@@ -72,31 +73,41 @@ impl TestPageWords<'_> {
         if self.severity().is_empty() {
             return format!("{} {}", self.greeting_of_call(), self.what_a_call_tests());
         }
-        self.about_the_severity(
+        self.for_its_kind([
             "Nothing is wrong. This tests how {{project}} pages you for an incident of severity {{severity}}.",
+            "Nothing is wrong. This tests how {{project}} pages you for an incident episode of severity {{severity}}.",
             "Nothing is wrong. This tests how {{project}} pages you for an alert of severity {{severity}}.",
-        )
+            "Nothing is wrong. This tests how {{project}} pages you for an alert episode of severity {{severity}}.",
+        ])
     }
 
     /// The same for a call, which said before that nothing is wrong.
     fn what_a_call_tests(&self) -> String {
         if self.severity().is_empty() {
-            return self.about_the_severity(
+            return self.for_its_kind([
                 "This tests how {{project}} pages you for an incident.",
+                "This tests how {{project}} pages you for an incident episode.",
                 "This tests how {{project}} pages you for an alert.",
-            );
+                "This tests how {{project}} pages you for an alert episode.",
+            ]);
         }
-        self.about_the_severity(
+        self.for_its_kind([
             "This tests how {{project}} pages you for an incident of severity {{severity}}.",
+            "This tests how {{project}} pages you for an incident episode of severity {{severity}}.",
             "This tests how {{project}} pages you for an alert of severity {{severity}}.",
-        )
+            "This tests how {{project}} pages you for an alert episode of severity {{severity}}.",
+        ])
     }
 
-    fn about_the_severity(&self, of_an_incident: &str, of_an_alert: &str) -> String {
-        let sentence = if self.is_alert {
-            of_an_alert
-        } else {
-            of_an_incident
+    /// The sentence for its kind, of one for each: an incident, an incident episode, an alert and
+    /// an alert episode.
+    fn for_its_kind(&self, sentences: [&str; 4]) -> String {
+        let [incident, incident_episode, alert, alert_episode] = sentences;
+        let sentence = match self.kind {
+            TestedKind::Incident => incident,
+            TestedKind::IncidentEpisode => incident_episode,
+            TestedKind::Alert => alert,
+            TestedKind::AlertEpisode => alert_episode,
         };
         let severity = self.severity();
         self.translator.translate_template(
@@ -261,6 +272,7 @@ mod tests {
     use ou_notifications::email_templates::{render_email, EmailRenderSettings};
     use ou_notifications::telephony_config::count_sms_segments;
     use ou_notifications::{set_installation_brand, InstallationBrand};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     const LINK: &str = "https://oneuptime.example.com/l/a1b2c3";
@@ -284,12 +296,16 @@ mod tests {
         ]
     }
 
-    fn test_of<'a>(language: &str, is_alert: bool, sent_by: &'a SentBy) -> TestPageWords<'a> {
+    fn test_of<'a>(language: &str, kind: TestedKind, sent_by: &'a SentBy) -> TestPageWords<'a> {
         TestPageWords {
             translator: ServerTranslator::for_reader(Some(language)),
-            is_alert,
+            kind,
             project: "Acme",
-            severity: if is_alert { "High" } else { "Critical" },
+            severity: if kind.is_about_alerts() {
+                "High"
+            } else {
+                "Critical"
+            },
             sent_by,
         }
     }
@@ -297,11 +313,19 @@ mod tests {
     #[test]
     fn it_says_test_first_and_that_nothing_is_wrong() {
         let nobody = SentBy::default();
-        for (is_alert, tested) in [
-            (false, "an incident of severity Critical"),
-            (true, "an alert of severity High"),
+        for (kind, tested) in [
+            (TestedKind::Incident, "an incident of severity Critical"),
+            (
+                TestedKind::IncidentEpisode,
+                "an incident episode of severity Critical",
+            ),
+            (TestedKind::Alert, "an alert of severity High"),
+            (
+                TestedKind::AlertEpisode,
+                "an alert episode of severity High",
+            ),
         ] {
-            let page = test_of("en", is_alert, &nobody);
+            let page = test_of("en", kind, &nobody);
             let what = format!("Nothing is wrong. This tests how Acme pages you for {tested}.");
             assert_eq!(
                 page.push(),
@@ -357,7 +381,7 @@ mod tests {
                 "OneUptime is testing the on-call policy Primary, which pages you.",
             ),
         ] {
-            let page = test_of("en", false, &sent_by);
+            let page = test_of("en", TestedKind::Incident, &sent_by);
             assert!(page
                 .chat_markdown(LINK)
                 .contains(&format!("\n\n👤 {said}\n\n")));
@@ -371,7 +395,7 @@ mod tests {
     #[test]
     fn a_test_in_german_is_german_to_its_last_word() -> Result<(), Box<dyn std::error::Error>> {
         let [_, _, for_a_policy] = senders();
-        let page = test_of("de", false, &for_a_policy);
+        let page = test_of("de", TestedKind::Incident, &for_a_policy);
         let what = "Alles in Ordnung. Damit wird getestet, wie Acme Sie bei einem Vorfall mit dem Schweregrad Critical alarmiert.";
         let sent_by = "Ann Lopez testet die Bereitschaftsrichtlinie Primary, die Sie alarmiert.";
         assert_eq!(
@@ -426,7 +450,7 @@ mod tests {
                 "ar" => "اختبار",
                 _ => "TEST",
             };
-            let page = test_of(language, false, &nobody);
+            let page = test_of(language, TestedKind::Incident, &nobody);
             for first_words in [
                 page.headline(),
                 page.push().title,
@@ -449,7 +473,7 @@ mod tests {
         };
         let page = TestPageWords {
             project: "R&D <ops>",
-            ..test_of("en", false, &sent_by)
+            ..test_of("en", TestedKind::Incident, &sent_by)
         };
         let html = page.telegram_html(LINK);
         assert!(html.contains("how R&amp;D &lt;ops&gt; pages you"), "{html}");
@@ -462,7 +486,7 @@ mod tests {
         let sent_by = SentBy::default();
         let page = TestPageWords {
             project: "The Very Long Project Name Of A Big Company In Europe",
-            ..test_of("en", false, &sent_by)
+            ..test_of("en", TestedKind::Incident, &sent_by)
         };
         let text = page.text_message(LINK);
         assert!(
@@ -476,26 +500,65 @@ mod tests {
     #[test]
     fn what_is_not_known_is_left_out() {
         let nobody = SentBy::default();
-        let page = TestPageWords {
-            project: " ",
-            severity: "",
-            ..test_of("en", true, &nobody)
-        };
-        let what = "This tests how OneUptime pages you for an alert.";
-        assert_eq!(
-            page.push().body,
-            format!("This is a test page. Nothing is wrong. {what}")
-        );
-        assert!(!page.chat_markdown(LINK).contains('👤'));
-        let said: Vec<String> = page.call().sentences.into_iter().map(|s| s.text).collect();
-        assert_eq!(
-            said,
-            [
-                "This is a call from OneUptime.",
-                "This is a test page. Nothing is wrong.",
-                what
-            ]
-        );
+        for (kind, what) in [
+            (
+                TestedKind::Incident,
+                "This tests how OneUptime pages you for an incident.",
+            ),
+            (
+                TestedKind::IncidentEpisode,
+                "This tests how OneUptime pages you for an incident episode.",
+            ),
+            (
+                TestedKind::Alert,
+                "This tests how OneUptime pages you for an alert.",
+            ),
+            (
+                TestedKind::AlertEpisode,
+                "This tests how OneUptime pages you for an alert episode.",
+            ),
+        ] {
+            let page = TestPageWords {
+                project: " ",
+                severity: "",
+                ..test_of("en", kind, &nobody)
+            };
+            assert_eq!(
+                page.push().body,
+                format!("This is a test page. Nothing is wrong. {what}")
+            );
+            assert!(!page.chat_markdown(LINK).contains('👤'));
+            let said: Vec<String> = page.call().sentences.into_iter().map(|s| s.text).collect();
+            assert_eq!(
+                said,
+                [
+                    "This is a call from OneUptime.",
+                    "This is a test page. Nothing is wrong.",
+                    what
+                ]
+            );
+        }
+    }
+
+    /// Each language has a sentence of its own for each page that a test stands in for.
+    #[test]
+    fn each_language_says_which_page_is_tested() {
+        let nobody = SentBy::default();
+        for language in SUPPORTED_LOCALES {
+            let mut said = BTreeSet::new();
+            for kind in TestedKind::ALL {
+                let known = test_of(language, kind, &nobody);
+                let not_known = TestPageWords {
+                    severity: "",
+                    ..known
+                };
+                for page in [known, not_known] {
+                    said.insert(page.what_a_call_tests());
+                    said.insert(page.what_it_tests());
+                }
+            }
+            assert_eq!(said.len(), 16, "{language}: {said:?}");
+        }
     }
 
     /// Text messages, calls and push messages get the installation's name where they leave the
@@ -522,7 +585,7 @@ mod tests {
                 "Acme & Sons testet die Bereitschaftsrichtlinie Primary, die Sie alarmiert.",
             ),
         ] {
-            let page = test_of(language, false, &sent_by);
+            let page = test_of(language, TestedKind::Incident, &sent_by);
             assert_eq!(page.headline(), first_words);
             let markdown = page.chat_markdown(LINK);
             assert!(
@@ -545,21 +608,27 @@ mod tests {
         let nobody = SentBy::default();
         let page = TestPageWords {
             severity: "Critical Incident",
-            ..test_of("de", false, &nobody)
+            ..test_of("de", TestedKind::Incident, &nobody)
         };
         let own = page.translator.translate_text("Critical Incident");
         assert_ne!(own, "Critical Incident");
         assert!(page.push().body.contains(&own), "{}", page.push().body);
+        let of_an_episode = TestPageWords {
+            kind: TestedKind::IncidentEpisode,
+            ..page
+        };
+        let body = of_an_episode.push().body;
+        assert!(body.contains(&own), "{body}");
     }
 
     /// Whoever was still asleep hears the most of it again, and which key ends the test.
     #[test]
     fn its_call_says_that_it_is_a_test_before_it_asks_for_the_key() {
         let nobody = SentBy::default();
-        for (language, is_alert, says) in [
+        for (language, kind, says) in [
             (
                 "en",
-                false,
+                TestedKind::Incident,
                 [
                     "This is a call from Acme.",
                     "This is a test page. Nothing is wrong.",
@@ -572,7 +641,7 @@ mod tests {
             ),
             (
                 "en",
-                true,
+                TestedKind::Alert,
                 [
                     "This is a call from Acme.",
                     "This is a test page. Nothing is wrong.",
@@ -585,7 +654,7 @@ mod tests {
             ),
             (
                 "de",
-                false,
+                TestedKind::Incident,
                 [
                     "Dies ist ein Anruf von Acme.",
                     "Dies ist eine Test-Alarmierung. Alles in Ordnung.",
@@ -597,7 +666,7 @@ mod tests {
                 ],
             ),
         ] {
-            let call = test_of(language, is_alert, &nobody).call();
+            let call = test_of(language, kind, &nobody).call();
             let sentences = &call.sentences;
             let said = [
                 &sentences[0].text,

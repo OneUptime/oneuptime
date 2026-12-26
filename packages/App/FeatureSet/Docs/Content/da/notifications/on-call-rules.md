@@ -72,7 +72,7 @@ Klik på et trins tidspunkt, for eksempel **Med det samme**, og vælg et andet, 
 Klik på **Gem ændringer**, som vises, så snart noget er ændret. Det skriver de samme regler i hvert kort på hver fane: de regler, du ville tilføje til hvert kort i hånden.
 :::
 
-**Test dine kald**, nederst på siden, sender dig et testkald gennem dem.
+**Test dine kald**, nederst på siden, sender dig et testkald gennem dem. Under **Alvorlighed** vælger du, hvilke af dem du vil teste: dem for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder med en bestemt alvorsgrad.
 
 Når din server ikke kan sende e-mail, sms eller telefonopkald lige nu, er et trin af den slags markeret **Sendes ikke lige nu**, og siden siger én gang, hvem der kan sætte det op.
 

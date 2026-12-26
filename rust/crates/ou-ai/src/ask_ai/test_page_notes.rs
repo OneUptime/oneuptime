@@ -93,6 +93,11 @@ fn rows_of(sent: SentTestPage, result: &Map<String, Value>) -> Vec<Row> {
         ("Policy", name) => format!("on-call policy {name}"),
         _ => "the person asking".to_string(),
     };
+    let stands_in_for = match text("recordKind") {
+        "IncidentEpisode" => "Incident episode",
+        "AlertEpisode" => "Alert episode",
+        kind => kind,
+    };
     let walks_every_level = field("walksEscalation") == Value::Bool(true);
     let mut rows: Vec<Row> = vec![vec![
         ("testPage", Value::from("sent from this answer")),
@@ -105,8 +110,7 @@ fn rows_of(sent: SentTestPage, result: &Map<String, Value>) -> Vec<Row> {
         (
             "standsInFor",
             Value::from(format!(
-                "{} of severity {}",
-                text("recordKind"),
+                "{stands_in_for} of severity {}",
                 text("severityName")
             )),
         ),

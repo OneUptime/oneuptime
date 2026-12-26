@@ -72,7 +72,7 @@ Klicka på ett stegs tidpunkt, till exempel **Direkt**, och välj en annan, upp 
 Klicka på **Spara ändringar**, som visas så snart något har ändrats. Det skriver samma regler i varje kort på varje flik: de regler du skulle lägga till i varje kort för hand.
 :::
 
-**Testa dina larm**, längst ned på sidan, skickar ett testlarm till dig genom dem.
+**Testa dina larm**, längst ned på sidan, skickar ett testlarm till dig genom dem. Under **Allvarlighetsgrad** väljer du vilka av dem du vill testa: reglerna för incidenter, incidentepisoder, larm eller larmepisoder med en viss allvarlighetsgrad.
 
 När din server inte kan skicka e-post, sms eller telefonsamtal just nu är ett steg av det slaget märkt **Skickas inte just nu**, och sidan säger en gång vem som kan konfigurera det.
 

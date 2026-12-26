@@ -6,6 +6,7 @@
 use super::test_page::assert_target_is_project_member;
 use super::test_page::request::{person_sent, policy_sent, TestedPage};
 use super::*;
+use crate::escalation::TestedKind;
 use crate::readiness::is_channel_on;
 use crate::state::{EscalationRuleRecord, TestPagePreviewRuleMethod, TestPageUserPagingRules};
 use crate::who_is_told::levels::{Level, LevelReader, LevelTarget};
@@ -27,7 +28,6 @@ pub(super) struct TestPreview<'a> {
     project_id: &'a str,
     /// Who looks at it. They see where their own messages go, and nobody else's.
     caller_id: &'a str,
-    record_kind: &'a str,
     severity_id: Option<&'a str>,
     settings: ProjectReadinessSettings,
     has_own_twilio_for_sms: bool,
@@ -61,6 +61,8 @@ struct PreviewedLevel {
 /// Reads the levels of one policy.
 struct PolicyLevels<'a> {
     policy: &'a OnCallPolicyRecord,
+    /// Which page its test stands in for.
+    kind: TestedKind,
     /// `None` for a store in memory, as tests have one: it knows who is paged, and no names.
     reader: Option<LevelReader<'a>>,
     /// Who was read already, however many levels page them.
@@ -85,7 +87,6 @@ impl<'a> TestPreview<'a> {
         state: &'a IncidentsDomainState,
         project_id: &'a str,
         caller_id: &'a str,
-        record_kind: &'a str,
         severity_id: Option<&'a str>,
     ) -> Result<Self, DomainError> {
         let (has_own_twilio_for_sms, has_own_twilio_for_calls) =
@@ -94,7 +95,6 @@ impl<'a> TestPreview<'a> {
             state,
             project_id,
             caller_id,
-            record_kind,
             severity_id,
             settings: state
                 .oncall_store
@@ -105,10 +105,15 @@ impl<'a> TestPreview<'a> {
         })
     }
 
-    /// One person's methods for the test's severity, in the order that a page reaches them, or
-    /// the ones that the fallback picks when none of their rules can send it (`getPersonPreview`).
-    /// Where it finds none, those of their rules are shown with why each sends nothing.
-    pub(super) async fn person(&self, user_id: &str) -> Result<PreviewedPerson, DomainError> {
+    /// One person's methods for a page of `kind` at the test's severity, in the order that it
+    /// reaches them, or the ones that the fallback picks when none of their rules can send it
+    /// (`getPersonPreview`). Where it finds none, those of their rules are shown with why each
+    /// sends nothing.
+    pub(super) async fn person(
+        &self,
+        user_id: &str,
+        kind: TestedKind,
+    ) -> Result<PreviewedPerson, DomainError> {
         let store = &self.state.oncall_store;
         let user_name = store
             .resolve_user_profiles(self.project_id, &[user_id.to_string()])
@@ -117,12 +122,7 @@ impl<'a> TestPreview<'a> {
             .and_then(|person| person.name.or(person.email))
             .unwrap_or_default();
         let rules = store
-            .list_user_paging_rules_for_severity(
-                self.project_id,
-                user_id,
-                self.record_kind,
-                self.severity_id,
-            )
+            .list_user_paging_rules_for_severity(self.project_id, user_id, kind, self.severity_id)
             .await?;
         let is_sent_by_rules = rules
             .methods
@@ -191,11 +191,12 @@ impl<'a> TestPreview<'a> {
         })
     }
 
-    /// Whom the first level of a policy pages right now, and each level after it that a test
-    /// which walks them all pages before it ends.
+    /// Whom the first level of a policy pages right now when the page is one of `kind`, and each
+    /// level after it that a test which walks them all pages before it ends.
     pub(super) async fn policy(
         &self,
         policy: &OnCallPolicyRecord,
+        kind: TestedKind,
     ) -> Result<PreviewedPolicy, DomainError> {
         let rules = self
             .state
@@ -205,6 +206,7 @@ impl<'a> TestPreview<'a> {
         let now = self.state.clock.now();
         let mut levels = PolicyLevels {
             policy,
+            kind,
             reader: match self.state.incidents_store.pg_pool() {
                 Some(pool) => Some(LevelReader::new(
                     pool,
@@ -298,7 +300,7 @@ impl<'a> TestPreview<'a> {
             let mut person = match levels.people.get(&key) {
                 Some(known) => known.clone(),
                 None => {
-                    let read = self.person(&target.user_id).await?;
+                    let read = self.person(&target.user_id, levels.kind).await?;
                     levels.people.insert(key, read.clone());
                     read
                 }
@@ -576,16 +578,16 @@ pub(super) async fn test_page_preview(
         &state,
         &project_id,
         &caller_id,
-        tested.record_kind,
         Some(tested.severity_id.as_str()),
     )
     .await?;
     if let Some(policy) = policy {
-        return Ok(json_no_cache(&test.policy(&policy).await?.shown));
+        let preview = test.policy(&policy, tested.kind).await?;
+        return Ok(json_no_cache(&preview.shown));
     }
 
     assert_target_is_project_member(&state, &project_id, &user_id).await?;
-    let person = test.person(&user_id).await?;
+    let person = test.person(&user_id, tested.kind).await?;
     Ok(json_no_cache(&json!({
         "kind": if is_self { "Self" } else { "Member" },
         "people": [person.shown],

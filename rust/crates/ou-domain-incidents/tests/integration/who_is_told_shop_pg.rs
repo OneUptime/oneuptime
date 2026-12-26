@@ -651,30 +651,64 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
     Ok(())
 }
 
-/// The ids of the policies that a drill's preview or start lists.
-fn ids_of_policies(list: &Value) -> Value {
+/// The policies that a drill's preview or start lists: the id of each, and the page that its test
+/// stands in for.
+fn tested_policies(list: &Value) -> Value {
     let policies = list.as_array().into_iter().flatten();
-    policies.map(|policy| policy["policyId"].clone()).collect()
+    policies
+        .map(|policy| json!([policy["policyId"], policy["recordKind"]]))
+        .collect()
 }
 
 /// A drill of an incident tests the policies that the incident pages, and those of the episode that
-/// its grouping rule opens with it.
+/// its grouping rule opens with it, each by the rules that its real page goes by: Cat, whom both
+/// page, has none for the pages of episodes.
 #[tokio::test]
 async fn a_drill_of_an_incident_tests_the_policies_of_the_episode_that_it_opens_too() -> TestResult
 {
     let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let pool = &shop.site.world.pool;
+    run(
+        pool,
+        r#"DELETE FROM "UserNotificationRule"
+           WHERE "userId" = $1 AND "ruleType" = 'When incident episode on-call policy is executed'"#,
+        &[CAT],
+    )
+    .await?;
     let reader = shop.site.with(ADA, "ProjectOwner")?;
     let drill = json!({ "monitorId": shop.monitor, "eventKey": "down:Incident:shop-down:0" });
-    for (uri, list) in [(PREVIEW, "policies"), (START, "runs")] {
+    let ask = |uri: &'static str| {
         let body = Some(drill.clone());
-        let (status, answer) = shop.site.ask(&reader, Method::POST, uri, body).await?;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(
-            ids_of_policies(&answer[list]),
-            json!([shop.critical, shop.by_rule, shop.of_episodes]),
-            "{uri}"
-        );
+        shop.site.ask(&reader, Method::POST, uri, body)
+    };
+    let tested = json!([
+        [shop.critical, "Incident"],
+        [shop.by_rule, "Incident"],
+        [shop.of_episodes, "IncidentEpisode"],
+    ]);
+    let (status, shown) = ask(PREVIEW).await?;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(tested_policies(&shown["policies"]), tested);
+    // The second level of the first policy pages Cat through Operations.
+    let of_the_incident = &shown["policies"][0]["preview"]["walkLevels"][0]["people"][0];
+    let of_the_episode = &shown["policies"][2]["preview"]["people"][0];
+    for (cat, has_no_rule) in [(of_the_incident, false), (of_the_episode, true)] {
+        assert_eq!(cat["userId"], json!(CAT), "{shown}");
+        assert_eq!(cat["hasNoRule"], has_no_rule, "{shown}");
     }
+
+    let (status, started) = ask(START).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(tested_policies(&started["runs"]), tested);
+    let kept: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT run."testPageRecordKind" FROM "OnCallDutyPolicyExecutionLog" run
+           JOIN "OnCallDutyPolicy" policy ON policy."_id" = run."onCallDutyPolicyId"
+           ORDER BY policy."name""#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let kept: Vec<&str> = kept.iter().flatten().map(String::as_str).collect();
+    assert_eq!(kept, ["Incident", "Incident", "IncidentEpisode"]);
     Ok(())
 }
 
@@ -741,11 +775,19 @@ async fn an_alert_left_to_its_episode_is_told_and_drilled_by_whom_the_episode_pa
     let (status, preview) = ask(PREVIEW).await?;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["eventKey"], key);
-    let of_episodes = json!([shop.of_episodes]);
-    assert_eq!(ids_of_policies(&preview["policies"]), of_episodes);
+    let of_episodes = json!([[shop.of_episodes, "AlertEpisode"]]);
+    assert_eq!(tested_policies(&preview["policies"]), of_episodes);
     let (status, started) = ask(START).await?;
     assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(ids_of_policies(&started["runs"]), of_episodes);
+    assert_eq!(tested_policies(&started["runs"]), of_episodes);
+    // What was rehearsed is the alert, whoever it is that its episode pages.
+    let last = format!("/on-call-test-page/fire-drill/last/{}", shop.monitor);
+    let (status, last) = shop.site.ask(&reader, Method::GET, &last, None).await?;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    assert_eq!(
+        last["fireDrill"]["failure"],
+        json!({ "criteriaName": "slow", "recordKind": "Alert", "severityName": "Critical" })
+    );
 
     // The episode pages nobody. "Shop is slow" becomes an incident that pages Bob; "Private slow"
     // becomes none, and the policy that its criteria names never runs.

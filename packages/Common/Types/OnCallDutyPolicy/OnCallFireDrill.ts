@@ -31,6 +31,8 @@ import {
  *     Then those of the episode its grouping rule opens with it (#19182),
  *     each policy once. An alert whose grouping rule notifies on its episode
  *     instead runs none of its own: only its episode's are tested (#18921).
+ *     A policy only the episode pages is tested as the page of an episode,
+ *     by each person's On-Call Rules for those (#20121).
  *     Read afresh as the drill starts, never from the dialog's copy.
  *   - A TEST, AND NOTHING ELSE. Each policy's first level is paged as a test
  *     of the policy pages it: every message says TEST first, on every
@@ -93,6 +95,12 @@ export interface OnCallFireDrillPolicy {
   // Empty while the caller may not read the policy.
   policyName: string;
   /*
+   * Which page its test stands in for: the failure's, or - for a policy only
+   * the episode pages that the failure opens - the episode's. Absent from an
+   * older server's preview, which tested both as the failure's.
+   */
+  recordKind?: OnCallTestPageRecordKind | undefined;
+  /*
    * The caller may test the policy, as editing it is asked: only then is
    * who it pages read, and only then may the drill start.
    */
@@ -129,6 +137,8 @@ export interface OnCallFireDrillPreview {
 export interface OnCallFireDrillRun {
   policyId: string;
   policyName: string;
+  // Which page the test stands in for (OnCallFireDrillPolicy.recordKind).
+  recordKind?: OnCallTestPageRecordKind | undefined;
   // The test's run: its result is read by it (OnCallTestPageResult).
   executionLogId: string;
 }
@@ -168,6 +178,7 @@ export interface OnCallFireDrillRecord {
   startedAt: string;
   // Who started it; empty when they are gone.
   startedByName: string;
+  // An incident or an alert, also when its episode's policies were tested.
   failure: {
     criteriaName: string;
     recordKind: OnCallTestPageRecordKind;
