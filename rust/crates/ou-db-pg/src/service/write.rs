@@ -10,6 +10,7 @@ use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{
     id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
+    WriteStep,
 };
 use crate::id_values::refuse_values_that_are_no_id;
 use crate::job_with_record::JobWithRecord;
@@ -35,7 +36,9 @@ use crate::stored_boolean::{
     make_switches_booleans, refuse_values_no_switch_stores, to_stored_boolean,
 };
 use crate::typed_columns::{read_typed_values, store_typed_values};
-use crate::unique_constraints::is_numbers_taken_name;
+use crate::unique_constraints::{
+    is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
+};
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -74,6 +77,9 @@ pub(super) struct CheckedUpdate<'b> {
     pub(super) entry_writes: EntryWrites,
     /// The files its rows' custom fields let go of.
     pub(super) files_let_go: FilesLetGo,
+    /// The name OneUptime picked for the row it renames, before it was numbered, with the column
+    /// that holds it.
+    numbered_from: Option<(&'static str, Value)>,
 }
 
 /// An update that is ready to write its rows: what is written to them, what they were before, and
@@ -93,6 +99,9 @@ pub(super) struct UpdateToWrite<'u> {
     valid_row_sql_cols: Vec<String>,
     is_change_of_a_caller: bool,
     switches_rule_on: bool,
+    /// The name it gives one of its rows, held until that row is written, where the project
+    /// requires unique names.
+    name: Option<RequiredName>,
     /// The rows still to write.
     pub(super) rows: Vec<PreparedRowUpdate>,
     /// The projects of its rows.
@@ -150,6 +159,10 @@ impl UpdateToWrite<'_> {
             patch,
             m2m_replacements: self.m2m_replacements.clone(),
             list_changes: update_by.list_changes.clone(),
+            limits: (self.name.iter())
+                .filter(|name| name.renamed == Some(row.id))
+                .map(RequiredName::as_limit)
+                .collect(),
             job: update_by.jobs.get(&row.id).cloned(),
             writes: (update_by.writes.iter())
                 .map(|writes| (row.id, Arc::clone(writes)))
@@ -239,14 +252,33 @@ impl PgService {
             branches,
             entry_writes,
             files_let_go,
+            numbered_from,
         }) = checked
         else {
             return Ok(0);
         };
-        let row_write = entry_writes.by_entry(&on_update.update_by);
-        let updated_ids =
-            boxed(|| self.write_update(ctx.table, &branches, (row_write, files_let_go), statement))
-                .await?;
+        let mut tries = 0;
+        let updated_ids = loop {
+            tries += 1;
+            let row_write = (
+                entry_writes.by_entry(&on_update.update_by),
+                files_let_go.clone(),
+            );
+            let written =
+                boxed(|| self.write_update(ctx.table, &branches, row_write, statement)).await;
+            let has_lost_its_name = matches!(written, Err(DbError::NameTaken { .. }))
+                && statement.failed_step == WriteStep::Write
+                && tries < FREE_NAME_ATTEMPTS;
+            let Some((column, picked)) = numbered_from.as_ref().filter(|_| has_lost_its_name)
+            else {
+                break written?;
+            };
+            // Another write got the name that OneUptime picked: it takes the next free number.
+            *statement = FailedStatement::AROUND_WRITE;
+            let update_by = &mut on_update.update_by;
+            update_by.data.insert((*column).to_string(), picked.clone());
+            boxed(|| self.number_name_of_update(ctx.table, &branches, update_by)).await?;
+        };
 
         if let Some(hooks) = hooks {
             hooks
@@ -448,22 +480,43 @@ impl PgService {
         }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
-        // A record OneUptime renames for the person takes the next free numbered name when its
-        // own is taken (`RequiredUniqueNames.holdNameOnUpdate`, `numbersTakenName`).
-        if let Some(row_id) = single_pk_lookup_id(&branches)
-            .filter(|_| is_numbers_taken_name(&on_update.update_by.misc_data_props))
-            .filter(|_| !on_update.update_by.props.ignore_hooks)
-        {
-            let props = on_update.update_by.props.clone();
-            let data = &mut on_update.update_by.data;
-            boxed(|| self.number_taken_name(table, data, &props, Some(row_id))).await?;
-        }
+        let update_by = &mut on_update.update_by;
+        let numbered_from =
+            boxed(|| self.number_name_of_update(table, &branches, update_by)).await?;
         Ok(Some(CheckedUpdate {
             on_update,
             branches,
             entry_writes,
             files_let_go,
+            numbered_from,
         }))
+    }
+
+    /// Gives a record that OneUptime renames for the person the next free numbered name, when its
+    /// own is taken (`RequiredUniqueNames.holdNameOnUpdate`, `numbersTakenName`). Returns the
+    /// name as it was picked, with the column that holds it.
+    async fn number_name_of_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        update_by: &mut UpdateBy,
+    ) -> Result<Option<(&'static str, Value)>, DbError> {
+        let UpdateBy {
+            data,
+            props,
+            misc_data_props,
+            ..
+        } = update_by;
+        if props.ignore_hooks || !is_numbers_taken_name(misc_data_props) {
+            return Ok(None);
+        }
+        let Some(row_id) = single_pk_lookup_id(branches) else {
+            return Ok(None);
+        };
+        let picked = unique_when_required_spec(table.table_name)
+            .and_then(|spec| Some((spec.column, data.get(spec.column)?.clone())));
+        boxed(|| self.number_taken_name(table, data, props, Some(row_id))).await?;
+        Ok(picked)
     }
 
     /// Writes `update_by` to the rows `branches` reach, each by its id, and tells the audit
@@ -493,7 +546,8 @@ impl PgService {
                         .await;
                         boxed(|| self.delete_unheld_files(&update.files_let_go)).await;
                     }
-                    return Err(error);
+                    let (name, props) = (update.name.as_ref(), &update.update_by.props);
+                    return Err(boxed(|| self.word_lost_name(name, error, props)).await);
                 }
             };
             *statement = FailedStatement::AROUND_WRITE;
@@ -553,7 +607,9 @@ impl PgService {
             update_by.list_changes.as_ref(),
         )
         .await?;
-        if !props.ignore_hooks {
+        let name = if props.ignore_hooks {
+            None
+        } else {
             boxed(|| {
                 self.check_unique_constraints_on_update(
                     table,
@@ -562,8 +618,8 @@ impl PgService {
                     props,
                 )
             })
-            .await?;
-        }
+            .await?
+        };
         // A rule OneUptime switched off because every record a list of it was limited to was
         // deleted stays off until the list says something again (Node's
         // `RuleEmptiedLimits.refuseSwitchOnWhileEmptied`).
@@ -673,6 +729,7 @@ impl PgService {
             valid_row_sql_cols,
             is_change_of_a_caller,
             switches_rule_on,
+            name,
             record_tenants,
             before_published,
             readers_before,
@@ -1759,6 +1816,7 @@ impl PgService {
                 patch,
                 m2m_replacements: Default::default(),
                 list_changes: None,
+                limits: Vec::new(),
                 job: None,
                 writes: Vec::new(),
                 awaited: None,

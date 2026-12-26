@@ -185,6 +185,9 @@ pub struct UpdateExecRequest {
     pub m2m_replacements: Vec<M2mWrite>,
     /// Incremental M2M diffs from `addToList` / `removeFromList`.
     pub list_changes: Option<ListChanges>,
+    /// What the update is decided by in its transaction, before a row is written. The in-memory
+    /// executor has no transaction, and leaves it at what was checked before.
+    pub limits: Vec<Arc<dyn CreateLimit>>,
     /// The job that goes with the change, queued in the same transaction once a row is written.
     pub job: Option<JobWithRecord>,
     /// What else changes in the same transaction, each with the row of that id. The in-memory
@@ -1107,12 +1110,27 @@ struct ListWrite<'a> {
     added: &'a [Uuid],
 }
 
+/// Asks each of `limits` in the transaction `tx`, before anything is written there.
+async fn decide_in(
+    tx: &mut TimedTransaction,
+    limits: &[Arc<dyn CreateLimit>],
+) -> Result<(), DbError> {
+    if limits.is_empty() {
+        return Ok(());
+    }
+    let limits = limits.to_vec();
+    tx.run(move |conn| Box::pin(async move { Ok(decide(&limits, conn).await) }))
+        .await
+        .map_err(database_error)?
+}
+
 /// Writes one update on `tx`, and answers how many rows it wrote. The rows and their lists are
 /// written together: the update names the rows it wrote (`compile_update` aliases the table `t0`),
 /// and each list of theirs is then replaced whole, or has entries added and taken off, in the same
 /// transaction (Node: TypeORM's save of the relation, and `updateRowWithListEntries`). So is what
 /// goes with a row.
 async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result<u64, DbError> {
+    decide_in(tx, &req.limits).await?;
     let rows_before = rows_before(tx, req.table, &req.writes).await?;
     let awaited = match &req.awaited {
         Some(awaited) => {
@@ -1296,17 +1314,10 @@ impl PgExecutor for SqlxPgExecutor {
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        if !req.limits.is_empty() {
-            let limits = req.limits.clone();
-            let decided = tx
-                .run(move |conn| Box::pin(async move { Ok(decide(&limits, conn).await) }))
-                .await
-                .map_err(database_error)?;
-            if let Err(refusal) = decided {
-                // Nothing is written yet, so the connection can go back to the pool.
-                tx.rollback().await.map_err(database_error)?;
-                return Err(refusal);
-            }
+        if let Err(refusal) = decide_in(&mut tx, &req.limits).await {
+            // Nothing is written yet, so the connection can go back to the pool.
+            tx.rollback().await.map_err(database_error)?;
+            return Err(refusal);
         }
         let insert_sql = format!(
             "WITH _ou_r AS ({}) SELECT row_to_json(_ou_r)::text AS _row FROM _ou_r",
@@ -1386,7 +1397,8 @@ impl PgExecutor for SqlxPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes_no_list =
             req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
-        let goes_alone = req.writes.is_empty()
+        let goes_alone = req.limits.is_empty()
+            && req.writes.is_empty()
             && req.job.is_none()
             && req.awaited.is_none()
             && req.entries.is_empty();
