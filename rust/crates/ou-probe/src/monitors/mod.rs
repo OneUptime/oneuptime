@@ -1111,17 +1111,20 @@ impl MonitorExecutor {
     }
 
     /// The address to query a configured server at (`role` says what it is, in a failure): an
-    /// IP address, or a host name looked up within `timeout`, the check's.
+    /// IP address, or a host name looked up within `timeout`, the check's, and again on each of
+    /// its `retries`.
     async fn resolve_server_addr(
         &self,
         role: &str,
         host: &str,
         port: u16,
         timeout: Duration,
+        retries: u32,
     ) -> Result<SocketAddr, TargetRefusal> {
         let unresolved =
             |timed_out| TargetRefusal::unresolved(&format!("{role} '{host}'"), timed_out);
-        match self.check_target_host(host, port, timeout).await {
+        let look_up = self.check_target_host_with_retries(host, port, timeout, retries);
+        match look_up.await {
             TargetHostCheck::Allowed(ips) => ips
                 .first()
                 .map(|&ip| SocketAddr::new(ip, port))
@@ -1145,13 +1148,20 @@ impl MonitorExecutor {
         &self,
         cfg: &Value,
         timeout: Duration,
+        retries: u32,
     ) -> Result<Vec<SocketAddr>, ResolverFailure> {
         let mut resolvers = Vec::new();
         for entry in dnssec_resolver_entries(cfg) {
             let role = "DNSSEC resolver";
             let addr = match entry.parse::<SocketAddr>() {
                 Ok(addr) => self
-                    .resolve_server_addr(role, &addr.ip().to_string(), addr.port(), timeout)
+                    .resolve_server_addr(
+                        role,
+                        &addr.ip().to_string(),
+                        addr.port(),
+                        timeout,
+                        retries,
+                    )
                     .await
                     .map_err(|refusal| ResolverFailure {
                         failure_cause: refusal.failure_cause,
@@ -1159,7 +1169,7 @@ impl MonitorExecutor {
                         check_probe_online: refusal.check_probe_online,
                     })?,
                 Err(_) if is_resolver_host(entry) => self
-                    .resolve_server_addr(role, entry, DNS_PORT, timeout)
+                    .resolve_server_addr(role, entry, DNS_PORT, timeout, retries)
                     .await
                     .map_err(|refusal| ResolverFailure {
                         failure_cause: refusal.failure_cause,
@@ -3072,21 +3082,25 @@ mod tests {
     async fn a_probe_that_is_offline_reports_no_dns_result() -> TestResult {
         let server = FakeDns::start(answer_nxdomain).await?;
         let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let exec =
-            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
-        let monitor = json!({
-            "_id": "mon-dns",
-            "monitorType": "DNS",
-            "monitorSteps": { "monitorStepsInstanceArray": [
-                { "value": { "id": "step-dns", "dnsMonitor": {
-                    "queryName": "nx.example",
-                    "hostname": "127.0.0.1",
-                    "port": server.address.port(),
-                } } },
-            ] },
-        });
-        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
-        assert!(results.is_empty());
+        let exec = executor()?
+            .with_host_resolver(FakeResolver::failing("no such host"))
+            .with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        // A server that knows no such name, and one whose own name does not resolve.
+        for server_name in ["127.0.0.1", "ns1.example.com"] {
+            let monitor = json!({
+                "_id": "mon-dns",
+                "monitorType": "DNS",
+                "monitorSteps": { "monitorStepsInstanceArray": [
+                    { "value": { "id": "step-dns", "dnsMonitor": {
+                        "queryName": "nx.example",
+                        "hostname": server_name,
+                        "port": server.address.port(),
+                    } } },
+                ] },
+            });
+            let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+            assert!(results.is_empty(), "{server_name}");
+        }
         Ok(())
     }
 
@@ -3258,7 +3272,7 @@ mod tests {
             executor()?.with_host_resolver(FakeResolver::answering(&[[192, 0, 2, 53].into()]));
         let cfg = json!({ "resolvers": ["9.9.9.9", "[::1]:5353", "::1", "dns.example"] });
         assert_eq!(
-            exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5))
+            exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5), 0)
                 .await,
             Ok(vec![
                 "9.9.9.9:53".parse::<SocketAddr>()?,
@@ -5119,9 +5133,9 @@ mod tests {
                 assert_eq!(result, *first, "{monitor_type}: {reason}, {first_reason}");
 
                 // Nor does it show in whether there is a result: a probe that is itself offline
-                // has none, but for a DNS check's of a server it cannot find.
+                // has none.
                 let reported = run_step(&offline_exec, monitor_type, step).await.is_ok();
-                assert_eq!(reported, monitor_type == "DNS", "{monitor_type}: {reason}");
+                assert!(!reported, "{monitor_type}: {reason}");
             }
         }
         Ok(())
@@ -5295,11 +5309,8 @@ mod tests {
                     .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(1)));
                     let result = run_step(&exec, monitor_type, step).await?;
                     assert_eq!(result.is_online, Some(false), "{monitor_type}");
-                    let is_looked_up_once = matches!(monitor_type, "DNS" | "DNSSEC");
                     assert!(
-                        is_looked_up_once
-                            || retries == "0"
-                            || result.failure_cause.contains("loopback address"),
+                        retries == "0" || result.failure_cause.contains("loopback address"),
                         "{monitor_type}: {}",
                         result.failure_cause
                     );
@@ -5311,6 +5322,35 @@ mod tests {
         assert_eq!(proxy.requests(), Vec::<String>::new());
         assert!(!pinged.exists(), "{:?}", std::fs::read_to_string(&pinged));
         server.abort();
+        Ok(())
+    }
+
+    /// A lookup of a DNS server's name that failed once is not a name that is offline.
+    #[tokio::test]
+    async fn a_dns_server_s_name_is_looked_up_again_on_each_retry() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        for (failures, is_found) in [(1, true), (5, false)] {
+            let lookups = Arc::new(AtomicUsize::new(0));
+            let exec = executor()?.with_host_resolver(AnsweringLate {
+                failures,
+                answer: server.address.ip(),
+                lookups: Arc::clone(&lookups),
+            });
+            let step = json!({ "dnsMonitor": {
+                "queryName": "example.com",
+                "hostname": "ns1.example.com",
+                "port": server.address.port(),
+                "retries": 1,
+            } });
+            let res = run_step(&exec, "DNS", step).await?;
+            assert_eq!(res.is_online, Some(is_found), "{}", res.failure_cause);
+            assert_eq!(lookups.swap(0, Ordering::SeqCst), 2);
+
+            let cfg = json!({ "resolvers": ["dns.example"] });
+            let resolvers = exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5), 1);
+            assert_eq!(resolvers.await.is_ok(), is_found);
+            assert_eq!(lookups.load(Ordering::SeqCst), 2);
+        }
         Ok(())
     }
 
