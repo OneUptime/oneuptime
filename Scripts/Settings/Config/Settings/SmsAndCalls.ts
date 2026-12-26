@@ -114,7 +114,6 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
       name: "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
       type: SettingType.Boolean,
       overridesPage: "/admin/settings/call-and-sms",
-      isExact: true,
       helm: "twilio.letProjectsChooseCallVoice",
       template: {
         value: "",

@@ -343,10 +343,10 @@ impl HealthSettings {
                 .get("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT")
                 .and_then(|percent| percent.trim().parse().ok())
                 .unwrap_or(valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
-            are_queue_workers_off: env.parse_bool(
+            are_queue_workers_off: env.parse_switch(
                 "DISABLE_QUEUE_WORKERS",
                 false,
-                true,
+                false,
                 &mut warnings,
             ) || !env.parse_switch(
                 "RECEIVES_INGRESS_TRAFFIC",
@@ -362,7 +362,7 @@ impl HealthSettings {
                 ou_security::client_ip::ClientIpResolver::from_env(env).trusted_proxy_hops,
             )
             .unwrap_or(u32::MAX),
-            is_billing_enabled: env.parse_bool("BILLING_ENABLED", false, true, &mut warnings),
+            is_billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, &mut warnings),
         }
     }
 

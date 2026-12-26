@@ -31,8 +31,9 @@ use tokio::sync::Notify;
 pub const DEFAULT_BATCH_MAX_ROWS: usize = 100_000;
 /// Default maximum bytes buffered per table before flushing to WAL (`TELEMETRY_FANIN_MAX_BATCH_BYTES` = 32 MiB).
 pub const DEFAULT_BATCH_MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Default periodic flush interval from memory to WAL and WAL to ClickHouse.
-pub const DEFAULT_BATCH_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// Default periodic flush interval from memory to WAL and WAL to ClickHouse
+/// (`TELEMETRY_FANIN_MAX_WAIT_MS`).
+pub const DEFAULT_BATCH_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Default total in-memory staging cap across all tables (`TELEMETRY_FANIN_MAX_PENDING_BYTES` = 128 MiB).
 pub const DEFAULT_MAX_IN_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// Default base retry backoff delay when ClickHouse WAL drain fails transiently.
@@ -121,12 +122,12 @@ impl WalBatcherConfig {
 
         let flush_wait_ms = u64::try_from(env.parse_int(
             "TELEMETRY_FANIN_MAX_WAIT_MS",
-            i64::try_from(DEFAULT_BATCH_FLUSH_INTERVAL.as_millis()).unwrap_or(1_000),
+            i64::try_from(DEFAULT_BATCH_FLUSH_INTERVAL.as_millis()).unwrap_or(5_000),
             Some(1),
             None,
             &mut warnings,
         ))
-        .unwrap_or(1_000);
+        .unwrap_or(5_000);
 
         let retry_base_ms = u64::try_from(env.parse_int(
             "TELEMETRY_FANIN_RETRY_BASE_DELAY_MS",

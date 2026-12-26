@@ -54,8 +54,7 @@ pub use ou_notifications::project_messaging::{
     PaidMessagingChannel,
 };
 use ou_notifications::push_support::{
-    build_expo_push_client, load_or_create_vapid_keys_with_pool, VapidKeyPair,
-    DEFAULT_VAPID_SUBJECT,
+    build_expo_push_client, load_or_create_vapid_keys_with_pool, vapid_subject, VapidKeyPair,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{without_answering_links, MESSAGE_NOT_LOGGED};
@@ -687,9 +686,7 @@ impl ChannelDispatcher {
             build_expo_push_client(expo_token.as_deref(), relay_url_env.as_deref());
         let vapid_public_key = env.get_non_empty("VAPID_PUBLIC_KEY");
         let vapid_private_key = env.get_non_empty("VAPID_PRIVATE_KEY");
-        let vapid_subject = env
-            .get_non_empty("VAPID_SUBJECT")
-            .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+        let vapid_subject = vapid_subject(env);
         let webhook_ssrf_policy = webhook_ssrf_policy(env);
         let records = records_service_of(&pool);
         let smpp_receipts = smpp_receipts_of(&pool, Arc::clone(&records));

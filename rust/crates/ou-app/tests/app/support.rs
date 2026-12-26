@@ -171,6 +171,8 @@ impl Services {
         pairs.push(("BLOB_STORE_BACKEND".into(), "memory".into()));
         // The worker's update check asks GitHub on startup; no test does.
         pairs.push(("DISABLE_UPDATE_CHECK".into(), "true".into()));
+        // What a test sends in is read back within a second, not five.
+        pairs.push(("TELEMETRY_FANIN_MAX_WAIT_MS".into(), "1000".into()));
         let _wal_dir = tempfile::tempdir()?;
         pairs.push((
             "TELEMETRY_WAL_DIR".into(),

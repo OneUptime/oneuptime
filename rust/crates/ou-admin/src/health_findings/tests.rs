@@ -394,13 +394,11 @@ fn a_migration_fix_names_the_migrate_job_only_on_kubernetes_with_one() {
     .build();
     assert!(built.fix_sentence.is_some_and(|fix| !fix.contains("{{")));
 
-    // The app runs the migrations itself unless told it does not.
-    assert_eq!(
-        MigrateJob::from_env(&EnvSource::from_pairs([(
-            "RUN_DATABASE_MIGRATIONS_ON_BOOT",
-            "FALSE"
-        )])),
-        None
-    );
+    // The app runs the migrations itself unless told it does not, in whatever case.
+    let told = |said: &str| {
+        let env = EnvSource::from_pairs([("RUN_DATABASE_MIGRATIONS_ON_BOOT", said)]);
+        MigrateJob::from_env(&env).is_some()
+    };
+    assert_eq!(["FALSE", "no", "true"].map(told), [true, false, false]);
     assert_eq!(MigrateJob::from_env(&EnvSource::new()), None);
 }

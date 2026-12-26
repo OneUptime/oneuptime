@@ -373,6 +373,21 @@ where
     (build_router_without_webauthn(state), wiring)
 }
 
+/// Where Let's Encrypt writes about a certificate: `LETS_ENCRYPT_NOTIFICATION_EMAIL`, or
+/// `ACME_EMAIL`. An address at a domain that exists for examples only, such as the
+/// `notifications@example.com` the Settings Reference used to give as the default, is left out:
+/// Let's Encrypt refuses an account with it, and takes one without any.
+fn certificate_contact_email(env: &EnvSource) -> Option<String> {
+    let email = env
+        .get_non_empty("LETS_ENCRYPT_NOTIFICATION_EMAIL")
+        .or_else(|| env.get_non_empty("ACME_EMAIL"))?;
+    let domain = email.rsplit('@').next().unwrap_or_default().to_lowercase();
+    let is_example = ["example.com", "example.net", "example.org"]
+        .iter()
+        .any(|example| domain == *example || domain.ends_with(&format!(".{example}")));
+    (!is_example).then_some(email)
+}
+
 /// Builds [`AcmeConfig`] from the installation's environment (`ACME_DIRECTORY_URL`,
 /// `LETS_ENCRYPT_NOTIFICATION_EMAIL` / `ACME_EMAIL`, `ACME_EAB_KID`, `ACME_EAB_HMAC_KEY`).
 pub(crate) fn acme_config_from_env(env: &EnvSource) -> AcmeConfig {
@@ -380,9 +395,7 @@ pub(crate) fn acme_config_from_env(env: &EnvSource) -> AcmeConfig {
         directory_url: env
             .get_non_empty("ACME_DIRECTORY_URL")
             .unwrap_or_else(|| DEFAULT_ACME_DIRECTORY_URL.to_string()),
-        contact_email: env
-            .get_non_empty("LETS_ENCRYPT_NOTIFICATION_EMAIL")
-            .or_else(|| env.get_non_empty("ACME_EMAIL")),
+        contact_email: certificate_contact_email(env),
         eab_kid: env.get_non_empty("ACME_EAB_KID"),
         eab_hmac_key: env.get_non_empty("ACME_EAB_HMAC_KEY"),
     }
@@ -652,6 +665,26 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    /// Let's Encrypt refuses an account that names an address at example.com.
+    #[test]
+    fn an_example_address_is_not_given_to_lets_encrypt() {
+        let given = |pairs: &[(&str, &str)]| acme_config_from_env(&env(pairs)).contact_email;
+        assert_eq!(given(&[]), None);
+        for example in [
+            "notifications@example.com",
+            "Ops@Example.org",
+            "ops@mail.example.net",
+        ] {
+            let set = [("LETS_ENCRYPT_NOTIFICATION_EMAIL", example)];
+            assert_eq!(given(&set), None, "{example}");
+        }
+        for own in ["ops@acme.test", "ops@myexample.com"] {
+            let set = [("LETS_ENCRYPT_NOTIFICATION_EMAIL", own)];
+            assert_eq!(given(&set).as_deref(), Some(own));
+            assert_eq!(given(&[("ACME_EMAIL", own)]).as_deref(), Some(own));
+        }
     }
 
     #[test]

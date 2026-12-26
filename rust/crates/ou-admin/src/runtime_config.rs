@@ -123,11 +123,6 @@ impl RuntimeConfigFacts {
         let environment = |key: &str| js::trim(env.get(key).unwrap_or_default()).to_lowercase();
         let is_development = ["development", "test"].contains(&environment("ENVIRONMENT").as_str())
             || ["development", "test"].contains(&environment("NODE_ENV").as_str());
-        let telemetry_wait = js::trim(
-            env.get("TELEMETRY_WAIT_FOR_ASYNC_INSERT")
-                .unwrap_or_default(),
-        )
-        .to_lowercase();
         Self {
             // What this process's connections go by, not what `env` says of it.
             is_tls_verify_disabled: CertificateCheck::of_process() == CertificateCheck::Skipped,
@@ -142,7 +137,7 @@ impl RuntimeConfigFacts {
             is_inbound_email_secret_missing: env.get_non_empty("INBOUND_EMAIL_DOMAIN").is_some()
                 && usable_inbound_email_webhook_secret(env.get("INBOUND_EMAIL_WEBHOOK_SECRET"))
                     .is_none(),
-            is_telemetry_fire_and_forget: telemetry_wait == "false" || telemetry_wait == "0",
+            is_telemetry_fire_and_forget: !env.is_switch_on("TELEMETRY_WAIT_FOR_ASYNC_INSERT"),
             is_development,
             trusted_ca_file: named(NODE_EXTRA_CA_CERTS),
             chart_findings_file: named(CHART_FINDINGS_FILE_SETTING),

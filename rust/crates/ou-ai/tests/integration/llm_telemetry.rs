@@ -58,10 +58,7 @@ impl LlmCompletionBackend for ScriptedModel {
 fn content_recording_switch_and_cut_text_match_node() {
     for on in [
         "true",
-        "TRUE",
-        " 1 ",
-        "yes",
-        "on",
+        " TRUE ",
         "span_only",
         "span_and_event",
         "event_only",
@@ -72,8 +69,10 @@ fn content_recording_switch_and_cut_text_match_node() {
         None,
         Some(""),
         Some("false"),
-        Some("0"),
         Some("NO_CONTENT"),
+        // No value of a switch.
+        Some("1"),
+        Some("yes"),
         Some("typo"),
     ] {
         assert!(!LlmCallTelemetry::is_content_recording_on(off), "{off:?}");

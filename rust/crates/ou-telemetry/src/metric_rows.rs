@@ -7,8 +7,8 @@
 //! The rows go as `JSONEachRow`. Node sends `JSONCompactEachRowWithNames` by
 //! default, which ClickHouse stores as the same rows (#12225).
 
-use crate::pipelines::trim_js;
 use chrono::{SecondsFormat, Utc};
+use ou_config::settings_list::is_switch_on;
 use ou_config::EnvSource;
 use ou_db_ch::{bare_identifier, ClickHouseClient, ClickHouseError};
 use serde_json::Value;
@@ -74,8 +74,7 @@ pub fn insert_json_rows_settings(
 /// `shouldWaitForAsyncInsert`, of the variable's value: an async insert waits
 /// for its flush unless the value is `false` or `0`.
 pub fn should_wait_for_async_insert(raw: Option<&str>) -> bool {
-    let value = trim_js(raw.unwrap_or_default()).to_lowercase();
-    value != "false" && value != "0"
+    is_switch_on(WAIT_FOR_ASYNC_INSERT_ENV, raw)
 }
 
 /// `shouldWaitForAsyncInsert` read from `env`.

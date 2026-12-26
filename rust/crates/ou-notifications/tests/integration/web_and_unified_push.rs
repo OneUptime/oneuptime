@@ -16,8 +16,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::push_support::{
-    send_push_to_device, DevicePushMessage, VapidKeyPair, DEFAULT_VAPID_SUBJECT,
-    DEFAULT_WEB_PUSH_BADGE, DEFAULT_WEB_PUSH_ICON, DEFAULT_WEB_PUSH_TAG,
+    send_push_to_device, DevicePushMessage, VapidKeyPair, DEFAULT_WEB_PUSH_BADGE,
+    DEFAULT_WEB_PUSH_ICON, DEFAULT_WEB_PUSH_TAG,
 };
 use ou_notifications::{
     build_vapid_authorization, encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint,
@@ -26,6 +26,9 @@ use ou_notifications::{
     UnifiedPushSubscription,
 };
 use serde_json::{json, Value};
+
+/// Whom the push services are told sends.
+const VAPID_SUBJECT: &str = "https://oneuptime.example.com";
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -763,7 +766,7 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
         },
         &expo,
         Some(&vapid_pair),
-        DEFAULT_VAPID_SUBJECT,
+        VAPID_SUBJECT,
         false,
         &local_ssrf,
     )
@@ -802,7 +805,7 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
         },
         &expo,
         Some(&vapid_pair),
-        DEFAULT_VAPID_SUBJECT,
+        VAPID_SUBJECT,
         false,
         &local_ssrf,
     )
@@ -837,7 +840,7 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
         },
         &expo,
         None,
-        DEFAULT_VAPID_SUBJECT,
+        VAPID_SUBJECT,
         false,
         &local_ssrf,
     )
@@ -870,7 +873,7 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
         },
         &expo,
         None,
-        DEFAULT_VAPID_SUBJECT,
+        VAPID_SUBJECT,
         false,
         &local_ssrf,
     )

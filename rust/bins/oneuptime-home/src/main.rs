@@ -87,10 +87,10 @@ pub fn build_home_config(
     let home_url = format!("{}://{host}", app_config.http_protocol);
     // As `GoogleTagManagerEnabled` in EnvironmentConfig.ts: only where billing is on (exactly
     // "true"), so a self-hosted install never loads googletagmanager.com; on there by default.
-    let billing_enabled = env.parse_bool("BILLING_ENABLED", false, true, warnings);
+    let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
     let enable_gtm =
-        billing_enabled && env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
-    let disable_mcp_oauth = env.parse_bool("DISABLE_MCP_OAUTH", false, false, warnings);
+        billing_enabled && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
+    let disable_mcp_oauth = env.parse_switch("DISABLE_MCP_OAUTH", false, false, warnings);
     let app_port = env.parse_port("APP_PORT", 3002, warnings);
     let api_host = env
         .get_non_empty("SERVER_APP_HOSTNAME")
@@ -217,9 +217,9 @@ pub fn build_jobs_config(
     cli: &HomeCli,
     warnings: &mut Vec<ConfigWarning>,
 ) -> HomeJobsConfig {
-    let is_dev = env.parse_bool("IS_DEVELOPMENT", false, false, warnings);
+    let is_dev = env.parse_switch("IS_DEVELOPMENT", false, false, warnings);
     let disabled = cli.disable_background_jobs
-        || env.parse_bool("HOME_DISABLE_BACKGROUND_JOBS", false, false, warnings);
+        || env.parse_switch("HOME_DISABLE_BACKGROUND_JOBS", false, false, warnings);
     HomeJobsConfig::for_environment(is_dev, !disabled)
 }
 
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                "DISABLE_MCP_OAUTH: invalid boolean 'maybe', falling back to false",
+                "DISABLE_MCP_OAUTH: Invalid environment variable DISABLE_MCP_OAUTH=\"maybe\" (expected true or false). Falling back to default false. Set DISABLE_MCP_OAUTH=true or DISABLE_MCP_OAUTH=false.",
                 "TRUSTED_PROXY_HOPS: invalid proxy hop count '-1' (expected a whole number, 0 or more), falling back to 1",
             ]
         );

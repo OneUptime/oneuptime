@@ -12,7 +12,7 @@ use ou_notifications::email_settings::{
     global_email_provider_server, MailTransportType, ServerEmailSettings, ServerEmailSettingsRead,
 };
 use ou_notifications::push_support::{
-    send_push_to_device, DevicePushMessage, DEFAULT_VAPID_SUBJECT, DEFAULT_WEB_PUSH_ICON,
+    send_push_to_device, DevicePushMessage, DEFAULT_WEB_PUSH_ICON,
 };
 use ou_notifications::telephony_config::{
     build_notification_sms, count_sms_segments, fit_notification_sms_for_sending,
@@ -29,6 +29,9 @@ use crate::support::{Answer, Captured, FakeServer, TestResult};
 use crate::telephony_support::{
     dispatcher_asking, loopback_dispatcher, project_config, provider_accounts, PUBLIC_URL,
 };
+
+/// Whom the push services are told sends.
+const VAPID_SUBJECT: &str = "https://oneuptime.example.com";
 
 const TO: &str = "+15551112222";
 const ICON: &str = "/api/branding/favicon";
@@ -222,8 +225,7 @@ async fn a_push_message_shows_the_installation_s_name_and_icon() -> TestResult {
             message(to_an_app, "ios"),
         ] {
             let sent =
-                send_push_to_device(&message, &app, None, DEFAULT_VAPID_SUBJECT, false, &policy)
-                    .await;
+                send_push_to_device(&message, &app, None, VAPID_SUBJECT, false, &policy).await;
             assert!(sent.accepted, "{sent:?}");
         }
         let title = format!("TEST: {name} On-Call Test Page");

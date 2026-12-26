@@ -311,11 +311,6 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
-      name: "OTEL_TRACES_SAMPLER",
-      type: SettingType.String,
-      owner: SettingOwner.Platform,
-    },
-    {
       name: "PATH",
       type: SettingType.String,
       owner: SettingOwner.Platform,

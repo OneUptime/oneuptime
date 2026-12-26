@@ -14,7 +14,7 @@ use ou_runtime::fleet_logs::CHECK_IN_LINES_FIELD;
 use ou_runtime::log_level::RaisedLogLevel;
 use ou_runtime::own_telemetry::{
     otlp_logs_request, otlp_spans_request, DeltaTemporality, OtlpLogRecord, OtlpResourceAttribute,
-    OtlpSignal, OwnTelemetryCollector,
+    OtlpSignal, OwnTelemetryCollector, TracesSampler,
 };
 use parking_lot::RwLock;
 use reqwest::header::{
@@ -379,7 +379,10 @@ impl RunnerOtlpExporter {
             metric_export_interval: Duration::from_millis(config.otlp_metric_export_interval_ms),
             export_timeout,
             delta_metrics: config.otlp_metrics_delta,
-            trace_sample_ratio: config.otlp_traces_sample_ratio,
+            // What the Runner sends here begins with it: a sampler's share is all it decides by.
+            trace_sample_ratio: config
+                .otlp_traces_sampler
+                .map_or(config.otlp_traces_sample_ratio, TracesSampler::ratio),
             resource,
             delta: Arc::new(tokio::sync::Mutex::new(DeltaTemporality::default())),
             http,

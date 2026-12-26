@@ -174,7 +174,7 @@ fn boot_says_each_setting_that_fell_back_to_its_default() -> Result<(), Box<dyn 
     assert!(status.success(), "{status}: {printed}");
     for said in [
         "TRUSTED_PROXY_HOPS: invalid proxy hop count 'two'",
-        "IS_DEVELOPMENT: invalid boolean 'maybe', falling back to false",
+        "IS_DEVELOPMENT: Invalid environment variable IS_DEVELOPMENT=\"maybe\" (expected true or false). Falling back to default false.",
         "LOG_FORMAT: ",
     ] {
         assert!(printed.contains(said), "{said:?} missing from {printed}");

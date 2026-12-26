@@ -1031,15 +1031,10 @@ impl TelemetryIngestionDisabled {
         Self { disabled }
     }
 
-    /// Parses `DISABLE_TELEMETRY_INGESTION` from `env` as `parseBooleanEnvVar` does:
-    /// trimmed and in any case, `"true"` disables ingestion; anything else, `"false"`
-    /// or a value it refuses (such as `"1"`), leaves the default, enabled.
+    /// `DISABLE_TELEMETRY_INGESTION` of `env`: `true`, in any case, disables
+    /// ingestion; anything else, such as `1`, leaves the default, enabled.
     pub fn from_env(env: &EnvSource) -> Self {
-        Self {
-            disabled: env
-                .get("DISABLE_TELEMETRY_INGESTION")
-                .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("true")),
-        }
+        Self::new(env.is_switch_on("DISABLE_TELEMETRY_INGESTION"))
     }
 
     /// Axum middleware that short-circuits with `200 OK` and `{}` when disabled, as

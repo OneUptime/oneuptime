@@ -35,7 +35,7 @@ use ou_runbook::{
 };
 use ou_runtime::app_metrics::process;
 use ou_runtime::own_telemetry::{
-    NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
+    TracesSampler, NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
     PROFILING_MISSING_ENDPOINT_WARNING,
 };
 use parking_lot::Mutex;
@@ -1585,6 +1585,8 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
         ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
         ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "Delta"),
         ("OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
+        ("OTEL_TRACES_SAMPLER", "traceidratio"),
+        ("OTEL_TRACES_SAMPLER_ARG", "0.75"),
         ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
         ("ENABLE_PROFILING", "true"),
         ("HOSTNAME", "runner-node-1"),
@@ -1614,6 +1616,10 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
     assert_eq!(cfg.otlp_metric_export_interval_ms, 15_000);
     assert!(cfg.otlp_metrics_delta);
     assert!((cfg.otlp_traces_sample_ratio - 0.25).abs() < f64::EPSILON);
+    assert_eq!(
+        cfg.otlp_traces_sampler.map(TracesSampler::ratio),
+        Some(0.75)
+    );
     assert_eq!(cfg.prometheus_port, Some(9464));
     assert!(cfg.profiling.enabled);
     assert_eq!(

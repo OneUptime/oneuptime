@@ -15,7 +15,6 @@ use ou_notifications::custom_channel::{
 };
 use ou_notifications::push_support::{
     send_push_to_device, DevicePushMessage, SinglePushDispatchResult, VapidKeyPair,
-    DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::{ExpoPushClient, PushDeliveryLevel, TelegramClient, UnifiedPushDeviceKeys};
 use serde_json::{json, Value};
@@ -23,6 +22,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::support::{hang_up_server, https_server, refused_url, Answer};
+
+/// Whom the push services are told sends.
+const VAPID_SUBJECT: &str = "https://oneuptime.example.com";
 
 type TestError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
@@ -219,7 +221,7 @@ async fn send_to_device(
         &message,
         &ExpoPushClient::new(nowhere, nowhere, None),
         Some(&vapid),
-        DEFAULT_VAPID_SUBJECT,
+        VAPID_SUBJECT,
         only_push_services,
         &policy,
     )

@@ -125,7 +125,7 @@ impl Settings {
             EnvSource::from_pairs(env.iter().map(|(key, value)| (key.clone(), value.clone())));
         let read = |key: &str| set.get(key).map(str::to_string);
         let mut warnings = Vec::new();
-        let disabled = set.parse_switch("DISABLE_TELEMETRY", false, true, &mut warnings);
+        let disabled = set.parse_switch("DISABLE_TELEMETRY", false, false, &mut warnings);
         let mut problems: Vec<String> = warnings
             .into_iter()
             .map(|warning| warning.message)
