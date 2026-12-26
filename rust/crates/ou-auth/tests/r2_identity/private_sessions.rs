@@ -37,9 +37,9 @@ const FIREFOX_ON_LINUX: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
 
 /// What a visitor's requests say of where they are, as the proxy passes them on.
-type Whereabouts = &'static [(&'static str, &'static str)];
+pub type Whereabouts = &'static [(&'static str, &'static str)];
 
-const AT_HOME: Whereabouts = &[
+pub const AT_HOME: Whereabouts = &[
     ("x-forwarded-for", "203.0.113.7"),
     ("user-agent", CHROME_ON_MACOS),
     ("cf-ipcountry", "PT"),
@@ -49,14 +49,14 @@ const AT_HOME: Whereabouts = &[
     ("x-device-os", "macOS 15"),
     ("x-device-browser", "Chrome"),
 ];
-const AT_WORK: Whereabouts = &[
+pub const AT_WORK: Whereabouts = &[
     ("x-forwarded-for", "198.51.100.9"),
     ("user-agent", FIREFOX_ON_LINUX),
 ];
 
 /// A server over a database, behind one proxy that names the visitor's place, whose sign-ins
 /// `recorder` is handed for the audit log.
-fn server(recorder: &Arc<RecordingAuditEmitter>) -> Result<App, Box<dyn std::error::Error>> {
+pub fn server(recorder: &Arc<RecordingAuditEmitter>) -> Result<App, Box<dyn std::error::Error>> {
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
     config.environment = EnvSource::from_pairs([
         ("TRUSTED_GEO_COUNTRY_HEADER", "CF-IPCountry"),
@@ -79,7 +79,7 @@ fn server(recorder: &Arc<RecordingAuditEmitter>) -> Result<App, Box<dyn std::err
 }
 
 /// `app` as a visitor reaches it from `whereabouts`.
-fn visited(app: &App, whereabouts: Whereabouts) -> App {
+pub fn visited(app: &App, whereabouts: Whereabouts) -> App {
     let sent = map_request(move |mut request: Request<Body>| async move {
         for &(name, value) in whereabouts {
             request

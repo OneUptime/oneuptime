@@ -159,7 +159,8 @@ async fn the_first_sign_in_another_way_confirms_the_address_and_ends_the_passwor
         // Moved to another address by a server admin since its person last signed out.
         let known = server.waiting(&used).await?;
         let session = app.store.create_session(&known.id, true, None, None);
-        app.store.revoke_session(&session.await?.id, None).await?;
+        let session = session.await?;
+        app.store.revoke_session(&session.id, None, None).await?;
         let mut unclaimed = server.waiting(&invited).await?;
         (unclaimed.password_hash, unclaimed.password_salt) = (String::new(), None);
         app.store.upsert_user(unclaimed).await?;

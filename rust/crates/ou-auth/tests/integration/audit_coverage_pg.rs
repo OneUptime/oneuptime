@@ -171,16 +171,20 @@ impl IdentityStore for MinimalTraitStore {
         &self,
         session_id: &str,
         user_id: Option<&str>,
+        signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError> {
-        self.0.revoke_session(session_id, user_id).await
+        self.0
+            .revoke_session(session_id, user_id, signed_out_from)
+            .await
     }
     async fn revoke_other_sessions(
         &self,
         user_id: &str,
         except_session_id: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError> {
         self.0
-            .revoke_other_sessions(user_id, except_session_id)
+            .revoke_other_sessions(user_id, except_session_id, signed_out_from)
             .await
     }
     async fn record_session_saml_sign_in(

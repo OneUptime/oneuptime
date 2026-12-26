@@ -182,7 +182,8 @@ pub(super) async fn handle_logout(
     // The phone app sends its refresh token in the body; a browser sends its
     // in a cookie, and any body or none.
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let answer = match end_session_signed_out_of(&state, &headers, &body).await {
+    let signed_out_from = meta.client_ip.as_deref();
+    let answer = match end_session_signed_out_of(&state, &headers, &body, signed_out_from).await {
         Ok(ended) => {
             let mut answer = json!({});
             // The OneUptime session has ended: the browser may now be sent on to the identity
@@ -307,11 +308,12 @@ pub(super) async fn saml_sign_out_url(
 ///   too (#8638).
 ///
 /// The session it ended, as it was read before it ended, for the sign-out at the identity
-/// provider that gave it.
+/// provider that gave it. The audit log names the address `signed_out_from`.
 pub(super) async fn end_session_signed_out_of(
     state: &IdentityAppState,
     headers: &HeaderMap,
     body: &Value,
+    signed_out_from: Option<&str>,
 ) -> Result<Option<UserSessionRecord>, AuthError> {
     let store = &state.store;
     let key = &state.config.token_signing_key;
@@ -327,7 +329,8 @@ pub(super) async fn end_session_signed_out_of(
             .await?;
         if let Some(session) = session {
             let user = Some(session.user_id.as_str());
-            if store.revoke_session(&session.id, user).await? {
+            let ended = store.revoke_session(&session.id, user, signed_out_from);
+            if ended.await? {
                 return Ok(Some(session));
             }
         }
@@ -353,7 +356,8 @@ pub(super) async fn end_session_signed_out_of(
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
             let session = session_of(claims.session_id.clone()).await;
-            if store.revoke_session(&claims.session_id, user).await? {
+            let ended = store.revoke_session(&claims.session_id, user, signed_out_from);
+            if ended.await? {
                 return Ok(session);
             }
         }
@@ -366,7 +370,8 @@ pub(super) async fn end_session_signed_out_of(
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
             let session = session_of(claims.session_id.clone()).await;
-            if store.revoke_session(&claims.session_id, user).await? {
+            let ended = store.revoke_session(&claims.session_id, user, signed_out_from);
+            if ended.await? {
                 return Ok(session);
             }
         }
@@ -911,11 +916,12 @@ pub(super) async fn handle_list_sessions(
 pub(super) async fn handle_revoke_other_sessions(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
     let (user, current) = authenticate_session(&state, &headers).await?;
     let revoked = state
         .store
-        .revoke_other_sessions(&user.id, &current.id)
+        .revoke_other_sessions(&user.id, &current.id, meta.client_ip.as_deref())
         .await?;
     Ok(never_cached(
         (StatusCode::OK, Json(json!({ "revokedCount": revoked }))).into_response(),
@@ -925,6 +931,7 @@ pub(super) async fn handle_revoke_other_sessions(
 pub(super) async fn handle_revoke_session(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Path(session_id): Path<String>,
 ) -> Result<Response, AuthError> {
     let (user, current) = authenticate_session(&state, &headers).await?;
@@ -935,7 +942,7 @@ pub(super) async fn handle_revoke_session(
     }
     let revoked = state
         .store
-        .revoke_session(&session_id, Some(&user.id))
+        .revoke_session(&session_id, Some(&user.id), meta.client_ip.as_deref())
         .await?;
     if !revoked {
         return Err(AuthError::NotFound("Session not found.".to_string()));

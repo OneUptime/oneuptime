@@ -43,7 +43,7 @@ impl PgIdentityStore {
             job.queue_on(&mut write).await.map_err(failed)?;
         }
         write.commit().await.map_err(failed)?;
-        self.end_sessions_everywhere(ended).await;
+        self.end_sessions_everywhere(ended, None).await;
         Ok(true)
     }
 }
@@ -842,7 +842,7 @@ impl IdentityStore for PgIdentityStore {
             .filter(|(_, had_ended)| !had_ended)
             .map(|(id, _)| *id)
             .collect();
-        self.record_ended(&newly).await;
+        self.record_ended(&newly, None).await;
         Ok(())
     }
 
@@ -882,6 +882,7 @@ impl IdentityStore for PgIdentityStore {
         &self,
         session_id: &str,
         user_id: Option<&str>,
+        signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError> {
         let Some(id) = id_of(session_id) else {
             return Ok(false);
@@ -890,11 +891,15 @@ impl IdentityStore for PgIdentityStore {
             Some(user_id) => match id_of(user_id) {
                 Some(user) => {
                     let condition = r#""_id" = $1 AND "userId" = $2"#;
-                    self.set_revoked(condition, &[id, user], SIGNED_OUT).await?
+                    self.sign_out_of(condition, &[id, user], signed_out_from)
+                        .await?
                 }
                 None => 0,
             },
-            None => self.set_revoked(r#""_id" = $1"#, &[id], SIGNED_OUT).await?,
+            None => {
+                self.sign_out_of(r#""_id" = $1"#, &[id], signed_out_from)
+                    .await?
+            }
         };
         Ok(revoked > 0)
     }
@@ -903,12 +908,13 @@ impl IdentityStore for PgIdentityStore {
         &self,
         user_id: &str,
         except_session_id: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError> {
         let (Some(user), Some(except)) = (id_of(user_id), id_of(except_session_id)) else {
             return Ok(0);
         };
         let condition = r#""userId" = $1 AND "_id" <> $2"#;
-        self.set_revoked(condition, &[user, except], SIGNED_OUT)
+        self.sign_out_of(condition, &[user, except], signed_out_from)
             .await
     }
 

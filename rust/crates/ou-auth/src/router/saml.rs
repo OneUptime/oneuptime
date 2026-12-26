@@ -766,6 +766,7 @@ pub(super) fn refuse_sign_in(
 
 pub(super) async fn handle_project_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((project_id, provider_id)): Path<(String, String)>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
@@ -781,14 +782,18 @@ pub(super) async fn handle_project_saml_slo_get(
         &provider_id,
         Some(&project_id),
         &sp,
-        raw_query.as_deref(),
-        None,
+        ArrivedSignOut {
+            query: raw_query.as_deref(),
+            form: None,
+            from: meta.client_ip.as_deref(),
+        },
     )
     .await
 }
 
 pub(super) async fn handle_project_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((project_id, provider_id)): Path<(String, String)>,
     RawQuery(raw_query): RawQuery,
     form: Result<Form<SamlSloForm>, FormRejection>,
@@ -805,14 +810,18 @@ pub(super) async fn handle_project_saml_slo_post(
         &provider_id,
         Some(&project_id),
         &sp,
-        raw_query.as_deref(),
-        posted_sign_out_message(form),
+        ArrivedSignOut {
+            query: raw_query.as_deref(),
+            form: posted_sign_out_message(form),
+            from: meta.client_ip.as_deref(),
+        },
     )
     .await
 }
 
 pub(super) async fn handle_global_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(provider_id): Path<String>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
@@ -827,14 +836,18 @@ pub(super) async fn handle_global_saml_slo_get(
         &provider_id,
         None,
         &sp,
-        raw_query.as_deref(),
-        None,
+        ArrivedSignOut {
+            query: raw_query.as_deref(),
+            form: None,
+            from: meta.client_ip.as_deref(),
+        },
     )
     .await
 }
 
 pub(super) async fn handle_global_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(provider_id): Path<String>,
     RawQuery(raw_query): RawQuery,
     form: Result<Form<SamlSloForm>, FormRejection>,
@@ -850,10 +863,22 @@ pub(super) async fn handle_global_saml_slo_post(
         &provider_id,
         None,
         &sp,
-        raw_query.as_deref(),
-        posted_sign_out_message(form),
+        ArrivedSignOut {
+            query: raw_query.as_deref(),
+            form: posted_sign_out_message(form),
+            from: meta.client_ip.as_deref(),
+        },
     )
     .await
+}
+
+/// A sign-out message as a person's browser brings it to a provider's Single Logout URL.
+#[derive(Debug)]
+pub(super) struct ArrivedSignOut<'a> {
+    query: Option<&'a str>,
+    form: Option<SamlSloForm>,
+    /// The browser's address, which the audit log names for each session it ends.
+    from: Option<&'a str>,
 }
 
 /// The posted form, when it carries a sign-out message (Node's
@@ -874,12 +899,13 @@ pub(super) fn posted_sign_out_message(
 /// names that a browser sign-in through that provider gave, and that the
 /// request names (Node's `SamlSingleLogoutEndpoint.endSessionsNamedBy`):
 /// never the person's other sessions, so a provider can end no session
-/// another sign-in gave.
+/// another sign-in gave. The audit log names the address `signed_out_from`.
 pub(super) async fn end_sessions_named_by(
     state: &IdentityAppState,
     provider_type: &str,
     provider_id: &str,
     request: &crate::saml::VerifiedLogoutRequest,
+    signed_out_from: Option<&str>,
 ) -> Result<(), AuthError> {
     let Some(user) = state.store.find_user_by_email(&request.name_id).await? else {
         return Ok(());
@@ -902,7 +928,7 @@ pub(super) async fn end_sessions_named_by(
     for session in named {
         state
             .store
-            .revoke_session(&session.id, Some(&user.id))
+            .revoke_session(&session.id, Some(&user.id), signed_out_from)
             .await?;
     }
     Ok(())
@@ -960,20 +986,10 @@ pub(super) async fn handle_saml_slo_common(
     provider_id: &str,
     owner_id: Option<&str>,
     sp: &SamlServiceProvider,
-    raw_query: Option<&str>,
-    post_form: Option<SamlSloForm>,
+    arrived: ArrivedSignOut<'_>,
 ) -> Response {
-    let mut answer = take_saml_sign_out(
-        state,
-        provider_type,
-        provider_id,
-        owner_id,
-        sp,
-        raw_query,
-        post_form,
-    )
-    .await
-    .unwrap_or_else(IntoResponse::into_response);
+    let taken = take_saml_sign_out(state, provider_type, provider_id, owner_id, sp, arrived).await;
+    let mut answer = taken.unwrap_or_else(IntoResponse::into_response);
     message_page::set_no_cache_headers(&mut answer);
     answer
 }
@@ -995,8 +1011,7 @@ pub(super) async fn take_saml_sign_out(
     provider_id: &str,
     owner_id: Option<&str>,
     sp: &SamlServiceProvider,
-    raw_query: Option<&str>,
-    post_form: Option<SamlSloForm>,
+    arrived: ArrivedSignOut<'_>,
 ) -> Result<Response, AuthError> {
     let Some((provider, idp_sign_out_url)) =
         find_saml_provider_that_signs_out(state, provider_id, owner_id).await?
@@ -1026,13 +1041,13 @@ pub(super) async fn take_saml_sign_out(
         tracing::warn!(provider_type, provider_id, reason = %err, "A SAML sign-out message was not taken.");
     };
 
-    let read = match post_form {
+    let read = match arrived.form {
         Some(form) => SamlSingleLogout::read_post_message(
             form.saml_request.as_deref(),
             form.saml_response.as_deref(),
             form.relay_state.as_deref(),
         ),
-        None => SamlSingleLogout::read_redirect_message(raw_query.unwrap_or_default()),
+        None => SamlSingleLogout::read_redirect_message(arrived.query.unwrap_or_default()),
     };
     let message = match read {
         Ok(message) => message,
@@ -1074,8 +1089,9 @@ pub(super) async fn take_saml_sign_out(
             state.config.host
         )),
         Ok(Ok(request)) => {
-            let ended = end_sessions_named_by(state, provider_type, provider_id, &request).await;
-            let status_code = match ended {
+            let ended =
+                end_sessions_named_by(state, provider_type, provider_id, &request, arrived.from);
+            let status_code = match ended.await {
                 Ok(()) => SAML_STATUS_SUCCESS,
                 Err(err) => {
                     tracing::error!(provider_type, provider_id, reason = %err, "Could not end the sessions a SAML sign-out request named.");

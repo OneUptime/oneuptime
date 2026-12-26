@@ -778,6 +778,7 @@ impl IdentityStore for TwinStore {
         &self,
         session_id: &str,
         user_id: Option<&str>,
+        signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError> {
         if self.is_postgres_down(&self.is_revocation_down) {
             return Err(AuthError::ServiceUnavailable(
@@ -786,7 +787,7 @@ impl IdentityStore for TwinStore {
         }
         self.ready()
             .await?
-            .revoke_session(session_id, user_id)
+            .revoke_session(session_id, user_id, signed_out_from)
             .await
     }
 
@@ -794,10 +795,11 @@ impl IdentityStore for TwinStore {
         &self,
         user_id: &str,
         except_session_id: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError> {
         let store = self.ready().await?;
         store
-            .revoke_other_sessions(user_id, except_session_id)
+            .revoke_other_sessions(user_id, except_session_id, signed_out_from)
             .await
     }
 
