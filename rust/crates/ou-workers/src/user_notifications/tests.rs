@@ -1,4 +1,5 @@
 use super::sms_and_call::{CallLogEntry, SmsLogEntry};
+use super::what_became::{MessageLog, WhatBecame};
 use super::*;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_pg_pool};
 use axum::extract::Path;
@@ -45,6 +46,7 @@ mod services_away;
 mod spoken_calls;
 mod taken_messages;
 mod teams_cloud;
+mod what_became;
 mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]
@@ -1599,13 +1601,29 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             .sent
     );
 
-    // 5. finalize_sms_log & finalize_call_log CAS fallback + nil no-op + record_timeline_send_result edge cases
-    base_dispatcher
-        .finalize_sms_log(Uuid::nil(), "Sent", "ok", None, 0, 1)
-        .await;
-    base_dispatcher
-        .finalize_call_log(Uuid::nil(), "Success", "ok", None, 0, 1)
-        .await;
+    // 5. What a provider reports before it answers stays, and the log gets the message's ID and
+    // cost + nil no-op + record_timeline_send_result edge cases
+    let became = |status: &'static str, id: Option<&str>, cost_cents: i32| WhatBecame {
+        status,
+        status_message: "late".to_string(),
+        provider_id: id.map(str::to_owned),
+        cost_cents,
+    };
+    let of_no_project = NotificationAbout::default();
+    for log in [MessageLog::Sms, MessageLog::Call] {
+        base_dispatcher
+            .write_what_became(
+                log,
+                Some(Uuid::nil()),
+                became("Sent", None, 0),
+                &of_no_project,
+            )
+            .await;
+    }
+    let of_project = NotificationAbout {
+        project_id: Some(ok_proj),
+        ..NotificationAbout::default()
+    };
     let sms_log_id = base_dispatcher
         .insert_sms_log(
             &SmsLogEntry {
@@ -1627,14 +1645,21 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await?;
     base_dispatcher
-        .finalize_sms_log(sms_log_id, "Sent", "late", Some("SM_LATE"), 10, 1)
+        .write_what_became(
+            MessageLog::Sms,
+            Some(sms_log_id),
+            became("Sent", Some("SM_LATE"), 10),
+            &of_project,
+        )
         .await;
-    let sms_cost: i32 =
-        sqlx::query_scalar(r#"SELECT "smsCostInUSDCents" FROM "SmsLog" WHERE "_id" = $1"#)
-            .bind(sms_log_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(sms_cost, 10);
+    let sms: (String, String, i32) = sqlx::query_as(
+        r#"SELECT "status", "providerMessageId", "smsCostInUSDCents" FROM "SmsLog"
+           WHERE "_id" = $1"#,
+    )
+    .bind(sms_log_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sms, ("Delivered".to_string(), "SM_LATE".to_string(), 10));
 
     let call_log_id = base_dispatcher
         .insert_call_log(
@@ -1657,14 +1682,21 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await?;
     base_dispatcher
-        .finalize_call_log(call_log_id, "Success", "late", Some("CA_LATE"), 20, 1)
+        .write_what_became(
+            MessageLog::Call,
+            Some(call_log_id),
+            became("Success", Some("CA_LATE"), 20),
+            &of_project,
+        )
         .await;
-    let call_cost: i32 =
-        sqlx::query_scalar(r#"SELECT "callCostInUSDCents" FROM "CallLog" WHERE "_id" = $1"#)
-            .bind(call_log_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(call_cost, 20);
+    let call: (String, String, i32) = sqlx::query_as(
+        r#"SELECT "status", "providerCallId", "callCostInUSDCents" FROM "CallLog"
+           WHERE "_id" = $1"#,
+    )
+    .bind(call_log_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(call, ("Completed".to_string(), "CA_LATE".to_string(), 20));
 
     // Stuck-notification Error recovery vs Acknowledged non-overwrite vs missing row
     let tl_stuck = seed_timeline(

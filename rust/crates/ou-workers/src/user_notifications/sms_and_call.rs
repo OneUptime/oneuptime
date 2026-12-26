@@ -1,5 +1,6 @@
 //! SMS and voice-call delivery, telephony provider dispatch, and SmsLog/CallLog persistence.
 
+use super::what_became::{MessageLog, WhatBecame};
 use chrono::Utc;
 use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
@@ -12,8 +13,8 @@ use ou_notifications::installation_brand;
 use super::*;
 use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, deduct_project_messaging_balance, detects_voicemail,
-    project_name, ChannelGateOutcome, PaidMessagingChannel,
+    check_project_channel_gate_with_notice, detects_voicemail, project_name, ChannelGateOutcome,
+    PaidMessagingChannel,
 };
 use ou_notifications::project_sending::{
     record_project_sending_outcome, ProjectFailure, ProjectMessage, ProjectSendingOutcome,
@@ -89,6 +90,16 @@ fn could_not_verify(channel: PaidMessagingChannel, error: &sqlx::Error) -> NotSe
     };
     let why = format!("Could not verify project {what} settings: {error}");
     NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN))
+}
+
+/// What the log says of a message that its provider took.
+fn went(taken: &TakenMessage, cost_cents: i32) -> WhatBecame {
+    WhatBecame {
+        status: taken.log_status,
+        status_message: taken.log_message.clone(),
+        provider_id: taken.provider_id.clone(),
+        cost_cents,
+    }
 }
 
 /// A message that its provider took.
@@ -212,8 +223,8 @@ impl ChannelDispatcher {
                 },
                 about,
             )
-            .await
-            .ok();
+            .await;
+        let log_id = MessageLog::Sms.of_a_message(log_id);
 
         let dispatch_res = self
             .dispatch_sms_provider(
@@ -574,17 +585,8 @@ impl ChannelDispatcher {
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
             Ok(taken) => {
-                if let Some(lid) = log_id {
-                    let (status, message) = (taken.log_status, &taken.log_message);
-                    let sms_id = taken.provider_id.as_deref();
-                    self.finalize_sms_log(lid, status, message, sms_id, charged, 1)
-                        .await;
-                }
-                if let Some(pid) = about.project_id {
-                    if charged > 0 {
-                        let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
-                    }
-                }
+                self.write_what_became(MessageLog::Sms, log_id, went(&taken, charged), about)
+                    .await;
                 self.note_sending(owner, false, to_number, None).await;
                 self.page_stands(about, taken.page_status, &taken.page_message)
                     .await;
@@ -592,9 +594,8 @@ impl ChannelDispatcher {
             }
             Err(error) => {
                 let why = clip_text(&error.to_string(), MAX_STATUS_MSG_LEN);
-                if let Some(lid) = log_id {
-                    self.finalize_sms_log(lid, "Error", &why, None, 0, 1).await;
-                }
+                self.write_what_became(MessageLog::Sms, log_id, WhatBecame::failed(&why), about)
+                    .await;
                 self.note_sending(owner, false, to_number, Some(&error))
                     .await;
                 let another_try = error.another_try();
@@ -675,61 +676,6 @@ impl ChannelDispatcher {
             announce_insert("SmsLog", &[id]).await;
         }
         Ok(id)
-    }
-
-    /// Writes what became of an SMS to its log, and starts the workflows that wait for a new one:
-    /// they hear of it once it says so.
-    pub(super) async fn finalize_sms_log(
-        &self,
-        log_id: Uuid,
-        status: &str,
-        status_message: &str,
-        provider_message_id: Option<&str>,
-        cost_cents: i32,
-        attempts: i32,
-    ) {
-        if log_id.is_nil() {
-            return;
-        }
-        let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
-        let cas = sqlx::query(
-            r#"UPDATE "SmsLog"
-               SET "status" = $2,
-                   "statusMessage" = $3,
-                   "providerMessageId" = COALESCE($4, "providerMessageId"),
-                   "smsCostInUSDCents" = $5,
-                   "attempts" = $6,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "status" = 'Sending'"#,
-        )
-        .bind(log_id)
-        .bind(status)
-        .bind(&clipped)
-        .bind(provider_message_id)
-        .bind(cost_cents)
-        .bind(attempts)
-        .execute(&self.pool)
-        .await;
-        if let Ok(res) = cas {
-            if res.rows_affected() == 0 {
-                let _ = sqlx::query(
-                    r#"UPDATE "SmsLog"
-                       SET "smsCostInUSDCents" = $2,
-                           "attempts" = $3,
-                           "providerMessageId" = COALESCE($4, "providerMessageId"),
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(log_id)
-                .bind(cost_cents)
-                .bind(attempts)
-                .bind(provider_message_id)
-                .execute(&self.pool)
-                .await;
-            }
-        }
-        announce_insert("SmsLog", &[log_id]).await;
     }
 
     /// Calls `to_number` and says `plain_message`, step by step as `steps` have it, in English.
@@ -843,8 +789,8 @@ impl ChannelDispatcher {
                 },
                 about,
             )
-            .await
-            .ok();
+            .await;
+        let call_log_id = MessageLog::Call.of_a_message(call_log_id);
 
         self.keep_words_of_secret_call(call_log_id, &call_data, about)
             .await;
@@ -981,17 +927,8 @@ impl ChannelDispatcher {
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
             Ok(taken) => {
-                if let Some(lid) = call_log_id {
-                    let (status, message) = (taken.log_status, &taken.log_message);
-                    let call_id = taken.provider_id.as_deref();
-                    self.finalize_call_log(lid, status, message, call_id, charged, 1)
-                        .await;
-                }
-                if let Some(pid) = about.project_id {
-                    if charged > 0 {
-                        let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
-                    }
-                }
+                self.write_what_became(MessageLog::Call, call_log_id, went(&taken, charged), about)
+                    .await;
                 self.note_sending(owner, true, to_number, None).await;
                 self.page_stands(about, taken.page_status, &taken.page_message)
                     .await;
@@ -999,68 +936,15 @@ impl ChannelDispatcher {
             }
             Err(error) => {
                 let why = clip_text(&error.to_string(), MAX_STATUS_MSG_LEN);
-                if let Some(lid) = call_log_id {
-                    self.finalize_call_log(lid, "Error", &why, None, 0, 1).await;
-                }
+                let failed = WhatBecame::failed(&why);
+                self.write_what_became(MessageLog::Call, call_log_id, failed, about)
+                    .await;
                 self.note_sending(owner, true, to_number, Some(&error))
                     .await;
                 let another_try = error.another_try();
                 ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
-    }
-
-    /// [`Self::finalize_sms_log`], of a call.
-    pub(super) async fn finalize_call_log(
-        &self,
-        log_id: Uuid,
-        status: &str,
-        status_message: &str,
-        provider_call_id: Option<&str>,
-        cost_cents: i32,
-        attempts: i32,
-    ) {
-        if log_id.is_nil() {
-            return;
-        }
-        let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
-        let cas = sqlx::query(
-            r#"UPDATE "CallLog"
-               SET "status" = $2,
-                   "statusMessage" = $3,
-                   "providerCallId" = COALESCE($4, "providerCallId"),
-                   "callCostInUSDCents" = $5,
-                   "attempts" = $6,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "status" = 'Calling'"#,
-        )
-        .bind(log_id)
-        .bind(status)
-        .bind(&clipped)
-        .bind(provider_call_id)
-        .bind(cost_cents)
-        .bind(attempts)
-        .execute(&self.pool)
-        .await;
-        if let Ok(res) = cas {
-            if res.rows_affected() == 0 {
-                let _ = sqlx::query(
-                    r#"UPDATE "CallLog"
-                       SET "providerCallId" = COALESCE($2, "providerCallId"),
-                           "callCostInUSDCents" = GREATEST("callCostInUSDCents", $3),
-                           "updatedAt" = NOW(),
-                           "version" = "version" + 1
-                       WHERE "_id" = $1"#,
-                )
-                .bind(log_id)
-                .bind(provider_call_id)
-                .bind(cost_cents)
-                .execute(&self.pool)
-                .await;
-            }
-        }
-        announce_insert("CallLog", &[log_id]).await;
     }
 
     pub(super) async fn insert_call_log(
