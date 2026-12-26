@@ -567,27 +567,56 @@ pub(crate) fn rotated_secret_columns(
     ])
 }
 
-/// Builds a paginated RFC 7644 `ListResponse` (`startIndex`, `count`, `itemsPerPage`, `#14489` #12).
-pub(crate) fn paginate_scim_list(
-    items: Vec<Value>,
-    start_index: Option<i64>,
-    count: Option<i64>,
-) -> Value {
-    let total = items.len();
-    let start_1 = start_index.unwrap_or(1).max(1) as usize;
-    let skip = start_1.saturating_sub(1);
-    let page: Vec<Value> = match count {
-        Some(c) if c <= 0 => Vec::new(),
-        Some(c) => items.into_iter().skip(skip).take(c as usize).collect(),
-        None => items.into_iter().skip(skip).collect(),
-    };
-    serde_json::json!({
-        "schemas": [SCIM_LIST_SCHEMA],
-        "totalResults": total,
-        "startIndex": start_1,
-        "itemsPerPage": page.len(),
-        "Resources": page,
-    })
+/// How many resources a list gives when a request does not say, and how many at most
+/// (`SCIM_DEFAULT_PAGE_SIZE`, `SCIM_MAX_PAGE_SIZE`). The provider's configuration names the latter.
+const DEFAULT_PAGE_SIZE: i64 = 100;
+pub(crate) const MAX_PAGE_SIZE: i64 = 200;
+
+/// The part of a list that one request is answered with (RFC 7644, section 3.4.2.4).
+pub(crate) struct ScimPage<T> {
+    pub(crate) items: Vec<T>,
+    /// The number of the first one, counted from 1.
+    start: usize,
+    /// How many there are on all pages.
+    total: usize,
+}
+
+impl<T> ScimPage<T> {
+    /// The page of `all` that a request asks for with `startIndex` and `count`.
+    pub(crate) fn of(all: Vec<T>, start_index: Option<i64>, count: Option<i64>) -> Self {
+        let total = all.len();
+        let start = usize::try_from(start_index.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+        let count = count.unwrap_or(DEFAULT_PAGE_SIZE).clamp(0, MAX_PAGE_SIZE);
+        let size = usize::try_from(count).unwrap_or_default();
+        Self {
+            items: all.into_iter().skip(start - 1).take(size).collect(),
+            start,
+            total,
+        }
+    }
+
+    /// The answer, with `resources` for the page's items.
+    pub(crate) fn answer(&self, resources: Vec<Value>) -> Value {
+        serde_json::json!({
+            "schemas": [SCIM_LIST_SCHEMA],
+            "totalResults": self.total,
+            "startIndex": self.start,
+            "itemsPerPage": resources.len(),
+            "Resources": resources,
+        })
+    }
+}
+
+impl ScimPage<Value> {
+    /// A list that is always given whole.
+    pub(crate) fn whole(resources: Vec<Value>) -> Value {
+        let page = Self {
+            items: Vec::new(),
+            start: 1,
+            total: resources.len(),
+        };
+        page.answer(resources)
+    }
 }
 
 /// Parses `/scim/oauth/token` body accepting either JSON or `application/x-www-form-urlencoded`
@@ -608,101 +637,4 @@ pub(crate) fn parse_oauth_token_params(body: &str) -> HashMap<String, String> {
     url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect()
-}
-
-/// Full RFC 7643 `ServiceProviderConfig` payload matching Node (`#14489` #12).
-pub(crate) fn scim_service_provider_config_json(base_url: &str) -> Value {
-    serde_json::json!({
-        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-        "patch": { "supported": true },
-        "bulk": {
-            "supported": true,
-            "maxOperations": SCIM_BULK_MAX_OPERATIONS,
-            "maxPayloadSize": 1048576
-        },
-        "filter": { "supported": true, "maxResults": 200 },
-        "changePassword": { "supported": false },
-        "sort": { "supported": false },
-        "etag": { "supported": false },
-        "authenticationSchemes": [
-            {
-                "type": "oauthbearertoken",
-                "name": "OAuth Bearer Token",
-                "description": "Authentication scheme using the OAuth Bearer Token Standard",
-                "primary": true
-            }
-        ],
-        "meta": {
-            "resourceType": "ServiceProviderConfig",
-            "location": format!("{base_url}/ServiceProviderConfig")
-        }
-    })
-}
-
-/// Full RFC 7643 `Schemas` list payload matching Node (`#14489` #12).
-pub(crate) fn scim_schemas_json(base_url: &str, is_status_page: bool) -> Value {
-    let mut resources = vec![serde_json::json!({
-        "id": SCIM_USER_SCHEMA,
-        "name": "User",
-        "description": "User Account",
-        "attributes": [
-            { "name": "userName", "type": "string", "multiValued": false, "required": true, "caseExact": false, "mutability": "readWrite", "returned": "default", "uniqueness": "server" },
-            { "name": "displayName", "type": "string", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
-            { "name": "active", "type": "boolean", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
-            { "name": "emails", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" },
-            { "name": "name", "type": "complex", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
-            { "name": "phoneNumbers", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" }
-        ],
-        "meta": {
-            "resourceType": "Schema",
-            "location": format!("{base_url}/Schemas/{SCIM_USER_SCHEMA}")
-        }
-    })];
-    if !is_status_page {
-        resources.push(serde_json::json!({
-            "id": SCIM_GROUP_SCHEMA,
-            "name": "Group",
-            "description": "Group",
-            "attributes": [
-                { "name": "displayName", "type": "string", "multiValued": false, "required": true, "mutability": "readWrite", "returned": "default" },
-                { "name": "members", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" }
-            ],
-            "meta": {
-                "resourceType": "Schema",
-                "location": format!("{base_url}/Schemas/{SCIM_GROUP_SCHEMA}")
-            }
-        }));
-    }
-    paginate_scim_list(resources, None, None)
-}
-
-/// Full RFC 7643 `ResourceTypes` list payload matching Node (`#14489` #12).
-pub(crate) fn scim_resource_types_json(base_url: &str, is_status_page: bool) -> Value {
-    let mut resources = vec![serde_json::json!({
-        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
-        "id": "User",
-        "name": "User",
-        "endpoint": "/Users",
-        "description": "User Account",
-        "schema": SCIM_USER_SCHEMA,
-        "meta": {
-            "resourceType": "ResourceType",
-            "location": format!("{base_url}/ResourceTypes/User")
-        }
-    })];
-    if !is_status_page {
-        resources.push(serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
-            "id": "Group",
-            "name": "Group",
-            "endpoint": "/Groups",
-            "description": "Group",
-            "schema": SCIM_GROUP_SCHEMA,
-            "meta": {
-                "resourceType": "ResourceType",
-                "location": format!("{base_url}/ResourceTypes/Group")
-            }
-        }));
-    }
-    paginate_scim_list(resources, None, None)
 }

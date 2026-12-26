@@ -280,7 +280,9 @@ impl ScimPerson {
 
     /// Whether the person meets one equality of a filter (`matchesUserFilter`).
     fn meets(&self, term: &ScimFilterTerm) -> bool {
-        let text = text_of(term);
+        let Some(text) = term.text() else {
+            return false;
+        };
         match term.attribute.as_str() {
             "username" => {
                 let record = self.record.as_ref();
@@ -296,13 +298,6 @@ impl ScimPerson {
             }
         }
     }
-}
-
-/// What an equality of a filter compares with: text as written, a number or a boolean as JSON
-/// writes it (`getScimFilterText`).
-fn text_of(term: &ScimFilterTerm) -> String {
-    let text = term.value.as_str().map(str::to_string);
-    text.unwrap_or_else(|| term.value.to_string())
 }
 
 /// One of the project's teams, as the group it is to the identity provider.
@@ -445,7 +440,7 @@ impl PgScimStore {
         terms: &[ScimFilterTerm],
     ) -> Result<Vec<ScimPerson>, ScimFailure> {
         let first = terms.first();
-        let text = first.map(text_of).unwrap_or_default();
+        let text = first.and_then(ScimFilterTerm::text).unwrap_or_default();
         let lookup = match first.map(|term| term.attribute.as_str()) {
             None => Lookup::Everybody,
             Some("username") => Lookup::UserName(&text),
@@ -1092,7 +1087,9 @@ impl PgScimStore {
     ) -> Result<Vec<ScimTeam>, ScimFailure> {
         let mut teams = self.teams(conn.project_id).await?;
         for term in terms {
-            let text = text_of(term);
+            let Some(text) = term.text() else {
+                return Ok(Vec::new());
+            };
             match term.attribute.as_str() {
                 "displayname" => teams = teams_of_group(teams, &text),
                 "id" => teams.retain(|team| team.id.to_string() == text.to_lowercase()),
