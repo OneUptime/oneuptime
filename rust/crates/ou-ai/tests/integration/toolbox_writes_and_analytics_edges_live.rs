@@ -7,8 +7,9 @@
 //!   `commit_code_to_branch`, `update_workflow`)
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
 //!   `enqueue_resource_command_job`, `test_resource_ai_access`)
-//! - `toolbox/clickhouse_analytics.rs` & `toolbox/clickhouse_tools.rs` (profiles, security events,
-//!   baseline anomaly, metrics/traces/logs/threat intel/feature flag impact).
+//! - `toolbox/profile_tools.rs`, `toolbox/clickhouse_analytics.rs` & `toolbox/clickhouse_tools.rs`
+//!   (profiles, security events, baseline anomaly, metrics/traces/logs/threat intel/feature flag
+//!   impact).
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -1205,33 +1206,6 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
 
     let scripted: Arc<dyn ClickHouseQueryClient> = Arc::new(ScriptedChClient {
         handler: Arc::new(|sql: &str| {
-            if sql.contains("FROM ProfileSampleItemV3") {
-                if sql.contains("profileType = 'empty_type'") {
-                    return Ok(vec![]);
-                }
-                return Ok(vec![
-                    json!({
-                        "sampleValue": "400",
-                        "stacktrace": [
-                            "hash_password@src/auth/hash.rs:42",
-                            "login_handler@src/api/login.rs:18",
-                            "std::rt::lang_start"
-                        ],
-                        "frameTypes": ["rust", "rust", "rust"]
-                    }),
-                    json!({
-                        "sampleValue": 100,
-                        "stacktrace": ["libc_memcpy@libc.so", "login_handler@src/api/login.rs:25"],
-                        "frameTypes": ["native", "rust"]
-                    }),
-                    json!({ "sampleValue": 0, "stacktrace": ["ignored"] }),
-                ]);
-            }
-            if sql.contains("FROM ProfileItemV3") {
-                return Ok(vec![
-                    json!({ "profileType": "cpu", "serviceId": "svc-1", "profileCount": 3 }),
-                ]);
-            }
             if sql.contains("FROM SecurityEventItemV1") {
                 if sql.contains("GROUP BY className") {
                     return Ok(vec![
@@ -1326,7 +1300,72 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         },
     );
 
-    // 1. Profiles
+    // 1. Profiles, on the real server: the samples of ten minutes ago.
+    let (profiles_db, profiles) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "ProfileItemV3",
+            "ProfileSampleItemV3",
+            "ProfileStackV1",
+        ])
+        .await?
+    );
+    let server = profiles_db.server();
+    let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
+        HttpClickHouseQueryClient::new(
+            server.base_url.clone(),
+            server.username.clone(),
+            server.password.clone(),
+            profiles_db.database(),
+        )?
+        .with_native_client(profiles.clone()),
+    );
+    let real_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(real_ch),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+    let sampled_at = Utc::now() - ChronoDuration::minutes(10);
+    let samples = [
+        (
+            400,
+            json!([
+                "hash_password@src/auth/hash.rs:42",
+                "login_handler@src/api/login.rs:18",
+                "std::rt::lang_start"
+            ]),
+        ),
+        (
+            100,
+            json!(["libc_memcpy@libc.so", "login_handler@src/api/login.rs:25"]),
+        ),
+        (0, json!(["ignored"])),
+    ]
+    .map(|(value, stacktrace)| {
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "profileId": "profile-1",
+            "profileType": "cpu",
+            "time": sampled_at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "stacktraceHash": format!("stack-of-{value}"),
+            "stacktrace": stacktrace,
+            "frameTypes": [],
+            "value": value,
+            "retentionDate": "2099-01-01 00:00:00",
+        })
+        .to_string()
+    })
+    .join("\n");
+    profiles
+        .insert_json_each_row_bytes("ProfileSampleItemV3", samples.as_bytes())
+        .await?;
     for pt in [
         "cpu",
         "wall",
@@ -1336,25 +1375,32 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         "goroutines",
         "empty_type",
     ] {
-        let r = run_tool(&exec, "get_profile_hotspots", json!({ "profileType": pt, "serviceId": svc_id.to_string(), "onlyOwnCode": pt == "cpu" })).await;
+        let r = run_tool(&real_exec, "get_profile_hotspots", json!({ "profileType": pt, "serviceId": svc_id.to_string(), "onlyOwnCode": pt == "cpu" })).await;
         assert!(r.success, "hotspots({pt}) failed: {:?}", r.error_message);
+        let hotspots: Value = serde_json::from_str(&r.text)?;
+        let total = if pt == "cpu" { 500 } else { 0 };
+        assert_eq!(hotspots["windowTotal"], total, "{pt}: {hotspots}");
     }
     let cmp = run_tool(
-        &exec,
+        &real_exec,
         "compare_profiles",
         json!({ "changeTime": "2026-12-21T12:00:00Z", "windowMinutes": 30, "profileType": "cpu" }),
     )
     .await;
     assert!(cmp.success && cmp.text.contains("beforeWindow"));
     assert!(
-        !run_tool(&exec, "compare_profiles", json!({ "changeTime": "bad" }))
-            .await
-            .success
+        !run_tool(
+            &real_exec,
+            "compare_profiles",
+            json!({ "changeTime": "bad" })
+        )
+        .await
+        .success
     );
-    assert!(!run_tool(&exec, "compare_profiles", json!({ "afterStartTime": "2026-12-21T12:00:00Z", "afterEndTime": "2026-12-21T11:00:00Z" })).await.success);
+    assert!(!run_tool(&real_exec, "compare_profiles", json!({ "afterStartTime": "2026-12-21T12:00:00Z", "afterEndTime": "2026-12-21T11:00:00Z" })).await.success);
     assert!(
         !run_tool(
-            &exec,
+            &real_exec,
             "compare_profiles",
             json!({
                 "afterStartTime": "2026-12-21T11:00:00Z", "afterEndTime": "2026-12-21T12:00:00Z",
@@ -1366,12 +1412,12 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     );
 
     assert!(
-        !run_tool(&exec, "get_profile_function", json!({}))
+        !run_tool(&real_exec, "get_profile_function", json!({}))
             .await
             .success
     );
     let pf_hit = run_tool(
-        &exec,
+        &real_exec,
         "get_profile_function",
         json!({
             "functionName": "login_handler",
@@ -1384,9 +1430,12 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         pf_hit.success
             && pf_hit.text.contains("\"found\":true")
             && pf_hit.text.contains("beforeComparison")
+            && pf_hit.text.contains("\"totalSharePct\":100.0"),
+        "{}",
+        pf_hit.text
     );
     let pf_miss = run_tool(
-        &exec,
+        &real_exec,
         "get_profile_function",
         json!({ "functionName": "missing_fn" }),
     )

@@ -134,9 +134,9 @@ export interface FlamegraphViewProps {
    */
   maxHeight?: number | undefined;
   /**
-   * True when the server hit its sample limit while building the tree.
-   * The graph then only covers the largest stacks, so percentages are
-   * of the sampled subset — the banner tells the user that.
+   * True when there are more different stacks than the tree holds. It
+   * then holds the largest of them, and its root the time of them all, so
+   * a share is still one of all samples: a note says so.
    */
   truncated?: boolean | undefined;
   /**
