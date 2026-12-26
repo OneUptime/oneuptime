@@ -15,6 +15,7 @@ mod device_refresh;
 mod devices_and_sites;
 mod discovered_devices;
 mod discovery_and_rules;
+mod discovery_scan_run;
 mod fleet;
 mod hosts_and_k8s;
 mod hosts_needing_attention;
