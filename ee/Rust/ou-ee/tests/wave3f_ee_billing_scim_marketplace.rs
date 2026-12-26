@@ -49,7 +49,7 @@ use ou_db_pg::{
 use ou_ee::billing::{
     build_pg_billing_router, BillingMailer, BillingService, EnterpriseBillingProvider,
     NotificationRechargeRequest, PgBillingApiState, PgBillingStore, PgNotificationRechargeService,
-    PgPayAsYouGoService, StripeBillingProvider, StripeWebhookEvent,
+    PgPayAsYouGoService, StripeBillingProvider, StripeWebhookEvent, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, ProjectBillingHooks,
@@ -71,6 +71,7 @@ use ou_ee::scim::{
     build_pg_scim_identity_router, hash_scim_bearer_token, PgScimApiState, PgScimStore,
 };
 use ou_telemetry_jobs::telemetry_usage::staging::{start_of_day, usage_day_string};
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::AssertSqlSafe;
@@ -2458,7 +2459,14 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         ],
     );
     let _ = store
-        .check_subscription_statuses_with_pass(Some(stripe_prov.as_ref()), None, now, true)
+        .check_subscription_statuses_with_pass(
+            Some(stripe_prov.as_ref()),
+            None,
+            now,
+            true,
+            SUBSCRIPTION_STATUS_RUN_BUDGET,
+            &JobDeadline::none(),
+        )
         .await?;
 
     // 3e. reconcile_drifted_seats per-project error isolation

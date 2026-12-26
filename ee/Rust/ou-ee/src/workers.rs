@@ -9,7 +9,7 @@
 use crate::backup_scheduler::BackupScheduler;
 use crate::billing::{BillingProvider, BillingService};
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
-use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
+use crate::cloud_marketplace_usage::{rotate, CloudMarketplaceBilling};
 use crate::custom_channel_rules::add_custom_channels_to_everyones_rules;
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
@@ -20,7 +20,7 @@ use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
     billing_settings_from_env, end_subscriptions, subscription_plans_from_env, BillingMailer,
     MeteredReportTuning, PgBillingStore, PgPayAsYouGoService, TelemetrySpend,
-    END_SUBSCRIPTIONS_JOB, SETTLE_BALANCE_RECHARGES_JOB,
+    END_SUBSCRIPTIONS_JOB, SETTLE_BALANCE_RECHARGES_JOB, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use crate::pg_governance::{
     AuditLogExportRunOptions, FailingExport, PgAuditLogRecorder, PgGovernanceStore,
@@ -447,6 +447,7 @@ impl EnterpriseJobExecutor {
     async fn execute_license_job(
         &self,
         spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
         license_store: &PgLicenseStore,
         now: DateTime<Utc>,
     ) -> Result<(u64, String), HandlerError> {
@@ -473,17 +474,29 @@ impl EnterpriseJobExecutor {
             }
             "EnterpriseLicense:ReconcileInstanceUsage" => {
                 let ids = license_store.list_license_ids().await.map_err(job_err)?;
-                let mut reconciled = 0u64;
-                for id in ids {
-                    let _ = license_store
-                        .reconcile_license_usage(id, now)
-                        .await
-                        .map_err(job_err)?;
-                    reconciled += 1;
-                }
+                let local_cache = LocalCacheBackend::new(1);
+                let run = rotate(
+                    self.ctx.cache.as_deref().unwrap_or(&local_cache),
+                    spec.name,
+                    &ctx.deadline,
+                    ids,
+                    Uuid::to_string,
+                    |id| format!("The users of license {id} could not be counted."),
+                    |id| async move {
+                        let counted = license_store.reconcile_license_usage(id, now).await;
+                        counted.map(drop).map_err(|err| err.to_string())
+                    },
+                )
+                .await;
+                let reconciled = run.started - run.failed;
+                ctx.report
+                    .partial("licenses", run.failed, reconciled, run.first_error);
                 Ok((
                     reconciled,
-                    format!("reconciled {reconciled} enterprise license(s)"),
+                    format!(
+                        "reconciled {reconciled} of {} enterprise license(s)",
+                        run.started
+                    ),
                 ))
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
@@ -706,15 +719,21 @@ impl EnterpriseJobExecutor {
                         "billing disabled; skipped subscription status check".to_string(),
                     )
                 } else {
-                    let count = billing_store
+                    let run = billing_store
                         .check_subscription_statuses_with_pass(
                             self.ctx.billing_provider.as_deref(),
                             self.ctx.cache.as_deref(),
                             now,
                             false,
+                            SUBSCRIPTION_STATUS_RUN_BUDGET,
+                            &ctx.deadline,
                         )
                         .await
                         .map_err(job_err)?;
+                    let done = run.subscriptions_read.saturating_sub(run.failed);
+                    ctx.report
+                        .partial("subscriptions", run.failed, done, run.first_error);
+                    let count = run.statuses_written;
                     (
                         count,
                         format!("reconciled {count} subscription/trial status(es)"),
@@ -840,7 +859,8 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             | "EnterpriseLicense:ReportUserCount"
             | "EnterpriseLicense:SendCustomerLicenseEmails"
             | "EnterpriseLicense:SendLicenseNotificationEmails" => {
-                self.execute_license_job(spec, &license_store, now).await?
+                self.execute_license_job(spec, ctx, &license_store, now)
+                    .await?
             }
             "EnterpriseMarketplace:ReportUsage"
             | "Marketplace:ReportUsage"
@@ -990,7 +1010,7 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: true,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 600000,
         allow_overlap: false,
         is_enterprise: true,
     },
@@ -1094,7 +1114,7 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 1800000,
         allow_overlap: false,
         is_enterprise: true,
     },

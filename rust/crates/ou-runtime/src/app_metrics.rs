@@ -2319,8 +2319,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ee_access_and_otlp_log_queue_helpers_record_exact_attributes() {
+    #[tokio::test(start_paused = true)]
+    async fn ee_access_and_otlp_log_queue_helpers_record_exact_attributes() {
         access::count_license_sync(access::LicenseSyncOutcome::Success);
         access::count_license_sync(access::LicenseSyncOutcome::DowngradeRefused);
         access::count_license_sync(access::LicenseSyncOutcome::Empty);
@@ -2377,6 +2377,14 @@ mod tests {
             access::BILLING_METERED_REPORT_PASS_PROJECTS_LEFT.read_now(),
             vec![(7.0, Vec::new())]
         );
+        // The next run, an hour later, may be another server's: its count is the one that holds.
+        for (minutes, left) in [(65, vec![(7.0, Vec::new())]), (10, Vec::new())] {
+            tokio::time::advance(std::time::Duration::from_secs(minutes * 60)).await;
+            assert_eq!(
+                access::BILLING_METERED_REPORT_PASS_PROJECTS_LEFT.read_now(),
+                left
+            );
+        }
 
         access::count_marketplace_usage_report(
             "AWS",

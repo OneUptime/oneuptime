@@ -62,6 +62,11 @@ pub const REFRESH_SUBSCRIPTION_LOCK_NAMESPACE: &str =
 /// Valkey key for the daily subscription-status reconciliation cursor.
 pub const SUBSCRIPTION_STATUS_PASS_KEY: &str = "billing-subscription-status-pass-v1";
 
+/// How long a run of the subscription-status pass starts pages for
+/// (`SUBSCRIPTION_STATUS_RUN_BUDGET_MS`). The job's time limit is five minutes more, for the page
+/// in flight to finish.
+pub const SUBSCRIPTION_STATUS_RUN_BUDGET: Duration = Duration::from_secs(25 * 60);
+
 /// Valkey key for the daily metered-usage report pass cursor.
 pub const METERED_REPORT_PASS_KEY: &str = "billing-metered-report-pass-v1";
 

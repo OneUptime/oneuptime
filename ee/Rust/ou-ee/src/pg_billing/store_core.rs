@@ -5,7 +5,7 @@ use super::store_metered::{build_initial_metered_plans, row_to_project_billing};
 use super::*;
 use crate::billing::{
     BillingError, BillingProvider, BillingSettings, ChangePlanRequest, Invoice, PaymentMethod,
-    StripeWebhookEvent, SubscriptionPlans, SubscriptionStatus,
+    StripeWebhookEvent, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusEntry,
 };
 use crate::plan_change_notices::SubscriptionNotices;
 use chrono::{DateTime, Utc};
@@ -190,6 +190,20 @@ impl ReadOnce {
             .insert(customer_id.to_string(), has_unpaid);
         Ok(has_unpaid)
     }
+
+    /// The status `sub` is kept with while the payment provider says it is `status`.
+    async fn status_to_keep(
+        &mut self,
+        sub: &MatchedProjectSubscription,
+        status: SubscriptionStatus,
+        provider: &dyn BillingProvider,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        let has_unpaid = !status.is_active()
+            && self
+                .has_unpaid_invoices(sub.customer_id.as_deref(), provider)
+                .await?;
+        Ok(status_to_store(status, has_unpaid))
+    }
 }
 
 /// Summary of one [`PgBillingStore::sync_from_webhook_event`] run.
@@ -228,6 +242,19 @@ pub struct SubscriptionStatusPassState {
     pub subscriptions_read: u64,
     /// Total statuses written across runs of this pass.
     pub statuses_written: u64,
+}
+
+/// How a run of `PaymentProvider:CheckSubscriptionStatus` went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubscriptionStatusRun {
+    /// The subscriptions it read.
+    pub subscriptions_read: u64,
+    /// The statuses it brought up to date.
+    pub statuses_written: u64,
+    /// The statuses it could not read or write, left for the next pass; the log names each.
+    pub failed: u64,
+    /// What the first of them failed with.
+    pub first_error: Option<String>,
 }
 
 /// Persisted cursor state for `MeteredPlan:ReportTelemetryMeteredPlan` in Valkey.
@@ -1431,16 +1458,47 @@ impl PgBillingStore {
                 Ok(false) => {}
                 Err(err) => {
                     result.failed += 1;
-                    log_billing_error(&format!(
-                        "Could not bring the status of project {}'s {} subscription {} up to date: {err}",
-                        sub.project_id,
-                        sub.kind.as_str(),
-                        sub.subscription_id
-                    ));
+                    log_sync_failure(sub, &err);
                 }
             }
         }
         result
+    }
+
+    /// Brings the projects that name one of the subscriptions of a page up to date
+    /// (`reconcileSubscriptionStatusPage`). The status the page lists says which may have changed,
+    /// and each of those is read again before it is written: the webhook may have brought a newer
+    /// one since. One that cannot be read or written is logged and counted, and the others are
+    /// brought up to date all the same.
+    pub(super) async fn sync_listed_subscriptions(
+        &self,
+        listed: &[SubscriptionStatusEntry],
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+        run: &mut SubscriptionStatusRun,
+    ) -> Result<(), sqlx::Error> {
+        let mut read = ReadOnce::default();
+        for entry in listed {
+            for sub in self.find_project_subscriptions_by_sub_id(&entry.id).await? {
+                let kept = read
+                    .status_to_keep(&sub, entry.status.clone(), provider)
+                    .await;
+                let synced = match kept {
+                    Ok(kept) if sub.stored_status.as_deref() == Some(kept.as_str()) => continue,
+                    Ok(_) => self.sync_subscription(&sub, &mut read, provider, now).await,
+                    Err(err) => Err(err),
+                };
+                match synced {
+                    Ok(written) => run.statuses_written += u64::from(written),
+                    Err(err) => {
+                        log_sync_failure(&sub, &err);
+                        run.failed += 1;
+                        run.first_error.get_or_insert_with(|| err.to_string());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether `sub`'s kept status was another than the payment provider's, and was written.
@@ -1452,11 +1510,7 @@ impl PgBillingStore {
         now: DateTime<Utc>,
     ) -> Result<bool, BillingError> {
         let status = read.status_of(&sub.subscription_id, provider).await?;
-        let has_unpaid = !is_subscription_status_active(status.as_str())
-            && read
-                .has_unpaid_invoices(sub.customer_id.as_deref(), provider)
-                .await?;
-        let target = status_to_store(status, has_unpaid);
+        let target = read.status_to_keep(sub, status, provider).await?;
         if sub.stored_status.as_deref() == Some(target.as_str()) {
             return Ok(false);
         }
@@ -1507,4 +1561,13 @@ impl PgBillingStore {
         };
         Ok(self.sync_matched_subscriptions(&subs, provider, now).await)
     }
+}
+
+fn log_sync_failure(sub: &MatchedProjectSubscription, err: &BillingError) {
+    log_billing_error(&format!(
+        "Could not bring the status of project {}'s {} subscription {} up to date: {err}",
+        sub.project_id,
+        sub.kind.as_str(),
+        sub.subscription_id
+    ));
 }

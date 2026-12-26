@@ -73,7 +73,7 @@ use ou_ee::billing::{
     NotificationRechargeRequest, PaygVerdict, PgBillingApiState, PgBillingStore,
     PgMeteredPaymentCheck, PgNotificationRechargeService, PgPayAsYouGoService,
     StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, METERED_REPORT_PASS_KEY,
-    SUBSCRIPTION_STATUS_PASS_KEY,
+    SUBSCRIPTION_STATUS_PASS_KEY, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, BillingInvoiceHooks,
@@ -4048,12 +4048,27 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     // Multi-page check_subscription_statuses_with_pass (cache=None + start_pass_when_done=true + provider error):
     assert!(
         store
-            .check_subscription_statuses_with_pass(Some(&s2_prov), None, now, true)
+            .check_subscription_statuses_with_pass(
+                Some(&s2_prov),
+                None,
+                now,
+                true,
+                SUBSCRIPTION_STATUS_RUN_BUDGET,
+                &JobDeadline::none()
+            )
             .await?
+            .statuses_written
             >= 1
     );
     assert!(store
-        .check_subscription_statuses_with_pass(Some(&err_prov), None, now, true)
+        .check_subscription_statuses_with_pass(
+            Some(&err_prov),
+            None,
+            now,
+            true,
+            SUBSCRIPTION_STATUS_RUN_BUDGET,
+            &JobDeadline::none()
+        )
         .await
         .is_err());
 
@@ -5021,6 +5036,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             Some(local_cache.as_ref()),
             now,
             false,
+            SUBSCRIPTION_STATUS_RUN_BUDGET,
+            &JobDeadline::none(),
         )
         .await?;
     // Same day, start_pass_when_done=false -> immediate return:
@@ -5030,9 +5047,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
                 Some(&cas_prov),
                 Some(local_cache.as_ref()),
                 now,
-                false
+                false,
+                SUBSCRIPTION_STATUS_RUN_BUDGET,
+                &JobDeadline::none()
             )
-            .await?,
+            .await?
+            .statuses_written,
         0
     );
     // Same day, start_pass_when_done=true -> restarts fresh pass:
@@ -5042,6 +5062,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             Some(local_cache.as_ref()),
             now,
             true,
+            SUBSCRIPTION_STATUS_RUN_BUDGET,
+            &JobDeadline::none(),
         )
         .await?;
 

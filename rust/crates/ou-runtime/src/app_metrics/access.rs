@@ -266,19 +266,20 @@ pub fn record_billing_metered_report_pass_finished(duration_seconds: f64) {
     }
 }
 
-/// How long the last `projects_left` measurement stays reported (`PROJECTS_LEFT_REPORTED_FOR_MS`, 2h).
-const METERED_PROJECTS_LEFT_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+/// How long a run's `projects_left` stays this server's to report: a little over the hour between
+/// runs, as the next run may be another server's (`PROJECTS_LEFT_REPORTED_FOR_MS`).
+const METERED_PROJECTS_LEFT_TTL: std::time::Duration = std::time::Duration::from_secs(70 * 60);
 
 /// Records how many projects remain in the current metered usage report pass on this server
-/// (`oneuptime.billing.metered_report.pass.projects_left`), staying observable for up to two
-/// hours after the last run (matching `MeteredReportPass.ts`).
+/// (`oneuptime.billing.metered_report.pass.projects_left`), reported until a little after the next
+/// run.
 pub fn set_billing_metered_report_pass_projects_left(count: u64) {
     static LAST_PROJECTS_LEFT: std::sync::OnceLock<
-        parking_lot::Mutex<Option<(u64, std::time::Instant)>>,
+        parking_lot::Mutex<Option<(u64, tokio::time::Instant)>>,
     > = std::sync::OnceLock::new();
     static REGISTERED: std::sync::Once = std::sync::Once::new();
     let state = LAST_PROJECTS_LEFT.get_or_init(|| parking_lot::Mutex::new(None));
-    *state.lock() = Some((count, std::time::Instant::now()));
+    *state.lock() = Some((count, tokio::time::Instant::now()));
     REGISTERED.call_once(|| {
         BILLING_METERED_REPORT_PASS_PROJECTS_LEFT.observe(move || {
             let Some((left, measured_at)) = *state.lock() else {
