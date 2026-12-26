@@ -144,7 +144,7 @@ impl Evaluator {
                     }
                 }
                 JsValue::RegExp(re) => Ok(match prop {
-                    "source" => JsValue::string(re.source.clone()),
+                    "source" => JsValue::String(re.source.clone()),
                     "flags" => JsValue::string(re.flags.clone()),
                     "global" => JsValue::Bool(re.global),
                     "ignoreCase" => JsValue::Bool(re.ignore_case),
@@ -725,7 +725,7 @@ pub(super) fn eval_instanceof(left: &JsValue, right: &JsValue) -> Result<bool, S
     })
 }
 
-pub(super) fn match_to_js_array(m: RegExpMatch, input: &str) -> JsValue {
+pub(super) fn match_to_js_array(m: RegExpMatch, input: JsValue) -> JsValue {
     let items: Vec<JsValue> = m
         .groups
         .into_iter()
@@ -736,7 +736,7 @@ pub(super) fn match_to_js_array(m: RegExpMatch, input: &str) -> JsValue {
         .collect();
     let mut extra = BTreeMap::new();
     extra.insert("index".to_string(), JsValue::Number(m.utf16_index as f64));
-    extra.insert("input".to_string(), JsValue::string(input.to_string()));
+    extra.insert("input".to_string(), input);
     extra.insert(
         "groups".to_string(),
         match m.named_groups {

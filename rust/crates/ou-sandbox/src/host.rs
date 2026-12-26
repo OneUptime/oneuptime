@@ -4,6 +4,7 @@
 use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
+use crate::js::regexp::HeldExpressions;
 use crate::js::DEADLINE_GRACE_MS;
 use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
@@ -389,6 +390,8 @@ pub struct HostRuntime {
     pub metrics: Mutex<Vec<CapturedMetric>>,
     /// Memory accounting tracker.
     pub memory: Arc<MemoryTracker>,
+    /// The regular expressions the script holds, which count towards its memory.
+    pub expressions: HeldExpressions,
     /// Instruction fuel tracker.
     pub fuel: Arc<FuelTracker>,
     /// HTTP budget tracker (`10 MiB` req/resp, `256 KiB` cfg, `16 KiB` URL, `100` concurrent).
@@ -425,6 +428,7 @@ impl HostRuntime {
             logs: Mutex::new(LogBuffer::default()),
             metrics: Mutex::new(Vec::new()),
             memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
+            expressions: HeldExpressions::default(),
             fuel: Arc::new(FuelTracker::new(fuel_limit)),
             http_budget: Arc::new(HttpBudgetTracker::default()),
             http_bridge: http_bridge
