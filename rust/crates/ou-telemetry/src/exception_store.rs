@@ -544,7 +544,8 @@ pub async fn resolve_group_fingerprints_in_pg(
 ///   exists for the occurrences after it at once - those of this batch, and those this process
 ///   reads next;
 /// - one found under a fingerprint that hashes what a scrub rule hid is moved to the private
-///   fingerprint of the same text, and the occurrence goes there;
+///   fingerprint of the same text, one found by the frames of a single run of a Java program to
+///   the fingerprint of every run, and the occurrence goes there;
 /// - a pair a scrub rule split before #10434 is recorded (`splitFromTelemetryExceptionId`);
 /// - a duplicate a failed lookup made before #11027 - found under the occurrence's v1, made
 ///   after an exception under a fingerprint it tries later - is merged back into that one, once.
@@ -695,9 +696,16 @@ pub async fn resolve_groups(
             continue;
         }
 
-        // Moved now, when this unkeyed fingerprint hashes what a scrub rule hid.
+        // Moved now, when this fingerprint hashes what a scrub rule hid, or the frames of one run
+        // of a Java program. Another exception may have the place already.
         if let Some(target_keyed) = candidate.fingerprints.rekeys.get(&found) {
-            if *target_keyed != found && Uuid::parse_str(&candidate.primary_entity_id).is_ok() {
+            let is_taken = known
+                .get(&known_key(&candidate.project_id, target_keyed))
+                .is_some_and(|group| group.exists);
+            if !is_taken
+                && *target_keyed != found
+                && Uuid::parse_str(&candidate.primary_entity_id).is_ok()
+            {
                 let rekey_cache_key = (
                     candidate.project_id.clone(),
                     candidate.primary_entity_id.clone(),
