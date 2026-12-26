@@ -88,6 +88,8 @@ const SAID: Record<string, string> = {
     "Nothing was sent: You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard.",
   "push, turned off":
     "Nothing was sent: Push notifications are turned off under Settings > Push Notifications.",
+  "push, no keys for a browser":
+    "Nothing was sent: Your browsers cannot get a push from this server: it has no VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or register a phone with the OneUptime On-Call app.",
   "push, accepted":
     "The test push was accepted for Pixel 9, Unknown Device. If it does not show, look at the notification settings of that phone or browser.",
   "push, accepted by some":
@@ -230,7 +232,11 @@ describe("what the Rust server answers a test send", () => {
   });
 
   test("why a test push did not go out is said in the reader's language", () => {
-    for (const name of ["push, not set up", "push, turned off"]) {
+    for (const name of [
+      "push, not set up",
+      "push, turned off",
+      "push, no keys for a browser",
+    ]) {
       expect(isServerTestSendReasonKey(read(name).message!)).toBe(true);
     }
   });

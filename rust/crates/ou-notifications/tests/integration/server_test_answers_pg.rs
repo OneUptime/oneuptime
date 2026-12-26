@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::Router;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::ServerEmailEnvironmentReading;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::ExpoPushClient;
+use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::server_test_sends::SmsDeliveryWait;
@@ -144,7 +146,7 @@ async fn each_test_send_answers_how_it_went_in_words_the_dashboard_knows() -> Te
         ..NotificationRouterState::default()
     }
     .with_auth_resolver(admin.resolver.clone())
-    .with_pg_stores(pool.clone(), service, None);
+    .with_pg_stores(pool.clone(), Arc::clone(&service), None);
     let mut buttons = Buttons {
         app: router(state),
         admin,
@@ -239,6 +241,23 @@ async fn each_test_send_answers_how_it_went_in_words_the_dashboard_knows() -> Te
         .execute(&pool)
         .await?;
     buttons.press("push", "", "turned off").await?;
+
+    // A browser alone, on a server with one half of a pair of keys.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = FALSE"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "UserPush" SET "deviceType" = 'web', "deviceToken" = '{}'"#)
+        .execute(&pool)
+        .await?;
+    let env = EnvSource::from_pairs([("VAPID_PUBLIC_KEY", "half a pair")]);
+    let state = NotificationRouterState {
+        data_store: Some(Arc::new(
+            PgNotificationDataStore::new(pool.clone(), service).with_env(env),
+        )),
+        ..NotificationRouterState::default()
+    };
+    buttons.app = router(state.with_auth_resolver(buttons.admin.resolver.clone()));
+    buttons.press("push", "", "no keys for a browser").await?;
 
     let answers = Value::Object(buttons.answers);
     let path = concat!(

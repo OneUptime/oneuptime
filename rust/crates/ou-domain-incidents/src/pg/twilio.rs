@@ -151,11 +151,6 @@ impl fmt::Debug for ServerTwilioEnvironment {
 }
 
 impl ServerTwilioEnvironment {
-    /// The variables of this process.
-    pub fn from_process() -> Self {
-        Self::from_vars(std::env::vars())
-    }
-
     /// The `GLOBAL_TWILIO_` variables of `vars`.
     pub fn from_vars<K: Into<String>, V: Into<String>>(
         vars: impl IntoIterator<Item = (K, V)>,
@@ -477,7 +472,6 @@ mod tests {
             ServerTwilioEnvironment::from_vars([("GLOBAL_TWILIO_AUTH_TOKEN", "x"), ("HOME", "/")]);
         assert!(unset.account().is_none());
         assert!(format!("{unset:?}").contains("is_set: false"));
-        assert!(!format!("{:?}", ServerTwilioEnvironment::from_process()).is_empty());
         Ok(())
     }
 

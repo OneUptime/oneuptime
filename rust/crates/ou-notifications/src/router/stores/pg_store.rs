@@ -12,6 +12,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::email_log::clip_text;
+use crate::messaging_push::MessagingError;
 use crate::notification_records::{
     record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
 };
@@ -1065,12 +1066,8 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
-        if let Some(env) = &self.env {
-            return ServerTelephonyConfig::read_through(&self.service, env).await;
-        }
-        let env = EnvSource::from_process_env()
-            .map_err(|error| DbError::Database(format!("Could not read the settings: {error}")))?;
-        ServerTelephonyConfig::read_through(&self.service, &env).await
+        let settings = self.settings()?;
+        ServerTelephonyConfig::read_through(&self.service, &settings).await
     }
 
     async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {
@@ -1379,12 +1376,17 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, DbError> {
+        let settings = self.settings()?;
         load_or_create_vapid_keys_via_service(
             &self.service,
-            std::env::var("VAPID_PUBLIC_KEY").ok().as_deref(),
-            std::env::var("VAPID_PRIVATE_KEY").ok().as_deref(),
+            settings.get("VAPID_PUBLIC_KEY"),
+            settings.get("VAPID_PRIVATE_KEY"),
         )
         .await
-        .map_err(|e| DbError::Database(e.to_string()))
+        .map_err(|error| match error {
+            // What is there is no pair of keys.
+            MessagingError::Validation(why) | MessagingError::Crypto(why) => DbError::BadData(why),
+            error => DbError::Database(error.to_string()),
+        })
     }
 }
