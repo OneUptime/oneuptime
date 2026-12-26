@@ -82,15 +82,20 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<Str
     }
 }
 
-fn equality_labels(stream: &SelectorTest) -> LabelMap {
-    let mut out = LabelMap::new();
-    for m in &stream.matchers {
-        if m.op == MatchOp::Eq {
-            out.entry(m.label.clone())
-                .or_insert_with(|| m.value.clone());
+/// The labels of what `absent_over_time` answers: those that its selector gives a value and has no
+/// other matcher for, wherever that stands (Loki's `AbsentLabels`).
+fn labels_of_an_absence(stream: &SelectorTest) -> LabelMap {
+    let mut labels = LabelMap::new();
+    let mut with_more = BTreeSet::new();
+    for matcher in &stream.matchers {
+        if matcher.op != MatchOp::Eq || labels.contains_key(&matcher.label) {
+            with_more.insert(&matcher.label);
+        } else if !matcher.value.is_empty() {
+            labels.insert(matcher.label.clone(), matcher.value.clone());
         }
     }
-    out
+    labels.retain(|label, _| !with_more.contains(label));
+    labels
 }
 
 fn apply_drop_keep(stages: &[RichLogStage], labels: &mut LabelMap) {
@@ -235,7 +240,7 @@ fn answer_range(
         return Ok(Vec::new());
     }
     Ok(vec![RawSeries {
-        labels: equality_labels(&range.selector.stream),
+        labels: labels_of_an_absence(&range.selector.stream),
         samples,
         stale_timestamps_ms: Vec::new(),
     }])

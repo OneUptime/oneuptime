@@ -289,6 +289,35 @@ async fn a_point_counts_its_window_exactly() -> TestResult {
     Ok(())
 }
 
+/// What `absent_over_time` answers has the labels that its selector gives a value and has no other
+/// matcher for, as Loki's answer (#19972).
+#[tokio::test]
+async fn an_absence_has_the_labels_its_selector_gives_one_value() -> TestResult {
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let router = router(&clickhouse);
+    let web = json!({ "app": "web" });
+    for (selector, labels) in [
+        (r#"app="web""#, &web),
+        (
+            r#"app="web", env="prod""#,
+            &json!({ "app": "web", "env": "prod" }),
+        ),
+        (r#"app="web", env=~"prod|test""#, &web),
+        (r#"app="web", env="""#, &web),
+        (r#"app="web", env="prod", env!="test""#, &web),
+        (r#"app="web", env!="test", env="prod""#, &web),
+        (r#"app="web", env="prod", env="test""#, &web),
+        (r#"app="web", app=~"w.+""#, &json!({})),
+    ] {
+        let query = format!("absent_over_time({{{selector}}}[1h])");
+        let (status, answer) = ask(&router, &query, at(OPENED_MS)).await?;
+        assert_eq!(status, StatusCode::OK, "{query}: {answer}");
+        let answer: Value = serde_json::from_str(&answer)?;
+        assert_eq!(&answer["data"]["result"][0]["metric"], labels, "{query}");
+    }
+    Ok(())
+}
+
 /// An aggregation works over the series of the labels it reads, not over the levels of the logs:
 /// 240 logs an hour of `web`, 180 of them errors, are 240 whichever way they are taken together.
 #[tokio::test]
