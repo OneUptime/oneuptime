@@ -16,7 +16,8 @@
 //! - Either side's indicators are each identity resolved to its latest version, active at the
 //!   window's end, collapsed to one row a value (the most confident).
 //! - Detection Findings (class 2004) are never matched: threat intel matches raw telemetry, and so
-//!   its own findings never match again.
+//!   its own findings never match again. Nor are the events of **Send a test attack**, which are
+//!   the test's alone.
 //!
 //! A value both joins find - a range whose text an event also named - is one group.
 
@@ -40,6 +41,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
+use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
@@ -209,7 +211,7 @@ pub(super) fn arrived_in((after, until): (DateTime<Utc>, DateTime<Utc>)) -> Dete
     run_arrival(&range, happened_after, happened_before)
 }
 
-/// The window's events, findings left out.
+/// The window's events, findings and a test attack's left out.
 fn push_window(
     statement: &mut Statement,
     project_id: Uuid,
@@ -225,7 +227,9 @@ fn push_window(
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
     statement.push_sql(" AND ");
     statement.append(&arrival.is_candidate());
-    statement.push_sql(&format!(" AND e.classUid != {DETECTION_FINDING_CLASS_UID}"));
+    statement.push_sql(&format!(
+        " AND e.classUid != {DETECTION_FINDING_CLASS_UID} AND e.productName != '{SETUP_TEST_PRODUCT_NAME}'"
+    ));
 }
 
 /// `findWindowObservables`: what the events of the window name, as the joins read it - findings

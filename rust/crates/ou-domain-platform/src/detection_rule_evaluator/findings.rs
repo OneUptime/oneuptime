@@ -5,9 +5,7 @@ use crate::detection_reads::{
     detection_read_settings, read_date, read_number, read_rows, read_text, read_texts,
     read_written_findings, DetectionMatchGroup as MatchGroup,
 };
-use crate::detection_rule_exceptions::{
-    and_restrictions, exceptions_filter, DetectionRuleException,
-};
+use crate::detection_rule_exceptions::{and_restrictions, events_to_judge, DetectionRuleException};
 use crate::security_case_ingest::{
     record_detections_of_run, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
@@ -507,7 +505,8 @@ pub(super) async fn judge(
         range,
         judged_until,
     } = req;
-    let filter = exceptions_filter(exceptions);
+    // The events of a test attack are the test's alone, and it skips none of them.
+    let filter = (!read.is_setup_test).then(|| events_to_judge(exceptions));
     let (matched, read_notice) = match definition.correlation() {
         Some(correlation) => {
             find_correlation_matches(context, rule, &correlation, read, filter.as_ref()).await?
