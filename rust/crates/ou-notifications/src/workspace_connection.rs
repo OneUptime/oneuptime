@@ -4,7 +4,8 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::{extract_uuid, find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_db_pg::{extract_uuid, find_table, DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -108,6 +109,62 @@ impl ProjectAuth {
     }
 }
 
+/// The most connections of a project that are read at once: it has one to each workspace.
+const MAX_CONNECTIONS: u32 = 50;
+
+/// What is read of a connection.
+fn columns() -> Map<String, Value> {
+    [
+        "_id",
+        "authToken",
+        "authTokenExpiresAt",
+        "workspaceProjectId",
+        "miscData",
+        "workspaceType",
+        "brokenSince",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), Value::Bool(true)))
+    .collect()
+}
+
+/// The newest first.
+fn newest_first() -> Map<String, Value> {
+    Map::from_iter([("createdAt".to_string(), json!("DESC"))])
+}
+
+/// The project's connections, read at once, each token decrypted by `service`: the newest one to
+/// each workspace, in the order of [`WorkspaceType::ALL`].
+pub(crate) async fn read_project_auths(
+    service: &PgService,
+    project_id: &str,
+) -> Result<Vec<(WorkspaceType, ProjectAuth)>, DbError> {
+    let Some(table) = find_table("WorkspaceProjectAuthToken") else {
+        return Ok(Vec::new());
+    };
+    let found = service
+        .find_by(
+            table,
+            Map::from_iter([("projectId".to_string(), json!(project_id))]),
+            Some(&columns()),
+            Some(&newest_first()),
+            0,
+            MAX_CONNECTIONS,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(WorkspaceType::ALL
+        .into_iter()
+        .filter_map(|workspace| {
+            let newest = found.rows.iter().find(|row| {
+                row.get("workspaceType").and_then(Value::as_str) == Some(workspace.as_str())
+            })?;
+            Some((workspace, auth_of(newest)))
+        })
+        .collect())
+}
+
 /// The project's connection to `workspace_type`, its token decrypted by `service` - the
 /// newest; none when there is none.
 pub async fn read_project_auth(
@@ -121,48 +178,36 @@ pub async fn read_project_auth(
     let mut query = Map::new();
     query.insert("projectId".into(), json!(project_id));
     query.insert("workspaceType".into(), json!(workspace_type));
-    let select: Map<String, Value> = [
-        "_id",
-        "authToken",
-        "authTokenExpiresAt",
-        "workspaceProjectId",
-        "miscData",
-        "workspaceType",
-        "brokenSince",
-    ]
-    .into_iter()
-    .map(|column| (column.to_string(), Value::Bool(true)))
-    .collect();
-    let mut sort = Map::new();
-    sort.insert("createdAt".into(), json!("DESC"));
     let found = service
         .find_by(
             table,
             query,
-            Some(&select),
-            Some(&sort),
+            Some(&columns()),
+            Some(&newest_first()),
             0,
             1,
             &InteractionProps::root(),
             false,
         )
         .await?;
-    Ok(found.rows.into_iter().next().map(|row| {
-        let text = |key: &str| {
-            row.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        ProjectAuth {
-            id: row.get("_id").and_then(|id| extract_uuid(id).ok()),
-            is_broken: row.get("brokenSince").is_some_and(|since| !since.is_null()),
-            workspace_project_id: text("workspaceProjectId"),
-            auth_token: text("authToken"),
-            auth_token_expires_at: read_date(row.get("authTokenExpiresAt")),
-            misc_data: row.get("miscData").cloned().unwrap_or(Value::Null),
-        }
-    }))
+    Ok(found.rows.first().map(auth_of))
+}
+
+fn auth_of(row: &PgRow) -> ProjectAuth {
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    ProjectAuth {
+        id: row.get("_id").and_then(|id| extract_uuid(id).ok()),
+        is_broken: row.get("brokenSince").is_some_and(|since| !since.is_null()),
+        workspace_project_id: text("workspaceProjectId"),
+        auth_token: text("authToken"),
+        auth_token_expires_at: read_date(row.get("authTokenExpiresAt")),
+        misc_data: row.get("miscData").cloned().unwrap_or(Value::Null),
+    }
 }
 
 /// A date column as a row read through the service gives it: an ISO text,

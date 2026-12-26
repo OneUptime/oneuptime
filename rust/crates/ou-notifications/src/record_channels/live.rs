@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use ou_config::each_once;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
+use ou_runtime::again::until_it_works;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
@@ -16,7 +17,7 @@ use uuid::Uuid;
 use super::card::{self, CardState};
 use super::card_lines;
 use super::notification_text::notification_text;
-use super::reads::Connection;
+use super::reads::{Connection, Unread, RECORD};
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, MessagePlace, PostBlock, PostButton, PostedThread};
 
@@ -371,6 +372,30 @@ fn coverage(kept: &[Kept], facts: &[String]) -> Coverage {
 }
 
 impl RecordChannels {
+    /// Where a record's Created card was posted already.
+    pub(crate) async fn where_announced(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<Vec<(WorkspaceType, String)>, sqlx::Error> {
+        let (Some(key), Ok(project_id)) = (
+            announcement_key(record),
+            Uuid::try_parse(&record.project_id),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let kept = find(&self.pool, project_id, &key, None).await?;
+        // The first message of a thread is kept there too, without what a card says.
+        let is_card = |kept: &Kept| {
+            let data = &kept.data;
+            data.get("leadBlocks").is_some() || data.get("createdCardFacts").is_some()
+        };
+        Ok(kept
+            .into_iter()
+            .filter(is_card)
+            .map(|card| (card.workspace_type, card.channel_id))
+            .collect())
+    }
+
     /// Where a record's card says what a message would only say again.
     pub(crate) async fn where_shown(
         &self,
@@ -560,21 +585,22 @@ impl RecordChannels {
             if message_id.is_empty() {
                 continue;
             }
-            let kept = insert(
-                &self.pool,
-                NewKept {
-                    project_id,
-                    key,
-                    workspace_type: post.workspace_type,
-                    is_chat: post.chat_ids.contains(&message.channel_id),
-                    channel_id: &message.channel_id,
-                    channel_name: &message.channel_name,
-                    team_id: post.team_id.or(message.team_id.as_deref()),
-                    message_id,
-                    content_hash: &hash,
-                    data: &data,
-                },
-            );
+            let kept = NewKept {
+                project_id,
+                key,
+                workspace_type: post.workspace_type,
+                is_chat: post.chat_ids.contains(&message.channel_id),
+                channel_id: &message.channel_id,
+                channel_name: &message.channel_name,
+                team_id: post.team_id.or(message.team_id.as_deref()),
+                message_id,
+                content_hash: &hash,
+                data: &data,
+            };
+            // A record's Created card is posted only where none is kept.
+            let kept = until_it_works("keeping a message posted in a chat", || {
+                insert(&self.pool, kept)
+            });
             if let Err(error) = kept.await {
                 tracing::error!(
                     %project_id,
@@ -693,16 +719,14 @@ impl RecordChannels {
 
     /// Draws a record's Created cards again, as the record is now: the state it is in, who is on
     /// it, and its buttons. Cards from before a server kept what they say keep theirs.
-    pub(crate) async fn refresh_card(&self, record: &WorkspaceRecord) -> Result<(), sqlx::Error> {
+    pub(crate) async fn refresh_card(&self, record: &WorkspaceRecord) -> Result<(), Unread> {
         let (Some(key), Ok(project_id)) = (
             announcement_key(record),
             Uuid::try_parse(&record.project_id),
         ) else {
             return Ok(());
         };
-        let Some(_lock) = self.lock(&key).await else {
-            return Ok(());
-        };
+        let _lock = self.lock_or_again(&key).await?;
         let kept: Vec<Kept> = find(&self.pool, project_id, &key, None)
             .await?
             .into_iter()
@@ -711,12 +735,13 @@ impl RecordChannels {
         if kept.is_empty() {
             return Ok(());
         }
-        let Some(state) = card::read_state(&self.pool, record).await? else {
+        let state = card::read_state(&self.pool, record).await;
+        let Some(state) = state.map_err(Unread::of(RECORD))? else {
             return Ok(());
         };
         let lines =
             card_lines::read(&self.pool, &self.service, &self.public_base_url, record).await;
-        let connections = self.connections(&record.project_id).await;
+        let connections = self.connections(&record.project_id).await?;
         for card in &kept {
             let Some(connection) = connections
                 .iter()

@@ -182,8 +182,11 @@ impl RunMessageRefresher {
                     tracing::warn!(
                         %run_id,
                         %error,
-                        "the chat message of an on-call run could not be brought up to date"
+                        "the chat message of an on-call run could not be brought up to date: a job does it"
                     );
+                    if let Some(messaging) = &config.messaging {
+                        messaging.draw_on_call_run_later(&run_id.to_string()).await;
+                    }
                 }
                 let mut being_drawn = BEING_DRAWN.lock();
                 next = being_drawn.get_mut(&run_id).and_then(Option::take);

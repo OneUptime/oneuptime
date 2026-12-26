@@ -13,6 +13,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_runtime::again::until_it_works;
 use uuid::Uuid;
 
 use super::channel_name::{channel_name, name_key, ChannelNameParts, MAX_NAME_ATTEMPTS};
@@ -209,7 +210,10 @@ impl RecordChannels {
         }
         let all: Vec<WorkspaceRecordChannel> =
             held.iter().chain(channels.iter()).cloned().collect();
-        if let Err(error) = store_channels(&self.pool, record, &all).await {
+        let kept = until_it_works("keeping a record's new channels on it", || {
+            store_channels(&self.pool, record, &all)
+        });
+        if let Err(error) = kept.await {
             // Its people are still invited to the channels just opened.
             tracing::error!(
                 record_id = %record.id,
@@ -311,14 +315,14 @@ impl RecordChannels {
     /// up already is left as it is: what its channels lack is opened with its next message.
     pub(crate) async fn open(
         &self,
-        record: &WorkspaceRecord,
+        reads: &Reads,
         name: &WorkspaceChannelNameSource,
         is_private: bool,
     ) -> WorkspaceChannelsCreated {
-        let reads = match self.read(record).await {
-            Some(reads) if reads.facts.held_channels().is_none() => reads,
-            _ => return WorkspaceChannelsCreated::default(),
-        };
+        let record = &reads.record;
+        if !record.event_type.has_record_channels() || reads.facts.held_channels().is_some() {
+            return WorkspaceChannelsCreated::default();
+        }
         let parts = ChannelNameParts::of(record.event_type, name);
         let mut opened = Opened::default();
         for connection in &reads.connections {
@@ -335,7 +339,7 @@ impl RecordChannels {
                 is_later: false,
             };
             let mut in_workspace = self
-                .open_in(&reads, connection, &rules, opening, &opened.channels)
+                .open_in(reads, connection, &rules, opening, &opened.channels)
                 .await;
             opened.channels.append(&mut in_workspace.channels);
             opened
@@ -343,7 +347,10 @@ impl RecordChannels {
                 .append(&mut in_workspace.members_not_added);
         }
         if opened.channels.is_empty() {
-            if let Err(error) = store_channels(&self.pool, record, &[]).await {
+            let kept = until_it_works("keeping that a record has no channels", || {
+                store_channels(&self.pool, record, &[])
+            });
+            if let Err(error) = kept.await {
                 tracing::error!(
                     record_id = %record.id,
                     error = %error,
@@ -424,7 +431,8 @@ impl RecordChannels {
                 .extend(in_workspace.members_not_added);
         }
         drop(lock);
-        self.note_not_added(record, &opened.members_not_added).await;
+        self.note_not_added(&reads.connections, record, &opened.members_not_added)
+            .await;
         opened.channels
     }
 
