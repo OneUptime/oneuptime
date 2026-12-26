@@ -158,7 +158,7 @@ impl PgPlatformStore {
         self
     }
 
-    /// The optional ClickHouse client used for `SloHistory` reads.
+    /// The optional ClickHouse client, for the reads of an SLO's requests and counts.
     pub fn clickhouse(&self) -> Option<&ClickHouseClient> {
         self.ch_client.as_ref()
     }

@@ -4,7 +4,9 @@
 mod recommended_adds;
 mod recommended_policy;
 mod recommended_rules;
+mod report_reading;
 mod routes;
+mod setup;
 
 pub(crate) use routes::measure_until_now;
 pub use routes::routes;
@@ -107,6 +109,18 @@ pub struct EventSliResult {
     pub total_count: u64,
     /// Unrounded SLI percentage (`None` if `total_count == 0`).
     pub sli_percentage: Option<f64>,
+}
+
+impl EventSliResult {
+    fn of(good: u64, total_count: u64) -> Self {
+        let good_count = good.min(total_count);
+        Self {
+            good_count,
+            total_count,
+            sli_percentage: (total_count > 0)
+                .then_some((good_count as f64 / total_count as f64) * 100.0),
+        }
+    }
 }
 
 /// Signed error budget computation result.
@@ -650,17 +664,7 @@ pub fn compute_event_sli(
         total = total.saturating_add(b.total_count);
     }
 
-    let sli_percentage = if total == 0 {
-        None
-    } else {
-        Some((good as f64 / total as f64) * 100.0)
-    };
-
-    EventSliResult {
-        good_count: good,
-        total_count: total,
-        sli_percentage,
-    }
+    EventSliResult::of(good, total)
 }
 
 /// Validates a Metric SLO configuration (`SloMetricSli`), rejecting `oneuptime.*` metrics.
