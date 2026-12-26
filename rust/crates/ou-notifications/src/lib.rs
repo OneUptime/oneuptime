@@ -4,6 +4,7 @@ pub mod account_mailer;
 pub mod another_try;
 pub mod aws_credential_process;
 pub mod aws_credentials;
+pub mod aws_role_checks;
 pub mod aws_shared_config;
 pub mod aws_sts;
 pub mod blocked_projects;

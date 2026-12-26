@@ -650,8 +650,7 @@ impl CloudReading {
     pub fn of(deps: &ExecutorDeps) -> Self {
         Self {
             deps: deps.clone(),
-            clouds: Clouds::new(Arc::clone(&deps.env))
-                .map(|clouds| clouds.with_cache(Arc::clone(&deps.cache))),
+            clouds: Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache))),
             base_url: server_url(deps, ""),
         }
     }
@@ -880,6 +879,9 @@ pub async fn read_single_cloud_connection_with_audit(
 
     let mut client = LiveCloudConnectionClient::new(pool.clone())
         .with_encryption_secrets(encryption_secret, None);
+    if let Some(Ok(clouds)) = costs.map(|reading| &reading.clouds) {
+        client = client.with_clouds(clouds.clone());
+    }
     if let Some(ov) = probe_override_url {
         client = client.with_probe_override_url(ov);
     }

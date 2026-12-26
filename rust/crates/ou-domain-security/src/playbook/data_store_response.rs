@@ -271,9 +271,7 @@ pub async fn run_data_store_response_step(
             continue;
         }
         match run_data_store_response(
-            &context.deps.pool,
-            &context.deps.service,
-            &context.deps.env,
+            context.deps,
             context.clouds.as_deref(),
             context.run.project_id,
             store.id,

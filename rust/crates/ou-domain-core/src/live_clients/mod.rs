@@ -34,6 +34,8 @@ pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
 pub(super) use uuid::Uuid;
 
+#[cfg(test)]
+mod aws_role_tests;
 mod cloud;
 mod device_management;
 mod device_management_words;

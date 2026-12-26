@@ -691,8 +691,12 @@ impl CoreDomainState {
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
         let identities = identities_of(store.as_ref(), &config, env);
-        let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
-            Ok(clouds) => Some(clouds.with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)),
+        let shared_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        let clouds = match crate::cloud_savings::clouds::Clouds::new(
+            Arc::new(env.clone()),
+            Some(shared_cache),
+        ) {
+            Ok(clouds) => Some(clouds),
             Err(error) => {
                 tracing::error!(
                     "Cloud savings: no client for the clouds could be built, so no change is made in one and the IAM role way of connecting AWS is not offered: {error}"
