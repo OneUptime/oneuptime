@@ -17,6 +17,7 @@ mod lifecycle_and_budget;
 mod offsite;
 mod preflight_checks;
 mod quickstart_doctor;
+mod release_migrations;
 mod restore;
 mod roundtrip;
 mod schedules;

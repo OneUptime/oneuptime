@@ -48,6 +48,7 @@ const { checkBeforePull, pullImages } = require("./PullImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
+const { releaseMigrationsOf, pendingCountOf } = require("./ReleaseMigrations");
 const {
   AIR_GAPPED_COMPOSE_URL,
   SAVE_COMMAND,
@@ -1784,9 +1785,9 @@ const pendingMigrationsOf = (effects) => {
     : null;
 
   return read && read.ok
-    ? PreUpgradeBackup.pendingCountOf(
+    ? pendingCountOf(
         effects.targetMigrations(),
-        PreUpgradeBackup.factsOf(read.output).applied,
+        PreUpgradeBackup.factsOf(read.output),
       )
     : null;
 };
@@ -1854,7 +1855,7 @@ const preUpgradeEffectsOf = (given, context) => {
           : undefined;
       },
       targetMigrations: () => {
-        return PreUpgradeBackup.targetMigrationsOf({
+        return releaseMigrationsOf({
           cwd: context.cwd,
           runGit: context.runGit,
           commit: context.plan.move,

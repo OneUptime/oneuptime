@@ -4,9 +4,10 @@
  * The backup an upgrade takes before its migrations, had taken on Docker
  * Compose by `npm run update` while the release that runs is still up
  * (Scripts/Install/PreUpgradeBackup.js, #12908): how many migrations the
- * release updated to has that the database has not run, the run it queues
- * in PostgreSQL, and what each state of that run means - as Common's
- * judgement of it (Types/Backup/PreUpgradeBackup.ts) has it.
+ * release updated to has that the database has not run
+ * (Scripts/Install/ReleaseMigrations.js, #18706), the run it queues in
+ * PostgreSQL, and what each state of that run means - as Common's judgement
+ * of it (Types/Backup/PreUpgradeBackup.ts) has it.
  *
  * The psql script runs here for real, against a stand-in psql that records
  * what it was given. Nothing here starts Docker or PostgreSQL.
@@ -18,17 +19,23 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const PreUpgradeBackup = require("../../Scripts/Install/PreUpgradeBackup");
 const {
+  NODE_MIGRATIONS_FILES,
+  OWN_MIGRATIONS_FOLDER,
+  nodeMigrationsOf,
+  pendingCountOf,
+  releaseMigrationsOf,
+} = require("../../Scripts/Install/ReleaseMigrations");
+const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+// What npm run update and oneuptime update both answer (#18706).
+const RULES = require("./Fixtures/MigrationsBeforeAnUpdate.json");
 
 const {
   MARK,
   PSQL_SCRIPT,
   READ_FACTS_SQL,
   factsOf,
-  migrationTimestampsOf,
-  pendingCountOf,
-  targetMigrationsOf,
   runSqlWith,
   queueRunSql,
   readRunSql,
@@ -93,37 +100,43 @@ describe("what the host script shares with Common's judgement", () => {
     );
     expect(types).toContain('BeforeUpgrade = "before-upgrade"');
   });
-
-  test("the file it reads a release's migrations from is where this checkout keeps them", () => {
-    expect(
-      fs.existsSync(
-        path.join(ROOT, PreUpgradeBackup.MIGRATIONS_INDEX_FILES[0]),
-      ),
-    ).toBe(true);
-  });
 });
 
 describe("the migrations the release updated to has that the database has not run", () => {
-  test("a release's list is read from typeorm_migrations.tsv, by its 13-digit timestamps", () => {
-    const source = fs.readFileSync(
-      path.join(ROOT, PreUpgradeBackup.MIGRATIONS_INDEX_FILES[0]),
+  test("they are those the server runs: a migration added to release.rs is one the update counts (#18706)", () => {
+    const server = fs.readFileSync(
+      path.join(ROOT, "rust/crates/ou-db-pg/src/release.rs"),
       "utf8",
     );
-    const timestamps = migrationTimestampsOf(source);
-    const listed = source
-      .trim()
-      .split(/\r?\n/)
-      .filter((line) => {
-        return /^\d{13}\t/.test(line.trim());
-      });
+    const registered = Array.from(
+      server.matchAll(/timestamp: ([\d_]+),\s+name: "([^"]+)"/g),
+      (match) => {
+        return match[2];
+      },
+    );
+    const release = releaseMigrationsOf({ cwd: ROOT, commit: null });
 
-    expect(timestamps.length).toBe(listed.length);
-    expect(timestamps.length).toBeGreaterThan(1000);
-    expect(timestamps).toContain(1717678334852);
-    expect(timestamps.every(Number.isInteger)).toBe(true);
+    expect(registered.length).toBe(server.split("SqlMigration {").length - 1);
+    expect(release.own).toEqual(registered);
+    expect(release.own.length).toBeGreaterThan(20);
+
+    // And the releases before 18.8 had these.
+    const listed = fs
+      .readFileSync(path.join(ROOT, NODE_MIGRATIONS_FILES[0]), "utf8")
+      .trim()
+      .split("\n");
+
+    expect(release.node.length).toBe(listed.length);
+    expect(release.node.length).toBeGreaterThan(1000);
+    expect(release.node).toContain(1717678334852);
+    expect(release.node.every(Number.isInteger)).toBe(true);
+    // The last of them are SQL files too, which are not counted twice.
+    expect(
+      fs.readdirSync(path.join(ROOT, OWN_MIGRATIONS_FOLDER)).length,
+    ).toBeGreaterThan(release.own.length);
   });
 
-  test("imports above the list and comments in it are not migrations; a file without the list lists none", () => {
+  test("a release from before 18.8 lists classes: imports above the list and comments in it are none; a file without a list lists nothing", () => {
     const source = [
       'import { AddFoo1700000000000 } from "./1700000000000-AddFoo";',
       "export default [",
@@ -135,26 +148,20 @@ describe("the migrations the release updated to has that the database has not ru
       "];",
     ].join("\n");
 
-    expect(migrationTimestampsOf(source)).toEqual([
-      1700000000000, 1700000000003,
+    expect(nodeMigrationsOf(source)).toEqual([
+      { timestamp: 1700000000000, name: "AddFoo1700000000000" },
+      { timestamp: 1700000000003, name: "AddBar1700000000003" },
     ]);
-    expect(migrationTimestampsOf("export const x = 1;")).toBe(null);
+    expect(nodeMigrationsOf("export const x = 1;")).toBe(null);
+    expect(nodeMigrationsOf("")).toBe(null);
   });
 
-  test("pending: those not run; unknown when either side is", () => {
-    expect(pendingCountOf([1, 2, 3], [1, 2])).toBe(1);
-    expect(pendingCountOf([1, 2], [1, 2, 3])).toBe(0);
-    expect(pendingCountOf(null, [1])).toBe(null);
-    expect(pendingCountOf([1], null)).toBe(null);
-  });
-
-  test("the release a checkout moves to is read at its commit, in the folder it has the file in; the checkout's own when it stays", () => {
+  test("the release a checkout moves to is read at its commit, in the folder it has the list in; the checkout's own when it stays", () => {
     const asked = [];
     const runGit = (args) => {
       asked.push(args.join(" "));
 
-      return args[1].indexOf("packages/") !== -1 ||
-        args[1].indexOf("rust/") !== -1
+      return args[1].indexOf(":Common/") === -1
         ? { status: 128, stdout: "", stderr: "fatal: path does not exist" }
         : {
             status: 0,
@@ -164,8 +171,8 @@ describe("the migrations the release updated to has that the database has not ru
     };
 
     expect(
-      targetMigrationsOf({ cwd: "/srv/oneuptime", runGit, commit: "abc123" }),
-    ).toEqual([1700000000000]);
+      releaseMigrationsOf({ cwd: "/srv/oneuptime", runGit, commit: "abc123" }),
+    ).toEqual({ node: [1700000000000], own: [] });
     expect(asked).toEqual([
       "show abc123:rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
       "show abc123:packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
@@ -173,29 +180,109 @@ describe("the migrations the release updated to has that the database has not ru
     ]);
 
     const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-pre-"));
+    const here = () => {
+      return releaseMigrationsOf({ cwd: checkout, runGit, commit: null });
+    };
 
     try {
-      const file = path.join(
-        checkout,
-        PreUpgradeBackup.MIGRATIONS_INDEX_FILES[0],
-      );
+      const list = path.join(checkout, NODE_MIGRATIONS_FILES[0]);
+      const folder = path.join(checkout, OWN_MIGRATIONS_FOLDER);
 
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, "export default [\n  AddBar1700000000001,\n];\n");
-
-      expect(
-        targetMigrationsOf({ cwd: checkout, runGit, commit: null }),
-      ).toEqual([1700000000001]);
-      expect(
-        targetMigrationsOf({
-          cwd: path.join(checkout, "nothing-here"),
-          runGit,
-          commit: null,
-        }),
-      ).toBe(null);
+      expect(here()).toBe(null);
+      fs.mkdirSync(path.dirname(list), { recursive: true });
+      fs.writeFileSync(list, "1700000000001\tAddBar1700000000001\n");
+      // The list alone does not say what the server runs after it.
+      expect(here()).toBe(null);
+      fs.mkdirSync(folder, { recursive: true });
+      expect(here()).toBe(null);
+      fs.writeFileSync(path.join(folder, "1700000000001-AddBar.sql"), "");
+      expect(here()).toEqual({ node: [1700000000001], own: [] });
+      fs.writeFileSync(path.join(folder, "1800000000000-AddLists.sql"), "");
+      fs.writeFileSync(path.join(folder, "README.md"), "");
+      expect(here()).toEqual({ node: [1700000000001], own: ["AddLists"] });
     } finally {
       fs.rmSync(checkout, { recursive: true, force: true });
     }
+  });
+
+  test("the database is asked what the rules say it is", () => {
+    expect(READ_FACTS_SQL.split("\n")).toEqual(RULES.questions);
+  });
+
+  test.each(
+    RULES.cases.map((rule) => {
+      return [rule.name, rule];
+    }),
+  )("%s", async (_name, rule) => {
+    // A folder's or a file's lines, as git shows them, or no such path.
+    const shown = (lines) => {
+      return lines
+        ? { status: 0, stdout: `${lines.join("\n")}\n`, stderr: "" }
+        : { status: 128, stdout: "", stderr: "fatal: path does not exist" };
+    };
+    const { list, files, typescript } = rule.release;
+    const release = releaseMigrationsOf({
+      cwd: "/srv/oneuptime",
+      commit: "v18.9.0",
+      runGit: (args) => {
+        const command = args.join(" ");
+
+        if (command === `show v18.9.0:${NODE_MIGRATIONS_FILES[0]}`) {
+          return shown(list);
+        }
+
+        if (command === `show v18.9.0:${NODE_MIGRATIONS_FILES[1]}`) {
+          return shown(
+            typescript && ["export default [", `${typescript.join(",")}];`],
+          );
+        }
+
+        return command ===
+          `ls-tree --name-only v18.9.0 -- ${OWN_MIGRATIONS_FOLDER}/`
+          ? shown(
+              files &&
+                files.map((file) => {
+                  return `${OWN_MIGRATIONS_FOLDER}/${file}`;
+                }),
+            )
+          : shown(null);
+      },
+    });
+    const { applied, newest, ownMinutesAgo } = rule.database;
+    const { result } = await takeWith(
+      fakeDatabase({
+        applied: applied,
+        newest: newest,
+        ownApplied: ownMinutesAgo && Object.keys(ownMinutesAgo),
+        ownAppliedAtMs:
+          ownMinutesAgo &&
+          NOW - Math.min(...Object.values(ownMinutesAgo)) * MINUTE,
+        runs: rule.backup
+          ? [
+              {
+                id: "6f1c3c4e-1d2b-4c3a-9a8b-7c6d5e4f3a2b",
+                status: "succeeded",
+                createdAtMs: NOW - (rule.backup.startedMinutesAgo + 1) * MINUTE,
+                startedAtMs: NOW - rule.backup.startedMinutesAgo * MINUTE,
+                finishedAtMs: NOW - rule.backup.finishedMinutesAgo * MINUTE,
+                lastMigration: rule.backup.lastMigration,
+              },
+            ]
+          : [],
+        worker: workerThat("succeeded"),
+      }),
+      { targetMigrations: release },
+    );
+
+    expect([result.outcome, result.pending]).toEqual([
+      rule.outcome,
+      rule.pending,
+    ]);
+  });
+
+  test("what was not read is not known", () => {
+    expect(pendingCountOf(null, { applied: [1], ownApplied: [] })).toBe(null);
+    expect(pendingCountOf({ node: [1], own: [] }, null)).toBe(null);
   });
 });
 
@@ -325,6 +412,8 @@ describe("psql, in the postgres container", () => {
         `${MARK}now:${NOW}`,
         `${MARK}applied:1700000000000,1700000000001`,
         `${MARK}newest:AddBar1700000000001`,
+        `${MARK}own-applied:AddLists,AddFolders`,
+        `${MARK}own-applied-at:${NOW - 900000}`,
         `${MARK}setting:{"isEnabled" : true}`,
         `${MARK}run:{"id" : "6f1c3c4e-1d2b-4c3a-9a8b-7c6d5e4f3a2b", "status" : "succeeded", "error" : null, "steps" : null, "createdAtMs" : ${NOW - 600000}, "startedAtMs" : ${NOW - 590000}, "heartbeatAtMs" : null, "finishedAtMs" : ${NOW - 500000}, "lastMigration" : "AddBar1700000000001", "nowMs" : ${NOW}}`,
         "something else psql said",
@@ -334,12 +423,18 @@ describe("psql, in the postgres container", () => {
     expect(facts.nowMs).toBe(NOW);
     expect(facts.applied).toEqual([1700000000000, 1700000000001]);
     expect(facts.newestMigration).toBe("AddBar1700000000001");
+    expect(facts.ownApplied).toEqual(["AddLists", "AddFolders"]);
+    expect(facts.ownAppliedAtMs).toBe(NOW - 900000);
     expect(facts.setting).toEqual({ isEnabled: true });
     expect(facts.runs.map((run) => [run.status, run.lastMigration])).toEqual([
       ["succeeded", "AddBar1700000000001"],
     ]);
     // No migrations table: nothing known of what ran.
-    expect(factsOf(`${MARK}now:${NOW}\n`).applied).toBe(null);
+    const nothing = factsOf(`${MARK}now:${NOW}\n`);
+
+    expect(nothing.applied).toBe(null);
+    expect(nothing.ownApplied).toEqual([]);
+    expect(nothing.ownAppliedAtMs).toBe(null);
   });
 });
 
@@ -457,6 +552,9 @@ const fakeDatabase = (given) => {
       nowMs: NOW,
       applied: [1700000000000],
       newest: "AddFoo1700000000000",
+      // The server's own migrations, and when the last of them ran; null without their table.
+      ownApplied: null,
+      ownAppliedAtMs: null,
       setting: { isEnabled: true },
       runs: [],
       otherActivityAtMs: null,
@@ -504,6 +602,11 @@ const fakeDatabase = (given) => {
       if (db.applied) {
         lines.push(`${MARK}applied:${db.applied.join(",")}`);
         lines.push(`${MARK}newest:${db.newest}`);
+      }
+
+      if (db.ownApplied) {
+        lines.push(`${MARK}own-applied:${db.ownApplied.join(",")}`);
+        lines.push(`${MARK}own-applied-at:${db.ownAppliedAtMs}`);
       }
 
       if (db.setting) {
@@ -575,7 +678,10 @@ const takeWith = async (db, options) => {
     Object.assign(
       {
         runSql: db.runSql,
-        targetMigrations: [1700000000000, 1700000000001, 1700000000002],
+        targetMigrations: {
+          node: [1700000000000, 1700000000001, 1700000000002],
+          own: [],
+        },
         toVersion: "19.0.0",
         hostName: "oneuptime-1",
         log: (line) => {
@@ -658,7 +764,7 @@ describe("taking it: npm run update's backup before the new release migrates", (
 
   test("with no migration to run, none is taken, and nothing is queued", async () => {
     const { result, db } = await takeWith(fakeDatabase({}), {
-      targetMigrations: [1700000000000],
+      targetMigrations: { node: [1700000000000], own: [] },
     });
 
     expect(result).toEqual({ outcome: "not-needed", pending: 0 });
@@ -668,7 +774,7 @@ describe("taking it: npm run update's backup before the new release migrates", (
   test("--run-backup takes one with no migration to run", async () => {
     const { result } = await takeWith(
       fakeDatabase({ worker: workerThat("succeeded") }),
-      { targetMigrations: [1700000000000], force: true },
+      { targetMigrations: { node: [1700000000000], own: [] }, force: true },
     );
 
     expect(result.outcome).toBe("taken");
