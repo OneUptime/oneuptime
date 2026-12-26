@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The most rows of each list read for a project.
-const LIMIT_PER_PROJECT: i64 = 200;
+const LIMIT_PER_PROJECT: i64 = 10_000;
 
 /// The longest response target a priority takes: a year (`MAX_SECURITY_CASE_TARGET_IN_MINUTES`).
 pub(crate) const MAX_TARGET_IN_MINUTES: i64 = 365 * 24 * 60;

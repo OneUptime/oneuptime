@@ -78,8 +78,9 @@ pub(super) const SESSION_REPLAY_ENDED_FINALIZE_GRACE_MS: i64 = 60 * 1000;
 const TRAILING_CHUNK_TOLERANCE_MS: i64 = 25 * 1000;
 /// Row ceiling on one manifest (`MAX_MANIFEST_ROWS`).
 pub(super) const MAX_MANIFEST_ROWS: usize = 4096;
-/// Maximum search text length (`SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH`).
-pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH: usize = 128;
+/// The longest search text, in the UTF-16 code units its page counts
+/// (`SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH`).
+pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH: usize = 200;
 /// Maximum search window in days (`SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS`).
 pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS: i64 = 30;
 /// User Flows default / max sessions per request.

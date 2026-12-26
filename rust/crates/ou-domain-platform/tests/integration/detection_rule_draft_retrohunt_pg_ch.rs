@@ -195,6 +195,17 @@ async fn draft_with_ai_validates_retries_and_uses_project_watchlists() -> TestRe
     let path = "/api/detection-rule/draft-with-ai";
 
     // Seed a project watchlist so draft-with-ai passes it to the model and allows %trusted_scanners%.
+    // It is the last of 200 by name: a project may have as many (#18799).
+    sqlx::query(
+        r#"INSERT INTO "SecurityWatchlist" (
+               "_id", "version", "projectId", "name", "entityType", "source",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) SELECT gen_random_uuid(), 1, $1, 'known_' || number, 'IP Address', 'Manual', 'System', NOW(), NOW()
+           FROM generate_series(1, 199) AS number"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlist" (
                "_id", "version", "projectId", "name", "description", "entityType", "source",
