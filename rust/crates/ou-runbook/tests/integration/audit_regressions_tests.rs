@@ -1758,8 +1758,9 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
         let _ = axum::serve(otlp_listener, otlp_app).await;
     });
 
-    // Mock OneUptime ingest server serving one Bash job.
+    // Mock OneUptime ingest server serving two Bash jobs. It stops the second before it runs.
     let job_handed = Arc::new(AtomicUsize::new(0));
+    let stopped = Uuid::new_v4();
     let ou_app = Router::new().fallback({
         let job_handed = Arc::clone(&job_handed);
         move |req: AxumRequest| {
@@ -1778,14 +1779,24 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
                         })),
                     );
                 }
-                if path == "/runner-ingest/claim-next-job"
-                    && job_handed.fetch_add(1, Ordering::SeqCst) == 0
-                {
+                if path == format!("/runner-ingest/job/{stopped}/heartbeat") {
+                    let reason = "postgres://ops:hunter2@db.example.com is closed";
+                    return (
+                        StatusCode::OK,
+                        Json(json!({ "stop": true, "reason": reason })),
+                    );
+                }
+                let handed = match path.as_str() {
+                    "/runner-ingest/claim-next-job" => job_handed.fetch_add(1, Ordering::SeqCst),
+                    _ => usize::MAX,
+                };
+                if handed < 2 {
+                    let job_id = if handed == 0 { Uuid::new_v4() } else { stopped };
                     return (
                         StatusCode::OK,
                         Json(json!({
                             "job": {
-                                "jobId": Uuid::new_v4(),
+                                "jobId": job_id,
                                 "stepId": "otlp-all-signals",
                                 "stepType": "Bash",
                                 "script": "echo all-signals-ok",
@@ -1828,11 +1839,21 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
     let (stop_tx, stop_rx) = watch::channel(false);
     let handle = tokio::spawn(runtime.run_until(stop_rx));
 
-    // Wait for job trace & log export AND verify Prometheus scrape endpoint answers.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while (cap.traces.lock().is_empty() || cap.logs.lock().is_empty()) && Instant::now() < deadline
+    // Wait for both jobs' trace & log export AND verify Prometheus scrape endpoint answers.
+    let said_of_the_stopped = |signal: &Mutex<Vec<(String, Value)>>| {
+        let bodies = signal.lock();
+        let mut texts = bodies.iter().map(|(_, body)| body.to_string());
+        texts.find(|text| text.contains("db.example.com is closed"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while (said_of_the_stopped(&cap.traces).is_none() || said_of_the_stopped(&cap.logs).is_none())
+        && Instant::now() < deadline
     {
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for signal in [&cap.traces, &cap.logs] {
+        let said = said_of_the_stopped(signal).ok_or("nothing said of the stopped job")?;
+        assert!(!said.contains("hunter2"), "{said}");
     }
 
     let prom_body = reqwest::Client::new()

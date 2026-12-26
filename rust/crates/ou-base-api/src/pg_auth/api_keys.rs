@@ -506,7 +506,7 @@ impl PgAuthResolver {
                 .execute(&self.pool)
                 .await;
         if let Err(error) = stamped {
-            tracing::warn!(%error, api_key_id, "Could not stamp lastUsedAt for an API key.");
+            tracing::warn!(%error, key_id = api_key_id, "Could not stamp lastUsedAt for an API key.");
         }
     }
 

@@ -250,7 +250,7 @@ impl ChannelMembers {
         if status == 429 || error.code == "M_LIMIT_EXCEEDED" || status >= 500 {
             return Invited::TryAgain;
         }
-        tracing::debug!(code = %error.code, status, "Matrix refused to invite somebody to a room.");
+        tracing::debug!(error_code = %error.code, status, "Matrix refused to invite somebody to a room.");
         Invited::Refused
     }
 }

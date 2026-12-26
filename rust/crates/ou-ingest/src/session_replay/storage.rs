@@ -383,7 +383,7 @@ impl SessionReplayChunkStorage {
                 {
                     tracing::warn!(
                         project_id,
-                        session_id = %env.session_id,
+                        session = %env.session_id,
                         chunk_index = env.chunk_index,
                         "Dropped a session replay chunk: the project's scrub rules could not read all of it."
                     );
@@ -397,7 +397,7 @@ impl SessionReplayChunkStorage {
             Ok(_) | Err(_) if !rules.is_empty() => {
                 tracing::warn!(
                     project_id,
-                    session_id = %env.session_id,
+                    session = %env.session_id,
                     chunk_index = env.chunk_index,
                     "Dropped a session replay chunk that is no event array the project's scrub rules can read."
                 );

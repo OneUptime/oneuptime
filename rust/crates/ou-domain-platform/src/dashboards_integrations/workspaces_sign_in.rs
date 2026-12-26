@@ -445,7 +445,7 @@ pub(super) async fn matrix_auth_user(
         // Re-verify active project membership (`WorkspaceOAuthCallbackAccess.assertStartedByIsMember`).
         if let Err(refusal) = started_by_is_member(&state, &record).await {
             tracing::info!(
-                code = refusal.code.as_str(),
+                error_code = refusal.code.as_str(),
                 reason = %refusal.reason,
                 "Refused Matrix callback membership check."
             );
