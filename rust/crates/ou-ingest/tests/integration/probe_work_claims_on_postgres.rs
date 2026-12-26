@@ -1071,8 +1071,10 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         r#"INSERT INTO "OpenStackCloudCheck"
              ("_id", "version", "projectId", "probeId", "openStackCloudId",
               "isApiCheckEnabled", "isLifecycleCheckEnabled", "authUrl", "credentialKind",
-              "applicationCredentialId", "credentialSecret", "lifecycleProjectName", "osProfilerKey")
-           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'chk-app-1', $5, 'canary-check', $6)"#,
+              "applicationCredentialId", "credentialSecret", "lifecycleProjectName", "osProfilerKey",
+              "isCredentialSet", "credentialBinding")
+           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'chk-app-1', $5, 'canary-check', $6,
+                   true, jsonb_build_object('endpointKey', 'keystone.internal:5000', 'probeId', $3::text))"#,
     )
     .bind(chk_id)
     .bind(project_id)
@@ -1110,7 +1112,6 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         chk_id.to_string()
     );
     assert_eq!(chk_work["apiChecks"][0]["cloudName"], "os-prod");
-    assert_eq!(chk_work["apiChecks"][0]["credentialSecret"], "chk-secret");
     assert_eq!(
         chk_work["apiChecks"][0]["credential"],
         json!({
