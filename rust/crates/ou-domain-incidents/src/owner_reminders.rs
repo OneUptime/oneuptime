@@ -29,11 +29,11 @@ use crate::rules::{
     ReminderRecordKind,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::find_table;
 use ou_db_pg::workspace_messaging::{
     WorkspaceButton, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord,
     WorkspaceType, WorkspaceUpdateKind,
 };
+use ou_db_pg::{make_update, OwnUpdate};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::feed::{
@@ -464,7 +464,19 @@ async fn move_from(
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
     let record_id = due.record_id;
-    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let columns: &[&str] = if sent_count.is_some() {
+        &[NEXT_REMINDER_COLUMN, SENT_COUNT_COLUMN]
+    } else {
+        &[NEXT_REMINDER_COLUMN]
+    };
+    let update = OwnUpdate {
+        table_name: of.table,
+        id: record_id,
+        project_id: Some(due.project_id),
+        columns,
+        is_bookkeeping: true,
+    };
+    let sql = format!(
         r#"UPDATE "{table}"
            SET "nextReminderNotificationAt" = $2,
                "reminderNotificationSentCount" = COALESCE($3, "reminderNotificationSentCount"),
@@ -475,35 +487,22 @@ async fn move_from(
              AND "nextReminderNotificationAt" IS NOT DISTINCT FROM $4
              AND "reminderNotificationSentCount" IS NOT DISTINCT FROM $5"#,
         table = of.table,
-    )))
-    .bind(record_id)
-    .bind(next_at)
-    .bind(sent_count)
-    .bind(expected.next_at)
-    .bind(expected.sent_count)
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let is_moved = moved.rows_affected() > 0;
-    if is_moved {
-        let written: &[&str] = if sent_count.is_some() {
-            &[NEXT_REMINDER_COLUMN, SENT_COUNT_COLUMN]
-        } else {
-            &[NEXT_REMINDER_COLUMN]
-        };
-        if let Some(table) = find_table(of.table) {
-            deps.service
-                .start_workflows_watching(
-                    table,
-                    record_id,
-                    Some(due.project_id.to_string()),
-                    written,
-                )
-                .await;
-        }
-    }
-    Ok(is_moved)
+    );
+    let moved = make_update(Some(&deps.service), &deps.pool, update, move |conn| {
+        Box::pin(async move {
+            let moved = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(record_id)
+                .bind(next_at)
+                .bind(sent_count)
+                .bind(expected.next_at)
+                .bind(expected.sent_count)
+                .bind(now)
+                .execute(conn)
+                .await?;
+            Ok(moved.rows_affected() > 0)
+        })
+    });
+    moved.await.map_err(|error| error.to_string())
 }
 
 /// Writes down whom `reminder` tells (`OwnerNotificationDeliveries.plan`): the record's owners,

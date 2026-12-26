@@ -202,8 +202,14 @@ impl InMemoryPgExecutor {
         if let Some(rows) = state.tables.get_mut(req.table.table_name) {
             for &idx in &matching_indices {
                 if let Some(row) = rows.get_mut(idx) {
+                    // Without what the database works out itself, which counts as changed.
+                    let mut before = PgRow::new();
                     for (k, v) in &req.patch {
-                        row.insert(k.clone(), v.clone());
+                        let was = row.insert(k.clone(), v.clone());
+                        before.insert(k.clone(), was.unwrap_or(Value::Null));
+                    }
+                    if let Some(awaited) = &req.awaited {
+                        awaited.note(&before, row);
                     }
                     row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
                     let next_ver = row.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
