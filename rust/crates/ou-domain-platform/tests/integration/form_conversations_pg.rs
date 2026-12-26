@@ -330,23 +330,83 @@ async fn each_change_of_a_conversation_writes_one_row() -> TestResult {
     assert_eq!(written().await?, [format!("+ {CAROL}")]);
 
     let carol = request.link_of(CAROL).await?;
+    let message = json!({ "answers": { "message": "Same here" } });
+    request.follower(&carol, "follow-up/reply", message).await?;
+    assert_eq!(written().await?, ["+ Same here"]);
+    // Whoever stops following is not kept, but for what they wrote.
     request
         .follower(&carol, "follow-up/stop", json!({}))
         .await?;
-    assert_eq!(written().await?, [format!("~ {CAROL}")]);
+    assert_eq!(
+        written().await?,
+        [format!("- {CAROL}"), "~ Same here".to_string()]
+    );
     let view = request
         .team(&format!("people/{bobs_id}/remove"), json!({}))
         .await?;
-    assert_eq!(written().await?, [format!("~ {BOB}")]);
+    assert_eq!(written().await?, [format!("- {BOB}")]);
     assert_eq!(shown(&view, "people", "email"), [ANN]);
+    let messages = ["We are on it", "Thank you", "Same here"];
+    assert_eq!(shown(&view, "messages", "text"), messages);
 
-    // An address has one row, so whoever is added again gets a new one, with a new link.
+    // Whoever is added again gets a new row, with a new link.
     request.team("people", json!({ "email": BOB })).await?;
-    assert_eq!(written().await?, [format!("+ {BOB}"), format!("- {BOB}")]);
+    assert_eq!(written().await?, [format!("+ {BOB}")]);
     let gone = request.with_link(&bob, "follow-up", json!({})).await?;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
     let link = request.link_of(BOB).await?;
     request.follower(&link, "follow-up", json!({})).await?;
+    Ok(())
+}
+
+/// The team reads what is wrong with a reply that cannot be sent, and nothing of it is stored.
+#[tokio::test]
+async fn a_reply_that_cannot_be_sent_says_why() -> TestResult {
+    let request = ou_testkit::or_skip!(start_request().await?);
+    let rows = request.rows().await?;
+    let headers = user_headers(&request.user, &request.project);
+    let incident = request.incident.to_string();
+    // A page counts a letter outside the first 65,536 as two.
+    let (long, wide) = ("m".repeat(10_001), "\u{1d542}".repeat(5_001));
+    let (blank, too_long) = (
+        "Write a reply before sending it.",
+        "A message cannot be more than 10000 characters.",
+    );
+    let nobody =
+        "This record was not created through a form, so there is nobody to follow up with.";
+    for (kind, id, message, status, words) in [
+        ("Incident", incident.as_str(), " \n", 400, blank),
+        ("Incident", incident.as_str(), long.as_str(), 400, too_long),
+        ("Incident", incident.as_str(), wide.as_str(), 400, too_long),
+        (
+            "Incident",
+            "9b1c5f0e-6f0a-4a7e-9d65-0c6b1c1f2a3b",
+            "Hello",
+            404,
+            nobody,
+        ),
+        (
+            "Incident",
+            "the-first",
+            "Hello",
+            400,
+            "The record id is not a valid id.",
+        ),
+        (
+            "Monitor",
+            incident.as_str(),
+            "Hello",
+            400,
+            "Unknown record type. Use one of: Incident, ScheduledMaintenance, Alert.",
+        ),
+    ] {
+        let path = format!("/api/form-follow-up/{kind}/{id}/reply");
+        let body = json!({ "message": message });
+        let answer = send_json(&request.form.router, Method::POST, &path, &headers, &body).await?;
+        assert_eq!(answer.status.as_u16(), status, "{path}: {}", answer.text()?);
+        assert_eq!(answer.json()?["message"], words, "{path}");
+    }
+    assert_eq!(request.rows().await?, rows);
     Ok(())
 }
 

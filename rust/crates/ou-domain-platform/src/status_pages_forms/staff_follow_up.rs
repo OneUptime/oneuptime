@@ -28,7 +28,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) fn follow_up_record_not_found() -> PlatformError {
-    PlatformError::NotFound("Follow-up record not found.".to_string())
+    PlatformError::NotFound(
+        "This record was not created through a form, so there is nobody to follow up with."
+            .to_string(),
+    )
 }
 
 /// What a caller does with the follow-up of a record. Each of them is answered with the
@@ -54,17 +57,23 @@ async fn authorize_staff_follow_up(
     usage: FollowUpUse,
 ) -> Result<StaffFollowUpAuth, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(headers)?;
-    let (record_table, notes_column) =
-        follow_up_target_table_and_column(&canonical_follow_up_type(record_type))
-            .ok_or_else(follow_up_record_not_found)?;
+    let (record_table, notes_column) = follow_up_target_table_and_column(
+        &canonical_follow_up_type(record_type),
+    )
+    .ok_or_else(|| {
+        PlatformError::BadData(
+            "Unknown record type. Use one of: Incident, ScheduledMaintenance, Alert.".to_string(),
+        )
+    })?;
     let notes_table = format!("{record_table}InternalNote");
     let may_not_edit = || PlatformError::NotAuthorized(MAY_NOT_EDIT_FOLLOWED_RECORD.to_string());
     let can_edit = if let Some(pool) = state.store.pg_pool() {
-        let (Some(id), Some(record_model), Some(notes_model)) = (
-            id_of(record_id),
-            find_table(record_table),
-            find_table(&notes_table),
-        ) else {
+        let id = id_of(record_id).ok_or_else(|| {
+            PlatformError::BadData("The record id is not a valid id.".to_string())
+        })?;
+        let (Some(record_model), Some(notes_model)) =
+            (find_table(record_table), find_table(&notes_table))
+        else {
             return Err(follow_up_record_not_found());
         };
         let props = headers.props()?;
@@ -413,10 +422,10 @@ pub(super) async fn staff_follow_up_reply(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("message is required.".to_string()))?;
-    if message.chars().count() > FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH {
+        .ok_or_else(|| PlatformError::BadData("Write a reply before sending it.".to_string()))?;
+    if ou_config::js::utf16_len(message) > FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH {
         return Err(PlatformError::BadData(format!(
-            "Message must be at most {FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH} characters."
+            "A message cannot be more than {FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH} characters."
         )));
     }
     let detail = staff_follow_up_for_change(&state, &headers, &record_type, &record_id).await?;

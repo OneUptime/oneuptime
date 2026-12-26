@@ -48,7 +48,8 @@ use custom_field_mapping::{
 pub(crate) use custom_field_mapping::{fields_that_copy, rename_copied_monitor_field};
 pub(crate) use custom_field_value_validator::quote_str;
 pub use custom_field_value_validator::{
-    validate_custom_field_values, CustomFieldDefinition, CustomFieldValueValidationError,
+    validate_custom_field_values, value_refusal, CustomFieldDefinition,
+    CustomFieldValueValidationError,
 };
 use incoming_request_secret::IncomingRequestSecretHooks;
 pub use incoming_request_secret::{
