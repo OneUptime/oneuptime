@@ -155,7 +155,7 @@ pub(super) async fn seed_project(pool: &PgPool, name: &str) -> TestResult<Uuid> 
     Ok(id)
 }
 
-async fn seed_user(pool: &PgPool, email: &str, name: &str) -> TestResult<Uuid> {
+pub(super) async fn seed_user(pool: &PgPool, email: &str, name: &str) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
@@ -243,7 +243,7 @@ pub(super) async fn post_user(
     Ok((status, val))
 }
 
-async fn post_api_key(
+pub(super) async fn post_api_key(
     app: &Router,
     path: &str,
     api_key: Uuid,

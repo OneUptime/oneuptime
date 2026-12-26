@@ -878,7 +878,7 @@ async fn record_tie_change_on_feed(service: &PgService, pool: &PgPool, tie: &Cha
 }
 
 /// Builds the server's `DashboardUrl` from `state.config`.
-pub(super) fn dashboard_url_of(state: &CoreDomainState) -> DashboardUrl {
+pub(crate) fn dashboard_url_of(state: &CoreDomainState) -> DashboardUrl {
     DashboardUrl::new(
         matches!(state.config.http_protocol, ou_auth::HttpProtocol::Https),
         &state.config.host,
