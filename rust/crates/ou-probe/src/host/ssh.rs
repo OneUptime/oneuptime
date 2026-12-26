@@ -215,7 +215,9 @@ pub fn build_ssh_read_only_command(
         "uname -m 2>/dev/null || true".to_string(),
         "uname -r 2>/dev/null || true".to_string(),
         "echo '===ONEUPTIME_SECTION:HOSTNAME==='".to_string(),
-        "(hostname -f 2>/dev/null || hostname 2>/dev/null || true)".to_string(),
+        // The name the machine gives itself, which a collector on it sends as `host.name`: not
+        // the full one of `hostname -f`.
+        "(uname -n 2>/dev/null || hostname 2>/dev/null || true)".to_string(),
         "echo '===ONEUPTIME_SECTION:IPS==='".to_string(),
         "(hostname -I 2>/dev/null || true)".to_string(),
         "echo '===ONEUPTIME_SECTION:OS_RELEASE==='".to_string(),

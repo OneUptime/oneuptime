@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Abra a página **Configurações** de qualquer host:
 
-- Em um host sem agente, clique em **Alternar para Coletor** para instalar o [OpenTelemetry Collector](/docs/telemetry/hosts) para logs, Logs de Eventos do Windows ou criação contínua de perfis. Assim que o coletor começa a reportar, o OneUptime deduplica automaticamente as métricas no mesmo registro de host.
+- Em um host sem agente, clique em **Mudar para o coletor** e execute na máquina o comando da página **Coletor** do host. Ele instala o [OpenTelemetry Collector](/docs/telemetry/hosts) para logs, Logs de Eventos do Windows ou criação contínua de perfis e diz qual host a máquina é (`--host-name`): o host mantém o histórico, os monitores, os rótulos e os proprietários, seja qual for o nome que a máquina dá a si mesma.
 - Em um host com coletor, clique em **Alternar para Sem agente (Sonda)**, escolha um protocolo, uma sonda e um perfil de credenciais, e pare o coletor assim que a primeira consulta da sonda for bem-sucedida.
 
 ## Referência
@@ -189,6 +189,10 @@ Confirme se sua sonda personalizada consegue alcançar o host de destino nas por
 
 :::details A sonda não assumiu o teste de conexão
 Verifique se a sonda personalizada selecionada está conectada e atualizada para uma versão do OneUptime que oferece suporte à coleta de hosts sem agente. Um teste expira após 90 segundos se nenhuma sonda o assumir.
+:::
+
+:::details Um host aparece duas vezes na lista depois de mudar para o coletor
+O coletor foi instalado com um comando que não diz qual host a máquina é, como o de **Adicionar host**, e a máquina se chama de outra forma que o host no OneUptime: por exemplo, `web-prod-01` e não `web-prod-01.example.com`. Execute na máquina o comando da página **Coletor** do primeiro host e depois exclua o segundo. Para um coletor que você configurou à mão, defina em vez disso `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` no ambiente dele, em que `NAME` é o **Nome do host (host.name)** da página **Configurações** do primeiro host.
 :::
 
 ## Próximos passos

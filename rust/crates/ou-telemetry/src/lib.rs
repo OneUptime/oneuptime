@@ -138,6 +138,7 @@ pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, key_for_database_endpoint,
     key_for_database_server_row, key_for_message_queue, key_for_openstack_resource,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
+    HOST_IDENTIFIER_ATTRIBUTE,
 };
 pub use decode_budget::{
     telemetry_decode_max_inflight_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,

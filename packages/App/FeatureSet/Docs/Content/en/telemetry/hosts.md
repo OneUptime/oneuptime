@@ -215,6 +215,7 @@ Run the command again to change any of these, or to move to a newer release: it 
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Where OneUptime is. |
 | `--key KEY` | `-Key KEY` | A telemetry ingestion key of your project. |
+| `--host-name NAME` | `-HostName NAME` | Which host in OneUptime the machine is, by that host's **Host Name (host.name)**, whatever the machine calls itself. The command on a host's own **Collector** page has it. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labels the host. Repeat it for more labels; on Windows, list them with commas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gives the collector an environment variable, for configs that read `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | The collector release to install, 0.167.0 by default. |

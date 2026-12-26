@@ -124,6 +124,8 @@ function makeProfile(input: {
 function mockProbesAndProfiles(
   probes: Array<Probe>,
   profiles: Array<HostCredentialProfile>,
+  // The hosts the project has.
+  hosts: Array<Host> = [],
 ): void {
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
 
@@ -149,9 +151,20 @@ function mockProbesAndProfiles(
       };
     }
 
+    const query: Record<string, unknown> = (args.query || {}) as Record<
+      string,
+      unknown
+    >;
+    const found: Array<Host> = hosts.filter((host: Host): boolean => {
+      return (
+        args.modelType === Host &&
+        host.hostIdentifier === query["hostIdentifier"]
+      );
+    });
+
     return {
-      data: [],
-      count: 0,
+      data: found,
+      count: found.length,
       skip: 0,
       limit: 100,
     };
@@ -392,6 +405,75 @@ describe("Agentless Host Onboarding UI (#13575, #13667)", () => {
     });
 
     expect(onHostCreated).toHaveBeenCalledWith(createdHost);
+  });
+
+  test("AddAgentlessHostForm, for a machine that is called as another host is: says so, and adds it under its address", async () => {
+    const web01: Host = new Host();
+    web01.id = HOST_ID;
+    web01.name = "Web 1";
+    web01.hostIdentifier = "web-01";
+    mockProbesAndProfiles(
+      [makeProbe(PROBE_1_ID, "US East Probe")],
+      [
+        makeProfile({
+          id: SSH_PROFILE_ID,
+          name: "Prod Linux SSH",
+          protocol: HostCollectionProtocol.SSH,
+          authMethod: HostCredentialAuthMethod.SshKey,
+        }),
+      ],
+      [web01],
+    );
+    const testRun: HostConnectionTest = new HostConnectionTest();
+    testRun.id = TEST_ID;
+    testRun.status = HostConnectionTestStatus.Succeeded;
+    testRun.summary = { hostname: "WEB-01" };
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue(testRun);
+    const created: Array<Host> = [];
+    jest.spyOn(ModelAPI, "create").mockImplementation((async (
+      args: Parameters<typeof ModelAPI.create>[0],
+    ): Promise<unknown> => {
+      if (args.modelType === Host) {
+        created.push(args.model as Host);
+      }
+      return makeModelResponse(args.modelType === Host ? args.model : testRun);
+    }) as typeof ModelAPI.create);
+
+    render(
+      <MemoryRouter>
+        <AddAgentlessHostForm onHostCreated={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByText("US East Probe");
+    fireEvent.change(
+      screen.getByPlaceholderText(/10\.0\.1\.25 or web-01\.internal/i),
+      { target: { value: "10.0.1.26" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Test Connection/i }));
+    await screen.findByTestId("agentless-test-success", {}, { timeout: 5000 });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Save & Start Monitoring/i }),
+    );
+
+    const notice: HTMLElement = await screen.findByTestId("agentless-namesake");
+    expect(notice).toHaveTextContent(
+      "OneUptime has the host Web 1 already. If it is this machine, switch it to a probe on its Settings page instead of adding it again.",
+    );
+    expect(within(notice).getByRole("link", { name: "Web 1" })).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/host/${HOST_ID.toString()}/settings`,
+    );
+    expect(created).toHaveLength(0);
+
+    fireEvent.click(
+      within(notice).getByRole("button", { name: "Add as 10.0.1.26" }),
+    );
+    await waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
+    expect(created[0]!.hostIdentifier).toBe("10.0.1.26");
+    expect(created[0]!.name).toBe("10.0.1.26");
+    expect(created[0]!.collectionAddress).toBe("10.0.1.26");
   });
 
   test("BulkAddAgentlessHostsForm uses shared Dropdowns, More fields fold, and imports hosts with friendly error reporting", async () => {

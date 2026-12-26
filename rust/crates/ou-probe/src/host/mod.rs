@@ -14,6 +14,8 @@ pub mod winrm;
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod machines_tests;
 
 pub use types::{
     parse_collection_job, parse_connection_test_job, HostCollectionCredentials,

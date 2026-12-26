@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Öffnen Sie die Seite **Einstellungen** eines beliebigen Hosts:
 
-- Klicken Sie bei einem agentenlosen Host auf **Zum Collector wechseln**, um den [OpenTelemetry Collector](/docs/telemetry/hosts) für Logs, Windows-Ereignisprotokolle oder kontinuierliches Profiling zu installieren. Sobald der Collector meldet, dedupliziert OneUptime die Metriken automatisch unter demselben Host-Datensatz.
+- Klicken Sie bei einem agentenlosen Host auf **Zum Collector wechseln** und führen Sie dann den Befehl von der Seite **Collector** des Hosts auf der Maschine aus. Er installiert den [OpenTelemetry Collector](/docs/telemetry/hosts) für Logs, Windows-Ereignisprotokolle oder kontinuierliches Profiling und sagt, welcher Host die Maschine ist (`--host-name`): Der Host behält seinen Verlauf, seine Monitore, Beschriftungen und Verantwortlichen, egal wie sich die Maschine selbst nennt.
 - Klicken Sie bei einem Collector-Host auf **Zu Agentenlos (Sonde) wechseln**, wählen Sie Protokoll, Sonde und Zugangsdatenprofil und stoppen Sie den Collector, sobald der erste Abruf der Sonde erfolgreich war.
 
 ## Referenz
@@ -189,6 +189,10 @@ Vergewissern Sie sich, dass Ihre benutzerdefinierte Sonde den Ziel-Host über TC
 
 :::details Die Sonde hat den Verbindungstest nicht übernommen
 Prüfen Sie, ob Ihre ausgewählte benutzerdefinierte Sonde verbunden und auf ein OneUptime-Release aktualisiert ist, das agentenlose Host-Erfassung unterstützt. Ein Test läuft nach 90 Sekunden ab, wenn keine Sonde ihn übernimmt.
+:::
+
+:::details Ein Host steht nach dem Wechsel zum Collector zweimal in der Liste
+Der Collector wurde mit einem Befehl installiert, der nicht sagt, welcher Host die Maschine ist, etwa mit dem unter **Host hinzufügen**, und die Maschine nennt sich anders, als der Host in OneUptime heißt: zum Beispiel `web-prod-01` statt `web-prod-01.example.com`. Führen Sie den Befehl von der Seite **Collector** des ersten Hosts auf der Maschine aus und löschen Sie dann den zweiten Host. Bei einem von Hand eingerichteten Collector setzen Sie stattdessen `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` in seiner Umgebung; `NAME` ist der **Hostname (host.name)** auf der Seite **Einstellungen** des ersten Hosts.
 :::
 
 ## Nächste Schritte

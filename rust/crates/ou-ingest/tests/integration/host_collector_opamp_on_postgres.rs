@@ -6,6 +6,7 @@
 //! decoded with): every field is found by its name in them, so an answer with a field at the
 //! wrong number, of the wrong type, or not in `ServerToAgent` at all, fails here.
 
+use super::otlp_service::Pipeline;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
@@ -20,6 +21,9 @@ use ou_ingest::host_collector::HostCollectorOsType;
 use ou_ingest::secondary;
 use ou_ingest::wire::ProtoWriter;
 use ou_model_hooks::resource_rules::testing::{link, ruled, seed};
+use ou_telemetry::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use ou_telemetry::otlp_http::build_otlp_http_router;
+use ou_telemetry::service_resolution::PgTelemetryServiceStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -1068,6 +1072,149 @@ async fn a_picked_config_wins_until_it_is_deleted_and_unplaceable_messages_are_a
         .fetch_one(&host.pool)
         .await?;
     assert_eq!(hosts, 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// A host that a probe read before.
+// ---------------------------------------------------------------------------------------------
+
+impl Host {
+    /// Sends the memory of a machine to `/otlp`, as its collector does.
+    async fn send_a_metric(&self, resource: &[(&str, &str)]) -> TestResult {
+        let store = PgTelemetryServiceStore::new(self.pool.clone());
+        let pipeline = Pipeline::over(Arc::new(store)).map_err(|error| error.to_string())?;
+        pipeline.keys.insert_policy(
+            SECRET,
+            TelemetryIngestionKeyPolicy {
+                project_id: self.project_id.to_string(),
+                ingestion_key_id: Uuid::new_v4().to_string(),
+                key_type: TelemetryIngestionKeyType::Server,
+                is_enabled: true,
+                expires_at: None,
+                allowed_origins: Vec::new(),
+                pinned_service_name: None,
+                requests_per_minute_limit: None,
+            },
+        );
+        let resource: Vec<Value> = resource
+            .iter()
+            .map(|(key, value)| json!({ "key": key, "value": { "stringValue": value } }))
+            .collect();
+        let body = json!({ "resourceMetrics": [{
+            "resource": { "attributes": resource },
+            "scopeMetrics": [{ "metrics": [{
+                "name": "system.memory.utilization", "unit": "1",
+                "gauge": { "dataPoints": [
+                    { "timeUnixNano": "1700000000000000000", "asDouble": 0.5 }
+                ] }
+            }] }]
+        }] });
+        let request = Request::post("/otlp/v1/metrics")
+            .header("x-oneuptime-token", SECRET)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?;
+        let answer = build_otlp_http_router(pipeline.service)
+            .oneshot(request)
+            .await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+        Ok(())
+    }
+}
+
+/// A host that was added by its full name, or by its address, and is called otherwise on the
+/// machine: the collector its page installs reports into that host, which keeps its labels, its
+/// owners and its monitors, and no second host is made.
+#[tokio::test]
+async fn a_host_stays_one_host_when_a_collector_takes_over_from_the_probe() -> TestResult {
+    let Some((_db, host)) = Host::new().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&host.pool, host.project_id.to_string());
+    let project = project.as_str();
+    let ada = json!({ "name": "Ada Lovelace", "email": "ada@example.com" });
+    let ada = seed(pool, project, "User", ada).await?;
+    let label = json!({ "name": "Production", "color": "#000000" });
+    let label = seed(pool, project, "Label", label).await?;
+    let status = json!({ "name": "Operational", "color": "#00ff00", "priority": 1 });
+    let status = seed(pool, project, "MonitorStatus", status).await?;
+    let mut added = Vec::new();
+    for (identifier, machine) in [
+        ("web-prod-01.example.com", "web-prod-01"),
+        ("10.0.0.7", "DB-PROD-01"),
+    ] {
+        let id = seed(
+            pool,
+            project,
+            "Host",
+            json!({
+                "name": format!("Added as {identifier}"), "hostIdentifier": identifier,
+                "collectionMethod": "Probe"
+            }),
+        )
+        .await?;
+        link(pool, ("Host", &id), "labels", &label).await?;
+        let owner = json!({ "hostId": id, "userId": ada, "isOwnerNotified": true });
+        seed(pool, project, "HostOwnerUser", owner).await?;
+        let monitor = json!({
+            "name": identifier, "monitorType": "Host", "currentMonitorStatusId": status
+        });
+        let monitor = seed(pool, project, "Monitor", monitor).await?;
+        link(pool, ("Monitor", &monitor), "hosts", &id).await?;
+        added.push((identifier, machine, id));
+    }
+
+    for (identifier, machine, _) in &added {
+        host.send(json!({
+            "instance_uid": hex::encode(Uuid::new_v4().as_bytes()),
+            "sequence_num": 0,
+            "capabilities": SUPERVISOR_CAPABILITIES,
+            "agent_description": description(&[
+                ("host.name", machine),
+                ("os.type", "linux"),
+                ("oneuptime.host.identifier", identifier),
+            ]),
+        }))
+        .await?;
+        host.send_a_metric(&[
+            ("host.name", machine),
+            ("os.type", "linux"),
+            ("oneuptime.host.identifier", identifier),
+        ])
+        .await?;
+    }
+
+    let hosts: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "Host" WHERE "projectId" = $1"#)
+        .bind(host.project_id)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(hosts, 2);
+    for (identifier, _, id) in &added {
+        let row = host.host(identifier).await?;
+        assert_eq!(row.try_get::<Uuid, _>("_id")?.to_string(), *id);
+        assert_eq!(
+            text(&row, "name")?,
+            Some(format!("Added as {identifier}")),
+            "it keeps the name it was given"
+        );
+        assert!(text(&row, "collectorInstanceUid")?.is_some());
+        assert_eq!(
+            text(&row, "otelCollectorStatus")?.as_deref(),
+            Some("connected")
+        );
+        assert_eq!(
+            ruled(pool, "Host", id).await?,
+            (vec![label.clone()], vec![(ada.clone(), true)])
+        );
+        let monitors: Vec<String> = sqlx::query_scalar(
+            r#"SELECT m."name" FROM "Monitor" m JOIN "MonitorHost" mh ON mh."monitorId" = m."_id"
+                WHERE mh."hostId" = $1::uuid"#,
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(monitors, [identifier.to_string()]);
+    }
     Ok(())
 }
 

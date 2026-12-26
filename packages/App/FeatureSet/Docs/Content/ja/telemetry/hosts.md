@@ -215,6 +215,7 @@ Linux では、コレクターは権限を持たないユーザー `oneuptime-co
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | OneUptime の場所。 |
 | `--key KEY` | `-Key KEY` | プロジェクトのテレメトリ取り込みキー。 |
+| `--host-name NAME` | `-HostName NAME` | このマシンが OneUptime のどのホストかを、そのホストの **ホスト名 (host.name)** で指定します。マシン自身の名前とは関係ありません。ホスト自身の **コレクター** ページのコマンドには、このオプションが入っています。 |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | ホストにラベルを付けます。複数のラベルは繰り返して指定し、Windows ではカンマ区切りで列挙します。 |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | `${env:NAME}` を読む設定のために、コレクターに環境変数を渡します。 |
 | `--version VERSION` | `-Version VERSION` | インストールするコレクターのリリース。既定は 0.167.0 です。 |

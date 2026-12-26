@@ -215,6 +215,7 @@ Restart-Service oneuptime-collector
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | OneUptime 的位址。 |
 | `--key KEY` | `-Key KEY` | 你專案的遙測擷取金鑰。 |
+| `--host-name NAME` | `-HostName NAME` | 這台機器是 OneUptime 中的哪台主機，用該主機的 **主機名稱 (host.name)** 指定，與機器自己的名稱無關。主機自己的 **收集器** 頁面上的命令已帶有此選項。 |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | 為主機加上標籤。多個標籤請重複此選項；在 Windows 上以逗號列出。 |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | 為讀取 `${env:NAME}` 的設定提供收集器一個環境變數。 |
 | `--version VERSION` | `-Version VERSION` | 要安裝的收集器發行版本，預設為 0.167.0。 |

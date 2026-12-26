@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Abre la página **Ajustes** de cualquier host:
 
-- En un host sin agente, haz clic en **Cambiar al recolector** para instalar el [OpenTelemetry Collector](/docs/telemetry/hosts) y recopilar logs, registros de eventos de Windows o perfilado continuo. En cuanto el recolector empieza a informar, OneUptime deduplica automáticamente las métricas bajo el mismo registro de host.
+- En un host sin agente, haz clic en **Cambiar al recopilador** y ejecuta en la máquina el comando de la página **Recolector** del host. Instala el [OpenTelemetry Collector](/docs/telemetry/hosts) para recopilar logs, registros de eventos de Windows o perfilado continuo, y dice qué host es la máquina (`--host-name`): el host conserva su historial, monitores, etiquetas y responsables, se llame como se llame la máquina a sí misma.
 - En un host con recolector, haz clic en **Cambiar a sin agente (sonda)**, elige un protocolo, una sonda y un perfil de credenciales, y detén el recolector cuando el primer sondeo de la sonda tenga éxito.
 
 ## Referencia
@@ -189,6 +189,10 @@ Confirma que tu sonda personalizada puede llegar al host de destino por TCP `22`
 
 :::details La sonda no recogió la prueba de conexión
 Comprueba que la sonda personalizada seleccionada está conectada y actualizada a una versión de OneUptime compatible con la recopilación de hosts sin agente. Una prueba caduca al cabo de 90 segundos si ninguna sonda la recoge.
+:::
+
+:::details Un host aparece dos veces en la lista después de cambiarlo al recolector
+El recolector se instaló con un comando que no dice qué host es la máquina, como el de **Añadir host**, y la máquina se llama a sí misma de otra forma que el host en OneUptime: por ejemplo, `web-prod-01` y no `web-prod-01.example.com`. Ejecuta en la máquina el comando de la página **Recolector** del primer host y elimina después el segundo. Si configuraste el recolector a mano, define en su lugar `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` en su entorno, donde `NAME` es el **Nombre de host (host.name)** de la página **Ajustes** del primer host.
 :::
 
 ## Próximos pasos
