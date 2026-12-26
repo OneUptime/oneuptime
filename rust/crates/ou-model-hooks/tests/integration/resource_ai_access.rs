@@ -888,6 +888,61 @@ async fn insert_runner(pool: &PgPool, name: &str, posture: Option<Value>) -> Tes
     Ok(id)
 }
 
+/// Fixes that somebody turns on have what waited for them decided again, in whichever mode: for
+/// every kind of resource, for a cloud account and for a cluster, whoever does it. So has a write
+/// of the server's own. One that leaves them off, or says nothing of them, does not.
+#[tokio::test]
+async fn fixes_that_are_turned_on_have_what_waited_for_them_decided_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let service = service(&pool)?;
+    let mut places = Vec::new();
+    for kind in one_kind_a_table() {
+        let id = insert_resource(&pool, kind, "web").await?;
+        places.push((kind.table(), id, json!({ "Resource": id })));
+    }
+    let cluster = insert_cluster(&pool, "production", None).await?;
+    let target = json!({ "KubernetesCluster": cluster });
+    places.push(("KubernetesCluster", cluster, target));
+    for (name, id, target) in places {
+        for (data, props, is_decided) in [
+            (json!({ "description": "At the edge" }), owner(), false),
+            (json!({ "aiRemediationMode": "Disabled" }), owner(), false),
+            (
+                json!({ "aiRemediationMode": "RequireApproval" }),
+                owner(),
+                true,
+            ),
+            // The API and a form that posts every field write what stands there already.
+            (
+                json!({ "aiRemediationMode": "RequireApproval" }),
+                owner(),
+                true,
+            ),
+            (
+                json!({ "aiRemediationMode": "Automatic" }),
+                InteractionProps::root(),
+                true,
+            ),
+        ] {
+            let update = UpdateBy::by_id(id, row(data.clone()), props);
+            assert_eq!(service.update_by(table(name)?, update).await?, 1);
+            let queued: Vec<Value> = sqlx::query_scalar(
+                r#"DELETE FROM "ou_jobs" WHERE payload->>'jobName' = 'AutoRemediation:DecideAgain'
+                   RETURNING payload->'data'"#,
+            )
+            .fetch_all(&pool)
+            .await?;
+            let expected = json!({ "projectId": PROJECT, "cause": { "FixesTurnedOn": target } });
+            let expected: Vec<Value> = is_decided.then_some(expected).into_iter().collect();
+            assert_eq!(queued, expected, "{name}: {data}");
+        }
+    }
+    Ok(())
+}
+
 /// The project's cluster `identifier`, bound to `runner`.
 async fn insert_cluster(pool: &PgPool, identifier: &str, runner: Option<Uuid>) -> TestResult<Uuid> {
     let id = Uuid::new_v4();

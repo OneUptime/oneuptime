@@ -285,6 +285,45 @@ impl World {
         Ok(self.text(&sql, record).await?.ok_or("it has no number")?)
     }
 
+    /// Leaves `reasons` as all that was decided about the fixes of a record.
+    async fn decides(&self, kind: Kind, record: Uuid, reasons: [&str; 2]) -> TestResult {
+        let column = kind.id_argument;
+        let sql = format!(r#"DELETE FROM "AutoRemediationDecision" WHERE "{column}" = $1"#);
+        sqlx::query(AssertSqlSafe(sql))
+            .bind(record)
+            .execute(&self.pool)
+            .await?;
+        let entries = ["KubernetesCluster", "Resource"]
+            .into_iter()
+            .zip(reasons)
+            .map(|(lane, reason)| json!({ "lane": lane, "reason": reason, "monitors": [] }))
+            .collect::<Value>();
+        sqlx::query(AssertSqlSafe(format!(
+            r#"INSERT INTO "AutoRemediationDecision" (version, "projectId", "{column}", stage, entries)
+               VALUES (1, $1, $2, 'Evaluated', $3)"#
+        )))
+        .bind(self.project)
+        .bind(record)
+        .bind(entries)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The records of a kind whose fixes are to be decided again since this was asked last.
+    async fn decided_again(&self, kind: Kind) -> TestResult<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs"
+                WHERE payload->>'jobName' = 'AutoRemediation:DecideAgain'
+                  AND payload->'data'->>'projectId' = $1::text
+                RETURNING (payload->'data'->'cause'->>$2)::uuid"#,
+        )
+        .bind(self.project)
+        .bind(format!("{}Linked", kind.table))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Declares one, as it is declared once its card is allowed.
     async fn declare(
         &self,
@@ -1058,6 +1097,73 @@ async fn linking_adds_to_what_a_record_is_linked_to() -> TestResult {
         .await?;
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(w.hosts_of(kind, record).await?, expected, "{kind:?}");
+    }
+    Ok(())
+}
+
+/// The fixes of a record that OneUptime AI found linked to nothing are decided again once it is
+/// linked to something a fix acts on: by Ask AI, by a person on its page, or through the API. Any
+/// other change, and a record that was linked to something, wait for nothing.
+#[tokio::test]
+async fn a_link_has_the_fixes_of_a_record_linked_to_nothing_decided_again() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let host = w.host("web01").await?;
+    let cluster = w
+        .write(
+            "KubernetesCluster",
+            json!({ "name": "production", "clusterIdentifier": "production" }),
+        )
+        .await?;
+    let service = w.write("Service", json!({ "name": "checkout" })).await?;
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           SELECT 1, "projectId", 'Shop', 'shop', 'Website', "_id" FROM "MonitorStatus"
+            WHERE "projectId" = $1 AND "isOperationalState" LIMIT 1 RETURNING "_id""#,
+    )
+    .bind(w.project)
+    .fetch_one(&w.pool)
+    .await?;
+    let nothing = ["ClusterNoneLinked", "ResourceNoneLinked"];
+    let one = |id: Uuid| json!([{ "_id": id.to_string() }]);
+    for kind in KINDS {
+        let args = json!({ "title": "Card payments fail", "affectedResources": [] });
+        let record = w.declare(&w.ctx, kind, args).await?.id;
+        let watched = match kind.noun {
+            "incident" => json!({ "monitors": one(monitor) }),
+            _ => json!({ "monitorId": monitor.to_string() }),
+        };
+        let table = find_table(kind.table).ok_or("no such table")?;
+        for (newest, change, is_decided) in [
+            (nothing, json!({ "kubernetesClusters": one(cluster) }), true),
+            (nothing, watched, true),
+            (nothing, json!({ "services": one(service) }), false),
+            (nothing, json!({ "title": "Cards fail" }), false),
+            (
+                ["ClusterFixesOff", "ResourceNoneLinked"],
+                json!({ "hosts": one(host) }),
+                false,
+            ),
+        ] {
+            w.decides(kind, record, newest).await?;
+            let changed = w
+                .ctx
+                .service
+                .update_one_by_id(table, record, object(change.clone()), None, &w.ctx.props)
+                .await?;
+            assert_eq!(changed, 1);
+            let expected: Vec<Uuid> = is_decided.then_some(record).into_iter().collect();
+            assert_eq!(w.decided_again(kind).await?, expected, "{change}");
+        }
+
+        w.decides(kind, record, nothing).await?;
+        let tool = format!("add_{}_affected_resources", kind.noun);
+        let other = w.host(&format!("web-{}", kind.noun)).await?;
+        let on_page = w.on_page(kind.table, None, record);
+        let named = json!([{ "resourceType": "Host", "resourceId": other.to_string() }]);
+        run(&on_page, &tool, json!({ "affectedResources": named })).await??;
+        assert_eq!(w.decided_again(kind).await?, [record], "{kind:?}");
     }
     Ok(())
 }

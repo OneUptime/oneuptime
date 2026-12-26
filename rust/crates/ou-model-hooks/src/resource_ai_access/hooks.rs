@@ -5,7 +5,7 @@
 //! table has.
 
 use super::settings::{Place, Teller};
-use super::{binding, cleanup, settings, AiResourceType};
+use super::{binding, cleanup, fix_again, settings, AiResourceType};
 use crate::deps::{DashboardUrl, ModelHookDeps};
 use crate::feed::{create_feed_item, find_by_id, text_of};
 use crate::owner_feeds::{OwnedResource, OWNED_RESOURCES};
@@ -15,6 +15,7 @@ use ou_db_pg::{
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -69,6 +70,7 @@ pub fn register_resource_ai_access_hooks(
                 deleted,
                 resource,
                 dashboard_url: deps.dashboard_url.clone(),
+                postgres: deps.postgres.clone(),
             }),
         )?;
     }
@@ -83,6 +85,8 @@ struct AiAccessHooks {
     /// Its table, its feed and its pages.
     resource: &'static OwnedResource,
     dashboard_url: DashboardUrl,
+    /// Where what waited for Fixes is queued.
+    postgres: Option<PgPool>,
 }
 
 impl AiAccessHooks {
@@ -188,6 +192,15 @@ impl ModelHooks for AiAccessHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        // The server's own writes, too: an AI agent's configuration may turn them on.
+        let written = &on_update.update_by.data;
+        fix_again::after_settings_were_written(
+            self.postgres.as_ref(),
+            self.place,
+            written,
+            updated_ids,
+        )
+        .await;
         let Some(write) = on_update.carry_forward.get::<settings::AccessWrite>() else {
             return Ok(());
         };

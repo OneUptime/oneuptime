@@ -5,6 +5,7 @@
 
 use super::in_cluster_runner_registration_pg_tests::{Project, Server};
 use axum::http::StatusCode;
+use ou_jobs::PgJobQueue;
 use ou_runbook::pg_store::deterministic_resource_uuid;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -208,6 +209,54 @@ impl<'a> Place<'a> {
         Ok(lines.ok_or("a line of no kind")?)
     }
 
+    /// Why OneUptime AI is to decide again how to fix what waited for this place, and it alone,
+    /// since this was asked last: each cause once, whatever comes of it.
+    async fn decided_again_for(&self) -> TestResult<Vec<String>> {
+        let table = self.table;
+        let id: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(self.project.id)
+        .fetch_one(self.pool)
+        .await?;
+        let place = match self.kind {
+            CLUSTER => json!({ CLUSTER: id }),
+            _ => json!({ "Resource": id }),
+        };
+        let queued: Vec<Value> = sqlx::query_scalar(
+            r#"WITH queued AS (
+                   DELETE FROM "ou_jobs" WHERE payload->>'jobName' = 'AutoRemediation:DecideAgain'
+                   RETURNING id, payload->'data' AS data)
+               SELECT data FROM queued ORDER BY id"#,
+        )
+        .fetch_all(self.pool)
+        .await?;
+        let mut causes = Vec::new();
+        for data in queued {
+            assert_eq!(data["projectId"], json!(self.project.id), "{data}");
+            let cause = data["cause"].as_object().ok_or("no cause")?;
+            for (cause, of) in cause {
+                assert_eq!(of, &place, "{data}");
+                causes.push(cause.clone());
+            }
+        }
+        Ok(causes)
+    }
+
+    /// Runs `sql` for its agent, which it calls `agent`.
+    async fn change_agent(&self, sql: &str) -> TestResult {
+        let agents = match self.kind {
+            CLUSTER => "KubernetesAiAgent",
+            _ => "ResourceAiAgent",
+        };
+        let sql = sql.replace("agent", &format!("\"{agents}\""));
+        sqlx::query(AssertSqlSafe(format!(r#"{sql} WHERE "projectId" = $1"#)))
+            .bind(self.project.id)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// What the agent of a cluster says of itself, as its row keeps it.
     async fn posture(&self) -> TestResult<Value> {
         Ok(
@@ -335,5 +384,87 @@ async fn an_agent_that_registers_before_its_resource_is_seen_is_listened_to_afte
             "🤖 The Host AI agent connected (can make changes to anything but its protected targets). What AI may do here follows the agent's configuration: investigation off, fixes Ask for approval. Change it with ONEUPTIME_AI_INVESTIGATION and ONEUPTIME_AI_FIXES where the agent runs; the host's AI agent page shows how."
         );
     }
+    Ok(())
+}
+
+/// Incidents and alerts whose fixes waited for an AI agent go on once it registers, or reports
+/// again after it had stopped, and those that found Fixes off once its configuration turns them
+/// on. An agent that goes on reporting has nothing decided again.
+#[tokio::test]
+async fn an_agent_that_connects_has_what_waited_for_it_decided_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let server = Server::new(&pool);
+    let nothing = Vec::<String>::new();
+    let told = |fixes: &str| {
+        json!({
+            "allowWrites": true,
+            "aiSettings": { "investigation": true, "fixes": fixes, "isConfigured": true },
+        })
+    };
+    for kind in [CLUSTER, "DockerHost", "AwsAccount"] {
+        let mut place = Place::new(&server, &pool, kind).await?;
+        place.is_seen().await?;
+        for _ in 0..2 {
+            place
+                .hears("register", &told("Disabled"), &Value::Null)
+                .await?;
+            assert_eq!(
+                place.decided_again_for().await?,
+                ["AgentConnected"],
+                "{kind}"
+            );
+        }
+        for said in [&Value::Null, &told("Disabled")] {
+            place.hears("heartbeat", said, &Value::Null).await?;
+            assert_eq!(place.decided_again_for().await?, nothing, "{kind}");
+        }
+        // It signed off, or was not heard for a while.
+        for stops in [
+            r#"UPDATE agent SET "connectionStatus" = 'disconnected'"#,
+            r#"UPDATE agent SET "lastAliveAt" = now() - interval '1 hour'"#,
+        ] {
+            place.change_agent(stops).await?;
+            place.hears("heartbeat", &Value::Null, &Value::Null).await?;
+            assert_eq!(
+                place.decided_again_for().await?,
+                ["AgentConnected"],
+                "{kind}: {stops}"
+            );
+        }
+        // Its configuration turns Fixes on, changes their mode, and turns them off.
+        for (fixes, expected) in [
+            ("RequireApproval", vec!["FixesTurnedOn".to_string()]),
+            ("RequireApproval", Vec::new()),
+            ("Automatic", vec!["FixesTurnedOn".to_string()]),
+            ("Disabled", Vec::new()),
+        ] {
+            place.hears("heartbeat", &told(fixes), &Value::Null).await?;
+            assert_eq!(place.allowed().await?["fixes"], fixes, "{kind}");
+            assert_eq!(
+                place.decided_again_for().await?,
+                expected,
+                "{kind}: {fixes}"
+            );
+        }
+    }
+
+    // An agent that was online before OneUptime saw its resource is the resource's from then on.
+    let mut place = Place::new(&server, &pool, "DockerHost").await?;
+    place
+        .hears("register", &told("Disabled"), &Value::Null)
+        .await?;
+    place.is_not_seen().await?;
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    place.hears("heartbeat", &Value::Null, &Value::Null).await?;
+    let left: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "ou_jobs""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(left, 0);
+    place.is_seen().await?;
+    place.hears("heartbeat", &Value::Null, &Value::Null).await?;
+    assert_eq!(place.decided_again_for().await?, ["AgentConnected"]);
     Ok(())
 }
