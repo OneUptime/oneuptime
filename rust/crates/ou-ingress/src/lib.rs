@@ -16,6 +16,9 @@
 //! Your own certificate for HOST ([`host_certificate`], `HostCertificate.js`)
 //! is copied from its files in either way, and once by run.sh before nginx
 //! starts.
+//!
+//! What it logs, its jobs' runs and its process's metrics are sent over OTLP
+//! when the settings name where (`own_telemetry`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -35,6 +38,7 @@ pub mod from_app;
 pub mod from_database;
 pub mod host_certificate;
 pub mod nginx;
+mod own_telemetry;
 pub mod readiness;
 pub mod status;
 
@@ -176,6 +180,12 @@ pub enum LogLevel {
 pub trait Log: Send + Sync + std::fmt::Debug {
     /// Says `message` at `level`.
     fn say(&self, level: LogLevel, message: &str);
+
+    /// Whether lines at `level` are written: all, unless its settings leave
+    /// some out.
+    fn says(&self, _level: LogLevel) -> bool {
+        true
+    }
 }
 
 /// The container's log as `CertificateFetch.js` wrote it: `[ingress]
@@ -232,7 +242,7 @@ impl ServiceLog {
     /// The line `message` is written as at `time`, or `None` when it is not
     /// written.
     pub fn line(&self, level: LogLevel, message: &str, time: DateTime<Utc>) -> Option<String> {
-        if self.least.is_none_or(|least| level < least) {
+        if !self.says(level) {
             return None;
         }
         let level = match level {
@@ -262,6 +272,10 @@ impl Log for ServiceLog {
             return;
         };
         print(stream_of(level), &line);
+    }
+
+    fn says(&self, level: LogLevel) -> bool {
+        self.least.is_some_and(|least| level >= least)
     }
 }
 

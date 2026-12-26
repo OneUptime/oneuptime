@@ -45,6 +45,7 @@ use crate::nginx::{
     check_and_reload_arguments, ensure_log_files, names_certificate, rendering_environment,
     run_inheriting, run_script, CommandFailure,
 };
+use crate::own_telemetry::count_run;
 use crate::readiness::{nginx_problem, FirstCopies};
 use crate::status::Readiness;
 use crate::{Clock, Env, Log, LogLevel, Paths, FIRST_COPY_RETRY};
@@ -916,7 +917,14 @@ impl FromDatabase {
             sync.copies.begin(self.clock.now());
             sync.copying[job.index()] = true;
         }
+        let began = self.clock.now();
         let copied = self.copy(job).await;
+        count_run(
+            job.name(),
+            self.clock.as_ref(),
+            began,
+            matches!(copied, Ok(true)),
+        );
         let mut sync = self.sync.lock();
         sync.copying[job.index()] = false;
         if matches!(copied, Ok(true)) && sync.copies.mark_copied(job.index()) {
