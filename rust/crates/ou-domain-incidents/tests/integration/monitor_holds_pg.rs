@@ -322,6 +322,32 @@ impl World {
         .map(|_| ())
     }
 
+    /// Deletes the state from the event's timeline, as its page does.
+    async fn delete_state(&self, event: Uuid, state: Uuid) -> TestResult {
+        let id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "ScheduledMaintenanceStateTimeline"
+               WHERE "scheduledMaintenanceId" = $1 AND "scheduledMaintenanceStateId" = $2"#,
+        )
+        .bind(event)
+        .bind(state)
+        .fetch_one(&self.pool)
+        .await?;
+        self.delete("ScheduledMaintenanceStateTimeline", id).await
+    }
+
+    /// The states of the event's timeline, each with what its subscribers were told of it.
+    async fn states_told(&self, event: Uuid) -> TestResult<Vec<(Uuid, Option<String>)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "scheduledMaintenanceStateId", "subscriberNotificationStatus"
+               FROM "ScheduledMaintenanceStateTimeline"
+               WHERE "scheduledMaintenanceId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(event)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Changes a monitor's status, as its page does.
     async fn set_status(&self, monitor: Uuid, status: Uuid) -> TestResult {
         self.create(
@@ -388,7 +414,8 @@ impl World {
         Ok(())
     }
 
-    /// Runs the job that gives back the monitors nothing pauses, as a server does: how many.
+    /// Runs the job that gives back the monitors nothing pauses, and pauses those of events in
+    /// progress, as a server does: how many.
     async fn run_job(&self) -> TestResult<u64> {
         self.run_job_of_its_own("Monitor:GiveBackMonitorsNothingPauses")
             .await
@@ -1266,6 +1293,166 @@ async fn a_monitor_an_event_left_paused_is_given_back_by_the_job() -> TestResult
     assert_eq!(world.run_job().await?, 1);
     assert_eq!(world.status_of(monitor).await?, world.operational);
     assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    Ok(())
+}
+
+/// An event is ended by mistake, and its state is put right by deleting that one: its monitors are
+/// paused again, in its status, but one taken off it meanwhile, and none leaves a more severe status
+/// that something else holds it in. Its subscribers are told nothing (#18590).
+#[tokio::test]
+async fn an_event_whose_end_is_deleted_holds_its_monitors_again() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    let [api, web, database, mail] = [
+        world.monitor("API", world.operational).await?,
+        world.monitor("Web", world.operational).await?,
+        world.monitor("Database", world.operational).await?,
+        world.monitor("Mail", world.operational).await?,
+    ];
+    let event = world
+        .event(&[api, web, database, mail], Some(world.degraded))
+        .await?;
+    let other = world.event(&[database], Some(world.down)).await?;
+    let more = json!({ "changeMonitorStatusToId": world.down });
+    world.declare(&world.owner(), &[mail], more).await?;
+    world.move_event(event, world.ongoing).await?;
+    world.move_event(other, world.ongoing).await?;
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenanceStateTimeline" SET "subscriberNotificationStatus" = 'Success'
+           WHERE "scheduledMaintenanceId" = $1"#,
+    )
+    .bind(event)
+    .execute(&world.pool)
+    .await?;
+    let told = world.states_told(event).await?;
+
+    world.move_event(event, world.ended).await?;
+    assert_eq!(world.pauses_of(api).await?, (false, false));
+    assert_eq!(world.status_of(api).await?, world.operational);
+    let without_web = [api, database, mail].map(|id| json!({ "_id": id }));
+    let name = "ScheduledMaintenance";
+    let monitors = json!({ "monitors": without_web });
+    world.update(name, event, monitors).await?;
+    // A check sees what the work does.
+    world.set_status(api, world.down).await?;
+
+    world.delete_state(event, world.ended).await?;
+    assert_eq!(world.pauses_of(api).await?, (false, true));
+    assert_eq!(world.status_of(api).await?, world.degraded);
+    let cause = format!("Changed because of maintenance event: {event}");
+    assert_eq!(world.last_event(api).await?.cause, Some(cause));
+    assert_eq!(world.pauses_of(web).await?, (false, false));
+    assert_eq!(world.status_of(web).await?, world.operational);
+    assert_eq!(world.pauses_of(database).await?, (false, true));
+    assert_eq!(world.status_of(database).await?, world.down);
+    assert_eq!(world.pauses_of(mail).await?, (true, true));
+    assert_eq!(world.status_of(mail).await?, world.down);
+    assert_eq!(world.states_told(event).await?, told);
+
+    // In progress all along, it leaves a monitor in the status that somebody gave it.
+    world.move_event(event, world.verifying).await?;
+    world.set_status(api, world.down).await?;
+    world.delete_state(event, world.verifying).await?;
+    assert_eq!(world.pauses_of(api).await?, (false, true));
+    assert_eq!(world.status_of(api).await?, world.down);
+
+    world.move_event(event, world.ended).await?;
+    assert_eq!(world.pauses_of(api).await?, (false, false));
+    assert_eq!(world.status_of(api).await?, world.operational);
+    Ok(())
+}
+
+/// The time of a monitor whose event sets no status is left out of uptime again once the event goes
+/// on. One of an event that is over, before a state is deleted and after it, is left alone (#18590).
+#[tokio::test]
+async fn a_deleted_state_moves_monitors_only_when_the_event_goes_on() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    let monitor = world.monitor("API", world.operational).await?;
+    let event = world.event(&[monitor], None).await?;
+    for state in [world.ongoing, world.ended, world.completed] {
+        world.move_event(event, state).await?;
+    }
+    world.set_status(monitor, world.down).await?;
+    let events = world.events_of(monitor).await?;
+
+    world.delete_state(event, world.completed).await?;
+    assert_eq!(world.events_of(monitor).await?, events);
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
+
+    world.delete_state(event, world.ended).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (false, true));
+    let last = world.last_event(monitor).await?;
+    assert_eq!(last.status, world.down);
+    assert!(last.is_off, "{last:?}");
+    assert_eq!(last.paused_by.as_deref(), Some("ScheduledMaintenance"));
+    Ok(())
+}
+
+/// A read fails as one event starts, and the server stops right after another one was started: a
+/// job holds their monitors some minutes later, as their starts would have. It leaves those of
+/// events that wait or are over, and one that was taken off its event (#18590).
+#[tokio::test]
+async fn a_job_pauses_the_monitors_of_an_event_in_progress() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    let [api, web, database, over, waiting] = [
+        world.monitor("API", world.operational).await?,
+        world.monitor("Web", world.operational).await?,
+        world.monitor("Database", world.operational).await?,
+        world.monitor("Mail", world.operational).await?,
+        world.monitor("Search", world.operational).await?,
+    ];
+    let degraded = Some(world.degraded);
+    let failed = world.event(&[api, web], degraded).await?;
+    world.rename_table("IncidentState", "Away").await?;
+    world.move_event(failed, world.ongoing).await?;
+    world.rename_table("Away", "IncidentState").await?;
+    let stopped = world.event(&[database], None).await?;
+    let finished = world.event(&[over], degraded).await?;
+    world.event(&[waiting], degraded).await?;
+    // The project's own states: an event in the first is in progress, one in the other is over.
+    for (event, state) in [
+        (stopped, world.verifying),
+        (finished, world.ongoing),
+        (finished, world.reviewing),
+    ] {
+        sqlx::query(
+            r#"WITH line AS (
+                 INSERT INTO "ScheduledMaintenanceStateTimeline"
+                   ("version", "projectId", "scheduledMaintenanceId",
+                    "scheduledMaintenanceStateId", "startsAt")
+                 VALUES (1, $1, $2, $3, clock_timestamp()))
+               UPDATE "ScheduledMaintenance"
+               SET "currentScheduledMaintenanceStateId" = $3 WHERE "_id" = $2"#,
+        )
+        .bind(world.project)
+        .bind(event)
+        .bind(state)
+        .execute(&world.pool)
+        .await?;
+    }
+    let monitors = json!({ "monitors": [{ "_id": api }] });
+    world
+        .update("ScheduledMaintenance", failed, monitors)
+        .await?;
+
+    let too_soon = "their starts may still be at it";
+    assert_eq!(world.run_job().await?, 0, "{too_soon}");
+    for monitor in [api, web, database, over, waiting] {
+        assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    }
+
+    world.minutes_go_by().await?;
+    assert_eq!(world.run_job().await?, 2);
+    assert_eq!(world.pauses_of(api).await?, (false, true));
+    assert_eq!(world.status_of(api).await?, world.degraded);
+    assert_eq!(world.pauses_of(database).await?, (false, true));
+    let last = world.last_event(database).await?;
+    assert!(last.is_off, "{last:?}");
+    assert_eq!(last.paused_by.as_deref(), Some("ScheduledMaintenance"));
+    for monitor in [web, over, waiting] {
+        assert_eq!(world.pauses_of(monitor).await?, (false, false));
+        assert_eq!(world.status_of(monitor).await?, world.operational);
+    }
+    assert_eq!(world.run_job().await?, 0);
     Ok(())
 }
 
