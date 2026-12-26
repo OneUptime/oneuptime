@@ -12,10 +12,11 @@
 use crate::components::{ChildWorkflowInvoker, ComponentRunContext, ComponentRunOutcome};
 use crate::engine::{enqueue_workflow_run, WorkflowQueue, WorkflowStore};
 use crate::js;
+use crate::run_as;
 use crate::step_log::StepLog;
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowRunAs,
-    WorkflowRunAsAuthority, MAX_WORKFLOW_CALL_DEPTH,
+    MAX_WORKFLOW_CALL_DEPTH,
 };
 use async_trait::async_trait;
 use ou_config::js_json::{self, JsObject, JsValue};
@@ -120,9 +121,12 @@ pub(crate) fn assert_run_may_start(
         )));
     }
     match &req.caller_run_as {
-        Some(caller) => {
-            WorkflowRunAsAuthority::assert_may_start(caller, &workflow.run_as, Some(&workflow.name))
-        }
+        Some(caller) => run_as::assert_may_start(
+            &workflow.project_id,
+            caller,
+            &workflow.run_as,
+            Some(&workflow.name),
+        ),
         None => Ok(()),
     }
 }
@@ -133,7 +137,7 @@ pub(crate) fn assert_run_may_start(
 pub(crate) struct EngineChildInvoker {
     /// The calling run's project.
     pub(crate) parent_project_id: String,
-    /// What the calling run acts as.
+    /// What the calling run acts as, as its grant was resolved.
     pub(crate) caller_run_as: WorkflowRunAs,
     /// The workflows that led to the calling run, the calling one last.
     pub(crate) call_chain: Vec<String>,
@@ -189,7 +193,8 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
                 "The workflow {named} is turned off, so this step could not start it. Turn it on with the Enabled switch at the top of its Builder."
             )));
         }
-        WorkflowRunAsAuthority::assert_may_start(
+        run_as::assert_may_start(
+            &self.parent_project_id,
             &self.caller_run_as,
             &target.run_as,
             Some(&target.name),
@@ -230,7 +235,6 @@ mod tests {
     use crate::types::{WorkflowDefinition, WorkflowGraph};
     use parking_lot::Mutex;
     use serde_json::{json, Map, Value};
-    use std::collections::BTreeSet;
 
     const PARENT: &str = "11111111-1111-4111-8111-111111111111";
     const CHILD: &str = "22222222-2222-4222-8222-222222222222";
@@ -454,7 +458,7 @@ mod tests {
             caller_run_as: WorkflowRunAs::CustomRole {
                 role_id: "r".to_string(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             },
             call_chain: chain.iter().map(|id| id.to_string()).collect(),
             store: Arc::clone(&store) as Arc<dyn WorkflowStore>,

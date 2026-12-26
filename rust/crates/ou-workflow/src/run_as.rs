@@ -20,8 +20,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::js::js_trim;
-use crate::principal::{RunAsAudit, RunAsGrant, RunAsKind};
-use crate::types::WorkflowError;
+use crate::principal::{RunAsAudit, RunAsGrant, RunAsKind, RunPrincipal};
+use crate::types::{WorkflowError, WorkflowRunAs};
 
 /// `WORKFLOW_RUN_AS_GIVER_ONLY_MESSAGE`.
 pub const GIVER_ONLY_MESSAGE: &str = "Only a person, or one of this project's API keys, can choose what a workflow runs as, or change a workflow that runs with more than the default permissions, because the workflow runs with their permissions. A workflow's steps and the master API key can't.";
@@ -487,6 +487,55 @@ pub async fn assert_may_act(
     }
 }
 
+/// Refuses a run of a workflow of `project_id` that acts as `caller` starting, with its Run
+/// Workflow step, one that runs as `child`, called `child_name`
+/// (`WorkflowRunAsAuthority.assertMayStart`). One that runs as the default is started by any
+/// workflow, and a caller that runs as the default starts no other: anyone who may edit
+/// workflows decides what it does. A raised one starts another only when it holds what that
+/// one runs as, weighed as a person's or an API key's access is: whoever may change the caller
+/// decides what the other is started with, and holds only the caller's permissions.
+pub fn assert_may_start(
+    project_id: &str,
+    caller: &WorkflowRunAs,
+    child: &WorkflowRunAs,
+    child_name: Option<&str>,
+) -> Result<(), WorkflowError> {
+    let (run_as, role) = match child {
+        WorkflowRunAs::Default => return Ok(()),
+        WorkflowRunAs::ProjectOwner => (RunAsKind::ProjectOwner, None),
+        WorkflowRunAs::CustomRole {
+            role_id,
+            role_name,
+            permissions,
+        } => {
+            let role = RunAsRole {
+                id: role_id.clone(),
+                name: role_name.clone().unwrap_or_default(),
+                rows: permissions.clone(),
+            };
+            (RunAsKind::CustomRole, Some(role))
+        }
+    };
+    if caller.is_raised() {
+        let run = RunPrincipal {
+            project_id: project_id.to_string(),
+            ..RunPrincipal::default()
+        };
+        let holder = run.props(&grant_from_workflow_run_as(caller));
+        if find_missing_permission(run_as, role.as_ref(), &holder).is_none() {
+            return Ok(());
+        }
+    }
+    let child = child_name.filter(|name| !name.is_empty()).map_or_else(
+        || "The workflow this step starts".to_string(),
+        |name| format!("\"{name}\""),
+    );
+    let runs_as = describe(run_as, role.as_ref().map(|role| role.name.as_str()));
+    Err(WorkflowError::BadData(format!(
+        "{child} runs as {runs_as}, which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more."
+    )))
+}
+
 /// Records `giver` as the giver of each of `workflow_ids`, now (`WorkflowService
 /// .recordRunAsGiven`): its columns alone, as Node writes them without hooks, leaving the
 /// workflow's update date where it was (`updateColumnsByIdWithoutHooks`,
@@ -945,16 +994,16 @@ async fn resolve_api_key_giver(
     })
 }
 
-/// Builds a direct [`RunAsGrant`] from an in-memory [`crate::types::WorkflowRunAs`] (for unit
-/// tests and `InMemoryWorkflowStore` where there is no PostgreSQL user/role table).
-pub fn grant_from_workflow_run_as(run_as: &crate::types::WorkflowRunAs) -> RunAsGrant {
+/// What a run that runs as `run_as` acts with, of no giver: for a caller whose own run checked
+/// its giver, and for a store with no people to check.
+pub fn grant_from_workflow_run_as(run_as: &WorkflowRunAs) -> RunAsGrant {
     match run_as {
-        crate::types::WorkflowRunAs::Default => RunAsGrant::default(),
-        crate::types::WorkflowRunAs::ProjectOwner => RunAsGrant {
+        WorkflowRunAs::Default => RunAsGrant::default(),
+        WorkflowRunAs::ProjectOwner => RunAsGrant {
             run_as: RunAsKind::ProjectOwner,
             ..RunAsGrant::default()
         },
-        crate::types::WorkflowRunAs::CustomRole {
+        WorkflowRunAs::CustomRole {
             role_id,
             role_name,
             permissions,
@@ -962,13 +1011,7 @@ pub fn grant_from_workflow_run_as(run_as: &crate::types::WorkflowRunAs) -> RunAs
             run_as: RunAsKind::CustomRole,
             custom_role_id: Some(role_id.clone()),
             custom_role_name: role_name.clone(),
-            role_permissions: permissions
-                .iter()
-                .map(|p| UserPermission {
-                    scope: Some(PermissionScope::All),
-                    ..UserPermission::allow(p)
-                })
-                .collect(),
+            role_permissions: permissions.clone(),
             ..RunAsGrant::default()
         },
     }

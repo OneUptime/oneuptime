@@ -2,27 +2,47 @@
 //! Node's `WorkflowRunAsAuthority.assertMayStart` gives them; the step run
 //! by the engine, and the checks a queued child meets again when it starts.
 
+use ou_db_pg::{PermissionScope, UserPermission};
+use ou_workflow::run_as::assert_may_start;
 use ou_workflow::{
     ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowDefinition,
     WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowRunAs,
-    WorkflowRunAsAuthority, WorkflowStatus, MAX_WORKFLOW_CALL_DEPTH,
+    WorkflowStatus, MAX_WORKFLOW_CALL_DEPTH,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const PARENT: &str = "11111111-1111-4111-8111-111111111111";
 const CHILD: &str = "22222222-2222-4222-8222-222222222222";
+const PROJECT: &str = "33333333-3333-4333-8333-333333333333";
+const STAGING: &str = "44444444-4444-4444-8444-444444444444";
+const PRODUCTION: &str = "55555555-5555-4555-8555-555555555555";
 
-fn role(name: Option<&str>, permissions: &[&str]) -> WorkflowRunAs {
+/// Why the workflow "Nightly", which runs as the custom role "Operations", is not started.
+const CANNOT_START_OPERATIONS: &str = "\"Nightly\" runs as the custom role \"Operations\", which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more.";
+
+fn role_with(name: Option<&str>, permissions: Vec<UserPermission>) -> WorkflowRunAs {
     WorkflowRunAs::CustomRole {
         role_id: "role".to_string(),
         role_name: name.map(str::to_string),
-        permissions: permissions
-            .iter()
-            .map(|p| p.to_string())
-            .collect::<BTreeSet<_>>(),
+        permissions,
     }
+}
+
+/// A role that has `permissions` for every record.
+fn role(name: Option<&str>, permissions: &[&str]) -> WorkflowRunAs {
+    let rows = permissions
+        .iter()
+        .map(|permission| UserPermission::allow(*permission));
+    role_with(name, rows.collect())
+}
+
+/// `permission` for the records that have one of `labels`.
+fn labelled(permission: &str, labels: &[&str]) -> UserPermission {
+    UserPermission::allow(permission)
+        .with_labels(labels.iter().copied())
+        .with_scope(PermissionScope::Labels)
 }
 
 /// `None` when the parent may start the child, else the refusal.
@@ -31,7 +51,7 @@ fn refusal(
     target: &WorkflowRunAs,
     name: Option<&str>,
 ) -> Option<WorkflowError> {
-    WorkflowRunAsAuthority::assert_may_start(caller, target, name).err()
+    assert_may_start(PROJECT, caller, target, name).err()
 }
 
 #[test]
@@ -76,6 +96,44 @@ fn a_raised_child_is_started_only_by_a_parent_holding_its_permissions() {
         .map(|(caller, target)| refusal(caller, target, Some("Child")).is_some())
         .collect();
     assert_eq!(messages, vec![true; refused.len()]);
+}
+
+/// A permission is held for the records its labels name, or for all: a workflow starts another
+/// only when it holds each of that one's permissions for at least the same records.
+#[test]
+fn a_permission_for_some_labels_starts_no_workflow_that_has_it_for_other_records() {
+    let everywhere = role(None, &["EditMonitor"]);
+    let of = |labels: &[&str]| role_with(None, vec![labelled("EditMonitor", labels)]);
+    let cases = [
+        (&everywhere, &of(&[STAGING]), true),
+        (&of(&[STAGING]), &of(&[STAGING]), true),
+        (&of(&[STAGING, PRODUCTION]), &of(&[STAGING]), true),
+        (&of(&[STAGING]), &everywhere, false),
+        (&of(&[STAGING]), &of(&[PRODUCTION]), false),
+        (&of(&[STAGING]), &of(&[STAGING, PRODUCTION]), false),
+        (&of(&[STAGING]), &WorkflowRunAs::ProjectOwner, false),
+        (&of(&[STAGING]), &WorkflowRunAs::Default, true),
+    ];
+    let started: Vec<bool> = cases
+        .iter()
+        .map(|(caller, target, _)| refusal(caller, target, Some("Child")).is_none())
+        .collect();
+    assert_eq!(started, cases.map(|(_, _, may_start)| may_start));
+
+    // One of its permissions held for fewer records is enough to hold it back.
+    let mixed = role_with(
+        None,
+        vec![
+            UserPermission::allow("ReadMonitor"),
+            labelled("EditMonitor", &[STAGING]),
+        ],
+    );
+    let both = role(Some("Operations"), &["ReadMonitor", "EditMonitor"]);
+    assert!(refusal(&both, &mixed, None).is_none());
+    assert_eq!(
+        refusal(&mixed, &both, Some("Nightly")),
+        Some(WorkflowError::BadData(CANNOT_START_OPERATIONS.to_string()))
+    );
 }
 
 #[test]
@@ -252,5 +310,62 @@ async fn a_queued_child_meets_the_rules_again_when_it_starts() -> Result<(), Wor
         ))
         .await?;
     assert_eq!(started.workflow_status, WorkflowStatus::Success);
+    Ok(())
+}
+
+/// The step weighs the labels of both roles, and so does the start of the run it queued: a
+/// role that was given more in between holds it back.
+#[tokio::test]
+async fn a_role_limited_to_labels_starts_only_what_it_covers_now(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let run_child = json!({ "workflowId": CHILD });
+    store.upsert_workflow(workflow(
+        PARENT,
+        role_with(
+            Some("Staging"),
+            vec![labelled("EditMonitor", &[STAGING, PRODUCTION])],
+        ),
+        vec![
+            node("t", "manual", true, json!({})),
+            node("run", "workflow-run", false, run_child),
+        ],
+    ));
+    let operations = |permission: UserPermission| {
+        let mut child = workflow(
+            CHILD,
+            role_with(Some("Operations"), vec![permission]),
+            vec![node("t", "manual", true, json!({}))],
+        );
+        child.name = "Nightly".to_string();
+        store.upsert_workflow(child);
+    };
+
+    // The same records: started, and it runs.
+    operations(labelled("EditMonitor", &[STAGING]));
+    engine.execute(request(PARENT, Vec::new(), None)).await?;
+    let job = queue.pop_front().ok_or("the child was not queued")?;
+    let started = engine.execute(job.request).await?;
+    assert_eq!(started.workflow_status, WorkflowStatus::Success);
+
+    // Started, and its role given every monitor before it runs: it does not.
+    engine.execute(request(PARENT, Vec::new(), None)).await?;
+    let job = queue.pop_front().ok_or("the child was not queued")?;
+    operations(UserPermission::allow("EditMonitor"));
+    let refused = engine.execute(job.request).await.err();
+    assert_eq!(
+        refused,
+        Some(WorkflowError::BadData(CANNOT_START_OPERATIONS.to_string()))
+    );
+
+    // Its role has every monitor when the step asks: the step takes Error, and starts nothing.
+    let parent = engine.execute(request(PARENT, Vec::new(), None)).await?;
+    let step = parent.step_trace.iter().find(|step| step.node_id == "run");
+    assert_eq!(step.map(|step| step.execute_port.as_str()), Some("error"));
+    let said = format!("Failed to execute child workflow: {CANNOT_START_OPERATIONS}");
+    assert!(parent.logs.contains(&said), "{}", parent.logs);
+    assert!(queue.pop_front().is_none());
     Ok(())
 }

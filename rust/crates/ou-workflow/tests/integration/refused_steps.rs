@@ -1,7 +1,6 @@
 //! What a run says of a step that PostgreSQL's store refuses, in its log and as the reason of the
 //! step's Error output: which step it was, what the step was held to, and what to change (#17275).
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ou_db_pg::rbac::plan_required_message;
@@ -9,7 +8,7 @@ use ou_db_pg::table_permission::missing_table_permission_refusal;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, DatabaseRequestType, PgService, PgServiceConfig, PlanType, ProjectPlan, RbacEngine,
-    SqlxPgExecutor, PLAN_UNKNOWN_MESSAGE,
+    SqlxPgExecutor, UserPermission, PLAN_UNKNOWN_MESSAGE,
 };
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
@@ -150,7 +149,7 @@ async fn a_refused_step_says_what_its_workflow_runs_as() -> Fallible<()> {
     let responders = WorkflowRunAs::CustomRole {
         role_id: Uuid::new_v4().to_string(),
         role_name: Some("Responders".to_string()),
-        permissions: BTreeSet::from(["ReadProjectIncident".to_string()]),
+        permissions: vec![UserPermission::allow("ReadProjectIncident")],
     };
     let nobody = "Incident Feed records cannot be deleted through the Dashboard or the API: OneUptime keeps them itself.";
     let label = find_table("Label").ok_or("Label")?;
