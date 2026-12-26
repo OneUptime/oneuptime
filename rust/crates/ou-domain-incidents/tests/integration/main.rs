@@ -32,6 +32,7 @@ mod data_alerts_pg;
 mod declared_from_alerts_pg;
 mod epic_14394_oncall_regressions;
 mod episode_bulk_add_and_create_with_members_pg;
+mod episode_names_pg;
 mod episode_roles_pg;
 mod episodes_made_by_hand_pg;
 mod episodes_with_their_records_pg;
