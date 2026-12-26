@@ -14,8 +14,7 @@ use crate::builder::template_syntax::find_template_placeholders;
 use crate::components::{ComponentDescriptor, ComponentRunOutcome};
 use crate::js;
 use crate::redaction::{
-    get_secret_values_for_redaction, redact_secrets_from_json, redact_secrets_from_string,
-    redact_sensitive_fields,
+    redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, texts_to_hide,
 };
 use crate::step_trace::{
     kept_text, kept_values, WorkflowStepTraceEntry, WorkflowStepTraceFieldName,
@@ -44,9 +43,7 @@ impl WorkflowRunState<'_> {
 
     /// Hides from now on every secret and sensitive value the run knows of by now.
     pub(super) fn hide_all_known(&mut self) {
-        let sensitive = self.sensitive_values.texts();
-        let known = self.secrets.iter().chain(&sensitive);
-        self.hidden = get_secret_values_for_redaction(known.map(String::as_str));
+        self.hidden = texts_to_hide(&self.secrets, &self.sensitive_values);
     }
 
     /// A step's settings, or what it returned, as the run may write them: without the ones that

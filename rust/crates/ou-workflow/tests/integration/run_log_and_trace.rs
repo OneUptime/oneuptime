@@ -13,7 +13,7 @@ use ou_workflow::{
 use serde_json::{json, Value};
 
 use crate::workflow_engine_suite::{
-    edge, engine_with, node, request, said, text_variable, workflow,
+    edge, engine_with, node, request, said, text_variable, workflow, wrote,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -113,6 +113,64 @@ async fn the_log_says_what_each_step_was_given_did_and_returned() -> TestResult 
     assert!(times
         .iter()
         .all(|time| (before..=Utc::now().naive_utc()).contains(time)));
+    Ok(())
+}
+
+// It has line breaks, which JSON writes as `\n`.
+#[tokio::test]
+async fn a_private_key_is_hidden_where_a_run_writes_json() -> TestResult {
+    const CHILD: &str = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
+    let about = json!({ "key": "{{local.variables.key}}", "title": "Renew" });
+    let text = "{{local.components.text.returnValues.text}}";
+    let (engine, store) = engine_with(vec![
+        workflow(
+            "wf",
+            vec![
+                node("start", "manual", json!({})),
+                node("text", "json-to-text", json!({ "json": about })),
+                node("say", "log", json!({ "value": about })),
+                node(
+                    "hand-on",
+                    "workflow-run",
+                    json!({ "workflowId": CHILD, "arguments": about }),
+                ),
+                node("again", "log", json!({ "value": { "text": text } })),
+            ],
+            vec![
+                edge("start", "success", "text"),
+                edge("text", "success", "say"),
+                edge("say", "out", "hand-on"),
+                edge("hand-on", "out", "again"),
+            ],
+        ),
+        workflow(CHILD, vec![node("start", "manual", json!({}))], vec![]),
+    ]);
+    let key = "-----BEGIN KEY-----\nMIIBmadeup\n-----END KEY-----\n";
+    let mut key = text_variable("key", Some("wf"), key);
+    key.is_secret = true;
+    store.upsert_variable(key);
+
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+    let hidden = r#"{"key":"[REDACTED]","title":"Renew"}"#;
+    assert_eq!(wrote(&log, "say"), ["Value: ", hidden]);
+    assert_eq!(
+        wrote(&log, "hand-on")[1..3],
+        ["Payload:", hidden],
+        "{}",
+        log.logs
+    );
+    assert_eq!(
+        wrote(&log, "again"),
+        [
+            "Value: ",
+            r#"{"text":"{\"key\":\"[REDACTED]\",\"title\":\"Renew\"}"}"#
+        ]
+    );
+    let trace = serialize_step_trace(&log);
+    assert_eq!(trace["steps"][1]["returnValues"]["text"], hidden);
+    let written = format!("{}{trace}", log.logs);
+    assert!(!written.contains("madeup"), "{written}");
     Ok(())
 }
 
