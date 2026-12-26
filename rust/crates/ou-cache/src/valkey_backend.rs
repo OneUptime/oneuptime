@@ -1287,6 +1287,35 @@ impl CacheBackend for ValkeyCacheBackend {
         Ok(found.into_iter().collect())
     }
 
+    async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
+        Self::get_many(self, keys).await
+    }
+
+    async fn run_script(
+        &self,
+        script: &CacheScript,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<Value, CacheError> {
+        for key in &keys {
+            self.may_ask(key)?;
+        }
+        let started = Instant::now();
+        // By its name first: it is sent whole only where Valkey has not run it yet.
+        let mut answer: Result<Value, _> = self
+            .client
+            .evalsha(script.sha1(), keys.clone(), args.clone())
+            .await;
+        if answer
+            .as_ref()
+            .is_err_and(|error| error.details().contains("NOSCRIPT"))
+        {
+            answer = self.client.eval(script.lua(), keys, args).await;
+        }
+        record_redis_op("EVALSHA", started.elapsed(), &answer);
+        Ok(answer?)
+    }
+
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
         Some(self)
     }
