@@ -1,6 +1,6 @@
 //! What a fix did the last times OneUptime AI made it (Node's
 //! `Types/AutoRemediation/RemediationTrackRecord`, its words, and the runbook part of
-//! `RemediationTrackRecordReader`).
+//! `RemediationTrackRecordReader`; the part about commands is `earlier_fixes`).
 //!
 //! A runbook OneUptime AI picks says how it went the last times it ran as a fix here, as
 //! verification judged it: how many of those fixes worked and how many did not, the newest named
@@ -11,22 +11,24 @@
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+use super::resource_type::AiResourceType;
 use super::suggestion::Subject;
 use crate::run_readers::RunReaders;
 
 /// How far back the record reaches, in days (`REMEDIATION_TRACK_RECORD_LOOKBACK_DAYS`).
 pub const LOOKBACK_DAYS: i64 = 90;
-/// The earlier fixes read per runbook, at most (`REMEDIATION_TRACK_RECORD_MAX_FIXES_READ`).
+/// The newest earlier fixes that speak for a runbook, a cluster or a resource, at most
+/// (`REMEDIATION_TRACK_RECORD_MAX_FIXES_READ`).
 pub const MAX_FIXES_READ: usize = 25;
 /// The runs a record names, the newest, at most (`MAX_TRACK_RECORD_RUNS`).
 pub const MAX_TRACK_RECORD_RUNS: usize = 3;
-/// The earlier runbook fixes read for one planning round, at most
-/// (`MAX_EARLIER_RUNBOOK_FIXES_READ`).
-pub const MAX_EARLIER_RUNBOOK_FIXES_READ: usize = 250;
+/// The earlier fixes looked through for them, the newest, at most: some of them nobody may be
+/// told of (`MAX_EARLIER_RUNBOOK_FIXES_READ`).
+const MAX_FIXES_LOOKED_THROUGH: i64 = 250;
 /// The count a record keeps, at most (`MAX_TRACK_RECORD_COUNT`).
 const MAX_TRACK_RECORD_COUNT: u64 = 1_000;
 
@@ -77,17 +79,18 @@ pub struct TrackRecord {
     pub runs: Vec<TrackRecordRun>,
 }
 
-/// One earlier fix that ran a runbook, as verification judged it (`EarlierRunbookFix`).
+/// One earlier fix, as verification judged it (`EarlierRunbookFix`, and what an `EarlierFix` has
+/// of it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EarlierRunbookFix {
+pub(super) struct EarlierRun {
     /// The incident or alert it ran for.
-    pub subject: Subject,
+    pub(super) subject: Subject,
     /// As the project numbers it.
-    pub subject_number: Option<String>,
+    pub(super) subject_number: Option<String>,
     /// When it ran: approved, or (made on its own) proposed.
-    pub ran_at: DateTime<Utc>,
+    pub(super) ran_at: DateTime<Utc>,
     /// How it went.
-    pub outcome: TrackRecordOutcome,
+    pub(super) outcome: TrackRecordOutcome,
 }
 
 /// `count` in English, as `formatNumber` writes it: "1,000".
@@ -104,6 +107,34 @@ fn format_count(count: u64) -> String {
 }
 
 impl TrackRecord {
+    /// The record of `runs`, in whatever order they are: how many worked and how many did not,
+    /// the newest named first (`buildTrackRecord`, `buildRunbookTrackRecord`). `None` of none.
+    pub(super) fn of<'a>(runs: impl IntoIterator<Item = &'a EarlierRun>) -> Option<Self> {
+        let mut runs: Vec<&EarlierRun> = runs.into_iter().collect();
+        if runs.is_empty() {
+            return None;
+        }
+        runs.sort_by_key(|run| std::cmp::Reverse(run.ran_at));
+        let worked_count = runs
+            .iter()
+            .filter(|run| run.outcome == TrackRecordOutcome::Worked)
+            .count() as u64;
+        Some(Self {
+            worked_count,
+            did_not_work_count: runs.len() as u64 - worked_count,
+            runs: runs
+                .iter()
+                .take(MAX_TRACK_RECORD_RUNS)
+                .map(|run| TrackRecordRun {
+                    subject: run.subject,
+                    subject_number: run.subject_number.clone(),
+                    ran_at: run.ran_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    outcome: run.outcome,
+                })
+                .collect(),
+        })
+    }
+
     /// The record as JSON, the shape [`TrackRecord::parse`] reads back
     /// (`serializeRemediationTrackRecord`): what a fix keeps of the runbook it proposes.
     pub fn to_json(&self) -> Value {
@@ -262,34 +293,6 @@ fn read_run(value: &Value) -> Option<TrackRecordRun> {
     })
 }
 
-/// A runbook's track record from its earlier runs as a fix (`buildRunbookTrackRecord`): how many
-/// worked and how many did not, the newest named first. `None` when it never ran as one.
-pub fn build_runbook_track_record(fixes: &[EarlierRunbookFix]) -> Option<TrackRecord> {
-    if fixes.is_empty() {
-        return None;
-    }
-    let mut runs: Vec<&EarlierRunbookFix> = fixes.iter().collect();
-    runs.sort_by_key(|fix| std::cmp::Reverse(fix.ran_at));
-    let worked_count = runs
-        .iter()
-        .filter(|fix| fix.outcome == TrackRecordOutcome::Worked)
-        .count() as u64;
-    Some(TrackRecord {
-        worked_count,
-        did_not_work_count: runs.len() as u64 - worked_count,
-        runs: runs
-            .iter()
-            .take(MAX_TRACK_RECORD_RUNS)
-            .map(|fix| TrackRecordRun {
-                subject: fix.subject,
-                subject_number: fix.subject_number.clone(),
-                ran_at: fix.ran_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-                outcome: fix.outcome,
-            })
-            .collect(),
-    })
-}
-
 /// What a planning round's candidate says of its track record, after its own line
 /// (`describeRunbookTrackRecordForPlanner`); `None` for a runbook not run as a fix here.
 pub fn describe_runbook_track_record_for_planner(record: Option<&TrackRecord>) -> Option<String> {
@@ -327,7 +330,7 @@ pub async fn read_runbook_track_records(
     match read_runbook_fixes(pool, read_for, runbook_ids, now).await {
         Ok(fixes) => fixes
             .into_iter()
-            .filter_map(|(runbook, fixes)| Some((runbook, build_runbook_track_record(&fixes)?)))
+            .filter_map(|(runbook, runs)| Some((runbook, TrackRecord::of(&runs)?)))
             .collect(),
         Err(error) => {
             tracing::error!(project_id = %read_for.project_id, "AI: could not read the runbooks' earlier fixes; their track records are left out: {error}");
@@ -342,74 +345,129 @@ async fn read_runbook_fixes(
     read_for: ReadFor<'_>,
     runbook_ids: &[Uuid],
     now: DateTime<Utc>,
-) -> Result<HashMap<Uuid, Vec<EarlierRunbookFix>>, String> {
-    let ran = read_ran_fixes(pool, read_for, runbook_ids, now)
-        .await
-        .map_err(|error| error.to_string())?;
-    let (mut incident_ids, mut alert_ids) = (Vec::new(), Vec::new());
-    for (_, fix) in &ran {
-        match fix.subject {
-            Subject::Incident(id) => incident_ids.push(id),
-            Subject::Alert(id) => alert_ids.push(id),
-        }
-    }
-    let mut numbers =
-        read_subject_numbers(read_for.readers, &INCIDENT_NUMBERS, &incident_ids).await?;
-    numbers.extend(read_subject_numbers(read_for.readers, &ALERT_NUMBERS, &alert_ids).await?);
-    let mut fixes: HashMap<Uuid, Vec<EarlierRunbookFix>> = HashMap::new();
-    for (runbook, fix) in ran {
-        // A private subject, or one its readers may not read: left out.
-        let Some(number) = numbers.get(&fix.subject) else {
+) -> Result<HashMap<Uuid, Vec<EarlierRun>>, String> {
+    let made = FixesOf::Runbooks(runbook_ids);
+    let mut fixes: HashMap<Uuid, Vec<EarlierRun>> = HashMap::new();
+    for fix in read_judged_fixes(pool, read_for, made, now).await? {
+        let Some(runbook) = fix.runbook_id else {
             continue;
         };
         let of_runbook = fixes.entry(runbook).or_default();
         // The newest of each runbook speak for it.
         if of_runbook.len() < MAX_FIXES_READ {
-            of_runbook.push(EarlierRunbookFix {
-                subject_number: number.clone(),
-                ..fix
-            });
+            of_runbook.push(fix.run);
         }
     }
     Ok(fixes)
 }
 
-/// The fixes that ran the runbooks, the newest first, each with its runbook. What their
-/// incidents and alerts are called is not read yet.
+/// Which earlier fixes are looked for.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum FixesOf<'a> {
+    /// Those that ran one of these runbooks.
+    Runbooks(&'a [Uuid]),
+    /// Those that ran commands on this cluster.
+    Cluster(&'a Uuid),
+    /// Those that ran commands on this resource of this kind.
+    Resource(AiResourceType, &'a Uuid),
+}
+
+impl<'a> FixesOf<'a> {
+    /// What the fixes `s` are, over the ids in `$6`, and these ids.
+    fn condition(self) -> (String, &'a [Uuid]) {
+        match self {
+            Self::Runbooks(ids) => (
+                r#"s."suggestionType" = 'Runbook' AND s."runbookId" = ANY($6)"#.to_string(),
+                ids,
+            ),
+            Self::Cluster(id) => (
+                r#"s."suggestionType" = 'CommandPlan' AND s."kubernetesClusterId" = ANY($6)"#
+                    .to_string(),
+                std::slice::from_ref(id),
+            ),
+            Self::Resource(kind, id) => (
+                format!(
+                    r#"s."suggestionType" = 'CommandPlan' AND s."resourceType" = '{}' AND s."resourceId" = ANY($6)"#,
+                    kind.as_str()
+                ),
+                std::slice::from_ref(id),
+            ),
+        }
+    }
+}
+
+/// An earlier fix whose incident or alert the readers may read.
+#[derive(Debug)]
+pub(super) struct JudgedFix {
+    pub(super) id: Uuid,
+    /// The runbook it ran, if it ran one.
+    runbook_id: Option<Uuid>,
+    /// What its incident or alert is called.
+    pub(super) title: Option<String>,
+    pub(super) run: EarlierRun,
+}
+
+/// The fixes of `made` that verification judged, in the lookback window, the newest first: for
+/// other incidents and alerts than the round's own, that everybody may read whom they are read
+/// for.
+pub(super) async fn read_judged_fixes(
+    pool: &PgPool,
+    read_for: ReadFor<'_>,
+    made: FixesOf<'_>,
+    now: DateTime<Utc>,
+) -> Result<Vec<JudgedFix>, String> {
+    let ran = read_ran_fixes(pool, read_for, made, now)
+        .await
+        .map_err(|error| error.to_string())?;
+    let subjects: Vec<Subject> = ran.iter().map(|fix| fix.run.subject).collect();
+    let names = read_subjects(read_for.readers, &subjects).await?;
+    Ok(ran
+        .into_iter()
+        .filter_map(|mut fix| {
+            // A private subject, or one its readers may not read: left out.
+            let named = names.get(&fix.run.subject)?;
+            fix.run.subject_number.clone_from(&named.number);
+            fix.title.clone_from(&named.title);
+            Some(fix)
+        })
+        .collect())
+}
+
+/// The fixes of `made` that verification judged, the newest first. What their incidents and
+/// alerts are called is not read yet, nor whether anybody may be told of them.
 async fn read_ran_fixes(
     pool: &PgPool,
     read_for: ReadFor<'_>,
-    runbook_ids: &[Uuid],
+    made: FixesOf<'_>,
     now: DateTime<Utc>,
-) -> Result<Vec<(Uuid, EarlierRunbookFix)>, sqlx::Error> {
-    let limit = (MAX_FIXES_READ * runbook_ids.len()).min(MAX_EARLIER_RUNBOOK_FIXES_READ);
+) -> Result<Vec<JudgedFix>, sqlx::Error> {
     let (incident, alert) = match read_for.subject {
         Some(Subject::Incident(id)) => (Some(id), None),
         Some(Subject::Alert(id)) => (None, Some(id)),
         None => (None, None),
     };
-    let rows = sqlx::query(
-        r#"SELECT s."incidentId", s."alertId", s."runbookId", s."verificationStatus",
+    let (condition, ids) = made.condition();
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        r#"SELECT s."_id", s."incidentId", s."alertId", s."runbookId", s."verificationStatus",
                   COALESCE(s."approvedAt", s."createdAt") AS "ranAt"
              FROM "AutoRemediationSuggestion" s
-            WHERE s."projectId" = $1 AND s."runbookId" = ANY($2) AND s."suggestionType" = 'Runbook'
+            WHERE s."projectId" = $1 AND {condition}
               AND s."status" IN ('Approved', 'AutoExecuted')
               AND s."verificationStatus" IN ('Verified', 'Failed')
-              AND s."createdAt" >= $3 AND s."deletedAt" IS NULL
-              AND s."_id" <> $4
+              AND s."createdAt" >= $2 AND s."deletedAt" IS NULL
+              AND s."_id" <> $3
               AND (s."incidentId" IS NOT NULL OR s."alertId" IS NOT NULL)
-              AND ($5::uuid IS NULL OR s."incidentId" IS DISTINCT FROM $5)
-              AND ($6::uuid IS NULL OR s."alertId" IS DISTINCT FROM $6)
+              AND ($4::uuid IS NULL OR s."incidentId" IS DISTINCT FROM $4)
+              AND ($5::uuid IS NULL OR s."alertId" IS DISTINCT FROM $5)
             ORDER BY s."createdAt" DESC
-            LIMIT $7"#,
-    )
+            LIMIT {MAX_FIXES_LOOKED_THROUGH}"#
+    )))
     .bind(read_for.project_id)
-    .bind(runbook_ids)
     .bind(now - Duration::days(LOOKBACK_DAYS))
     .bind(read_for.suggestion_id)
     .bind(incident)
     .bind(alert)
-    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .bind(ids)
     .fetch_all(pool)
     .await?;
     rows.iter()
@@ -421,17 +479,21 @@ async fn read_ran_fixes(
             };
             let verified: Option<String> = row.try_get("verificationStatus")?;
             let ran_at: Option<DateTime<Utc>> = row.try_get("ranAt")?;
-            let fix = EarlierRunbookFix {
-                subject,
-                subject_number: None,
-                ran_at: ran_at.unwrap_or(now),
-                outcome: if verified.as_deref() == Some("Verified") {
-                    TrackRecordOutcome::Worked
-                } else {
-                    TrackRecordOutcome::DidNotWork
+            Ok(JudgedFix {
+                id: row.try_get("_id")?,
+                runbook_id: row.try_get("runbookId")?,
+                title: None,
+                run: EarlierRun {
+                    subject,
+                    subject_number: None,
+                    ran_at: ran_at.unwrap_or(now),
+                    outcome: if verified.as_deref() == Some("Verified") {
+                        TrackRecordOutcome::Worked
+                    } else {
+                        TrackRecordOutcome::DidNotWork
+                    },
                 },
-            };
-            Ok((row.try_get("runbookId")?, fix))
+            })
         })
         .collect()
 }
@@ -455,13 +517,35 @@ const ALERT_NUMBERS: Numbers = Numbers {
     subject: Subject::Alert,
 };
 
-/// The numbers of the incidents or alerts the readers may read, by subject (`readSubjects`): one
-/// left out is not in the map.
-async fn read_subject_numbers(
+/// What an incident or an alert is called.
+struct Named {
+    number: Option<String>,
+    title: Option<String>,
+}
+
+/// What those of `subjects` are called that the readers may read, by subject (`readSubjects`):
+/// one left out is not in the map.
+async fn read_subjects(
+    readers: &RunReaders,
+    subjects: &[Subject],
+) -> Result<HashMap<Subject, Named>, String> {
+    let (mut incidents, mut alerts) = (Vec::new(), Vec::new());
+    for subject in subjects {
+        match subject {
+            Subject::Incident(id) => incidents.push(*id),
+            Subject::Alert(id) => alerts.push(*id),
+        }
+    }
+    let mut names = read_names(readers, &INCIDENT_NUMBERS, &incidents).await?;
+    names.extend(read_names(readers, &ALERT_NUMBERS, &alerts).await?);
+    Ok(names)
+}
+
+async fn read_names(
     readers: &RunReaders,
     numbers: &Numbers,
     ids: &[Uuid],
-) -> Result<HashMap<Subject, Option<String>>, String> {
+) -> Result<HashMap<Subject, Named>, String> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -470,20 +554,24 @@ async fn read_subject_numbers(
         json!({ "_type": "Includes", "value": ids }),
     )]);
     let [number, prefixed] = numbers.columns;
+    let columns = ["_id", "title", number, prefixed];
     let found = readers
-        .find(numbers.table, query, &["_id", number, prefixed], ids.len())
+        .find(numbers.table, query, &columns, ids.len())
         .await?;
     Ok(found
         .iter()
         .filter_map(|record| {
+            let text = |column: &str| {
+                let text = record.get(column).and_then(Value::as_str);
+                text.filter(|text| !text.is_empty()).map(str::to_string)
+            };
             let id = record.get("_id").and_then(Value::as_str)?;
-            let prefixed = record.get(prefixed).and_then(Value::as_str);
             let number = record.get(number).and_then(Value::as_i64);
-            let shown = prefixed
-                .filter(|number| !number.is_empty())
-                .map(str::to_string)
-                .or_else(|| number.map(|number| format!("#{number}")));
-            Some(((numbers.subject)(Uuid::parse_str(id).ok()?), shown))
+            let named = Named {
+                number: text(prefixed).or_else(|| number.map(|number| format!("#{number}"))),
+                title: text("title"),
+            };
+            Some(((numbers.subject)(Uuid::parse_str(id).ok()?), named))
         })
         .collect())
 }
@@ -492,8 +580,8 @@ async fn read_subject_numbers(
 mod tests {
     use super::*;
 
-    fn fix(subject: Subject, number: &str, minutes_ago: i64, worked: bool) -> EarlierRunbookFix {
-        EarlierRunbookFix {
+    fn fix(subject: Subject, number: &str, minutes_ago: i64, worked: bool) -> EarlierRun {
+        EarlierRun {
             subject,
             subject_number: Some(number.to_string()),
             ran_at: Utc::now() - Duration::minutes(minutes_ago),
@@ -507,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_record_counts_every_run_and_names_the_newest_three() {
-        let fixes: Vec<EarlierRunbookFix> = (0..5)
+        let fixes: Vec<EarlierRun> = (0..5)
             .map(|index| {
                 fix(
                     Subject::Incident(Uuid::new_v4()),
@@ -517,7 +605,7 @@ mod tests {
                 )
             })
             .collect();
-        let record = build_runbook_track_record(&fixes).unwrap_or_else(|| unreachable!());
+        let record = TrackRecord::of(&fixes).unwrap_or_else(|| unreachable!());
         assert_eq!((record.worked_count, record.did_not_work_count), (3, 2));
         let named: Vec<Option<&str>> = record
             .runs
@@ -529,7 +617,7 @@ mod tests {
             record.line(),
             "Worked 3 of the 5 times it ran here before (INC-0, INC-1, INC-2)."
         );
-        assert_eq!(build_runbook_track_record(&[]), None);
+        assert_eq!(TrackRecord::of(&[]), None);
     }
 
     #[test]
@@ -573,7 +661,7 @@ mod tests {
             fix(Subject::Alert(Uuid::new_v4()), "ALR-9", 1, true),
             fix(Subject::Incident(Uuid::new_v4()), "#12", 2, false),
         ];
-        let record = build_runbook_track_record(&fixes).unwrap_or_else(|| unreachable!());
+        let record = TrackRecord::of(&fixes).unwrap_or_else(|| unreachable!());
         assert_eq!(TrackRecord::parse(&record.to_json()), Some(record.clone()));
 
         let mut too_many_worked = record.to_json();

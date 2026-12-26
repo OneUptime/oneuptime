@@ -219,7 +219,8 @@ fn describe_command(command: &PlanCommand, lines: &mut Vec<String>) {
     }
 }
 
-fn has_succeeded(command: &PlanCommand) -> bool {
+/// Whether `command` ran and did what it was to.
+pub(super) fn has_succeeded(command: &PlanCommand) -> bool {
     let run = command.execution.as_ref();
     run.is_some_and(|run| run.status == CommandRunStatus::Succeeded)
 }

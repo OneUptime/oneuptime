@@ -60,8 +60,8 @@ fn plan(commands: &[PlanCommand]) -> CommandPlan {
 
 /// What the feed says of the plan of `commands` that OneUptime AI proposes on a cluster.
 fn proposed(commands: &[PlanCommand]) -> String {
-    let target = Some("cluster \"prod\"");
-    describe_proposed_plan_for_feed("OneUptime AI", None, &plan(commands), target, false)
+    let round = Proposer::AskingRound("cluster \"prod\"");
+    describe_proposed_plan_for_feed("OneUptime AI", round, &plan(commands))
 }
 
 /// The same of any plan of `count` commands, with `said` of it.
@@ -109,13 +109,8 @@ fn a_plan_says_who_puts_its_change_back_and_where_it_lasts() {
 #[test]
 fn a_plan_of_a_workflow_is_told_as_its_own() {
     let told = |name: Option<&str>| {
-        describe_proposed_plan_for_feed(
-            "OneUptime AI",
-            name,
-            &plan(&[reaches("changes", 1, &["p1"])]),
-            None,
-            true,
-        )
+        let plan = plan(&[reaches("changes", 1, &["p1"])]);
+        describe_proposed_plan_for_feed("OneUptime AI", Proposer::Workflow(name), &plan)
     };
     let said = "proposes a fix.** It changes 1 instance in 1 project. Review the exact command and why, then approve with one click to run it.";
     assert_eq!(
@@ -123,6 +118,26 @@ fn a_plan_of_a_workflow_is_told_as_its_own() {
         format!("⚡ **Move off a dead host {said}")
     );
     assert_eq!(told(None), format!("⚡ **Workflow {said}"));
+}
+
+#[test]
+fn a_plan_of_what_a_round_did_not_run_on_its_own_says_so() {
+    let told = |commands: &[PlanCommand]| {
+        let round = Proposer::UnattendedRound("cluster \"prod\"");
+        describe_proposed_plan_for_feed("OneUptime AI", round, &plan(commands))
+    };
+    let left = |changes: &str, said: &str| {
+        format!("⚡ **OneUptime AI needs your approval for {changes} on cluster \"prod\" that it did not run on its own.**{said} The Remediation card says why: nothing runs until someone approves it.")
+    };
+    let scale = planned(SCALE, Value::Null);
+    assert_eq!(told(std::slice::from_ref(&scale)), left("1 change", ""));
+    assert_eq!(
+        told(&[recorded_undo(), scale]),
+        left(
+            "2 changes",
+            &format!(" It starts by rolling back a recorded change: `{UNDO}`.")
+        )
+    );
 }
 
 #[test]

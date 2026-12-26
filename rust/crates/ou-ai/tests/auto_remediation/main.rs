@@ -34,5 +34,6 @@ mod signals;
 mod stopped_kubectl;
 mod stranded;
 mod support;
+mod track_records;
 mod try_again;
 mod verifier;

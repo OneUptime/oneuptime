@@ -16,7 +16,8 @@
 //!   commands.
 //!
 //! Every round is told of the rounds before it ([`super::previous_rounds`]) and how to work
-//! ([`super::round_instructions`]).
+//! ([`super::round_instructions`]), and one on a cluster or a resource of the fixes made there
+//! before for other incidents and alerts ([`super::earlier_fixes`]).
 //!
 //! Interrupted runs that already started commands settle immediately through `stranded::settle`
 //! rather than re-running side effects. Settlement writes `AutoExecuted` (starting verification),
@@ -60,10 +61,11 @@ use super::command_tools::{
     ClusterTarget, CommandToolkitConfig, HeldChange, RemediationCommandToolkit, ResourceTarget,
     ToolkitMode,
 };
+use super::earlier_fixes::{add_track_records, describe_earlier_fixes, Target};
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
 use super::lasting_fix::{self, repositories_of_rule};
-use super::plan_feed::{describe_fix_that_ran_for_feed, describe_proposed_plan_for_feed};
+use super::plan_feed::{describe_fix_that_ran_for_feed, describe_proposed_plan_for_feed, Proposer};
 use super::plan_runner::{
     complete_quietly, end_as_error, executed, is_over_by_now, mcp_servers, retry, rule_ai_context,
     signal_brief, PlanningFix,
@@ -83,6 +85,7 @@ use super::target_access::{
     get_cluster_statuses_for_subject, get_project_gates, get_status_for_cluster,
     get_status_for_resource, ClusterAiAccessStatus, TargetRemediationMode,
 };
+use super::track_record::ReadFor;
 use super::{iso_time, RemediationServices};
 
 /// Why a fix of a project whose AI was turned off is none (`checkProjectGates`).
@@ -473,6 +476,7 @@ async fn prepare_cluster_round(
         .await
         .map_err(|e| e.to_string())?;
     lines.extend(previous_rounds(pool, fix, subject).await?);
+    lines.extend(earlier_fixes(ctx, &readers, Target::Cluster(cluster_id)).await);
     append_recent_changes(ctx, &readers, &[cluster_id], &mut lines).await;
 
     let brief = ToolResultSerializer::redact(&lines.join("\n")).text;
@@ -682,6 +686,7 @@ async fn prepare_resource_round(
         })?);
     }
     lines.extend(previous_rounds(pool, fix, subject).await?);
+    lines.extend(earlier_fixes(ctx, &readers, Target::Resource(kind, resource_id)).await);
 
     let brief = ToolResultSerializer::redact(&lines.join("\n")).text;
     let target_label = format!("{} \"{}\"", kind.noun(), status.resource_name);
@@ -1138,7 +1143,7 @@ async fn settle_proposed_for_approval(
         return settle_none_applicable(pool, fix.id, &text.into_markdown()).await;
     }
 
-    let plan = CommandPlan {
+    let mut plan = CommandPlan {
         commands: kept.into_iter().map(|change| change.command).collect(),
         execution_status: Some(PlanExecutionStatus::NotStarted),
         execution_started_at: None,
@@ -1147,6 +1152,7 @@ async fn settle_proposed_for_approval(
         rollback_heartbeat_at: None,
         telemetry_verification_baseline: None,
     };
+    add_track_records(services, fix, &mut plan).await;
 
     if was_to_run {
         downgrade_suggestion_to_suggest_sqlx(pool, fix.id).await?;
@@ -1168,30 +1174,28 @@ async fn settle_proposed_for_approval(
         return Ok(());
     }
 
-    announce_proposed_plan(services, fix, &plan, Some(target_label), false).await;
+    let proposer = if was_to_run {
+        Proposer::UnattendedRound(target_label)
+    } else {
+        Proposer::AskingRound(target_label)
+    };
+    announce_proposed_plan(services, fix, &plan, proposer).await;
     Ok(())
 }
 
 /// Announces a proposed `CommandPlan` on its incident/alert feed and in its Slack/Microsoft Teams
 /// channels with approval buttons (`RemediationExecutionRunner.announceProposedPlan`, `#15545`,
 /// `#14886`), starts background cloud dry runs, and triggers lasting GitOps fixes if applicable.
-pub async fn announce_proposed_plan(
+pub(super) async fn announce_proposed_plan(
     services: &RemediationServices,
     fix: &Suggestion,
     plan: &CommandPlan,
-    target_label: Option<&str>,
-    is_proposed_by_workflow: bool,
+    proposer: Proposer<'_>,
 ) {
     // Background dry runs for any CloudResourceCommand steps.
     cloud_dry_run::start_for_proposed_plan(&services.pool, fix.id, Some(plan));
 
-    let text = describe_proposed_plan_for_feed(
-        &services.ai_name(),
-        fix.rule_name_snapshot.as_deref(),
-        plan,
-        target_label,
-        is_proposed_by_workflow,
-    );
+    let text = describe_proposed_plan_for_feed(&services.ai_name(), proposer, plan);
     let blocks = chat_message::get_proposal_blocks(
         &services.pool,
         fix,
@@ -1346,6 +1350,22 @@ async fn previous_rounds(
 ) -> Result<Vec<String>, String> {
     let told = describe_previous_rounds(pool, fix, subject).await;
     told.map_err(|error| format!("could not read the earlier remediation rounds: {error}"))
+}
+
+/// What the round is told of the fixes made on `target` before for other incidents and alerts,
+/// those that everybody may read who reads it.
+async fn earlier_fixes(
+    ctx: &RoundPrepContext<'_>,
+    readers: &RunReaders,
+    target: Target,
+) -> Vec<String> {
+    let read_for = ReadFor {
+        project_id: ctx.fix.project_id,
+        suggestion_id: ctx.fix.id,
+        subject: Some(ctx.subject),
+        readers,
+    };
+    describe_earlier_fixes(&ctx.services.pool, read_for, target).await
 }
 
 /// Appends the changes recorded before the incident or alert, and which of them the round can undo
