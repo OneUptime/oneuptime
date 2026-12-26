@@ -38,6 +38,7 @@
 //! deterministic Kubernetes rollback proposals via [`change_rollback`], one-click or opt-in
 //! automatic Git revert PR creation, and privacy-safe PR regression alert comments).
 
+pub mod about;
 pub mod change_rollback;
 pub mod connected_services;
 pub mod correlator;
@@ -198,6 +199,10 @@ pub struct InsightCandidate {
     pub evidence: Value,
     /// The service it was found in, by name.
     pub service_name: Option<String>,
+    /// What it is about: a resource of any kind, a data check for its table, or the project itself
+    /// by its own id. Whoever may read that reads the insight ([`about`]). `None` where that is the
+    /// service below, or where the finding does not tell.
+    pub resource_id: Option<Uuid>,
     /// The service it was found in, when the id is a `Service`'s.
     pub telemetry_service_id: Option<Uuid>,
     /// The exception group it is about.

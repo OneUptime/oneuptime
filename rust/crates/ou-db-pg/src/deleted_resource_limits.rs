@@ -25,11 +25,13 @@ use uuid::Uuid;
 const KEPT_DAYS: i32 = 3_680;
 
 /// The kinds that send no telemetry, and that OneUptime keeps measurements of itself: the history
-/// of an SLO, the costs of a cloud account, and the readings of a data store and of a pipeline.
-const MEASURED_BY_ONEUPTIME: [&str; 4] = [
+/// of an SLO, the costs of a cloud account, and the readings of a data store, of the tables in it
+/// and of a pipeline.
+const MEASURED_BY_ONEUPTIME: [&str; 5] = [
     "ServiceLevelObjective",
     "CloudAccount",
     "DataStore",
+    "DataAsset",
     "DataPipeline",
 ];
 
@@ -232,7 +234,8 @@ mod tests {
     fn a_key_the_database_keeps_names_nothing_that_is_deleted() -> Result<(), String> {
         for (table, column, can) in [
             ("TelemetryException", "primaryEntityId", true),
-            ("AIInsight", "telemetryServiceId", true),
+            ("AIInsight", "resourceId", true),
+            ("AIInsight", "dataStoreId", true),
             ("ServiceAINote", "serviceId", false),
         ] {
             let table = find_table(table).ok_or(table)?;

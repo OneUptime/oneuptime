@@ -87,8 +87,8 @@ pub struct ReadAudience {
     /// carrying some labels, or is blocked from for some labels, each once.
     pub labelled_permissions: Vec<String>,
     /// What the subject names itself, by model name (`"Monitor"`, `"Host"`): its own record and
-    /// those its Affected Resources list, a security case's declared incident, an AI insight's
-    /// service, and what a run about it acts on. Ids are lower case. Read whoever owns them and
+    /// those its Affected Resources list, a security case's declared incident, what an AI insight
+    /// is about, and what a run about it acts on. Ids are lower case. Read whoever owns them and
     /// whatever labels they carry.
     pub named: BTreeMap<String, Vec<String>>,
     /// The telemetry-owning resources (services, hosts, clusters, monitors...) a telemetry read
@@ -159,6 +159,13 @@ pub enum AudienceCondition {
         column: String,
         /// The kinds set apart by an owner, and those by a label.
         kinds: SetApartKinds,
+    },
+    /// The row's `column` holds one of `values`: a kind that is known. FALSE for none.
+    SaysOneOf {
+        /// The column (`"resourceType"`).
+        column: String,
+        /// The values.
+        values: Vec<String>,
     },
     /// The row's `column` is one of `ids` (`QueryHelper.any`): its own id, for what the subject
     /// names; its project, for a record set apart in the audience's project. FALSE for none.
@@ -231,6 +238,16 @@ impl AudienceCondition {
                 let is_set_apart = kinds.condition(&resource, binder);
                 Ok(format!(
                     "({named} IS NULL OR NOT EXISTS (SELECT 1 FROM \"ou_deleted_resources\" {resource} WHERE {resource}.\"resource_id\" = {named} AND {is_set_apart}))"
+                ))
+            }
+            Self::SaysOneOf { column, values } => {
+                if values.is_empty() {
+                    return Ok("FALSE".to_string());
+                }
+                let column = quote_ident(column)?;
+                let values = binder.push(SqlParam::TextArray(values.clone()));
+                Ok(format!(
+                    "({alias}.{column} IS NOT NULL AND {alias}.{column} = ANY({values}::text[]))"
                 ))
             }
             Self::ColumnIn { column, ids } => {
@@ -350,8 +367,8 @@ pub fn references(
     if !OwnerTableRegistry::has_owner_tables(table.table_name) {
         if let Some(model) = owned_through(table.table_name).filter(|model| !model.is_list) {
             for key in model.keys() {
-                for parent in model.parents {
-                    add(key, find_table(parent));
+                for kind in model.kinds() {
+                    add(key, find_table(kind));
                 }
             }
         }
@@ -580,16 +597,23 @@ impl ReadAudience {
             .collect()
     }
 
+    /// How a read of a model weighs the records it names beside their own kind's permissions.
+    pub(crate) fn narrowed_through(&self, table: &PgTableDescriptor) -> NarrowedThrough {
+        NarrowedThrough {
+            owners: is_read_with_any_of(table, &self.owned_only_permissions),
+            labels: is_read_with_any_of(table, &self.labelled_permissions),
+        }
+    }
+
     /// The parts of a model's condition that weigh it by the records it names, each on the key
     /// naming them (`getReferenceParts`): the key names no record of its kinds the audience
     /// leaves out, or none at all. A key that can name a record of any kind is weighed against
     /// every kind that leaves records out. A permission of the model's own held only by owner or
-    /// label weighs those records by their owners or labels too.
+    /// label weighs those records by their owners or labels too. Where any of this weighs a row
+    /// that is to say what it is about, one that says nothing is left out
+    /// ([`crate::owned_scope::SaysKind`]).
     fn reference_parts(&self, table: &PgTableDescriptor) -> Vec<AudienceCondition> {
-        let through = NarrowedThrough {
-            owners: is_read_with_any_of(table, &self.owned_only_permissions),
-            labels: is_read_with_any_of(table, &self.labelled_permissions),
-        };
+        let through = self.narrowed_through(table);
         let mut parts: Vec<AudienceCondition> = Vec::new();
         let mut weigh = |column: &'static str, kinds: &[&'static PgTableDescriptor]| {
             parts.extend(self.names_none_left_out(column, kinds, through));
@@ -607,6 +631,13 @@ impl ReadAudience {
                 weigh(column, &kinds);
             }
         }
+        let says_kind = owned_through(table.table_name)
+            .filter(|_| !parts.is_empty())
+            .and_then(|model| Some((model, model.says_kind?)));
+        parts.extend(says_kind.map(|(model, says)| AudienceCondition::SaysOneOf {
+            column: says.column.to_string(),
+            values: model.kinds().map(ToString::to_string).collect(),
+        }));
         parts
     }
 
@@ -771,6 +802,37 @@ mod tests {
             sql.contains("(t.\"serviceId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"Service\""),
             "{sql}"
         );
+        Ok(())
+    }
+
+    /// An AI insight is weighed by what it is about, and left out where it does not say what that is
+    /// as soon as anything it may be about is set apart (#18911).
+    #[test]
+    fn an_insight_is_weighed_by_what_it_is_about() -> Result<(), Box<dyn std::error::Error>> {
+        let insights = table("AIInsight")?;
+        let whole = ReadAudience::of_project(project());
+        assert!(whole.conditions(insights).is_empty());
+
+        let audience = ReadAudience {
+            labelled_permissions: vec!["ReadHost".to_string()],
+            ..whole
+        };
+        let conditions = audience.conditions(insights);
+        let [ScopePredicate::ReadAudience(condition)] = &conditions[..] else {
+            return Err(format!("{conditions:?}").into());
+        };
+        let (sql, params) = compiled(condition)?;
+        assert!(
+            sql.contains(r#"(t."resourceId" IS NULL OR NOT EXISTS (SELECT 1 FROM "Host""#),
+            "{sql}"
+        );
+        let says = r#"(t."resourceType" IS NOT NULL AND t."resourceType" = ANY("#;
+        assert!(sql.contains(says), "{sql}");
+        let kinds = params.iter().find_map(|param| match param {
+            SqlParam::TextArray(kinds) if kinds.iter().any(|kind| kind == "Project") => Some(kinds),
+            _ => None,
+        });
+        assert_eq!(kinds.map(Vec::len), Some(25));
         Ok(())
     }
 

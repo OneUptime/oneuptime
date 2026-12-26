@@ -20,7 +20,9 @@ use crate::metadata::{
     BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
     ParentAccessRule, ParentListRule, SYSTEM_SERVER_OWNED_COLUMNS,
 };
-use crate::owned_scope::{narrows_records, owned_records_condition, owned_through};
+use crate::owned_scope::{
+    narrows_records, owned_records_condition, owned_through, ABOUT_THE_PROJECT,
+};
 use crate::pending_invitee_profiles;
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission, UserType,
@@ -374,7 +376,8 @@ fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
 /// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
 /// none of them; and each labelled record a row names by key (its parent among them, and the
 /// resource whose telemetry it is) carries none, a row naming none there staying. A resource that
-/// is deleted counts by the labels it carried ([`deleted_resource_limits`]).
+/// is deleted counts by the labels it carried ([`deleted_resource_limits`]). A row that is to say
+/// what it is about, and says nothing, is left out ([`crate::owned_scope::SaysKind`]).
 fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
@@ -393,7 +396,14 @@ fn blocked_labels_condition_for_unlabelled(
             label_ids: label_ids.to_vec(),
         }
     });
-    on_no_parent.into_iter().chain(naming_none).collect()
+    let saying_a_kind = owned_through(table.table_name)
+        .filter(|_| !label_ids.is_empty())
+        .and_then(|model| Some(model.says_kind?.one_of(model.kinds())));
+    on_no_parent
+        .into_iter()
+        .chain(naming_none)
+        .chain(saying_a_kind)
+        .collect()
 }
 
 /// The labelled records a row of `table` names ([`labelled_references`]), the key of a model read
@@ -555,7 +565,9 @@ fn metric_catalogue_scope(
 /// of a model without labels of its own - the rows that name no labelled record at all, and those
 /// of which one record they belong to or name carries one of the labels, whichever it is. The
 /// telemetry of a resource (an exception group) is reached through the resource that sent it
-/// alone (Node's `TelemetryExceptionService.addExceptionScope`).
+/// alone (Node's `TelemetryExceptionService.addExceptionScope`). A row that says what it is about
+/// names no labelled record where that is of a kind such a grant reaches every record of
+/// ([`reached_by_every_label`]).
 ///
 /// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
 /// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
@@ -584,7 +596,14 @@ fn granted_labels_condition_for_unlabelled(
         .iter()
         .map(|reference| reference.column.to_string())
         .collect();
-    let names_no_record = ScopePredicate::AllColumnsNull(keys);
+    let says_kind =
+        owned_through(table.table_name).and_then(|model| Some((model, model.says_kind?)));
+    let names_no_record = match says_kind {
+        Some((model, says)) => {
+            says.one_of(model.kinds().filter(|kind| reached_by_every_label(kind)))
+        }
+        None => ScopePredicate::AllColumnsNull(keys),
+    };
     let mut branches = Vec::with_capacity(references.len() + 2);
     match list {
         Some((list, labels)) => {
@@ -603,6 +622,17 @@ fn granted_labels_condition_for_unlabelled(
         });
     }
     Some(ScopePredicate::Or(branches))
+}
+
+/// Whether a grant limited to labels reaches every record of `kind`, whatever the labels: the
+/// project itself, and a kind that carries none and names no record that does.
+fn reached_by_every_label(kind: &str) -> bool {
+    kind == ABOUT_THE_PROJECT
+        || find_table(kind).is_some_and(|table| {
+            table.access_control_column.is_none()
+                && labelled_references(table).is_empty()
+                && labelled_parent_list(table).is_none()
+        })
 }
 
 /// What `parent_predicates` - of the record `rule` names - leave of `table`'s rows: those whose

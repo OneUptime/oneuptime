@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ou_db_pg::read_audience_reader::{
-    for_project_with_telemetry, for_subject, read_named, read_narrowing_permissions,
-    read_narrowing_rows, read_readable_ids, read_telemetry_blocked_ids,
+    for_subject, read_named, read_narrowing_permissions, read_narrowing_rows, read_readable_ids,
+    read_telemetry_blocked_ids,
 };
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, ReadAudience, ReadAudienceOptions,
@@ -406,7 +406,11 @@ async fn a_cloud_account_set_apart_by_a_label_is_told_on_its_own() -> TestResult
     let project = id(PROJECT)?;
 
     // Nobody's reads are limited: nothing is set apart.
-    let whole = for_project_with_telemetry(&pool, project).await?;
+    let of_project = ReadAudienceSubject {
+        project_id: project,
+        ..ReadAudienceSubject::default()
+    };
+    let whole = for_subject(&pool, &of_project, ReadAudienceOptions::default()).await?;
     assert!(whole.narrows_nobody());
     assert!(whole.cloud_account_blocked_ids.is_empty());
 
@@ -428,7 +432,7 @@ async fn a_cloud_account_set_apart_by_a_label_is_told_on_its_own() -> TestResult
                     .await?;
             }
         }
-        let audience = for_project_with_telemetry(&pool, project).await?;
+        let audience = for_subject(&pool, &of_project, ReadAudienceOptions::default()).await?;
         assert_eq!(audience.cloud_account_blocked_ids, [LABELLED_ACCOUNT]);
         // The private incident is left out for everybody, and no account is among these.
         assert_eq!(audience.telemetry_blocked_ids, [PRIVATE_INCIDENT]);

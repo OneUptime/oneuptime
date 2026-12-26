@@ -109,6 +109,7 @@ pub fn columns_any_read_may_narrow_by(table: &PgTableDescriptor) -> BTreeSet<&'s
     }
     if let Some(through) = owned_through(table.table_name) {
         columns.extend(through.keys());
+        columns.extend(through.says_kind.map(|says| says.column));
     }
     if let Some(user_column) = current_user_column(table.table_name) {
         columns.insert(user_column);

@@ -1,6 +1,28 @@
 import Project from "./Project";
+import CephCluster from "./CephCluster";
+import CloudResource from "./CloudResource";
+import DataAsset from "./DataAsset";
+import DatabaseServer from "./DatabaseServer";
+import DataPipeline from "./DataPipeline";
+import DataStore from "./DataStore";
+import DockerHost from "./DockerHost";
+import DockerSwarmCluster from "./DockerSwarmCluster";
+import Host from "./Host";
+import IoTFleet from "./IoTFleet";
+import KubernetesCluster from "./KubernetesCluster";
+import Monitor from "./Monitor";
+import NetworkDevice from "./NetworkDevice";
+import OpenStackCloud from "./OpenStackCloud";
+import PodmanHost from "./PodmanHost";
+import ProxmoxCluster from "./ProxmoxCluster";
+import RumApplication from "./RumApplication";
+import ServerlessFunction from "./ServerlessFunction";
 import Service from "./Service";
+import ServiceLevelObjective from "./ServiceLevelObjective";
+import StorageArray from "./StorageArray";
 import User from "./User";
+import VMwareVCenter from "./VMwareVCenter";
+import XcpNgPool from "./XcpNgPool";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
@@ -40,13 +62,42 @@ import AIInsightEvidence from "../../Types/AI/AIInsightEvidence";
   delete: PlanType.Free,
 })
 /*
- * An insight is about the service it names, when it names one: a caller
- * whose grants reach only the services they own reads the insights about
- * those, and the insights about no service - the project's own. Grants and
- * blocks limited to labels follow the service's labels the same way
- * (ReadPermission.addLabelRulesToQuery).
+ * An insight is about a resource, of the kind that resourceType names, or
+ * about the project itself: a caller whose grants reach only the resources
+ * they own reads the insights about those, and the project's own. Grants and
+ * blocks limited to labels follow the resource's labels the same way, and for
+ * a table those of its data store. An insight that does not say what it is
+ * about is for those who read the whole project.
  */
-@OwnedThrough("telemetryServiceId", Service, { includeUnattributed: true })
+@OwnedThrough(
+  "resourceId",
+  [
+    Service,
+    Monitor,
+    NetworkDevice,
+    ServiceLevelObjective,
+    Host,
+    DockerHost,
+    PodmanHost,
+    KubernetesCluster,
+    ProxmoxCluster,
+    OpenStackCloud,
+    CephCluster,
+    StorageArray,
+    DockerSwarmCluster,
+    VMwareVCenter,
+    XcpNgPool,
+    IoTFleet,
+    ServerlessFunction,
+    CloudResource,
+    RumApplication,
+    DatabaseServer,
+    DataStore,
+    DataPipeline,
+    DataAsset,
+  ],
+  { kindColumn: "resourceType" },
+)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/ai-insight"))
 // Inbox listing/filtering: the dashboard lists insights by status.
@@ -302,6 +353,64 @@ export default class AIInsight extends BaseModel {
     description: "ID of the service this insight is about.",
   })
   public telemetryServiceId?: ObjectID = undefined;
+
+  /*
+   * What this insight is about, whatever its kind. No relation: resourceId
+   * points into the table that resourceType names.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Resource ID",
+    description:
+      "ID of the resource this insight is about: a service, a host, a web application, a table and so on, or the project itself.",
+  })
+  public resourceId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Resource Type",
+    description:
+      "The kind of the resource this insight is about, such as Service, Host, RumApplication or DataAsset, or Project for the project itself. Empty when that could not be told.",
+  })
+  public resourceType?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Data Store ID",
+    description:
+      "ID of the data store that the table this insight is about is in.",
+  })
+  public dataStoreId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

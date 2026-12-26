@@ -446,6 +446,7 @@ fn candidate(
         title: title.to_string(),
         detail_markdown: title.to_string(),
         evidence,
+        resource_id: None,
         telemetry_service_id: Some(service_id),
         service_name: Some(service_name.to_string()),
         telemetry_exception_id: None,

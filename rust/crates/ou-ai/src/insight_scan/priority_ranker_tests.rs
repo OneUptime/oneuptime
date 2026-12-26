@@ -155,6 +155,7 @@ fn covers_extractors_occurrence_counts_and_direct_rum_signals() {
         severity: "High",
         evidence: ev,
         service_name: Some("billing".to_string()),
+        resource_id: None,
         telemetry_service_id: Some(sid),
         telemetry_exception_id: None,
         trace_id: None,
@@ -410,6 +411,7 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
             severity: "Medium",
             evidence: json!({"occurrenceCount": 5}),
             service_name: Some("internal-docs".to_string()),
+            resource_id: None,
             telemetry_service_id: Some(tier4_svc),
             telemetry_exception_id: None,
             trace_id: None,
@@ -426,6 +428,7 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
                 "costDelta": { "dailyCostIncreaseUsd": 120.0, "costIncreasePercent": 40.0 }
             }),
             service_name: Some("checkout".to_string()),
+            resource_id: None,
             telemetry_service_id: Some(tier1_svc),
             telemetry_exception_id: Some(exc_id),
             trace_id: None,

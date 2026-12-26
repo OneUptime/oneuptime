@@ -446,6 +446,7 @@ pub fn build_candidate(
         severity: trace_insight_severity(evidence),
         evidence: json!({ "trace": evidence.to_json() }),
         service_name: Some(service_name.to_string()),
+        resource_id: None,
         telemetry_service_id: Uuid::parse_str(service_id).ok(),
         telemetry_exception_id: None,
         trace_id: evidence.sample_trace_id.clone(),

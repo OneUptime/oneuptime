@@ -65,6 +65,7 @@ fn candidate(
         fingerprint: fp.to_string(),
         title: format!("Title {fp}"),
         detail_markdown: format!("Detail for {fp}"),
+        resource_id: None,
         telemetry_service_id: service_id,
         telemetry_exception_id: None,
         service_name: service_name.map(str::to_string),

@@ -508,6 +508,7 @@ pub fn rum_frustration_candidate(
         severity: decision.severity,
         evidence: json!({ "rumFrustration": Value::Object(evidence) }),
         service_name: Some(app.name.clone()),
+        resource_id: Uuid::parse_str(app.id.trim()).ok(),
         telemetry_service_id: None,
         telemetry_exception_id: None,
         trace_id: None,
@@ -998,6 +999,7 @@ mod tests {
             candidate.fingerprint,
             format!("rum-frustration:{APP}:/checkout")
         );
+        assert_eq!(candidate.resource_id, Uuid::parse_str(APP).ok());
         assert_eq!(
             candidate.title,
             "RUM frustration spike: rage clicks 30.0x on /checkout (checkout-button) in Storefront"
