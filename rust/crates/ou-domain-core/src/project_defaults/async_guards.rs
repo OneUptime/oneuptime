@@ -235,8 +235,10 @@ pub async fn apply_creator_checks_and_contact(
         if let Some(tm_table) = find_table("TeamMember") {
             let mut tmq = Map::new();
             tmq.insert("userId".to_string(), Value::String(creator_id.clone()));
+            // A project they are only invited to is not theirs yet.
+            tmq.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
             let tmsel = Map::from_iter([("projectId".to_string(), Value::Bool(true))]);
-            if let Ok(found) = service
+            let found = service
                 .find_by(
                     tm_table,
                     tmq,
@@ -247,12 +249,10 @@ pub async fn apply_creator_checks_and_contact(
                     &root_no_hooks(),
                     false,
                 )
-                .await
-            {
-                for row in found.rows {
-                    if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
-                        candidate_project_ids.insert(pid.to_ascii_lowercase());
-                    }
+                .await?;
+            for row in found.rows {
+                if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                    candidate_project_ids.insert(pid.to_ascii_lowercase());
                 }
             }
         }
