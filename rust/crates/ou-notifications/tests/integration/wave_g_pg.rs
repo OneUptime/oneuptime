@@ -788,7 +788,7 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
             .record_on_call_timeline_provider_report("tl-1", "Delivered", "ok")
             .await?
     );
-    assert!(!store.is_on_call_timeline_acknowledged("tl-1").await?);
+    assert!(!store.is_on_call_timeline_answered("tl-1").await?);
     assert!(!store.apply_on_call_keypad_digit("tl-1", "1").await?);
     assert_eq!(
         store
@@ -958,7 +958,7 @@ impl NotificationDataStore for FaultyCallbackStore {
             Ok(true)
         }
     }
-    async fn is_on_call_timeline_acknowledged(&self, _: &str) -> Result<bool, DbError> {
+    async fn is_on_call_timeline_answered(&self, _: &str) -> Result<bool, DbError> {
         if self.fail_aux_writes {
             Err(DbError::Database("ack check err".to_owned()))
         } else {
@@ -992,12 +992,11 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
             })),
             ..NotificationRouterState::default()
         });
-        let status_of = |is_told_to_the_page: bool| {
-            if fail_log_writes || (fail_aux_writes && is_told_to_the_page) {
-                StatusCode::INTERNAL_SERVER_ERROR
-            } else {
-                StatusCode::OK
-            }
+        // Each of these reports says how a message ended, which its page is told as well.
+        let answer = if fail_log_writes || fail_aux_writes {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::OK
         };
 
         // Signed Twilio SMS callback ("failed")
@@ -1020,7 +1019,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 ))?,
         )
         .await?;
-        assert_eq!(r_sms.status, status_of(true));
+        assert_eq!(r_sms.status, answer);
 
         // Signed Twilio Call callback ("failed")
         let call_url = "https://oneuptime.test/call/status-callback/call-1/cb-tok-1";
@@ -1039,7 +1038,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 .body(Body::from("CallStatus=failed&ErrorCode=31000"))?,
         )
         .await?;
-        assert_eq!(r_call.status, status_of(true));
+        assert_eq!(r_call.status, answer);
 
         // Signed Twilio AMD callback ("machine_start")
         let amd_url = "https://oneuptime.test/call/amd-callback/call-1/cb-tok-1";
@@ -1056,7 +1055,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 .body(Body::from("AnsweredBy=machine_start"))?,
         )
         .await?;
-        assert_eq!(r_amd.status, status_of(true));
+        assert_eq!(r_amd.status, answer);
 
         // Gateway delivery callbacks for SMS (delivered & failed) and Call (completed & failed)
         for (kind, status_str) in [
@@ -1083,11 +1082,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                     .body(Body::from(body_bytes))?,
             )
             .await?;
-            assert_eq!(
-                r_gw.status,
-                status_of(status_str == "failed"),
-                "{kind} {status_str}"
-            );
+            assert_eq!(r_gw.status, answer, "{kind} {status_str}");
         }
     }
     Ok(())

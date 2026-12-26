@@ -1,16 +1,19 @@
 //! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway send/test/callback handlers.
 
-use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provider_kind_db_name};
+use super::alt_callbacks::{
+    is_call_status_before_outcome, project_call_sms_config_to_alternative_config,
+    provider_kind_db_name,
+};
 use super::provider_reports::{
-    count_voicemail, not_taken, reported_call, reported_sms, take_call_report, take_sms_report,
-    taken, ProviderReport,
+    count_voicemail, not_taken, overrule_call_report, reported_call, reported_sms,
+    take_call_report, take_sms_report, taken, ProviderReport,
 };
 use super::*;
 use crate::delivery_reports::provider_config_of_query;
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::{
-    build_call_and_sms_gateway_payload, verify_gateway_status_callback,
-    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
+    build_call_and_sms_gateway_payload, delivery_status_line, verify_gateway_status_callback,
+    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallEnd,
     GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
 };
 use axum::body::Bytes;
@@ -29,26 +32,42 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn map_twilio_sms_status(raw: &str) -> &'static str {
-    match raw.to_ascii_lowercase().as_str() {
-        "queued" | "accepted" => "Queued",
-        "sending" => "Sending",
-        "sent" => "Sent",
-        "delivered" => "Delivered",
-        "undelivered" => "Undelivered",
-        "failed" => "Failed",
-        _ => "Sent",
+/// The status an SMS's log gets by what Twilio reports of it (`mapProviderStatusToSmsStatus`).
+/// `None` for what says nothing of an SMS that was sent: `received`, `read`, or nothing at all.
+fn twilio_sms_status(reported: &str) -> Option<&'static str> {
+    match reported.trim().to_ascii_lowercase().as_str() {
+        "accepted" | "scheduled" | "queued" | "sending" => Some("Sending"),
+        "sent" => Some("Sent"),
+        "delivered" | "partially_delivered" => Some("Delivered"),
+        "undelivered" => Some("Undelivered"),
+        "failed" | "canceled" => Some("Failed"),
+        _ => None,
     }
 }
 
-fn map_twilio_call_status(raw: &str) -> &'static str {
-    match raw.to_ascii_lowercase().as_str() {
-        "completed" => "Success",
-        "busy" => "Busy",
-        "no-answer" | "canceled" => "Missed Call",
-        "failed" => "Error",
-        "in-progress" | "ringing" | "queued" | "initiated" => "Calling",
-        _ => "Calling",
+/// How a call ended by what Twilio reports of it (`getCallOutcome`). `None` while it goes on.
+fn twilio_call_end(reported: &str, seconds: Option<u64>) -> Option<CallEnd> {
+    match reported.trim().to_ascii_lowercase().as_str() {
+        "completed" => Some(CallEnd::Answered { seconds }),
+        "busy" => Some(CallEnd::Busy),
+        // Canceled: somebody ended it at Twilio before anybody answered.
+        "no-answer" | "canceled" => Some(CallEnd::RangOut),
+        "failed" => Some(CallEnd::NotConnected),
+        _ => None,
+    }
+}
+
+/// How a call ended that a machine answered, as Twilio says who did (`getAnsweredByOutcome`).
+/// `None` for a person, and when Twilio could not tell.
+fn end_by_machine(answered_by: &str) -> Option<CallEnd> {
+    match answered_by.trim().to_ascii_lowercase().as_str() {
+        "machine_start" | "machine_end_beep" | "machine_end_silence" | "machine_end_other" => {
+            Some(CallEnd::Voicemail {
+                is_message_left: Some(false),
+            })
+        }
+        "fax" => Some(CallEnd::Fax),
+        _ => None,
     }
 }
 
@@ -122,14 +141,22 @@ impl<'a> TwilioReport<'a> {
     }
 
     /// What it reports of a message that is `status` now.
-    fn of<'b>(&'b self, status: &'b str, message: Option<&'b str>) -> ProviderReport<'b> {
+    fn of<'b>(&'b self, status: &'b str, message: &'b str) -> ProviderReport<'b> {
         ProviderReport {
-            message,
+            message: Some(message),
             error_code: self.filled_param("ErrorCode"),
             from: self.filled_param("From"),
             to: self.filled_param("To"),
             ..ProviderReport::new(status, DeliveryProvider::Twilio, self.config())
         }
+    }
+
+    /// The call's ID, when it is written as Twilio writes one: `CA` and 32 digits.
+    fn call_sid(&self) -> Option<&str> {
+        let sid = self.param("CallSid")?.trim();
+        let digits = sid.strip_prefix("CA")?;
+        let is_one = digits.len() == 32 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+        is_one.then_some(sid)
     }
 
     /// Whose account the message went out on, by the address Twilio was given.
@@ -212,8 +239,12 @@ pub(super) async fn handle_sms_status_callback_per_log(
 
     let status = posted.param("MessageStatus");
     let status = status.or_else(|| posted.param("SmsStatus"));
-    let status = map_twilio_sms_status(status.unwrap_or_default());
-    let report = posted.of(status, posted.param("ErrorMessage"));
+    let Some(status) = twilio_sms_status(status.unwrap_or_default()) else {
+        return posted.answer(Ok(()));
+    };
+    let error_code = posted.filled_param("ErrorCode");
+    let message = delivery_status_line(status, posted.param("MessageSid"), error_code);
+    let report = posted.of(status, &message);
     posted.answer(take_sms_report(store, &log, &report).await)
 }
 
@@ -237,10 +268,14 @@ pub(super) async fn handle_call_status_callback_per_log(
 
     let lasted = posted.param("CallDuration");
     let lasted = lasted.and_then(|seconds| seconds.trim().parse::<u64>().ok());
-    let status = map_twilio_call_status(posted.param("CallStatus").unwrap_or_default());
+    let reported = posted.param("CallStatus").unwrap_or_default();
+    let Some(end) = twilio_call_end(reported, lasted) else {
+        return posted.answer(Ok(()));
+    };
+    let message = end.line(posted.call_sid());
     let report = ProviderReport {
         lasted: lasted.map(Duration::from_secs),
-        ..posted.of(status, None)
+        ..posted.of(end.log_status(), &message)
     };
     if log.status.as_deref() == Some("Voicemail") {
         count_voicemail(&log, &report);
@@ -250,7 +285,8 @@ pub(super) async fn handle_call_status_callback_per_log(
 
 /// `POST /call/amd-callback/{call_log_id}/{token}` (`API/Call.ts`, `#14455` Finding 3): what
 /// Twilio heard answer a call. A machine: the call is `Voicemail`, and its page `Not Answered`,
-/// unless the person answered the page before.
+/// unless the person answered the page before. To Twilio such a call was answered, and it may
+/// have reported so already.
 pub(super) async fn handle_call_amd_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
@@ -267,25 +303,25 @@ pub(super) async fn handle_call_amd_callback(
     let project = log.project_id.as_deref();
     posted.signed(&state, store, project).await?;
 
-    let answered_by = posted.param("AnsweredBy").unwrap_or_default();
-    let answered_by = answered_by.trim().to_ascii_lowercase();
-    let is_machine = matches!(
-        answered_by.as_str(),
-        "machine_start" | "machine_end_beep" | "machine_end_silence" | "machine_end_other" | "fax"
-    );
-    if !is_machine {
+    let Some(end) = end_by_machine(posted.param("AnsweredBy").unwrap_or_default()) else {
+        return posted.answer(Ok(()));
+    };
+    // Nobody answered one that rang out, was busy or could not be connected.
+    let was = log.status.as_deref();
+    let may_be_so = was == Some("Success") || was == Some(end.log_status());
+    if !may_be_so && !is_call_status_before_outcome(was) {
         return posted.answer(Ok(()));
     }
     if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
-        match store.is_on_call_timeline_acknowledged(page).await {
+        match store.is_on_call_timeline_answered(page).await {
             Ok(false) => {}
             Ok(true) => return posted.answer(Ok(())),
             Err(error) => return posted.answer(Err(error)),
         }
     }
-    let message = format!("Call was answered by an answering machine ({answered_by}).");
-    let report = posted.of("Voicemail", Some(&message));
-    posted.answer(take_call_report(store, &log, &report).await)
+    let message = end.line(posted.call_sid());
+    let report = posted.of(end.log_status(), &message);
+    posted.answer(overrule_call_report(store, &log.id, &report).await)
 }
 
 /// Legacy single-segment Twilio delivery-status callback (`/{token}`).
@@ -558,9 +594,8 @@ pub(super) async fn handle_gateway_status_callback_per_log(
             signed_by_gateway(&state, store, &headers, project, is_signed_with).await?;
             match map_gateway_sms_status(raw_status) {
                 Some(status) => {
-                    let otherwise = format!("Gateway reported SMS status: {status}.");
                     let report = ProviderReport {
-                        message: message.or(Some(&otherwise)),
+                        message,
                         error_code,
                         ..ProviderReport::new(status, gateway, config)
                     };
@@ -575,9 +610,8 @@ pub(super) async fn handle_gateway_status_callback_per_log(
             signed_by_gateway(&state, store, &headers, project, is_signed_with).await?;
             match map_gateway_call_status(raw_status) {
                 Some(status) => {
-                    let otherwise = format!("Gateway reported call status: {status}.");
                     let report = ProviderReport {
-                        message: message.or(Some(&otherwise)),
+                        message,
                         error_code,
                         ..ProviderReport::new(status, gateway, config)
                     };
@@ -602,18 +636,44 @@ pub(super) async fn handle_gateway_status_callback_per_log(
 mod callback_gateway_unit_tests {
     use super::*;
 
+    /// Each of Twilio's: https://www.twilio.com/docs/voice/api/call-resource#call-status-values
+    /// and https://www.twilio.com/docs/voice/answering-machine-detection.
     #[test]
-    fn status_mappers_cover_every_twilio_and_gateway_status() {
-        assert_eq!(map_twilio_sms_status("queued"), "Queued");
-        assert_eq!(map_twilio_sms_status("sending"), "Sending");
-        assert_eq!(map_twilio_sms_status("failed"), "Failed");
-        assert_eq!(map_twilio_sms_status("mystery"), "Sent");
+    fn a_call_ends_as_twilio_says_and_not_before() {
+        for (reported, end) in [
+            ("queued", None),
+            ("initiated", None),
+            ("ringing", None),
+            ("in-progress", None),
+            ("completed", Some(CallEnd::Answered { seconds: Some(9) })),
+            ("Busy", Some(CallEnd::Busy)),
+            ("no-answer", Some(CallEnd::RangOut)),
+            ("canceled", Some(CallEnd::RangOut)),
+            ("failed", Some(CallEnd::NotConnected)),
+            ("mystery", None),
+            ("", None),
+        ] {
+            assert_eq!(twilio_call_end(reported, Some(9)), end, "{reported}");
+        }
+        let voicemail = Some(CallEnd::Voicemail {
+            is_message_left: Some(false),
+        });
+        for (answered_by, end) in [
+            ("human", None),
+            ("unknown", None),
+            ("machine_start", voicemail),
+            ("machine_end_beep", voicemail),
+            ("machine_end_silence", voicemail),
+            ("machine_end_other", voicemail),
+            (" FAX ", Some(CallEnd::Fax)),
+            ("", None),
+        ] {
+            assert_eq!(end_by_machine(answered_by), end, "{answered_by}");
+        }
+    }
 
-        assert_eq!(map_twilio_call_status("no-answer"), "Missed Call");
-        assert_eq!(map_twilio_call_status("failed"), "Error");
-        assert_eq!(map_twilio_call_status("ringing"), "Calling");
-        assert_eq!(map_twilio_call_status("mystery"), "Calling");
-
+    #[test]
+    fn status_mappers_cover_every_gateway_status() {
         assert_eq!(map_gateway_sms_status("undelivered"), Some("Undelivered"));
         assert_eq!(map_gateway_sms_status("sent"), Some("Sent"));
         assert_eq!(map_gateway_sms_status("other"), None);

@@ -83,8 +83,8 @@ En kode, der ikke er fra Twilio, som den HTTP-status, din SMS- og opkaldsgateway
 
 | Status | Hvad det betyder |
 | --- | --- |
-| **Ringer op** | Twilio har foretaget opkaldet. Det ændres, så snart Twilio melder, hvordan opkaldet endte. |
-| **Succes** | Opkaldet blev besvaret, og **Vis statusbesked** fortæller, hvor længe det varede. Et opkald, som serverens egen SMS- og opkaldsgateway har taget imod, er **Succes**, så snart gatewayen accepterer det. |
+| **Ringer op** | Udbyderen har foretaget opkaldet. Det ændres, så snart udbyderen melder, hvordan opkaldet endte. |
+| **Succes** | Opkaldet blev besvaret, og **Vis statusbesked** fortæller, hvor længe det varede. Et opkald, som serverens egen SMS- og opkaldsgateway har taget imod, er **Succes**, så snart gatewayen accepterer det, medmindre gatewayen melder, hvordan opkald ender. |
 | **Ubesvaret opkald** | Opkaldet ringede ud: Ingen svarede. |
 | **Optaget** | Linjen var optaget, eller opkaldet blev afvist. |
 | **Telefonsvarer** | Telefonsvareren besvarede et vagtopkald. **Vis statusbesked** fortæller, om der blev lagt en besked. |

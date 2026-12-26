@@ -347,6 +347,8 @@ pub enum CallOutcomeLine {
     VoicemailMessageLeft,
     /// Voicemail answered it, and no message was left.
     VoicemailNoMessage,
+    /// Voicemail answered it, and nobody said whether a message was left.
+    Voicemail,
     /// A fax machine answered it.
     Fax,
 }

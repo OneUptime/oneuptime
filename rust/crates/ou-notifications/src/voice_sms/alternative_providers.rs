@@ -118,6 +118,20 @@ pub struct ProviderDispatchResult {
     pub external_id: Option<String>,
     /// HTTP status code returned by the provider.
     pub status_code: u16,
+    /// How a call ended, when the provider says so in its answer already.
+    pub call_end: Option<CallEnd>,
+}
+
+impl ProviderDispatchResult {
+    /// What Twilio took, by the ID it gave it.
+    pub fn by_twilio(sid: String) -> Self {
+        Self {
+            provider: TelephonyProviderKind::Twilio,
+            external_id: Some(sid),
+            status_code: 201,
+            call_end: None,
+        }
+    }
 }
 
 /// Where each provider's answer names the message or call it took, as Node's
@@ -153,10 +167,22 @@ pub(super) fn provider_message_id(answer: &Value) -> Option<String> {
     })
 }
 
+/// How the call ended that a SIP voice gateway was asked for, which it says in its answer when it
+/// waits for the end (`syncOutcome`).
+pub(super) fn sip_call_end(answer: &Value) -> Option<CallEnd> {
+    let outcome = answer.get("outcome")?.as_str()?.trim().to_ascii_lowercase();
+    match outcome.as_str() {
+        "answered" => Some(CallEnd::Answered { seconds: None }),
+        "busy" => Some(CallEnd::Busy),
+        "no-answer" => Some(CallEnd::RangOut),
+        "failed" => Some(CallEnd::NotConnected),
+        _ => None,
+    }
+}
+
 /// Why a SIP voice gateway could not place a call, which it says in a 2xx answer.
 pub(super) fn failed_sip_call(cfg: &AlternativeProviderConfig, answer: &Value) -> Option<String> {
-    let outcome = answer.get("outcome")?.as_str()?.trim();
-    if !outcome.eq_ignore_ascii_case("failed") {
+    if sip_call_end(answer) != Some(CallEnd::NotConnected) {
         return None;
     }
     let said = answer
@@ -384,6 +410,7 @@ impl AlternativeTelephonyDispatcher {
             provider: TelephonyProviderKind::Smpp,
             external_id: msg_id,
             status_code: 200,
+            call_end: None,
         })
     }
 
@@ -432,6 +459,7 @@ impl AlternativeTelephonyDispatcher {
             provider: TelephonyProviderKind::Snpp,
             external_id: (!resp.text.is_empty()).then_some(resp.text),
             status_code: resp.code,
+            call_end: None,
         })
     }
 
@@ -474,11 +502,7 @@ impl AlternativeTelephonyDispatcher {
         } else {
             twilio.send_sms(to, &message, None).await?
         };
-        Ok(ProviderDispatchResult {
-            provider: TelephonyProviderKind::Twilio,
-            external_id: Some(sid),
-            status_code: 201,
-        })
+        Ok(ProviderDispatchResult::by_twilio(sid))
     }
 
     /// Through a Call & SMS Gateway, as [`CallAndSmsGatewayClient`] sends. The request's
@@ -525,6 +549,7 @@ impl AlternativeTelephonyDispatcher {
                 provider: TelephonyProviderKind::Gateway,
                 external_id: Some(id),
                 status_code,
+                call_end: None,
             }),
             Some(status_code) => Err(TelephonyError::Provider {
                 provider: "Gateway".to_owned(),

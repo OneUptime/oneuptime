@@ -178,6 +178,7 @@ mod provider_settings;
 mod provider_words;
 mod providers;
 mod sender;
+mod sent_lines;
 #[cfg(test)]
 #[path = "voice_sms_tests.rs"]
 mod tests;
@@ -211,6 +212,7 @@ pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as P
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
 pub(crate) use providers::CallScript;
 pub use sender::{Sender, TwilioAccount, TwilioSender};
+pub use sent_lines::{delivery_status_line, CallEnd, TakenMessage};
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
