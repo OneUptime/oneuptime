@@ -4,6 +4,7 @@
 mod device_addresses;
 mod first_metrics;
 mod kubernetes_costs;
+mod members_left_without;
 mod private_metrics;
 mod record_actors;
 mod rum_recordings;
@@ -72,6 +73,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
             }))
         }
         "Repair:LogsWithoutTheAddressesOfDevices" => Some(device_addresses::mask(deps).await),
+        "Repair:MembersWhomNoPageCouldReach" => Some(members_left_without::set_up(deps).await),
         "Repair:OpenStackMonitorsWaitForTheCause" => {
             let linked = link_older_monitors(&deps.pool, &deps.service).await;
             Some(linked.map_err(|error| error.to_string()).map(|monitors| {
