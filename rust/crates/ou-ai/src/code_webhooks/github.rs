@@ -237,7 +237,7 @@ impl Command<'_> {
 }
 
 /// A database failure, as the delivery reports it.
-fn database_error(error: sqlx::Error) -> AiError {
+pub(crate) fn database_error(error: sqlx::Error) -> AiError {
     AiError::Internal(format!(
         "A GitHub webhook could not read or write OneUptime's database: {error}"
     ))
@@ -388,7 +388,10 @@ impl CodeWebhooks {
             })
             .await
             .map_err(|error| AiError::Internal(error.to_string()))?;
-        let permission = writer.user_permission(&asker.login).await;
+        let permission = writer
+            .user_permission(&asker.login)
+            .await
+            .map_err(|error| AiError::Internal(error.to_string()))?;
         if permission.can_command_app() {
             return Ok(Some(writer));
         }
@@ -939,8 +942,7 @@ impl CodeWebhooks {
                 queue.clone(),
             )
             .on_pull_request_changed(payload)
-            .await
-            .map_err(database_error)?;
+            .await?;
             return Ok(match fix {
                 Some(fix) if !review.handled => fix,
                 _ => WebhookOutcome {

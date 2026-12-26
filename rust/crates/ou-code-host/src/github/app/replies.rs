@@ -351,9 +351,9 @@ impl ConversationWriter<'_> {
 
     /// What `login` may do in the repository (`getUserRepositoryPermission`): the question
     /// every command is authorized by, as anyone with a GitHub account can comment. GitHub
-    /// not answering it is none: a command denied for that is a bad minute, one run for it
-    /// a breach.
-    pub async fn user_permission(&self, login: &str) -> RepositoryPermission {
+    /// not answering it is an error, and never a yes: a command that waits for that is a bad
+    /// minute, one run for it a breach.
+    pub async fn user_permission(&self, login: &str) -> Result<RepositoryPermission, ReplyError> {
         let answered = self
             .read(
                 &format!("/collaborators/{}/permission", encode(login)),
@@ -361,16 +361,12 @@ impl ConversationWriter<'_> {
             )
             .await;
         match answered {
-            Ok(answer) => RepositoryPermission::read(&answer),
-            Err(error) => {
-                // 404 is GitHub's answer for "not a collaborator": no error worth a warning.
-                if !matches!(&error, ReplyError::Refused(refusal) if refusal.status == 404) {
-                    tracing::warn!(
-                        "Could not read the GitHub repository permission for {login}: {error}"
-                    );
-                }
-                RepositoryPermission::None
+            Ok(answer) => Ok(RepositoryPermission::read(&answer)),
+            // GitHub's answer for "not a collaborator".
+            Err(ReplyError::Refused(refusal)) if refusal.status == 404 => {
+                Ok(RepositoryPermission::None)
             }
+            Err(error) => Err(error),
         }
     }
 

@@ -22,6 +22,7 @@ use ou_code_host::github::command::{
 };
 use ou_code_host::github::reply_composer;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
+use ou_code_host::hosts::http::CodeHostHttpErrorKind;
 use ou_code_host::hosts::types::{CodeHostComment, CodeHostPullRequestDetails};
 use ou_code_host::hosts::{forgejo, gitlab};
 use ou_code_host::kind::CodeRepositoryType;
@@ -266,10 +267,14 @@ impl HostCommand<'_> {
 }
 
 /// Whether `actor` may write to the repository (`getActorWriteAccess`), asked of the server.
-/// Fails closed: anything but a plain yes is none.
-async fn write_access(api: &mut CodeHostConnectionApi, actor: &WebhookActor) -> WriteAccess {
+/// Fails closed: anything but a plain yes is none, and a server that does not answer just now
+/// is an error.
+async fn write_access(
+    api: &mut CodeHostConnectionApi,
+    actor: &WebhookActor,
+) -> Result<WriteAccess, AiError> {
     if actor.id.is_none() && actor.login.is_empty() {
-        return WriteAccess::Cannot;
+        return Ok(WriteAccess::Cannot);
     }
     let can = |yes: bool| {
         if yes {
@@ -301,17 +306,25 @@ async fn write_access(api: &mut CodeHostConnectionApi, actor: &WebhookActor) -> 
                 Some(permission) => can(forgejo::can_push(&permission)),
                 None => WriteAccess::NotSaid,
             }),
-        (None, None) => return WriteAccess::Cannot,
+        (None, None) => return Ok(WriteAccess::Cannot),
     };
     match api.settle(asked).await {
-        Ok(access) => access,
+        Ok(access) => Ok(access),
+        Err(error)
+            if matches!(
+                error.kind,
+                CodeHostHttpErrorKind::Unavailable | CodeHostHttpErrorKind::RateLimited
+            ) =>
+        {
+            Err(AiError::ServiceUnavailable(error.message))
+        }
         Err(error) => {
             tracing::warn!(
                 "Could not check repository write permission for {}: {}",
                 actor.login,
                 error.message
             );
-            WriteAccess::Cannot
+            Ok(WriteAccess::Cannot)
         }
     }
 }
@@ -454,7 +467,7 @@ impl CodeWebhooks {
             ));
         }
         // Asked before anything is answered: an outsider on a public repository hears nothing.
-        let access = write_access(&mut api, &comment.sender).await;
+        let access = write_access(&mut api, &comment.sender).await?;
         if access != WriteAccess::Can {
             tracing::info!(
                 "Refusing {} command from {} on {}/{}: write access is \"{access:?}\".",
@@ -746,7 +759,7 @@ impl CodeWebhooks {
             access == WriteAccess::Cannot
                 || (access == WriteAccess::NotSaid && provider.kind() == CodeRepositoryType::GitLab)
         };
-        if says_no(write_access(&mut api, author).await) {
+        if says_no(write_access(&mut api, author).await?) {
             return Ok(WebhookOutcome::not_handled("author-cannot-write"));
         }
         let is_different_sender = matches!(
@@ -755,7 +768,7 @@ impl CodeWebhooks {
         ) || (!event.sender.login.is_empty()
             && !author.login.is_empty()
             && event.sender.login.to_lowercase() != author.login.to_lowercase());
-        if is_different_sender && says_no(write_access(&mut api, &event.sender).await) {
+        if is_different_sender && says_no(write_access(&mut api, &event.sender).await?) {
             return Ok(WebhookOutcome::not_handled("sender-cannot-write"));
         }
         let requested_by = [&event.sender.login, &event.author.login]
@@ -824,7 +837,7 @@ impl CodeWebhooks {
                         is_bot: is_bot_login(Some(&pull_request.author_login)),
                     },
                 )
-                .await
+                .await?
                     == WriteAccess::Can);
         let run = queue
             .request(&ProductionReviewRequest {
@@ -883,7 +896,7 @@ impl CodeWebhooks {
         {
             return Ok(WebhookOutcome::not_handled("reviewer-is-not-this-app"));
         }
-        if write_access(&mut api, &event.sender).await != WriteAccess::Can {
+        if write_access(&mut api, &event.sender).await? != WriteAccess::Can {
             return Ok(WebhookOutcome::not_handled("insufficient-permission"));
         }
         let context = HostCommand {

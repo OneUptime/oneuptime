@@ -1192,17 +1192,14 @@ async fn replies_conversation_sync_and_commit_compare_cover_all_branches() -> Te
     assert!(!format!("{writer:?}").contains("ghs_misc_tok"));
     assert_eq!(writer.pull_request(5).await?.number, 5);
     assert_eq!(
-        writer.user_permission("ada").await,
+        writer.user_permission("ada").await?,
         RepositoryPermission::Write
     );
     assert_eq!(
-        writer.user_permission("stranger").await,
+        writer.user_permission("stranger").await?,
         RepositoryPermission::None
     );
-    assert_eq!(
-        writer.user_permission("erruser").await,
-        RepositoryPermission::None
-    );
+    assert!(writer.user_permission("erruser").await.is_err());
     assert_eq!(writer.create_issue_comment(5, "hello").await?, 77);
     writer.update_issue_comment(77, "edited").await?;
     let posted = writer.post_comment(5, "posted").await?;

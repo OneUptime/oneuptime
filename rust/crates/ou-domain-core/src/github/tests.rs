@@ -94,6 +94,7 @@ fn gitlab_and_forgejo_webhook_signatures_fail_closed() {
 /// (method, path, query, headers) and what it makes of the answers.
 mod live_client_tests {
     use super::*;
+    use crate::pg_store::PgCoreStore;
     use crate::state::{
         CoreDomainConfig, CoreDomainState, CoreStore, GitHubClient, InMemoryCoreStore,
         ProjectRecord, SettingsStore,
@@ -106,7 +107,9 @@ mod live_client_tests {
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
     use ou_base_api::{AuthResolver, InMemoryAuthResolver};
     use ou_code_host::github::app::{GITHUB_API_VERSION, INSTALLATION_NOT_FOUND_MESSAGE};
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use parking_lot::Mutex;
+    use sqlx::postgres::PgPoolOptions;
     use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -798,6 +801,101 @@ mod live_client_tests {
             .find_connected_github_repository("777", "acme", "api")
             .await?
             .is_none());
+        Ok(())
+    }
+
+    /// A deployment or a release that PostgreSQL or ClickHouse did not take is told as failed,
+    /// which GitHub shows, and is recorded once when it is sent again.
+    #[tokio::test]
+    async fn a_change_a_database_did_not_take_is_recorded_when_it_is_sent_again() -> TestResult {
+        const SECRET: &str = "whsec_test_github_5678";
+
+        async fn sent(
+            state: &CoreDomainState,
+            event: &'static str,
+            body: &Bytes,
+        ) -> Result<Json<Value>, DomainError> {
+            let mut headers = HeaderMap::new();
+            if let Ok(signature) = ou_http_kit::sign_oneuptime_webhook(SECRET, body).parse() {
+                headers.insert("x-hub-signature-256", signature);
+            }
+            headers.insert("x-github-event", HeaderValue::from_static(event));
+            headers.insert("x-github-delivery", HeaderValue::from_static(event));
+            handle_github_webhook(state, &headers, body.clone()).await
+        }
+
+        let connected = Arc::new(InMemoryCoreStore::new());
+        let project_id = Uuid::new_v4().to_string();
+        connected.insert_project(ProjectRecord::new(project_id.clone(), "Shop"));
+        connected
+            .bind_project_github_installation(&project_id, "777")
+            .await?;
+        let repository = GitHubInstallationRepository {
+            organization_name: "acme".to_string(),
+            repository_name: "api".to_string(),
+            full_name: "acme/api".to_string(),
+            description: None,
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/acme/api".to_string(),
+        };
+        connected
+            .import_github_repositories_for_project(&project_id, "777", &[repository])
+            .await?;
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                github_webhook_secret: Some(SECRET.to_string()),
+                ..CoreDomainConfig::default()
+            },
+            Arc::new(InMemoryAuthResolver::new("gh-test-jwt")),
+            Arc::clone(&connected) as Arc<dyn CoreStore>,
+        );
+        state.atomic_cache = Some(Arc::new(ou_cache::LocalCacheBackend::new(64)));
+        let closed =
+            PgPoolOptions::new().connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let clickhouse = Arc::new(ClickHouseClient::new(ClickHouseConfig::new(
+            "http://127.0.0.1:1",
+        ))?);
+
+        let deployment = json!({
+            "action": "created",
+            "installation": { "id": 777 },
+            "repository": { "full_name": "acme/api" },
+            "deployment": { "id": 91, "sha": "abc1234", "environment": "production", "ref": "main" },
+            "deployment_status": { "id": 501, "state": "success", "description": "Deployed" },
+        });
+        let release = json!({
+            "action": "published",
+            "installation": { "id": 777 },
+            "repository": { "full_name": "acme/api" },
+            "release": { "id": 801, "tag_name": "v1.2.3", "name": "1.2.3", "draft": false },
+        });
+        for (event, payload, recorded) in [
+            (
+                "deployment_status",
+                deployment,
+                "deployment-status-recorded",
+            ),
+            ("release", release, "release-recorded"),
+        ] {
+            let body = Bytes::from(payload.to_string());
+            state.store = Arc::new(PgCoreStore::new(closed.clone()));
+            let without_postgres = sent(&state, event, &body).await;
+            state.store = Arc::clone(&connected) as Arc<dyn CoreStore>;
+            state.clickhouse = Some(Arc::clone(&clickhouse));
+            let without_clickhouse = sent(&state, event, &body).await;
+            for failed in [without_postgres, without_clickhouse] {
+                assert!(
+                    matches!(failed, Err(DomainError::ServiceUnavailable(_))),
+                    "{event}: {failed:?}"
+                );
+            }
+            state.clickhouse = None;
+            for outcome in [recorded, "duplicate-delivery"] {
+                let answer = sent(&state, event, &body).await?;
+                assert_eq!(answer.0["outcome"], outcome, "{event}");
+            }
+        }
         Ok(())
     }
 }
