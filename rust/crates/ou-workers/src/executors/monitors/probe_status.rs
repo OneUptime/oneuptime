@@ -1,4 +1,4 @@
-//! Probe disconnection grace, silence cutoff, and status-change notifications.
+//! Probe disconnection grace and status-change notifications.
 
 use super::affected_monitors::tell_owners_of_affected_monitors;
 use super::probe_behind_notice::BehindNews;
@@ -11,11 +11,12 @@ use crate::executors::owner_notifications::{
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
+use crate::receiving_coverage::ReceivingCoverage;
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::probe_flags::{put_monitor_flags_right, refresh_monitors_of_probe};
@@ -23,8 +24,8 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::{BTreeSet, HashSet};
+use sqlx::Row;
+use std::collections::HashSet;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -102,188 +103,6 @@ pub async fn can_mark_disconnected_in_cache(
         Ok(val) => val.is_none(),
         Err(_) => true,
     }
-}
-
-/// Computes the downtime-discounted silence cutoff from a set of receiving periods and
-/// ingest-loss stretches (`ReceivingCoverage.getSilenceCutoff`, `#14425` Finding 1).
-pub fn compute_receiving_silence_cutoff_from_periods(
-    periods: &[(DateTime<Utc>, DateTime<Utc>)],
-    loss_periods: &[(DateTime<Utc>, DateTime<Utc>)],
-    silence_minutes: i64,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let now_ms = now.timestamp_millis();
-    let receiving_ms = (silence_minutes.max(0)) * 60 * 1_000;
-    let default_cutoff = DateTime::from_timestamp_millis(now_ms - receiving_ms).unwrap_or(now);
-
-    let mut raw_gaps: Vec<(i64, i64)> = Vec::new();
-    if !periods.is_empty() {
-        let mut valid: Vec<(i64, i64)> = periods
-            .iter()
-            .map(|&(s, e)| {
-                let sm = s.timestamp_millis();
-                let em = e.timestamp_millis().max(sm).min(now_ms);
-                (sm.min(em), em)
-            })
-            .collect();
-        valid.sort_unstable_by_key(|(s, _)| *s);
-
-        let mut merged: Vec<(i64, i64)> = Vec::new();
-        for (s, e) in valid {
-            if let Some(prev) = merged.last_mut() {
-                if s - prev.1 <= RECEIVING_GAP_THRESHOLD_MS {
-                    prev.1 = prev.1.max(e);
-                    continue;
-                }
-            }
-            merged.push((s, e));
-        }
-
-        for pair in merged.windows(2) {
-            let prev_end = pair[0].1;
-            let next_start = pair[1].0;
-            if next_start > prev_end {
-                raw_gaps.push((prev_end, next_start));
-            }
-            let grace_end = (next_start + RECEIVING_RECONNECT_GRACE_MS).min(now_ms);
-            if grace_end > next_start {
-                raw_gaps.push((next_start, grace_end));
-            }
-        }
-
-        if let Some(&(_, last_end)) = merged.last() {
-            if now_ms - last_end > RECEIVING_GAP_THRESHOLD_MS {
-                let open_end = now_ms.min(last_end + RECEIVING_OPEN_GAP_MAX_TRUST_MS);
-                if open_end > last_end {
-                    raw_gaps.push((last_end, open_end));
-                }
-            }
-        }
-    }
-
-    for &(s, e) in loss_periods {
-        let sm = s.timestamp_millis();
-        let em = e.timestamp_millis().min(now_ms);
-        if em > sm {
-            raw_gaps.push((sm, em));
-        }
-    }
-
-    if raw_gaps.is_empty() {
-        return default_cutoff;
-    }
-
-    // Merge overlapping/touching gaps using a sorted boundary sweep.
-    let mut boundaries = BTreeSet::new();
-    for &(s, e) in &raw_gaps {
-        boundaries.insert(s);
-        boundaries.insert(e);
-    }
-    let pts: Vec<i64> = boundaries.into_iter().collect();
-    let mut normalized: Vec<(i64, i64)> = Vec::new();
-    for pair in pts.windows(2) {
-        let (ps, pe) = (pair[0], pair[1]);
-        if raw_gaps.iter().any(|&(s, e)| s <= ps && e >= pe) {
-            if let Some(prev) = normalized.last_mut() {
-                if prev.1 == ps {
-                    prev.1 = pe;
-                    continue;
-                }
-            }
-            normalized.push((ps, pe));
-        }
-    }
-
-    let earliest_ms = now_ms - receiving_ms - RECEIVING_MAX_EXTENSION_MS;
-    normalized.sort_unstable_by_key(|&(_, e)| std::cmp::Reverse(e));
-
-    let mut cursor_ms = now_ms;
-    let mut remaining_ms = receiving_ms;
-    for (gs, ge) in normalized {
-        if gs >= now_ms {
-            continue;
-        }
-        let gap_end = ge.min(cursor_ms);
-        if gap_end <= gs {
-            continue;
-        }
-        let receiving_before = cursor_ms - gap_end;
-        if receiving_before >= remaining_ms {
-            break;
-        }
-        remaining_ms -= receiving_before;
-        cursor_ms = gs;
-        if cursor_ms - remaining_ms <= earliest_ms {
-            return DateTime::from_timestamp_millis(earliest_ms).unwrap_or(default_cutoff);
-        }
-    }
-
-    DateTime::from_timestamp_millis((cursor_ms - remaining_ms).max(earliest_ms))
-        .unwrap_or(default_cutoff)
-}
-
-pub(super) async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<Utc> {
-    read_silence_cutoff(pool, now, PROBE_OFFLINE_AFTER_MINUTES).await
-}
-
-/// The moment a source silent since is silent for `silence_minutes` of the time OneUptime was
-/// receiving (`ReceivingCoverage.getSilenceCutoff`): time OneUptime itself was down or behind
-/// does not count against it. With no gap, `silence_minutes` ago.
-pub(crate) async fn read_silence_cutoff(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-    silence_minutes: i64,
-) -> DateTime<Utc> {
-    let lookback_start = now - ChronoDuration::hours(25);
-    let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query(
-        r#"SELECT "startedAt", "lastReceivingAt"
-           FROM "InstanceReceivingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastReceivingAt" >= $1
-             AND "startedAt" <= $2
-           ORDER BY "startedAt" ASC
-           LIMIT 2000"#,
-    )
-    .bind(lookback_start)
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map(|rows| {
-        rows.into_iter()
-            .filter_map(|r| {
-                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
-                let e: DateTime<Utc> = r.try_get("lastReceivingAt").ok()?;
-                Some((s, e))
-            })
-            .collect()
-    })
-    .unwrap_or_default();
-
-    let loss_periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query(
-        r#"SELECT "startedAt", "lastLostAt"
-           FROM "InstanceIngestLossPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastLostAt" >= $1
-             AND "startedAt" <= $2
-           ORDER BY "startedAt" ASC
-           LIMIT 2000"#,
-    )
-    .bind(lookback_start)
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map(|rows| {
-        rows.into_iter()
-            .filter_map(|r| {
-                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
-                let e: DateTime<Utc> = r.try_get("lastLostAt").ok()?;
-                Some((s, e))
-            })
-            .collect()
-    })
-    .unwrap_or_default();
-
-    compute_receiving_silence_cutoff_from_periods(&periods, &loss_periods, silence_minutes, now)
 }
 
 #[derive(Debug, Clone)]
@@ -485,7 +304,11 @@ pub(super) async fn update_probe_connection_status(
         return Ok(0);
     }
     let now = Utc::now();
-    let stale_cutoff = read_probe_stale_cutoff(&deps.pool, now).await;
+    // Three minutes of the time OneUptime was receiving. While that cannot be read no probe is
+    // called disconnected: the next run looks again (#17766).
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let stale_cutoff = coverage.get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now);
+    let stale_cutoff = stale_cutoff.await.map_err(failed)?;
 
     let grace_secs = u64::try_from(PROBE_OFFLINE_AFTER_MINUTES.max(1))
         .unwrap_or(3)

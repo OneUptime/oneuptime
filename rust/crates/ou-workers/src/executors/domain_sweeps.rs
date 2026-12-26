@@ -14,6 +14,7 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::receiving_coverage::ReceivingCoverage;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::Row;
@@ -24,7 +25,6 @@ mod openstack_left;
 
 const BATCH_LIMIT: i64 = 500;
 const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;
-const RECEIVING_BACKLOG_THRESHOLD_MINUTES: i64 = 2;
 const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;
 const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
@@ -218,106 +218,10 @@ pub fn read_stale_minutes(deps: &ExecutorDeps, env_key: &str, min_minutes: i64) 
         .unwrap_or(DEFAULT_INVENTORY_STALE_MINUTES)
 }
 
-/// Computes the downtime-discounted silence cutoff matching Node's
-/// `ReceivingCoverage.getSilenceCutoff(silence_minutes)` (`#14397` Finding 2):
-/// stretches when OneUptime itself was down (`InstanceReceivingPeriod` gaps),
-/// dropping ingest (`InstanceIngestLossPeriod`), or behind on queued
-/// `Telemetry`/`MonitorIngest` jobs are NOT counted as collector silence.
-pub(crate) async fn compute_receiving_silence_cutoff(
-    pool: &sqlx::PgPool,
-    silence_minutes: i64,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let lookback_start = now - ChronoDuration::hours(25);
-    let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = match sqlx::query(
-        r#"SELECT "startedAt", "lastReceivingAt"
-           FROM "InstanceReceivingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastReceivingAt" >= $1
-             AND "startedAt" <= $2
-           ORDER BY "startedAt" ASC
-           LIMIT 2000"#,
-    )
-    .bind(lookback_start)
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|r| {
-                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
-                let e: DateTime<Utc> = r.try_get("lastReceivingAt").ok()?;
-                Some((s, e))
-            })
-            .collect(),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "ReceivingCoverage failed to read InstanceReceivingPeriod; falling back to wall-clock cutoff"
-            );
-            Vec::new()
-        }
-    };
-
-    let mut loss_periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = match sqlx::query(
-        r#"SELECT "startedAt", "lastLostAt"
-           FROM "InstanceIngestLossPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastLostAt" >= $1
-             AND "startedAt" <= $2
-           ORDER BY "startedAt" ASC
-           LIMIT 2000"#,
-    )
-    .bind(lookback_start)
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|r| {
-                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
-                let e: DateTime<Utc> = r.try_get("lastLostAt").ok()?;
-                Some((s, e))
-            })
-            .collect(),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "ReceivingCoverage failed to read InstanceIngestLossPeriod"
-            );
-            Vec::new()
-        }
-    };
-
-    // Best-effort ingest backlog check on `ou_jobs` (table may not exist in minimal unit-test DBs).
-    if let Ok(Some(oldest_queued)) = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-        r#"SELECT MIN("available_at")
-           FROM "ou_jobs"
-           WHERE "status" = 'queued'
-             AND "available_at" <= $1
-             AND "queue" IN ('Telemetry', 'MonitorIngest')"#,
-    )
-    .bind(now)
-    .fetch_one(pool)
-    .await
-    {
-        if oldest_queued <= now - ChronoDuration::minutes(RECEIVING_BACKLOG_THRESHOLD_MINUTES) {
-            loss_periods.push((oldest_queued, now));
-        }
-    }
-
-    crate::executors::monitors::compute_receiving_silence_cutoff_from_periods(
-        &periods,
-        &loss_periods,
-        silence_minutes,
-        now,
-    )
-}
-
 /// Flips quiet collectors/parents from `'connected'` to `'disconnected'` after
-/// 15 receiving minutes without data (`ReceivingCoverage`, `#14397` Finding 2 & `#14407` Finding 4).
+/// 15 receiving minutes without data (`ReceivingCoverage`, `#14397` Finding 2 & `#14407` Finding 4):
+/// stretches when OneUptime itself was down, lost what it took in or is behind with it are not
+/// silence. While they cannot be read nothing is flipped, and the next run looks again (#17766).
 async fn mark_stale_collectors_disconnected(
     deps: &ExecutorDeps,
     table_name: &str,
@@ -327,9 +231,9 @@ async fn mark_stale_collectors_disconnected(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, COLLECTOR_DISCONNECT_MINUTES, Utc::now())
-            .await;
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let cutoff = coverage.get_silence_cutoff(COLLECTOR_DISCONNECT_MINUTES, Utc::now());
+    let cutoff = cutoff.await.map_err(failed)?;
     let sql = format!(
         r#"UPDATE "{table_name}"
            SET "otelCollectorStatus" = 'disconnected',
@@ -1266,7 +1170,7 @@ mod tests {
         let exec = DomainSweepsExecutor::new(deps.clone());
         let now = Utc::now();
 
-        // 1. compute_receiving_silence_cutoff with InstanceReceivingPeriod, InstanceIngestLossPeriod, and queued Telemetry backlog!
+        // 1. The silence cutoff with InstanceReceivingPeriod, InstanceIngestLossPeriod, and queued Telemetry backlog!
         seed_row(
             &pool,
             "",
@@ -1288,13 +1192,14 @@ mod tests {
         )
         .await?;
         sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
-               VALUES ('Telemetry', '{}'::jsonb, 'queued', $1)"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at", "created_at")
+               VALUES ('Telemetry', '{}'::jsonb, 'queued', $1, $1)"#,
         )
         .bind(now - ChronoDuration::minutes(5))
         .execute(&pool)
         .await?;
-        let cutoff = compute_receiving_silence_cutoff(&pool, 15, now).await;
+        let coverage = ReceivingCoverage::new(pool.clone());
+        let cutoff = coverage.get_silence_cutoff(15, now).await?;
         assert!(cutoff < now - ChronoDuration::minutes(15));
 
         // 2. Seed a Project + OpenStackCloud with Api row & stale compute Instance + stale StorageArrayResource + stale IoTDevice + Proxmox!

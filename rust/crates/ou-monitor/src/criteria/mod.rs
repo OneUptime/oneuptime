@@ -57,7 +57,7 @@ use crate::history::{
 };
 use crate::js_expression::evaluate_javascript_expression;
 use crate::monitor_metrics::dns_answer_fingerprint;
-use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
+use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -557,9 +557,8 @@ fn request_body_text(request: &Value) -> String {
 /// (`IncomingRequestCriteria`): the finding when met, `None` when not.
 ///
 /// When the request was last received is measured as if OneUptime had been
-/// receiving requests all the while: what Node reads of the times it was not
-/// (`ReceivingCoverage`) is not ported, and Node measures the same way when
-/// it cannot read them.
+/// receiving requests all the while. Where its own outages are known
+/// ([`AsyncJudgeContext::receiving_coverage`]), they are left out.
 pub fn judge_incoming_request_filter(
     request: &Value,
     filter: &Map<String, Value>,
@@ -1482,48 +1481,10 @@ pub fn judge_step(
     Ok(verdict)
 }
 
-/// Judges an Incoming Request monitor filter using [`ReceivingCoverage`] to
-/// exclude stretches when OneUptime itself was not receiving (`ReceivingSilence`,
-/// issue #2825 / #14208).
-pub async fn judge_incoming_request_filter_with_coverage(
-    request: &Value,
-    filter: &Map<String, Value>,
-    now: DateTime<Utc>,
-    coverage: Option<&ReceivingCoverage>,
-) -> Result<Option<String>, NotJudged> {
-    judged_on_the_check(filter)?;
-    if text_of(filter, "checkOn") != check_on::INCOMING_REQUEST {
-        return judge_incoming_request_filter(request, filter, now);
-    }
-    let filter_type = text_of(filter, "filterType");
-    let value = filter.get("value");
-    let received_at = date_at(request.get("incomingRequestReceivedAt"));
-    let checked_at = date_at(request.get("checkedAt")).unwrap_or(now);
-    let finding = match (heartbeat_minutes(value), received_at) {
-        (Some(minutes), Some(received_at)) => {
-            let silence =
-                ReceivingSilence::measure(coverage, received_at, checked_at, minutes).await;
-            let last_received = ReceivingSilence::describe(&silence, "received", "requests");
-            let window = js_number(minutes);
-            let receiving = silence.receiving_minutes as f64;
-            match filter_type {
-                filter_type::RECEIVED_IN_MINUTES if receiving <= minutes => Some(format!(
-                    "Incoming request / heartbeat received in {window} minutes. {last_received}"
-                )),
-                filter_type::NOT_RECEIVED_IN_MINUTES if receiving > minutes => Some(format!(
-                    "Incoming request / heartbeat not received in {window} minutes. {last_received}"
-                )),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    Ok(finding)
-}
-
 mod async_eval;
 mod over_time;
 mod per_series;
+mod silence;
 mod time_server;
 pub(crate) mod words;
 
@@ -1533,6 +1494,7 @@ pub use async_eval::{judge_step_async, AsyncJudgeContext};
 use over_time::*;
 use per_series::*;
 pub(crate) use per_series::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES};
+use silence::{judge_whether_server_reports, EMAILS, REQUESTS};
 
 #[cfg(test)]
 mod wave4_criteria_tests {
