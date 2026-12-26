@@ -33,6 +33,7 @@ pub mod criteria;
 pub mod criteria_bands;
 pub mod criteria_filter_values;
 pub use criteria::types as criteria_types;
+pub mod device_names;
 pub mod edge;
 pub mod email_addresses;
 mod email_threads;
