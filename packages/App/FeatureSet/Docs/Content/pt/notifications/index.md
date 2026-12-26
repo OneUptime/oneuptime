@@ -91,7 +91,7 @@ Quando você está em uma política de plantão e a sua configuração não est�
 
 ## Quando nenhuma regra corresponde
 
-Um acionamento pode chegar até você para um tipo e uma gravidade para os quais você não tem regra: por exemplo, uma gravidade adicionada depois que você entrou. Ou cada uma das suas regras para ela usa um canal desligado, como SMS em um projeto com SMS desligado. O OneUptime aciona você mesmo assim, pelo que você verificou:
+Um acionamento pode chegar até você para um tipo e uma gravidade para os quais você não tem regra: por exemplo, uma gravidade adicionada depois que você entrou. Ou cada uma das suas regras para ela usa um canal desligado, como SMS em um projeto com SMS desligado, ou indica um método que não pode mais ser usado, como um celular que não recebe mais notificações. O OneUptime aciona você mesmo assim, pelo que você verificou:
 
 1. Cada método gratuito que você tem: dispositivos push, endereços de e-mail, Slack, Microsoft Teams e Mattermost. Slack e Microsoft Teams só são usados enquanto a conexão do projeto com eles funcionar.
 2. Se você não tem nenhum desses, um método pago, nesta ordem: SMS, uma chamada telefônica, WhatsApp, Telegram. É o primeiro que você verificou, em um canal que o projeto ativou.
