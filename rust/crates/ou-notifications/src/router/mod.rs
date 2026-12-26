@@ -4,6 +4,7 @@ use crate::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
 use crate::project_messaging::ProjectSendChecks;
+use crate::server_test_sends::SmsDeliveryWait;
 use crate::slack::SlackClient;
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient};
 use crate::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
@@ -175,6 +176,8 @@ pub struct NotificationRouterState {
     /// The address that stands in for a provider's own when it is asked with a project's account,
     /// in tests: Twilio's, and for the phone numbers of incoming calls every provider's.
     pub twilio_api_base_url_override: Option<String>,
+    /// How long the server's test SMS waits for Twilio to say how it ended.
+    pub sms_delivery_wait: SmsDeliveryWait,
     pub keypad_signing_secret: String,
     /// Pluggable on-call keypad press handler (`#13925`).
     pub keypad_handler: Option<Arc<dyn call_keypad::CallKeypadHandler>>,
@@ -352,8 +355,15 @@ impl std::fmt::Debug for NotificationRouterState {
 
 #[cfg(any(test, feature = "testkit"))]
 impl Default for NotificationRouterState {
+    /// A state for tests. Its test SMS does not wait to hear how it ended.
     fn default() -> Self {
-        Self::with_whatsapp_statuses(Arc::new(InMemoryWhatsAppStatusStore::new()))
+        Self {
+            sms_delivery_wait: SmsDeliveryWait {
+                for_at_most: Duration::ZERO,
+                ..SmsDeliveryWait::default()
+            },
+            ..Self::with_whatsapp_statuses(Arc::new(InMemoryWhatsAppStatusStore::new()))
+        }
     }
 }
 
@@ -374,6 +384,7 @@ impl NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
             twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
+            sms_delivery_wait: SmsDeliveryWait::default(),
             // A secret nobody holds: keypad tokens are accepted only once the server is
             // given its own, never with one anyone can read here.
             keypad_signing_secret: format!(

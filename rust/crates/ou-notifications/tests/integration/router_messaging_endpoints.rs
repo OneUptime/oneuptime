@@ -811,7 +811,7 @@ async fn server_test_email_accepts_master_admin_and_answers_server_test_shape() 
 
     assert_eq!(reply.status, StatusCode::OK);
     let body = reply.json()?;
-    assert_eq!(body["channel"], "Email");
+    assert_eq!(body["channel"], "email");
     assert_eq!(body["result"], "accepted");
     assert_eq!(body["to"], "admin@example.com");
     assert_eq!(body["sentThrough"], "Recording");
@@ -846,7 +846,7 @@ async fn server_test_email_reports_refused_in_200_answer_on_transport_failure() 
 
     assert_eq!(reply.status, StatusCode::OK);
     let body = reply.json()?;
-    assert_eq!(body["channel"], "Email");
+    assert_eq!(body["channel"], "email");
     assert_eq!(body["result"], "refused");
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     Ok(())
@@ -882,7 +882,7 @@ async fn server_test_sms_is_sent_with_the_default_message() -> TestResult {
     assert_eq!(
         reply.json()?,
         json!({
-            "channel": "SMS",
+            "channel": "sms",
             "result": "accepted",
             "to": "+15557654321",
             "sentThrough": "Twilio",
@@ -925,7 +925,7 @@ async fn server_test_sms_reports_refused_in_200_answer_when_twilio_refuses() -> 
 
     assert_eq!(reply.status, StatusCode::OK);
     let body = reply.json()?;
-    assert_eq!(body["channel"], "SMS");
+    assert_eq!(body["channel"], "sms");
     assert_eq!(body["result"], "refused");
     Ok(())
 }

@@ -1947,11 +1947,15 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
     let _ = relay.should_send_invoices_by_email("cus_1").await;
     assert!(relay.change_plan("sub_1", &[], "p").await.is_err());
 
-    // 5. MailServerTestEmail
+    // 5. MailServerTestEmail: settings that cannot be read are not told as settings that are missing
     let test_mailer = MailServerTestEmail::new(mail);
     assert_eq!(format!("{test_mailer:?}"), "MailServerTestEmail");
-    let test_mail_res = test_mailer.send_test_email("admin@example.com").await;
-    assert!(test_mail_res.is_object());
+    let unread = test_mailer.send_test_email("admin@example.com").await;
+    let why = unread.err().ok_or("the settings were read")?;
+    assert!(
+        why.starts_with("The server's email settings could not be read"),
+        "{why}"
+    );
     Ok(())
 }
 
