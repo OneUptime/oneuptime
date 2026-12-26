@@ -20,6 +20,26 @@ fn without_environment(command: &mut Command) -> &mut Command {
 }
 
 #[test]
+fn help_and_version_are_answers_and_a_wrong_flag_is_an_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_oneuptime");
+    for (asked, said) in [
+        (&["--help"][..], "Usage: oneuptime [OPTIONS] [COMMAND]"),
+        (&["update", "--help"], "Usage: oneuptime update"),
+        (&["--version"], "oneuptime "),
+    ] {
+        let answer = Command::new(bin).args(asked).output()?;
+        assert_eq!(answer.status.code(), Some(0), "{asked:?}");
+        let answer = String::from_utf8(answer.stdout)?;
+        assert!(answer.contains(said), "{asked:?} says {answer}");
+    }
+    let wrong = Command::new(bin).arg("--no-such-flag").output()?;
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(String::from_utf8(wrong.stderr)?.contains("--no-such-flag"));
+    Ok(())
+}
+
+#[test]
 fn doctor_runs_and_exits_as_npm_run_doctor() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_oneuptime");
     let folder = tempfile::tempdir()?;
