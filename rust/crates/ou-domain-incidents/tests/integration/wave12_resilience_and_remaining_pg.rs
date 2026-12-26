@@ -1056,6 +1056,7 @@ async fn wave12_reject_write_hook_jobs_reminders_monitor_pause_and_feeds_pg() ->
     .execute(&pool)
     .await?;
     let _ = send_unresolved_reminders(&reject_exec, &deadline, ReminderRecordKind::Incident).await;
+    on_their_way::finish().await;
 
     // paging_feed/runs.rs resilience with RejectWriteHook!
     let pol_id = Uuid::new_v4();
@@ -1314,6 +1315,7 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
         cache: None,
     };
     let st_ok = run_shift_reminder_sweep(&deps_ok, now, &|| false).await?;
+    on_their_way::finish().await;
     assert_eq!(st_ok.sent, 1, "st_ok={st_ok:?}");
     let st_dup = run_shift_reminder_sweep(&deps_ok, now, &|| false).await?;
     assert_eq!(st_dup.skipped_already_sent, 1, "st_dup={st_dup:?}");

@@ -79,6 +79,7 @@ use uuid::Uuid;
 
 mod blocked_project;
 mod methods;
+mod notice;
 mod push_and_messaging;
 mod service;
 mod settings_tab;
@@ -88,6 +89,7 @@ mod tests;
 mod verification_codes;
 mod workspace_dm;
 
+pub use notice::NoticeOnItsWay;
 pub use ou_delivery_ledger::DeliveryChannel;
 pub use push_and_messaging::PushPresentation;
 pub use service::{

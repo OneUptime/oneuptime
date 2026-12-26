@@ -5,6 +5,7 @@ use crate::execution::CronRunReport;
 use crate::executors::telemetry::assigned_exceptions::{
     exception_name, message_to, Assignment, Facts,
 };
+use crate::notices_on_their_way;
 use crate::test_helpers::{seed_person, CapturedEmails};
 use crate::user_notifications::EVENT_EXCEPTION_ASSIGNED;
 use ou_testkit::TestPgDatabase;
@@ -92,6 +93,7 @@ impl Shop {
         let report = CronRunReport::new();
         send_assigned_exception_notifications(&self.deps, &JobDeadline::none(), &report).await?;
         assert_eq!(report.into_failure(), None);
+        notices_on_their_way::finish().await;
         let sent = std::mem::take(&mut *self.mails.lock().await);
         let mut mailed: Vec<_> = sent.into_iter().map(|(to, about, _)| (to, about)).collect();
         mailed.sort();

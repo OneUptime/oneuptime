@@ -55,6 +55,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::notices_on_their_way;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -1927,6 +1928,7 @@ async fn domain_jobs_auto_resolve_inactive_sla_maintenance_and_registry_pg() -> 
             let spec = find_job_spec(name, false).ok_or_else(|| format!("missing job {name}"))?;
             let ctx = WorkerJobContext::new(name, spec.queue, json!({}), JobDeadline::none());
             let res = reg.resolve(spec).execute(spec, &ctx).await?;
+            notices_on_their_way::finish().await;
             Ok::<u64, Box<dyn std::error::Error + Send + Sync>>(res.records_processed)
         }
     };

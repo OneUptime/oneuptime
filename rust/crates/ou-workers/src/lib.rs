@@ -28,6 +28,7 @@ pub mod monitor_destination;
 pub mod monitor_resources;
 pub mod network_settings;
 pub mod not_ported;
+pub mod notices_on_their_way;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;

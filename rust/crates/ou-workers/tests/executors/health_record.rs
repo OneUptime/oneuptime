@@ -5,7 +5,7 @@
 //! there; the weekly digest goes out only when a check ran in the week and
 //! there is something to say.
 
-use crate::fixtures::{deps, mail_to, run_job, server_email, Mailbox, TestResult};
+use crate::fixtures::{deps, mail_to, run_job, server_email, start_job, Mailbox, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use fred::interfaces::ClientLike;
@@ -362,7 +362,7 @@ struct StartedElsewhereToo {
 impl InstallationHealthSource for StartedElsewhereToo {
     async fn evaluate(&self) -> HealthCheck {
         let job = "InstanceHealth:RecordFindings";
-        let ran = run_job(&self.elsewhere, job, JobDeadline::none()).await;
+        let ran = start_job(&self.elsewhere, job, JobDeadline::none()).await;
         let recorded = ran.ok().map(|ran| ran.records_processed);
         *self.recorded_elsewhere.lock().await = recorded;
         check(Utc::now(), &[("postgres", FIX)], &[])

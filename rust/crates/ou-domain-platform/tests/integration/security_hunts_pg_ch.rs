@@ -610,7 +610,10 @@ impl World {
         assert!(registry.runs(spec), "{job} runs on the server");
         let entry = json!({ "jobName": job, "data": data });
         let ctx = WorkerJobContext::new(job, spec.queue, entry, JobDeadline::none());
-        Ok(registry.resolve(spec).execute(spec, &ctx).await?.summary)
+        let ended = registry.resolve(spec).execute(spec, &ctx).await?;
+        // What it tells people goes out behind it.
+        ou_workers::notices_on_their_way::finish().await;
+        Ok(ended.summary)
     }
 
     /// The notifications queued since the last look, each one's data; the queue is emptied.

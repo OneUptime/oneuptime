@@ -28,8 +28,8 @@ use crate::catalog::JobExecutionResult;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::owner_notifications::{
-    build_whatsapp_payload, deliver_to_owner, resolve_project_owner_user_ids,
-    resolve_resource_owners, DeliveryRowParams, OwnerDeliveryOutcome,
+    build_whatsapp_payload, resolve_project_owner_user_ids, resolve_resource_owners,
+    start_telling_owner, DeliveryRowParams,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::owner_dispatch::owner_delivery_left_alone_since;
@@ -680,7 +680,8 @@ async fn plan(
 }
 
 /// Tells a notice's owners of the probe's lag, each once: their setting made first for one who
-/// joined before it existed, then sent on every channel it has on. How many were told.
+/// joined before it existed, then handed to every channel it has on. How many it went to; an
+/// owner whom none of their channels reached is told again by a later run.
 async fn tell(
     deps: &ExecutorDeps,
     service: &UserNotificationService,
@@ -719,26 +720,19 @@ async fn tell(
             continue;
         }
         let request = notice.request(to_tell.project_id, *user_id, !to_tell.is_project_owners);
-        let outcome = deliver_to_owner(
-            &deps.pool,
-            service,
-            &DeliveryRowParams {
-                project_id: to_tell.project_id,
-                kind: PROBE_MAJOR_RELEASE_DELIVERY_KIND,
-                resource_id: to_tell.probe_id,
-                event_id: to_tell.probe_id,
-                occurrence: to_tell.occurrence,
-                user_id: *user_id,
-                is_project_owner: to_tell.is_project_owners,
-                writes_feed: false,
-                now,
-            },
-            &request,
-        )
-        .await;
-        if matches!(outcome, OwnerDeliveryOutcome::Delivered(_)) {
-            told += 1;
-        }
+        let params = DeliveryRowParams {
+            project_id: to_tell.project_id,
+            kind: PROBE_MAJOR_RELEASE_DELIVERY_KIND,
+            resource_id: to_tell.probe_id,
+            event_id: to_tell.probe_id,
+            occurrence: to_tell.occurrence,
+            user_id: *user_id,
+            is_project_owner: to_tell.is_project_owners,
+            writes_feed: false,
+            now,
+        };
+        let being_told = start_telling_owner(&deps.pool, service, &params, &request);
+        told += u64::from(being_told.await.is_ok());
     }
     told
 }

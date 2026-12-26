@@ -539,7 +539,7 @@ async fn tell_runner_owners(
                 ..NotificationAbout::default()
             },
         };
-        match service.send_user_notification(&request).await {
+        match service.start_user_notification(&request).await {
             Ok(_) => told += 1,
             Err(error) => tracing::error!(
                 runner_id = %runner.id,
