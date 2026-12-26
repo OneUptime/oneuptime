@@ -1,6 +1,7 @@
 //! Runner ingress (`/runner-ingest/*` and legacy `/runbook-agent-ingest/*`) handlers.
 
 use super::*;
+use crate::agent_identity::kept_version;
 use crate::ai_output::ResourceCommand;
 use crate::engine::{
     ResolvedJobSecrets, RunnerConnectionStatus, AI_COMMANDS_OFF_CLAIM_MESSAGE,
@@ -498,11 +499,8 @@ pub(super) async fn handle_runner_heartbeat(
     // is a non-empty string, and host information is kept only when it is
     // JSON's object kind (`typeof === "object"`, so an array too); otherwise
     // what was known stays.
-    let version = body
-        .get("agentVersion")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned);
+    let version = kept_version(body.get("agentVersion").and_then(Value::as_str));
+    let version = version.map(ToOwned::to_owned);
     let host_info = body
         .get("hostInfo")
         .filter(|v| v.is_object() || v.is_array())

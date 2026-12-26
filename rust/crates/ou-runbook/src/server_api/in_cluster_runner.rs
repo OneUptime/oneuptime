@@ -2,6 +2,7 @@
 //! it may do is in [`crate::in_cluster_runner`].
 
 use super::*;
+use crate::agent_identity::kept_version;
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::generate_webhook_secret_key;
 use crate::in_cluster_runner::{
@@ -49,7 +50,7 @@ pub(super) async fn handle_register_kubernetes_agent(
     let asked = Registration {
         project_id,
         cluster,
-        agent_version: text("agentVersion"),
+        agent_version: kept_version(text("agentVersion")),
         previous_key: text("previousRunnerKey"),
         posture: reported_posture(&body, cluster),
         now: Utc::now(),
