@@ -503,6 +503,8 @@ AI에게 질문 은 이 중 일부에 대해 모든 모드에서, 무엇이 바�
 
 `get_` 및 `list_` 도구는 필드 이름 배열인 `select` 를 선택적으로 받습니다. 기본적으로 무거운 필드(JSON, 매우 긴 텍스트, HTML 열)를 제외한 모든 읽을 수 있는 필드가 반환되며, 무거운 필드는 `select` 에서 요청해야 합니다. 상태와 심각도는 ID와 함께 이름도 반환됩니다. 인시던트의 `currentIncidentState` 는 `{"_id": ..., "name": "Resolved", "isResolvedState": true}` 처럼 반환되고, `incidentSeverity` 는 `name` 과 함께 반환되며, 경고의 상태와 심각도도 같은 방식으로 반환됩니다. 모니터의 `currentMonitorStatus` 에는 정상 작동 중인지 오프라인인지가 담깁니다. 그래서 에이전트는 `list_incidents` 만으로 어떤 인시던트가 아직 열려 있는지, 각각 얼마나 심각한지 말할 수 있습니다.
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 목록 도구는 `limit`(기본 10, 최대 100)와 `skip` 으로 페이지를 나누며, 각 목록 응답은 무엇을 반환했는지 정확히 알려 줍니다:
 
 ```json

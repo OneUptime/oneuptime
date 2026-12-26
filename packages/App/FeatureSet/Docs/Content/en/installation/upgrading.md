@@ -738,6 +738,11 @@ master admin turned off ClickHouse's disk notification.
   accounts, sort the list under **Admin Dashboard → Users** by **Email**: they
   come first, with no address. Open each one, choose **Edit User** and enter
   its address again.
+- **From 18.8.0, the `get_` and `list_` tools of the MCP server leave secret
+  fields out.** Up to 18.7 they answered with them: a workflow's
+  `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
+  `embeddedOverallStatusToken`. An agent that needs such a field names it in
+  `select`.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of
