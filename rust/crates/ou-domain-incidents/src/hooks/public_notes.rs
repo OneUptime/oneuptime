@@ -49,6 +49,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod with_state_change;
+
+pub(super) use with_state_change::{
+    is_told_by_its_note, post_note_of_change, refuse_note_on_private_record,
+};
+
 /// The columns OneUptime alone writes as a public note is approved
 /// (`PUBLIC_NOTE_APPROVAL_COLUMNS`).
 const APPROVAL_COLUMNS: [&str; 4] = ["isPublished", "approvalStatus", "approval", "pendingNote"];
@@ -74,6 +80,12 @@ pub const PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE: &str =
 /// Refusal when adding a public note to a private incident episode.
 pub const PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE: &str =
     "This episode is private, so public notes cannot be added to it. Use a private note.";
+
+/// Refusal of a state change that comes with a public note, on a private incident.
+const PRIVATE_INCIDENT_CHANGE_WITH_NOTE_MESSAGE: &str = "The state was not changed: it comes with a public note, and this incident is private, so public notes cannot be added to it. Post the note as a private note, or leave it out.";
+
+/// Refusal of a state change that comes with a public note, on a private incident episode.
+const PRIVATE_EPISODE_CHANGE_WITH_NOTE_MESSAGE: &str = "The state was not changed: it comes with a public note, and this episode is private, so public notes cannot be added to it. Post the note as a private note, or leave it out.";
 
 /// Refusal when editing multiple notes while approval is required.
 pub const ONE_NOTE_AT_A_TIME_MESSAGE: &str =
@@ -190,6 +202,10 @@ struct PublicNoteSpec {
     parent_relation: &'static str,
     parent_notify_column: &'static str,
     private_refusal: Option<&'static str>,
+    /// What a state change that comes with a note is refused with on a private record.
+    private_change_refusal: Option<&'static str>,
+    /// Where a note posted with a state change keeps the state the record moved to.
+    posted_with_state_column: Option<&'static str>,
 }
 
 const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
@@ -201,6 +217,8 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "incident",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
         private_refusal: Some(PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE),
+        private_change_refusal: Some(PRIVATE_INCIDENT_CHANGE_WITH_NOTE_MESSAGE),
+        posted_with_state_column: Some("postedWithIncidentStateId"),
     },
     PublicNoteSpec {
         kind: PublicNoteKind::IncidentEpisode,
@@ -210,6 +228,8 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "incidentEpisode",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
         private_refusal: Some(PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE),
+        private_change_refusal: Some(PRIVATE_EPISODE_CHANGE_WITH_NOTE_MESSAGE),
+        posted_with_state_column: None,
     },
     PublicNoteSpec {
         kind: PublicNoteKind::ScheduledMaintenance,
@@ -219,6 +239,8 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "scheduledMaintenance",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
         private_refusal: None,
+        private_change_refusal: None,
+        posted_with_state_column: Some("postedWithScheduledMaintenanceStateId"),
     },
 ];
 

@@ -103,11 +103,14 @@ impl ModelHooks for TimelineHooks {
         };
         let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
         let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            ctx,
             names.kind,
             &project_id,
+            &record_id,
             &create_by.misc_data_props,
             &create_by.props,
-        )?;
+        )
+        .await?;
         let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
@@ -174,11 +177,14 @@ impl ModelHooks for TimelineHooks {
             data.insert("endsAt".to_string(), ends_at.clone());
         }
         if self.record == Record::Incident {
+            let is_told_by_note =
+                is_told_by_its_note(ctx, names.kind, &project_id, &side_effects).await?;
             decide_subscribers(
                 data,
                 "shouldStatusPageSubscribersBeNotified",
                 "subscriberNotificationStatus",
                 SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE,
+                is_told_by_note,
             );
         }
         let carried = TimelineCreate {
@@ -264,12 +270,15 @@ impl ModelHooks for TimelineHooks {
 
         let is_root_cause_written = lifecycle::apply_state_change_side_effects(
             ctx,
-            names.kind,
-            &proj_id_str,
-            &rec_id_str,
-            created.get("startsAt"),
-            &on_create.create_by.props,
-            &side_effects,
+            lifecycle::SavedStateChange {
+                kind: names.kind,
+                project_id: &proj_id_str,
+                record_id: &rec_id_str,
+                state_id: &state_id_str,
+                row: &created,
+                create_by: &on_create.create_by,
+                effects: &side_effects,
+            },
         )
         .await;
         let grading = lifecycle::ResolveGrading {
@@ -620,11 +629,14 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
 
         let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
         let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            ctx,
             StateTimelineRecordKind::ScheduledMaintenance,
             &project_id,
+            &scheduled_maintenance_id,
             &create_by.misc_data_props,
             &create_by.props,
-        )?;
+        )
+        .await?;
         let lock = TimelineStateLock::acquire(
             "ScheduledMaintenanceStateTimeline",
             &scheduled_maintenance_id,
@@ -702,11 +714,14 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             data.insert("endsAt".to_string(), ends_at.clone());
         }
 
+        let kind = StateTimelineRecordKind::ScheduledMaintenance;
+        let is_told_by_note = is_told_by_its_note(ctx, kind, &project_id, &side_effects).await?;
         decide_subscribers(
             data,
             "shouldStatusPageSubscribersBeNotified",
             "subscriberNotificationStatus",
             SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE,
+            is_told_by_note,
         );
 
         let carried = TimelineCreate {
@@ -792,12 +807,15 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
 
         lifecycle::apply_state_change_side_effects(
             ctx,
-            StateTimelineRecordKind::ScheduledMaintenance,
-            &project_id,
-            &maint_id,
-            created.get("startsAt"),
-            &on_create.create_by.props,
-            &side_effects,
+            lifecycle::SavedStateChange {
+                kind: StateTimelineRecordKind::ScheduledMaintenance,
+                project_id: &project_id,
+                record_id: &maint_id,
+                state_id: &state_id,
+                row: &created,
+                create_by: &on_create.create_by,
+                effects: &side_effects,
+            },
         )
         .await;
 
