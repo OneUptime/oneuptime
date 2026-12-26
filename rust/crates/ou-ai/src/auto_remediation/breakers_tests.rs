@@ -90,7 +90,7 @@ fn evaluate_hold_candidate_covers_self_subject_changed_full_auto_and_pending_ver
 }
 
 #[tokio::test]
-async fn find_round_holding_cluster_resource_and_advisory_lock_work_on_pg() -> TestResult {
+async fn find_round_holding_cluster_resource_and_slot_lock_work_on_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = Uuid::new_v4();
     let cluster_id = Uuid::new_v4();
@@ -116,9 +116,20 @@ async fn find_round_holding_cluster_resource_and_advisory_lock_work_on_pg() -> T
     .await?;
 
     // TargetSlotLock acquire + Debug + release
-    let lock = TargetSlotLock::acquire(&pool, "remediation", "cluster-1").await?;
+    let lock = TargetSlotLock::acquire(&pool, "remediation", "cluster-1")
+        .await?
+        .ok_or("nobody else holds the slot")?;
     assert!(format!("{lock:?}").contains("TargetSlotLock"));
+    // The next change waits for it, and not for ever.
+    let wait = std::time::Duration::from_millis(500);
+    assert!(
+        TargetSlotLock::acquire_within(&pool, "remediation", "cluster-1", wait)
+            .await?
+            .is_none()
+    );
     lock.release().await;
+    let next = TargetSlotLock::acquire_within(&pool, "remediation", "cluster-1", wait).await?;
+    next.ok_or("the slot was given back")?.release().await;
 
     // Empty returns None
     assert!(

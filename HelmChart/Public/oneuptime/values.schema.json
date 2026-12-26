@@ -6775,6 +6775,27 @@
                     },
                     "additionalProperties": false
                 },
+                "direct": {
+                    "type": "object",
+                    "properties": {
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "PostgreSQL's own address, when host is a pooler that hands out its connections by transaction."
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ],
+                            "description": "Its port. Empty: 5432."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "maxConnections": {
                     "type": [
                         "integer",

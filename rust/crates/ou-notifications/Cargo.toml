@@ -33,6 +33,7 @@ ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
+ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
@@ -75,7 +76,6 @@ ou-notifications = { path = ".", features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.
 ou-http-kit = { workspace = true, features = ["testing"] }
-ou-jobs.workspace = true
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true

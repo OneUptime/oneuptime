@@ -105,7 +105,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   0 before. Node.js ran behind one that keeps none. Set it before you upgrade,
   or point `externalPostgres.host` at PostgreSQL itself. Until then the new
   pods are not ready, their log names what to set, and the old ones serve. The
-  chart's own PgBouncer keeps them. See
+  chart's own PgBouncer keeps them. Set `externalPostgres.direct.host` and
+  `.port` to PostgreSQL's own address as well: OneUptime hears there of new
+  background jobs, and without it each starts up to 10 seconds late. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 - **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::driver::{due_run_payload, job_name_of, stalled_count, STALLED_TOO_OFTEN};
+use crate::job_wakeups;
 use crate::owner_dispatch::{OwnerDispatchError, OwnerJobEnqueuer};
 use crate::queues::{QueueName, QueueRetention, MAX_JOBS_PER_BULK_ADD};
 use async_trait::async_trait;
@@ -268,8 +269,7 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
 
     /// The names of the queues jobs are queued on from now on, as they are
     /// queued; `None` where the backend cannot say.
-    async fn job_wakeups(&self)
-        -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError>;
+    async fn job_wakeups(&self) -> Option<mpsc::Receiver<String>>;
 }
 
 /// The idempotency key of scheduled job `job_name`'s run due at `due_at`, as
@@ -293,13 +293,26 @@ pub(crate) fn waits_for_its_due_time(
 pub struct PgQueueBackend {
     pub(crate) pool: PgPool,
     pub(crate) inner: PgJobQueue,
+    /// Where new jobs are heard of, if not on `pool`.
+    session: Option<PgPool>,
 }
 
 impl PgQueueBackend {
     /// Wraps an existing Postgres pool and `ou_jobs::PgJobQueue`.
     pub fn new(pool: PgPool) -> Self {
         let inner = PgJobQueue::new(pool.clone());
-        Self { pool, inner }
+        Self {
+            pool,
+            inner,
+            session: None,
+        }
+    }
+
+    /// Hears of new jobs on `session`, whose connections each stay one session, where the
+    /// server's own pool goes through a pooler that may not keep them (#17260).
+    pub fn hearing_on(mut self, session: Option<PgPool>) -> Self {
+        self.session = session;
+        self
     }
 
     /// Ensures the queue's tables exist ([`PgJobQueue::ensure_schema`]).
@@ -670,10 +683,8 @@ impl WorkerQueueBackend for PgQueueBackend {
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
 
-    async fn job_wakeups(
-        &self,
-    ) -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError> {
-        pg_queue::job_wakeups(&self.inner).await.map(Some)
+    async fn job_wakeups(&self) -> Option<mpsc::Receiver<String>> {
+        Some(job_wakeups::listen(&self.pool, self.session.as_ref()).await)
     }
 }
 
@@ -1337,10 +1348,10 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         Ok(u64::try_from(doomed.len()).unwrap_or(u64::MAX))
     }
 
-    async fn job_wakeups(&self) -> Result<Option<mpsc::Receiver<String>>, WorkerError> {
-        let (heard, wakeups) = mpsc::channel(pg_queue::WAKEUPS_KEPT);
+    async fn job_wakeups(&self) -> Option<mpsc::Receiver<String>> {
+        let (heard, wakeups) = mpsc::channel(job_wakeups::WAKEUPS_KEPT);
         self.told.lock().push(heard);
-        Ok(Some(wakeups))
+        Some(wakeups)
     }
 }
 

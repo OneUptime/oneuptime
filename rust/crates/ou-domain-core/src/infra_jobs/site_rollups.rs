@@ -14,10 +14,10 @@
 //!   event to say so, a safety net come round, a rollup that failed - at most
 //!   [`MAX_SITES_PER_RUN`] a run, each rolled up by itself.
 //!
-//! One rollup of a project's sites runs at a time ([`ProjectRollupLock`], a PostgreSQL
-//! advisory lock held by its session): two rollups of one site at once could both write its
-//! transition, and leave two open timeline rows or a second alert. A run stops between sites
-//! once its deadline has passed, or its soft budget is spent; what it did not reach stays due.
+//! One rollup of a project's sites runs at a time ([`SharedLock`]): two rollups of one site at
+//! once could both write its transition, and leave two open timeline rows or a second alert. A
+//! run stops between sites once its deadline has passed, or its soft budget is spent; what it
+//! did not reach stays due.
 
 use crate::network_site_rollup::alerts::{settle, OwedAlert, TRIED_AGAIN_IN};
 use crate::network_site_rollup::{
@@ -27,6 +27,7 @@ use crate::network_site_rollup::{
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::DbError;
+use ou_jobs::lock::SharedLock;
 use ou_model_hooks::network_device_status::{
     queue_site_rollup_job, request_site_rollups, NETWORK_SITE_ROLLUP_JOB,
 };
@@ -35,8 +36,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
-use sqlx::pool::PoolConnection;
-use sqlx::{PgPool, Postgres};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -59,67 +59,11 @@ pub const SOFT_BUDGET_SHARE_PERCENT: i64 = 80;
 /// Passes one rollup job makes over its project's due sites, at most.
 const MAX_PASSES_PER_JOB: usize = 5;
 
-/// The advisory lock's first key: the rollups' own space of keys.
-const ROLLUP_LOCK_SPACE: i32 = 0x4e53_5252;
-
-/// One rollup of a project's sites at a time: a session-level PostgreSQL advisory lock on a
-/// connection of its own, freed when released or when the session ends.
-pub struct ProjectRollupLock {
-    conn: PoolConnection<Postgres>,
-    project_id: Uuid,
-}
-
-impl std::fmt::Debug for ProjectRollupLock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProjectRollupLock")
-            .field("project_id", &self.project_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProjectRollupLock {
-    /// The project's lock, or `None` while another rollup of its sites holds it.
-    pub async fn try_acquire(pool: &PgPool, project_id: Uuid) -> Result<Option<Self>, DbError> {
-        let mut conn = pool
-            .acquire()
-            .await
-            .map_err(|err| DbError::Database(err.to_string()))?;
-        let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext($2::text))")
-            .bind(ROLLUP_LOCK_SPACE)
-            .bind(project_id.to_string())
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|err| DbError::Database(err.to_string()))?;
-        if !taken {
-            return Ok(None);
-        }
-        // Idle while the rollup works: PostgreSQL must not end the session, and free the
-        // lock, before the rollup is done (#14725).
-        if let Err(err) = ou_db_pg::session::keep_while_idle(&mut conn).await {
-            // Not back to the pool with the lock: closed, it frees it.
-            conn.close_on_drop();
-            return Err(DbError::Database(err.to_string()));
-        }
-        Ok(Some(Self { conn, project_id }))
-    }
-
-    /// Frees the lock. A lock that cannot be freed is freed with its session.
-    pub async fn release(mut self) {
-        let freed = sqlx::query("SELECT pg_advisory_unlock($1, hashtext($2::text))")
-            .bind(ROLLUP_LOCK_SPACE)
-            .bind(self.project_id.to_string())
-            .execute(&mut *self.conn)
-            .await;
-        if freed.is_err()
-            || ou_db_pg::session::stop_keeping_while_idle(&mut self.conn)
-                .await
-                .is_err()
-        {
-            // The session holds the lock, or the settings it kept it with: a connection
-            // closed frees it.
-            self.conn.close_on_drop();
-        }
-    }
+/// The lock `project_id`'s sites are rolled up under, or `None` while another rollup holds it.
+async fn hold_project(pool: &PgPool, project_id: Uuid) -> Result<Option<SharedLock>, DbError> {
+    SharedLock::try_hold(pool, &format!("network-site-rollup:{project_id}"))
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))
 }
 
 /// Whether the server opens no alert on its own (`DISABLE_AUTOMATIC_ALERT_CREATION`).
@@ -207,7 +151,7 @@ pub async fn sweep_stale_rollups(
             break;
         }
         // A project's rollup job running now rolls these up; they stay due if it does not.
-        let Some(lock) = ProjectRollupLock::try_acquire(&deps.pool, *project_id).await? else {
+        let Some(lock) = hold_project(&deps.pool, *project_id).await? else {
             sweep.left += site_ids.len() as u64;
             continue;
         };
@@ -259,7 +203,7 @@ pub async fn recompute_due_rollups(
     deadline: &JobDeadline,
     now: &(dyn Fn() -> DateTime<Utc> + Sync),
 ) -> Result<Option<SiteRollupRun>, DbError> {
-    let Some(lock) = ProjectRollupLock::try_acquire(&deps.pool, project_id).await? else {
+    let Some(lock) = hold_project(&deps.pool, project_id).await? else {
         return Ok(None);
     };
     let writer = writer_of(deps);
@@ -481,12 +425,9 @@ mod coverage_push_tests {
             .await?;
         }
 
-        // 1. Advisory lock contention & Debug impl
-        let held = ProjectRollupLock::try_acquire(&pool, pid1)
-            .await?
-            .ok_or("expected lock")?;
-        assert!(format!("{held:?}").contains("ProjectRollupLock"));
-        assert!(ProjectRollupLock::try_acquire(&pool, pid1).await?.is_none());
+        // 1. Another rollup of the project runs
+        let held = hold_project(&pool, pid1).await?.ok_or("expected lock")?;
+        assert!(hold_project(&pool, pid1).await?.is_none());
 
         // While pid1 is locked: recompute_due_rollups returns Ok(None), sweep skips pid1 (left >= 1) and rolls up pid2
         assert!(recompute_due_rollups(&deps, pid1, &deadline, &Utc::now)

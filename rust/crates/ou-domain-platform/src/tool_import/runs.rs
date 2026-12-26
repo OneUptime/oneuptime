@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_db_pg::{DbError, InteractionProps, PgService, RbacEngine};
+use ou_jobs::lock::SharedLock;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -895,26 +896,12 @@ fn now_of(deps: &ExecuteDeps) -> DateTime<Utc> {
 /// `executeRun`: reads the tool or makes what was chosen, as the run says.
 pub async fn execute_run(deps: &ExecuteDeps, run_id: &str) -> Result<ExecuteOutcome, DbError> {
     let run_uuid = uuid_of(run_id)?;
-    let mut lock = deps
-        .pool
-        .acquire()
+    let Some(lock) = SharedLock::try_hold(&deps.pool, &format!("tool-import-run:{run_uuid}"))
         .await
-        .map_err(|error| database_error(&error))?;
-    let key = format!("tool-import-run:{run_uuid}");
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
-        .bind(&key)
-        .fetch_one(&mut *lock)
-        .await
-        .map_err(|error| database_error(&error))?;
-    if !locked {
+        .map_err(|error| database_error(&error))?
+    else {
         return Ok(ExecuteOutcome::Nothing);
-    }
-    // Idle while the run reads the tool or imports: PostgreSQL must not end the session,
-    // and free the lock, before the run is done (#14725).
-    if let Err(error) = ou_db_pg::session::keep_while_idle(&mut lock).await {
-        lock.close_on_drop();
-        return Err(database_error(&error));
-    }
+    };
     let outcome = match find_run_by_id(&deps.pool, run_id).await {
         Ok(Some(run)) if run.status == ToolImportRunStatus::Reading.as_str() => {
             read_run(deps, &run).await
@@ -925,18 +912,7 @@ pub async fn execute_run(deps: &ExecuteDeps, run_id: &str) -> Result<ExecuteOutc
         Ok(_) => Ok(ExecuteOutcome::Nothing),
         Err(error) => Err(error),
     };
-    let freed = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
-        .bind(&key)
-        .execute(&mut *lock)
-        .await;
-    if freed.is_err()
-        || ou_db_pg::session::stop_keeping_while_idle(&mut lock)
-            .await
-            .is_err()
-    {
-        // A connection closed frees what its session holds.
-        lock.close_on_drop();
-    }
+    lock.release().await;
     outcome
 }
 

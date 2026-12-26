@@ -104,7 +104,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::accepted_batches::AcceptedBatchRoutes;
-use crate::datastores::Datastores;
+use crate::datastores::{session_pool, Datastores};
 use crate::enterprise::EnterpriseBranding;
 use crate::features::{Composition, SharedWiring, WiringParts};
 use crate::{auth, core_domain, health};
@@ -655,7 +655,7 @@ pub(crate) async fn start_with(
     let env = &composition.env;
     let parts = WiringParts::of_composition(composition, signing_key, auth);
     let pool = composition.datastores.postgres.clone();
-    let queue = PgQueueBackend::new(pool.clone());
+    let queue = PgQueueBackend::new(pool.clone()).hearing_on(session_pool(env));
     let mut config = WorkerConfig::from_env(env);
     config.ee_enabled = composition.edition.is_enterprise();
     let mut warnings = std::mem::take(&mut config.warnings);

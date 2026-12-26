@@ -309,6 +309,7 @@ services:
       PGB_BACKEND_PORT: ${PGBOUNCER_BACKEND_PORT:-5432}
       PGB_DB_USER: ${DATABASE_USERNAME}
       PGB_DB_PASSWORD: ${DATABASE_PASSWORD}
+      PGB_DB_NAME: ${DATABASE_NAME:-oneuptimedb}
       PGB_POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
       PGB_MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-10000}
       PGB_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-200}
@@ -325,6 +326,9 @@ services:
         cat > /tmp/pgbouncer.ini <<EOF
         [databases]
         * = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT}
+        # What needs a session of its own, whatever pool_mode says: the connection
+        # each server hears of new jobs on, and those migrations hold their locks on.
+        oneuptime_session = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT} dbname='$${PGB_DB_NAME}' pool_mode=session min_pool_size=0
 
         [pgbouncer]
         listen_addr = 0.0.0.0
