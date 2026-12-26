@@ -147,5 +147,16 @@ async fn a_pool_s_hosts_machines_and_storage_are_listed_and_counted() -> TestRes
         &h.row(pool_sql).await?,
         &json!({"name": "lab-renamed", "reportedName": "lab-renamed"}),
     );
+    // Its Feed says so, and nothing of the readings before.
+    let line = r#"SELECT "feedInfoInMarkdown" AS "says", "moreInformationInMarkdown" AS "beside"
+        FROM "XcpNgPoolFeed"
+        WHERE "projectId" = $1 AND "xcpNgPoolFeedEventType" = 'XcpNgPoolUpdated'"#;
+    let line = h.row(line).await?;
+    let told = text(&line, "says");
+    assert!(
+        told.starts_with("📝 [XCP-ng Pool lab-renamed](") && told.ends_with(") was updated."),
+        "{told}"
+    );
+    assert_eq!(text(&line, "beside"), "**Updated fields**: `name`");
     Ok(())
 }

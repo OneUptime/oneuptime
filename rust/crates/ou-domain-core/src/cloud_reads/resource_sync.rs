@@ -27,6 +27,7 @@ use super::inventory::{
 use crate::cloud_budgets::words::locale_order;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_model_hooks::resource_feeds::cleaned_up::{write_archived_lines_in, WhyArchived};
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::discovery::cloud_monitored::{
     find_or_create, find_or_create_listed, mark_listed_unchanged, record_listing, record_sighting,
@@ -233,26 +234,29 @@ async fn link(
     .map_err(failed)
 }
 
-/// Archives rows gone from the cloud, the way the silence sweep does; how many (`archive`). One a
-/// person restored after that (`autoArchivedAt` is still set) stays until the cloud has it again.
+/// Archives rows gone from the cloud, the way the silence sweep does, and says so in the Feed of
+/// each; how many (`archive`). One a person restored after that (`autoArchivedAt` is still set)
+/// stays until the cloud has it again.
 async fn archive(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<u64, DbError> {
     if ids.is_empty() {
         return Ok(0);
     }
-    sqlx::query(
+    let archived: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"UPDATE "CloudResource"
            SET "isArchived" = TRUE, "archivedAt" = now(), "autoArchivedAt" = now(),
                "archivedByUserId" = NULL, "otelCollectorStatus" = 'disconnected',
                "healthSeverity" = NULL, "updatedAt" = CURRENT_TIMESTAMP
            WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[])
-             AND "isArchived" = FALSE AND "autoArchivedAt" IS NULL AND "deletedAt" IS NULL"#,
+             AND "isArchived" = FALSE AND "autoArchivedAt" IS NULL AND "deletedAt" IS NULL
+           RETURNING "projectId", "_id""#,
     )
     .bind(project_id)
     .bind(ids)
-    .execute(pool)
+    .fetch_all(pool)
     .await
-    .map(|done| done.rows_affected())
-    .map_err(failed)
+    .map_err(failed)?;
+    write_archived_lines_in(pool, &archived, WhyArchived::GoneFromItsAccount).await;
+    Ok(archived.len() as u64)
 }
 
 /// The top values of a count, the most first then by name (`sumCloudConnectionValues`).
@@ -913,6 +917,34 @@ mod tests {
         )
         .await?;
         assert_eq!(si1.archived_resources, 1);
+        // Its Feed says that it went, and why.
+        let feed: Vec<(String, String, String, String)> = sqlx::query_as(
+            r#"SELECT r."name", f."cloudResourceFeedEventType", f."feedInfoInMarkdown",
+                      f."moreInformationInMarkdown"
+               FROM "CloudResourceFeed" f JOIN "CloudResource" r ON r."_id" = f."cloudResourceId"
+               WHERE f."projectId" = $1 AND f."cloudResourceFeedEventType" <> 'CloudResourceCreated'"#,
+        )
+        .bind(pid)
+        .fetch_all(&pool)
+        .await?;
+        let [(name, event, says, beside)] = feed.as_slice() else {
+            return Err(format!("not one line: {feed:?}").into());
+        };
+        assert_eq!(
+            (name.as_str(), event.as_str()),
+            ("i-002", "CloudResourceArchived")
+        );
+        assert!(
+            says.starts_with("🗄️ [Cloud Resource i-002](")
+                && says.ends_with(
+                    ") was automatically archived - its cloud account no longer has it."
+                ),
+            "{says}"
+        );
+        assert!(
+            beside.starts_with("Its cloud account was listed, and it was not there any more. "),
+            "{beside}"
+        );
 
         // 3. Second sync_inventory with identical item -> hits unchanged fingerprint path (mark_listed_unchanged)!
         let si2 = sync_inventory(&pool, pid, conn1, &[inv_item], &complete, now).await?;

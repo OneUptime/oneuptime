@@ -228,7 +228,7 @@ fn server_hooks() -> TestResult<PgHookRegistry> {
 }
 
 /// The `.rs` files under `dir`, into `files`.
-fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> TestResult {
+pub fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> TestResult {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {

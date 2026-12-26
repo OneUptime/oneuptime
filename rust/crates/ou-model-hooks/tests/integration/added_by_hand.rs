@@ -152,6 +152,10 @@ async fn a_pool_is_only_read_through_a_connection_that_reads_it() -> TestResult 
             json!({"collectionMethod": "Probe", "xcpNgConnection": {"_id": its_own}}),
             "1",
         ),
+        (
+            json!({"collectionMethod": "Probe", "xcpNgConnectionId": its_own}),
+            "1",
+        ),
         (json!({"xcpNgConnectionId": null}), nameless),
         (json!({"name": "Rack 2"}), "1"),
         (
@@ -161,5 +165,28 @@ async fn a_pool_is_only_read_through_a_connection_that_reads_it() -> TestResult 
     ] {
         assert_eq!(switch(written.clone()).await, answer, "{written}");
     }
+
+    // Its Feed says how it is read from now on, once for each switch (#18004).
+    let told: Vec<(String, String, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "xcpNgPoolFeedEventType", "displayColor", "feedInfoInMarkdown", "userId"
+           FROM "XcpNgPoolFeed"
+           WHERE "xcpNgPoolId" = $1 AND "feedInfoInMarkdown" LIKE '🔌 %'
+           ORDER BY "postedAt""#,
+    )
+    .bind(pool)
+    .fetch_all(&world.pool)
+    .await?;
+    let line = |color: &str, says: &str| {
+        let says = format!("🔌 Data collection changed. {says}");
+        let event = "XcpNgPoolUpdated".to_string();
+        (event, color.to_string(), says, Some(world.owner))
+    };
+    assert_eq!(
+        told,
+        [
+            line("#3b82f6", "A probe now reads it through `Its Orchestra`, with nothing to install. Stop the XCP-ng Agent if it still runs for this pool: OneUptime leaves out what the agent sends for it from now on, and says so here once a day while it does."),
+            line("#ffbf53", "Its data now comes from the XCP-ng Agent: what a probe reads of it through `Its Orchestra` is left out from now on."),
+        ]
+    );
     Ok(())
 }
