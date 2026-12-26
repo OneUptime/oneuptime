@@ -64,6 +64,8 @@ axum.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
+# What uses the cache is tested on each cache that a server can have.
+ou-cache = { workspace = true, features = ["testing"] }
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
