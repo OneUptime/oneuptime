@@ -77,6 +77,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **A probe runs as user `65532`, no longer as
+  root.** It still reads the files you give it from a Secret or a ConfigMap, a
+  Kerberos ticket with `defaultMode: 0400` too: the chart sets the `fsGroup` of
+  its pod to that user's group. A file from the node (`hostPath`) has to be
+  readable by that user before you upgrade. If a monitor signs in to SQL Server
+  with Windows Integrated Authentication, set `KRB5_CLIENT_KTNAME` to the path
+  of the keytab, or `KRB5CCNAME` to that of the ticket, in the probe's
+  `extraEnv`: the probe no longer looks at `/tmp/krb5cc_0`, where root's ticket
+  is. Until it finds one that it may read, the checks fail and the monitor goes
+  offline. See
+  [Windows Integrated Authentication](https://oneuptime.com/docs/monitor/sql-monitor#windows-integrated-authentication).
+  `SQL_SERVER_ODBC_DRIVER` sets nothing any more.
 - **Unreleased (after 18.7.0)** — **Backups report to OneUptime with another
   command.** The image has no Node.js any more. If your backup jobs tell
   OneUptime how a backup went, change `node scripts/backup-check-in.js` to

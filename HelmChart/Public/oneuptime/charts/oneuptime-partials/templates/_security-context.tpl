@@ -197,6 +197,11 @@ can be two versions older than its cluster, and would refuse the pod.
 {{- with include "oneuptime.securityContext.probeSysctls" . | fromYamlArray -}}
 {{- $_ := set $base "sysctls" . -}}
 {{- end -}}
+{{- /* A file from a Secret that only root may read is open to the probe's
+group too. OpenShift gives a pod a group of its own. */ -}}
+{{- if ne $preset "openshift" -}}
+{{- $_ := set $base "fsGroup" (int64 (get (include "oneuptime.securityContext.users" . | fromYaml) "probe").fsGroup) -}}
+{{- end -}}
 {{- end -}}
 {{- with include "oneuptime.telemetryWal.fsGroup" . -}}
 {{- $_ := set $base "fsGroup" (int64 .) -}}

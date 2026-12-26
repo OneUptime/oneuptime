@@ -55,6 +55,15 @@ pub(crate) const WINDOWS_AUTHENTICATION_UNAVAILABLE: &str = "Windows Integrated 
 #[cfg(any(test, ou_mssql_integrated_auth))]
 const GSSAPI_PREFIX: &str = "Unspecified GSS failure.  Minor code may provide more information (";
 
+/// The settings that name what the probe signs in with, and what each names.
+#[cfg(any(test, ou_mssql_integrated_auth))]
+const KERBEROS_FILES: [(&str, &str); 2] =
+    [("KRB5_CLIENT_KTNAME", "keytab"), ("KRB5CCNAME", "ticket")];
+
+/// Where Kerberos keeps root's ticket. The probe ran as root up to 18.7, and took it from there.
+#[cfg(any(test, ou_mssql_integrated_auth))]
+const ROOTS_TICKET: &str = "/tmp/krb5cc_0";
+
 /// Exact tedious 20 `EENCRYPT` error when the step enables SSL (`encrypt: true`) but the server
 /// declines encryption (`OFF` or `NOT_SUP`).
 pub(crate) const EENCRYPT_SERVER_REFUSED: &str = "Server did not negotiate encryption, but the \
@@ -453,7 +462,12 @@ async fn connect_with_options(
                 }
                 #[cfg(ou_mssql_integrated_auth)]
                 if let tiberius::error::Error::Gssapi(said) = &error {
-                    return Err(DbError::new(kerberos_error(said, host, port)));
+                    let closed = closed_to_the_probe(
+                        rustix::process::geteuid().as_raw(),
+                        |name| std::env::var(name).ok(),
+                        |file| std::fs::File::open(file).map(drop),
+                    );
+                    return Err(DbError::new(kerberos_error(said, &closed, host, port)));
                 }
                 let mapped = mssql_connect_error(error, config.use_ssl);
                 Err(request_error(mapped, said.lock().split_off(0)))
@@ -594,19 +608,56 @@ fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError 
     mssql_error(error)
 }
 
-/// Why Kerberos would not sign the probe in to `host`, in its own words, with the service
-/// principal it was asked for, which those words leave out, and what to look at.
+/// The keytab or the ticket that `user`, whom the probe runs as, may not read, as a sentence, or
+/// nothing. Of such a file Kerberos says only that it has no credentials. `setting` reads the
+/// probe's environment, and `open` tries to open a file.
 #[cfg(any(test, ou_mssql_integrated_auth))]
-fn kerberos_error(said: &str, host: &str, port: u16) -> String {
+fn closed_to_the_probe(
+    user: u32,
+    setting: impl Fn(&str) -> Option<String>,
+    open: impl Fn(&str) -> io::Result<()>,
+) -> String {
+    let fails_as =
+        |file: &str, kind: io::ErrorKind| open(file).is_err_and(|error| error.kind() == kind);
+    let mut is_named = false;
+    for (name, what) in KERBEROS_FILES {
+        let Some(value) = setting(name).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        is_named = true;
+        // `FILE:/path` and `/path` name a file. The other kinds have no path to open.
+        let file = value.strip_prefix("FILE:").unwrap_or(&value);
+        if file.starts_with('/') && fails_as(file, io::ErrorKind::PermissionDenied) {
+            return format!(
+                " The probe may not read the {what} {file}: it runs as user {user}. Make the \
+                 file readable by that user."
+            );
+        }
+    }
+    if !is_named && user != 0 && !fails_as(ROOTS_TICKET, io::ErrorKind::NotFound) {
+        return format!(
+            " The probe runs as user {user} and does not take root's ticket, {ROOTS_TICKET}. \
+             Give it one that this user may read, or a keytab."
+        );
+    }
+    String::new()
+}
+
+/// Why Kerberos would not sign the probe in to `host`, in its own words, with the file that is
+/// `closed` to the probe and the service principal it was asked for, which those words leave
+/// out, and what to look at.
+#[cfg(any(test, ou_mssql_integrated_auth))]
+fn kerberos_error(said: &str, closed: &str, host: &str, port: u16) -> String {
     let said = said
         .strip_prefix(GSSAPI_PREFIX)
         .and_then(|said| said.strip_suffix(')'))
         .unwrap_or(said);
     format!(
-        "Windows Integrated Authentication failed on the probe: {said}. The probe asked Kerberos \
-         for MSSQLSvc/{host}:{port}. Check that the SQL Server has this service principal name, \
-         and that the probe holds a ticket (KRB5CCNAME) or a keytab (KRB5_CLIENT_KTNAME) of a \
-         domain account. Or use a SQL Server login (username and password)."
+        "Windows Integrated Authentication failed on the probe: {said}.{closed} The probe asked \
+         Kerberos for MSSQLSvc/{host}:{port}. Check that the SQL Server has this service \
+         principal name, and that the probe holds a ticket (KRB5CCNAME) or a keytab \
+         (KRB5_CLIENT_KTNAME) of a domain account. Or use a SQL Server login (username and \
+         password)."
     )
 }
 
@@ -1210,6 +1261,7 @@ mod tests {
         let no_ticket = "No Kerberos credentials available (default cache: FILE:/tmp/krb5cc_65532)";
         let said = kerberos_error(
             &format!("{GSSAPI_PREFIX}{no_ticket})"),
+            "",
             "sql.corp.example",
             1433,
         );
@@ -1223,8 +1275,88 @@ mod tests {
         assert!(said.contains("KRB5_CLIENT_KTNAME"), "{said}");
         // Words without the prefix are kept as they are.
         assert!(
-            kerberos_error("The context has expired", "sql.corp.example", 1433)
+            kerberos_error("The context has expired", "", "sql.corp.example", 1433)
                 .contains("on the probe: The context has expired. ")
+        );
+    }
+
+    #[test]
+    fn a_keytab_or_a_ticket_the_probe_may_not_read_is_named() {
+        // What is said to a probe that runs as `user`, with the files it may read and those it
+        // may not. No other file is there.
+        let said = |user: u32, settings: &[(&str, &str)], readable: &[&str], closed: &[&str]| {
+            closed_to_the_probe(
+                user,
+                |name| {
+                    let set = settings.iter().find(|(setting, _)| *setting == name)?;
+                    Some(set.1.to_string())
+                },
+                |file| {
+                    if readable.contains(&file) {
+                        return Ok(());
+                    }
+                    let is_closed = closed.contains(&file);
+                    Err(io::Error::from(if is_closed {
+                        io::ErrorKind::PermissionDenied
+                    } else {
+                        io::ErrorKind::NotFound
+                    }))
+                },
+            )
+        };
+        let keytab = ("KRB5_CLIENT_KTNAME", "/krb/probe.keytab");
+        let ticket = ("KRB5CCNAME", "FILE:/krb/ticket");
+        for (setting, what) in [
+            (keytab, "keytab /krb/probe.keytab"),
+            (ticket, "ticket /krb/ticket"),
+        ] {
+            assert_eq!(
+                said(
+                    65532,
+                    &[setting],
+                    &[],
+                    &["/krb/probe.keytab", "/krb/ticket"]
+                ),
+                format!(
+                    " The probe may not read the {what}: it runs as user 65532. Make the file \
+                     readable by that user."
+                )
+            );
+        }
+        // One it may read, one that is not there and one that is no file: Kerberos's own words
+        // say what is wrong.
+        assert_eq!(
+            said(65532, &[keytab, ticket], &["/krb/probe.keytab"], &[]),
+            ""
+        );
+        assert_eq!(
+            said(65532, &[("KRB5CCNAME", "KEYRING:session:probe")], &[], &[]),
+            ""
+        );
+
+        // Root's ticket in its usual place, which the probe took while it ran as root. A file
+        // that a setting names goes before it, and a probe that runs as root takes it.
+        let roots = " The probe runs as user 65532 and does not take root's ticket, \
+                     /tmp/krb5cc_0. Give it one that this user may read, or a keytab.";
+        assert_eq!(said(65532, &[], &[], &[ROOTS_TICKET]), roots);
+        assert_eq!(
+            said(65532, &[("KRB5CCNAME", "")], &[ROOTS_TICKET], &[]),
+            roots
+        );
+        assert_eq!(
+            said(65532, &[ticket], &["/krb/ticket"], &[ROOTS_TICKET]),
+            ""
+        );
+        assert_eq!(said(0, &[], &[ROOTS_TICKET], &[]), "");
+        assert_eq!(said(65532, &[], &[], &[]), "");
+
+        let whole = kerberos_error("No Kerberos credentials available", roots, "sql.corp", 1433);
+        assert!(
+            whole.starts_with(&format!(
+                "Windows Integrated Authentication failed on the probe: No Kerberos credentials \
+                 available.{roots} The probe asked Kerberos for MSSQLSvc/sql.corp:1433. Check "
+            )),
+            "{whole}"
         );
     }
 
@@ -1315,7 +1447,7 @@ mod tests {
         let req_plain = request_error(DbError::coded("top", "OTHER"), vec![DbError::new("x")]);
         assert_eq!(req_plain.message, "top");
 
-        let krb = kerberos_error("GSSAPI Error: KDC unreachable)", "sql.corp", 1433);
+        let krb = kerberos_error("GSSAPI Error: KDC unreachable)", "", "sql.corp", 1433);
         assert!(krb.contains("MSSQLSvc/sql.corp:1433"));
     }
 }
