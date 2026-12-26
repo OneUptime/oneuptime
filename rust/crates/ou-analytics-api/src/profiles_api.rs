@@ -402,7 +402,7 @@ pub async fn profiles_service_activity(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(&stmt, &ProfileWindow::settings())
         .await?;
     let activity: Vec<Value> = rows
         .iter()
@@ -650,7 +650,7 @@ pub async fn profiles_breakdown(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(&stmt, &ProfileWindow::settings())
         .await?;
 
     let mut total_sample_count: u64 = 0;
@@ -833,7 +833,7 @@ pub(crate) async fn profile_types_of(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(&stmt, &ProfileWindow::settings())
         .await?;
     let types: Vec<Value> = rows
         .iter()
@@ -1052,6 +1052,7 @@ pub async fn profiles_monitor_preview(
         &profile_types,
     );
 
+    // A count of profiles, not of their samples.
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -1167,7 +1168,7 @@ pub async fn profiles_monitor_preview(
 
         let share_rows = st
             .client
-            .query_statement_json_values(&share_stmt, &QuerySettings::interactive())
+            .query_statement_json_values(&share_stmt, &ProfileWindow::settings())
             .await?;
         let row = share_rows.first().and_then(Value::as_object);
         let read_f64 = |key: &str| -> f64 {
@@ -1254,7 +1255,7 @@ pub async fn profiles_trace_presence(
         stmt.push_sql(" GROUP BY traceId");
         let rows = st
             .client
-            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .query_statement_json_values(&stmt, &ProfileWindow::settings())
             .await?;
         let mut total_samples: u64 = 0;
         let mut found = Vec::new();
@@ -1294,7 +1295,7 @@ pub async fn profiles_trace_presence(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(&stmt, &ProfileWindow::settings())
         .await?;
     let sample_count = rows
         .first()

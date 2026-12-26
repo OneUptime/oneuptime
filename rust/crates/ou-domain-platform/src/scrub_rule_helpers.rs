@@ -25,8 +25,9 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use ou_base_api::router::route_error_answer;
 use ou_db_ch::statement::{format_clickhouse_datetime, ParamOptions};
-use ou_db_ch::{ChParamType, ClickHouseClient, ClickHouseError, QuerySettings, Statement};
-use ou_db_ch::{QueryGuardrailTier, TimeoutOverflowMode};
+use ou_db_ch::{
+    ChParamType, ClickHouseClient, ClickHouseError, QuerySettings, Statement, TimeoutOverflowMode,
+};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use ou_telemetry::otlp_codec::TABLE_SCRUB_RULE_VALUE_COUNT_V1;
@@ -301,7 +302,6 @@ fn counts_settings() -> QuerySettings {
     QuerySettings {
         max_execution_time_secs: Some(15),
         timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        tier: Some(QueryGuardrailTier::Interactive),
         ..QuerySettings::default()
     }
 }
