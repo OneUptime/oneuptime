@@ -10,7 +10,7 @@ use axum::Router;
 use ou_base_api::McpDelegationClaims;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    find_table, AuditEvent, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    find_table, AuditEvent, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     RecordingAuditEmitter, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::ModelHookDeps;
@@ -271,6 +271,28 @@ impl Server {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Writes `change` to a policy.
+    async fn change(&self, policy: Uuid, change: &Value) -> Result<(), DbError> {
+        let policies = find_table("IncomingCallPolicy")
+            .ok_or_else(|| DbError::NotFound("no such table".to_owned()))?;
+        let change = change.as_object().cloned().unwrap_or_default();
+        let root = InteractionProps::root();
+        self.service
+            .update_one_by_id(policies, policy, change, None, &root)
+            .await?;
+        Ok(())
+    }
+
+    /// The account a policy has.
+    async fn account_of(&self, policy: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT "projectCallSMSConfigId" FROM "IncomingCallPolicy" WHERE "_id" = $1"#,
+        )
+        .bind(policy)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// The numbers of a policy, the oldest first, and the one its own columns hold.
@@ -887,13 +909,7 @@ async fn one_number_is_released_at_a_time() -> TestResult {
         StatusCode::OK
     );
     assert_eq!(server.numbers(policy).await?, (Vec::new(), None));
-    let account: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "projectCallSMSConfigId" FROM "IncomingCallPolicy" WHERE "_id" = $1"#,
-    )
-    .bind(policy)
-    .fetch_one(&server.pool)
-    .await?;
-    assert_eq!(account, Some(server.account));
+    assert_eq!(server.account_of(policy).await?, Some(server.account));
     assert_eq!(server.numbers(other).await?.0, numbers_of(&["0104"]));
     server.assert_only_the_projects_account_was_used();
     Ok(())
@@ -918,6 +934,72 @@ async fn a_policys_older_number_is_released_by_its_own_columns() -> TestResult {
         server.numbers(policy).await?,
         (numbers_of(&["0101"]), Some("+14155550101".to_owned()))
     );
+    Ok(())
+}
+
+/// With another account, the one that the number is of would look unused, and the number go with
+/// it when somebody deletes it.
+#[tokio::test]
+async fn a_policy_that_has_a_number_keeps_its_account() -> TestResult {
+    let Some(server) = Server::new().await? else {
+        return Ok(());
+    };
+    let another = server.twilio_account(server.project, "ACanother").await?;
+    let numbered = server.policy("Support").await?;
+    server.number(numbered, "0101").await?;
+    let older = server.policy("Sales").await?;
+    server.older_number(older, "0111").await?;
+    for policy in [numbered, older] {
+        for change in [
+            json!({ "projectCallSMSConfigId": another }),
+            json!({ "projectCallSMSConfig": { "_id": another } }),
+            json!({ "projectCallSMSConfigId": null, "name": "Nobody" }),
+        ] {
+            let refused = server.change(policy, &change).await.err();
+            assert_eq!(
+                refused,
+                Some(DbError::BadData(
+                    "Release all phone numbers before changing the Twilio configuration."
+                        .to_owned()
+                )),
+                "{change}"
+            );
+        }
+        let same = json!({ "projectCallSMSConfigId": server.account, "description": "Calls" });
+        server.change(policy, &same).await?;
+        server
+            .change(policy, &json!({ "description": "Phone" }))
+            .await?;
+        assert_eq!(server.account_of(policy).await?, Some(server.account));
+
+        let released = server.release(&policy.to_string()).await?;
+        assert_eq!(released.status, StatusCode::OK, "{}", released.text());
+        let change = json!({ "projectCallSMSConfigId": another });
+        server.change(policy, &change).await?;
+        assert_eq!(server.account_of(policy).await?, Some(another));
+    }
+    Ok(())
+}
+
+/// The account was changed when nothing kept it, and the number still is of the old one.
+#[tokio::test]
+async fn a_policy_gets_the_account_back_that_its_number_is_of() -> TestResult {
+    let Some(server) = Server::new().await? else {
+        return Ok(());
+    };
+    let another = server.twilio_account(server.project, "ACanother").await?;
+    let policy = server.policy("Support").await?;
+    server.number(policy, "0101").await?;
+    sqlx::query(
+        r#"UPDATE "IncomingCallPolicy" SET "projectCallSMSConfigId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .bind(another)
+    .execute(&server.pool)
+    .await?;
+    let back = json!({ "projectCallSMSConfigId": server.account });
+    server.change(policy, &back).await?;
+    assert_eq!(server.account_of(policy).await?, Some(server.account));
     Ok(())
 }
 

@@ -227,7 +227,8 @@ fn check_repeats(policy: &Map<String, Value>) -> Result<(), DbError> {
 }
 
 /// The rules of an incoming call policy: how often it rings again, the language of its greeting,
-/// and the rented phone numbers that go back to their provider when it is deleted.
+/// the account that stays with its phone numbers, and the numbers that go back to their provider
+/// when it is deleted.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IncomingCallPolicyHooks;
 
@@ -276,6 +277,9 @@ impl ModelHooks for IncomingCallPolicyHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         keep_greeting_language(&mut update_by.data)?;
+        PolicyNumbers::new(ctx.service)
+            .check_account_stays(&mut update_by)
+            .await?;
         // Each policy as it will be. One stored before the rule was held can still be saved with
         // the repeats it has.
         if REPEAT_COLUMNS
