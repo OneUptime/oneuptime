@@ -1,7 +1,7 @@
 //! What an engine's answer for an hour holds: up to when it reaches, and whose costs it gives.
 
 use super::EngineAllocation;
-use chrono::DateTime;
+use chrono::{DateTime, SecondsFormat};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -26,6 +26,55 @@ pub(super) fn reach_of(rows: &[EngineAllocation]) -> Option<i64> {
     rows.iter()
         .filter_map(|row| time_of(row.end.as_deref()?))
         .max()
+}
+
+/// Whether `rows`, a later answer for the hour from `start` to `end`, are the costs of this
+/// `cluster` in that hour, all of them and nothing else; or why not. A Kubecost that does not keep
+/// its figures by the hour any more may answer with those of a day.
+pub(super) fn check_hour(
+    rows: &[EngineAllocation],
+    start: i64,
+    end: i64,
+    cluster: &str,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Err(
+            "the engine has nothing for it, and may not keep it by the hour any more".into(),
+        );
+    }
+    let windows = || rows.iter().filter_map(|row| row.window.as_ref());
+    let starts = windows().map(|window| &window.start);
+    let starts = starts.chain(rows.iter().map(|row| &row.start)).flatten();
+    let ends = windows().map(|window| &window.end);
+    let ends = ends.chain(rows.iter().map(|row| &row.end)).flatten();
+    let from = starts
+        .filter_map(|text| time_of(text))
+        .min()
+        .unwrap_or(start);
+    let to = ends.filter_map(|text| time_of(text)).max().unwrap_or(end);
+    if from < start - TOLERANCE_MS || to > end + TOLERANCE_MS {
+        let (from, to) = (time_named(from), time_named(to));
+        return Err(format!(
+            "the engine answered for more than it, from {from} to {to}"
+        ));
+    }
+    if let Some(reach) = reach_of(rows).filter(|reach| *reach < end - TOLERANCE_MS) {
+        let reach = time_named(reach);
+        return Err(format!(
+            "the engine's figures stop before its end, at {reach}"
+        ));
+    }
+    let clusters = clusters_of(rows);
+    match clusters.first() {
+        Some(_) if clusters.len() > 1 => {
+            let count = clusters.len();
+            Err(format!("the engine answered for {count} clusters"))
+        }
+        Some(other) if !cluster.is_empty() && *other != cluster => Err(format!(
+            "the engine answered for the cluster {other}, not for {cluster}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the hour that ended at `end` can be sent at `now`, when its figures go to `reach`.
@@ -58,6 +107,11 @@ pub(super) fn collected_through(clusters: &Value, cluster: &str) -> Option<i64> 
 fn time_of(text: &str) -> Option<i64> {
     let time = DateTime::parse_from_rfc3339(text.trim()).ok()?;
     Some(time.timestamp_millis())
+}
+
+fn time_named(time: i64) -> String {
+    let time = DateTime::from_timestamp_millis(time).unwrap_or_default();
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 #[cfg(test)]
@@ -125,6 +179,73 @@ mod tests {
         ] {
             let sent = is_whole(end, at(now)?, reach_of(&rows));
             assert_eq!(sent, is_sent, "{rows:?} {now}");
+        }
+        Ok(())
+    }
+
+    /// What `check_hour` says of rows of the hour, each with these changes.
+    fn check(cluster: &str, changes: &[Value]) -> Result<(), String> {
+        let rows = changes.iter().map(|change| {
+            let mut row = json!({
+                "properties": { "cluster": "prod" },
+                "window": { "start": HOUR, "end": END },
+                "start": HOUR,
+                "end": END
+            });
+            if let (Some(row), Some(change)) = (row.as_object_mut(), change.as_object()) {
+                row.extend(change.clone());
+            }
+            serde_json::from_value(row)
+        });
+        let rows: Result<Vec<EngineAllocation>, _> = rows.collect();
+        let rows = rows.map_err(|error| error.to_string())?;
+        check_hour(&rows, at(HOUR)?, at(END)?, cluster)
+    }
+
+    #[test]
+    fn a_later_answer_counts_when_it_holds_the_hour_and_no_more() -> TestResult {
+        let of = |cluster: &str| json!({ "properties": { "cluster": cluster } });
+        // A pod that came late, a row without times and what nothing used belong to the hour.
+        let late = json!({ "start": "2026-06-01T11:40:00Z" });
+        let bare = json!({ "window": null, "start": null, "end": "" });
+        check("prod", &[json!({}), late, bare, of("__idle__")])?;
+        check("", &[json!({})])?;
+        check("prod", &[json!({ "end": "2026-06-01T11:59:10Z" })])?;
+
+        let midnight = "2026-06-01T00:00:00Z";
+        let day = json!({ "window": { "start": midnight, "end": "2026-06-02T00:00:00Z" } });
+        for (changes, cluster, why) in [
+            (vec![], "prod", "the engine has nothing for it"),
+            (
+                vec![json!({}), day],
+                "prod",
+                "for more than it, from 2026-06-01T00:00:00Z",
+            ),
+            (
+                vec![json!({ "start": midnight })],
+                "prod",
+                "for more than it",
+            ),
+            (
+                vec![json!({ "end": "2026-06-01T12:01:01Z" })],
+                "prod",
+                "to 2026-06-01T12:01:01Z",
+            ),
+            (
+                vec![json!({ "end": "2026-06-01T11:20:00Z" })],
+                "prod",
+                "at 2026-06-01T11:20:00Z",
+            ),
+            (vec![json!({}), of("staging")], "prod", "for 2 clusters"),
+            (vec![json!({}), of("staging")], "", "for 2 clusters"),
+            (
+                vec![of("staging")],
+                "prod",
+                "for the cluster staging, not for prod",
+            ),
+        ] {
+            let said = check(cluster, &changes).err().unwrap_or_default();
+            assert!(said.contains(why), "{changes:?}: {said}");
         }
         Ok(())
     }
