@@ -420,17 +420,17 @@ fn append_replay_list_having_clauses(
         push_having(stmt, &mut having_count);
         stmt.push_sql("(startsWith(sessionId, ");
         stmt.push_text_param(q, ParamOptions::plain());
-        stmt.push_sql(") OR positionCaseInsensitive(sEntryUrl, ");
+        stmt.push_sql(") OR positionCaseInsensitiveUTF8(sEntryUrl, ");
         stmt.push_text_param(q, ParamOptions::plain());
-        stmt.push_sql(") > 0 OR positionCaseInsensitive(sExitUrl, ");
+        stmt.push_sql(") > 0 OR positionCaseInsensitiveUTF8(sExitUrl, ");
         stmt.push_text_param(q, ParamOptions::plain());
-        stmt.push_sql(") > 0 OR arrayExists(r -> positionCaseInsensitive(r, ");
+        stmt.push_sql(") > 0 OR arrayExists(r -> positionCaseInsensitiveUTF8(r, ");
         stmt.push_text_param(q, ParamOptions::plain());
         stmt.push_sql(") > 0, sRoutes) OR has(sTraceIds, ");
         stmt.push_text_param(q, ParamOptions::plain());
         stmt.push_sql(")");
         if include_identity {
-            stmt.push_sql(" OR positionCaseInsensitive(sIdentifiedUserLabel, ");
+            stmt.push_sql(" OR positionCaseInsensitiveUTF8(sIdentifiedUserLabel, ");
             stmt.push_text_param(q, ParamOptions::plain());
             stmt.push_sql(") > 0");
         }
