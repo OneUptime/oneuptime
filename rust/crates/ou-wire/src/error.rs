@@ -159,6 +159,20 @@ pub fn is_empty_error_phrase(message: &str) -> bool {
     EMPTY_ERROR_PHRASES.contains(&core)
 }
 
+/// The most of a refused value a message repeats, in UTF-16 units (`MAX_REFUSED_VALUE_LENGTH`).
+const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+
+/// As much of a refused value as its message repeats (`refusedValue`): 80 UTF-16 units, never
+/// half of an astral character, then `…`.
+pub fn refused_value(text: &str) -> String {
+    let mut length = 0;
+    let cut = text.char_indices().find(|(_, letter)| {
+        length += letter.len_utf16();
+        length > MAX_REFUSED_VALUE_LENGTH
+    });
+    cut.map_or_else(|| text.to_string(), |(at, _)| format!("{}…", &text[..at]))
+}
+
 /// Extracts the first 8 lowercase hex characters from `request_id`, returning
 /// `None` if fewer than 8 hex digits exist (`toErrorReference` in `UnexplainedError.ts`).
 pub fn to_error_reference(request_id: &str) -> Option<String> {
