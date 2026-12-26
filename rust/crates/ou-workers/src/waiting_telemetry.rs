@@ -4,18 +4,22 @@
 //! and what monitors' checks measured waits in the memory of a worker. A check that runs in
 //! another process cannot look there, and would take what waits for missing. So each of these
 //! places says in `ou_waiting_telemetry` since when its oldest rows wait, once that is longer
-//! than [`TOLD_AFTER`], and [`crate::receiving_coverage`] has checks read up to then.
+//! than [`TOLD_AFTER`], and [`crate::receiving_coverage`] has checks read up to then. Of a log it
+//! says at each look up to when all is stored, for what goes on from where it stopped and never
+//! reads the time before again ([`crate::stored_telemetry`]).
 //!
 //! What waits for longer than an hour does not count any more, or a log that cannot be stored
 //! would silence the monitors of the whole install for good. One that is stored again after it
 //! stood still has an hour to catch up: the rows that came last are stored last.
 
 use crate::receiving_coverage::OPEN_GAP_MAX_TRUST_MS;
+use crate::stored_telemetry;
 use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_runtime::faults::blocking;
 use ou_telemetry::wal_writer::WalBatchWriter;
 use sqlx::PgPool;
+use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -223,25 +227,52 @@ impl Teller {
     /// Looks how long the oldest rows wait, and tells it. As the server stops (`is_last`) it
     /// tells of all it leaves: nobody does later.
     async fn look(&mut self, is_last: bool) {
-        let told = match self.place.oldest_waits().await {
-            Ok(waits) => self
-                .tell(waits, is_last)
-                .await
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error),
-        };
-        match told {
+        match self.look_and_tell(is_last).await {
             Ok(()) => self.is_failure_said = false,
             Err(error) if !self.is_failure_said => {
                 self.is_failure_said = true;
                 tracing::warn!(
                     place = self.place.kind(),
-                    error,
+                    %error,
                     "the other servers could not be told how long data waits here to be stored: until they are, their monitors may take it for missing"
                 );
             }
             Err(_) => {}
         }
+    }
+
+    async fn look_and_tell(&mut self, is_last: bool) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let looked_at = match self.place {
+            Place::Log(_) => Some(stored_telemetry::clock(&self.pool).await?),
+            Place::Behind(..) => None,
+        };
+        let waits = self.place.oldest_waits().await?;
+        if let Some(looked_at) = looked_at {
+            self.tell_stored(looked_at, waits, is_last).await?;
+        }
+        self.tell(waits, is_last).await?;
+        Ok(())
+    }
+
+    /// Tells up to when all is stored that came to this log.
+    async fn tell_stored(
+        &self,
+        looked_at: DateTime<Utc>,
+        waits: Option<Duration>,
+        is_last: bool,
+    ) -> Result<(), sqlx::Error> {
+        if is_last && waits.is_none() {
+            // What it handed to another server is that one's to tell of.
+            return stored_telemetry::leaves_nothing(&self.pool, &self.holder).await;
+        }
+        let counts_for = self
+            .is_in_memory
+            .then_some(stored_telemetry::COUNTS_WITHOUT_A_LOG);
+        stored_telemetry::tell(&self.pool, &self.holder, looked_at, waits, counts_for).await?;
+        if !self.taken_over.is_empty() {
+            stored_telemetry::forget(&self.pool, &self.taken_over).await?;
+        }
+        Ok(())
     }
 
     async fn tell(&mut self, waits: Option<Duration>, is_last: bool) -> Result<(), sqlx::Error> {
@@ -339,12 +370,13 @@ impl Telling {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stored_telemetry::Storing;
+    use chrono::TimeDelta;
     use ou_db_ch::{ClickHouseConfig, WalConfig};
     use ou_db_pg::testing::fresh_pool;
     use ou_telemetry::wal_writer::WalBatcherConfig;
     use ou_testkit::CapturedLog;
     use sqlx::AssertSqlSafe;
-    use std::error::Error;
     use std::ops::Range;
     use std::path::PathBuf;
     use std::time::SystemTime;
@@ -513,6 +545,44 @@ mod tests {
         store(&log)?;
         teller.look(false).await;
         assert_eq!(rows(&pool).await?, 0);
+        Ok(())
+    }
+
+    /// How many minutes behind the clock those are that read what arrived, but for the two they
+    /// always are.
+    async fn readers_are_behind(pool: &PgPool) -> TestResult<i64> {
+        let now = Utc::now();
+        let storing = Storing::read(pool).await?;
+        Ok((now - storing.clock(now, TimeDelta::minutes(2))).num_minutes())
+    }
+
+    /// #18855: what goes on from where it stopped reads no further than the oldest rows of any
+    /// server's log, also of one that was killed, until they are stored.
+    #[tokio::test]
+    async fn readers_stop_before_the_oldest_rows_of_a_log_until_they_are_stored() -> TestResult {
+        let Some((_database, pool)) = fresh_pool().await? else {
+            return Ok(());
+        };
+        let folder = Folder::new();
+        let logs = [folder.log()?, folder.log()?];
+        for log in &logs {
+            teller_of(&pool, log).await.look(false).await;
+        }
+        assert_eq!(readers_are_behind(&pool).await?, 0);
+        receive(&logs[0], MINUTE * 20).await?;
+        teller_of(&pool, &logs[0]).await.look(false).await;
+        assert_eq!(readers_are_behind(&pool).await?, 18);
+
+        // Both servers are killed. The next one has their rows in its log.
+        drop(logs);
+        assert_eq!(readers_are_behind(&pool).await?, 18);
+        let log = folder.log()?;
+        let mut teller = teller_of(&pool, &log).await;
+        teller.look(false).await;
+        assert_eq!(readers_are_behind(&pool).await?, 18);
+        store(&log)?;
+        teller.look(false).await;
+        assert_eq!(readers_are_behind(&pool).await?, 0);
         Ok(())
     }
 

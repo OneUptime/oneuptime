@@ -17,6 +17,7 @@ use ou_security_rules::real_time::{self, MAX_LOOKS, REAL_TIME_JOB};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::cell::Cell;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -132,6 +133,24 @@ impl World {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// The next minute of `clock` is stored, and what comes after it waits: a feed's check reads
+    /// up to its end. Its middle.
+    async fn a_minute_comes(&self, clock: &Cell<DateTime<Utc>>) -> TestResult<DateTime<Utc>> {
+        let middle = clock.get() + Duration::seconds(30);
+        clock.set(clock.get() + Duration::minutes(1));
+        // A check stops ten seconds before the oldest of what waits.
+        let waits_since = clock.get() + Duration::seconds(10);
+        sqlx::query(
+            r#"INSERT INTO "ou_stored_telemetry" ("holder", "stored_up_to", "told_at", "counts_until")
+               VALUES ('server', $1, now(), 'infinity')
+               ON CONFLICT ("holder") DO UPDATE SET "stored_up_to" = excluded."stored_up_to""#,
+        )
+        .bind(waits_since)
+        .execute(&self.pool)
+        .await?;
+        Ok(middle)
     }
 
     async fn text_of(&self, table: &str, column: &str, id: Uuid) -> TestResult<Option<String>> {
@@ -334,7 +353,8 @@ async fn what_a_feed_matched_is_written_once_by_the_checks_that_can() -> TestRes
     let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
     let world = World::new(pool, ch).await?;
     let feed = world.feed(&["203.0.113.7"]).await?;
-    world.sign_ins(&["203.0.113.7"], Utc::now()).await?;
+    let a_minute_ago = Utc::now() - Duration::minutes(1);
+    world.sign_ins(&["203.0.113.7"], a_minute_ago).await?;
     let matcher = feeds::matches(&world.pool, &world.ch)?;
     each_part_is_written_by_the_try_that_can(&world, async |_| {
         matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
@@ -383,11 +403,17 @@ async fn a_feed_goes_on_without_what_it_can_never_write() -> TestResult {
     let known = ["203.0.113.7", "203.0.113.8", "198.51.100.1", "198.51.100.2"];
     let feed = world.feed(&known).await?;
     let matcher = feeds::matches(&world.pool, &world.ch)?;
+    // The feed has listed them for an hour.
+    let clock = Cell::new(Utc::now() - Duration::minutes(30));
     a_match_that_cannot_be_written_is_given_up(
         &world,
         "This check",
-        async |addresses| world.sign_ins(addresses, Utc::now()).await.map(drop),
+        async |addresses| {
+            let at = world.a_minute_comes(&clock).await?;
+            world.sign_ins(addresses, at).await.map(drop)
+        },
         async || {
+            world.a_minute_comes(&clock).await?;
             matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
             world
                 .text_of("ThreatIntelFeed", "lastMatchError", feed)
@@ -482,7 +508,10 @@ async fn a_feed_waits_for_clickhouse_and_then_checks_what_it_could_not_read() ->
     let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
     let world = World::new(pool, ch).await?;
     let feed = world.feed(&["203.0.113.7", "203.0.113.8"]).await?;
-    world.sign_ins(&["203.0.113.7"], Utc::now()).await?;
+    // The feed has listed them for an hour.
+    let clock = Cell::new(Utc::now() - Duration::minutes(30));
+    let at = world.a_minute_comes(&clock).await?;
+    world.sign_ins(&["203.0.113.7"], at).await?;
     let budget = StdDuration::from_secs(60);
     let without = feeds::matches(&world.pool, &away()?)?;
     let said = || world.text_of("ThreatIntelFeed", "lastMatchError", feed);
@@ -500,16 +529,20 @@ async fn a_feed_waits_for_clickhouse_and_then_checks_what_it_could_not_read() ->
         assert_eq!(found.matched_indicators, matched);
         assert_eq!(said().await?, None);
         assert_eq!(world.alerts_about("203.0.113.7").await?, 1);
+        world.a_minute_comes(&clock).await?;
     }
 
     // Away for an hour, the feed goes on with what came after, and says so.
-    world.sign_ins(&["203.0.113.7"], Utc::now()).await?;
+    let at = world.a_minute_comes(&clock).await?;
+    world.sign_ins(&["203.0.113.7"], at).await?;
     for _ in 0..3 {
         without.match_due_feeds(budget).await?;
     }
     world.wait("1 hour").await?;
+    world.a_minute_comes(&clock).await?;
     without.match_due_feeds(budget).await?;
-    world.sign_ins(&["203.0.113.8"], Utc::now()).await?;
+    let at = world.a_minute_comes(&clock).await?;
+    world.sign_ins(&["203.0.113.8"], at).await?;
     let (_, _, found) = matcher.match_due_feeds(budget).await?;
     assert_eq!(found.matched_indicators, 1);
     let said = said().await?.unwrap_or_default();

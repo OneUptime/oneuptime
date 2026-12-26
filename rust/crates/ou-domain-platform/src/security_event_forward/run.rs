@@ -6,6 +6,8 @@
 //! again ([`NotSent`]). A SIEM that refuses every event keeps the place where it is until it takes
 //! one: each run asks it with a few of the events that come next, from all over their page, as a
 //! long row of events it cannot take must not hold up those behind it.
+//!
+//! A run goes no further than all that arrived is stored ([`Storing`]).
 
 use super::arrivals::{Arrivals, PAGE_SIZE};
 use super::not_sent::{moment, NotSent, MOST_IN_A_ROW};
@@ -18,6 +20,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::DashboardUrl;
 use ou_security::siem_events::SecurityEventRecord;
+use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -281,6 +284,8 @@ struct Run<'a> {
     arrivals: Arrivals<'a>,
     progress: &'a mut Progress,
     now: DateTime<Utc>,
+    /// The clock of what arrives: an earlier one while something waits to be stored.
+    clock: DateTime<Utc>,
     deadline: Instant,
     /// The events read.
     read: usize,
@@ -313,7 +318,7 @@ impl Run<'_> {
     /// A destination that fell more than a day behind goes on from a day ago, and says what it was
     /// not sent for it.
     async fn skip_what_is_too_old(&mut self) -> Result<(), String> {
-        let oldest = self.now - MAX_BACKLOG;
+        let oldest = self.clock - MAX_BACKLOG;
         let cursor = self.progress.cursor;
         if cursor >= oldest {
             return Ok(());
@@ -545,8 +550,10 @@ pub(super) async fn forward_destination(
     destination: &Destination,
     deadline: Instant,
     now: DateTime<Utc>,
+    storing: Storing,
 ) -> Outcome {
-    let until = now - SETTLE;
+    let clock = storing.clock(now, SETTLE);
+    let until = clock - SETTLE;
     let mut progress = Progress::read(destination, until);
     let mut is_out_of_time = false;
     let failure = match &destination.settings {
@@ -568,6 +575,7 @@ pub(super) async fn forward_destination(
                 ),
                 progress: &mut progress,
                 now,
+                clock,
                 deadline,
                 read: 0,
                 has_sent: false,
@@ -578,6 +586,9 @@ pub(super) async fn forward_destination(
             failure.map(|failure| failure.chars().take(MAX_ERROR_LENGTH).collect())
         }
     };
+    if let Some(arrived) = storing.passed(progress.cursor) {
+        progress.not_sent.stored_too_late(arrived, now);
+    }
     progress.not_sent.tidy(now);
     let siem = match &destination.settings {
         Ok(settings) => settings.siem.title(),

@@ -20,6 +20,7 @@ mod run;
 pub mod send;
 pub mod siems;
 
+use crate::security_arrivals::read_storing;
 use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
 use crate::security_project_turns::Turn;
 use chrono::Utc;
@@ -182,7 +183,24 @@ async fn forward_project(
             last_send_result: object_of(row.try_get("lastSendResult").ok().flatten()),
         };
         let now = Utc::now();
-        let run = forward_destination(deps, clickhouse, transport, &destination, until, now).await;
+        let storing = match read_storing(&deps.pool).await {
+            Ok(storing) => storing,
+            Err(error) => {
+                done.failed += 1;
+                tracing::error!(%project_id, error, "SecurityEventForwarder: the project's destinations wait for the next turn");
+                return turn;
+            }
+        };
+        let run = forward_destination(
+            deps,
+            clickhouse,
+            transport,
+            &destination,
+            until,
+            now,
+            storing,
+        )
+        .await;
         done.sent += run.sent;
         done.rejected += run.refused;
         done.failed += u64::from(run.is_failing);
