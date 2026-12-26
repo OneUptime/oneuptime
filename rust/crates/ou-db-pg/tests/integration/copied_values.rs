@@ -72,6 +72,24 @@ async fn the_next_server_reads_what_was_written_last() -> TestResult {
     Ok(())
 }
 
+/// Some keys end with an id as a sender made it up. One that PostgreSQL cannot hold does not keep
+/// the others from being copied.
+#[tokio::test]
+async fn a_key_that_cannot_be_held_does_not_stop_the_copy() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let copies = PgCopiedValues::new(pool);
+    let long: String = [(); 200].map(|()| Uuid::new_v4().to_string()).concat();
+    let gone = CopiedKey {
+        key: "seen:\0".to_string(),
+        value: None,
+    };
+    let changed = [copy("seen:\0", "1"), gone, copy(&long, "1"), copy("a", "1")];
+    copies.write(&changed).await?;
+    let copied = texts(copies.read().await?);
+    assert_eq!(copied, [("a".to_string(), "1".to_string())]);
+    Ok(())
+}
+
 /// What a server leaves as it stops is nobody's to read in the database, and goes to the next one
 /// once: a server that is killed after that leaves nothing old behind.
 #[tokio::test]
