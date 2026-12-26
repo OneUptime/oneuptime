@@ -411,9 +411,21 @@ async fn does_one_wait(w: &OnCallWorld) -> TestResult<bool> {
     .await?)
 }
 
-/// Two records join an episode at the same moment, and both are more severe than it is. The one
-/// that has compared first writes last: the episode takes the severity of the other all the same,
-/// which is the more severe one.
+/// Whether a raise waits for the episode, which another one is changing.
+async fn does_one_wait_for_the_episode(w: &OnCallWorld) -> TestResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'
+                 AND wait_event IN ('transactionid', 'tuple'))"#,
+    )
+    .fetch_one(&w.pool)
+    .await?)
+}
+
+/// Two records join an episode at the same moment, and both are more severe than it is. The less
+/// severe one has compared when the other changes the episode, and writes after it: the episode
+/// keeps the severity of the more severe one all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn of_two_raises_at_once_the_more_severe_one_stays_pg() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
@@ -459,7 +471,8 @@ async fn of_two_raises_at_once_the_more_severe_one_stays_pg() -> TestResult {
         sqlx::query("SELECT pg_advisory_xact_lock(18124, 2)")
             .execute(&mut *held_up)
             .await?;
-        let first = add(&w, kind, episode, &less_severe, Way::ByHand);
+        let severe = [severe];
+        let first = add(&w, kind, episode, &severe, Way::ByHand);
         let second = async {
             for _ in 0..400 {
                 if does_one_wait(&w).await? {
@@ -468,11 +481,23 @@ async fn of_two_raises_at_once_the_more_severe_one_stays_pg() -> TestResult {
                 sleep(Duration::from_millis(25)).await;
             }
             assert!(does_one_wait(&w).await?, "{kind:?}: nobody raises it");
-            add(&w, kind, episode, &[severe], Way::ByHand).await?;
+            add(&w, kind, episode, &less_severe, Way::ByHand).await
+        };
+        let let_go = async {
+            for _ in 0..800 {
+                if does_one_wait_for_the_episode(&w).await? {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                does_one_wait_for_the_episode(&w).await?,
+                "{kind:?}: the second one does not wait"
+            );
             held_up.commit().await?;
             TestResult::Ok(())
         };
-        tokio::try_join!(first, second)?;
+        tokio::try_join!(first, second, let_go)?;
         w.settle().await;
         assert_eq!(
             severity_of(&w, episodes, episode).await?,

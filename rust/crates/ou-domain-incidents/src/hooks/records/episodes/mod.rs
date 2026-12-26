@@ -1131,9 +1131,11 @@ impl ModelHooks for EpisodeHooks {
                 Some(Changed::Details)
             });
         }
+        let owed = OwedLines::of_edits(record_type, &update_by.data, &before, &update_by.props)
+            .queue_with(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(EditedEpisodes { before }),
+            CarryForward::new(EditedEpisodes { before, owed }),
         ))
     }
 
@@ -1151,10 +1153,10 @@ impl ModelHooks for EpisodeHooks {
             .await?;
         let data = &on_update.update_by.data;
         let props = &on_update.update_by.props;
-        let before = on_update
+        let (before, owed) = on_update
             .carry_forward
             .take::<EditedEpisodes>()
-            .map(|edited| edited.before)
+            .map(|edited| (edited.before, edited.owed))
             .unwrap_or_default();
         for row in &before {
             let id = id_of(row, "_id");
@@ -1163,9 +1165,7 @@ impl ModelHooks for EpisodeHooks {
                 .any(|updated| updated.to_string().eq_ignore_ascii_case(&id));
             if is_updated {
                 let record = self.episode.workspace(&id_of(row, "projectId"), &id);
-                self.feeds
-                    .tell_edited(ctx.service, &record, data, row, props)
-                    .await;
+                owed.tell(ctx.service, &self.feeds, &id).await;
                 topic_follows_edit(&self.feeds, &record, data).await;
             }
         }
