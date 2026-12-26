@@ -5,14 +5,18 @@
 //! Matches the exact wire contract in `Common/Types/Topology/TopologyApi.ts`,
 //! the type rules in `Common/Types/Topology/TopologyTypeRules.ts`, the request
 //! validation in `Common/Server/Utils/Topology/TopologyRequest.ts`, and the
-//! authorization checks in `BaseAPI/API/Topology.ts`.
+//! authorization checks in `BaseAPI/API/Topology.ts`. A process reads a few answers at a
+//! time, and people who open the same map share one (`reads`).
 
 mod evaluator;
+mod reads;
 mod routes;
 #[cfg(test)]
 mod tests;
 
 pub use evaluator::*;
+pub(crate) use reads::TopologyReads;
+pub(crate) use routes::topology_routes;
 pub use routes::*;
 
 use crate::caller_guard::{CallerGuard, Check};
