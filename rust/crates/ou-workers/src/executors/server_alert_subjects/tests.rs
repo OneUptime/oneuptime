@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::CustomChannelFact;
 use ou_admin::global_probes_disconnected::{DisconnectedGlobalProbe, GlobalProbesDisconnected};
+use ou_admin::instance_capacity::ClickhouseDiskReading;
 use ou_admin::own_work::GlobalRunner;
 use ou_admin::probe_work_refusals::ProbeWorkRefusals;
 use ou_admin::server_setup_backups::{BackupFacts, BackupScheduleStop};
@@ -244,6 +245,7 @@ fn postgres_and_clickhouse_are_told_at_their_lines_and_quiet_in_between() {
         disk_name: "default".to_string(),
         used_bytes: used,
         total_bytes: 100.0,
+        forecast: None,
     };
     let full = evaluate_clickhouse_disk(&[disk(50.0), disk(93.5)], true, None);
     assert_eq!(
@@ -1801,16 +1803,6 @@ async fn live_subject_signals_wording_fallbacks_and_capacity_email_coverage() ->
     let (_, ch_none_ok) = clickhouse_disk_text(false, "srv", None);
     assert!(ch_none_ok.contains("no longer almost full"));
 
-    // ClickHouse JSON number deserializer accepts numeric & string, rejects bool.
-    let parsed_num: ClickhouseDiskRow = serde_json::from_value(json!({
-        "host": "h1", "disk_name": "default", "free_space": "100", "total_space": 1000
-    }))?;
-    assert_eq!(parsed_num.free_space, 100.0);
-    assert!(serde_json::from_value::<ClickhouseDiskRow>(json!({
-        "host": "h1", "disk_name": "default", "free_space": true, "total_space": 1000
-    }))
-    .is_err());
-
     // 2. Live PG capacity email coverage & signal readers.
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -2140,6 +2132,28 @@ async fn read_subject_signals_degrades_gracefully_when_pg_and_ch_are_unreachable
     assert!(sig.clickhouse_disk.is_none());
     assert!(sig.backups.is_none());
     assert!(read_valkey_pressure(None, &env).await.is_none());
+    Ok(())
+}
+
+/// The disks of every ClickHouse replica are looked at, not those of the one asked. One that is
+/// full is told while another replica is away, but that all have room only once each answered.
+#[tokio::test]
+async fn a_full_disk_of_any_clickhouse_replica_is_told() -> TestResult {
+    let pool = crate::test_helpers::unreachable_pg_pool()?;
+    for (free, is_failing) in [
+        ([Some(60), Some(50), Some(4)], Some(true)),
+        ([Some(60), None, Some(4)], Some(true)),
+        ([Some(60), None, Some(50)], None),
+        ([Some(60), Some(50), Some(50)], Some(false)),
+    ] {
+        let clickhouse = crate::test_helpers::clickhouse_cluster(free).await?;
+        let signal = read_clickhouse_disk(&pool, Some(&clickhouse), "oneuptime").await;
+        assert_eq!(
+            signal.map(|signal| signal.is_failing),
+            is_failing,
+            "{free:?}"
+        );
+    }
     Ok(())
 }
 

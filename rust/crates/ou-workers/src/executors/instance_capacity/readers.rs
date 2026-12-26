@@ -6,24 +6,25 @@ use crate::executors::support::ExecutorDeps;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::interfaces::ClientLike;
 use ou_admin::instance_capacity::{
-    clickhouse_disk_scope, evaluate_clickhouse_disk, evaluate_pgbouncer, evaluate_postgres,
+    clickhouse_disk_scope, evaluate_clickhouse_disks, evaluate_pgbouncer, evaluate_postgres,
     evaluate_postgres_disk, evaluate_probes, evaluate_queues, evaluate_valkey, is_critical,
     probe_near_limit_late_monitors, without_valkey, CapacityCheck, CapacityForecast,
     CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey,
-    ClickhouseDiskReading, ClickhouseDiskSettings, ForecastBasis, Growth, PostgresDiskReading,
+    ClickhouseDiskSettings, ClickhouseDisks, ForecastBasis, Growth, PostgresDiskReading,
     PostgresReading, ProbeReading, QueueJobsRunBy, ValkeyReading,
     CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
     POSTGRES_DISK_NEAR_LIMIT_PERCENT, PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
     VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 };
-use ou_admin::instance_capacity_read::{queue_jobs_run_by, read_queue_waits};
+use ou_admin::instance_capacity_read::{
+    queue_jobs_run_by, read_clickhouse_disks, read_queue_waits,
+};
 use ou_admin::pgbouncer_pools::{
     read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL, PGBOUNCER_READ_TIMEOUT,
 };
 use ou_admin::HealthSettings;
 use ou_config::is_postgres_behind_pgbouncer;
 use ou_i18n::ServerTranslator;
-use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
@@ -458,14 +459,6 @@ pub(super) async fn read_postgres_disk_capacity(
     (evaluation_from_result(result, true, now), vec![sample])
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct ClickHouseDiskRow {
-    pub(super) host: String,
-    pub(super) disk_name: String,
-    pub(super) free_space: u64,
-    pub(super) total_space: u64,
-}
-
 /// Computes median daily change and estimated days until full from recent `(sampled_at, value)` points.
 pub fn forecast_days_until_full(
     points: &[(DateTime<Utc>, f64)],
@@ -577,66 +570,24 @@ pub(super) async fn read_clickhouse_disk_capacity(
         is_notification_on: is_enabled,
         near_limit_percent: f64::from(near_threshold_i32),
     };
-    if !is_enabled {
-        let result = with_install_context(
-            evaluate_clickhouse_disk(
-                None,
-                Some(disk_settings),
-                Some(settings.install_kind),
-                was_near_limit,
-            ),
-            settings,
+    let judge = |disks: Option<&ClickhouseDisks>| {
+        let result = evaluate_clickhouse_disks(
+            disks,
+            Some(disk_settings),
+            Some(settings.install_kind),
+            was_near_limit,
         );
-        return (evaluation_from_result(result, false, now), Vec::new());
-    }
-
-    let Some(ref ch) = deps.clickhouse else {
-        let result = with_install_context(
-            evaluate_clickhouse_disk(
-                None,
-                Some(disk_settings),
-                Some(settings.install_kind),
-                was_near_limit,
-            ),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
+        evaluation_from_result(with_install_context(result, settings), is_enabled, now)
     };
 
-    let sql = "SELECT hostName() AS host, name AS disk_name, free_space, total_space \
-               FROM system.disks \
-               WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
-               ORDER BY host ASC, disk_name ASC";
-
-    let Ok(Ok(disks)) = tokio::time::timeout(
-        READ_TIMEOUT,
-        ch.query_readonly_json_rows::<ClickHouseDiskRow>(sql, 10),
-    )
-    .await
-    else {
-        let result = with_install_context(
-            evaluate_clickhouse_disk(
-                None,
-                Some(disk_settings),
-                Some(settings.install_kind),
-                was_near_limit,
-            ),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
+    // 2. Read the disks of every shard and replica.
+    let read = match &deps.clickhouse {
+        Some(ch) if is_enabled => read_clickhouse_disks(ch, &settings.clickhouse_cluster).await,
+        _ => None,
     };
-    if disks.is_empty() {
-        let result = with_install_context(
-            evaluate_clickhouse_disk(
-                Some(&[]),
-                Some(disk_settings),
-                Some(settings.install_kind),
-                was_near_limit,
-            ),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
-    }
+    let Some(mut disks) = read.filter(|disks| !disks.readings.is_empty()) else {
+        return (judge(None), Vec::new());
+    };
 
     let history_rows: Vec<(String, f64, DateTime<Utc>)> = match sqlx::query_as(
         r#"SELECT "scope", "value"::float8, "sampledAt"
@@ -666,44 +617,22 @@ pub(super) async fn read_clickhouse_disk_capacity(
         history_by_scope.entry(scope).or_default().push((ts, val));
     }
 
-    let mut samples = Vec::with_capacity(disks.len());
-    let mut readings = Vec::with_capacity(disks.len());
-    for disk in disks {
-        let used_bytes = disk
-            .total_space
-            .saturating_sub(disk.free_space)
-            .min(disk.total_space);
+    let mut samples = Vec::with_capacity(disks.readings.len());
+    for disk in &mut disks.readings {
         let scope = clickhouse_disk_scope(disk.host.trim(), disk.disk_name.trim());
+        disk.forecast = history_by_scope
+            .get(&scope)
+            .and_then(|pts| sample_growth_forecast(pts, disk.used_bytes, disk.total_bytes, now));
         if !scope.is_empty() && scope.len() <= 500 {
             samples.push(CapacitySampleReading {
                 check: CapacityCheckKind::ClickHouseDisk.check_slug(),
-                scope: scope.clone(),
-                value: used_bytes as f64,
-                limit: Some(disk.total_space as f64),
+                scope,
+                value: disk.used_bytes,
+                limit: Some(disk.total_bytes),
             });
         }
-        let forecast = history_by_scope.get(&scope).and_then(|pts| {
-            sample_growth_forecast(pts, used_bytes as f64, disk.total_space as f64, now)
-        });
-        readings.push(ClickhouseDiskReading {
-            host: disk.host,
-            disk_name: disk.disk_name,
-            used_bytes: used_bytes as f64,
-            total_bytes: disk.total_space as f64,
-            forecast,
-        });
     }
-
-    let result = with_install_context(
-        evaluate_clickhouse_disk(
-            Some(&readings),
-            Some(disk_settings),
-            Some(settings.install_kind),
-            was_near_limit,
-        ),
-        settings,
-    );
-    (evaluation_from_result(result, true, now), samples)
+    (judge(Some(&disks)), samples)
 }
 
 pub(super) async fn read_probe_backlog_capacity(

@@ -1123,7 +1123,7 @@ pub async fn read_capacity_plan(
     plan(&PlanFacts {
         now,
         telemetry,
-        clickhouse_disks: facts.clickhouse_disks.clone(),
+        clickhouse_disks: facts.clickhouse_disks.map(|disks| disks.readings),
         limits,
         monitors: counts.map(|(monitors, _)| monitors),
         probes: counts.map(|(_, probes)| probes),
@@ -1338,8 +1338,9 @@ impl PlanInstall {
 mod tests {
     use super::*;
     use crate::instance_capacity::{
-        evaluate, CapacityFacts, CapacityValkey, NearLimitBefore, PostgresDiskReading,
-        PostgresReading, ProbeReading, QueueReading, ValkeyReading, CAPACITY_QUEUES,
+        evaluate, CapacityFacts, CapacityValkey, ClickhouseDisks, NearLimitBefore,
+        PostgresDiskReading, PostgresReading, ProbeReading, QueueReading, ValkeyReading,
+        CAPACITY_QUEUES,
     };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1397,13 +1398,16 @@ mod tests {
                 in_use: 20.0,
                 max: 100.0,
             }),
-            clickhouse_disks: Some(vec![ClickhouseDiskReading {
-                host: "clickhouse-0".to_string(),
-                disk_name: "default".to_string(),
-                used_bytes: 20.0 * GB,
-                total_bytes: 100.0 * GB,
-                forecast: None,
-            }]),
+            clickhouse_disks: Some(ClickhouseDisks {
+                readings: vec![ClickhouseDiskReading {
+                    host: "clickhouse-0".to_string(),
+                    disk_name: "default".to_string(),
+                    used_bytes: 20.0 * GB,
+                    total_bytes: 100.0 * GB,
+                    forecast: None,
+                }],
+                is_partial: false,
+            }),
             probes: Some(vec![ProbeReading {
                 probe_id: "probe-1".to_string(),
                 probe_name: "Probe EU".to_string(),

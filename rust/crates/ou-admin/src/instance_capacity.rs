@@ -343,6 +343,14 @@ pub struct ClickhouseDiskReading {
     pub forecast: Option<CapacityForecast>,
 }
 
+/// ClickHouse's writable local disks, of the replicas that answered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickhouseDisks {
+    pub readings: Vec<ClickhouseDiskReading>,
+    /// Whether a replica did not answer, whose disks are not among them.
+    pub is_partial: bool,
+}
+
 /// What the ClickHouse page sets for its disk (`InstanceCapacityClickhouseDiskSettings`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClickhouseDiskSettings {
@@ -378,7 +386,7 @@ pub struct CapacityFacts {
     /// PostgreSQL's disk; none when it could not be read.
     pub postgres_disk: Option<PostgresDiskReading>,
     /// ClickHouse's writable local disks; none when they could not be read.
-    pub clickhouse_disks: Option<Vec<ClickhouseDiskReading>>,
+    pub clickhouse_disks: Option<ClickhouseDisks>,
     /// The ClickHouse page's settings; none: the defaults.
     pub clickhouse_disk_settings: Option<ClickhouseDiskSettings>,
     /// The connected global probes; none when they could not be read.
@@ -796,8 +804,8 @@ pub fn evaluate(facts: &CapacityFacts, before: &NearLimitBefore) -> Vec<Capacity
             None => evaluate_postgres(facts.postgres, was(CapacityCheck::PostgresConnections)),
         },
         evaluate_postgres_disk(facts.postgres_disk, was(CapacityCheck::PostgresDisk)),
-        evaluate_clickhouse_disk(
-            facts.clickhouse_disks.as_deref(),
+        evaluate_clickhouse_disks(
+            facts.clickhouse_disks.as_ref(),
             facts.clickhouse_disk_settings,
             facts.install_kind,
             was(CapacityCheck::ClickhouseDisk),
@@ -1232,6 +1240,25 @@ fn clickhouse_disk_level(
     u8::from(is_near_by_share || is_near_by_forecast)
 }
 
+/// ClickHouse's disk, judged on the replicas that answered. One near its limit is told whatever the
+/// others have; that all of them have room is unknown until every replica answered.
+pub fn evaluate_clickhouse_disks(
+    disks: Option<&ClickhouseDisks>,
+    settings: Option<ClickhouseDiskSettings>,
+    install_kind: Option<InstallKind>,
+    was_near_limit: bool,
+) -> CapacityResult {
+    let judge = |readings: Option<&[ClickhouseDiskReading]>| {
+        evaluate_clickhouse_disk(readings, settings, install_kind, was_near_limit)
+    };
+    let judged = judge(disks.map(|disks| disks.readings.as_slice()));
+    let is_partial = disks.is_some_and(|disks| disks.is_partial);
+    if is_partial && judged.state == CapacityState::Healthy {
+        return judge(None);
+    }
+    judged
+}
+
 /// ClickHouse's disk (`evaluateClickhouseDisk`): every writable local disk
 /// of every shard and replica, since one full disk stops the inserts its
 /// replica takes. Disks that could not be read leave the check Unknown, and
@@ -1611,7 +1638,10 @@ mod tests {
                 used_bytes: Some(20.0 * GB),
                 source: Some(PostgresVolumeSource::Chart),
             }),
-            clickhouse_disks: Some(vec![disk("clickhouse-0", "default", 40.0)]),
+            clickhouse_disks: Some(ClickhouseDisks {
+                readings: vec![disk("clickhouse-0", "default", 40.0)],
+                is_partial: false,
+            }),
             clickhouse_disk_settings: None,
             probes: Some(vec![probe(0.0, 50.0, "Probe EU")]),
             has_global_probes: Some(true),
@@ -1795,6 +1825,21 @@ mod tests {
             let result = evaluate_clickhouse_disk(readings, None, None, true);
             assert_eq!(result.state, CapacityState::Unknown);
             assert!(!result.is_not_applicable);
+        }
+        // While a replica is away, a disk near its limit is told, and no all-clear.
+        for (percent, is_partial, state) in [
+            (40.0, false, CapacityState::Healthy),
+            (40.0, true, CapacityState::Unknown),
+            (86.0, true, CapacityState::NearLimit),
+        ] {
+            let disks = ClickhouseDisks {
+                readings: vec![disk("chi-0-0", "default", percent)],
+                is_partial,
+            };
+            let result = evaluate_clickhouse_disks(Some(&disks), None, None, true);
+            assert_eq!(result.state, state);
+            let is_told = state != CapacityState::Unknown;
+            assert_eq!(result.clickhouse_disk.is_some(), is_told);
         }
         let garbled = [
             ClickhouseDiskReading {
