@@ -64,7 +64,7 @@ fn record(entries: Value) -> Map<String, Value> {
     entries.as_object().cloned().unwrap_or_default()
 }
 
-fn refusal(result: Result<ou_db_pg::CreateResult, DbError>) -> String {
+fn refusal<T>(result: Result<T, DbError>) -> String {
     match result {
         Err(DbError::BadData(message)) => message,
         Err(other) => format!("unexpected error: {other}"),
@@ -299,6 +299,49 @@ async fn your_logs_is_one_source_a_project_and_reads_from_when_it_is_turned_on()
     let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc);
     assert!(cursor >= turned_on);
     assert!(row.get::<Option<String>, _>("lastError").is_none());
+    Ok(())
+}
+
+/// The severity from which a threat in the logs opens a case was any text, and one OneUptime does
+/// not know opened none (#20552).
+#[tokio::test]
+async fn threats_in_the_logs_open_cases_from_one_of_four_severities_or_from_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, _rule) = seed_rule(&pool).await?;
+    let service = service(&pool)?;
+    let root = InteractionProps::root();
+    let table =
+        ou_db_pg::metadata::find_table("SecurityLogSource").ok_or("no SecurityLogSource")?;
+    let refused =
+        "Open Cases From Severity must be Low, Medium, High or Critical. Leave it empty to open no cases.";
+    let made = |severity: Value| {
+        let source = json!({ "projectId": project.to_string(), "caseMinimumSeverity": severity });
+        service.create(table, record(source), &root, Vec::new())
+    };
+    for unknown in ["P1", "Unknown"] {
+        assert_eq!(refusal(made(json!(unknown)).await), refused, "{unknown}");
+    }
+    made(json!("low")).await?;
+    let opens_from = || {
+        sqlx::query_as::<_, (Uuid, Option<String>)>(
+            r#"SELECT "_id", "caseMinimumSeverity" FROM "SecurityLogSource" WHERE "projectId" = $1"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+    };
+    let (id, severity) = opens_from().await?;
+    assert_eq!(severity.as_deref(), Some("Low"));
+
+    let update = |severity: Value| {
+        let change = record(json!({ "caseMinimumSeverity": severity }));
+        service.update_one_by_id(table, id, change, None, &root)
+    };
+    assert_eq!(refusal(update(json!("Major")).await), refused);
+    assert_eq!(opens_from().await?.1.as_deref(), Some("Low"));
+    for (given, saved) in [(json!("hIGH"), json!("High")), (json!(""), json!(""))] {
+        update(given).await?;
+        assert_eq!(json!(opens_from().await?.1), saved);
+    }
     Ok(())
 }
 

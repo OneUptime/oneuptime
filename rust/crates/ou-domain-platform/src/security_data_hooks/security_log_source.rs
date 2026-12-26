@@ -1,11 +1,14 @@
 //! `SecurityLogSource` model hooks (`SecurityLogSourceService.ts`): "Your logs" is one source per
 //! project, on unless said, and it reads from the moment it is turned on - when it is made, and
-//! each time it is turned back on, with the last error cleared - never the logs of before.
+//! each time it is turned back on, with the last error cleared - never the logs of before. The
+//! severity from which its threats open cases is one of four, or none.
 
-use super::common::{id_of, select, table};
+use super::common::{id_of, select, settle_case_minimum_severity, table};
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
-use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, UpdateBy};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, UpdateBy,
+};
 use serde_json::{json, Map, Value};
 
 /// What a second source of a project is told.
@@ -30,6 +33,7 @@ impl ModelHooks for SecurityLogSourceHooks {
         let Some(project_id) = id_of(&create_by.data, "projectId") else {
             return Err(DbError::BadData("A project is required.".to_string()));
         };
+        settle_case_minimum_severity(&mut create_by.data)?;
         let existing = ctx
             .service
             .find_by(
@@ -64,6 +68,15 @@ impl ModelHooks for SecurityLogSourceHooks {
             .data
             .insert("cursor".to_string(), json!(now_text()));
         Ok(())
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        settle_case_minimum_severity(&mut update_by.data)?;
+        Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_permitted(

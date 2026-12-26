@@ -26,6 +26,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const ENCRYPTION_SECRET: &str = "connection-hooks-test-encryption-secret-0123456789";
 const CLIENT_ID: &str = "0123456789abcdef0123456789abcdef";
+const CASE_SEVERITY_REFUSED: &str =
+    "Open Cases From Severity must be Low, Medium, High or Critical. Leave it empty to open no cases.";
 
 /// The service with the connection's hooks, on a self-hosted server.
 fn service(pool: &PgPool) -> TestResult<PgService> {
@@ -231,6 +233,8 @@ async fn a_connection_is_saved_as_its_product_takes_it() -> TestResult {
         (with("pollIntervalInMinutes", json!(2.5)), "Poll interval must be a whole number of minutes between 1 and 1440."),
         (with("alertingOnly", json!(null)), ALERTING_ONLY_REFUSED),
         (with("alertingOnly", json!("some")), "alertingOnly must be true or false."),
+        (with("caseMinimumSeverity", json!("P1")), CASE_SEVERITY_REFUSED),
+        (with("caseMinimumSeverity", json!("Unknown")), CASE_SEVERITY_REFUSED),
         (with("config", json!("[1]")), "Configuration must be a JSON object."),
         (falcon(project, json!({ "clientId": CLIENT_ID, "cloud": "us-1" }), json!({})), "Client secret is required for CrowdStrike Falcon."),
         (falcon(project, json!({ "clientId": CLIENT_ID, "cloud": "mars-1" }), json!({ "clientSecret": "s" })), "Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1."),
@@ -251,6 +255,52 @@ async fn a_connection_is_saved_as_its_product_takes_it() -> TestResult {
         assert_eq!(refusal(refused), words);
     }
     assert_eq!(count(&pool, project).await?, 2);
+    Ok(())
+}
+
+/// The severity that opens cases was any text, and one OneUptime does not know opened none
+/// (#20552).
+#[tokio::test]
+async fn cases_open_from_one_of_four_severities_or_from_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = service(&pool)?;
+    let table = connections()?;
+    let admin = security_admin(project);
+    let mut data = falcon(
+        project,
+        json!({ "clientId": CLIENT_ID, "cloud": "us-1" }),
+        json!({ "clientSecret": "s" }),
+    );
+    data.insert("caseMinimumSeverity".to_string(), json!(" critical "));
+    let id = id_of(&service.create(table, data, &admin, Vec::new()).await?)?;
+    let opens_from = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "caseMinimumSeverity" FROM "SecurityEventConnection" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    assert_eq!(opens_from().await?.as_deref(), Some("Critical"));
+
+    let update = |severity: Value| {
+        let change = record(json!({ "caseMinimumSeverity": severity }));
+        service.update_one_by_id(table, id, change, None, &admin)
+    };
+    update(json!("MEDIUM")).await?;
+    assert_eq!(opens_from().await?.as_deref(), Some("Medium"));
+    for unknown in ["Major", "Fatal", "Never"] {
+        assert_eq!(
+            refusal(update(json!(unknown)).await),
+            CASE_SEVERITY_REFUSED,
+            "{unknown}"
+        );
+    }
+    assert_eq!(opens_from().await?.as_deref(), Some("Medium"));
+    for none in [json!(""), Value::Null] {
+        update(none.clone()).await?;
+        assert_eq!(json!(opens_from().await?), none);
+    }
     Ok(())
 }
 
