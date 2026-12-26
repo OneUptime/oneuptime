@@ -5,6 +5,7 @@ use super::before_change::refusal_before_change;
 use super::*;
 use crate::ai_agent::jobs::StopRequest;
 use crate::ai_agent::stopped;
+use crate::health::HealthState;
 use crate::host_ai::HostProcess;
 use std::future::Future;
 
@@ -362,9 +363,11 @@ const IDENTITY_RETRY_INITIAL: Duration = Duration::from_secs(5);
 const IDENTITY_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// Which resource the agent serves, asked with `ask` until something knows, and how often it was
-/// asked: `None` when the agent shuts down first. `unknown` tells the log what is missing.
+/// asked: `None` when the agent shuts down first. `unknown` tells the log and `/status` what is
+/// missing.
 pub(crate) async fn await_identity<Answer>(
     unknown: &str,
+    health: &HealthState,
     shutdown: &mut watch::Receiver<bool>,
     ask: impl Fn() -> Answer,
 ) -> Option<(String, u32)>
@@ -380,9 +383,20 @@ where
             asked = ask() => asked,
         };
         match asked {
-            Ok(identity) => return Some((identity, attempts)),
-            Err(problem) => {
-                warn!(error = %problem, "{unknown} It asks again, less and less often, until it can.");
+            Ok(identity) => {
+                health.set_phase("starting");
+                health.note_ai_agent(|agent| agent.config_problems.clear());
+                return Some((identity, attempts));
+            }
+            Err(why) => {
+                let problem =
+                    format!("{unknown} It asks again, less and less often, until it can.");
+                warn!(error = %why, "{problem}");
+                health.set_phase("misconfigured");
+                health.note_ai_agent(|agent| {
+                    agent.config_problems = vec![problem];
+                    agent.note_error(&why);
+                });
             }
         }
         tokio::select! {

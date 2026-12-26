@@ -3,28 +3,22 @@
 
 use super::client_and_proxmox::*;
 use super::executor::{execute_resource_guarded_command, executor_refusal};
+use super::settings::{known_kinds, problems_of, shared_name_warning, NamedSettings};
 use super::*;
-use crate::ai_agent::ingest::{as_sentence, IngestOutcomeKind, IngestResponse};
+use crate::ai_agent::ingest::{as_sentence, without_login, IngestOutcomeKind, IngestResponse};
 use crate::ai_agent::jobs::{JobReport, ReadyCommand, StopRequest};
 use crate::ai_agent::session::AgentIdentity;
 use crate::ai_agent::{stopped, AgentPace, AgentWords, AiAgent, AiAgentKind, RegistrationPace};
 use crate::docker_ai::{SWARM_ROLE_DETAIL, SWARM_WORKER};
+use crate::health::HealthState;
 use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
+use tracing::error;
 
 /// What a key made for one cloud account's AI agent begins with.
 const CLOUD_AI_AGENT_KEY_PREFIX: &str = "ouca_";
-
-/// The settings a key can come from, in the order they are read.
-const KEY_SETTINGS: [&str; 5] = [
-    "ONEUPTIME_AI_AGENT_KEY",
-    "ONEUPTIME_INGESTION_KEY",
-    "ONEUPTIME_TELEMETRY_INGESTION_KEY",
-    "ONEUPTIME_API_KEY",
-    "ONEUPTIME_SERVICE_TOKEN",
-];
 
 /// How long a running command has to end once the agent is told to stop: a container has 10
 /// seconds until it is ended.
@@ -42,35 +36,6 @@ const CREDENTIAL_FIELDS: [&str; 5] = [
     "kubernetesClusterId",
 ];
 
-/// The settings a refusal is about, as the operator knows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NamedSettings {
-    /// Where the agent's key came from.
-    key: &'static str,
-    /// Where the name of its resource came from, or could.
-    identity: String,
-}
-
-impl NamedSettings {
-    fn of(env: &EnvSource, resource_type: Option<AiResourceType>) -> Self {
-        let is_set = |name: &&str| env.get_non_empty(name).is_some();
-        let of_every_kind = "ONEUPTIME_AI_AGENT_RESOURCE_NAME";
-        let of_kind = resource_type.map_or(&[][..], |kind| kind.info().identity_env_vars);
-        let mut names = [of_every_kind, "RESOURCE_IDENTIFIER"]
-            .into_iter()
-            .chain(of_kind.iter().copied());
-        let identity = names.find(is_set).map_or_else(
-            || [of_kind, &[of_every_kind]].concat().join(" / "),
-            str::to_string,
-        );
-        let key = KEY_SETTINGS.into_iter().find(is_set);
-        Self {
-            key: key.unwrap_or("ONEUPTIME_INGESTION_KEY"),
-            identity,
-        }
-    }
-}
-
 /// Why OneUptime did not register the agent, in OneUptime's own words, and what a person can do
 /// about it (`describeRefusal`).
 fn describe_refusal(
@@ -83,8 +48,7 @@ fn describe_refusal(
     let refused = format!("OneUptime refused the registration: {said}");
     match refusal.text("reason") {
         Some("resource_type_invalid") => {
-            let known = AiResourceType::ALL.map(|kind| kind.info().agent_alias);
-            let known = known.join(", ");
+            let known = known_kinds();
             format!("{refused} Set ONEUPTIME_AI_AGENT_RESOURCE_TYPE to one of: {known}.")
         }
         Some("resource_identifier_invalid") => format!("{refused} Fix {identity} on the agent."),
@@ -203,6 +167,49 @@ impl ResourceAgent {
     fn protected_targets(&self) -> Vec<String> {
         let seen = self.prober.latest().map(|look| look.protected_targets);
         merge_targets(&[&self.protected_targets, &seen.unwrap_or_default()])
+    }
+
+    /// Says once, as the agent starts, what it may do and whether it reaches its resource
+    /// (`logPosture`), and takes that down for `/status`.
+    fn say_posture(&self, health: &HealthState) {
+        let (config, look) = (&self.config, self.prober.latest());
+        let protected_targets = self.protected_targets();
+        let posture = self.posture(&protected_targets);
+        health.note_ai_agent(|status| status.take_posture(&posture));
+        let writes = if !config.allow_writes {
+            "off (read-only)".to_string()
+        } else if config.write_targets.is_empty() {
+            "any target except the protected ones".to_string()
+        } else {
+            config.write_targets.join(",")
+        };
+        let kind = config.resource_type.map(|kind| kind.info().display_name);
+        info!(
+            resource = %config.resource_identifier,
+            %writes,
+            ?protected_targets,
+            reachable = look.as_ref().map(|look| look.reachable),
+            version = look.as_ref().and_then(|look| look.tool_version.as_deref()),
+            "{} access",
+            kind.unwrap_or("Resource")
+        );
+        let (ai, noun) = (&config.ai_settings, noun_of(config));
+        let set_by = if ai.is_configured {
+            "this agent's .env (ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES)".to_string()
+        } else {
+            format!("the agent's defaults: the .env sets neither ONEUPTIME_AI_INVESTIGATION nor ONEUPTIME_AI_FIXES, so the settings chosen on this {noun}'s AI agent page are kept")
+        };
+        info!(
+            investigation = if ai.investigation { "on" } else { "off" },
+            fixes = ai.fixes.setting(),
+            %set_by,
+            "What OneUptime AI may do on this {noun}"
+        );
+        if let Some(look) = look.filter(|look| !look.reachable) {
+            let why = look.reach_error.as_deref();
+            let why = why.unwrap_or("no reason was given");
+            warn!("The agent cannot reach this {noun} right now, so its commands will fail: {why}");
+        }
     }
 
     /// What it reports of itself, with the last look at its resource.
@@ -424,45 +431,90 @@ async fn report_guest_power_tasks(
     }
 }
 
-/// Runs a resource or host AI agent until `shutdown` says stop.
+/// Says in the log and on `/status` which agent this is, as its settings have it.
+fn introduce(config: &ResourceAiConfig, settings: &NamedSettings, health: &HealthState) {
+    let kind = config.resource_type.map(|kind| kind.info().wire_name);
+    let name = Some(&config.resource_identifier).filter(|name| !name.is_empty());
+    info!(
+        resource_type = kind,
+        resource = name.map(String::as_str),
+        identity_from = name.map(|_| settings.identity.as_str()),
+        oneuptime_url = %without_login(&config.oneuptime_url),
+        key_from = (!config.ingestion_key.is_empty()).then_some(settings.key),
+        agent_version = %config.agent_version,
+        "Starting the {}",
+        agent_name(config.resource_type)
+    );
+    health.note_ai_agent(|status| {
+        status.resource_type = kind.map(str::to_string);
+        status.resource_identifier = name.cloned();
+        status.agent_version = Some(config.agent_version.clone());
+    });
+}
+
+/// Says what keeps the agent from starting, and stays up without doing anything
+/// (`stayMisconfigured`): an agent that ended would start over and over again.
+async fn stay_misconfigured(
+    config: &ResourceAiConfig,
+    problems: Vec<String>,
+    health: &HealthState,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    for problem in &problems {
+        error!("{problem}");
+    }
+    let agent = agent_name(config.resource_type);
+    error!("The {agent} cannot start until the settings above are fixed. It stays up (so the container does not restart in a loop) but does nothing.");
+    health.set_phase("misconfigured");
+    health.note_ai_agent(|status| status.config_problems = problems);
+    stopped(shutdown).await;
+    health.set_phase("stopping");
+}
+
+/// Which resource the agent serves, when no setting says it: a host's own name, the pool Xen
+/// Orchestra manages, the cloud account the agent runs in. `None` when it is told to stop before
+/// anything says it.
+async fn find_resource(
+    config: &ResourceAiConfig,
+    ctx: &CollectorContext,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<String> {
+    let (env, health) = (&*ctx.env, &*ctx.health);
+    match config.resource_type? {
+        AiResourceType::XcpNgPool => {
+            crate::xcp_ng_ai::await_pool_id(config, env, health, shutdown).await
+        }
+        AiResourceType::Host => {
+            let host = crate::host_ai::HostProcess::system();
+            crate::host_ai::await_hostname(&host, health, shutdown).await
+        }
+        _ => crate::cloud_ai::identity::await_account(config, env, health, shutdown).await,
+    }
+}
+
+/// Runs a resource or host AI agent until `shutdown` says stop. Without a setting it needs it
+/// stays up, says so and does nothing.
 pub(super) async fn run_resource_ai_loop(
     collector_name: &'static str,
-    config: ResourceAiConfig,
+    mut config: ResourceAiConfig,
     ctx: CollectorContext,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), AgentError> {
-    if config.ingestion_key.trim().is_empty() {
-        return Err(AgentError::Config(ConfigError::MissingRequired(
-            "ONEUPTIME_INGESTION_KEY".to_string(),
-        )));
+    let settings = NamedSettings::of(&ctx.env, config.resource_type);
+    introduce(&config, &settings, &ctx.health);
+    let problems = problems_of(&config, &ctx.env);
+    if !problems.is_empty() {
+        stay_misconfigured(&config, problems, &ctx.health, &mut shutdown).await;
+        return Ok(());
     }
-    if let Some(problem) = &config.identity_problem {
-        let variables = config
-            .resource_type
-            .map(|kind| kind.info().identity_env_vars);
-        return Err(AgentError::Config(ConfigError::InvalidValue {
-            key: variables.unwrap_or_default().join(" / "),
-            reason: problem.clone(),
-        }));
-    }
-    let mut config = config;
     if config.resource_identifier.is_empty() {
-        ctx.health.set_phase("resolving identity");
-        let served = match config.resource_type {
-            Some(AiResourceType::XcpNgPool) => {
-                crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await
-            }
-            Some(AiResourceType::Host) => {
-                let host = crate::host_ai::HostProcess::system();
-                crate::host_ai::await_hostname(&host, &mut shutdown).await
-            }
-            _ => crate::cloud_ai::identity::await_account(&config, &ctx.env, &mut shutdown).await,
-        };
-        match served {
+        match find_resource(&config, &ctx, &mut shutdown).await {
             Some(served) => config.adopt_resource_identifier(&served),
-            // Shut down while it was still asking.
             None => return Ok(()),
         }
+    }
+    if let Some(warning) = shared_name_warning(&config, &settings.identity) {
+        warn!("{warning}");
     }
     // Each request to OneUptime has a limit of its own; this one is for the rest.
     let http = build_http_client_with_proxy(
@@ -521,6 +573,7 @@ pub(super) async fn run_resource_ai_loop(
         () = stopped(&mut shutdown) => return Ok(()),
         () = start_looks(&mut beside, &agent.prober, &stop) => {}
     }
+    agent.say_posture(&ctx.health);
 
     let pace = AgentPace {
         claim_every: config.poll_interval,

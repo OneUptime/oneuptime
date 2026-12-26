@@ -313,6 +313,21 @@ impl AiResourceType {
             Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject
         )
     }
+
+    /// Whether its agent finds out itself which resource it serves when no setting names one
+    /// (`isIdentityResolvedByAgent`): a host has a hostname, a cloud says which account the
+    /// agent is in, and Xen Orchestra which pool it manages.
+    pub fn is_named_by_its_agent(self) -> bool {
+        matches!(self, Self::Host | Self::XcpNgPool) || self.is_cloud()
+    }
+
+    /// Whether `identifier` is what this type's collector calls a resource nobody named, which
+    /// many resources can be called at once (`isDefaultIdentityPlaceholder`).
+    pub fn is_default_identity(self, identifier: &str) -> bool {
+        let folded = identifier.trim().to_lowercase();
+        let defaults = self.info().default_identity_placeholders;
+        defaults.contains(&folded.as_str())
+    }
 }
 
 /// The tier a command is rated in: what it may do, and so who must approve it.
@@ -379,6 +394,34 @@ pub enum AutoExecutionVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resource_nobody_named_is_told_from_one_that_names_itself() {
+        let named_by_their_agent: Vec<_> = AiResourceType::ALL
+            .into_iter()
+            .filter(|kind| kind.is_named_by_its_agent())
+            .collect();
+        assert_eq!(
+            named_by_their_agent,
+            [
+                AiResourceType::Host,
+                AiResourceType::AwsAccount,
+                AiResourceType::AzureSubscription,
+                AiResourceType::GoogleCloudProject,
+                AiResourceType::XcpNgPool,
+            ]
+        );
+        for (kind, name, is_default) in [
+            (AiResourceType::DockerHost, "docker-host", true),
+            (AiResourceType::DockerHost, " Docker-Host ", true),
+            (AiResourceType::DockerHost, "docker-host-1", false),
+            (AiResourceType::DockerHost, "podman-host", false),
+            (AiResourceType::DockerSwarmCluster, "my-swarm", true),
+            (AiResourceType::Host, "", false),
+        ] {
+            assert_eq!(kind.is_default_identity(name), is_default, "{name}");
+        }
+    }
 
     #[test]
     fn parses_every_resource_type_wire_name_and_alias_and_tiers() {
