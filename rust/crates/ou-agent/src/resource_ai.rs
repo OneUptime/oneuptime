@@ -30,7 +30,6 @@ use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Semaphore};
@@ -438,6 +437,11 @@ fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResource
             | AiResourceType::XcpNgPool,
         ) => None,
     };
+    if resource_type == Some(AiResourceType::Host) {
+        // The host itself says what it is called when no setting does
+        // ([`crate::host_ai::await_hostname`]).
+        return type_specific.unwrap_or_default();
+    }
     type_specific
         .or_else(|| env.get_non_empty("HOST_NAME"))
         .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))

@@ -7,12 +7,18 @@
 //! systemctl command would - `kill -KILL <dockerd's pid>` stops docker.service - so each pid a
 //! change names is looked up in the host's `/proc` and refused when a unit it lives in is
 //! protected, or when it cannot be identified at all.
+//!
+//! How the agent starts the host's programs, and what it sees of the host, is in `on_host`.
 
 use crate::resource_ai::{merge_targets, GuardedCommand};
 use ou_config::EnvSource;
 use ou_resource_policy::{get_write_scope_refusal, AiResourceType, ResourceCommandTier};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+mod on_host;
+
+pub(crate) use on_host::{await_hostname, probe_posture};
 
 /// Units OneUptime AI never changes on a host: every OneUptime agent and the OpenTelemetry
 /// collector that reports this host (`ONEUPTIME_HOST_PROTECTED_TARGETS`).
@@ -41,14 +47,38 @@ pub enum HostContainerRuntime {
     Podman,
 }
 
-/// Where the agent reads its host's processes and its own container from: the real `/proc` and
-/// marker files, or a directory a test controls.
+impl HostContainerRuntime {
+    /// Its name on the AI agent page.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+        }
+    }
+}
+
+/// Where the agent reads its host's processes and its own container from, who it runs as and
+/// what it enters the host with: the real `/proc`, marker files and `nsenter`, or what a test
+/// gives it.
 #[derive(Debug, Clone)]
 pub struct HostProcess {
     proc_root: PathBuf,
     docker_marker: PathBuf,
     podman_marker: PathBuf,
     self_pid: u32,
+    /// The user the agent runs as, on a platform that has users.
+    uid: Option<u32>,
+    nsenter: PathBuf,
+}
+
+#[cfg(unix)]
+fn own_uid() -> Option<u32> {
+    Some(rustix::process::geteuid().as_raw())
+}
+
+#[cfg(not(unix))]
+fn own_uid() -> Option<u32> {
+    None
 }
 
 impl HostProcess {
@@ -59,10 +89,12 @@ impl HostProcess {
             docker_marker: PathBuf::from(DOCKER_CONTAINER_MARKER),
             podman_marker: PathBuf::from(PODMAN_CONTAINER_MARKER),
             self_pid: std::process::id(),
+            uid: own_uid(),
+            nsenter: PathBuf::from(on_host::NSENTER_BINARY),
         }
     }
 
-    /// A host read from other places (tests).
+    /// A host read from other places, by root (tests).
     pub fn with_paths(
         proc_root: impl Into<PathBuf>,
         docker_marker: impl Into<PathBuf>,
@@ -74,6 +106,8 @@ impl HostProcess {
             docker_marker: docker_marker.into(),
             podman_marker: podman_marker.into(),
             self_pid,
+            uid: Some(0),
+            nsenter: PathBuf::from(on_host::NSENTER_BINARY),
         }
     }
 

@@ -8,10 +8,10 @@
 //! its answer is reused for [`DEFAULT_PROBE_REFRESH`]: the agent looks once before it registers,
 //! then again every minute on a task of its own, so no heartbeat and no command waits for it.
 //!
-//! The Database, Cloud and XCP-ng executors look, and those of the container engines (Node's
-//! other executors' looks are not ported yet). An executor that has no look of its own ported
-//! reports none: its posture says what its configuration says, and OneUptime does not show it as
-//! unable to reach its resource.
+//! The Database, Cloud, XCP-ng and Host executors look, and those of the container engines
+//! (Node's other executors' looks are not ported yet). An executor that has no look of its own
+//! ported reports none: its posture says what its configuration says, and OneUptime does not show
+//! it as unable to reach its resource.
 
 use crate::docker_ai::{is_container_engine, EngineLook};
 use crate::resource_ai::{
@@ -145,11 +145,13 @@ pub async fn probe_within(
     }
 }
 
-/// Whether the executor of `resource_type` has a look ported: the Database, Cloud and XCP-ng
-/// executors, and those of the container engines.
+/// Whether the executor of `resource_type` has a look ported: the Database, Cloud, XCP-ng and
+/// Host executors, and those of the container engines.
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
     match resource_type {
-        Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool) => true,
+        Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool | AiResourceType::Host) => {
+            true
+        }
         Some(resource_type) => {
             is_container_engine(resource_type)
                 || ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
@@ -167,6 +169,7 @@ pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Optio
     }
     match resource_type {
         AiResourceType::XcpNgPool => Some(crate::xcp_ng_ai::probe_posture(config, env).await),
+        AiResourceType::Host => Some(crate::host_ai::probe_posture(config, env).await),
         AiResourceType::DatabaseServer => {
             let probe = crate::database_ai::DatabaseExecutor::new()
                 .probe_posture(env)
@@ -330,12 +333,9 @@ mod tests {
                 "Checking the resource took longer than 20ms, so it counts as unreachable for now."
             )
         );
-        // An executor without a look of its own reports none.
+        // An agent without a look of its own reports none.
         let env = EnvSource::new();
-        let prober = PostureProber::new(
-            &ResourceAiConfig::from_env(&env, Some(AiResourceType::Host)),
-            &env,
-        );
+        let prober = PostureProber::new(&ResourceAiConfig::from_env(&env, None), &env);
         assert_eq!(prober.refresh().await, None);
         assert_eq!(prober.latest(), None);
     }
