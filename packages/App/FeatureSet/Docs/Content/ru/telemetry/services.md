@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **Имя определяет сервис.** Оно сравнивается без учёта регистра, поэтому `Checkout-API` и `checkout-api` — один сервис. Новое `service.name` создаёт новый сервис.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Контейнеры называют себя сами.** Телеметрия от агентов Docker и Podman называет сервис по его контейнеру, если в ней нет `service.name`.
 - **Ключ приёма может задать сервис.** Данные OpenTelemetry, отправленные с ключом, у которого задано **Закреплённое имя сервиса**, относятся к сервису с этим именем, что бы ни было в их `service.name`. См. [Ключи приёма](/docs/telemetry/ingestion-keys#защитить-браузерный-ключ).
 - **Браузеры и телефоны — не сервисы.** Телеметрия из браузера или мобильного приложения, а также всё, что отправлено с ключом Browser или мобильным ключом, относится к [приложению RUM](/docs/rum/applications).

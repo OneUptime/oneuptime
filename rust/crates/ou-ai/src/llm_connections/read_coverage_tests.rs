@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_security_connectors::{ConnectorTransport, HttpRequest, HttpResponse, TransportError};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -112,6 +113,8 @@ impl ConnectorTransport for MockProviderTransport {
 #[derive(Debug, Default)]
 struct CountingImporter {
     imported_batches: AtomicUsize,
+    /// The service that the last batch names.
+    service_name: Mutex<Value>,
 }
 
 #[async_trait]
@@ -120,8 +123,10 @@ impl ChatSpanImporter for CountingImporter {
         &self,
         _project_id: Uuid,
         _connection_id: Uuid,
-        _payload: &Value,
+        payload: &Value,
     ) -> Result<(), String> {
+        let service_name = &payload["resourceSpans"][0]["resource"]["attributes"][0];
+        *self.service_name.lock() = service_name.clone();
         self.imported_batches.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -281,12 +286,15 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
         .await?;
 
     // 6. Anthropic usage pull with existing same-name Service (tests pick_telemetry_service_name collision!)
+    // and another whose telemetry has the next name, whatever it is shown as
     sqlx::query(
-        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
-           VALUES ($1, 1, $2, 'Anthropic Prod', 'anthropic-prod')"#,
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "telemetryServiceName")
+           VALUES ($1, 1, $2, 'Anthropic Prod', 'anthropic-prod', NULL),
+                  ($3, 1, $2, 'Assistants', 'assistants', 'Anthropic Prod 2')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
+    .bind(Uuid::new_v4())
     .execute(&pool)
     .await?;
     let anth_row = service
@@ -314,6 +322,15 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
         ReadStatus::Success,
         "anth_out={anth_out:?}"
     );
+
+    let anth_service: String = sqlx::query_scalar(
+        r#"SELECT s."name" FROM "Service" s
+             JOIN "LlmObservabilityConnection" c ON c."serviceId" = s."_id" WHERE c."_id" = $1"#,
+    )
+    .bind(anth_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(anth_service, "Anthropic Prod 3");
 
     // Missing ClickHouse fails cleanly and records kept_after_failure
     let no_ch_stores = ReadStores {
@@ -391,6 +408,14 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
         ReadStatus::Partial,
         "ce_first={ce_first:?}"
     );
+    // A person calls its service otherwise: its conversations still name it as before.
+    sqlx::query(
+        r#"UPDATE "Service" SET "telemetryServiceName" = "name", "name" = 'Our assistant'
+            WHERE "projectId" = $1 AND "name" = 'Claude Ent'"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     let ce_second = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         read_connection(&stores, ce_id, now),
@@ -403,6 +428,10 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
         "ce_second={ce_second:?}"
     );
     assert!(importer.imported_batches.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        *importer.service_name.lock(),
+        json!({ "key": "service.name", "value": { "stringValue": "Claude Ent" } })
+    );
 
     // Missing chat_importer fails cleanly
     let no_imp_stores = ReadStores {

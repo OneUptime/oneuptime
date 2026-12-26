@@ -6,6 +6,8 @@ pub struct TelemetryServiceResolver {
     store: Arc<dyn TelemetryServiceStore>,
     shared: Arc<dyn CacheBackend>,
     resolutions: LocalCacheBackend,
+    /// The services that can be neither found nor created, and why.
+    unresolved_services: LocalCacheBackend,
     resource_resolutions: LocalCacheBackend,
     container_names: LocalCacheBackend,
     fleet_names: LocalCacheBackend,
@@ -73,6 +75,7 @@ impl TelemetryServiceResolver {
             ))),
             shared,
             resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
+            unresolved_services: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             resource_resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             container_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             fleet_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
@@ -440,10 +443,20 @@ impl TelemetryServiceResolver {
             .collect();
 
         // 3. A named service (`pinned_service_name` -> `service.name` -> header -> container)
-        // owns the batch; else the first resource that can.
-        if let Some(service_name) = self.service_name(project_id, attributes, filing).await {
-            let truncated_name = truncate_utf16(&service_name, SERVICE_NAME_MAX_LENGTH);
-            let resolution = self.resolve_service(project_id, &truncated_name).await?;
+        // owns the batch; else the first resource that can, as for a service that can be neither
+        // found nor created: neither its telemetry nor the rest of the request is lost.
+        let named = match self.service_name(project_id, attributes, filing).await {
+            Some(service_name) => {
+                let service_name = service_name_as_kept(&service_name);
+                match self.resolve_service(project_id, &service_name).await {
+                    Ok(resolution) => Some((service_name, resolution)),
+                    Err(ServiceResolutionError::NotFound(_)) => None,
+                    Err(err) => return Err(err),
+                }
+            }
+            None => None,
+        };
+        if let Some((service_name, resolution)) = named {
             let facts = discovery::service_facts(attributes);
             self.keep_service(project_id, &resolution.service_id, &facts, &labels)
                 .await;
@@ -452,7 +465,7 @@ impl TelemetryServiceResolver {
                     id: resolution.service_id,
                     entity_type: SERVICE_ENTITY_TYPE,
                 },
-                entity_name: Some(truncated_name),
+                entity_name: Some(service_name),
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
                 infra_ids,
@@ -874,8 +887,9 @@ impl TelemetryServiceResolver {
         {
             return Some(pinned.to_string());
         }
+        let is_a_name = |name: &str| !service_name_as_kept(name).is_empty();
         let named = attributes.iter().find_map(|kv| match &kv.value {
-            AnyValue::String(name) if kv.key == "service.name" && !name.is_empty() => {
+            AnyValue::String(name) if kv.key == "service.name" && is_a_name(name) => {
                 Some(name.clone())
             }
             _ => None,
@@ -883,7 +897,7 @@ impl TelemetryServiceResolver {
         if named.is_some() {
             return named;
         }
-        if let Some(header) = filing.service_name_header.filter(|h| !h.is_empty()) {
+        if let Some(header) = filing.service_name_header.filter(|h| is_a_name(h)) {
             return Some(header.to_string());
         }
         for runtime in [ContainerRuntime::Docker, ContainerRuntime::Podman] {
@@ -998,32 +1012,44 @@ impl TelemetryServiceResolver {
 
     /// The project's service named `service_name`, as Node's `findOrCreateTelemetryService`
     /// resolves it: from this process's cache, else the shared one, else Postgres, where it
-    /// is created when it is not there. A create that fails (another process created it a
-    /// moment before) is answered by finding it again.
+    /// is created when it is not there. That a service can be neither found nor created is
+    /// logged, and remembered for a minute.
     pub async fn resolve_service(
         &self,
         project_id: &str,
         service_name: &str,
     ) -> Result<ServiceResolution, ServiceResolutionError> {
-        let bounded = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
-        let key = format!("{project_id}:{}", same_text(&bounded));
+        let service_name = service_name_as_kept(service_name);
+        let key = format!("{project_id}:{}", same_text(&service_name));
         if let Some(cached) = self.cached_resolution(&key).await {
             return Ok(cached);
         }
-        if let Some(found) = self.store.find_service(project_id, &bounded).await? {
-            self.remember(&key, &found).await;
-            return Ok(found);
+        if let Ok(Some(reason)) = self.unresolved_services.get(&key).await {
+            return Err(ServiceResolutionError::NotFound(reason));
         }
-        let resolution = match self.store.create_service(project_id, &bounded).await {
-            Ok(created) => created,
-            Err(_) => self
-                .store
-                .find_service(project_id, &bounded)
-                .await?
-                .ok_or_else(|| ServiceResolutionError::NotFound(bounded.clone()))?,
+        let resolved = match self.store.find_service(project_id, &service_name).await {
+            Ok(Some(found)) => Ok(found),
+            Ok(None) => self.store.create_service(project_id, &service_name).await,
+            Err(err) => Err(err),
         };
-        self.remember(&key, &resolution).await;
-        Ok(resolution)
+        match &resolved {
+            Ok(resolution) => self.remember(&key, resolution).await,
+            Err(ServiceResolutionError::NotFound(reason)) => {
+                tracing::error!(
+                    project_id,
+                    service_name = service_name.as_str(),
+                    reason = reason.as_str(),
+                    "A service can be neither found nor created, so nothing is filed under it."
+                );
+                let ttl = UNRESOLVED_SERVICE_MEMO_TTL;
+                let _ = self
+                    .unresolved_services
+                    .set(&key, reason.clone(), ttl)
+                    .await;
+            }
+            Err(ServiceResolutionError::Store(_)) => {}
+        }
+        resolved
     }
 
     pub(super) async fn cached_resolution(&self, key: &str) -> Option<ServiceResolution> {
@@ -1182,11 +1208,11 @@ pub(super) fn js_trim(text: &str) -> &str {
     ou_config::js::trim(text)
 }
 
-/// `Faker.generateName()`: 10 characters picked from `a-z`, `A-Z` and `0-9`.
-pub(super) fn random_name() -> String {
-    rand::thread_rng()
-        .sample_iter(&rand::distributions::Alphanumeric)
-        .take(10)
-        .map(char::from)
-        .collect()
+/// A service's name as its row keeps it: without the white space round it, with which it would
+/// not be found again, without a null character, which PostgreSQL cannot hold, and no longer than
+/// its column.
+pub(super) fn service_name_as_kept(service_name: &str) -> String {
+    let name = service_name.replace('\0', "");
+    let name = truncate_utf16(js_trim(&name), SERVICE_NAME_MAX_LENGTH);
+    js_trim(&name).to_string()
 }

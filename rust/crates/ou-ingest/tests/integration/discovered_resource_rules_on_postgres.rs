@@ -13,6 +13,7 @@ use ou_ingest::secondary_decoders::{
 use ou_ingest::source_maps::{PgSourceMapsStore, SourceMapsStore};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
+use ou_telemetry::service_resolution::PgTelemetryServiceStore;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -72,6 +73,41 @@ async fn a_service_a_source_map_adds_takes_its_projects_rules() -> TestResult {
     assert_eq!(ruled(&pool, "Service", &service).await?, took(&rules));
     // The workflows that wait for a new service start on it.
     assert_eq!(told.created("Service"), [service]);
+    Ok(())
+}
+
+/// A source map goes where its service's telemetry goes: to the service of that `service.name`,
+/// and not to one that is only shown under it (#18829).
+#[tokio::test]
+async fn a_source_map_goes_to_the_service_its_telemetry_is_filed_under() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let shown_so = json!({ "name": "web-frontend", "telemetryServiceName": "shop" });
+    let shown_so = seed(&pool, PROJECT, "Service", shown_so).await?;
+    let store = PgSourceMapsStore::new(
+        pool.clone(),
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+    );
+    let uploaded = store
+        .resolve_or_create_service(PROJECT, "web-frontend")
+        .await?;
+    assert_ne!(uploaded, shown_so);
+    let telemetry = PgTelemetryServiceStore::new(pool.clone());
+    for (name, service) in [("Web-Frontend", &uploaded), ("shop", &shown_so)] {
+        let filed = telemetry.find_or_create_service(PROJECT, name).await?;
+        assert_eq!(&filed.service_id, service, "{name}");
+        let map = store.resolve_or_create_service(PROJECT, name).await?;
+        assert_eq!(&map, service, "{name}");
+    }
+    let (name, is_seen): (String, bool) = sqlx::query_as(
+        r#"SELECT "name", "lastSeenAt" IS NOT NULL FROM "Service" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&uploaded)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((name.as_str(), is_seen), ("web-frontend (2)", true));
     Ok(())
 }
 
