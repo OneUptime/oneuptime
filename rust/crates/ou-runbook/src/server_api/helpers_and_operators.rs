@@ -31,9 +31,11 @@ use ou_model_hooks::runbook_access::{
     RUNBOOK_RUN_REFUSED_MESSAGE,
 };
 use ou_model_hooks::runbook_execution::run_started_by;
+use ou_runtime::requests::answer_unexplained;
 use ou_security::http_guards::count_json_values;
 use ou_security::request_body::{media_type_of, read_body};
 use ou_security::RequestBodyLimit;
+use ou_wire::ErrorField;
 use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -221,11 +223,7 @@ pub(super) async fn resolve_operator_principal(
         };
         let props = resolve_user_middleware(resolver.as_ref(), &input)
             .await
-            .map_err(|refusal| {
-                let status = StatusCode::from_u16(refusal.error.http_status())
-                    .unwrap_or(StatusCode::UNAUTHORIZED);
-                json_error(status, &refusal.error.to_string())
-            })?;
+            .map_err(|refusal| refusal_of(&refusal.error))?;
         return principal_from_interaction_props(&props, headers);
     }
     extract_operator_principal(headers)
@@ -500,6 +498,9 @@ pub(super) fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
     }
 }
 
+/// What whoever starts a run or moves it along is told when the queue did not take it.
+const RUN_NOT_QUEUED_MESSAGE: &str = "OneUptime could not queue this run. Please try again.";
+
 /// What an operator route answers for an engine refusal, in Node's words
 /// where Node has them (RunbookAPI: "Runbook not found", "Runbook is
 /// disabled", "Runbook has no steps to run").
@@ -514,8 +515,11 @@ pub(super) fn map_engine_error(err: EngineError) -> Response {
         EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         // A step action the run's state refuses (Node's BadDataException).
         EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
-        EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
-        EngineError::Storage(msg) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+        EngineError::QueueDispatchFailed(why) => {
+            tracing::error!(%why, "A runbook's run could not be queued");
+            json_error(StatusCode::SERVICE_UNAVAILABLE, RUN_NOT_QUEUED_MESSAGE)
+        }
+        EngineError::Storage(why) => answer_unexplained(why, ErrorField::Error),
         // A run or step gone between its lookup and the engine's (a race),
         // and a governance refusal, which no engine call these routes make
         // returns, answer alike in the engine's words.
@@ -542,8 +546,12 @@ pub(super) fn as_sentence(err: &EngineError) -> String {
 // Operator & Webhook Handlers (`/runbook/*`)
 // ============================================================================
 
-/// What an operator route answers for a refusal of the database's own.
+/// What an operator route answers for a refusal of the database's own. What a database that
+/// failed says is for the log alone.
 pub(super) fn refusal_of(refused: &DbError) -> Response {
+    if let DbError::Database(why) = refused {
+        return answer_unexplained(why, ErrorField::Error);
+    }
     let status =
         StatusCode::from_u16(refused.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_error(status, &refused.to_string())
@@ -675,7 +683,7 @@ pub(super) async fn handle_operator_run_runbook(
 
     let runbook = match state.load_runbook(runbook_id).await {
         Ok(runbook) => runbook,
-        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return answer_unexplained(err, ErrorField::Error),
     };
     // The runbooks the grant that lets them run reaches, by its labels and owned scope
     // (`RunbookRunAccess.assertMayStart`). One that is not there, or another project's, is the
@@ -852,7 +860,7 @@ pub(super) async fn handle_manual_step_action(
     // in (another project's run is refused by the engine).
     let loaded_exec = match state.load_execution(execution_id).await {
         Ok(exec) => exec,
-        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return answer_unexplained(err, ErrorField::Error),
     };
     let is_known = loaded_exec.as_ref().is_some_and(|exec| {
         exec.project_id != principal.project_id
@@ -908,7 +916,7 @@ pub(super) async fn handle_cancel_execution(
     };
     let run = match state.load_execution(execution_id).await {
         Ok(run) => run,
-        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => return answer_unexplained(err, ErrorField::Error),
     };
     if let Err(refused) = check_may_advance(&state, &principal, run.as_ref()).await {
         return refused;
@@ -931,7 +939,7 @@ pub(super) async fn handle_cancel_execution(
                 (StatusCode::OK, Json(json!({ "status": run.status }))).into_response()
             }
             Ok(_) => map_engine_error(EngineError::Conflict(message)),
-            Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            Err(err) => answer_unexplained(err, ErrorField::Error),
         },
         Err(EngineError::ExecutionNotFound) => json_error(
             StatusCode::NOT_FOUND,
@@ -1039,7 +1047,7 @@ pub(super) async fn handle_webhook_post(
     let runbook = match runbook_id {
         Some(id) => match state.load_runbook(id).await {
             Ok(rb) => rb,
-            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            Err(err) => return answer_unexplained(err, ErrorField::Error),
         },
         None => None,
     };
@@ -1073,7 +1081,7 @@ pub(super) async fn handle_webhook_post(
         .await
         {
             Ok(val) => val,
-            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            Err(err) => return answer_unexplained(err, ErrorField::Error),
         };
         if blocked == Some(true) {
             return json_error(StatusCode::FORBIDDEN, PROJECT_BLOCKED_MESSAGE);
@@ -1102,7 +1110,7 @@ pub(super) async fn handle_webhook_post(
     let active_runs = match &state.pg_store {
         Some(store) => match store.count_active_webhook_runs(runbook.id).await {
             Ok(count) => count,
-            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            Err(err) => return answer_unexplained(err, ErrorField::Error),
         },
         None => state.engine.count_active_webhook_runs(runbook.id),
     };
@@ -1163,7 +1171,7 @@ pub(super) async fn authorize_webhook_key_route(
         Some(id) => state
             .load_runbook(id)
             .await
-            .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?,
+            .map_err(|err| answer_unexplained(err, ErrorField::Error))?,
         None => None,
     };
     let runbook = loaded

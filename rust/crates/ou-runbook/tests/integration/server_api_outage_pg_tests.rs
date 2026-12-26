@@ -1,18 +1,26 @@
 //! What a Runner or an AI agent is answered while PostgreSQL cannot be read or written for it:
 //! that the server failed, so that it tries again, as Node answered it. Not that its key is
-//! wrong, and not that what it said was kept.
+//! wrong, and not that what it said was kept. And what whoever runs a runbook is answered then.
 
 use super::in_cluster_runner_registration_pg_tests::{Project, Server};
-use crate::run_access_pg_tests::row;
+use crate::run_access_pg_tests::{member, row, webhook_runbook, Grant};
+use crate::run_audit_tests::Acme;
 use crate::runs_at_work_tests;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::Utc;
+use http_body_util::BodyExt as _;
 use ou_runbook::{
-    sha256_hex, PgRunbookStore, RunbookVariableRecord, HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
+    generate_webhook_secret_key, sha256_hex, PgRunbookStore, RunbookVariableRecord,
+    HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
 };
-use serde_json::json;
+use ou_runtime::{build_runtime_router, RuntimeState};
+use ou_testkit::CapturedLog;
+use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_REQUEST_ID};
+use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::error::Error;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -186,6 +194,78 @@ async fn while_postgresql_is_away_every_call_is_a_server_error() -> TestResult {
     for (uri, body) in calls(&[heartbeat, sign_off]) {
         let (status, _, answer) = server.post(&uri, &project, &body).await?;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {answer}");
+    }
+    Ok(())
+}
+
+/// Whoever runs a runbook, by hand or through its webhook, reads that the server ran into a
+/// problem, and the reference of its line in the log. What the database said is in that line.
+#[tokio::test]
+async fn a_failure_of_the_servers_own_gives_a_reference_and_not_the_databases_words() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::new(pool.clone()).await?;
+    let server = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+    server.gate().open();
+    let routes = build_runtime_router(server, acme.routes.clone());
+
+    let label = json!({
+        "projectId": acme.project, "name": "payments", "slug": "payments", "color": "#000000",
+    });
+    let label = row(&pool, "Label", label).await?;
+    let key = generate_webhook_secret_key();
+    let runbook = webhook_runbook(&pool, acme.project, "refund", label, Some(&key)).await?;
+    let grants = [Grant {
+        permission: "RunbookAdmin",
+        is_block: false,
+        labels: &[label],
+    }];
+    let person = format!("Bearer {}", member(&pool, acme.project, &grants).await?);
+    let start = format!("run/{runbook}");
+    let run = acme.ask(("authorization", &person), &start).await?;
+    let run = run["runbookExecutionId"].as_str().ok_or("no run")?;
+    let complete = format!("execution/{run}/step/check/complete");
+    let cancel = format!("execution/{run}/cancel");
+    let webhook = format!("webhook/{runbook}/{key}");
+    let webhook_url = format!("webhook-secret/{runbook}");
+
+    let id = "0f1e2d3c-4b5a-4697-8877-665544332211";
+    let failure = ExceptionCode::ServerException;
+    let unexplained = build_error_response(failure, "", ErrorField::Error, None, Some(id), None);
+    for (table, path) in [
+        ("Runbook", &start),
+        // Its labels, which say whether the member's grant reaches it.
+        ("RunbookLabel", &start),
+        ("RunbookExecution", &start),
+        ("RunbookExecution", &complete),
+        ("RunbookExecution", &cancel),
+        ("Runbook", &webhook_url),
+        ("Runbook", &webhook),
+        ("Project", &webhook),
+        ("RunbookExecution", &webhook),
+    ] {
+        let request = Request::post(format!("/runbook/{path}"))
+            .header("authorization", &person)
+            .header("tenantid", acme.project.to_string())
+            .header("content-type", "application/json")
+            .header(HEADER_REQUEST_ID, id)
+            .body(Body::from("{}"))?;
+        take(&pool, &[table], true).await?;
+        let log = CapturedLog::default();
+        let listening = log.listen();
+        let answer = routes.clone().oneshot(request).await?;
+        drop(listening);
+        take(&pool, &[table], false).await?;
+        let status = answer.status();
+        let said = answer.into_body().collect().await?.to_bytes();
+        let said: Value = serde_json::from_slice(&said)?;
+        let asked = format!("{table} for {path}");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{asked}: {said}");
+        assert_eq!(said, json!(unexplained.body), "{asked}");
+        let why = format!("relation \"{table}\" does not exist");
+        let lines = log.lines();
+        let is_told = |line: &String| line.contains("was answered 500") && line.contains(&why);
+        assert!(lines.iter().any(is_told), "{asked}: {lines:?}");
     }
     Ok(())
 }

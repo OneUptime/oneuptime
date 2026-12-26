@@ -441,7 +441,8 @@ async fn member_with_ids(
     Ok((user, team, token))
 }
 
-async fn webhook_runbook(
+/// A runbook of `project` labelled `label`, whose webhook is called with `secret_key`.
+pub(crate) async fn webhook_runbook(
     pool: &PgPool,
     project: Uuid,
     name: &str,
