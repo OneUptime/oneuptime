@@ -42,7 +42,6 @@ use ou_config::{js, js_json};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
-use ou_telemetry::correlation::extract_resource_entity_keys;
 pub(crate) use ou_telemetry::decode_base64_like_node;
 use ou_telemetry::exception::{
     extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
@@ -57,6 +56,7 @@ use ou_telemetry::otlp_codec::{
     NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest,
     OtlpResource, ResourceLogs, ResourceMetrics, RowMaterializeContext, ScopeLogs, ScopeMetrics,
 };
+use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
 use ou_telemetry::retention_edition::RetentionOverrides;
 use ou_telemetry::service_resolution::{
     PgTelemetryServiceStore, TelemetryServiceStore, SERVICE_ENTITY_TYPE,

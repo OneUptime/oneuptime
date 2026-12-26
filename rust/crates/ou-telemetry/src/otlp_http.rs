@@ -22,8 +22,8 @@ pub(super) use crate::batch_meter::BatchMeter;
 pub(super) use crate::change_detection::Sighting;
 pub(super) use crate::container_stats_percent_unit::stored_unit;
 pub(super) use crate::correlation::{
-    extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
-    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
+    key_for_database_endpoint, key_for_database_server_row, DatabaseCallEntityKeys, EntityType,
+    MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub(super) use crate::database_engine_readings::EngineReadingsBatch;
 pub(super) use crate::decode_budget;
@@ -36,7 +36,9 @@ pub(super) use crate::discovery::cloud_monitored::MonitoredResources;
 pub(super) use crate::discovery::probe_read::LeftOutData;
 pub(super) use crate::discovery::Batch;
 pub(super) use crate::drop_filter_drops::{self, DropFilterSignal};
-pub(super) use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+pub(super) use crate::entity_registry::{
+    extract_registry_entities, reconcile_entities_in_pg, registry_signature,
+};
 pub(super) use crate::exception::{
     extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
     mark_crash_repeat, read_log_exception_contents, scrub_changed_record,
@@ -72,6 +74,7 @@ pub(super) use crate::pipelines::{
     ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
     TracePipelineService, TraceScrubRuleService,
 };
+pub(super) use crate::resource_entities::{attribute_texts, extract_resource_entity_keys};
 pub(super) use crate::security_vault::{
     flush_security_vaults, vault_capture_flags, SecurityVaultSignal,
 };
@@ -109,7 +112,7 @@ pub(super) use ou_runtime::ingest_metrics::{
 pub(super) use parking_lot::Mutex;
 pub(super) use serde::Serialize;
 pub(super) use std::borrow::Cow;
-pub(super) use std::collections::{BTreeMap, HashMap};
+pub(super) use std::collections::HashMap;
 pub(super) use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use thiserror::Error;
@@ -385,14 +388,6 @@ fn scope_names<'a>(
         .filter_map(Option::as_ref)
         .map(|scope| scope.name.as_str())
         .filter(|name| !name.is_empty())
-}
-
-fn resource_attr_map(resource: Option<&OtlpResource>) -> BTreeMap<String, String> {
-    resource
-        .into_iter()
-        .flat_map(|resource| &resource.attributes)
-        .map(|kv| (kv.key.clone(), kv.value.to_attr_string()))
-        .collect()
 }
 
 /// What the rows of a vCenter object's swap rates are made with: its resource and their
