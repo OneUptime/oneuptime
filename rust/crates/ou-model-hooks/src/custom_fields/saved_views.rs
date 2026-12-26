@@ -13,7 +13,7 @@ use uuid::Uuid;
 const COLUMN_PREFIX: &str = "customFields.";
 
 /// What the key of a custom field's chip starts with (`CUSTOM_FIELD_FACET_KEY_PREFIX`).
-const CHIP_PREFIX: &str = "customField:";
+pub(super) const CHIP_PREFIX: &str = "customField:";
 
 /// A saved view as it is stored: its id, columns, chips and filters.
 type StoredView = (Uuid, Option<Value>, Option<Value>, Option<Value>);

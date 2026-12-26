@@ -3,6 +3,7 @@
 
 use super::schema::{find_target_field, target_fields, FormTargetType};
 use super::*;
+use crate::custom_fields::dropdown_options;
 use crate::js;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -49,51 +50,6 @@ fn describe_form_field(index: usize, label: Option<&Value>) -> String {
     } else {
         format!("Question {} (\"{text}\")", index + 1)
     }
-}
-
-fn parse_dropdown_options(serialized: Option<&str>) -> Vec<String> {
-    let Some(raw) = serialized else {
-        return Vec::new();
-    };
-    let trimmed = js::trim(raw);
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-
-    if trimmed.starts_with('[') {
-        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(trimmed) {
-            let is_structured = items.iter().any(|item| {
-                item.as_object()
-                    .is_some_and(|obj| obj.contains_key("color"))
-            });
-            if is_structured {
-                return items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Value::String(s) => {
-                            let v = js::trim(s);
-                            (!v.is_empty()).then(|| v.to_string())
-                        }
-                        Value::Object(obj) => obj
-                            .get("value")
-                            .or_else(|| obj.get("label"))
-                            .and_then(Value::as_str)
-                            .map(js::trim)
-                            .filter(|v| !v.is_empty())
-                            .map(ToString::to_string),
-                        _ => None,
-                    })
-                    .collect();
-            }
-        }
-    }
-
-    trimmed
-        .split('\n')
-        .map(js::trim)
-        .filter(|line| !line.is_empty())
-        .map(ToString::to_string)
-        .collect()
 }
 
 pub(super) fn format_problem_list(problems: &[String], max_listed: usize) -> String {
@@ -419,7 +375,7 @@ fn check_question_field(obj: &Map<String, Value>, name: &str, problems: &mut Vec
         }
     };
 
-    let options = parse_dropdown_options(serialized);
+    let options = dropdown_options::values(serialized);
     if options.is_empty() {
         problems.push(format!("{name} needs at least one option to choose from."));
         return;
