@@ -20,7 +20,7 @@
 //! Not here: Node's registries of rules, context loaders and audit sinks, which nothing
 //! registered into.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -168,6 +168,7 @@ impl PolicyGateway {
                 &request.project_id,
                 now,
                 caller.require_two_approvals_for_riskier_fixes.is_some(),
+                request.target.as_ref().and_then(evaluator::target_service),
             )
             .await?;
         let rules = [
@@ -220,12 +221,14 @@ impl PolicyGateway {
     }
 
     /// `loadLiveDatabaseContext`: the project's two-approvals setting, its maintenance events
-    /// in progress, and its open critical incidents. Nothing for a project id that is no id.
+    /// in progress, and its open critical incidents - on `target_service` or on no service, when
+    /// the change names one. Nothing for a project id that is no id.
     async fn live_context(
         &self,
         project_id: &str,
         now: DateTime<Utc>,
         skip_two_approvals_lookup: bool,
+        target_service: Option<String>,
     ) -> Result<PolicyEvaluationContext, sqlx::Error> {
         let Ok(project_id) = Uuid::parse_str(project_id.trim()) else {
             return Ok(PolicyEvaluationContext::default());
@@ -242,7 +245,9 @@ impl PolicyGateway {
             .map(|flag| flag == Some(true))
         };
         let change_freeze_windows = self.maintenance_windows(project_id, now).await?;
-        let active_incidents = self.critical_open_incidents(project_id).await?;
+        let active_incidents = self
+            .critical_open_incidents(project_id, target_service)
+            .await?;
         Ok(PolicyEvaluationContext {
             change_freeze_windows: Some(change_freeze_windows),
             active_incidents: Some(active_incidents),
@@ -252,35 +257,35 @@ impl PolicyGateway {
     }
 
     /// The scheduled maintenance events in progress at `now`, as freeze windows a reliability
-    /// fix is exempt from: started, not ended, and not over by their state.
+    /// fix is exempt from: started, not ended, and not over by their state. The newest 50 of
+    /// those: an event that freezes nothing takes no place among them.
     async fn maintenance_windows(
         &self,
         project_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Vec<PolicyChangeFreezeWindow>, sqlx::Error> {
+        let over = self.over_maintenance_state_ids(project_id).await?;
+        // One with no end freezes a day.
+        let a_day = Duration::hours(24);
         let events = sqlx::query(
-            r#"SELECT "_id", "title", "startsAt", "endsAt", "currentScheduledMaintenanceStateId"
+            r#"SELECT "_id", "title", "startsAt", "endsAt"
                  FROM "ScheduledMaintenance"
                 WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                  AND "startsAt" <= $2 AND ("endsAt" > $2 OR "endsAt" IS NULL)
+                  AND "startsAt" <= $2
+                  AND ("endsAt" > $2 OR ("endsAt" IS NULL AND "startsAt" >= $3))
+                  AND ("currentScheduledMaintenanceStateId" = ANY($4)) IS NOT TRUE
                 ORDER BY "createdAt" DESC, "_id" ASC
-                LIMIT $3"#,
+                LIMIT $5"#,
         )
         .bind(project_id)
         .bind(now)
+        .bind(now - a_day)
+        .bind(over)
         .bind(MAX_LIVE_MAINTENANCE_WINDOWS)
         .fetch_all(&self.pool)
         .await?;
-        if events.is_empty() {
-            return Ok(Vec::new());
-        }
-        let over = self.over_maintenance_state_ids(project_id).await?;
         let mut windows = Vec::new();
         for event in events {
-            let state_id: Option<Uuid> = event.try_get("currentScheduledMaintenanceStateId")?;
-            if state_id.is_some_and(|state_id| over.contains(&state_id)) {
-                continue;
-            }
             let id: Uuid = event.try_get("_id")?;
             let Some(starts_at) = event.try_get::<Option<DateTime<Utc>>, _>("startsAt")? else {
                 continue;
@@ -293,7 +298,7 @@ impl PolicyGateway {
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| "Scheduled Maintenance".to_string()),
                 starts_at,
-                ends_at: ends_at.unwrap_or(starts_at + Duration::hours(24)),
+                ends_at: ends_at.unwrap_or(starts_at + a_day),
                 source: Some(PolicyFreezeSource::ScheduledMaintenance),
                 planes: None,
                 environments: None,
@@ -308,10 +313,7 @@ impl PolicyGateway {
 
     /// `getOverScheduledMaintenanceStateIds`: the project's maintenance states an event is over
     /// in (`ScheduledMaintenanceStartUtil.hasEnded`).
-    async fn over_maintenance_state_ids(
-        &self,
-        project_id: Uuid,
-    ) -> Result<HashSet<Uuid>, sqlx::Error> {
+    async fn over_maintenance_state_ids(&self, project_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
         let rows = sqlx::query(
             r#"SELECT "_id", "order", COALESCE("isScheduledState", FALSE) AS "isScheduled",
                       COALESCE("isOngoingState", FALSE) AS "isOngoing",
@@ -343,26 +345,57 @@ impl PolicyGateway {
             .collect())
     }
 
-    /// The project's open incidents of a critical severity, newest first, at most 50 read.
+    /// The project's incident severities that count as critical
+    /// ([`is_critical_incident_severity`]).
+    async fn critical_severity_ids(&self, project_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+        let severities = sqlx::query(
+            r#"SELECT "_id", "name", "slug", "order" FROM "IncidentSeverity"
+                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut critical = Vec::new();
+        for severity in &severities {
+            let order: Option<i16> = severity.try_get("order")?;
+            if is_critical_incident_severity(
+                severity.try_get("name")?,
+                severity.try_get("slug")?,
+                order.map(i32::from),
+            ) {
+                critical.push(severity.try_get("_id")?);
+            }
+        }
+        Ok(critical)
+    }
+
+    /// The project's open incidents of a critical severity - on `target_service`, when a change
+    /// names one, or on no service at all. The newest 50 of those: an incident that does not hold
+    /// the change takes no place among them.
     async fn critical_open_incidents(
         &self,
         project_id: Uuid,
+        target_service: Option<String>,
     ) -> Result<Vec<PolicyActiveIncident>, sqlx::Error> {
+        let critical = self.critical_severity_ids(project_id).await?;
+        if critical.is_empty() {
+            return Ok(Vec::new());
+        }
         let rows = sqlx::query(
             r#"SELECT i."_id", i."title", i."incidentNumber", i."incidentNumberWithPrefix",
-                      COALESCE(i."isPrivate", FALSE) AS "isPrivate", severity."_id" AS "severityId",
-                      severity."name" AS "severityName", severity."slug" AS "severitySlug",
-                      severity."order" AS "severityOrder",
-                      ARRAY(SELECT link."serviceId" FROM "IncidentService" link
-                              JOIN "Service" service ON service."_id" = link."serviceId" AND service."deletedAt" IS NULL
-                             WHERE link."incidentId" = i."_id" ORDER BY link."serviceId") AS "serviceIds",
+                      COALESCE(i."isPrivate", FALSE) AS "isPrivate",
+                      severity."name" AS "severityName", services."ids" AS "serviceIds",
                       ARRAY(SELECT link."monitorId" FROM "IncidentMonitor" link
                               JOIN "Monitor" monitor ON monitor."_id" = link."monitorId" AND monitor."deletedAt" IS NULL
                              WHERE link."incidentId" = i."_id" ORDER BY link."monitorId") AS "monitorIds"
                  FROM "Incident" i
-                 LEFT JOIN "IncidentSeverity" severity
-                        ON severity."_id" = i."incidentSeverityId" AND severity."deletedAt" IS NULL
+                 JOIN "IncidentSeverity" severity ON severity."_id" = i."incidentSeverityId"
+                CROSS JOIN LATERAL (
+                      SELECT ARRAY(SELECT link."serviceId" FROM "IncidentService" link
+                                     JOIN "Service" service ON service."_id" = link."serviceId" AND service."deletedAt" IS NULL
+                                    WHERE link."incidentId" = i."_id" ORDER BY link."serviceId") AS "ids") services
                 WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                  AND i."incidentSeverityId" = ANY($2)
                   AND i."currentIncidentStateId" IN (
                       SELECT state."_id" FROM "IncidentState" state
                        WHERE state."projectId" = $1 AND state."deletedAt" IS NULL
@@ -371,30 +404,19 @@ impl PolicyGateway {
                              SELECT MIN(resolved."order") FROM "IncidentState" resolved
                               WHERE resolved."projectId" = $1 AND resolved."deletedAt" IS NULL
                                 AND resolved."isResolvedState" = TRUE), FALSE))
+                  AND ($3::text IS NULL OR cardinality(services."ids") = 0
+                       OR $3 = ANY(services."ids"::text[]))
                 ORDER BY i."createdAt" DESC, i."_id" ASC
-                LIMIT $2"#,
+                LIMIT $4"#,
         )
         .bind(project_id)
+        .bind(critical)
+        .bind(target_service)
         .bind(MAX_LIVE_ACTIVE_INCIDENTS)
         .fetch_all(&self.pool)
         .await?;
         let mut incidents = Vec::new();
         for row in rows {
-            if row.try_get::<Option<Uuid>, _>("severityId")?.is_none() {
-                continue;
-            }
-            let severity_name: Option<String> = row.try_get("severityName")?;
-            let severity_slug: Option<String> = row.try_get("severitySlug")?;
-            let severity_order: Option<i32> = row
-                .try_get::<Option<i16>, _>("severityOrder")?
-                .map(i32::from);
-            if !is_critical_incident_severity(
-                severity_name.as_deref(),
-                severity_slug.as_deref(),
-                severity_order,
-            ) {
-                continue;
-            }
             let id: Uuid = row.try_get("_id")?;
             let service_ids: Vec<Uuid> = row.try_get("serviceIds")?;
             let monitor_ids: Vec<Uuid> = row.try_get("monitorIds")?;
@@ -413,7 +435,7 @@ impl PolicyGateway {
             incidents.push(PolicyActiveIncident {
                 id: id.to_string(),
                 title: incident.instead_of_title().or(row.try_get("title")?),
-                severity_name,
+                severity_name: row.try_get("severityName")?,
                 is_critical: Some(true),
                 service_ids: ids(service_ids),
                 monitor_ids: ids(monitor_ids),
