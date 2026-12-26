@@ -61,6 +61,7 @@ mod reference_answers;
 mod refused_settings;
 mod remediation_jobs;
 mod resource_ai_agent;
+mod resource_retention;
 mod role_wiring;
 mod saved_credentials;
 mod scraped_histograms;
