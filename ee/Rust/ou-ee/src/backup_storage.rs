@@ -3,12 +3,13 @@
 //! through its XML API with an HMAC key, and Azure Blob Storage with a SAS token or an access
 //! key.
 //!
-//! A large file goes up in equal parts (an S3 multipart upload, Azure's blocks), two at a time,
-//! each read from the file on this server as it goes up, so a backup of any size never passes
-//! through memory whole; an upload that fails is abandoned, so no half-file is left. Files are
-//! listed a page at a time, every page. A request that had no answer, or that the storage was
-//! too busy for, is tried again, three times; every failure says what is wrong and what to
-//! change, and never a secret. Every connection goes through the egress policy
+//! A large file goes up as it is written, in equal parts (an S3 multipart upload, Azure's
+//! blocks), two at a time, and is read as it is needed, so a backup of any size is never whole on
+//! this server, neither in its memory nor on its disk; an upload that fails, or is stopped, is
+//! abandoned, so no half-file is left. Files are listed a page at a time, every page. A request
+//! that had no answer, or that the storage was too busy for, is tried again, three times; every
+//! failure says what is wrong and what to change, and never a secret. Every connection goes
+//! through the egress policy
 //! ([`GuardedClient`]): the destination may be on a private network, as a MinIO beside OneUptime
 //! is, never on this server itself, nor at a cloud's metadata address.
 //!
@@ -27,17 +28,16 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;
+use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
 use ou_http_kit::{GuardedClient, ProxyConfig, SsrfPolicy};
+use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::SeekFrom;
-use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use url::{Position, Url};
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -52,7 +52,7 @@ const S3_MAX_PARTS: u64 = 10_000;
 /// Azure's limit on the blocks of one blob.
 const AZURE_MAX_BLOCKS: u64 = 50_000;
 
-/// Parts of an upload sent at once.
+/// Parts of an upload sent at once: as many of them are in memory.
 const PARTS_AT_ONCE: usize = 2;
 
 /// Files deleted at once.
@@ -177,6 +177,8 @@ pub struct BackupStorage {
     folder: String,
     retry_pace: Duration,
     min_part_size: u64,
+    /// The file and the ID of an S3 multipart upload that is not finished.
+    begun_upload: Mutex<Option<(String, String)>>,
 }
 
 impl fmt::Debug for BackupStorage {
@@ -218,10 +220,11 @@ fn escape_xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The part size of a file of `size` bytes: `smallest`, or the smallest that fits `max_parts`, in
-/// whole MiB. Every part but the last has it: Cloudflare R2 takes nothing else.
-fn part_size(size: u64, max_parts: u64, smallest: u64) -> u64 {
-    let needed = size.div_ceil(max_parts);
+/// The part size of a file of about `expected` bytes: `smallest`, or the smallest with which
+/// twice as many fit `max_parts`, in whole MiB: how large the file is, is known only once it is
+/// written. Every part but the last has it: Cloudflare R2 takes nothing else.
+fn part_size(expected: u64, max_parts: u64, smallest: u64) -> u64 {
+    let needed = expected.saturating_mul(2).div_ceil(max_parts);
     if needed <= smallest {
         return smallest;
     }
@@ -767,6 +770,7 @@ impl BackupStorage {
             folder: normalize_backup_folder(cfg_str(config, "folder")),
             retry_pace: Duration::from_secs(1),
             min_part_size: MIN_PART_SIZE,
+            begun_upload: Mutex::new(None),
         })
     }
 
@@ -930,32 +934,30 @@ impl BackupStorage {
         self.send(ask).await.map(|_| ())
     }
 
-    /// Writes the file at `path`, of `size` bytes, however large.
-    pub async fn put_file(
+    /// How large the parts of a file of about `expected` bytes are, for [`Self::put_stream`].
+    pub fn part_size(&self, expected: u64) -> usize {
+        let size = part_size(expected, self.service.max_parts(), self.min_part_size);
+        usize::try_from(size).unwrap_or(usize::MAX)
+    }
+
+    /// Writes a file as its `parts` come, each of [`Self::part_size`], but for the last. It is
+    /// there once every part is: when one is an error, nothing is.
+    pub async fn put_stream(
         &self,
         key: &str,
-        path: &Path,
-        size: u64,
         content_type: &str,
+        mut parts: BoxStream<'_, Result<Vec<u8>, String>>,
     ) -> Result<(), String> {
-        let part = part_size(size, self.service.max_parts(), self.min_part_size);
-        if size <= part {
-            let whole = read_part(path, 0, size).await?;
-            return self.put_bytes(key, whole, content_type).await;
-        }
-        let upload = self.start_upload(key, content_type).await?;
-        let sent = self.put_parts(key, path, size, part, &upload).await;
-        let finished = match sent {
-            Ok(tokens) => {
-                self.finish_upload(key, content_type, &upload, &tokens)
-                    .await
-            }
-            Err(err) => Err(err),
+        let first = parts.try_next().await?.unwrap_or_default();
+        let Some(second) = parts.try_next().await? else {
+            return self.put_bytes(key, first, content_type).await;
         };
-        if finished.is_err() {
-            self.abandon_upload(key, &upload).await;
+        let parts = stream::iter([Ok(first), Ok(second)]).chain(parts).boxed();
+        let sent = self.put_parts(key, content_type, parts).await;
+        if sent.is_err() {
+            self.abandon_upload().await;
         }
-        finished
+        sent
     }
 
     async fn start_upload(&self, key: &str, content_type: &str) -> Result<Upload, String> {
@@ -971,28 +973,32 @@ impl BackupStorage {
                 "{} did not start the upload: its answer had no upload ID.",
                 s3.title()
             )),
-            id => Ok(Upload::S3(id)),
+            id => {
+                *self.begun_upload.lock() = Some((key.to_string(), id.clone()));
+                Ok(Upload::S3(id))
+            }
         }
     }
 
-    /// Sends every part, two at a time. Answers what the storage calls each, in order.
+    /// Sends every part, two at a time, and has the storage make the file of them.
     async fn put_parts(
         &self,
         key: &str,
-        path: &Path,
-        size: u64,
-        part: u64,
-        upload: &Upload,
-    ) -> Result<Vec<String>, String> {
-        futures::stream::iter(0..size.div_ceil(part))
-            .map(|index| async move {
-                let start = index * part;
-                let data = read_part(path, start, part.min(size - start)).await?;
-                self.put_part(key, upload, index + 1, data).await
-            })
+        content_type: &str,
+        parts: BoxStream<'_, Result<Vec<u8>, String>>,
+    ) -> Result<(), String> {
+        let upload = &self.start_upload(key, content_type).await?;
+        // What the storage calls each part, in order.
+        let tokens: Vec<String> = parts
+            .zip(stream::iter(1..))
+            .map(|(part, number)| async move { self.put_part(key, upload, number, part?).await })
             .buffered(PARTS_AT_ONCE)
             .try_collect()
-            .await
+            .await?;
+        self.finish_upload(key, content_type, upload, &tokens)
+            .await?;
+        *self.begun_upload.lock() = None;
+        Ok(())
     }
 
     async fn put_part(
@@ -1079,30 +1085,31 @@ impl BackupStorage {
             .describe_failure(&self.folder, "finish the upload", &answer))
     }
 
-    /// Abandons an upload's parts. What cannot be abandoned expires: Azure's blocks after a week,
-    /// S3's parts with the bucket's rule for incomplete uploads.
-    async fn abandon_upload(&self, key: &str, upload: &Upload) {
-        if let Upload::S3(id) = upload {
-            let ask = Ask::new(Method::DELETE, Some(key), "abandon the upload")
-                .query("uploadId", id.clone())
+    /// Abandons the parts of an upload that was begun and is not finished, if there is one: it
+    /// failed, or was stopped in the middle. What cannot be abandoned expires: Azure's blocks
+    /// after a week, S3's parts with the bucket's rule for incomplete uploads.
+    pub async fn abandon_upload(&self) {
+        let begun = self.begun_upload.lock().take();
+        if let Some((key, id)) = begun {
+            let ask = Ask::new(Method::DELETE, Some(&key), "abandon the upload")
+                .query("uploadId", id)
                 .or_missing();
             let _ = self.send(ask).await;
         }
     }
 
-    /// Reads a file into one on this server, whatever its size. Answers its size.
-    pub async fn get_to_file(&self, key: &str, path: &Path) -> Result<u64, String> {
+    /// Reads a file as it comes, whatever its size.
+    pub async fn get_stream(
+        &self,
+        key: &str,
+    ) -> Result<BoxStream<'_, Result<Bytes, String>>, String> {
         let ask = Ask::new(Method::GET, Some(key), self.service.words().read);
-        let said = |err: std::io::Error| format!("{}: {err}", path.display());
-        let mut file = tokio::fs::File::create(path).await.map_err(said)?;
-        let mut written = 0;
-        let mut response = self.send_present(ask).await?;
-        while let Some(chunk) = response.chunk().await.map_err(|_| self.cut_off())? {
-            file.write_all(&chunk).await.map_err(said)?;
-            written += chunk.len() as u64;
-        }
-        file.flush().await.map_err(said)?;
-        Ok(written)
+        let response = self.send_present(ask).await?;
+        let chunks = stream::try_unfold(response, move |mut response| async move {
+            let chunk = response.chunk().await.map_err(|_| self.cut_off())?;
+            Ok::<_, String>(chunk.map(|chunk| (chunk, response)))
+        });
+        Ok(chunks.boxed())
     }
 
     /// Reads a small file, whole; `None` when there is none (`readSmallObject`).
@@ -1195,24 +1202,11 @@ impl BackupStorage {
                 self.send(Ask::new(Method::DELETE, Some(&key), delete).or_missing())
                     .await
             });
-        futures::stream::iter(deletes)
+        stream::iter(deletes)
             .buffer_unordered(DELETES_AT_ONCE)
             .try_fold(0, |deleted, _| async move { Ok(deleted + 1) })
             .await
     }
-}
-
-/// `length` bytes of the file at `path`, from `start`.
-async fn read_part(path: &Path, start: u64, length: u64) -> Result<Vec<u8>, String> {
-    let read = async {
-        let mut file = tokio::fs::File::open(path).await?;
-        file.seek(SeekFrom::Start(start)).await?;
-        let mut part = Vec::new();
-        file.take(length).read_to_end(&mut part).await?;
-        Ok::<_, std::io::Error>(part)
-    };
-    read.await
-        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 #[cfg(test)]
@@ -1225,11 +1219,18 @@ mod tests {
     use super::*;
     use ou_http_kit::AllowlistEntry;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// A file as it is written, in parts of `size` bytes.
+    fn parts_of(file: &str, size: usize) -> BoxStream<'_, Result<Vec<u8>, String>> {
+        let parts = file.as_bytes().chunks(size);
+        stream::iter(parts.map(|part| Ok(part.to_vec()))).boxed()
     }
 
     /// The policy of a backup, and this server's own address, where the fakes are.
@@ -1433,11 +1434,11 @@ mod tests {
         assert_eq!(part_size(0, S3_MAX_PARTS, MIN_PART_SIZE), MIN_PART_SIZE);
         let tebibyte = 1024 * 1024 * MEBIBYTE;
         let part = part_size(tebibyte, S3_MAX_PARTS, MIN_PART_SIZE);
-        assert_eq!(part, 105 * MEBIBYTE);
-        assert!(tebibyte.div_ceil(part) <= S3_MAX_PARTS);
+        assert_eq!(part, 210 * MEBIBYTE);
+        assert!((2 * tebibyte).div_ceil(part) <= S3_MAX_PARTS);
         assert_eq!(
             part_size(tebibyte, AZURE_MAX_BLOCKS, MIN_PART_SIZE),
-            21 * MEBIBYTE
+            42 * MEBIBYTE
         );
     }
 
@@ -1585,9 +1586,7 @@ mod tests {
     #[tokio::test]
     async fn files_of_any_size_go_up_and_come_back_from_s3_and_azure() -> TestResult {
         let held = ObjectStorage::start(2).await?;
-        let dir = tempfile::TempDir::new()?;
-        let large = dir.path().join("large");
-        std::fs::write(&large, "0123456789abcdefghijKLMNOP")?;
+        let large = "0123456789abcdefghijKLMNOP";
         for storage in [
             s3_at(&held.endpoint)?,
             azure_at(&held.endpoint, "sas")?,
@@ -1596,17 +1595,21 @@ mod tests {
             storage
                 .put_bytes("f/a&b/small", b"hello".to_vec(), "text/plain")
                 .await?;
-            storage
-                .put_file("f/a&b/whole", &large, 8, "text/plain")
-                .await?;
+            // Eight bytes a part, in the tests.
+            let size = storage.part_size(26);
+            assert_eq!(size, 8);
             held.take_requests();
+            storage
+                .put_stream("f/a&b/whole", "text/plain", parts_of("01234567", size))
+                .await?;
+            assert_eq!(held.take_requests().len(), 1);
             // Larger than a part: four of them, then the file they make.
             storage
-                .put_file("f/a&b/large", &large, 26, "text/plain")
+                .put_stream("f/a&b/large", "text/plain", parts_of(large, size))
                 .await?;
             assert!(held.take_requests().len() >= 5);
             assert_eq!(held.unfinished_uploads(), 0);
-            assert_eq!(held.read("f/a&b/large"), Some(std::fs::read(&large)?));
+            assert_eq!(held.read("f/a&b/large"), Some(large.as_bytes().to_vec()));
             assert_eq!(held.read("f/a&b/whole"), Some(b"01234567".to_vec()));
             held.write("f/other", "kept");
 
@@ -1626,9 +1629,12 @@ mod tests {
             let too_large = storage.get_bytes("f/a&b/small", 4).await;
             assert!(too_large.is_err_and(|err| err
                 .ends_with("f/a&b/small is larger than the 4 bytes OneUptime reads of it.")));
-            let back = dir.path().join("back");
-            assert_eq!(storage.get_to_file("f/a&b/large", &back).await?, 26);
-            assert_eq!(std::fs::read(&back)?, std::fs::read(&large)?);
+            let back: Vec<Bytes> = storage
+                .get_stream("f/a&b/large")
+                .await?
+                .try_collect()
+                .await?;
+            assert_eq!(back.concat(), large.as_bytes());
 
             assert_eq!(storage.delete_prefix("f/a&b/").await?, 3);
             assert_eq!(storage.delete_prefix("f/a&b/").await?, 0);
@@ -1680,11 +1686,9 @@ mod tests {
     #[tokio::test]
     async fn an_upload_that_fails_is_abandoned() -> TestResult {
         let held = ObjectStorage::start(2).await?;
-        let dir = tempfile::TempDir::new()?;
-        let file = dir.path().join("dump");
-        std::fs::write(&file, "0123456789abcdefghij")?;
+        let file = "0123456789abcdefghij";
         let storage = s3_at(&held.endpoint)?;
-        let upload = || storage.put_file("f/dump", &file, 20, "text/plain");
+        let upload = || storage.put_stream("f/dump", "text/plain", parts_of(file, 8));
 
         held.refuse("POST f/dump?uploads=", 1, 403, "AccessDenied");
         assert!(upload()
@@ -1727,21 +1731,39 @@ mod tests {
         assert_eq!(held.unfinished_uploads(), 0);
         assert!(held.keys().is_empty());
 
+        // What writes the file fails, in its first part or in a later one: nothing of it is
+        // taken for the whole of it.
+        for written in ["", "01234567", file] {
+            let failing = parts_of(written, 8)
+                .chain(stream::iter([Err("it stopped".to_string())]))
+                .boxed();
+            let sent = storage.put_stream("f/dump", "text/plain", failing).await;
+            assert_eq!(sent, Err("it stopped".to_string()));
+        }
+        assert_eq!(held.unfinished_uploads(), 0);
+        // Stopped in the middle of an upload.
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(500),
+            storage.put_stream(
+                "f/dump",
+                "text/plain",
+                parts_of(file, 8).chain(stream::pending()).boxed(),
+            ),
+        );
+        assert!(stopped.await.is_err());
+        assert_eq!(held.unfinished_uploads(), 1);
+        storage.abandon_upload().await;
+        assert_eq!(held.unfinished_uploads(), 0);
+        assert!(held.keys().is_empty());
+
         // Azure keeps uncommitted blocks to itself, and drops them after a week.
         let azure = azure_at(&held.endpoint, "sas")?;
         held.refuse("PUT f/dump?blockid=", 1, 403, "AuthorizationFailure");
         assert!(azure
-            .put_file("f/dump", &file, 20, "text/plain")
+            .put_stream("f/dump", "text/plain", parts_of(file, 8))
             .await
             .is_err());
         assert!(held.keys().is_empty());
-
-        // A file that is not there, whole or in parts.
-        let gone = dir.path().join("gone");
-        for size in [8, 20] {
-            let sent = storage.put_file("f/dump", &gone, size, "text/plain").await;
-            assert!(sent.is_err_and(|err| err.contains("gone: No such file")));
-        }
         Ok(())
     }
 
@@ -1767,16 +1789,10 @@ mod tests {
     async fn a_storage_that_cannot_be_reached_or_stops_is_named() -> TestResult {
         let cut_off = s3_at(&cut_off_server(3).await?)?;
         let stopped = "Could not reach The S3-compatible storage: the storage stopped sending in the middle of an answer. Check the endpoint.";
-        let dir = tempfile::TempDir::new()?;
-        let file = dir.path().join("back");
         assert_eq!(cut_off.get_bytes("x", 9).await, Err(stopped.to_string()));
         assert_eq!(cut_off.list_prefix("x").await, Err(stopped.to_string()));
-        assert_eq!(
-            cut_off.get_to_file("x", &file).await,
-            Err(stopped.to_string())
-        );
-        let nowhere = cut_off.get_to_file("x", &dir.path().join("no/where")).await;
-        assert!(nowhere.is_err_and(|err| err.contains("no/where: No such file")));
+        let read: Result<Vec<Bytes>, String> = cut_off.get_stream("x").await?.try_collect().await;
+        assert_eq!(read, Err(stopped.to_string()));
 
         // Nothing listens there.
         let unreachable = azure_at("http://127.0.0.1:1", "sas")?;

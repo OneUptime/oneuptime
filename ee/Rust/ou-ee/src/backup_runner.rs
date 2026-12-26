@@ -2,9 +2,10 @@
 //! `ee/Server/Backup/BackupRunner.ts`):
 //!
 //! 1. Check the destination: the storage answers, and the backup's folder is free.
-//! 2. Back up PostgreSQL: pg_dump, through a file on this server, into the storage.
+//! 2. Back up PostgreSQL: pg_dump, straight into the storage. This server needs no room for it.
 //! 3. Back up ClickHouse: ClickHouse's own `BACKUP` to the storage ([`crate::backup_clickhouse`]).
-//! 4. Check the backup: its files are there, at their size; pg_restore reads the dump.
+//! 4. Check the backup: its files are there, at their size; pg_restore reads the dump, back from
+//!    the storage.
 //! 5. Delete old backups: the ones older than the retention, never the newest good one.
 //!
 //! then `manifest.json`, which makes it a backup a restore - or another installation - can find.
@@ -31,7 +32,7 @@ use crate::backup_recorder::{
 use crate::backup_store::{BackupFailure, UNKNOWN_OUTCOME_STATE_KEY};
 use crate::pg_governance::PgGovernanceStore;
 use crate::postgres_tools::{
-    dump_to_file, find_postgres_tool_sets, pick_postgres_tool_set, verify_dump,
+    find_postgres_tool_sets, list_archive, pick_postgres_tool_set, PostgresDump,
     PostgresToolEnvironment, PostgresToolSet,
 };
 use crate::restore_preview::ONEUPTIME_VERSION;
@@ -42,7 +43,8 @@ use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::fmt;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -121,30 +123,19 @@ pub(crate) async fn unless_cancelled<T>(
     }
 }
 
-/// A folder on this server a run keeps its files in, gone with it.
-pub(crate) struct StagingDir(PathBuf);
-
-impl StagingDir {
-    pub(crate) async fn new(run: Uuid) -> Result<Self, RunStop> {
-        Self::new_in(&std::env::temp_dir(), run).await
-    }
-
-    async fn new_in(base: &Path, run: Uuid) -> Result<Self, RunStop> {
-        let made = Self(base.join(format!("oneuptime-backup-stage-{run}")));
-        tokio::fs::create_dir_all(&made.0)
-            .await
-            .map_err(|err| RunStop::Failed(format!("{}: {err}", made.0.display())))?;
-        Ok(made)
-    }
-
-    pub(crate) fn dump(&self) -> PathBuf {
-        self.0.join(BACKUP_POSTGRES_FILE_NAME)
-    }
-}
-
-impl Drop for StagingDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+/// Removes the dumps earlier versions left in `folder`, the temporary one of this server: each
+/// was there, in a folder of its own, while a run used it, and one whose server stopped then is
+/// there still. A day later no run uses it any more.
+pub(crate) fn remove_left_over_dumps(folder: &Path) {
+    let a_day = Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let changed_at = entry.metadata().and_then(|found| found.modified()).ok();
+        let age = changed_at.and_then(|at| at.elapsed().ok());
+        if name.starts_with("oneuptime-backup-stage-") && age > Some(a_day) {
+            // What cannot be removed now is tried again with the next run.
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -263,25 +254,35 @@ impl<'a> BackupRunner<'a> {
         }
     }
 
-    /// `work`, which writes the file at `path`, its size reported as the step's progress.
-    async fn with_file_progress<T>(
+    /// `work` on a dump, how many bytes of it went by, which `work` counts in `so_far`, reported
+    /// as the step's progress.
+    pub(crate) async fn with_progress<T>(
         &self,
         recorder: &RunRecorder,
         step: StepKey,
-        path: &Path,
+        so_far: &AtomicU64,
         work: impl Future<Output = Result<T, String>>,
     ) -> Result<T, RunStop> {
+        let report = || async {
+            let done = StepProgress {
+                done_bytes: Some(so_far.load(Ordering::Relaxed)),
+                ..StepProgress::default()
+            };
+            recorder.progress(step, done).await;
+        };
         let mut work = std::pin::pin!(work);
         loop {
+            // The work goes on while its progress is written.
+            let report_later = async {
+                tokio::time::sleep(self.progress_interval).await;
+                report().await;
+            };
             tokio::select! {
-                outcome = &mut work => return outcome.map_err(RunStop::Failed),
-                () = tokio::time::sleep(self.progress_interval) => {
-                    let written = tokio::fs::metadata(path).await.map_or(0, |file| file.len());
-                    recorder.progress(step, StepProgress {
-                        done_bytes: Some(written),
-                        ..StepProgress::default()
-                    }).await;
+                outcome = &mut work => {
+                    report().await;
+                    return outcome.map_err(RunStop::Failed);
                 }
+                () = report_later => {}
             }
         }
     }
@@ -327,8 +328,10 @@ impl<'a> BackupRunner<'a> {
                 Ok(Ok(()))
             }
             Err(stop) => {
-                // The destination keeps whole backups only. Never a folder it found taken: that
-                // is not its to delete.
+                // The destination keeps whole backups only: neither the parts of an upload that
+                // was stopped, nor other files. Never those of a folder it found taken: that is
+                // not its to delete.
+                destination.storage.abandon_upload().await;
                 if is_folder_claimed {
                     let folder = destination.folder_key(&name);
                     if let Err(err) = destination.storage.delete_prefix(&folder).await {
@@ -389,10 +392,8 @@ impl<'a> BackupRunner<'a> {
 
         stop_if_cancelled(cancel)?;
 
-        let staging = StagingDir::new(run.id).await?;
-        let dump_file = staging.dump();
         let dump = if run.includes_postgres {
-            let dumped = self.dump_postgres(backup, &tools, &dump_file);
+            let dumped = self.dump_postgres(backup, &tools);
             // pg_dump, and an upload, stop at once.
             let dumped = unless_cancelled(cancel, dumped);
             let dumped = recorder.run_step(StepKey::BackUpPostgres, dumped);
@@ -426,16 +427,8 @@ impl<'a> BackupRunner<'a> {
         };
         stop_if_cancelled(cancel)?;
 
-        let local_dump = staging.dump();
-        let checked = verify(
-            backup,
-            &tools,
-            &local_dump,
-            dump.as_ref(),
-            clickhouse.is_some(),
-        );
+        let checked = verify(backup, &tools, dump.as_ref(), clickhouse.is_some());
         recorder.run_step(StepKey::VerifyBackup, checked).await?;
-        drop(staging);
 
         let (secret, _) = self.store.encryption_secrets();
         let manifest = BackupManifest {
@@ -493,7 +486,6 @@ impl<'a> BackupRunner<'a> {
         &self,
         backup: &Backup<'_>,
         tools: &PostgresTools,
-        dump: &Path,
     ) -> Result<(WrittenDump, Option<String>), RunStop> {
         let Backup {
             recorder,
@@ -503,43 +495,27 @@ impl<'a> BackupRunner<'a> {
         } = *backup;
         let step = StepKey::BackUpPostgres;
         let contents = self.postgres.contents(self.postgres.live()).await?;
-        recorder
-            .progress(
-                step,
-                StepProgress {
-                    done_bytes: Some(0),
-                    total_bytes: u64::try_from(tools.info.size_in_bytes).ok(),
-                    ..StepProgress::default()
-                },
-            )
-            .await;
-        // Through a file on this server, never through its memory.
-        let (size, sha256) = self
-            .with_file_progress(
-                recorder,
-                step,
-                dump,
-                dump_to_file(&tools.set.pg_dump, dump, &tools.environment),
-            )
-            .await?;
-        destination
-            .storage
-            .put_file(
-                &destination.postgres_key(name),
-                dump,
-                size,
-                "application/octet-stream",
-            )
-            .await?;
-        recorder
-            .progress(
-                step,
-                StepProgress {
-                    done_bytes: Some(size),
-                    ..StepProgress::default()
-                },
-            )
-            .await;
+        // The dump is smaller than the database, by how much is known once it is written.
+        let expected = u64::try_from(tools.info.size_in_bytes).unwrap_or_default();
+        let total = StepProgress {
+            done_bytes: Some(0),
+            total_bytes: Some(expected),
+            ..StepProgress::default()
+        };
+        recorder.progress(step, total).await;
+        let written = AtomicU64::new(0);
+        let dumped = async {
+            let mut dump = PostgresDump::start(&tools.set.pg_dump, &tools.environment, &written)?;
+            let storage = &destination.storage;
+            let parts = dump.parts(storage.part_size(expected));
+            let key = destination.postgres_key(name);
+            storage
+                .put_stream(&key, "application/octet-stream", parts)
+                .await?;
+            Ok::<_, String>(dump.sha256())
+        };
+        let sha256 = self.with_progress(recorder, step, &written, dumped).await?;
+        let size = written.into_inner();
         recorder
             .update(fields(json!({ "postgresSizeInBytes": size })))
             .await;
@@ -722,11 +698,10 @@ impl<'a> BackupRunner<'a> {
     }
 }
 
-/// The files are at the destination, at their size, and pg_restore reads the dump.
+/// The files are at the destination, at their size, and pg_restore reads the dump there.
 async fn verify(
     backup: &Backup<'_>,
     tools: &PostgresTools,
-    local_dump: &Path,
     dump: Option<&WrittenDump>,
     has_clickhouse: bool,
 ) -> Result<((), Option<String>), RunStop> {
@@ -734,11 +709,8 @@ async fn verify(
         destination, name, ..
     } = *backup;
     if let Some(dump) = dump {
-        let stored = destination
-            .storage
-            .object_size(&destination.postgres_key(name))
-            .await?;
-        match stored {
+        let key = destination.postgres_key(name);
+        match destination.storage.object_size(&key).await? {
             Some(size) if size == dump.size => {}
             Some(size) => {
                 return Err(RunStop::Failed(format!(
@@ -753,7 +725,8 @@ async fn verify(
                 ))
             }
         }
-        verify_dump(&tools.set.pg_restore, local_dump, &tools.environment).await?;
+        let stored = destination.storage.get_stream(&key).await?;
+        list_archive(&tools.set.pg_restore, stored, &tools.environment).await?;
     }
     if has_clickhouse {
         let metadata = destination
@@ -844,29 +817,35 @@ pub fn select_expired_backups(
 mod tests {
     use super::*;
     use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
+    #[test]
+    fn a_dump_an_earlier_version_left_on_this_server_is_removed() -> std::io::Result<()> {
+        let folder = tempfile::TempDir::new()?;
+        let now = SystemTime::now();
+        let two_days_ago = now - Duration::from_secs(2 * 24 * 60 * 60);
+        let make = |name: &str, at: SystemTime| -> std::io::Result<PathBuf> {
+            let made = folder.path().join(name);
+            std::fs::create_dir(&made)?;
+            std::fs::write(made.join("postgres.dump"), "PGDMP")?;
+            std::fs::File::open(&made)?.set_modified(at)?;
+            Ok(made)
+        };
+        let left = make("oneuptime-backup-stage-1", two_days_ago)?;
+        // One a server of an earlier version may be writing still, and one of something else.
+        let in_use = make("oneuptime-backup-stage-2", now)?;
+        let other = make("other-stage-3", two_days_ago)?;
+        remove_left_over_dumps(folder.path());
+        assert!(!left.exists());
+        assert!(in_use.exists() && other.exists());
+        // Without a temporary folder there is nothing to remove.
+        remove_left_over_dumps(&left);
+        Ok(())
+    }
 
     #[tokio::test]
-    async fn a_run_without_room_for_its_files_says_where_and_the_runner_prints_nothing_secret(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let file = tempfile::NamedTempFile::new()?;
-        let refused = StagingDir::new_in(file.path(), Uuid::nil()).await;
-        assert!(
-            matches!(&refused, Err(RunStop::Failed(why)) if why.contains("Not a directory")),
-            "{:?}",
-            refused.err()
-        );
-        // Where there is room, the folder is made, and goes with the run.
-        let room = tempfile::TempDir::new()?;
-        let folder = room
-            .path()
-            .join(format!("oneuptime-backup-stage-{}", Uuid::nil()));
-        let made = StagingDir::new_in(room.path(), Uuid::nil()).await;
-        let dump = made.as_ref().map(StagingDir::dump).ok();
-        assert_eq!(dump, Some(folder.join("postgres.dump")));
-        assert!(folder.is_dir());
-        drop(made);
-        assert!(!folder.exists());
-
+    async fn the_runner_prints_nothing_secret() -> Result<(), Box<dyn std::error::Error>> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().port(1));
         let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
