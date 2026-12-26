@@ -321,17 +321,17 @@ async fn whether_two_people_approve_a_riskier_change_is_read_before_each() -> Te
 
     // Turned on while the fix is under way, and then not readable.
     round.ask_two_people(true).await?;
-    for waiting in 1..=2 {
+    for _ in 0..2 {
         let told = round.change(&toolkit, SET_IMAGE_BACK, None).await;
         assert!(
             !told.success
                 && told
                     .text
-                    .contains("requires two approvals for riskier fixes"),
+                    .contains("this project asks two people to approve one"),
             "{told:?}"
         );
-        // Two people are asked to approve it.
-        assert_eq!(toolkit.commands_needing_approval().await.len(), waiting);
+        // It is left to people, once.
+        assert_eq!(toolkit.commands_needing_approval().await.len(), 1);
         sqlx::query(
             r#"ALTER TABLE "Project" DROP COLUMN IF EXISTS "requireTwoApprovalsForRiskierFixes""#,
         )
