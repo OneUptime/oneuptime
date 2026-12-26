@@ -14,9 +14,9 @@ use ou_ai::code_fix::pull_request_sync::PullRequestSync;
 use ou_ai::governance::MAX_AI_RUN_TIME_LIMIT_IN_MINUTES;
 use ou_ai::llm_connections::chat_import::ChatSpanImporter;
 use ou_ai::llm_connections::read::LLM_CONNECTION_PULL_DUE_JOB;
-use ou_ai::run_queue::begin_elsewhere;
+use ou_ai::run_queue::{begin_elsewhere, move_up};
 use ou_ai::security_case_runs::SecurityCaseRun;
-use ou_ai::{execute_queued_ai_run, ProjectLlm};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedAiRun};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
@@ -30,7 +30,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -588,10 +588,10 @@ impl LiveAiInvestigationConsumer {
     /// up, so its last steps go on beside this (its report is posted, the rules that waited for it
     /// are asked), for as long as the shutdown waits for the jobs that run. Nor does it for one
     /// that is not handed back.
-    async fn handed_back_on_shutdown(&self, run: &ClaimedRun) {
+    async fn handed_back_on_shutdown(&self, run: &QueuedAiRun) {
         let mut shutdown_begun = self.shutdown_begun.clone();
         let _ = shutdown_begun.wait_for(|has_begun| *has_begun).await;
-        match hand_back_ai_run(&self.pool, run.id, run.attempt, &run.run_type).await {
+        match hand_back_ai_run(&self.pool, run.id, run.claims, &run.run_type).await {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
@@ -602,33 +602,12 @@ impl LiveAiInvestigationConsumer {
     }
 
     /// Hands back a run of which nothing is at work here.
-    async fn hand_back_idle(&self, run: &ClaimedRun) -> Result<(), HandlerError> {
-        if hand_back_ai_run(&self.pool, run.id, run.attempt, &run.run_type).await? {
-            self.begin_elsewhere(run).await;
+    async fn hand_back_idle(&self, run: &QueuedAiRun) -> Result<(), HandlerError> {
+        if hand_back_ai_run(&self.pool, run.id, run.claims, &run.run_type).await? {
+            begin_elsewhere(&self.pool, run).await;
         }
         Ok(())
     }
-
-    /// Lets another server take up a run that was handed back.
-    async fn begin_elsewhere(&self, run: &ClaimedRun) {
-        begin_elsewhere(
-            &self.pool,
-            run.id,
-            run.project_id,
-            &run.run_type,
-            run.attempt,
-        )
-        .await;
-    }
-}
-
-/// A run this server claimed.
-struct ClaimedRun {
-    id: Uuid,
-    project_id: Uuid,
-    run_type: String,
-    /// Which claim of it this is.
-    attempt: i32,
 }
 
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
@@ -715,7 +694,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
         }
 
         if let Some(rid) = run_id {
-            let Some(queued) = ou_ai::QueuedAiRun::load(&self.pool, rid)
+            let Some(mut run) = QueuedAiRun::load(&self.pool, rid)
                 .await
                 .map_err(|e| HandlerError::Failed(e.to_string()))?
             else {
@@ -725,10 +704,10 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             if has_active_ai_subject_lane_run(
                 &self.pool,
                 rid,
-                queued.incident_id,
-                queued.alert_id,
-                queued.security_case_id,
-                queued.insight_id,
+                run.incident_id,
+                run.alert_id,
+                run.security_case_id,
+                run.insight_id,
             )
             .await?
             {
@@ -742,12 +721,12 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             // The claim gates (#14466): a product switched off on the server, the lane's cap on
             // runs at once, the lane's daily budget and the project's own daily AI limit. A run
             // that must wait stays Queued; the poller sends it again, and expires what never
-            // fits.
+            // fits. One that waited for a free worker starts, however long that took.
             match ou_ai::queued_run_must_wait(
                 &self.pool,
                 self.server_products.as_ref(),
                 self.services.runs.project_llm.as_ref(),
-                &queued,
+                &run,
             )
             .await
             {
@@ -764,7 +743,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
 
             // Atomic conditional claim: Queued -> Running.
             let now = Utc::now();
-            let claimed = sqlx::query(
+            let claims: Option<i32> = sqlx::query_scalar(
                 r#"UPDATE "AIRun"
                    SET "status" = 'Running',
                        "startedAt" = $2,
@@ -774,7 +753,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                    WHERE "_id" = $1
                      AND "status" = 'Queued'
                      AND "deletedAt" IS NULL
-                   RETURNING "attemptCount", "runType", "projectId""#,
+                   RETURNING "attemptCount""#,
             )
             .bind(rid)
             .bind(now)
@@ -782,16 +761,10 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             .await
             .map_err(|e| HandlerError::Failed(e.to_string()))?;
 
-            let Some(claimed) = claimed else {
+            let Some(claims) = claims else {
                 return Ok(());
             };
-            let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
-            let run = ClaimedRun {
-                id: rid,
-                project_id: claimed.try_get("projectId").map_err(failed)?,
-                run_type: claimed.try_get("runType").map_err(failed)?,
-                attempt: claimed.try_get("attemptCount").map_err(failed)?,
-            };
+            run.claims = claims;
 
             if *self.shutdown_begun.borrow() {
                 return self.hand_back_idle(&run).await;
@@ -819,8 +792,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             }
 
             let work = async {
-                if let Some(run) = SecurityCaseRun::of(&queued) {
-                    return run_security_case(&self.services, run).await;
+                if let Some(case) = SecurityCaseRun::of(&run) {
+                    return run_security_case(&self.services, case).await;
                 }
                 let executed =
                     execute_queued_ai_run(&self.services.runs, Some(rid), None, project_id_hint);
@@ -831,8 +804,10 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             tokio::select! {
                 () = work => {}
                 // The attempt is dropped before this goes on: it writes nothing more.
-                () = self.handed_back_on_shutdown(&run) => self.begin_elsewhere(&run).await,
+                () = self.handed_back_on_shutdown(&run) => begin_elsewhere(&self.pool, &run).await,
             }
+            // The runs of its project that wait for a worker are that much nearer to their turn.
+            move_up(&self.pool, Some(run.project_id)).await;
         }
         Ok(())
     }

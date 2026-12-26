@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use ou_ai::run_queue::send_to_workers;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
     settle_stale_runs, AIAgentRunLimits, AIRunLane, AIRunStopReason, AIRunTimeLimitSource,
-    AiRunLimitsSource, LLMToolCall, QueuedRunServices, StopReason,
+    AiRunLimitsSource, LLMToolCall, QueuedAiRun, QueuedRunServices, StopReason,
     AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_cache::LocalCacheBackend;
@@ -381,6 +382,38 @@ async fn an_investigation_of_thirty_minutes_posts_its_report() -> TestResult {
         report.contains(FOUND) && !report.contains("time limit"),
         "{report}"
     );
+    Ok(())
+}
+
+/// The runs of a project take turns (#18700): once one is over, those behind it move up.
+#[tokio::test]
+async fn the_next_run_of_the_project_is_first_in_turn_once_one_is_over() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let model = Model::new(Some(MINUTE), false);
+    let queued = Queued::new(pool, &model, AIAgentRunLimits::default()).await?;
+    let next: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId")
+           SELECT 1, "projectId", "runType", status, gen_random_uuid() FROM "AIRun"
+            WHERE "_id" = $1 RETURNING "_id""#,
+    )
+    .bind(queued.run)
+    .fetch_one(&queued.pool)
+    .await?;
+    let waiting = QueuedAiRun::load(&queued.pool, next).await?;
+    send_to_workers(&queued.pool, &waiting.ok_or("the next run")?).await?;
+    let priority = || {
+        sqlx::query_scalar::<_, i32>(
+            r#"SELECT priority FROM "ou_jobs" WHERE payload->>'runId' = $1"#,
+        )
+        .bind(next.to_string())
+        .fetch_one(&queued.pool)
+    };
+    assert_eq!(priority().await?, -1);
+
+    assert!(queued.work().await?);
+
+    assert_eq!(priority().await?, 0);
     Ok(())
 }
 
