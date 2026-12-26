@@ -4,16 +4,21 @@
 //! on-call policy never runs and its feed says which rule skipped it; without the setting it runs
 //! exactly once.
 
+use super::cut_creates_pg::service_on;
+use super::failed_starts_pg::looking_away_first;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
 use ou_testkit::TestPgDatabase;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
@@ -160,14 +165,17 @@ impl Grouped {
 
     /// Creates an alert with its own on-call policy, as the Dashboard and the API do.
     async fn alert(&self) -> TestResult<Uuid> {
+        self.alert_through(&self.service).await
+    }
+
+    async fn alert_through(&self, service: &PgService) -> TestResult<Uuid> {
         let data = json!({
             "projectId": self.project,
             "title": "Checkout is slow",
             "alertSeverityId": self.severity,
             "onCallDutyPolicies": [{ "_id": self.alert_policy }],
         });
-        let created = self
-            .service
+        let created = service
             .create(
                 find_table("Alert").ok_or("no table")?,
                 data.as_object().cloned().unwrap_or_default(),
@@ -265,6 +273,17 @@ pub(super) async fn worker(
     queue: Arc<PgQueueBackend>,
     run_starter: RunStarterRelay,
 ) -> TestResult<WorkerRuntime> {
+    worker_with(pool, service, queue, run_starter, |deps| deps).await
+}
+
+/// [`worker`], whose jobs are given what `adjust` makes of what the others have.
+pub(super) async fn worker_with(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    queue: Arc<PgQueueBackend>,
+    run_starter: RunStarterRelay,
+    adjust: impl FnOnce(ExecutorDeps) -> ExecutorDeps,
+) -> TestResult<WorkerRuntime> {
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let worker = WorkerRuntime::new(
@@ -282,6 +301,12 @@ pub(super) async fn worker(
         .boot(true, true, &NoopBootMigrationHooks, &[])
         .await
         .map_err(|err| err.to_string())?;
+    let run_feed = OnCallRunFeedRelay::default();
+    run_feed.fill(Arc::new(PagingFeed::new(
+        pool.clone(),
+        Arc::clone(service),
+        DashboardUrl::default(),
+    )));
     let deps = ExecutorDeps::new(pool.clone(), Arc::clone(service), cache)
         .with_env(env)
         .with_on_call_policy_starter(Arc::new(
@@ -289,11 +314,11 @@ pub(super) async fn worker(
                 pool.clone(),
                 Arc::clone(service),
                 RecordFeeds::default(),
-                OnCallRunFeedRelay::default(),
+                run_feed,
             )
             .with_run_starter(run_starter),
         ));
-    register_queue_consumers(&worker, &deps);
+    register_queue_consumers(&worker, &adjust(deps));
     Ok(worker)
 }
 
@@ -340,6 +365,37 @@ fn an_alert_grouped_without_the_setting_pages_once_for_itself() -> TestResult {
         grouped.queue_unfinished(alert).await?;
         assert_eq!(grouped.follow_up().await?, ["RecordCreatedFollowUp"]);
 
+        let (of_alert, of_episode) = grouped.paged(alert).await?;
+        assert_eq!(of_alert, [grouped.alert_policy]);
+        assert_eq!(of_episode, [grouped.episode_policy]);
+        assert_eq!(grouped.skipped(alert).await?, Vec::<String>::new());
+        Ok(())
+    })
+}
+
+/// The rules could not be read when it was created, so its own policy ran: grouped a moment later,
+/// its feed does not say that nobody was paged for it.
+#[test]
+fn an_alert_that_paged_before_its_rule_was_read_is_not_said_to_be_quiet() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(grouped) = Grouped::new(true).await? else {
+            return Ok(());
+        };
+        sqlx::raw_sql(r#"CREATE SCHEMA away; CREATE TABLE away."AlertGroupingRule" ()"#)
+            .execute(&grouped.pool)
+            .await?;
+        let failing = service_on(&looking_away_first(&grouped.pool))?;
+        let alert = grouped.alert_through(&failing).await?;
+        let (of_alert, _) = grouped.paged(alert).await?;
+        assert_eq!(of_alert, [grouped.alert_policy]);
+
+        sqlx::raw_sql(
+            r#"DROP TABLE away."AlertGroupingRule";
+               UPDATE "ou_jobs" SET "available_at" = NOW()"#,
+        )
+        .execute(&grouped.pool)
+        .await?;
+        assert_eq!(grouped.follow_up().await?, GROUPED_JOBS);
         let (of_alert, of_episode) = grouped.paged(alert).await?;
         assert_eq!(of_alert, [grouped.alert_policy]);
         assert_eq!(of_episode, [grouped.episode_policy]);

@@ -6,10 +6,12 @@ use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use crate::rules::RuleRecordKind;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::feed::INDIGO_500;
+use ou_model_hooks::feed::{has_feed_item, INDIGO_500};
 use ou_model_hooks::resource_rules::{executed_line, label_names, owner_outcome, OwnersAdded};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+const OWNER_RULE_EXECUTED: &str = "OwnerRuleExecuted";
 
 /// Where a kind's feed is.
 pub(crate) const fn feed_of(kind: RuleRecordKind) -> FeedRecordKind {
@@ -39,9 +41,11 @@ pub(crate) const fn changed_in_words(
 /// What has a record's rules run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum RuleOccasion {
-    /// It was created, or somebody runs a rule by hand.
+    /// Somebody runs a rule by hand.
     #[default]
     Asked,
+    /// It was created. They run once more should the create go on after a step of it failed.
+    Created,
     /// It changed: what about it ([`changed_in_words`]).
     Changed(&'static str),
 }
@@ -102,7 +106,7 @@ impl RulesThatRan {
             RuleOccasion::Changed(what) => {
                 format!("\n\nThe {noun} now matches {them}: {what}.")
             }
-            RuleOccasion::Asked => String::new(),
+            RuleOccasion::Asked | RuleOccasion::Created => String::new(),
         };
         FeedMarkdown::template(
             &["", &format!("{why}\n\n"), ""],
@@ -219,12 +223,23 @@ pub(crate) async fn tell_owners_added(
     if owners.is_empty() {
         return;
     }
+    if owners.added() == 0 && ran.occasion == RuleOccasion::Created {
+        // A create that goes on finds again whom the rules could not add, which it has said.
+        let feed = feed_of(ran.kind).feed();
+        let record_id = ran.record_id.to_string();
+        let is_said = has_feed_item(service, feed, &record_id, OWNER_RULE_EXECUTED, None, |_| {
+            true
+        });
+        if matches!(is_said.await, Ok(true)) {
+            return;
+        }
+    }
     let (_, noun) = ran.words();
     let project_id = ran.project_id.to_string();
     let notes = notes_on_owners(ran, sources);
     let did = owner_outcome(service, &project_id, noun, owners, &notes).await;
     let entry = did.map(|did| ran.entry("🛡️", "Owner Rule", &did));
-    ran.write(service, "OwnerRuleExecuted", entry).await;
+    ran.write(service, OWNER_RULE_EXECUTED, entry).await;
 }
 
 fn policies_entry(ran: &RulesThatRan, attached: &[String], observers: &[String]) -> MarkdownText {

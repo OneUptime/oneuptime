@@ -155,9 +155,14 @@ impl Storm {
         .await
     }
 
-    /// Runs every follow-up job that is due, each to a good end, and then the job that starts
-    /// the runs nobody has started.
+    /// Runs every follow-up job, also one that waits a moment to try again what failed, each to
+    /// a good end, and then the job that starts the runs nobody has started.
     async fn run_jobs(&self) -> TestResult {
+        run_sql(
+            &self.w,
+            r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#,
+        )
+        .await?;
         while let Some(outcome) = self
             .worker
             .process_next_job(QueueName::RecordCreatedFollowUp)

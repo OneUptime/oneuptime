@@ -142,7 +142,8 @@ pub(super) async fn write_link_entries(
 }
 
 /// Whether an alert's feed says that it was linked to the incident, the last thing that is done
-/// about a link ([`write_link_entries`]).
+/// about a link ([`write_link_entries`]). The entry may name it otherwise than one would now: an
+/// incident is private until its project's privacy rules are read.
 async fn has_link_entry(
     service: &PgService,
     feeds: &RecordFeeds,
@@ -150,12 +151,11 @@ async fn has_link_entry(
     incident_id: &str,
     alert_id: &str,
 ) -> Result<bool, DbError> {
-    let incident = WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id);
     let alert = WorkspaceRecord::new(project_id, WorkspaceEventType::Alert, alert_id);
-    let named = LinkedRecord::read(service, feeds, &incident).await;
-    let told = incident_link_changed(true, &named.mention("incident"));
+    // It links to the incident's page.
+    let is_of_it = |said: &str| said.contains(incident_id);
     feeds
-        .has_entry(service, &alert, "LinkedToIncident", |said| said == told)
+        .has_entry(service, &alert, "LinkedToIncident", is_of_it)
         .await
 }
 
@@ -165,7 +165,8 @@ async fn has_link_entry(
 /// did (`declared_by`: its name, and its id when the incident names it). Written before the
 /// incident's "Incident Created" entry, so it is the first line of its feed; its post waits for
 /// the Created card and says nothing new where the card shows its alerts and rule. Nothing is
-/// written when none of the alerts can be found.
+/// written when none of the alerts can be found, or when it is written already: a create that
+/// failed here, or whose server stopped, does this again.
 pub(crate) async fn write_declared_from_alerts(
     service: &PgService,
     feeds: &RecordFeeds,
@@ -174,33 +175,30 @@ pub(crate) async fn write_declared_from_alerts(
     (user_id, props): (Option<&str>, &InteractionProps),
     declared_by: (Option<&str>, Option<&str>),
     feed_starts_at: Option<DateTime<Utc>>,
-) {
-    // Written once: the create may go on after its server stopped.
+) -> Result<(), DbError> {
     let is_written = feeds.has_entry(service, incident, "AlertLinked", |said| {
         said.contains("Declared from ")
     });
-    if matches!(is_written.await, Ok(true)) {
-        return;
+    if is_written.await? {
+        return Ok(());
     }
     let mut mentions = Vec::new();
     let mut found = Vec::new();
     for alert_id in alert_ids {
         let alert = WorkspaceRecord::new(&incident.project_id, WorkspaceEventType::Alert, alert_id);
-        let exists = match (table("Alert"), Uuid::parse_str(alert_id)) {
-            (Ok(alert_table), Ok(id)) => service
+        let exists = match Uuid::parse_str(alert_id) {
+            Ok(id) => service
                 .find_one_by_id(
-                    alert_table,
+                    table("Alert")?,
                     id,
                     Some(&columns(&["projectId"])),
                     &InteractionProps::root(),
                 )
-                .await
-                .ok()
-                .flatten()
+                .await?
                 .is_some_and(|row| {
                     id_of(&row, "projectId").eq_ignore_ascii_case(&incident.project_id)
                 }),
-            _ => false,
+            Err(_) => false,
         };
         if exists {
             mentions.push(
@@ -212,7 +210,7 @@ pub(crate) async fn write_declared_from_alerts(
         }
     }
     if mentions.is_empty() {
-        return;
+        return Ok(());
     }
     let (rule_name, rule_id) = declared_by;
     let rule_name = rule_name.map(str::trim).filter(|name| !name.is_empty());
@@ -240,7 +238,10 @@ pub(crate) async fn write_declared_from_alerts(
         }
         entry = entry.shown_on_card_as(facts);
     }
-    feeds.write(service, incident, entry).await;
+    feeds
+        .write_checked(service, incident, entry)
+        .await
+        .map(drop)
 }
 
 #[derive(Debug)]
