@@ -1275,69 +1275,9 @@ pub fn country_name_in_english(country: Option<&str>) -> String {
     let Some(code) = country.filter(|s| !s.is_empty()) else {
         return "the European Economic Area".to_string();
     };
-    let upper = code.to_uppercase();
-    let name = match upper.as_str() {
-        "AE" => "United Arab Emirates",
-        "AR" => "Argentina",
-        "AT" => "Austria",
-        "AU" => "Australia",
-        "BE" => "Belgium",
-        "BG" => "Bulgaria",
-        "BH" => "Bahrain",
-        "BR" => "Brazil",
-        "CA" => "Canada",
-        "CH" => "Switzerland",
-        "CL" => "Chile",
-        "CN" => "China",
-        "CO" => "Colombia",
-        "CY" => "Cyprus",
-        "CZ" => "Czechia",
-        "DE" => "Germany",
-        "DK" => "Denmark",
-        "EE" => "Estonia",
-        "ES" => "Spain",
-        "FI" => "Finland",
-        "FR" => "France",
-        "GB" => "United Kingdom",
-        "GR" => "Greece",
-        "HK" => "Hong Kong SAR China",
-        "HR" => "Croatia",
-        "HU" => "Hungary",
-        "ID" => "Indonesia",
-        "IE" => "Ireland",
-        "IL" => "Israel",
-        "IN" => "India",
-        "IS" => "Iceland",
-        "IT" => "Italy",
-        "JP" => "Japan",
-        "KR" => "South Korea",
-        "LI" => "Liechtenstein",
-        "LT" => "Lithuania",
-        "LU" => "Luxembourg",
-        "LV" => "Latvia",
-        "MT" => "Malta",
-        "MX" => "Mexico",
-        "MY" => "Malaysia",
-        "NL" => "Netherlands",
-        "NO" => "Norway",
-        "NZ" => "New Zealand",
-        "PH" => "Philippines",
-        "PL" => "Poland",
-        "PT" => "Portugal",
-        "QA" => "Qatar",
-        "RO" => "Romania",
-        "SA" => "Saudi Arabia",
-        "SE" => "Sweden",
-        "SG" => "Singapore",
-        "SI" => "Slovenia",
-        "SK" => "Slovakia",
-        "TH" => "Thailand",
-        "TW" => "Taiwan",
-        "US" => "United States",
-        "ZA" => "South Africa",
-        _ => return code.to_string(),
-    };
-    name.to_string()
+    ou_i18n::countries::country_name_in_english(&code.to_uppercase())
+        .unwrap_or(code)
+        .to_string()
 }
 
 /// `describeRecordTransfer`: a transfer as one English line (`"Germany to United States (us-east-1)"`).
