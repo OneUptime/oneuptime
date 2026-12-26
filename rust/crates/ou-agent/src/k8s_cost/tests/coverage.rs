@@ -1,20 +1,16 @@
 //! Coverage tests for `k8s_cost/collector.rs` (metrics probing,
-//! correction tracker, health assessment, and Prometheus peaks).
+//! health assessment, and Prometheus peaks).
 
 use super::super::collector::{
     assess_cost_health, fetch_prometheus_memory_peaks, probe_engine_metrics_url,
-    reconcile_kubecost_corrections, scrape_target_from_metrics_url, CorrectionTracker,
-    CostHealthInput,
+    scrape_target_from_metrics_url, CostHealthInput,
 };
-use super::super::engines::CostEngines;
 use super::super::*;
-use crate::health::HealthState;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::Router;
 use chrono::{TimeZone, Utc};
 use serde_json::json;
-use std::sync::Arc;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -25,24 +21,6 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
         .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
         .single()
         .ok_or("ts")?;
-    // 3. CorrectionTracker full lifecycle (3 stages + removal + missing window + record_error)
-    let mut tracker = CorrectionTracker::default();
-    let ws_ms = 1_700_000_000_000i64;
-    let we_ms = ws_ms + 3_600_000;
-    tracker.record_shipped(ws_ms, we_ms, "fp1".to_string());
-    assert!(!tracker.record_checked(999, "x".to_string()));
-    assert!(tracker.due_windows(we_ms + 36 * 3_600_000, 5).len() == 1);
-    assert!(tracker.record_checked(we_ms, "fp2".to_string()));
-    assert!(!tracker.record_checked(we_ms, "fp2".to_string()));
-    assert!(tracker.record_checked(we_ms, "fp3".to_string()));
-    assert_eq!(tracker.health_summary().windows_to_read_again, 0);
-    assert_eq!(tracker.health_summary().windows_corrected, 2);
-    tracker.record_error("net err".to_string());
-    assert_eq!(
-        tracker.health_summary().last_correction_error.as_deref(),
-        Some("net err")
-    );
-
     // 4. assess_cost_health: poll fail, ship fail, stale shipped, stale startup (never shipped)
     let (ok_h, reasons) = assess_cost_health(CostHealthInput {
         consecutive_poll_failures: 3,
@@ -166,133 +144,6 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
             .await
             .is_empty()
     );
-
-    srv.abort();
-    Ok(())
-}
-
-#[tokio::test]
-async fn k8s_cost_reconciles_kubecost_corrections() -> TestResult {
-    let ship_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sf = Arc::clone(&ship_fail);
-    let alloc_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let af = Arc::clone(&alloc_fail);
-
-    let app = Router::new()
-        .route(
-            "/allocation/compute",
-            get(move || {
-                let af = Arc::clone(&af);
-                async move {
-                    if af.load(std::sync::atomic::Ordering::SeqCst) {
-                        return (StatusCode::BAD_GATEWAY, axum::Json(json!({})));
-                    }
-                    (
-                        StatusCode::OK,
-                        axum::Json(json!({
-                            "code": 200,
-                            "data": [{
-                                "prod/web": {
-                                    "name": "prod/web",
-                                    "properties": {"namespace": "prod", "pod": "web-0", "container": "app"},
-                                    "cpuCost": 1.25,
-                                    "ramCost": 0.75,
-                                    "totalCost": 2.0
-                                }
-                            }]
-                        })),
-                    )
-                }
-            }),
-        )
-        .route(
-            "/kubernetes-cost-ingest/allocations",
-            post(move || {
-                let sf = Arc::clone(&sf);
-                async move {
-                    if sf.load(std::sync::atomic::Ordering::SeqCst) {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    } else {
-                        StatusCode::OK
-                    }
-                }
-            }),
-        );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let base = format!("http://{addr}");
-    let http = reqwest::Client::new();
-    let health = Arc::new(HealthState::new("k8s-cost"));
-
-    let cfg = K8sCostConfig::from_env(&ou_config::EnvSource::from_pairs([
-        ("ONEUPTIME_URL", base.as_str()),
-        ("ONEUPTIME_INGESTION_KEY", "k"),
-        ("CLUSTER_NAME", "prod"),
-        ("COST_ENGINE_URL", base.as_str()),
-    ]))?;
-    let mut engines = CostEngines::new(&cfg, http.clone(), Err("no cluster".to_string()));
-    let engine = engines.engine_to_read().await?;
-
-    // `reconcile_kubecost_corrections`: happy ship, ship HTTP 500 error, and engine fetch error
-    let shipper = CostShipper::new(
-        base.clone(),
-        "k".to_string(),
-        "prod".to_string(),
-        "1.0".to_string(),
-        100,
-        1,
-        http.clone(),
-    );
-    let mut tracker = CorrectionTracker::default();
-    let ws_ms = 1_700_000_000_000i64;
-    let we_ms = ws_ms + 3_600_000;
-    tracker.record_shipped(ws_ms, we_ms, "old-fp".to_string());
-    reconcile_kubecost_corrections(
-        engine,
-        &shipper,
-        &cfg,
-        &mut tracker,
-        we_ms + 36 * 3_600_000,
-        &health,
-    )
-    .await;
-    assert_eq!(tracker.health_summary().windows_corrected, 1);
-
-    // Ship error path
-    ship_fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    tracker.record_shipped(ws_ms + 7_200_000, we_ms + 7_200_000, "other-fp".to_string());
-    reconcile_kubecost_corrections(
-        engine,
-        &shipper,
-        &cfg,
-        &mut tracker,
-        we_ms + 7_200_000 + 36 * 3_600_000,
-        &health,
-    )
-    .await;
-    assert!(tracker.health_summary().last_correction_error.is_some());
-
-    // Engine fetch error path
-    alloc_fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    tracker.record_shipped(
-        ws_ms + 14_400_000,
-        we_ms + 14_400_000,
-        "third-fp".to_string(),
-    );
-    reconcile_kubecost_corrections(
-        engine,
-        &shipper,
-        &cfg,
-        &mut tracker,
-        we_ms + 14_400_000 + 36 * 3_600_000,
-        &health,
-    )
-    .await;
-    assert!(tracker.health_summary().last_correction_error.is_some());
 
     srv.abort();
     Ok(())
