@@ -20,8 +20,6 @@
 //! - What a failed request says names the server it was sent to, not the
 //!   whole URL as Node's does: a URL can hold a secret, in a spelling that
 //!   nobody looks for in a log.
-//! - A body for `multipart/form-data` is sent as JSON; Node's axios writes
-//!   a multipart form.
 //! - OneUptime's own types in an answer (`{"_type": "DateTime", ...}` and
 //!   the like) are kept as sent; Node turns them into its objects, a date
 //!   into its ISO text.
@@ -41,7 +39,7 @@ use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    header_texts, BoundedResponse, PinnedRequest, PinnedRequestError, RetryConfig,
+    header_texts, multipart_form, BoundedResponse, PinnedRequest, PinnedRequestError, RetryConfig,
     StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
 };
 use ou_runtime::job_places::WaitsOutside;
@@ -60,6 +58,7 @@ use crate::webhook_target::WebhookTarget;
 const DEFAULT_ACCEPT: &str = "application/json";
 const DEFAULT_CONTENT_TYPE: &str = "application/json;charset=UTF-8";
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data";
 /// What Node's axios calls itself when a step names no User-Agent.
 const DEFAULT_USER_AGENT: &str = "axios/1.20.0";
 
@@ -371,9 +370,9 @@ fn build_message(
     body: Option<&JsValue>,
     step_headers: &[(String, String)],
 ) -> Result<(HeaderMap, Option<Bytes>), String> {
-    let merged = merge_headers(step_headers);
+    let mut merged = merge_headers(step_headers);
     let body = match body {
-        Some(body) => Some(encode_body(url, body, step_headers, &merged)?),
+        Some(body) => Some(encode_body(url, body, step_headers, &mut merged)?),
         None => None,
     };
     let headers = header_map(&merged)?;
@@ -393,14 +392,7 @@ fn merge_headers(step_headers: &[(String, String)]) -> Vec<(String, String)> {
         if name.is_empty() {
             continue;
         }
-        let value = clean_header_value(value);
-        match merged
-            .iter_mut()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-        {
-            Some(known) => known.1 = value,
-            None => merged.push((name.to_string(), value)),
-        }
+        set_header(&mut merged, name, clean_header_value(value));
     }
     if !merged
         .iter()
@@ -409,6 +401,17 @@ fn merge_headers(step_headers: &[(String, String)]) -> Vec<(String, String)> {
         merged.push(("User-Agent".to_string(), DEFAULT_USER_AGENT.to_string()));
     }
     merged
+}
+
+/// Gives a header its value, in place of the one it has, whatever the case of its name.
+fn set_header(merged: &mut Vec<(String, String)>, name: &str, value: String) {
+    match merged
+        .iter_mut()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+    {
+        Some(known) => known.1 = value,
+        None => merged.push((name.to_string(), value)),
+    }
 }
 
 /// axios's `sanitizeHeaderValue`, then its byte-string pass: control
@@ -440,12 +443,13 @@ fn header_value<'a>(merged: &'a [(String, String)], name: &str) -> &'a str {
 
 /// The body as Node sends it. A step whose own `Content-Type` is exactly
 /// the form type sends `new URLSearchParams(body)`; any other is written by
-/// axios's `transformRequest` for the request's content type.
+/// axios's `transformRequest` for the request's content type, to which a
+/// multipart form adds its boundary.
 fn encode_body(
     url: &Url,
     body: &JsValue,
     step_headers: &[(String, String)],
-    merged: &[(String, String)],
+    merged: &mut Vec<(String, String)>,
 ) -> Result<String, String> {
     let names_a_form = step_headers
         .iter()
@@ -454,10 +458,21 @@ fn encode_body(
         return search_params(body);
     }
     let content_type = header_value(merged, "content-type");
+    // axios knows this one only as it is written here.
     let is_json = content_type.contains("application/json");
+    let content_type = content_type.to_ascii_lowercase();
     match body {
         JsValue::Object(_) | JsValue::Array(_) if content_type.contains(FORM_CONTENT_TYPE) => {
-            Ok(url_encoded_form(body))
+            Ok(serialize_form(form_fields(body)))
+        }
+        JsValue::Object(_) | JsValue::Array(_) if content_type.contains(MULTIPART_CONTENT_TYPE) => {
+            let fields = form_fields(body);
+            let fields = fields
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()));
+            let form = multipart_form(fields);
+            set_header(merged, "Content-Type", form.content_type);
+            Ok(form.body)
         }
         JsValue::Object(_) | JsValue::Array(_) => Ok(js::json_stringify(body)),
         JsValue::String(text) if is_json => Ok(stringify_safely(text)),
@@ -515,13 +530,13 @@ fn serialize_form(pairs: Vec<(String, String)>) -> String {
     form.finish()
 }
 
-/// axios's `toURLEncodedForm`: a nested key in brackets after its parent's,
-/// the items of a flat list each under `key[]`, a key ending `{}` holding
-/// its value as JSON, nulls left out.
-fn url_encoded_form(body: &JsValue) -> String {
+/// The fields axios's `toFormData` makes of a body, for either kind of form:
+/// a nested key in brackets after its parent's, the items of a flat list each
+/// under `key[]`, a key ending `{}` holding its value as JSON, nulls left out.
+fn form_fields(body: &JsValue) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     add_form_fields(body, &[], &mut pairs);
-    serialize_form(pairs)
+    pairs
 }
 
 /// `toFormData`'s `build`: each field of an object or list that is not null,
@@ -2018,6 +2033,58 @@ mod tests {
         let line = harness.logs.first().map(String::as_str).unwrap_or_default();
         assert!(line.starts_with("HTTP GET request returned HTTP 429, skipping retry 1/1 because remaining workflow execution time ("), "{line}");
         assert!(line.ends_with("ms) is too short."), "{line}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_multipart_form_has_a_part_for_each_field() -> TestResult {
+        let base = serve().await?;
+        let post = |body: String, content_type: &str| {
+            let args = json!({
+                "url": format!("{base}/echo"),
+                "request-body": body,
+                "request-headers": { "content-type": content_type },
+            });
+            async move {
+                let (port, values) = seen(run(&mut StepHarness::new(), "api-post", args).await?);
+                assert_eq!(port, "success", "{values}");
+                let sent = &values["response-body"];
+                let content_type = sent["headers"]["content-type"].as_str();
+                let body = sent["body"].as_str();
+                Ok::<_, Box<dyn std::error::Error>>((
+                    content_type.unwrap_or_default().to_string(),
+                    body.unwrap_or_default().to_string(),
+                ))
+            }
+        };
+
+        let fields =
+            r#"{"name":"Zoë","to":["a","b"],"o":{"x":1,"y":[true,{"z":null}]},"none":null}"#;
+        for content_type in ["multipart/form-data", "Multipart/Form-Data; charset=utf-8"] {
+            let (sent_type, body) = post(fields.to_string(), content_type).await?;
+            let boundary = sent_type
+                .strip_prefix("multipart/form-data; boundary=")
+                .ok_or(sent_type.clone())?;
+            let line = format!("--{boundary}\r\nContent-Disposition: form-data; name=");
+            let parts: Vec<&str> = body.split(line.as_str()).collect();
+            assert_eq!(
+                parts,
+                [
+                    "",
+                    "\"name\"\r\n\r\nZoë\r\n",
+                    "\"to[]\"\r\n\r\na\r\n",
+                    "\"to[]\"\r\n\r\nb\r\n",
+                    "\"o[x]\"\r\n\r\n1\r\n",
+                    &format!("\"o[y][0]\"\r\n\r\ntrue\r\n--{boundary}--\r\n"),
+                ]
+            );
+        }
+
+        // A form that the step has as text goes out as it is.
+        let written = "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--\r\n";
+        let named = "multipart/form-data; boundary=x";
+        let sent = post(json!(written).to_string(), named).await?;
+        assert_eq!(sent, (named.to_string(), written.to_string()));
         Ok(())
     }
 

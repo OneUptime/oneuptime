@@ -12,6 +12,7 @@ pub mod egress;
 pub mod guarded;
 mod header_texts;
 pub mod metrics;
+mod multipart;
 mod outbound_target;
 pub mod proxy;
 pub mod request_host;
@@ -44,6 +45,7 @@ pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
 pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
+pub use multipart::{multipart_form, MultipartForm};
 pub use ou_connect::{
     given_up_after, in_nodes_order, most_telling, NotConnected, TunnelRefused, Unreached,
 };
