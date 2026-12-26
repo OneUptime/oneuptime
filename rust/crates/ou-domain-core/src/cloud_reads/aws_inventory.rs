@@ -553,30 +553,32 @@ async fn account_alias(
     }
 }
 
-/// The Regions the account's metrics were found in, from the read state's active pairs.
+/// Where an account's read state keeps the Regions its connection holds resources in.
+pub(super) const HELD_REGIONS: &str = "heldRegions";
+
+/// The Regions the account uses, from its read state: the ones its metrics were found in, then
+/// the others its connection holds resources in. Where machines are stopped nothing reports, and
+/// they are there all the same.
 pub(super) fn active_regions(state: &Map<String, Value>) -> Vec<String> {
+    let texts = |key: &str| {
+        let list = state.get(key).and_then(Value::as_array);
+        list.into_iter().flatten().filter_map(Value::as_str)
+    };
+    let reporting = texts("activePairs").filter_map(|pair| pair.split_once('|'));
     let mut regions: Vec<String> = Vec::new();
-    for pair in state
-        .get("activePairs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+    for region in reporting
+        .map(|(region, _)| region)
+        .chain(texts(HELD_REGIONS))
     {
-        if let Some((region, _)) = pair
-            .split_once('|')
-            .filter(|(region, _)| !region.is_empty())
-        {
-            if !regions.iter().any(|known| known == region) {
-                regions.push(region.to_string());
-            }
+        if !region.is_empty() && !regions.iter().any(|known| known == region) {
+            regions.push(region.to_string());
         }
     }
     regions
 }
 
 /// One account's inventory (`readAccountInventory`): the Regions the connection names - or the
-/// ones its metrics were found in - and the account's alias as its name.
+/// ones the account uses ([`active_regions`]) - and the account's alias as its name.
 async fn read_account_inventory(
     clouds: &Clouds,
     settings: &ConnectionSettings,
@@ -828,6 +830,15 @@ mod coverage_push_tests {
             json!(["us-east-1|EC2", "us-east-1|RDS", "eu-west-1|EC2", "|bad"]),
         );
         assert_eq!(active_regions(&st), vec!["us-east-1", "eu-west-1"]);
+        // And where the connection holds resources that report nothing.
+        st.insert(
+            HELD_REGIONS.to_string(),
+            json!(["ap-south-1", "eu-west-1", ""]),
+        );
+        assert_eq!(
+            active_regions(&st),
+            vec!["us-east-1", "eu-west-1", "ap-south-1"]
+        );
 
         // set_account_state repairs non-object accountStates
         st.insert("accountStates".to_string(), json!("corrupt"));
