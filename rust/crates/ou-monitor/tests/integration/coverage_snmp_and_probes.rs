@@ -1089,26 +1089,11 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     .bind(label_id)
     .execute(&pool)
     .await?;
-    let sec_cache = MonitorSecretCache::new();
-    let loaded = load_secrets_for_monitors(
-        &pool,
-        &key_secrets,
-        Some(&sec_cache),
-        &[mon_id],
-        Some(project_id),
-    )
-    .await?;
-    assert_eq!(loaded.get(&mon_id).map(Vec::len), Some(3));
-    // Cached second hit
-    let loaded2 = load_secrets_for_monitors(
-        &pool,
-        &key_secrets,
-        Some(&sec_cache),
-        &[mon_id],
-        Some(project_id),
-    )
-    .await?;
-    assert_eq!(loaded2.get(&mon_id).map(Vec::len), Some(3));
+    // As a monitor of this project, and as one of any.
+    for scoped_to in [Some(project_id), None] {
+        let loaded = load_secrets_for_monitors(&pool, &key_secrets, &[mon_id], scoped_to).await?;
+        assert_eq!(loaded.get(&mon_id).map(Vec::len), Some(3));
+    }
 
     // Setup PgMonitorEvaluator
     let service = Arc::new(PgService::new(

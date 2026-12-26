@@ -246,6 +246,7 @@ address-check-last
 cloud-stream-readings
 monitor-criteria-not-judged
 monitor-probe-newest-result
+monitor-secrets-handed-out
 monitor-step-without-answer
 network-check-last
 openstack-instance-metrics

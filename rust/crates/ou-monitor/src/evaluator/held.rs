@@ -87,10 +87,10 @@ impl PgMonitorEvaluator {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         }
         let monitor = monitor.unless_paused()?;
-        // What the check carries of the secrets the monitor's steps name is hidden before
-        // anything reads it (`MonitorCheckSecretValues.hideInMonitorCheck`, #10825).
+        // What the check carries of the secrets it was made with is hidden before anything reads
+        // it (`MonitorCheckSecretValues.hideInMonitorCheck`, #10825).
         let hidden = self
-            .with_monitor_secret_values_hidden(monitor_id, &monitor.steps, response)
+            .with_monitor_secret_values_hidden(monitor_id, &monitor, response, now)
             .await?;
         let response: &Value = &hidden;
         let evaluation = Evaluation {

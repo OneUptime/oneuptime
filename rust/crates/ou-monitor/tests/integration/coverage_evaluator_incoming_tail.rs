@@ -1107,8 +1107,15 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
     assert!(claimed_empty.is_empty());
 
     let probe_resp = json!({ "responseBody": "leaked super-secret-value" });
+    let test = (test_id, probe_id);
     let _ = evaluator
-        .hide_monitor_test_secret_values(project_id, Some(nd_mon_id), &api_test_steps, &probe_resp)
+        .hide_monitor_test_secret_values(
+            test,
+            project_id,
+            Some(nd_mon_id),
+            &api_test_steps,
+            &probe_resp,
+        )
         .await;
 
     // --- 7. ClickHouse: PromQL escapes/unary/service_ids + TelemetryMonitorEvaluator ---

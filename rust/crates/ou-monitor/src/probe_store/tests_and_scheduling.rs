@@ -491,8 +491,11 @@ impl PgProbeStore {
             .iter()
             .map(monitor_test_for_probe)
             .collect::<Result<Vec<_>, _>>()?;
-        self.hydrate_and_populate_monitor_tests(&mut tests, hand_secret_values_to_hide)
+        let filled_in = self
+            .hydrate_and_populate_monitor_tests(&mut tests, hand_secret_values_to_hide)
             .await?;
+        self.note_filled_in(probe, &filled_in, poll_started_at)
+            .await;
         if let Some(hints) = &self.pending_work_hints {
             hints
                 .record_poll_outcome(
@@ -507,13 +510,15 @@ impl PgProbeStore {
         Ok((tests, asked_at))
     }
 
+    /// As [`Self::hydrate_and_populate_monitors`], for monitor tests.
     async fn hydrate_and_populate_monitor_tests(
         &self,
         tests: &mut [Value],
         hand_secret_values_to_hide: bool,
-    ) -> Result<(), ProbeStoreError> {
+    ) -> Result<Vec<FilledIn>, ProbeStoreError> {
+        let mut filled_in = Vec::new();
         if tests.is_empty() {
-            return Ok(());
+            return Ok(filled_in);
         }
         hydrate_network_device_monitors(&self.pool, &self.secrets, tests).await?;
 
@@ -524,26 +529,19 @@ impl PgProbeStore {
             if !needs_secrets {
                 continue;
             }
-            let Some(project_id) =
-                stored_id(test.get("projectId")).and_then(|s| Uuid::parse_str(&s).ok())
-            else {
+            let id =
+                |field: &str| stored_id(test.get(field)).and_then(|id| Uuid::parse_str(&id).ok());
+            let (Some(test_id), Some(project_id)) = (id("_id"), id("projectId")) else {
                 continue;
             };
-            let monitor_id =
-                stored_id(test.get("monitorId")).and_then(|s| Uuid::parse_str(&s).ok());
+            let monitor_id = id("monitorId");
             let secrets = match monitor_id {
                 Some(mid) => {
                     // Project-scoped resolution: cross-project monitorId gets no secrets.
-                    load_secrets_for_monitors(
-                        &self.pool,
-                        &self.secrets,
-                        None,
-                        &[mid],
-                        Some(project_id),
-                    )
-                    .await?
-                    .remove(&mid)
-                    .unwrap_or_default()
+                    load_secrets_for_monitors(&self.pool, &self.secrets, &[mid], Some(project_id))
+                        .await?
+                        .remove(&mid)
+                        .unwrap_or_default()
                 }
                 None => {
                     load_project_all_monitor_secrets(&self.pool, &self.secrets, project_id).await?
@@ -557,14 +555,15 @@ impl PgProbeStore {
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
             if let Some(steps) = test.get_mut("monitorSteps") {
-                populate_secrets_in_monitor_steps(
+                let values = populate_secrets_in_monitor_steps(
                     steps,
                     mtype.as_deref(),
                     &secrets,
                     hand_secret_values_to_hide,
                 );
+                filled_in.push((test_id, values));
             }
         }
-        Ok(())
+        Ok(filled_in)
     }
 }

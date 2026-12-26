@@ -1020,24 +1020,25 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
     assert_eq!(last_log[step_id]["responseTimeInMs"], json!(48_213_925));
 
     // A monitor test: the monitor's own secrets, and for one not saved yet, the project's.
+    let test = (Uuid::new_v4(), probe);
     let tested = evaluator
-        .hide_monitor_test_secret_values(seeded.project_id, Some(monitor), &steps, &check)
+        .hide_monitor_test_secret_values(test, seeded.project_id, Some(monitor), &steps, &check)
         .await?;
     assert!(!tested.to_string().contains(api_key), "{tested}");
     assert_eq!(tested["monitorDestination"], destination);
     let unsaved = evaluator
-        .hide_monitor_test_secret_values(seeded.project_id, None, &steps, &check)
+        .hide_monitor_test_secret_values(test, seeded.project_id, None, &steps, &check)
         .await?;
     assert!(!unsaved.to_string().contains(api_key), "{unsaved}");
     // A monitor of another project lends a test none of its secrets.
     let elsewhere = evaluator
-        .hide_monitor_test_secret_values(Uuid::new_v4(), Some(monitor), &steps, &check)
+        .hide_monitor_test_secret_values(test, Uuid::new_v4(), Some(monitor), &steps, &check)
         .await?;
     assert_eq!(elsewhere, check);
     // Steps that name no secret cost no query and hide nothing.
     let plain = single_criteria_steps(step_id, "crit-down", &seeded, json!([]), None);
     let untouched = evaluator
-        .hide_monitor_test_secret_values(seeded.project_id, Some(monitor), &plain, &check)
+        .hide_monitor_test_secret_values(test, seeded.project_id, Some(monitor), &plain, &check)
         .await?;
     assert_eq!(untouched, check);
     Ok(())
