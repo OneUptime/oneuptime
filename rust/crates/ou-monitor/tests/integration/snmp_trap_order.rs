@@ -12,6 +12,7 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_domain_core::MonitorStore;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::device_names::{DeviceNames, NameResolver};
 use ou_monitor::evaluator::evaluation_lock_key;
 use ou_monitor::snmp_trap_queue::{
     say_dropped_traps, traps_by_sender, WaitingSnmpTraps, MAX_WAITING_TRAPS_PER_SENDER,
@@ -29,6 +30,8 @@ use ou_workers::{PgQueueBackend, WorkerConfig, WorkerError, WorkerRuntime};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -106,6 +109,11 @@ struct Server {
 
 impl Server {
     async fn start(network: &Network) -> Result<Self, TestError> {
+        let traps = WaitingSnmpTraps::new(network.pool.clone(), None, network.evaluator.clone());
+        Self::start_with(network, traps).await
+    }
+
+    async fn start_with(network: &Network, traps: WaitingSnmpTraps) -> Result<Self, TestError> {
         let config = WorkerConfig::from_env(&EnvSource::from_pairs([
             ("APP_VERSION", "18.8.0"),
             ("WORKER_QUEUES", "MonitorIngest"),
@@ -124,8 +132,7 @@ impl Server {
         runtime
             .boot(true, true, &NoopBootMigrationHooks, &[])
             .await?;
-        WaitingSnmpTraps::new(network.pool.clone(), None, network.evaluator.clone())
-            .register(&runtime);
+        traps.register(&runtime);
         let (stop, stopped) = oneshot::channel();
         let connections = network.pool.options().get_max_connections();
         // It does not wait for the jobs that run when it stops, and another server soon takes
@@ -316,6 +323,42 @@ async fn of_many_traps_at_once_none_is_lost() -> TestResult {
         assert_eq!(lock.evaluations_of(monitor), 50);
         assert_eq!(network.incidents(monitor).await?.len(), 1);
     }
+    Ok(())
+}
+
+/// DNS that takes a second for the first answer, and says that every name has one address.
+struct LateDns;
+
+#[async_trait]
+impl NameResolver for LateDns {
+    async fn addresses_of(&self, _name: &str) -> io::Result<Vec<IpAddr>> {
+        sleep(Duration::from_secs(1)).await;
+        Ok(vec![IpAddr::from([10, 77, 1, 1])])
+    }
+}
+
+/// A device that was added by its DNS name, and DNS is late just when its port goes down. The
+/// traps wait for the answer, in their order, and none is taken for one from no device.
+#[tokio::test]
+async fn traps_wait_for_the_name_of_the_device_they_came_from() -> TestResult {
+    let lock = SlowLock::new(Duration::ZERO);
+    let Some(network) = open(&lock).await? else {
+        return Ok(());
+    };
+    let device = network.device("switch-1.example.com").await?;
+    let monitor = port_monitor(&network, device).await?;
+    let names = DeviceNames::new(Arc::new(LateDns), Duration::from_millis(50));
+    let traps = WaitingSnmpTraps::new(network.pool.clone(), None, network.evaluator.clone());
+    let server = Server::start_with(&network, traps.with_names(names)).await?;
+    let sent = [LINK_DOWN, LINK_UP, LINK_DOWN].map(|oid| trap("10.77.1.1", oid));
+    queue(&network, &sent).await?;
+    until_waiting(&network, 0).await?;
+    server.stop().await?;
+    assert_eq!(
+        statuses(&network, monitor).await?,
+        ["Offline", "Operational", "Offline"]
+    );
+    assert_eq!(open_and_resolved(&network, monitor).await?, (1, 1));
     Ok(())
 }
 
