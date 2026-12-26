@@ -8,6 +8,7 @@ use super::*;
 use crate::ai_agent::ingest::{as_sentence, without_login, IngestOutcomeKind, IngestResponse};
 use crate::ai_agent::jobs::{JobReport, ReadyCommand, StopRequest};
 use crate::ai_agent::session::AgentIdentity;
+use crate::ai_agent::status::{say_what_ai_may_do, stay_misconfigured};
 use crate::ai_agent::{stopped, AgentPace, AgentWords, AiAgent, AiAgentKind, RegistrationPace};
 use crate::docker_ai::{SWARM_ROLE_DETAIL, SWARM_WORKER};
 use crate::health::HealthState;
@@ -16,7 +17,6 @@ use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
-use tracing::error;
 
 /// What a key made for one cloud account's AI agent begins with.
 const CLOUD_AI_AGENT_KEY_PREFIX: &str = "ouca_";
@@ -190,12 +190,7 @@ impl ResourceAgent {
         } else {
             format!("the agent's defaults: the .env sets neither ONEUPTIME_AI_INVESTIGATION nor ONEUPTIME_AI_FIXES, so the settings chosen on this {noun}'s AI agent page are kept")
         };
-        info!(
-            investigation = if ai.investigation { "on" } else { "off" },
-            fixes = ai.fixes.setting(),
-            %set_by,
-            "What OneUptime AI may do on this {noun}"
-        );
+        say_what_ai_may_do(ai, noun, &set_by);
         if let Some(look) = look.filter(|look| !look.reachable) {
             let why = look.reach_error.as_deref();
             let why = why.unwrap_or("no reason was given");
@@ -443,25 +438,6 @@ fn introduce(config: &ResourceAiConfig, settings: &NamedSettings, health: &Healt
     });
 }
 
-/// Says what keeps the agent from starting, and stays up without doing anything
-/// (`stayMisconfigured`): an agent that ended would start over and over again.
-async fn stay_misconfigured(
-    config: &ResourceAiConfig,
-    problems: Vec<String>,
-    health: &HealthState,
-    shutdown: &mut watch::Receiver<bool>,
-) {
-    for problem in &problems {
-        error!("{problem}");
-    }
-    let agent = agent_name(config.resource_type);
-    error!("The {agent} cannot start until the settings above are fixed. It stays up (so the container does not restart in a loop) but does nothing.");
-    health.set_phase("misconfigured");
-    health.note_ai_agent(|status| status.config_problems = problems);
-    stopped(shutdown).await;
-    health.set_phase("stopping");
-}
-
 /// Which resource the agent serves, when no setting says it: a host's own name, the pool Xen
 /// Orchestra manages, the cloud account the agent runs in. `None` when it is told to stop before
 /// anything says it.
@@ -495,7 +471,9 @@ pub(super) async fn run_resource_ai_loop(
     introduce(&config, &settings, &ctx.health);
     let problems = problems_of(&config, &ctx.env);
     if !problems.is_empty() {
-        stay_misconfigured(&config, problems, &ctx.health, &mut shutdown).await;
+        let agent = agent_name(config.resource_type);
+        let why = "so the container does not restart in a loop";
+        stay_misconfigured(agent, why, problems, &ctx.health, &mut shutdown).await;
         return Ok(());
     }
     if config.resource_identifier.is_empty() {

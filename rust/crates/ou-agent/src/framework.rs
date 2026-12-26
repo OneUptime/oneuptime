@@ -267,9 +267,10 @@ pub fn build_http_client_with_proxy(
 
 /// The client the collectors of one program share, through the proxies of `config`.
 ///
-/// An agent that runs commands for OneUptime AI goes on without a proxy whose address is not
-/// valid, says so, and leaves the proxies out of `config` and `env` (Node's `setUpProxy`): one
-/// that ended would start over and over again. The other collectors end with the error.
+/// An agent that runs commands for OneUptime AI, and every agent of the Kubernetes agent chart,
+/// goes on without a proxy whose address is not valid, says so, and leaves the proxies out of
+/// `config` and `env` (Node's `setUpProxy`): one that ended would start over and over again. The
+/// other collectors end with the error.
 pub fn build_shared_http_client(
     collectors: &[CollectorKind],
     config: &mut AgentRuntimeConfig,
@@ -286,7 +287,11 @@ pub fn build_shared_http_client(
     };
     let built = build(config);
     let has_proxy = config.http_proxy.is_some() || config.https_proxy.is_some();
-    if !has_proxy || !collectors.iter().all(|kind| kind.is_ai_agent()) {
+    if !has_proxy
+        || !collectors
+            .iter()
+            .all(|kind| kind.goes_on_without_its_proxy())
+    {
         return built;
     }
     let shown = |address: &Option<String>| address.as_deref().map(shown_proxy);
@@ -898,6 +903,14 @@ mod tests {
         assert!(text.contains("Connecting to OneUptime through the configured proxy https_proxy=\"http://proxy.example.com:8080\""), "{text}");
         assert!(!text.contains("secret"), "{text}");
 
+        // Nor what else the Kubernetes agent chart runs in a pod.
+        for kind in [
+            CollectorKind::K8sAi,
+            CollectorKind::K8sLogs,
+            CollectorKind::K8sCost,
+        ] {
+            assert_eq!(start(kind, wrong)?.0.https_proxy, None, "{kind:?}");
+        }
         assert!(start(CollectorKind::Host, wrong).is_err());
         Ok(())
     }

@@ -9,8 +9,14 @@
 //! What it does with OneUptime is in [`agent`].
 
 mod agent;
+mod settings;
 
+use self::settings::{
+    say_posture, switch_warnings, ChartSettings, ALLOW_NODE_OPERATIONS_ENV, ALLOW_WRITES_ENV,
+    CHART_VERSION_ENV,
+};
 use crate::ai_agent::jobs::JobReport;
+use crate::ai_agent::status::stay_misconfigured;
 use crate::ai_agent::RegistrationPace;
 use crate::config::{parse_csv_list, resolve_ingestion_key};
 use crate::framework::{AgentResult, Collector, CollectorContext};
@@ -37,7 +43,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tracing::warn;
+use tracing::{info, warn};
 
 /// Wire prefix for Kubernetes AI agent ingress routes.
 pub const K8S_AI_INGEST_PATH: &str = "/kubernetes-ai-agent-ingest";
@@ -364,9 +370,6 @@ pub fn build_in_cluster_kubeconfig(
     format!("{}\n", lines.join("\n"))
 }
 
-/// The agent's write switch: on when the chart gave it the right to change the cluster.
-const ALLOW_WRITES_ENV: &str = "ONEUPTIME_KUBECTL_ALLOW_WRITES";
-
 /// Why an agent runs no command that changes the cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WritesOff {
@@ -651,7 +654,7 @@ fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
     }
     if let Some((is_missing, problem)) = captured.spawn_error {
         return JobReport::never_started(if is_missing {
-            "kubectl is not installed in this container. Use the oneuptime/kubernetes-ai-agent image, which includes kubectl.".to_string()
+            "kubectl is not installed in this container. Use the oneuptime/agent image, which includes it.".to_string()
         } else {
             format!("Could not start kubectl: {problem}")
         });
@@ -814,7 +817,7 @@ impl K8sAiCollector {
         let is_switched_on = switch.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
         // With fixes off the agent refuses every write itself, whatever its switch says.
         let ai = resolve_agent_ai_settings(env, is_switched_on, ALLOW_WRITES_ENV);
-        for warning in &ai.warnings {
+        for warning in switch_warnings(env).chain(ai.warnings) {
             warn!("{warning}");
         }
         let writes_off = match (is_switched_on, ai.allow_writes) {
@@ -824,7 +827,7 @@ impl K8sAiCollector {
         };
         let allow_node_ops = ai.allow_writes
             && env
-                .get_non_empty("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS")
+                .get_non_empty(ALLOW_NODE_OPERATIONS_ENV)
                 .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let write_namespaces: Vec<String> = env
             .get_non_empty("ONEUPTIME_KUBECTL_WRITE_NAMESPACES")
@@ -858,7 +861,10 @@ impl K8sAiCollector {
                 .get_non_empty("PATH")
                 .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".to_string()),
         };
-        let _ = executor.sweep_orphaned_job_dirs();
+        let swept = executor.sweep_orphaned_job_dirs();
+        if swept > 0 {
+            info!(swept, "removed job directories an earlier run left behind");
+        }
         let kubectl_version = executor.probe_kubectl_version().await;
         let posture = K8sAgentPosture {
             cluster_identifier: cluster_name.to_string(),
@@ -868,26 +874,11 @@ impl K8sAiCollector {
             write_namespaces,
             pod_namespace,
             kubectl_version,
-            agent_chart_version: env.get_non_empty("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION"),
+            agent_chart_version: env.get_non_empty(CHART_VERSION_ENV),
             ai_settings: ai.settings,
         };
         (executor, posture)
     }
-}
-
-async fn enter_config_standby(
-    ctx: &CollectorContext,
-    reason: String,
-    mut shutdown: watch::Receiver<bool>,
-) -> AgentResult<()> {
-    warn!(reason = %reason, "k8s-ai agent entering standby mode due to missing configuration");
-    ctx.health.set_phase("standby");
-    ctx.health.set_health(false, vec![reason.clone()]);
-    ctx.health.set_last_export_error(Some(reason));
-    if !*shutdown.borrow() {
-        let _ = shutdown.wait_for(|stop| *stop).await;
-    }
-    Ok(())
 }
 
 #[async_trait]
@@ -896,33 +887,22 @@ impl Collector for K8sAiCollector {
         "k8s-ai"
     }
 
-    async fn run(&self, ctx: CollectorContext, shutdown: watch::Receiver<bool>) -> AgentResult<()> {
-        let Some(oneuptime_url) = ctx.env.get_non_empty("ONEUPTIME_URL") else {
-            return enter_config_standby(
-                &ctx,
-                "ONEUPTIME_URL is not set; waiting in standby".to_string(),
-                shutdown,
-            )
-            .await;
-        };
-        let Some(api_key) = resolve_k8s_ai_agent_key(&ctx.env) else {
-            return enter_config_standby(
-                &ctx,
-                "ONEUPTIME_INGESTION_KEY (or ONEUPTIME_AI_AGENT_KEY) is not set; waiting in standby"
-                    .to_string(),
-                shutdown,
-            )
-            .await;
-        };
-        let Some(cluster_name) = resolve_k8s_cluster_name(&ctx.env) else {
-            return enter_config_standby(
-                &ctx,
-                "ONEUPTIME_KUBERNETES_CLUSTER_NAME (or CLUSTER_NAME) is not set; waiting in standby"
-                    .to_string(),
-                shutdown,
-            )
-            .await;
-        };
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> AgentResult<()> {
+        let chart = ChartSettings::of(&ctx.env);
+        chart.introduce(&ctx.env, &ctx.config.agent_version, &ctx.health);
+        let problems = chart.problems();
+        if !problems.is_empty() {
+            let (agent, why) = (
+                "Kubernetes AI agent",
+                "so the chart's rollout does not fail",
+            );
+            stay_misconfigured(agent, why, problems, &ctx.health, &mut shutdown).await;
+            return Ok(());
+        }
         let poll_interval = self.poll_interval_override.unwrap_or_else(|| {
             parse_interval_ms(&ctx.env, "ONEUPTIME_AI_AGENT_POLL_INTERVAL_MS", 3000, 1000)
         });
@@ -937,12 +917,13 @@ impl Collector for K8sAiCollector {
         let claim_wait_secs =
             parse_claim_wait_seconds(ctx.env.get("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS"));
         let (executor, posture) = self
-            .build_executor_and_posture(&ctx.env, &cluster_name)
+            .build_executor_and_posture(&ctx.env, &chart.cluster_name)
             .await;
+        say_posture(&posture, &ctx.health);
 
         let settings = agent::AgentSettings {
-            oneuptime_url,
-            api_key,
+            oneuptime_url: chart.oneuptime_url,
+            api_key: chart.api_key,
             claim_every: poll_interval,
             claim_wait_seconds: claim_wait_secs,
             heartbeat_every: heartbeat_interval,
@@ -956,6 +937,7 @@ impl Collector for K8sAiCollector {
 #[cfg(test)]
 mod tests {
     mod kubectl_runs;
+    mod start_up;
 
     use super::*;
     use crate::ai_agent::ingest::{
@@ -1987,53 +1969,7 @@ mod tests {
                 .message
                 .contains("502")
         );
-        let def_col = K8sAiCollector::default();
-        assert_eq!(def_col.name(), "k8s-ai");
-        let empty_env = Arc::new(EnvSource::new());
-        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
-            vec![CollectorKind::K8sAi],
-            &empty_env,
-        )?);
-        let ctx = CollectorContext {
-            config: rt_cfg,
-            env: empty_env,
-            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
-                "http://127.0.0.1:1",
-                "",
-            ))?),
-            health: Arc::new(HealthState::new("test")),
-            http: build_http_client(None, Duration::from_secs(2), true)?,
-        };
-        let (_tx, rx) = watch::channel(true);
-        // Missing configuration enters standby mode (never crashes pod) and exits cleanly on shutdown.
-        let standby_health = Arc::clone(&ctx.health);
-        def_col.run(ctx, rx).await?;
-        assert_eq!(standby_health.snapshot().phase, "standby");
-        assert!(!standby_health.snapshot().healthy);
-
-        // Missing CLUSTER_NAME also enters standby mode cleanly
-        let no_cluster_env = Arc::new(EnvSource::from_pairs([
-            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
-            ("ONEUPTIME_INGESTION_KEY", "k"),
-        ]));
-        let ctx_nc = CollectorContext {
-            config: Arc::new(AgentRuntimeConfig::from_env(
-                vec![CollectorKind::K8sAi],
-                &no_cluster_env,
-            )?),
-            env: no_cluster_env,
-            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
-                "http://127.0.0.1:1",
-                "k",
-            ))?),
-            health: Arc::new(HealthState::new("test")),
-            http: build_http_client(None, Duration::from_secs(2), true)?,
-        };
-        let (_tx2, rx2) = watch::channel(true);
-        let nc_health = Arc::clone(&ctx_nc.health);
-        def_col.run(ctx_nc, rx2).await?;
-        assert_eq!(nc_health.snapshot().phase, "standby");
-        assert!(!nc_health.snapshot().healthy);
+        assert_eq!(K8sAiCollector::default().name(), "k8s-ai");
         Ok(())
     }
 
@@ -2339,6 +2275,12 @@ mod tests {
                 .lines()
                 .filter_map(|line| Some(line.split_once(" WARN ")?.1.split_once(": ")?.1))
                 .collect();
+            // Node's agent said nothing of a switch that is neither "true" nor "false".
+            let own: Vec<String> = switch_warnings(&env).collect();
+            let (named, warnings): (Vec<&str>, Vec<&str>) = warnings
+                .into_iter()
+                .partition(|warning| own.iter().any(|own| own == warning));
+            assert_eq!(named, own, "{}", case["env"]);
             assert_eq!(json!(warnings), case["warnings"], "{}", case["env"]);
         }
         Ok(())
