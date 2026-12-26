@@ -1,6 +1,6 @@
 # Verter uten agent
 
-Overvåk Linux- og BSD-servere, Windows-servere, SNMP-kompatible verter og nettverksenheter samt bare-metal BMC-er uten å installere programvare på målmaskinen. En OneUptime-sonde henter data fra hver vert ved hjelp av skrivebeskyttede kommandoer og konverterer det den samler inn til de samme OpenTelemetry-målingene som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, slik at hver **Verter**-side, hver tilstandsregel og hver [Vertsmonitor](/docs/monitor/host-monitor)-mal fungerer på samme måte.
+Overvåk Linux-, FreeBSD-, OpenBSD- og Windows-servere, SNMP-kompatible verter og nettverksenheter samt bare-metal BMC-er uten å installere programvare på målmaskinen. En OneUptime-sonde henter data fra hver vert ved hjelp av skrivebeskyttede kommandoer og konverterer det den samler inn til de samme OpenTelemetry-målingene som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, slik at hver **Verter**-side, hver tilstandsregel og hver [Vertsmonitor](/docs/monitor/host-monitor)-mal fungerer på samme måte.
 
 :::cards
 - [Innsamler eller sonde?](#innsamler-eller-sonde): Sammenlign agentløs spørring med OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Hvert 10. sekund spør sonden din OneUptime etter verter som står for tur til i
 | | OpenTelemetry Collector | Sonde (denne siden) |
 | --- | --- | --- |
 | Programvare på verten | `otelcol-contrib` og `opampsupervisor` | Ingen |
-| CPU, minne, disk, nettverk, prosesser, tjenester | Inkludert | Inkludert (SSH, WinRM, SNMP) |
+| CPU, minne, disk, nettverk, prosesser, tjenester | Inkludert | Det [protokollen leser](#hva-hver-protokoll-leser) |
 | Bare-metal maskinvare (PSU, vifter, temperatur, RAID) | Ikke inkludert | Inkludert (Redfish BMC) |
 | Systemlogger, Windows-hendelseslogger, kontinuerlige profiler | Inkludert | Ikke inkludert (bytt til innsamler når som helst) |
 | Nettverksretning | Utgående HTTPS fra hver vert | Inngående fra sonden din til hver vert |
@@ -35,13 +35,29 @@ Hvert 10. sekund spør sonden din OneUptime etter verter som står for tur til i
 
 Du kan når som helst bytte en vert mellom **Agentløs (Sonde)** og **OpenTelemetry Collector** på vertens side **Innstillinger**, samtidig som du beholder historikk, monitorer, etiketter og eiere.
 
+### Hva hver protokoll leser
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, minne, swap, oppetid | Ja | Ja | Ja | Ja |
+| Gjennomsnittlig belastning | Ja | Ja | Nei | Med `UCD-SNMP-MIB` |
+| Plass på filsystemer | Ja | Ja | Ja | Ja |
+| Inoder i filsystemer | Ja | Ja | Nei | Nei |
+| Nettverkstrafikk | Ja | Ja | Ja | Ja |
+| Lesing og skriving på disker | Ja | Ja | Ja | Nei |
+| Antall prosesser | Etter tilstand | Etter tilstand | Totalt | Totalt |
+| Topprosesser, når de er slått på | Ja | Ja | Ja | Nei |
+| Tjenester | systemd-enheter | Nei | Windows-tjenester | Nei |
+
+Redfish leser maskinvaren til en server og ingenting av operativsystemet. Med SSH og WinRM vises det en vert ikke ga, med årsaken, i resultatet av tilkoblingstesten og på vertens side **Innstillinger**.
+
 ## Før du begynner
 
 - **En sonde som kan nå vertene dine.** Bruk en [egendefinert sonde](/docs/probe/custom-probe) som er distribuert i det private nettverket ditt. På OneUptime Cloud mottar delte sonder aldri vertslegitimasjon. På en selvdriftet installasjon kan instansens egne sonder også samle inn data.
 - **Skrivebeskyttet legitimasjon for hver protokoll du planlegger å bruke.** Opprett en dedikert konto med minste privilegier i stedet for `root` eller en domeneadministrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Opprett en dedikert skrivebeskyttet bruker uten `sudo`, legg til den offentlige halvdelen av et Ed25519-nøkkelpar i brukerens `authorized_keys`, og noter vertens SSH-fingeravtrykk slik at du kan bekrefte det ved første tilkobling:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Sonden kjører utelukkende skrivebeskyttede kommandoer som leser `/proc`, `df`, `systemctl` og `ps` over TCP-port `22`.
+På FreeBSD og OpenBSD oppretter du brukeren som root med systemets egne kommandoer:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Over TCP-port `22` kjører sonden bare kommandoer som leser, og aldri `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` og `head`. Den leser filer i `/proc` og `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` og `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` og `cat`.
 
 @tab Windows (WinRM)
 Aktiver WinRM over HTTPS på TCP-port `5986`, og opprett en dedikert lokal konto eller Active Directory-konto. For CPU, minne, disker, nettverk og prosesser trenger den ingen administratorrettigheter:
@@ -99,7 +131,7 @@ Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-met
 
 ### Test tilkoblingen og godkjenn fingeravtrykket
 
-Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer. På Windows sier den også fra når kontoen ikke får lese tjenester eller ytelsestellere.
+Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer. Den viser også hva den ikke kunne lese, og hvorfor, for eksempel tjenester på en vert uten systemd, eller på Windows uten rett til dem.
 
 For SSH-verter og selvsignerte WinRM HTTPS- eller Redfish-sertifikater stopper den første testen før legitimasjon sendes (eller feiler på sertifikatvalidering) og viser vertens SHA-256-fingeravtrykk. Bekreft fingeravtrykket mot verten og klikk på **Stol på dette fingeravtrykket og test på nytt**.
 

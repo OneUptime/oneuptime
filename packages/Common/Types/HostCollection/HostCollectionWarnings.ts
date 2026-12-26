@@ -21,14 +21,32 @@ const WARNINGS: Array<string> = [
   translationKey(
     "CPU usage, network traffic and disk activity: Windows gives this account no performance counters. Add it to the group Performance Monitor Users.",
   ),
+  translationKey(
+    "Services: the probe reads them from systemd, which does not answer on this host. Switch off Collect service states to leave them out.",
+  ),
+  translationKey(
+    "Processes: this host shows this account only its own, and not those of other users.",
+  ),
 ];
+
+const SYSTEM: string = "{{system}}";
+
+const UNKNOWN_SYSTEM: string = translationKey(
+  "Most of this host could not be read: it runs {{system}}, and the probe knows Linux, FreeBSD and OpenBSD only.",
+);
 
 const REASON: string = "{{reason}}";
 
-// The reason is in the words of the host, or of what kept the probe from it.
+/*
+ * The reason is in the words of the host, or of what kept the probe from it,
+ * unless it is the probe's own one.
+ */
 const WARNINGS_WITH_A_REASON: Array<string> = [
   translationKey("Name and CPU count: {{reason}}"),
   translationKey("CPU usage: {{reason}}"),
+  translationKey("Memory: {{reason}}"),
+  translationKey("Load average: {{reason}}"),
+  translationKey("Uptime: {{reason}}"),
   translationKey("Disks: {{reason}}"),
   translationKey("Network traffic: {{reason}}"),
   translationKey("Disk activity: {{reason}}"),
@@ -36,7 +54,31 @@ const WARNINGS_WITH_A_REASON: Array<string> = [
   translationKey("Processes: {{reason}}"),
 ];
 
+const NO_ANSWER: string = translationKey(
+  "this host gave no answer that the probe can read.",
+);
+
 const SERVICES: string = "Services: ";
+
+// What a warning has in the slot of a template, unless it is another sentence.
+const readSlot: (
+  warning: string,
+  template: string,
+  slot: string,
+) => string | undefined = (
+  warning: string,
+  template: string,
+  slot: string,
+): string | undefined => {
+  const opening: string = template.slice(0, template.indexOf(slot));
+  const ending: string = template.slice(opening.length + slot.length);
+
+  if (!warning.startsWith(opening) || !warning.endsWith(ending)) {
+    return undefined;
+  }
+
+  return warning.slice(opening.length, warning.length - ending.length);
+};
 
 const translateWarning: (warning: string, translator: Translator) => string = (
   warning: string,
@@ -46,12 +88,21 @@ const translateWarning: (warning: string, translator: Translator) => string = (
     return translator.translateText(warning) || warning;
   }
 
-  for (const template of WARNINGS_WITH_A_REASON) {
-    const opening: string = template.replace(REASON, "");
+  const system: string | undefined = readSlot(warning, UNKNOWN_SYSTEM, SYSTEM);
 
-    if (warning.startsWith(opening)) {
+  if (system !== undefined) {
+    return translator.translateTemplate(UNKNOWN_SYSTEM, { system: system });
+  }
+
+  for (const template of WARNINGS_WITH_A_REASON) {
+    const reason: string | undefined = readSlot(warning, template, REASON);
+
+    if (reason !== undefined) {
       return translator.translateTemplate(template, {
-        reason: warning.slice(opening.length),
+        reason:
+          reason === NO_ANSWER
+            ? translator.translateText(reason) || reason
+            : reason,
       });
     }
   }

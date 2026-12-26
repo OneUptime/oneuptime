@@ -1,8 +1,9 @@
-//! Native Rust agentless host collector covering SSH (Linux/POSIX), WinRM/WMI
+//! Native Rust agentless host collector covering SSH (Linux, FreeBSD, OpenBSD), WinRM/WMI
 //! (Windows over NTLMv2 or Basic), SNMP (v2c/v3 HOST-RESOURCES-MIB + UCD-SNMP-MIB +
 //! IF-MIB), and Redfish (bare-metal BMCs), matching `packages/Probe/Jobs/Host/FetchHostWork.ts`
 //! and `packages/Probe/Utils/Host/*` at `9d77202ce4e`.
 
+mod bsd;
 pub mod ntlm;
 pub mod otlp;
 pub mod redfish;
@@ -17,6 +18,8 @@ pub mod winrm;
 mod coverage_tests;
 #[cfg(test)]
 mod machines_tests;
+#[cfg(test)]
+mod shell_tests;
 
 pub use types::{
     parse_collection_job, parse_connection_test_job, HostCollectionCredentials,

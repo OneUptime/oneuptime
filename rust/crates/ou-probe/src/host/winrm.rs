@@ -670,6 +670,7 @@ fn extract_winrm_cpu_and_memory(
             total_bytes,
             used_bytes,
             free_bytes,
+            inactive_bytes: None,
             cached_bytes: None,
             buffered_bytes: None,
             slab_reclaimable_bytes: None,
@@ -860,7 +861,7 @@ fn windows_refusal(part: Part) -> Option<&'static str> {
         Part::CpuUsage | Part::NetworkTraffic | Part::DiskActivity | Part::Processes => {
             Some(unread::WINDOWS_COUNTERS)
         }
-        Part::Computer | Part::Disks => None,
+        Part::Computer | Part::Memory | Part::LoadAverage | Part::Uptime | Part::Disks => None,
     }
 }
 

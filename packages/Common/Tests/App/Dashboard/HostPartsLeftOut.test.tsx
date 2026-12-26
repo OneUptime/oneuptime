@@ -283,6 +283,8 @@ describe("What a probe could not read of a host", () => {
             SERVICES,
             "Disks: Invalid class",
             "Services: Invalid class",
+            "Memory: this host gave no answer that the probe can read.",
+            "Most of this host could not be read: it runs NetBSD, and the probe knows Linux, FreeBSD and OpenBSD only.",
             "Something a newer probe says.",
           ],
         },
@@ -293,6 +295,8 @@ describe("What a probe could not read of a host", () => {
       german[SERVICES],
       "Datenträger: Invalid class",
       "Dienste: Invalid class",
+      "Arbeitsspeicher: Dieser Host hat keine Antwort gegeben, die die Sonde lesen kann.",
+      "Das meiste von diesem Host konnte nicht gelesen werden: Auf ihm läuft NetBSD, und die Sonde kennt nur Linux, FreeBSD und OpenBSD.",
       "Something a newer probe says.",
     ]);
   });

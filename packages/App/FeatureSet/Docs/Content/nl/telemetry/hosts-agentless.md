@@ -1,6 +1,6 @@
 # Hosts zonder agent
 
-Bewaak Linux- en BSD-servers, Windows-servers, SNMP-geschikte hosts en appliances en bare-metal BMC's zonder software op de doelmachine te installeren. Een OneUptime-sonde pollt elke host met alleen-lezen opdrachten en zet wat hij verzamelt om in dezelfde OpenTelemetry-metrics die de [OpenTelemetry Collector](/docs/telemetry/hosts) verstuurt, zodat elke pagina onder **Hosts**, elke gezondheidsregel en elk [Hostmonitor](/docs/monitor/host-monitor)-sjabloon op dezelfde manier werkt.
+Bewaak Linux-, FreeBSD-, OpenBSD- en Windows-servers, SNMP-geschikte hosts en appliances en bare-metal BMC's zonder software op de doelmachine te installeren. Een OneUptime-sonde pollt elke host met alleen-lezen opdrachten en zet wat hij verzamelt om in dezelfde OpenTelemetry-metrics die de [OpenTelemetry Collector](/docs/telemetry/hosts) verstuurt, zodat elke pagina onder **Hosts**, elke gezondheidsregel en elk [Hostmonitor](/docs/monitor/host-monitor)-sjabloon op dezelfde manier werkt.
 
 :::cards
 - [Collector of sonde?](#collector-of-sonde): Vergelijk pollen zonder agent met de OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Elke 10 seconden vraagt je sonde OneUptime welke hosts aan de beurt zijn voor ve
 | | OpenTelemetry Collector | Sonde (deze pagina) |
 | --- | --- | --- |
 | Software op de host | `otelcol-contrib` en `opampsupervisor` | Geen |
-| CPU, geheugen, schijf, netwerk, processen, services | Inbegrepen | Inbegrepen (SSH, WinRM, SNMP) |
+| CPU, geheugen, schijf, netwerk, processen, services | Inbegrepen | Wat [het protocol leest](#wat-elk-protocol-leest) |
 | Bare-metal hardware (PSU, ventilatoren, temperatuur, RAID) | Niet inbegrepen | Inbegrepen (Redfish BMC) |
 | Systeemlogs, Windows Event Logs, continue profielen | Inbegrepen | Niet inbegrepen (stap op elk moment over op Collector) |
 | Netwerkrichting | Uitgaand HTTPS vanaf elke host | Inkomend vanaf je sonde naar elke host |
@@ -35,13 +35,29 @@ Elke 10 seconden vraagt je sonde OneUptime welke hosts aan de beurt zijn voor ve
 
 Je kunt elke host op elk moment op de pagina **Instellingen** van de host omschakelen tussen **Zonder agent (Sonde)** en **OpenTelemetry Collector**, met behoud van geschiedenis, monitors, labels en eigenaren.
 
+### Wat elk protocol leest
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, geheugen, swap, looptijd | Ja | Ja | Ja | Ja |
+| Gemiddelde belasting | Ja | Ja | Nee | Met `UCD-SNMP-MIB` |
+| Ruimte op bestandssystemen | Ja | Ja | Ja | Ja |
+| Inodes van bestandssystemen | Ja | Ja | Nee | Nee |
+| Netwerkverkeer | Ja | Ja | Ja | Ja |
+| Lezen en schrijven op schijven | Ja | Ja | Ja | Nee |
+| Aantal processen | Per status | Per status | In totaal | In totaal |
+| Topprocessen, zodra ze aan staan | Ja | Ja | Ja | Nee |
+| Services | systemd-units | Nee | Windows-services | Nee |
+
+Redfish leest de hardware van een server en niets van het besturingssysteem. Bij SSH en WinRM staat wat een host niet gaf, met de reden, in het resultaat van de verbindingstest en op de pagina **Instellingen** van de host.
+
 ## Voordat je begint
 
 - **Een sonde die je hosts kan bereiken.** Gebruik een [aangepaste sonde](/docs/probe/custom-probe) die in je privénetwerk is geïmplementeerd. Op OneUptime Cloud ontvangen gedeelde sondes nooit hostinloggegevens. Bij een zelf gehoste installatie kunnen de eigen sondes van je instantie ook verzamelen.
 - **Alleen-lezen inloggegevens voor elk protocol dat je wilt gebruiken.** Maak een apart account met minimale rechten aan in plaats van `root` of een domeinbeheerder:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Maak een aparte alleen-lezen gebruiker aan zonder `sudo`, voeg de publieke helft van een Ed25519-sleutelpaar toe aan diens `authorized_keys` en noteer de SSH-vingerafdruk van de host zodat je die bij de eerste verbinding kunt verifiëren:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-De sonde voert uitsluitend alleen-lezen opdrachten uit die `/proc`, `df`, `systemctl` en `ps` uitlezen via TCP-poort `22`.
+Op FreeBSD en OpenBSD maak je de gebruiker als root aan met de eigen opdrachten van het systeem:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Via TCP-poort `22` voert de sonde alleen leesopdrachten uit, en nooit `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` en `head`. Ze leest bestanden in `/proc` en `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` en `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` en `cat`.
 
 @tab Windows (WinRM)
 Schakel WinRM via HTTPS in op TCP-poort `5986` en maak een apart lokaal account of Active Directory-account aan. Voor CPU, geheugen, schijven, netwerk en processen heeft het geen beheerdersrechten nodig:
@@ -99,7 +131,7 @@ Kies **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** of **Bare-metal 
 
 ### Test de verbinding en vertrouw de vingerafdruk
 
-Klik op **Verbinding testen**. De sonde maakt verbinding met de host, controleert de authenticatie en meldt het gedetecteerde besturingssysteem, de CPU-kernen, het geheugen en de bestandssystemen. Onder Windows meldt ze ook of het account services of prestatiemeteritems niet mag lezen.
+Klik op **Verbinding testen**. De sonde maakt verbinding met de host, controleert de authenticatie en meldt het gedetecteerde besturingssysteem, de CPU-kernen, het geheugen en de bestandssystemen. Ze meldt ook wat ze niet kon lezen en waarom, zoals services op een host zonder systemd, of onder Windows zonder het recht erop.
 
 Bij SSH-hosts en zelfondertekende WinRM HTTPS- of Redfish-certificaten stopt de eerste test voordat inloggegevens worden verstuurd (of mislukt de certificaatvalidatie) en wordt de SHA-256-vingerafdruk van de host getoond. Controleer de vingerafdruk op de host en klik op **Deze vingerafdruk vertrouwen en opnieuw testen**.
 

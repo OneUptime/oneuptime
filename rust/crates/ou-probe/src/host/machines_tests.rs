@@ -1,7 +1,6 @@
-//! What the probe reads of machines that answer as these tests write down: a machine with a shell,
-//! which the probe's own script runs on, and a Windows server.
+//! What the probe reads of a Windows server that answers as these tests write down, and what it
+//! says of the parts that a server leaves out.
 
-use super::ssh::{build_ssh_read_only_command, parse_ssh_probe_output, ParsedSshHostTelemetry};
 use super::tls::{HostHttpClient, HostHttpRequest, HostHttpResponse, HostTransportError};
 use super::types::{
     HostCollectionCredentials, HostCollectionErrorCode, HostCollectionJob, HostCollectionOptions,
@@ -13,62 +12,11 @@ use super::winrm::{collect_winrm_host, test_winrm_host};
 use async_trait::async_trait;
 use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
 use std::sync::Arc;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const NOW_MS: i64 = 1_800_000_000_000;
-
-/// A machine with a shell: each command it knows, with its words, and what that prints. The same
-/// program with other words fails without a word.
-struct Machine<'a> {
-    answers: &'a [(&'a str, &'a str)],
-}
-
-impl Machine<'_> {
-    /// The machine's programs, as functions the shell finds before the programs of this one.
-    fn programs(&self) -> String {
-        let mut programs: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-        for &(command, answer) in self.answers {
-            let (program, words) = command.split_once(' ').unwrap_or((command, ""));
-            programs.entry(program).or_default().push((words, answer));
-        }
-        let mut text = String::new();
-        for (program, answers) in programs {
-            text.push_str(&format!("{program}() {{\ncase \"$*\" in\n"));
-            for (words, answer) in answers {
-                text.push_str(&format!(
-                    "'{words}') command cat <<'THE_ANSWER'\n{answer}\nTHE_ANSWER\n;;\n"
-                ));
-            }
-            text.push_str("*) return 1 ;;\nesac\n}\n");
-        }
-        text
-    }
-
-    /// What the probe reads of it over SSH.
-    fn read(
-        &self,
-        options: &HostCollectionOptions,
-        is_test: bool,
-    ) -> TestResult<ParsedSshHostTelemetry> {
-        let script = build_ssh_read_only_command(options, is_test);
-        let ran = Command::new("sh")
-            .arg("-c")
-            .arg(format!("{}{script}", self.programs()))
-            .output()?;
-        let said = String::from_utf8(ran.stdout)?;
-        Ok(parse_ssh_probe_output(
-            &said,
-            "10.0.1.10",
-            NOW_MS,
-            None,
-            None,
-            options,
-        ))
-    }
-}
+pub(super) const NOW_MS: i64 = 1_800_000_000_000;
 
 /// The columns of one row, each with its value.
 type Columns<'a> = &'a [(&'a str, &'a str)];
@@ -214,22 +162,6 @@ fn windows_test_job() -> HostConnectionTestJob {
     }
 }
 
-/// A host is added under the name that a collector on it would send, so that it stays one host
-/// when a collector takes over: what the machine calls itself, not its full name.
-#[test]
-fn a_test_over_ssh_names_the_host_as_its_collector_would() -> TestResult {
-    let machine = Machine {
-        answers: &[
-            ("uname -n", "web-prod-01"),
-            ("hostname -f", "web-prod-01.example.com"),
-            ("hostname", "web-prod-01"),
-        ],
-    };
-    let read = machine.read(&HostCollectionOptions::default(), true)?;
-    assert_eq!(read.summary.hostname.as_deref(), Some("web-prod-01"));
-    Ok(())
-}
-
 /// Windows keeps a name of 15 characters beside the whole one, which is what its collector sends.
 #[tokio::test]
 async fn a_test_of_a_windows_server_names_it_as_its_collector_would() -> TestResult {
@@ -373,7 +305,7 @@ const COUNTERS: [&str; 3] = [
 ];
 
 /// The metrics of a report, by name.
-fn metrics_of(report: &HostCollectionReport) -> BTreeSet<&str> {
+pub(super) fn metrics_of(report: &HostCollectionReport) -> BTreeSet<&str> {
     report
         .resource_metrics
         .iter()
@@ -387,7 +319,7 @@ fn metrics_of(report: &HostCollectionReport) -> BTreeSet<&str> {
 }
 
 /// What a summary says was not read.
-fn left_out(summary: Option<&HostCollectionSummary>) -> Vec<&str> {
+pub(super) fn left_out(summary: Option<&HostCollectionSummary>) -> Vec<&str> {
     summary
         .and_then(|summary| summary.warnings.as_ref())
         .into_iter()
@@ -573,6 +505,9 @@ fn the_dashboard_knows_what_is_said_to_be_missing() {
     let with_a_reason = [
         Part::Computer,
         Part::CpuUsage,
+        Part::Memory,
+        Part::LoadAverage,
+        Part::Uptime,
         Part::Disks,
         Part::NetworkTraffic,
         Part::DiskActivity,
@@ -580,10 +515,15 @@ fn the_dashboard_knows_what_is_said_to_be_missing() {
         Part::Processes,
     ]
     .map(|part| part.missing_because("{{reason}}"));
+    let not_known = unread::unknown_system("{{system}}");
     let sentences = [
         unread::WINDOWS_SERVICES,
         unread::SOME_WINDOWS_SERVICES,
         unread::WINDOWS_COUNTERS,
+        unread::NO_SYSTEMD,
+        unread::OWN_PROCESSES,
+        unread::NO_ANSWER,
+        not_known.as_str(),
     ];
     for sentence in with_a_reason.iter().map(String::as_str).chain(sentences) {
         assert!(dashboard.contains(&format!("\"{sentence}\"")), "{sentence}");

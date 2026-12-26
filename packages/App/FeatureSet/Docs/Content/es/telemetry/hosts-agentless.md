@@ -1,6 +1,6 @@
 # Hosts sin agente
 
-Supervisa servidores Linux y BSD, servidores Windows, hosts y dispositivos compatibles con SNMP y BMC bare-metal sin instalar software en la máquina de destino. Una sonda de OneUptime consulta cada host con comandos de solo lectura y convierte los datos recopilados en las mismas métricas de OpenTelemetry que envía el [OpenTelemetry Collector](/docs/telemetry/hosts), de modo que todas las páginas de **Hosts**, reglas de estado de salud y plantillas de [Monitor de host](/docs/monitor/host-monitor) funcionan exactamente igual.
+Supervisa servidores Linux, FreeBSD, OpenBSD y Windows, hosts y dispositivos compatibles con SNMP y BMC bare-metal sin instalar software en la máquina de destino. Una sonda de OneUptime consulta cada host con comandos de solo lectura y convierte los datos recopilados en las mismas métricas de OpenTelemetry que envía el [OpenTelemetry Collector](/docs/telemetry/hosts), de modo que todas las páginas de **Hosts**, reglas de estado de salud y plantillas de [Monitor de host](/docs/monitor/host-monitor) funcionan exactamente igual.
 
 :::cards
 - [¿Recolector o sonda?](#recolector-o-sonda): Compara el sondeo sin agente con el OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Cada 10 segundos, tu sonda pregunta a OneUptime por los hosts listos para recopi
 | | OpenTelemetry Collector | Sonda (esta página) |
 | --- | --- | --- |
 | Software en el host | `otelcol-contrib` y `opampsupervisor` | Ninguno |
-| CPU, memoria, disco, red, procesos, servicios | Incluido | Incluido (SSH, WinRM, SNMP) |
+| CPU, memoria, disco, red, procesos, servicios | Incluido | Lo que [lee el protocolo](#qué-lee-cada-protocolo) |
 | Hardware bare-metal (fuentes, ventiladores, temperatura, RAID) | No incluido | Incluido (Redfish BMC) |
 | Logs del sistema, registros de eventos de Windows, perfiles continuos | Incluido | No incluido (cambia al recolector cuando quieras) |
 | Dirección de red | HTTPS saliente desde cada host | Entrante desde tu sonda hacia cada host |
@@ -35,13 +35,29 @@ Cada 10 segundos, tu sonda pregunta a OneUptime por los hosts listos para recopi
 
 Puedes cambiar cualquier host entre **Sin agente (sonda)** y **OpenTelemetry Collector** en cualquier momento desde la página **Ajustes** del host, conservando su historial, monitores, etiquetas y responsables.
 
+### Qué lee cada protocolo
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, memoria, swap, tiempo de actividad | Sí | Sí | Sí | Sí |
+| Carga media | Sí | Sí | No | Con `UCD-SNMP-MIB` |
+| Espacio de los sistemas de archivos | Sí | Sí | Sí | Sí |
+| Inodos de los sistemas de archivos | Sí | Sí | No | No |
+| Tráfico de red | Sí | Sí | Sí | Sí |
+| Lecturas y escrituras de disco | Sí | Sí | Sí | No |
+| Número de procesos | Por estado | Por estado | En total | En total |
+| Procesos principales, si se activan | Sí | Sí | Sí | No |
+| Servicios | Unidades systemd | No | Servicios de Windows | No |
+
+Redfish lee el hardware de un servidor y nada de su sistema operativo. Con SSH y WinRM, lo que un host no ha dado aparece con su motivo en el resultado de la prueba de conexión y en la página **Ajustes** del host.
+
 ## Antes de empezar
 
 - **Una sonda que pueda alcanzar tus hosts.** Usa una [sonda personalizada](/docs/probe/custom-probe) desplegada en tu red privada. En OneUptime Cloud, las sondas compartidas nunca reciben credenciales de hosts. En una instalación autoalojada, las sondas propias de tu instancia también pueden recopilar datos.
 - **Credenciales de solo lectura para cada protocolo que vayas a usar.** Crea una cuenta dedicada con privilegios mínimos en lugar de usar `root` o un administrador de dominio:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Crea un usuario dedicado de solo lectura sin `sudo`, añade la parte pública de un par de claves Ed25519 a su archivo `authorized_keys` y anota la huella SSH del host para poder verificarla en la primera conexión:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-La sonda ejecuta exclusivamente comandos de solo lectura que consultan `/proc`, `df`, `systemctl` y `ps` por el puerto TCP `22`.
+En FreeBSD y OpenBSD, crea el usuario como root con los comandos del propio sistema:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Por el puerto TCP `22`, la sonda solo ejecuta comandos de lectura, y nunca `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` y `head`. Lee archivos de `/proc` y `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` y `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` y `cat`.
 
 @tab Windows (WinRM)
 Habilita WinRM sobre HTTPS en el puerto TCP `5986` y crea una cuenta local o de Active Directory dedicada. Para la CPU, la memoria, los discos, la red y los procesos no necesita permisos de administrador:
@@ -99,7 +131,7 @@ Elige **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** o **BMC bare-me
 
 ### Prueba la conexión y confía en la huella
 
-Haz clic en **Probar conexión**. La sonda se conecta al host, verifica la autenticación e informa del sistema operativo detectado, los núcleos de CPU, la memoria y los sistemas de archivos. En Windows también avisa si la cuenta no puede leer los servicios o los contadores de rendimiento.
+Haz clic en **Probar conexión**. La sonda se conecta al host, verifica la autenticación e informa del sistema operativo detectado, los núcleos de CPU, la memoria y los sistemas de archivos. También indica qué no ha podido leer y por qué, como los servicios en un host sin systemd, o en Windows sin permiso para leerlos.
 
 En hosts SSH y en certificados autofirmados de WinRM HTTPS o Redfish, la primera prueba se detiene antes de enviar credenciales (o falla la validación del certificado) y muestra la huella SHA-256 del host. Verifica la huella en el host y haz clic en **Confiar en esta huella y volver a probar**.
 

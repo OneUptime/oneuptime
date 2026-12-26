@@ -1,6 +1,6 @@
 # Hosts sem agente
 
-Monitore servidores Linux e BSD, servidores Windows, hosts e appliances compatíveis com SNMP e BMCs bare-metal sem instalar nenhum software na máquina de destino. Uma sonda do OneUptime consulta cada host usando comandos somente leitura e converte o que coleta nas mesmas métricas OpenTelemetry enviadas pelo [OpenTelemetry Collector](/docs/telemetry/hosts), para que cada página de **Hosts**, regra de status de integridade e modelo de [Monitor de host](/docs/monitor/host-monitor) funcione da mesma maneira.
+Monitore servidores Linux, FreeBSD, OpenBSD e Windows, hosts e appliances compatíveis com SNMP e BMCs bare-metal sem instalar nenhum software na máquina de destino. Uma sonda do OneUptime consulta cada host usando comandos somente leitura e converte o que coleta nas mesmas métricas OpenTelemetry enviadas pelo [OpenTelemetry Collector](/docs/telemetry/hosts), para que cada página de **Hosts**, regra de status de integridade e modelo de [Monitor de host](/docs/monitor/host-monitor) funcione da mesma maneira.
 
 :::cards
 - [Coletor ou sonda?](#coletor-ou-sonda): Compare a consulta sem agente com o OpenTelemetry Collector.
@@ -26,7 +26,7 @@ A cada 10 segundos, sua sonda pergunta ao OneUptime quais hosts estão na hora d
 | | OpenTelemetry Collector | Sonda (esta página) |
 | --- | --- | --- |
 | Software no host | `otelcol-contrib` e `opampsupervisor` | Nenhum |
-| CPU, memória, disco, rede, processos, serviços | Incluídos | Incluídos (SSH, WinRM, SNMP) |
+| CPU, memória, disco, rede, processos, serviços | Incluídos | O que [o protocolo lê](#o-que-cada-protocolo-lê) |
 | Hardware bare-metal (fontes, ventoinhas, temperatura, RAID) | Não incluído | Incluído (Redfish BMC) |
 | Logs de sistema, Logs de Eventos do Windows, perfis contínuos | Incluídos | Não incluídos (mude para o Coletor a qualquer momento) |
 | Direção de rede | HTTPS de saída de cada host | Entrada da sua sonda para cada host |
@@ -35,13 +35,29 @@ A cada 10 segundos, sua sonda pergunta ao OneUptime quais hosts estão na hora d
 
 Você pode alternar qualquer host entre **Sem agente (Sonda)** e **OpenTelemetry Collector** a qualquer momento na página **Configurações** do host, mantendo o histórico, os monitores, os rótulos e os proprietários dele.
 
+### O que cada protocolo lê
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, memória, swap, tempo de atividade | Sim | Sim | Sim | Sim |
+| Carga média | Sim | Sim | Não | Com `UCD-SNMP-MIB` |
+| Espaço dos sistemas de arquivos | Sim | Sim | Sim | Sim |
+| Inodes dos sistemas de arquivos | Sim | Sim | Não | Não |
+| Tráfego de rede | Sim | Sim | Sim | Sim |
+| Leituras e gravações em disco | Sim | Sim | Sim | Não |
+| Número de processos | Por estado | Por estado | No total | No total |
+| Principais processos, depois de ativados | Sim | Sim | Sim | Não |
+| Serviços | Unidades systemd | Não | Serviços do Windows | Não |
+
+O Redfish lê o hardware de um servidor e nada do sistema operacional dele. Com SSH e WinRM, o que um host não forneceu aparece com o motivo no resultado do teste de conexão e na página **Configurações** do host.
+
 ## Antes de começar
 
 - **Uma sonda que consiga alcançar seus hosts.** Use uma [sonda personalizada](/docs/probe/custom-probe) implantada na sua rede privada. No OneUptime Cloud, sondas compartilhadas nunca recebem credenciais de hosts. Em uma instalação auto-hospedada, as próprias sondas da sua instância também podem fazer a coleta.
 - **Credenciais somente leitura para cada protocolo que você planeja usar.** Crie uma conta dedicada com privilégios mínimos em vez de usar `root` ou um administrador de domínio:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Crie um usuário dedicado somente leitura sem `sudo`, adicione a metade pública de um par de chaves Ed25519 ao arquivo `authorized_keys` dele e anote a impressão digital SSH do host para poder verificá-la na primeira conexão:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-A sonda executa exclusivamente comandos somente leitura que leem `/proc`, `df`, `systemctl` e `ps` na porta TCP `22`.
+No FreeBSD e no OpenBSD, crie o usuário como root com os comandos do próprio sistema:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Na porta TCP `22`, a sonda executa apenas comandos de leitura, e nunca `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` e `head`. Ela lê arquivos em `/proc` e `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` e `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` e `cat`.
 
 @tab Windows (WinRM)
 Habilite o WinRM por HTTPS na porta TCP `5986` e crie uma conta local ou do Active Directory dedicada. Para CPU, memória, discos, rede e processos, ela não precisa de direitos de administrador:
@@ -99,7 +131,7 @@ Escolha **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare
 
 ### Teste a conexão e confie na impressão digital
 
-Clique em **Testar conexão**. A sonda se conecta ao host, verifica a autenticação e informa o sistema operacional detectado, os núcleos de CPU, a memória e os sistemas de arquivos. No Windows, ela também avisa quando a conta não pode ler os serviços ou os contadores de desempenho.
+Clique em **Testar conexão**. A sonda se conecta ao host, verifica a autenticação e informa o sistema operacional detectado, os núcleos de CPU, a memória e os sistemas de arquivos. Ela também mostra o que não conseguiu ler e por quê, como os serviços em um host sem systemd, ou no Windows sem permissão para lê-los.
 
 Para hosts SSH e certificados autoassinados de WinRM HTTPS ou Redfish, o primeiro teste para antes de enviar credenciais (ou falha na validação do certificado) e exibe a impressão digital SHA-256 do host. Verifique a impressão digital no host e clique em **Confiar nesta impressão digital e testar novamente**.
 
