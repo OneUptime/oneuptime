@@ -10,7 +10,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[tokio::test]
 async fn external_mcp_server_hooks_cover_auth_columns_timeout_and_header_decryption() -> TestResult
 {
-    assert!(!external_mcp_server_limit_message().is_empty());
+    let limit = format!("at most {MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT} MCP servers");
+    assert!(EXTERNAL_MCP_SERVER_LIMIT_MESSAGE.contains(&limit));
     assert_eq!(
         columns_of_auth_type(ExternalMcpServerAuthType::OAuthClientCredentials).len(),
         5
