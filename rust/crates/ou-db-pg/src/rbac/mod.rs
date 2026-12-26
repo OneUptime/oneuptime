@@ -240,9 +240,10 @@ const ANSWERED_ONCE_BY_A_CREATE: &[(&str, &str)] = &[
     ("StatusPageSCIM", "bearerToken"),
 ];
 
-/// A created record as whoever created it is answered it: without the columns nobody may read,
-/// which no read gives them later either - the tokens in a subscriber's links, the password of a
-/// mail server. A secret OneUptime makes and answers once, to the create, stays.
+/// A created record as whoever created it is answered it: with its empty columns as `null`, as a
+/// read of it answers them, and without the columns nobody may read, which no read gives them
+/// later either - the tokens in a subscriber's links, the password of a mail server. A secret
+/// OneUptime makes and answers once, to the create, stays.
 pub fn answer_of_create(
     table: &PgTableDescriptor,
     mut record: Map<String, Value>,
@@ -263,6 +264,13 @@ pub fn answer_of_create(
         };
         !readers.is_empty()
     });
+    for column in table.columns() {
+        if !record.contains_key(column.name)
+            && !effective_column_permissions(table, column, read).is_empty()
+        {
+            record.insert(column.name.to_string(), Value::Null);
+        }
+    }
     record
 }
 

@@ -6,6 +6,7 @@ mod account_address;
 mod after_create_columns;
 mod changed_api_keys;
 mod created_answers;
+mod created_records;
 mod custom_domains;
 mod databases;
 mod domains;

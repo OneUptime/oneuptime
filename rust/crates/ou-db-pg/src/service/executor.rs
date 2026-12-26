@@ -329,7 +329,8 @@ pub trait PgExecutor: Send + Sync {
         &self,
         req: &CountByGroupExecRequest,
     ) -> Result<CountByGroupResult, DbError>;
-    /// Executes an `INSERT` (plus optional M2M join inserts).
+    /// Executes an `INSERT` (plus optional M2M join inserts). Hands back the row with what the
+    /// database filled in beside it.
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError>;
     /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
@@ -994,21 +995,23 @@ impl PgExecutor for SqlxPgExecutor {
                 return Err(refusal);
             }
         }
-        let insert_sql = req.compiled.sql.clone();
+        let insert_sql = format!(
+            "WITH _ou_r AS ({}) SELECT row_to_json(_ou_r)::text AS _row FROM _ou_r",
+            req.compiled.sql
+        );
         let insert_params = req.compiled.params.clone();
         let started = std::time::Instant::now();
         let inserted = tx
             .run(move |conn| {
                 Box::pin(async move {
                     bind_sqlx_params(sqlx::query(compiled_sql(&insert_sql)), &insert_params)
-                        .execute(conn)
+                        .fetch_one(conn)
                         .await
-                        .map(|_| ())
                 })
             })
             .await;
         record_pg_query_result("INSERT", DbPoolRole::Primary, started.elapsed(), &inserted);
-        inserted
+        let inserted = inserted
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         for row in &req.rows {
             insert_with_record(&mut tx, row).await?;
@@ -1051,8 +1054,13 @@ impl PgExecutor for SqlxPgExecutor {
                 .await
                 .map_err(database_error)?;
         }
+        let mut record = req.row.clone();
+        if let Value::Object(mut filled_in) = row_json(&inserted)? {
+            decode_bytea_row(req.table, &mut filled_in);
+            record.extend(filled_in.into_iter().filter(|(_, value)| !value.is_null()));
+        }
         tx.commit().await.map_err(database_error)?;
-        Ok(req.row.clone())
+        Ok(record)
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
