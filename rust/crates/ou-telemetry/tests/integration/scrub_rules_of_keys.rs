@@ -1,9 +1,12 @@
-//! What a rule that reads keys leaves of an attribute that was sent as something else than a text.
+//! What a scrub rule leaves of an attribute that was sent as something else than a text.
 //!
 //! Under a key that looks secret a Sensitive Attribute Keys rule hides texts, and numbers in which
 //! Data Security finds sensitive data, wherever the key is: an attribute's own, or one inside a
 //! list, a JSON body or a JSON text. An AI call's token counts, a count, true and false stay what
 //! they are. A list or a map keeps its shape under it and under a Named Attributes rule (#18159).
+//!
+//! A rule that reads values reads a whole number as its digits (#17438), and leaves a number with
+//! decimals, true and false what they are.
 
 use super::key_resources::{as_protobuf, pin, post, rows, text};
 use super::otlp_http_grpc::{send_h2_grpc, TestHarness};
@@ -59,6 +62,14 @@ fn rule(pattern_type: ScrubPatternType, action: ScrubActionType, keys: &[&str]) 
         service_id: None,
         attribute_keys: keys.iter().map(|key| (*key).to_string()).collect(),
         sort_order: 1,
+    }
+}
+
+/// A Custom Regex rule, for the attributes `keys` where it names any.
+fn custom_rule(pattern: &str, keys: &[&str]) -> ScrubRule {
+    ScrubRule {
+        custom_regex: Some(pattern.to_string()),
+        ..rule(ScrubPatternType::Custom, ScrubActionType::Redact, keys)
     }
 }
 
@@ -382,23 +393,113 @@ fn what_was_written_over_a_number_is_hidden_as_the_text_it_is() {
         ScrubActionType::Redact,
         &[],
     )]);
+    let of_a_pattern = compile_scrub_rules(vec![custom_rule(r"\d{4}|true", &[])]);
     let list = SentAs::Nested {
         digits_are_numbers: true,
     };
-    for (sent, value, left) in [
-        (SentAs::Number, "42", "42"),
-        (SentAs::Number, "NaN", "NaN"),
-        (SentAs::Number, "s3cret", SCRUB_REDACTED_TEXT),
-        (SentAs::Flag, "false", "false"),
-        (SentAs::Flag, "0", SCRUB_REDACTED_TEXT),
-        (list, r#"["42"]"#, r#"["42"]"#),
-        (list, "42", SCRUB_REDACTED_TEXT),
-        (list, r#"["s3cret""#, SCRUB_REDACTED_TEXT),
+    for (rules, sent, value, left) in [
+        (&rules, SentAs::WholeNumber, "42", "42"),
+        (&rules, SentAs::Decimal, "4.2", "4.2"),
+        (&rules, SentAs::Decimal, "NaN", "NaN"),
+        (&rules, SentAs::WholeNumber, "s3cret", SCRUB_REDACTED_TEXT),
+        (&rules, SentAs::Decimal, "s3cret", SCRUB_REDACTED_TEXT),
+        (&rules, SentAs::Flag, "false", "false"),
+        (&rules, SentAs::Flag, "0", SCRUB_REDACTED_TEXT),
+        (&rules, list, r#"["42"]"#, r#"["42"]"#),
+        (&rules, list, "42", SCRUB_REDACTED_TEXT),
+        (&rules, list, r#"["s3cret""#, SCRUB_REDACTED_TEXT),
+        (&of_a_pattern, SentAs::Decimal, "0.1234", "0.1234"),
+        (&of_a_pattern, SentAs::Decimal, "ref 1234", "ref [REDACTED]"),
+        (&of_a_pattern, SentAs::Flag, "true", "true"),
+        (
+            &of_a_pattern,
+            SentAs::Flag,
+            "true 1234",
+            "[REDACTED] [REDACTED]",
+        ),
     ] {
         let mut log = make_log("", "INFO", 9, &[("api.token", value)]);
         log.sent.own.insert("api.token".to_string(), sent);
         let mut sidecars = ScrubSidecars::default();
-        LogScrubRuleService::scrub_log(&mut log, &rules, "secret", Utc::now(), &mut sidecars);
+        LogScrubRuleService::scrub_log(&mut log, rules, "secret", Utc::now(), &mut sidecars);
         assert_eq!(log.attributes["api.token"], left, "{sent:?}: {value}");
     }
+}
+
+/// A rule that reads values leaves a number with decimals, true and false what they are, in a log
+/// and a span as in an event and a link: `0.1234` is no customer's number. It hides such a number
+/// where its own type of data is found in it, or its pattern under an attribute that it names. A
+/// whole number it reads as its digits (#17438), but for a Credit Card rule, which leaves one that
+/// is no card's.
+#[tokio::test]
+async fn a_rule_that_reads_values_keeps_decimals_and_switches() -> TestResult {
+    let same = |key: &'static str, value: &str| (key, value.to_string(), json!(value));
+    let nested = |key: &'static str, value: Value| (key, value.to_string(), value);
+    let gone = |key: &'static str| same(key, SCRUB_REDACTED_TEXT);
+    let built_in = |pattern_type| rule(pattern_type, ScrubActionType::Redact, &[]);
+    for (rule, attributes, left) in [
+        (
+            custom_rule(r"\d{4}|true", &[]),
+            json!([
+                decimal("sample.ratio", 0.1234),
+                decimal("retry.after", 1700.0),
+                flag("feature.on", true),
+                whole("customer.number", "1234"),
+                text("note", "ref 1234, true")
+            ]),
+            vec![
+                nested("sample.ratio", json!(0.1234)),
+                nested("retry.after", json!(1700)),
+                nested("feature.on", json!(true)),
+                gone("customer.number"),
+                same("note", "ref [REDACTED], [REDACTED]"),
+            ],
+        ),
+        (
+            custom_rule(r"\d{4}", &["sample", "resource.sample"]),
+            json!([
+                decimal("sample.ratio", 0.1234),
+                whole("customer.number", "1234")
+            ]),
+            vec![
+                same("sample.ratio", "0.[REDACTED]"),
+                same("customer.number", "1234"),
+            ],
+        ),
+        (
+            built_in(ScrubPatternType::PhoneNumber),
+            json!([
+                decimal("queue.oldest", 1_766_732_400.25),
+                decimal("order.ref", 5_551_234_567.0),
+                decimal("user.phone", 2_012_345_678.0),
+                whole("order.id", "5551234567")
+            ]),
+            vec![
+                nested("queue.oldest", json!(1_766_732_400.25)),
+                nested("order.ref", json!(5_551_234_567_i64)),
+                gone("user.phone"),
+                gone("order.id"),
+            ],
+        ),
+        (
+            built_in(ScrubPatternType::CreditCard),
+            json!([
+                whole("payment.ref", "4539148803436467"),
+                whole("sent.at", "1766732400000000"),
+                whole("order.id", "4539148803436468"),
+                whole("payment.card_number", "4539148803436468"),
+                text("note", "4539148803436468")
+            ]),
+            vec![
+                gone("payment.ref"),
+                same("sent.at", "1766732400000000"),
+                same("order.id", "4539148803436468"),
+                gone("payment.card_number"),
+                gone("note"),
+            ],
+        ),
+    ] {
+        assert_left(&rule, &attributes, |_| left.clone()).await?;
+    }
+    Ok(())
 }

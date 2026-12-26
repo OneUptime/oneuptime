@@ -56,8 +56,10 @@ pub struct ScalarEntityKeys {
 /// What an attribute was sent as when it was no text: a row keeps the text of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentAs {
-    /// A number, whole or not.
-    Number,
+    /// A whole number: a row keeps its digits.
+    WholeNumber,
+    /// A number that may have decimals.
+    Decimal,
     /// True or false.
     Flag,
     /// A list or a map, kept as its JSON text.
@@ -71,7 +73,8 @@ impl SentAs {
     /// None of a text.
     fn of(value: &AnyValue) -> Option<Self> {
         match value {
-            AnyValue::Int(_) | AnyValue::Double(_) => Some(Self::Number),
+            AnyValue::Int(_) => Some(Self::WholeNumber),
+            AnyValue::Double(_) => Some(Self::Decimal),
             AnyValue::Bool(_) => Some(Self::Flag),
             AnyValue::Array(_) | AnyValue::KvList(_) => Some(Self::Nested {
                 digits_are_numbers: digits_are_numbers(value),
