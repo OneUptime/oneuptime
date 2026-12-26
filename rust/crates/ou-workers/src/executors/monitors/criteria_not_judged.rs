@@ -1,9 +1,10 @@
 //! `Monitor:SayWhichCriteriaAreNotJudged`: the owners of a monitor are told once when some of its
 //! criteria could not be judged for an hour (#17765).
 //!
-//! A criteria may compare a check with earlier data that cannot be read. As long as that lasts it
-//! opens and resolves nothing, so nobody would hear of an outage. The evaluation that finds a
-//! monitor like that for an hour queues this job.
+//! A criteria may compare a check with earlier data that cannot be read, or have a JavaScript
+//! expression that is stopped before its end. As long as that lasts it opens and resolves nothing,
+//! so nobody would hear of an outage. The evaluation that finds a monitor like that for an hour
+//! queues this job.
 
 use super::owner_notices::{tell_owners, Notice, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
@@ -60,15 +61,16 @@ fn notice(monitor: &ToldMonitor, criteria: &[&str]) -> Notice {
     let subject = format!("[Monitor Criteria Not Judged] {name}");
     let named: Vec<String> = criteria.iter().map(|name| format!("\"{name}\"")).collect();
     let sentence = format!(
-        "For more than an hour OneUptime could not judge the criteria {} of the monitor {name}, \
-         because it could not read the earlier data to compare with. Until it can, the criteria \
-         open no incidents or alerts, and resolve none.",
+        "For more than an hour OneUptime could not judge the criteria {} of the monitor {name}: it \
+         could not read the earlier data that a condition compares with, or could not run a \
+         condition's JavaScript expression to its end. Until it can, the criteria open no \
+         incidents or alerts, and resolve none.",
         named.join(", ")
     );
     let message = format!(
         "{} <br/> <br/> The logs of the monitor say which condition it is. If this goes on, \
-         narrow down what the condition looks at, or have it look back over a shorter time. \
-         <br/> <br/> <a href=\"{link}\">{link}</a>",
+         narrow down what the condition looks at, have it look back over a shorter time, or make \
+         its expression do less. <br/> <br/> <a href=\"{link}\">{link}</a>",
         escape_html(&sentence)
     );
     Notice {

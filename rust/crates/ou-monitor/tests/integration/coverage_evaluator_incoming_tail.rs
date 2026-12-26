@@ -14,6 +14,7 @@
 //! - `probe_store/tests_and_scheduling.rs` (`claim_monitor_tests_for_request` + `ProbePendingWorkHints` + monitor secrets)
 //! - `telemetry_monitor/{mod,metric_queries}.rs` (`pool()`, `Debug`, deferred receiving coverage, LLM model filter)
 
+use crate::expressions::evaluated;
 use crate::promql_monitors::answer_of;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
@@ -46,9 +47,7 @@ use ou_monitor::incoming_request_stores::{
     PendingRequestLimits,
 };
 use ou_monitor::infra_scoping::resolve_infra_scope;
-use ou_monitor::js_expression::{
-    build_expression_storage_map, describe_met_expression, evaluate_javascript_expression,
-};
+use ou_monitor::js_expression::{build_expression_storage_map, describe_met_expression};
 use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
@@ -106,7 +105,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
         r#"/[a-z{{responseHeaders.x-token}}]+/.test("world") && "a\"b\\c" !== """#,
         r#"{{responseHeaders.x-long}}.length === 300"#,
     ] {
-        let res = evaluate_javascript_expression("API", &rich_check, expr, true).await;
+        let res = evaluated("API", &rich_check, expr, true).await?;
         assert!(res.is_some(), "expected truthy js expression: {expr}");
     }
     let smap = build_expression_storage_map(

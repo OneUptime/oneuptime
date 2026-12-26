@@ -3,6 +3,7 @@
 //!   `grouping.rs`, `heartbeat_state.rs`, `probe_agreement.rs`, `monitor_log.rs`,
 //!   `evaluation_summary.rs`, `records/store.rs`, `incoming_jobs.rs`, `monitor_keys.rs`
 
+use crate::expressions::evaluated;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
@@ -34,8 +35,7 @@ use ou_monitor::heartbeat_state::{
 };
 use ou_monitor::incoming_jobs::MonitorSweepEvaluationJob;
 use ou_monitor::js_expression::{
-    build_expression_storage_map, describe_met_expression, evaluate_javascript_expression,
-    extract_expression_references,
+    build_expression_storage_map, describe_met_expression, extract_expression_references,
 };
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys, PauseReason};
 use ou_monitor::monitor_log::{
@@ -250,21 +250,21 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
     assert!(desc_rich.contains("[REDACTED]"));
     assert!(desc_rich.contains('…'));
 
-    let js_ok = evaluate_javascript_expression(
+    let js_ok = evaluated(
         "API",
         &check_for_js,
         "{{responseStatusCode}} === 200 // trailing comment",
         true,
     )
-    .await;
+    .await?;
     assert!(js_ok.is_some());
-    assert!(evaluate_javascript_expression(
+    assert!(evaluated(
         "API",
         &check_for_js,
         "{{responseStatusCode}} === 500",
         false
     )
-    .await
+    .await?
     .is_none());
 
     // --- grouping ---
