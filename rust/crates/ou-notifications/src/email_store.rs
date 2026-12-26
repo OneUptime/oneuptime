@@ -30,7 +30,7 @@ use crate::handlebars::is_js_space;
 use crate::notification_records::NotificationRecords;
 use crate::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
-    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
+    ProjectSendingOutcome, ProjectSendingPart, ServerSendingOutcome,
 };
 use crate::white_label_gate::is_white_label_allowed;
 use chrono::Utc;
@@ -70,7 +70,7 @@ pub trait EmailStore: NotificationRecords {
 
     /// Records a real server-level email send outcome in `GlobalConfig.serverSendingHealth`
     /// (`#14455` Finding 2, `ServerSendingOutcomes`).
-    async fn record_server_email_outcome(&self, _succeeded: bool, _reason: Option<&str>) {}
+    async fn record_server_email_outcome(&self, _outcome: &ServerSendingOutcome) {}
 
     /// Records a real project custom SMTP send outcome in `ProjectSMTPConfig.sendingHealth`
     /// (`#14455` Finding 2, `ProjectSendingOutcomes`).
@@ -411,20 +411,11 @@ impl EmailStore for PgEmailStore {
             .await
     }
 
-    async fn record_server_email_outcome(&self, succeeded: bool, reason: Option<&str>) {
+    async fn record_server_email_outcome(&self, outcome: &ServerSendingOutcome) {
         let Some(pool) = self.service.primary_pool() else {
             return;
         };
-        let outcome = if succeeded {
-            ServerSendingOutcome::success(ServerSendingChannel::Email)
-        } else {
-            ServerSendingOutcome::failure(
-                ServerSendingChannel::Email,
-                reason.unwrap_or("Email send failed."),
-                None,
-            )
-        };
-        if let Err(err) = record_server_sending_outcome(pool, &outcome).await {
+        if let Err(err) = record_server_sending_outcome(pool, outcome).await {
             tracing::warn!(error = %err, "Failed to record server email sending outcome");
         }
     }
