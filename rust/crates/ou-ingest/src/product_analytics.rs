@@ -13,6 +13,7 @@ use crate::auth::{KeyType, TelemetryIngestSurface, TelemetryKeyPolicy};
 use crate::replay_policy::{
     is_origin_allowed, SessionReplayGatePolicy, SessionReplayPolicyRefusal,
 };
+use crate::replay_string_map::{string_map, TRAIT_LIMITS};
 use crate::replay_valkey::{is_usable_user_ref, ReplayValkey};
 use crate::rum_metrics::{
     Application, Counted, RumMetrics, DEVICE_TYPE_ATTRIBUTE, EVENTS, EVENT_NAME_ATTRIBUTE,
@@ -32,7 +33,6 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::{js, js_json};
 use ou_db_ch::IngestBuffer;
-use ou_monitor::json::js_number_text;
 use ou_telemetry::auth::resolve_telemetry_client_origin;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -55,10 +55,6 @@ const MAX_METRIC_NAME_LENGTH: usize = 100;
 const MAX_PAGE_LENGTH: usize = 512;
 const MAX_CONTEXT_VALUE_LENGTH: usize = 64;
 const MAX_USER_REF_LENGTH: usize = 512;
-// The caps track() and identify() have.
-const MAX_KEYS: usize = 20;
-const MAX_KEY_LENGTH: usize = 40;
-const MAX_VALUE_LENGTH: usize = 200;
 
 /// Names in OneUptime's own namespace: nothing a page sends can pass for a
 /// series OneUptime writes (`PRODUCT_ANALYTICS_RESERVED_METRIC_PREFIX`).
@@ -281,43 +277,22 @@ fn scrub_address(address: &str) -> String {
 fn property_value(value: &str) -> String {
     let address = js::trim(value);
     if !is_address(address) {
-        return cut(value, MAX_VALUE_LENGTH);
+        return cut(value, TRAIT_LIMITS.value_length);
     }
     let scrubbed = scrub_address(address);
-    if js::utf16_len(&scrubbed) <= MAX_VALUE_LENGTH {
+    if js::utf16_len(&scrubbed) <= TRAIT_LIMITS.value_length {
         return scrubbed;
     }
     cut(
-        &scrub_address(&cut(&scrubbed, MAX_VALUE_LENGTH)),
-        MAX_VALUE_LENGTH,
+        &scrub_address(&cut(&scrubbed, TRAIT_LIMITS.value_length)),
+        TRAIT_LIMITS.value_length,
     )
 }
 
 /// A `track()` call's properties, a metric point's attributes or a user's
-/// properties as stored (`sanitizeSessionReplayStringMap`): strings, numbers
-/// and booleans, as text.
+/// properties as stored.
 fn properties(value: Option<&Value>) -> BTreeMap<String, String> {
-    let mut kept = BTreeMap::new();
-    for (key, value) in value.and_then(Value::as_object).into_iter().flatten() {
-        let key = cut(key, MAX_KEY_LENGTH);
-        let text = match value {
-            Value::String(text) => text.clone(),
-            Value::Number(number) => match number.as_f64() {
-                Some(number) => js_number_text(number),
-                None => continue,
-            },
-            Value::Bool(flag) => flag.to_string(),
-            _ => continue,
-        };
-        if key.is_empty()
-            || key == "__proto__"
-            || (kept.len() >= MAX_KEYS && !kept.contains_key(&key))
-        {
-            continue;
-        }
-        kept.insert(key, property_value(&text));
-    }
-    kept
+    string_map(value, &TRAIT_LIMITS, property_value)
 }
 
 fn event_name(value: Option<&Value>) -> Option<String> {

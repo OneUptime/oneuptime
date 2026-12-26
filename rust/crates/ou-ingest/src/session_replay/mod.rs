@@ -35,6 +35,7 @@ pub(super) use crate::replay_policy::{
     FrustrationSignalsConfig, InMemorySessionReplayPolicySource, SessionReplayGate,
     SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
+use crate::replay_string_map::{string_map, TAG_LIMITS, TRAIT_LIMITS};
 pub(super) use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
     is_usable_user_ref, monthly_application_byte_key, read_byte_counter, record_health_drop,
@@ -829,37 +830,6 @@ pub(super) fn read_non_neg_i32(val: Option<&Value>) -> i32 {
     .unwrap_or(0)
 }
 
-pub(super) fn read_sanitized_string_map(
-    val: Option<&Value>,
-    max_keys: usize,
-    max_key_len: usize,
-    max_val_len: usize,
-) -> BTreeMap<String, String> {
-    let Some(obj) = val.and_then(Value::as_object) else {
-        return BTreeMap::new();
-    };
-    let mut out = BTreeMap::new();
-    for (k, v) in obj {
-        if out.len() >= max_keys {
-            break;
-        }
-        let key: String = k.trim().chars().take(max_key_len).collect();
-        if key.is_empty() {
-            continue;
-        }
-        let val_str: String = match v {
-            Value::String(s) => s.trim().chars().take(max_val_len).collect(),
-            Value::Number(n) => n.to_string().chars().take(max_val_len).collect(),
-            Value::Bool(b) => b.to_string(),
-            _ => continue,
-        };
-        if !val_str.is_empty() {
-            out.insert(key, val_str);
-        }
-    }
-    out
-}
-
 /// A visitor's id as a recorder makes one (`SESSION_REPLAY_VISITOR_ID_PATTERN`).
 pub(crate) fn is_valid_visitor_id(s: &str) -> bool {
     s.len() == 32
@@ -940,13 +910,12 @@ pub(super) fn parse_chunk_meta(val: Option<&Value>) -> Option<SessionReplayChunk
         viewport_height: read_non_neg_i32(obj.get("viewportHeight")),
         identified_user_ref,
         visitor_id,
-        identified_user_traits: read_sanitized_string_map(
+        identified_user_traits: string_map(
             obj.get("identifiedUserTraits"),
-            16,
-            64,
-            256,
+            &TRAIT_LIMITS,
+            str::to_string,
         ),
-        tags: read_sanitized_string_map(obj.get("tags"), 16, 64, 256),
+        tags: string_map(obj.get("tags"), &TAG_LIMITS, str::to_string),
         app_version,
     })
 }
@@ -1432,6 +1401,25 @@ mod tests {
         out
     }
 
+    /// The recorders send up to 20 tags and 20 traits, as the guide says: all are kept, as long
+    /// as they may be.
+    #[test]
+    fn a_session_keeps_every_tag_and_trait_a_page_may_give() -> Result<(), String> {
+        let full = |key_length: usize, value_length: usize| -> Value {
+            let entry = |n: usize| {
+                let key = format!("{n:02}{}", "k".repeat(key_length - 2));
+                (key, json!("v".repeat(value_length)))
+            };
+            Value::Object((0..20).map(entry).collect())
+        };
+        let (tags, traits) = (full(32, 128), full(40, 200));
+        let sent = json!({ "tags": tags, "identifiedUserTraits": traits });
+        let meta = parse_chunk_meta(Some(&sent)).ok_or("expected meta")?;
+        assert_eq!(json!(meta.tags), tags);
+        assert_eq!(json!(meta.identified_user_traits), traits);
+        Ok(())
+    }
+
     /// Its events are read whole, so what they take is counted before they are.
     #[test]
     fn a_frame_whose_events_take_too_much_is_refused() -> Result<(), Box<dyn std::error::Error>> {
@@ -1564,17 +1552,13 @@ mod tests {
         assert_eq!(meta.tags.get("num").map(String::as_str), Some("42"));
         assert_eq!(meta.tags.get("flag").map(String::as_str), Some("true"));
 
-        // Helpers: array cap, map cap, non-neg i32, invalid visitor/version, metrics
+        // Helpers: array cap, non-neg i32, invalid visitor/version, metrics
         assert_eq!(
             read_string_array(Some(&json!(["a", "", "b", "c"])), 2, 16),
             vec!["a", "b"]
         );
         assert_eq!(read_non_neg_i32(Some(&json!(-5))), 0);
         assert_eq!(read_non_neg_i32(Some(&json!(12.7))), 12);
-        assert_eq!(
-            read_sanitized_string_map(Some(&json!({"a": "1", "b": "2", "c": "3"})), 2, 8, 8).len(),
-            2
-        );
         assert!(parse_chunk_meta(Some(
             &json!({"appVersion": "bad\nver", "visitorId": "short"})
         ))
