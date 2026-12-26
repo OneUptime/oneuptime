@@ -758,9 +758,14 @@ pub enum DbError {
     /// Rate limit exceeded (`429`).
     #[error("{0}")]
     TooManyRequests(String),
-    /// Internal database or execution error (`500`).
+    /// A failure of the database's, or of the code (`500`). Its words are the driver's or a
+    /// developer's: a route's answer does not have them, and its log does.
     #[error("{0}")]
     Database(String),
+    /// A failure of the server's own in words meant for the person (`500`), as Node's
+    /// `ServerException` and `APIException` have them.
+    #[error("{0}")]
+    Failed(String),
     /// Transient service unavailability (`503`).
     #[error("{0}")]
     ServiceUnavailable(String),
@@ -786,7 +791,7 @@ impl DbError {
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
-            Self::Database(_) => ExceptionCode::ServerException,
+            Self::Database(_) | Self::Failed(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
             Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }
@@ -1023,6 +1028,7 @@ mod tests {
             (DbError::NotAuthorized("denied".into()), 422),
             (DbError::TooManyRequests("slow down".into()), 429),
             (DbError::Database("db boom".into()), 500),
+            (DbError::Failed("no owner".into()), 500),
             (DbError::ServiceUnavailable("down".into()), 503),
             (DbError::QueryTimeout("timeout".into()), 504),
         ];

@@ -79,10 +79,7 @@ fn clouds_of(state: &PlatformDomainState) -> Result<Arc<Clouds>, PlatformError> 
     }
     Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
         .map(Arc::new)
-        .map_err(|msg| PlatformError::Thrown {
-            code: ExceptionCode::ServerException,
-            message: msg,
-        })
+        .map_err(PlatformError::ThrownInternal)
 }
 
 fn map_service_error(err: CloudWafServiceError) -> PlatformError {
@@ -91,10 +88,7 @@ fn map_service_error(err: CloudWafServiceError) -> PlatformError {
             code: ExceptionCode::BadDataException,
             message,
         },
-        CloudWafServiceError::Database(message) => PlatformError::Thrown {
-            code: ExceptionCode::ServerException,
-            message,
-        },
+        CloudWafServiceError::Database(why) => PlatformError::ThrownInternal(why),
     }
 }
 
@@ -148,10 +142,7 @@ async fn post_candidates_inner(pool: &PgPool, project_id: Uuid) -> Result<Respon
     .bind(project_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| PlatformError::Thrown {
-        code: ExceptionCode::ServerException,
-        message: e.to_string(),
-    })?;
+    .map_err(|e| PlatformError::ThrownInternal(e.to_string()))?;
 
     if conn_rows.is_empty() {
         return Ok(axum::response::IntoResponse::into_response(Json(json!({
@@ -217,10 +208,7 @@ async fn post_candidates_inner(pool: &PgPool, project_id: Uuid) -> Result<Respon
     .bind(CLOUD_WAF_CANDIDATES_LIMIT)
     .fetch_all(pool)
     .await
-    .map_err(|e| PlatformError::Thrown {
-        code: ExceptionCode::ServerException,
-        message: e.to_string(),
-    })?;
+    .map_err(|e| PlatformError::ThrownInternal(e.to_string()))?;
 
     let picked_rows = service::load_project_cloud_wafs(pool, project_id)
         .await

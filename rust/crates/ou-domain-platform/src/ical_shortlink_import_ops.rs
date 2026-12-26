@@ -635,10 +635,11 @@ pub(super) fn tool_import_error(error: ou_db_pg::DbError) -> PlatformError {
         DbError::NotFound(message) | DbError::TenantNotFound(message) => {
             PlatformError::NotFound(message)
         }
-        DbError::TooManyRequests(message)
-        | DbError::Database(message)
-        | DbError::ServiceUnavailable(message)
-        | DbError::QueryTimeout(message) => PlatformError::Internal(message),
+        DbError::Database(why) => PlatformError::Internal(why),
+        said => PlatformError::Refused {
+            code: said.exception_code(),
+            message: said.to_string(),
+        },
     }
 }
 
@@ -925,7 +926,7 @@ pub(super) fn outcome_to_response(
                     retry_after_secs: None,
                 })
             } else {
-                Err(PlatformError::Internal(message))
+                Err(PlatformError::failed(message))
             }
         }
     }
@@ -969,7 +970,7 @@ pub(super) async fn status_live_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
     if let Some(reason) = state.config.process_liveness_error.read().clone() {
-        return Err(PlatformError::Internal(format!(
+        return Err(PlatformError::failed(format!(
             "Server is not live: {reason}."
         )));
     }

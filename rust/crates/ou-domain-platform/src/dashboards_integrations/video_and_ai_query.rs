@@ -154,11 +154,7 @@ pub(super) async fn convert_query_with_ai(
         .await
     {
         Ok(answer) => Json(answer).into_response(),
-        Err(error) => PlatformError::Thrown {
-            code: error.exception_code(),
-            message: error.to_string(),
-        }
-        .into_response(),
+        Err(error) => PlatformError::thrown(error).into_response(),
     }
 }
 

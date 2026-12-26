@@ -184,6 +184,7 @@ fn map_declare_incident_error(err: DeclareIncidentError) -> PlatformError {
         DeclareIncidentError::BadData(msg) => PlatformError::BadData(msg),
         DeclareIncidentError::NotAuthorized(msg) => PlatformError::NotAuthorized(msg),
         DeclareIncidentError::Internal(msg) => PlatformError::Internal(msg),
+        DeclareIncidentError::Failed(code, message) => PlatformError::Refused { code, message },
     }
 }
 
@@ -1183,10 +1184,7 @@ pub(crate) async fn reads_security_case(
             Ok(dashboard_pg_service(pool, state)
                 .find_one_by_id(table, case_id, Some(&select), headers.props()?)
                 .await
-                .map_err(|refused| PlatformError::Thrown {
-                    code: refused.exception_code(),
-                    message: refused.to_string(),
-                })?
+                .map_err(PlatformError::thrown)?
                 .is_some())
         }
         _ => Ok(headers

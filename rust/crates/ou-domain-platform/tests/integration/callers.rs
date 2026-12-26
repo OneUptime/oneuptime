@@ -11,6 +11,7 @@ use ou_base_api::UserSessionClaims;
 use ou_db_pg::{DatabaseRequestType, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::slo;
 use ou_domain_platform::state::{CallerPrincipal, CredentialKind, PlatformDomainState};
+use ou_wire::UNEXPLAINED_SERVER_ERROR;
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -126,10 +127,9 @@ async fn a_route_served_without_its_caller_layer_refuses() -> TestResult {
     )
     .await?;
     assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        refused.json()?["message"],
-        "This route was served without its caller layer."
-    );
+    // Which layer is missing is for the log, not for the person.
+    let told = refused.text()?;
+    assert!(told.contains(UNEXPLAINED_SERVER_ERROR), "{told}");
     Ok(())
 }
 

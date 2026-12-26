@@ -365,6 +365,10 @@ fn normalize_step(
     Some(item)
 }
 
+/// What a person is told whose step went on in no queue.
+const NOT_QUEUED_MESSAGE: &str =
+    "The runbook run could not be queued to go on, so the step was left waiting. Please try again.";
+
 /// A refusal of the runbook engine, in Node's words where Node had its own.
 fn engine_refusal(error: EngineError) -> ApprovalError {
     match error {
@@ -374,10 +378,12 @@ fn engine_refusal(error: EngineError) -> ApprovalError {
             ApprovalError::not_authorized("You are not authorized to access this project's data.")
         }
         EngineError::Conflict(_) => ApprovalError::bad_data(RUN_CHANGED_MESSAGE),
-        EngineError::QueueDispatchFailed(error) => ApprovalError::Ai(AiError::Internal(format!(
-            "The runbook run could not be queued to go on, so the step was left waiting: {error}"
-        ))),
-        other => ApprovalError::Ai(AiError::Internal(other.to_string())),
+        EngineError::QueueDispatchFailed(error) => {
+            tracing::error!(%error, "a runbook run could not be queued to go on");
+            ApprovalError::Ai(AiError::Failed(NOT_QUEUED_MESSAGE.to_string()))
+        }
+        EngineError::Storage(why) => ApprovalError::Ai(AiError::Internal(why)),
+        said => ApprovalError::Ai(AiError::Failed(said.to_string())),
     }
 }
 
@@ -674,7 +680,8 @@ fn workflow_refusal(error: WorkflowError) -> ApprovalError {
             ApprovalError::not_authorized(message)
         }
         WorkflowError::NotFound(message) => ApprovalError::not_found(message),
-        other => ApprovalError::Ai(AiError::Internal(other.to_string())),
+        WorkflowError::Internal(why) => ApprovalError::Ai(AiError::Internal(why)),
+        said => ApprovalError::Ai(AiError::Failed(said.to_string())),
     }
 }
 
@@ -971,6 +978,27 @@ mod tests {
         assert_eq!(
             step_risk("Wait", RunbookStepWait::ApprovalToRun),
             UnifiedApprovalRiskLevel::Medium
+        );
+    }
+
+    /// What went wrong inside is for the log (`AiError::Internal`): who
+    /// approves reads only what is meant for them (#17624).
+    #[test]
+    fn a_failure_of_the_servers_own_keeps_its_reason_for_the_log() {
+        let why = "relation \"Runbook\" does not exist";
+        for error in [
+            engine_refusal(EngineError::Storage(why.into())),
+            workflow_refusal(WorkflowError::Internal(why.into())),
+        ] {
+            assert!(
+                matches!(&error, ApprovalError::Ai(AiError::Internal(kept)) if kept == why),
+                "{error}"
+            );
+        }
+        let not_queued = engine_refusal(EngineError::QueueDispatchFailed(why.into()));
+        assert!(
+            matches!(&not_queued, ApprovalError::Ai(AiError::Failed(said)) if said == NOT_QUEUED_MESSAGE),
+            "{not_queued}"
         );
     }
 

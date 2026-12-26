@@ -185,7 +185,7 @@ async fn wait(mut outcome: watch::Receiver<Outcome>) -> Result<Arc<ProjectFindin
         Ok(seen) => seen.clone(),
         Err(_) => None,
     };
-    answer.unwrap_or_else(|| Err(DomainError::Internal(STOPPED.to_string())))
+    answer.unwrap_or_else(|| Err(DomainError::Failed(STOPPED.to_string())))
 }
 
 /// The project's findings, kept a minute; `refresh` works them out again now

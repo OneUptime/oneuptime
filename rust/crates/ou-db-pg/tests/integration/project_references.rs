@@ -956,7 +956,7 @@ async fn the_lookups_a_check_makes() -> TestResult {
         unavailable_references(&service, Some(PROJECT), &unknown, Some("dashboard")).await;
     assert_eq!(
         checked.err(),
-        Some(DbError::Database("Unable to check the Widget this dashboard references because its lookup service is not loaded. Please contact support.".to_string()))
+        Some(DbError::Failed("Unable to check the Widget this dashboard references because its lookup service is not loaded. Please contact support.".to_string()))
     );
     Ok(())
 }

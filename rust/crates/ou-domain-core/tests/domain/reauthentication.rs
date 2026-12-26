@@ -1349,7 +1349,9 @@ async fn a_keys_prompt_names_its_kind_and_offers_the_accounts_keys() -> TestResu
     owner(&nowhere, |owner| {
         owner.webauthn_credentials = vec![key.row("0f000000-0000-4000-8000-0000000000b1", true, 0)];
     })?;
-    let misconfigured = "Invalid host authority: 'one uptime'";
+    // What is wrong with the server's own settings is told in its log.
+    let misconfigured = "The server ran into a problem it could not explain, so this did not \
+                         finish. Try again in a moment.";
     prompt(&nowhere, "Passkey")
         .await?
         .assert_error(StatusCode::INTERNAL_SERVER_ERROR, misconfigured);

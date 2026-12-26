@@ -17,7 +17,7 @@
 
 use crate::caller_guard::{CallerGuard, Check, Holding, Model};
 use crate::state::PlatformDomainState;
-use crate::RequestHeaders;
+use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -36,9 +36,10 @@ use ou_db_pg::{
 use ou_message_queues::identity::parse_message_queue_identifier;
 pub use ou_message_queues::identity::MessageQueueIdentity;
 use ou_message_queues::system::messaging_system_descriptor;
+use ou_runtime::requests::{answer_error, answer_unexplained};
 use ou_schema_ir::find_ch_table;
 use ou_telemetry::correlation::key_for_message_queue as message_queue_entity_key;
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::{ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -154,15 +155,8 @@ struct ProducerSummary {
 }
 
 fn bad_data(message: &str) -> Response {
-    let resp = build_error_response(
-        ExceptionCode::BadDataException,
-        message,
-        ErrorField::Error,
-        None,
-        None,
-        None,
-    );
-    (StatusCode::BAD_REQUEST, Json(resp.body)).into_response()
+    let code = ExceptionCode::BadDataException;
+    answer_error(code, message, ErrorField::Error, None, None)
 }
 
 /// What a caller is told when the topology could not be read for them.
@@ -177,15 +171,8 @@ async fn caller_service_filter(
     props: &InteractionProps,
 ) -> Result<TelemetryServiceFilter, Response> {
     let refused = || {
-        let resp = build_error_response(
-            ExceptionCode::ServerException,
-            SCOPE_UNREADABLE,
-            ErrorField::Error,
-            None,
-            None,
-            None,
-        );
-        (StatusCode::INTERNAL_SERVER_ERROR, Json(resp.body)).into_response()
+        let code = ExceptionCode::ServerException;
+        answer_error(code, SCOPE_UNREADABLE, ErrorField::Error, None, None)
     };
     let Some(span_table) = find_ch_table("SpanItemV3") else {
         tracing::error!("message queue topology: the span table's metadata is missing");
@@ -870,14 +857,10 @@ fn db_error_to_response(err: ou_db_pg::DbError) -> Response {
             ExceptionCode::NotAuthenticatedException,
         ),
         ou_db_pg::DbError::BadData(_) => (StatusCode::BAD_REQUEST, ExceptionCode::BadDataException),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ExceptionCode::ServerException,
-        ),
+        _ => return PlatformError::thrown(err).into_response(),
     };
-    let msg = err.to_string();
-    let resp = build_error_response(code, &msg, ErrorField::Error, None, None, None);
-    (status, Json(resp.body)).into_response()
+    let body = answer_error(code, &err.to_string(), ErrorField::Error, None, None);
+    (status, body).into_response()
 }
 
 /// Axum handler for `POST /telemetry/message-queues/topology`.
@@ -1062,30 +1045,13 @@ pub async fn post_message_queue_topology(
                         pairs = parse_topology_rows(&raw_rows);
                     }
                     Err(err) => {
-                        let msg = format!("Message queue topology query failed: {err}");
-                        let resp = build_error_response(
-                            ExceptionCode::ServerException,
-                            &msg,
-                            ErrorField::Error,
-                            None,
-                            None,
-                            None,
-                        );
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(resp.body))
-                            .into_response();
+                        let why = format!("Message queue topology query failed: {err}");
+                        return answer_unexplained(why, ErrorField::Error);
                     }
                 },
                 Err(err) => {
-                    let msg = format!("ClickHouse client init failed: {err}");
-                    let resp = build_error_response(
-                        ExceptionCode::ServerException,
-                        &msg,
-                        ErrorField::Error,
-                        None,
-                        None,
-                        None,
-                    );
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(resp.body)).into_response();
+                    let why = format!("ClickHouse client init failed: {err}");
+                    return answer_unexplained(why, ErrorField::Error);
                 }
             }
         }

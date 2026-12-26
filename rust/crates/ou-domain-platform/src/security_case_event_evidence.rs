@@ -509,10 +509,7 @@ async fn add_events(
                 message: "Keeping events on a case takes a role that can read security events."
                     .to_string(),
             },
-            other => PlatformError::Thrown {
-                code: other.exception_code(),
-                message: other.to_string(),
-            },
+            other => PlatformError::thrown_read(other),
         })?;
     let read = read_events(clickhouse, &project_id, &events, &services).await?;
     // Past their retention: as the detection kept them, when it kept them.

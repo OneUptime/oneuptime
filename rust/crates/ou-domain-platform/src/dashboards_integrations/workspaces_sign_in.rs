@@ -7,9 +7,9 @@
 //!   continuity, and propagate database errors.
 
 use super::workspaces::{
-    decrypt_platform_secret, extract_project_and_user_from_headers, json_error_response,
-    parse_json_body, parse_mattermost_connection, pinned_json_call, platform_origin, product_name,
-    workspace_callers,
+    db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
+    json_error_response, parse_json_body, parse_mattermost_connection, pinned_json_call,
+    platform_origin, product_name, workspace_callers,
 };
 use super::MATTERMOST_OF_A_MEMBER;
 use crate::connect_callback::{save_person_link, started_by_is_member};
@@ -25,6 +25,8 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::matrix_markdown::matrix_text;
 use ou_notifications::webhook_target::{MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS};
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -248,11 +250,7 @@ pub(super) async fn matrix_sign_in_link(
     {
         Ok(r) => r,
         Err(err) => {
-            tracing::warn!(error = %err, "Failed loading Matrix project auth token.");
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to load Matrix connection.",
-            );
+            return db_error_response("Failed loading Matrix project auth token.", &err);
         }
     };
     let Some((workspace_project_id, homeserver_url, access_token, bot_user_id)) =
@@ -342,7 +340,7 @@ pub(super) async fn matrix_sign_in_link(
     .await
     {
         Ok(c) => c,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
 
     let link = format!(
@@ -650,13 +648,7 @@ async fn resolve_mattermost_account(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(|err| {
-        tracing::warn!(error = %err, "Failed loading caller email for Mattermost link.");
-        json_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to look up user email.",
-        )
-    })?;
+    .map_err(|err| db_error_response("Failed loading caller email for Mattermost link.", &err))?;
 
     let Some(email_str) = email.filter(|e| !e.trim().is_empty()) else {
         return Err(json_error_response(
@@ -826,11 +818,7 @@ pub(super) async fn mattermost_sign_in_link(
     {
         Ok(r) => r,
         Err(err) => {
-            tracing::warn!(error = %err, "Failed loading Mattermost project auth token.");
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to load Mattermost connection.",
-            );
+            return db_error_response("Failed loading Mattermost project auth token.", &err);
         }
     };
     let Some((team_id, server_url, access_token, bot_user_id)) =
@@ -895,7 +883,7 @@ pub(super) async fn mattermost_sign_in_link(
     .await
     {
         Ok(c) => c,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
 
     let url = format!(

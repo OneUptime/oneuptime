@@ -56,11 +56,7 @@ fn db_error_response(error: DbError) -> Response {
             message: msg,
         }
         .into_response(),
-        other => PlatformError::Thrown {
-            code: ExceptionCode::ServerException,
-            message: other.to_string(),
-        }
-        .into_response(),
+        other => PlatformError::thrown(other).into_response(),
     }
 }
 
