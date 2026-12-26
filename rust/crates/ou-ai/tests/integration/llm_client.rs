@@ -19,6 +19,15 @@ use std::sync::Arc;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const FAKE_HOST: &str = "mock-llm.test";
+/// The names of the resource in the guide "Microsoft Foundry and Azure OpenAI": the fake
+/// provider answers for them too.
+const FOUNDRY_HOSTS: [&str; 2] = [
+    "contoso-ai.openai.azure.com",
+    "contoso-ai.services.ai.azure.com",
+];
+/// The guide itself.
+const FOUNDRY_GUIDE: &str =
+    include_str!("../../../../../packages/App/FeatureSet/Docs/Content/en/ai/microsoft-foundry.md");
 
 /// A request the fake provider was sent.
 #[derive(Debug, Clone)]
@@ -83,11 +92,15 @@ impl Fake {
             let _ = axum::serve(listener, app).await;
         });
         let dns = StaticDnsLookup::new();
-        dns.insert(FAKE_HOST, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let mut allowlist = Vec::new();
+        for host in [FAKE_HOST].into_iter().chain(FOUNDRY_HOSTS) {
+            dns.insert(host, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            allowlist.push(AllowlistEntry::ExactHost(host.to_string()));
+        }
         let client = Arc::new(
             LLMClient::new()
                 .with_dns(Arc::new(dns))
-                .with_extra_allowlist(vec![AllowlistEntry::ExactHost(FAKE_HOST.to_string())]),
+                .with_extra_allowlist(allowlist),
         );
         Ok(Self {
             port,
@@ -736,5 +749,298 @@ async fn an_agentic_step_asks_its_provider_through_llm_client() -> TestResult {
         && t["content"]
             .as_str()
             .is_some_and(|c| c.starts_with("# Structured Output Requirement"))));
+    Ok(())
+}
+
+/// A provider of type Azure OpenAI / Microsoft Foundry at `base_url`.
+fn foundry(base_url: String, model_name: Option<&str>) -> LLMProviderConfig {
+    LLMProviderConfig {
+        api_key: Some("resource-key-1".to_string()),
+        base_url: Some(base_url),
+        model_name: model_name.map(str::to_string),
+        ..config(LlmType::AzureOpenAI)
+    }
+}
+
+/// What Claude answers "ping" with.
+fn claude_says_pong() -> Value {
+    json!({"content": [{"type": "text", "text": "pong"}], "stop_reason": "end_turn"})
+}
+
+#[test]
+fn a_foundry_provider_speaks_anthropics_api_at_an_anthropic_address_only() {
+    let api_at = |llm_type: LlmType, base_url: &str| {
+        let mut provider = config(llm_type);
+        provider.base_url = Some(base_url.to_string());
+        provider.api_type()
+    };
+    for base_url in [
+        "https://contoso.services.ai.azure.com/anthropic",
+        "https://contoso.services.ai.azure.com/anthropic/",
+        "https://contoso.services.ai.azure.com/anthropic/v1",
+        "https://contoso.services.ai.azure.com/anthropic/v1/messages",
+        "https://contoso.services.ai.azure.com/Anthropic/V1/Messages",
+        " https://contoso.services.ai.azure.com/anthropic/v1/messages?trace=on ",
+        "https://gateway.example.com/v1/acct/gw/anthropic",
+    ] {
+        assert_eq!(
+            api_at(LlmType::AzureOpenAI, base_url),
+            LlmType::Anthropic,
+            "{base_url}"
+        );
+    }
+    for base_url in [
+        "",
+        "https://contoso.services.ai.azure.com",
+        "https://contoso.services.ai.azure.com/openai/v1",
+        "https://contoso.services.ai.azure.com/anthropic-proxy",
+        "https://contoso.services.ai.azure.com/anthropic/v2",
+        "https://contoso.openai.azure.com/openai/deployments/claude-proxy",
+        "https://contoso.openai.azure.com/openai/deployments/anthropic",
+        "https://contoso.openai.azure.com/openai/deployments/anthropic/v1",
+        "https://gateway.example.com/v1/messages",
+        "https://anthropic/openai/v1",
+    ] {
+        assert_eq!(
+            api_at(LlmType::AzureOpenAI, base_url),
+            LlmType::AzureOpenAI,
+            "{base_url}"
+        );
+    }
+    // Every other type is asked over its own API, whatever its address.
+    let gateway = "https://gateway.example.com/anthropic";
+    for llm_type in [LlmType::OpenAICompatible, LlmType::OpenAI, LlmType::Ollama] {
+        assert_eq!(api_at(llm_type, gateway), llm_type);
+    }
+}
+
+#[tokio::test]
+async fn every_base_url_of_the_foundry_guide_is_asked_where_the_guide_says() -> TestResult {
+    let fake = Fake::start().await?;
+    // The table "Base URL formats": what is typed, and where the requests go.
+    let rows: Vec<(&str, &str)> = FOUNDRY_GUIDE
+        .lines()
+        .filter(|line| line.starts_with("| `https://"))
+        .filter_map(|line| {
+            let mut quoted = line.split('`').skip(1).step_by(2);
+            Some((quoted.next()?, quoted.next()?))
+        })
+        .collect();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+
+    for (typed, asked) in rows {
+        // The guide's host, at the fake provider's port and without TLS.
+        let rest = typed.strip_prefix("https://").ok_or("no https address")?;
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let base_url = format!("http://{host}:{}{path}", fake.port);
+        // An answer in the words of both APIs.
+        let mut both = claude_says_pong();
+        both["choices"] = json!([{"message": {"content": "pong"}}]);
+        fake.reply_json(StatusCode::OK, &both);
+
+        let ask = request(
+            foundry(base_url, Some("team-model")),
+            vec![LLMMessage::user("ping")],
+        );
+        let answer = fake.client.complete(&ask).await?;
+        assert_eq!(answer.content, "pong", "{typed}");
+        let sent = fake.sent().pop().ok_or("nothing was sent")?;
+        let sent_host = sent.headers.get("host").ok_or("no host")?.to_str()?;
+        let went_to = format!(
+            "https://{}{}",
+            sent_host.trim_end_matches(&format!(":{}", fake.port)),
+            sent.path_and_query
+        );
+        assert_eq!(went_to, asked, "{typed}");
+        // Each API takes the resource's key under a name of its own.
+        let speaks_anthropics_api = asked.ends_with("/messages");
+        assert_eq!(
+            sent.headers.contains_key("x-api-key"),
+            speaks_anthropics_api
+        );
+        assert_eq!(sent.headers.contains_key("api-key"), !speaks_anthropics_api);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_in_microsoft_foundry_is_asked_and_read_as_anthropics_api_is() -> TestResult {
+    let fake = Fake::start().await?;
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({
+            "content": [
+                {"type": "text", "text": "I look at the deploys."},
+                {"type": "tool_use", "id": "toolu_1", "name": "list_deploys", "input": {"service": "checkout"}}
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 20}
+        }),
+    );
+    let mut ask = request(
+        foundry(fake.base("/anthropic"), Some("team-claude")),
+        vec![
+            LLMMessage::system("You are an SRE."),
+            LLMMessage::user("Why?"),
+        ],
+    );
+    ask.max_tokens = Some(500);
+    ask.tools = Some(vec![LLMToolDefinition {
+        name: "list_deploys".to_string(),
+        description: "Lists the deploys of a service.".to_string(),
+        input_schema: json!({"type": "object", "properties": {"service": {"type": "string"}}}),
+    }]);
+    let answer = fake.client.complete(&ask).await?;
+
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path_and_query, "/anthropic/v1/messages");
+    let header = |name: &str| {
+        sent[0]
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    assert_eq!(header("x-api-key"), Some("resource-key-1"));
+    assert_eq!(header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(header("api-key"), None);
+    let body = &sent[0].body;
+    // The model is the deployment, by the name it was given.
+    assert_eq!(body["model"], "team-claude");
+    assert_eq!(body["system"][0]["text"], "You are an SRE.");
+    assert_eq!(body["max_tokens"], 500);
+    assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+
+    assert_eq!(answer.content, "I look at the deploys.");
+    assert_eq!(answer.stop_reason, Some(StopReason::ToolUse));
+    let calls = answer.tool_calls.unwrap_or_default();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "list_deploys");
+    assert_eq!(calls[0].arguments["service"], "checkout");
+    let usage = answer.usage.unwrap_or_default();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (1_000, 20));
+    assert_eq!(usage.cached_input_tokens, Some(900));
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_in_microsoft_foundry_has_claudes_default_model_and_refusals() -> TestResult {
+    let fake = Fake::start().await?;
+    // With no Model Name it is the model the form shows, which chooses its own temperature and
+    // is given room to think.
+    fake.reply_json(StatusCode::OK, &claude_says_pong());
+    let mut ask = request(
+        foundry(fake.base("/anthropic/v1"), None),
+        vec![LLMMessage::user("ping")],
+    );
+    ask.temperature = Some(0.2);
+    ask.max_tokens = Some(500);
+    let answer = fake.client.complete(&ask).await?;
+    assert_eq!(answer.model_name.as_deref(), Some("claude-sonnet-5-5"));
+    let sent = fake.sent();
+    assert_eq!(sent[0].body["model"], "claude-sonnet-5-5");
+    assert_eq!(sent[0].body.get("temperature"), None);
+    assert_eq!(sent[0].body["max_tokens"], 500 + THINKING_ROOM_TOKENS);
+
+    // A deployment whose name says nothing of its model is asked again without what it refuses.
+    fake.reply_json(
+        StatusCode::BAD_REQUEST,
+        &json!({"type": "error", "error": {
+            "type": "invalid_request_error",
+            "message": "`temperature` is deprecated for this model."
+        }}),
+    );
+    fake.reply_json(StatusCode::OK, &claude_says_pong());
+    ask.llm_provider_config.model_name = Some("team-claude".to_string());
+    assert_eq!(fake.client.complete(&ask).await?.content, "pong");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].body["temperature"], 0.2);
+    assert_eq!(sent[2].body.get("temperature"), None);
+
+    // The model declines a request in Claude's way, not in OpenAI's.
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"content": [], "stop_reason": "refusal"}),
+    );
+    match fake.client.complete(&ask).await {
+        Err(LlmError::Unanswered(message)) => assert!(
+            message.starts_with("Anthropic declined this request"),
+            "{message}"
+        ),
+        other => return Err(format!("expected a refusal, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failure_of_claude_in_microsoft_foundry_says_what_to_change_there() -> TestResult {
+    let fake = Fake::start().await?;
+    let ask = request(
+        foundry(fake.base("/anthropic"), Some("team-claude")),
+        vec![LLMMessage::user("ping")],
+    );
+    for (status, refusal, expected) in [
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"code": "401", "message": "Access denied due to invalid subscription key."}}),
+            "Azure did not accept the API key. Copy KEY 1 or KEY 2 from the Keys and Endpoint page of the same resource the Base URL points to.",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"error": {"code": "DeploymentNotFound", "message": "The API deployment for this resource does not exist."}}),
+            "This resource has no deployment named \"team-claude\". Set Model Name to the deployment's name exactly as the Foundry portal shows it. A deployment created in the last few minutes may not be ready yet.",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"type": "error", "error": {"type": "not_found_error", "message": "model: team-claude"}}),
+            "This resource has no deployment named \"team-claude\", or the Base URL is not its Anthropic API. Set Model Name to the deployment's name exactly as the Foundry portal shows it, and the Base URL to the resource's /anthropic address, such as https://<resource>.services.ai.azure.com/anthropic.",
+        ),
+    ] {
+        fake.reply_json(status, &refusal);
+        match fake.client.complete(&ask).await {
+            Err(LlmError::ProviderHttp { hint, message, .. }) => {
+                assert_eq!(hint.as_deref(), Some(expected));
+                assert!(
+                    message.starts_with(&format!("Azure OpenAI API error: {expected}")),
+                    "{message}"
+                );
+            }
+            other => return Err(format!("expected a provider error, got {other:?}").into()),
+        }
+    }
+
+    // Without a key it is the resource's that is asked for, and nothing is sent.
+    let asked_so_far = fake.sent().len();
+    let mut without_key = ask.clone();
+    without_key.llm_provider_config.api_key = None;
+    assert_eq!(
+        invalid_config(fake.client.complete(&without_key).await),
+        "Azure OpenAI API key is required: KEY 1 or KEY 2 from the resource's Keys and Endpoint page in the Azure portal."
+    );
+    assert_eq!(fake.sent().len(), asked_so_far);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deployment_that_somebody_called_anthropic_is_an_openai_deployment() -> TestResult {
+    let fake = Fake::start().await?;
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"choices": [{"message": {"content": "pong"}}]}),
+    );
+    let ask = request(
+        foundry(fake.base("/openai/deployments/anthropic"), None),
+        vec![LLMMessage::user("ping")],
+    );
+    assert_eq!(fake.client.complete(&ask).await?.content, "pong");
+    let sent = fake.sent();
+    assert_eq!(
+        sent[0].path_and_query,
+        "/openai/deployments/anthropic/chat/completions?api-version=2024-10-21"
+    );
+    assert!(sent[0].headers.contains_key("api-key"));
+    assert!(!sent[0].headers.contains_key("x-api-key"));
+    assert_eq!(sent[0].body["model"], "gpt-4o");
     Ok(())
 }
