@@ -575,6 +575,125 @@ async fn restore_postgres(acme: &Installation, backup: Uuid, held: &str) -> Fall
     Ok(acme.run(id).await?)
 }
 
+/// What a backup's PostgreSQL says of `backup` itself, as its data was read while it ran, with
+/// this installation's credentials in the backup settings.
+async fn rows_read_while_it_ran(acme: &Installation, backup: &Run) -> Fallible<String> {
+    let secrets = acme.setting("secrets").await?;
+    let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    Ok(format!(
+        r#"UPDATE "BackupSetting" SET secrets = '{}';
+           INSERT INTO "BackupRun" (_id, version, kind, trigger, status, name, location,
+               "destinationType", "destinationFingerprint", "includesPostgres", "startedAt",
+               "heartbeatAt", steps)
+           VALUES ('{}', 1, 'backup', 'manual', 'running', '{}', '{}', 's3-compatible', '{}', true,
+               NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour',
+               '[{{"key": "back-up-postgres", "status": "running"}}]');"#,
+        secrets.as_str().unwrap_or_default(),
+        backup.id,
+        text(&backup.name),
+        text(&backup.location),
+        text(&backup.destination_fingerprint),
+    ))
+}
+
+/// The restored data was read while its own backup ran, and says so. When the restore stops
+/// after the switch, that is no backup to clean up after (#18505).
+#[tokio::test]
+async fn a_restore_that_stops_after_the_switch_keeps_the_backup_it_restored() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    let files = acme.storage.keys();
+    // Something of the backup's stands where this release's job queue goes: the restore ends
+    // right after the switch, before it reads the list of backups.
+    let then = format!(
+        "{} CREATE VIEW ou_jobs AS SELECT 1 AS id;",
+        rows_read_while_it_ran(&acme, &backup).await?
+    );
+    let here = destination_at(&acme.storage.endpoint);
+    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(here), &then).await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "failed", "{run:?}");
+    assert_eq!(projects(&pool).await?, vec!["Old shop"]);
+    // The restored data knows that its backup is finished by now.
+    let listed = acme.run(backup.id).await?;
+    assert_eq!(listed.status, "succeeded", "{listed:?}");
+    assert_eq!(listed.manifest, backup.manifest);
+    assert_eq!((listed.error, listed.steps), (None, None));
+
+    // The server stopped at the switch, before it could write that, and starts again.
+    sqlx::query(
+        r#"UPDATE "BackupRun" SET status = 'running', manifest = NULL,
+               "startedAt" = NOW() - INTERVAL '1 hour', "heartbeatAt" = NOW() - INTERVAL '1 hour'
+           WHERE _id = $1"#,
+    )
+    .bind(backup.id)
+    .execute(&pool)
+    .await?;
+    acme.tick().await?;
+    let listed = acme.run(backup.id).await?;
+    assert_eq!(listed.status, "succeeded", "{listed:?}");
+    assert_eq!(listed.manifest, backup.manifest);
+    assert_eq!(acme.storage.keys(), files);
+    drop_kept(&pool).await
+}
+
+/// A storage that does not answer when the list of backups is read, at the end of a restore,
+/// leaves the restored backup where it is, and in the list (#18505).
+#[tokio::test]
+async fn a_restored_backup_is_kept_when_the_list_of_backups_cannot_be_read() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    let files = acme.storage.keys();
+    let then = rows_read_while_it_ran(&acme, &backup).await?;
+    let here = destination_at(&acme.storage.endpoint);
+    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(here), &then).await?;
+    acme.storage.refuse("GET ?", 1, 403, "AccessDenied");
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    assert!(
+        said.contains("The list of backups could not be refreshed: "),
+        "{said}"
+    );
+    acme.tick().await?;
+    assert_eq!(acme.run(backup.id).await?.status, "succeeded");
+    assert_eq!(acme.storage.keys(), files);
+    drop_kept(&pool).await
+}
+
+/// Restored data that takes no row of its backup holds no restore up: it is said in the log.
+#[tokio::test]
+async fn a_restore_goes_on_when_the_restored_data_takes_no_row_of_its_backup() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        None,
+        r#"CREATE FUNCTION refuse_backups() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN RAISE EXCEPTION 'these backups are read-only'; END $$;
+           CREATE TRIGGER refuse_backups BEFORE INSERT OR UPDATE ON "BackupRun"
+               FOR EACH ROW WHEN (NEW.kind = 'backup') EXECUTE FUNCTION refuse_backups();"#,
+    )
+    .await?;
+    let (logged, _guard) = Logged::start();
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(projects(&pool).await?, vec!["Old shop"]);
+    let untold = logged.with("the restored data could not be told that its backup is finished");
+    assert_eq!(untold.len(), 1, "{untold:?}");
+    drop_kept(&pool).await
+}
+
 /// What the servers keep for a while holds no restore up: the data is in its place where they
 /// cannot be told to ask again who may do what, and where nothing is kept.
 #[tokio::test]
