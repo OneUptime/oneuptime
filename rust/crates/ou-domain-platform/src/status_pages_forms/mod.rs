@@ -18,8 +18,8 @@ pub use embedded_and_maintenance::*;
 use follow_up_people::*;
 use follow_up_records::*;
 pub use follow_up_records::{
-    notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
-    FORM_FOLLOW_UP_RECORD_GONE_MESSAGE,
+    notify_form_followers_of_state_change, tell_form_followers_of_state_change,
+    FormFollowUpStateChangeInput, FORM_FOLLOW_UP_RECORD_GONE_MESSAGE,
 };
 use follow_up_reply::*;
 pub use form_submission_automations::FormAutomations;

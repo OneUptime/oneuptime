@@ -54,6 +54,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::UnifiedPushDeviceKeys;
+use ou_notifications::owed_emails::send_queued_emails;
 use ou_notifications::playbook_approval::{read_value, ApprovalSigningKey, APPROVE, REJECT};
 use ou_notifications::push_support::generate_vapid_key_pair;
 use ou_notifications::slack::SlackClient;
@@ -686,8 +687,33 @@ async fn weekly_digest_computes_metrics_filters_owners_and_security_admins_and_i
     .execute(&pool)
     .await?;
 
-    let res = run_executor_job(&deps, "SecurityCases:SendAiWeeklyDigest", json!({})).await?;
+    // The weekly run leaves a job for each project. While something of the digest cannot be read
+    // that job fails, so that it is tried again, and nobody gets the half of it (#18860).
+    let digest = "SecurityCases:SendAiWeeklyDigest";
+    let res = run_executor_job(&deps, digest, json!({})).await?;
+    assert_eq!(res.records_processed, 1);
+    let job: Value = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1 RETURNING "payload""#,
+    )
+    .bind(digest)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(job["data"]["projectId"], json!(project_id));
+    sqlx::query(r#"ALTER TABLE "SecurityCaseAiAction" RENAME TO "AwayForAMoment""#)
+        .execute(&pool)
+        .await?;
+    let failed = run_executor_job(&deps, digest, job.clone()).await;
+    assert!(failed.is_err(), "{failed:?}");
+    sqlx::query(r#"ALTER TABLE "AwayForAMoment" RENAME TO "SecurityCaseAiAction""#)
+        .execute(&pool)
+        .await?;
+    let mail = deps.effective_mail_service();
+    assert_eq!(send_queued_emails(&pool, &mail).await?, 0);
+
+    let res = run_executor_job(&deps, digest, job).await?;
     assert_eq!(res.records_processed, 2);
+    assert!(mailbox.take().is_empty(), "the emails wait in the queue");
+    assert_eq!(send_queued_emails(&pool, &mail).await?, 2);
 
     let sent = mailbox.take();
     let mut to: Vec<String> = sent.iter().map(|m| m.to.clone()).collect();

@@ -12,6 +12,9 @@
 //! - approvals asked of people, how many were answered, and median approval wait;
 //! - steps undone by people.
 //!
+//! The weekly run leaves a job for each project. That one reads all of the digest before it queues
+//! the emails, and is tried again when something of it cannot be read just now.
+//!
 //! Numbers only, plus a link to Security Events > Overview: silent for a week with no activity.
 //! Sent to accepted project members holding `ProjectOwner` or `SecurityAdmin` who can read
 //! `SecurityCase` (never `ProjectAdmin` alone).
@@ -19,16 +22,19 @@
 use crate::security_data_hooks::common::{holds_any_of, table};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::owed_emails::OwedEmail;
 use ou_workers::ExecutorDeps;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// The weekly run, and the job of each project it leaves.
+const DIGEST_JOB: &str = "SecurityCases:SendAiWeeklyDigest";
 
 /// The week a digest covers, before the moment it is sent (`SECURITY_CASE_AI_DIGEST_WEEK_IN_DAYS`).
 pub const WEEKLY_DIGEST_DAYS: i64 = 7;
@@ -495,23 +501,14 @@ pub async fn who_gets_digest(
         if !seen.insert(user_id) {
             continue;
         }
-        match props_of_person_in_project(pool, &user_id.to_string(), &project_str).await {
-            Ok(props) => {
-                if is_project_member(&props, &project_str)
-                    && holds_any_of(&props, &project_str, &DIGEST_PERMISSIONS)
-                    && holds_any_of(&props, &project_str, case_table.read_permissions())
-                {
-                    recipients.push(DigestRecipient { user_id, email });
-                }
-            }
-            Err(error) => {
-                tracing::error!(
-                    %user_id,
-                    %project_id,
-                    error = %error,
-                    "SecurityCaseAiWeeklyDigest: could not read user permissions"
-                );
-            }
+        let props = props_of_person_in_project(pool, &user_id.to_string(), &project_str)
+            .await
+            .map_err(|e| format!("could not read what {user_id} may do for weekly digest: {e}"))?;
+        if is_project_member(&props, &project_str)
+            && holds_any_of(&props, &project_str, &DIGEST_PERMISSIONS)
+            && holds_any_of(&props, &project_str, case_table.read_permissions())
+        {
+            recipients.push(DigestRecipient { user_id, email });
         }
     }
     Ok(recipients)
@@ -541,8 +538,8 @@ pub async fn find_projects_with_activity(
     .map_err(|e| format!("could not list projects with AI security case activity: {e}"))
 }
 
-/// Sends one project's weekly digest email to its security owners (`SecurityCaseAiWeeklyDigest.sendForProject`).
-/// Returns the number of emails sent.
+/// Queues one project's weekly digest for its security owners (`SecurityCaseAiWeeklyDigest.sendForProject`),
+/// for all of them or, on an error, for none. Returns the number of emails.
 pub async fn send_for_project(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -590,66 +587,86 @@ pub async fn send_for_project(
         &ai_name,
     );
 
-    let mail = deps.effective_mail_service();
-    let mut sent = 0_u64;
-    for recipient in recipients {
-        let mut vars = Map::new();
-        vars.insert("subject".to_owned(), Value::String(subject.clone()));
-        vars.insert("message".to_owned(), Value::String(message.clone()));
-        let email = OutgoingEmail {
-            to_email: recipient.email.clone(),
-            envelope: EmailEnvelope {
+    let emails: Vec<OwedEmail> = recipients
+        .into_iter()
+        .map(|recipient| {
+            let envelope = EmailEnvelope {
                 subject: subject.clone(),
                 is_subject_literal: true,
                 template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            about: EmailAbout {
+                vars: Map::from_iter([
+                    ("subject".to_owned(), Value::String(subject.clone())),
+                    ("message".to_owned(), Value::String(message.clone())),
+                ]),
+                ..EmailEnvelope::default()
+            };
+            OwedEmail {
+                project_id: Some(project_id.to_string()),
                 user_id: Some(recipient.user_id.to_string()),
-                ..EmailAbout::default()
-            },
-            ..EmailSendOptions::default()
-        };
-        match mail.send(&email, &options).await {
-            Ok(_) => sent += 1,
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    user_id = %recipient.user_id,
-                    error = %error,
-                    "SecurityCaseAiWeeklyDigest: could not email project's digest to user"
-                );
+                ..OwedEmail::new(recipient.email, envelope)
             }
-        }
-    }
-    Ok(sent)
+        })
+        .collect();
+    deps.effective_mail_service()
+        .owe_all(&emails)
+        .await
+        .map_err(|e| format!("could not queue the emails of weekly digest: {e}"))?;
+    Ok(count(emails.len()))
 }
 
-/// Sends every active project's weekly digest (`SecurityCaseAiWeeklyDigest.sendAll`).
-/// One project's failure never stops other projects. Returns total emails sent.
-pub async fn send_all(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, String> {
+fn count(of: usize) -> u64 {
+    u64::try_from(of).unwrap_or(u64::MAX)
+}
+
+/// Queues a job for the weekly digest of every project with activity
+/// (`SecurityCaseAiWeeklyDigest.sendAll`), for all of them or, on an error, for none: one project
+/// that cannot be read stops no other. Returns how many there are.
+async fn queue_for_all_projects(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, String> {
     let week_start = now - Duration::days(WEEKLY_DIGEST_DAYS);
     let projects = find_projects_with_activity(&deps.pool, week_start).await?;
-    let mut sent = 0_u64;
-    for project_id in projects {
-        match send_for_project(deps, project_id, now).await {
-            Ok(count) => sent += count,
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    error = %error,
-                    "SecurityCaseAiWeeklyDigest: could not send project's digest"
-                );
-            }
-        }
+    let failed = |e: sqlx::Error| format!("could not queue weekly digests: {e}");
+    let mut write = deps.pool.begin().await.map_err(failed)?;
+    for project_id in &projects {
+        let job = JobWithRecord {
+            queue: "Worker",
+            idempotency_key: format!("{DIGEST_JOB}:{project_id}:{}", now.date_naive()),
+            payload: json!({
+                "jobName": DIGEST_JOB,
+                "isScheduledRun": false,
+                "data": { "projectId": project_id, "weekEndsAt": now.to_rfc3339() },
+                "backoffDelayInMs": 120_000,
+            }),
+            held_for: std::time::Duration::ZERO,
+        };
+        job.queue_on(&mut write).await.map_err(failed)?;
     }
-    Ok(sent)
+    write.commit().await.map_err(failed)?;
+    Ok(count(projects.len()))
+}
+
+/// Runs the job: the weekly run, or the one it left for a project, whose week ends when that run
+/// was. Returns how many it queued, projects or emails, and says so.
+pub(crate) async fn run_job(
+    deps: &ExecutorDeps,
+    data: &Value,
+    now: DateTime<Utc>,
+) -> Result<(u64, String), String> {
+    let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::trim);
+    let Some(project_id) = text("projectId").and_then(|id| Uuid::parse_str(id).ok()) else {
+        let queued = queue_for_all_projects(deps, now).await?;
+        return Ok((
+            queued,
+            format!("{DIGEST_JOB}: queued the digests of {queued} projects"),
+        ));
+    };
+    let week_end = text("weekEndsAt")
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map_or(now, |at| at.with_timezone(&Utc));
+    let queued = send_for_project(deps, project_id, week_end).await?;
+    Ok((
+        queued,
+        format!("{DIGEST_JOB}: queued {queued} emails with the digest of project {project_id}"),
+    ))
 }
 
 #[cfg(test)]
