@@ -171,6 +171,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_100_000,
+            name: "NewRumApplicationsSendProductAnalyticsEvents".to_string(),
+            sql: include_str!(
+                "../migrations/1809358100000-NewRumApplicationsSendProductAnalyticsEvents.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

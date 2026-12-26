@@ -928,3 +928,79 @@ async fn migrations_17x_refusal_and_error_paths_log_and_continue() -> TestResult
 
     Ok(())
 }
+
+/// "Never record these pages" kept no page out whose path an earlier build had stored without
+/// its "/". The next start puts such paths right, once, and leaves every other setting alone.
+#[tokio::test]
+async fn stored_page_paths_that_match_no_page_are_put_right_at_the_upgrade() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (runner, datastores) = runner_for(&services, &[], false).await?;
+    let pool = &datastores.postgres;
+    let project = seed_project(pool, "Shop").await?;
+    let page_signal = |path: &str| json!({"id": "s", "name": "Failed", "trigger": "page", "match": path, "isFrustration": true, "isEnabled": true});
+    let rules = json!({
+        "rageClick": {"isEnabled": true, "clickCount": 3, "windowMs": 1000, "radiusPx": 30, "ignoreSelectors": []},
+        "deadClick": {"isEnabled": true, "timeoutMs": 3000, "ignoreSelectors": []},
+        "errorClick": {"isEnabled": true, "windowMs": 1000},
+        "refreshRage": {"isEnabled": true, "reloadCount": 3, "windowSeconds": 60},
+    });
+    let mut signals_kept = rules.clone();
+    signals_kept["customSignals"] = json!([page_signal("/failed")]);
+    let mut signals_right = rules;
+    signals_right["customSignals"] = json!([page_signal("/checkout/failed")]);
+    // The three settings as they were stored, and as they are after the upgrade.
+    let cases = [
+        (
+            json!([["/cart"], ["checkout", "https://shop.example.com/account", "/x?y=1"], {"customSignals": [page_signal("checkout/failed")]}]),
+            json!([["/cart"], ["/checkout", "/account", "/x"], signals_right]),
+            true,
+        ),
+        (
+            json!([["checkout"], ["?page=1", "/admin*"], null]),
+            json!([["/checkout"], ["?page=1", "/admin*"], null]),
+            true,
+        ),
+        (
+            json!([[], ["/admin*"], signals_kept.clone()]),
+            json!([[], ["/admin*"], signals_kept]),
+            false,
+        ),
+    ];
+    let mut applications = Vec::new();
+    for (index, (stored, _, _)) in cases.iter().enumerate() {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "RumApplication" ("version", "projectId", "name", "slug", "appIdentifier",
+                 "sessionReplayRecordOnlyPages", "sessionReplayNeverRecordPages", "sessionReplayFrustrationSignals", "updatedAt")
+               VALUES (1, $1, $2, $2, $2, $3, $4, NULLIF($5, 'null'::jsonb), now() - interval '1 day') RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(format!("shop-{index}"))
+        .bind(&stored[0])
+        .bind(&stored[1])
+        .bind(&stored[2])
+        .fetch_one(pool)
+        .await?;
+        applications.push(id);
+    }
+    for run in ["the first run", "a second run"] {
+        runner
+            .run_domain_migration("Repair:ReplayPagePathsThatMatchNoPage")
+            .await?;
+        for (id, (_, expected, changes)) in applications.iter().zip(&cases) {
+            let (settings, version, is_new): (serde_json::Value, i32, bool) = sqlx::query_as(
+                r#"SELECT jsonb_build_array("sessionReplayRecordOnlyPages", "sessionReplayNeverRecordPages", "sessionReplayFrustrationSignals"),
+                     "version", "updatedAt" > now() - interval '1 hour'
+                   FROM "RumApplication" WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+            assert_eq!(&settings, expected, "{run}");
+            // The recorders are told of a change, and an application without one is not touched.
+            assert_eq!((is_new, version > 1), (*changes, *changes), "{run}");
+        }
+    }
+    Ok(())
+}
