@@ -1,16 +1,20 @@
-//! An email sent to a whole server (#17129): the address it was sent to lets everyone who reads
-//! it open incidents, so it stands in no row that is written of the email.
+//! An email sent to a whole server. The address it was sent to lets everyone who reads it open
+//! incidents, so it stands in no row that is written of the email (#17129). A workflow's run keeps
+//! the email that started it encrypted (#18672).
 
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use ou_crypto::{decrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::support::{
-    compose, image, mounted, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT,
+    compose, image, mounted, on_a_stack_of_its_own, post_json, send, signed_in_owner, Services,
+    TestResult, LIMIT,
 };
 
 const ENCRYPTION_SECRET: &str = concat!("incoming-emails-", "encryption-0123456789");
@@ -319,6 +323,122 @@ async fn what_postgresql_refused_is_opened_later_on_its_stack() -> TestResult {
         .fetch_one(&pool)
         .await?;
         assert_eq!(tries, 2, "{table}: refused once, then written");
+    }
+    pool.close().await;
+    Ok(())
+}
+
+#[test]
+fn a_run_keeps_the_email_it_started_with_encrypted_and_runs_again_with_it() -> TestResult {
+    on_a_stack_of_its_own(a_run_keeps_its_email_encrypted_on_its_stack)
+}
+
+/// The runs of `workflow`, once there are `expected`, the oldest first: the id of each, and what
+/// its row holds of what it started with.
+async fn runs_once(
+    pool: &PgPool,
+    workflow: &str,
+    expected: usize,
+) -> TestResult<Vec<(String, String)>> {
+    let started = Instant::now();
+    loop {
+        let runs: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "_id"::text, COALESCE("triggerValues", '') FROM "WorkflowLog"
+               WHERE "workflowId" = $1::uuid ORDER BY "createdAt""#,
+        )
+        .bind(workflow)
+        .fetch_all(pool)
+        .await?;
+        if runs.len() == expected {
+            return Ok(runs);
+        }
+        assert!(
+            runs.len() < expected && started.elapsed() < LIMIT,
+            "{} runs, not {expected}",
+            runs.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn a_run_keeps_its_email_encrypted_on_its_stack() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let env = services.env(&[
+        ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+        ("ONEUPTIME_SECRET", CLUSTER_KEY),
+        ("INBOUND_EMAIL_DOMAIN", DOMAIN),
+        ("INBOUND_EMAIL_WEBHOOK_SECRET", WEBHOOK_SECRET),
+    ]);
+    let files = image()?;
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    mounted(&server).await?;
+    let project = Uuid::new_v4();
+    let cookie = signed_in_owner(&pool, &env, Uuid::new_v4(), project).await?;
+    let project = project.to_string();
+    let as_owner = [("cookie", cookie.as_str()), ("tenantid", project.as_str())];
+
+    // A workflow that emails start, and its address, which the builder gives it.
+    let workflow = json!({ "data": {
+        "projectId": project,
+        "name": "Mail",
+        "isEnabled": true,
+        "graph": { "nodes": [{ "id": "trigger", "data": {
+            "id": "incoming-email-1",
+            "componentType": "Trigger",
+            "nodeType": "Node",
+            "metadataId": "incoming-email",
+            "arguments": {},
+        }}], "edges": [] },
+    }});
+    let made = post_json(&server.router, "/api/workflow", &workflow, &as_owner).await?;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let made = made.json()?;
+    let workflow = made["_id"].as_str().ok_or("the workflow has no id")?;
+    let key = Uuid::new_v4();
+    let given = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/workflow/{workflow}"))
+        .header("content-type", "application/json")
+        .header("cookie", cookie.as_str())
+        .header("tenantid", project.as_str())
+        .body(Body::from(
+            json!({ "data": { "incomingEmailSecretKey": key } }).to_string(),
+        ))?;
+    let given = send(&server.router, given).await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+
+    let webhook = format!("/incoming-email/sendgrid/{WEBHOOK_SECRET}");
+    let email = email_to(&format!("workflow-{key}@{DOMAIN}"));
+    let sent = post_json(&server.router, &webhook, &email, &[]).await?;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    let runs = runs_once(&pool, workflow, 1).await?;
+    let (first, kept) = &runs[0];
+    assert!(kept.starts_with(ENCRYPTED_VALUE_PREFIX), "{kept}");
+    let values = decrypt(kept, ENCRYPTION_SECRET)?;
+    let read: Value = serde_json::from_str(&values)?;
+    assert_eq!(read["from"], "cron@shop.example");
+    let body = read["body"].as_str().unwrap_or_default();
+    assert!(body.starts_with("The backup failed."), "{read}");
+
+    // Run again starts one more with the same email: from this run, and from one whose row an
+    // earlier build wrote as the email came.
+    let again = format!("/workflow/manual/run-again/{first}");
+    for expected in [2, 3] {
+        let answer = post_json(&server.router, &again, &json!({}), &as_owner).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let runs = runs_once(&pool, workflow, expected).await?;
+        let (_, kept) = &runs[expected - 1];
+        assert!(kept.starts_with(ENCRYPTED_VALUE_PREFIX), "{kept}");
+        let started_with: Value = serde_json::from_str(&decrypt(kept, ENCRYPTION_SECRET)?)?;
+        assert_eq!(started_with, read);
+        sqlx::query(r#"UPDATE "WorkflowLog" SET "triggerValues" = $1 WHERE "_id" = $2::uuid"#)
+            .bind(&values)
+            .bind(first)
+            .execute(&pool)
+            .await?;
     }
     pool.close().await;
     Ok(())

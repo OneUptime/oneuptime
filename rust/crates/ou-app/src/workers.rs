@@ -348,7 +348,8 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         Arc::clone(&server_monitor_job_concrete) as Arc<dyn IngestJob>;
     let incoming_email_job_concrete = Arc::new(
         IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys)
-            .with_inbound_domain(env.get_non_empty("INBOUND_EMAIL_DOMAIN")),
+            .with_inbound_domain(env.get_non_empty("INBOUND_EMAIL_DOMAIN"))
+            .with_workflow_runs(composition.database.workflow_runs()),
     );
     let incoming_email_job: Arc<dyn IngestJob> =
         Arc::clone(&incoming_email_job_concrete) as Arc<dyn IngestJob>;
