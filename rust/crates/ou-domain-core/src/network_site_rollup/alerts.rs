@@ -1,20 +1,23 @@
 //! The alert of a network site that is down, where **Alert When Unhealthy** is on: opened when
 //! the site's status moves to one that is not operational, and resolved when the site recovers,
-//! or when nothing at it reports any more.
+//! when nothing at it reports any more, or when it is deleted.
 //!
 //! What a change of status owes its alerts ([`OwedAlert`]) is written with the status, in one
 //! transaction, as a job that comes again until the alert is opened or resolved, on whichever
 //! server takes it. The rollup does it at once and takes the job off its queue
-//! ([`settle_now`]): the job is for a step that failed, and for a server that stopped.
+//! ([`settle_now`]): the job is for a step that failed, and for a server that stopped. A delete
+//! of a site leaves it to the job alone ([`AlertsOfDeletedSites`]).
 //!
 //! An alert has its ID from the moment its site goes down, and the site names it from then on
 //! (`currentActiveAlertId`): whoever opens it opens the same one, and only once.
 
 use super::{db, ProjectStatus, SiteForRollup, SiteRollupWriter};
 use crate::cloud_budgets::alerts::{alert_states, try_resolve_alert};
+use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::reads_with_delete::ReadsWithDelete;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow};
-use ou_markdown::FeedMarkdown;
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::network_device_status::NETWORK_SITE_ROLLUP_JOB;
 use ou_workers::queues::QueueName;
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,23 @@ impl fmt::Display for OwedAlert {
 }
 
 impl OwedAlert {
+    /// The alert `alert_id` of a site that is deleted, by `person` where one does it: nothing
+    /// checks the site from then on, so the alert is resolved.
+    pub(crate) fn of_deleted_site(
+        project_id: Uuid,
+        (site_id, name): (Uuid, Option<&str>),
+        alert_id: Uuid,
+        person: &MarkdownText,
+    ) -> Self {
+        let because = deleted_root_cause(name_or(name, "site"), person);
+        Self {
+            project_id,
+            site_id,
+            alert_id,
+            step: Step::Resolve { because },
+        }
+    }
+
     /// What a job of the rollups is to do of an alert, when that is what it is for.
     pub(crate) fn of_job(payload: &Value) -> Option<Result<Self, serde_json::Error>> {
         payload.get("data")?.get("siteAlert").map(Self::deserialize)
@@ -91,6 +111,15 @@ impl OwedAlert {
         self.job().queue_on(conn).await.map_err(db)
     }
 
+    /// The same, for a job that begins as soon as that transaction is through.
+    pub(crate) async fn queue_at_once_on(&self, conn: &mut PgConnection) -> Result<(), DbError> {
+        let job = JobWithRecord {
+            held_for: Duration::ZERO,
+            ..self.job()
+        };
+        job.queue_on(conn).await.map_err(db)
+    }
+
     /// Takes its job off the queue, now that it is done. One that stays there finds nothing left
     /// to do.
     async fn take_job_back(&self, pool: &PgPool) {
@@ -106,6 +135,45 @@ impl OwedAlert {
         if let Err(err) = taken {
             tracing::debug!("Network site alerting: the job for {self} stays on its queue: {err}");
         }
+    }
+}
+
+/// What the delete of sites owes the alerts they name: each is resolved, by a job that is queued
+/// with the delete.
+#[derive(Debug)]
+pub(crate) struct AlertsOfDeletedSites {
+    /// The sites.
+    pub(crate) sites: Vec<Uuid>,
+    /// Who deletes them, as a feed names them: nobody when OneUptime does.
+    pub(crate) person: MarkdownText,
+}
+
+#[async_trait]
+impl ReadsWithDelete for AlertsOfDeletedSites {
+    /// A rollup that would have one of the sites name another alert waits from here on, and then
+    /// finds the site gone.
+    async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let sites: Vec<(Uuid, Uuid, Option<String>, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "projectId", "_id", "name", "currentActiveAlertId" FROM "NetworkSite"
+               WHERE "_id" = ANY($1) ORDER BY "_id" FOR UPDATE"#,
+        )
+        .bind(&self.sites)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(db)?;
+        for (project_id, site_id, name, alert_id) in sites {
+            if let Some(alert_id) = alert_id {
+                let site = (site_id, name.as_deref());
+                OwedAlert::of_deleted_site(project_id, site, alert_id, &self.person)
+                    .queue_at_once_on(connection)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn after(&self, _connection: &mut PgConnection) -> Result<(), DbError> {
+        Ok(())
     }
 }
 
@@ -252,26 +320,29 @@ async fn open_site_alert(
             }
         }
     }
-    // A site that recovered while its alert was being opened had none to resolve then.
-    let recovered: Option<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "name" FROM "NetworkSite"
-           WHERE "_id" = $1 AND "currentActiveAlertId" IS DISTINCT FROM $2
-             AND "deletedAt" IS NULL"#,
+    // A site that recovered, or was deleted, while its alert was being opened had none to resolve
+    // then.
+    let site: Option<(Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT "name", "currentActiveAlertId" IS NOT DISTINCT FROM $2 FROM "NetworkSite"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(owed.site_id)
     .bind(owed.alert_id)
     .fetch_optional(pool)
     .await
     .map_err(db)?;
-    let Some(name) = recovered else {
-        return Ok(());
+    let because = match &site {
+        Some((_, true)) => return Ok(()),
+        Some((name, false)) => FeedMarkdown::builder()
+            .lit("**Recovered:** Network site **")
+            .text(name_or(name.as_deref(), "site"))
+            .lit("** recovered while this alert was being opened.")
+            .build()
+            .into_string(),
+        None => format!(
+            "The network site was deleted while this alert was being opened. {NOTHING_CHECKS_IT}"
+        ),
     };
-    let because = FeedMarkdown::builder()
-        .lit("**Recovered:** Network site **")
-        .text(name_or(name.as_deref(), "site"))
-        .lit("** recovered while this alert was being opened.")
-        .build()
-        .into_string();
     resolve_site_alert(writer, owed.project_id, owed.alert_id, &because).await
 }
 
@@ -454,7 +525,43 @@ fn nothing_reports_root_cause(site_name: &str) -> String {
         .into_string()
 }
 
+/// The end of the root cause of an alert whose site is gone.
+const NOTHING_CHECKS_IT: &str = "Nothing checks the site any more, so this alert was resolved.";
+
+/// The root cause of an alert whose site was deleted, by `person` where one did it.
+fn deleted_root_cause(site_name: &str, person: &MarkdownText) -> String {
+    let deleted = if person.is_empty() {
+        FeedMarkdown::template(
+            &["Network site **", "** was deleted."],
+            &[MarkdownArg::Text(site_name)],
+        )
+    } else {
+        FeedMarkdown::template(
+            &["", " deleted the network site **", "**."],
+            &[MarkdownArg::Markdown(person), MarkdownArg::Text(site_name)],
+        )
+    };
+    format!("{deleted} {NOTHING_CHECKS_IT}")
+}
+
 /// `name`, or what to say where there is none.
 fn name_or<'a>(name: Option<&'a str>, otherwise: &'a str) -> &'a str {
     name.filter(|name| !name.is_empty()).unwrap_or(otherwise)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_says_that_its_site_was_deleted_and_by_whom() {
+        assert_eq!(
+            deleted_root_cause("The *new* store", &MarkdownText::default()),
+            r"Network site **The \*new\* store** was deleted. Nothing checks the site any more, so this alert was resolved."
+        );
+        assert_eq!(
+            deleted_root_cause("HQ", &FeedMarkdown::text_in_line("Olive")),
+            "Olive deleted the network site **HQ**. Nothing checks the site any more, so this alert was resolved."
+        );
+    }
 }

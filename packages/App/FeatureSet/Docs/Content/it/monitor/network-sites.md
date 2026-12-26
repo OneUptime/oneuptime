@@ -232,7 +232,7 @@ La scheda **Alerting** nella pagina **Impostazioni** di un sito ha **Alert When 
 
 Genera avvisi solo sul cambiamento: attivarlo su un sito che è già non in salute arma il cambiamento successivo invece di avvisare sul passato. Degraded non è operativo, quindi un sito con la policy a percentuale genera un avviso appena uno dei suoi dispositivi che riferiscono diventa inattivo, come fa un sito con la policy dello stato peggiore; l'avviso resta aperto, senza un secondo, mentre il sito passa tra Degraded e Offline, e il suo titolo indica lo stato raggiunto per primo dal sito.
 
-Quando nulla in un sito riferisce più uno stato, perché i monitor dietro i suoi dispositivi hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, il sito torna a nessuno stato invece di mantenere l'ultimo, e il suo avviso aperto si risolve con questo motivo come causa. Un dispositivo che riferisce di nuovo un problema apre un nuovo avviso.
+Quando nulla in un sito riferisce più uno stato, perché i monitor dietro i suoi dispositivi hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, il sito torna a nessuno stato invece di mantenere l'ultimo, e il suo avviso aperto si risolve con questo motivo come causa. Un dispositivo che riferisce di nuovo un problema apre un nuovo avviso. Eliminando un sito si risolve anche il suo avviso aperto.
 
 ## Risoluzione dei problemi
 

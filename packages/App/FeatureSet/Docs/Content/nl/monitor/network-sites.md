@@ -232,7 +232,7 @@ De kaart **Alerting** op de pagina **Instellingen** van een locatie heeft **Aler
 
 Er wordt alleen op de wijziging gewaarschuwd: het aanzetten voor een locatie die al ongezond is, wacht op de volgende wijziging in plaats van over het verleden te waarschuwen. Degraded is niet operationeel, dus een locatie met het percentagebeleid waarschuwt zodra een van haar meldende apparaten uitvalt, net als een locatie met het beleid van de slechtste status; de waarschuwing blijft open, zonder een tweede, terwijl de locatie tussen Degraded en Offline wisselt, en haar titel noemt de status die de locatie als eerste bereikte.
 
-Als niets op een locatie nog een status meldt, omdat de monitors achter haar apparaten hun bewaking uit hebben staan, gearchiveerd zijn of verwijderd zijn, gaat de locatie terug naar geen status in plaats van haar laatste te houden, en haar open waarschuwing wordt opgelost met die reden als oorzaak. Een apparaat dat opnieuw een probleem meldt, opent een nieuwe waarschuwing.
+Als niets op een locatie nog een status meldt, omdat de monitors achter haar apparaten hun bewaking uit hebben staan, gearchiveerd zijn of verwijderd zijn, gaat de locatie terug naar geen status in plaats van haar laatste te houden, en haar open waarschuwing wordt opgelost met die reden als oorzaak. Een apparaat dat opnieuw een probleem meldt, opent een nieuwe waarschuwing. Als een locatie wordt verwijderd, wordt ook haar open waarschuwing opgelost.
 
 ## Problemen oplossen
 

@@ -562,9 +562,13 @@ async fn turn_off(service: &PgService, project_id: Uuid, monitor: Uuid) -> Resul
     Ok(())
 }
 
-/// `person` as the notes name them, and nobody when OneUptime did it. One who cannot be read is
-/// not named: what was opened is resolved all the same.
-async fn name_of(service: &PgService, person: Option<&str>, project_id: Uuid) -> MarkdownText {
+/// `person`, who turned something off or deleted it, as the notes name them, and nobody when
+/// OneUptime did it. One who cannot be read is not named: what was opened is resolved all the same.
+pub(crate) async fn name_of(
+    service: &PgService,
+    person: Option<&str>,
+    project_id: Uuid,
+) -> MarkdownText {
     let env = EnvSource::from_process_env().unwrap_or_default();
     let named = user_markdown(
         service,
@@ -575,7 +579,7 @@ async fn name_of(service: &PgService, person: Option<&str>, project_id: Uuid) ->
     .await;
     named.unwrap_or_else(|error| {
         tracing::error!(
-            "Who turned off or deleted a device management connection could not be read: {error}"
+            "Who turned off or deleted what an alert was opened for could not be read: {error}"
         );
         MarkdownText::default()
     })

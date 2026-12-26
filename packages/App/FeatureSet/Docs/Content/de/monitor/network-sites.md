@@ -232,7 +232,7 @@ Die Karte **Alarmierung** auf der **Einstellungen**-Seite eines Standorts hat **
 
 Sie warnt nur bei der Änderung: Wenn Sie sie für einen Standort einschalten, der schon fehlerhaft ist, wird die nächste Änderung scharfgeschaltet, statt über die Vergangenheit zu warnen. Degraded ist nicht betriebsbereit, ein Standort mit der Anteilsrichtlinie warnt also, sobald eines seiner berichtenden Geräte ausgefallen ist, genau wie ein Standort mit der Richtlinie des schlechtesten Status; die Warnung bleibt offen, ohne eine zweite, während der Standort zwischen Degraded und Offline wechselt, und ihr Titel nennt den Status, den der Standort zuerst erreicht hat.
 
-Wenn an einem Standort nichts mehr einen Status meldet, weil bei den Monitoren hinter seinen Geräten die Überwachung ausgeschaltet ist, sie archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung.
+Wenn an einem Standort nichts mehr einen Status meldet, weil bei den Monitoren hinter seinen Geräten die Überwachung ausgeschaltet ist, sie archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung. Wird ein Standort gelöscht, löst sich seine offene Warnung ebenfalls auf.
 
 ## Fehlerbehebung
 

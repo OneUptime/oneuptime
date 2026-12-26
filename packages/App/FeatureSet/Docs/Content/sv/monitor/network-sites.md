@@ -232,7 +232,7 @@ Kortet **Alerting** på en plats sida **Inställningar** har **Alert When Unheal
 
 Den varnar bara för ändringen: att slå på den för en plats som redan är ohälsosam förbereder nästa ändring i stället för att varna om det förflutna. Degraded är inte i drift, så en plats med procentpolicyn varnar så snart en av dess rapporterande enheter är nere, precis som en plats med policyn för sämsta status; larmet förblir öppen, utan en andra, medan platsen växlar mellan Degraded och Offline, och dess titel namnger den status som platsen nådde först.
 
-När inget på en plats rapporterar en status längre, eftersom monitorerna bakom dess enheter har övervakningen avstängd, är arkiverade eller har tagits bort, går platsen tillbaka till ingen status i stället för att behålla den senaste, och dess öppna larm löses med det som orsak. En enhet som rapporterar ett problem igen öppnar ett nytt larm.
+När inget på en plats rapporterar en status längre, eftersom monitorerna bakom dess enheter har övervakningen avstängd, är arkiverade eller har tagits bort, går platsen tillbaka till ingen status i stället för att behålla den senaste, och dess öppna larm löses med det som orsak. En enhet som rapporterar ett problem igen öppnar ett nytt larm. När en plats tas bort löses även dess öppna larm.
 
 ## Felsökning
 
