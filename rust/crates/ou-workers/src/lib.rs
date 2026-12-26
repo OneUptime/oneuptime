@@ -94,6 +94,8 @@ pub mod executors {
     pub mod platform_jobs;
     mod postmortem_mentions;
     pub mod probe_major_release;
+    pub(crate) mod project_notices;
+    pub mod public_note_notices;
     pub mod retention;
     pub mod runner_status;
     pub mod scheduled_maintenance;
@@ -152,6 +154,9 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::new_resource_rules::register(registry, deps);
     executors::ai_and_platform::register(registry, deps);
     executors::owner_notifications::register(registry, deps);
+    executors::project_notices::register(registry, deps);
+    executors::public_note_notices::register(registry, deps);
+    consumers::probe_offline::register_notice(registry, deps);
     executors::domain_sweeps::register(registry, deps);
     executors::scheduled_maintenance::register(registry, deps);
     executors::user_on_call_log::register(registry, deps);

@@ -39,8 +39,8 @@ use ou_db_pg::DbError;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::daily_limits::ProjectAiDailyLimit;
 use crate::governance::AiRunLimitSettings;
+use crate::owner_notices::{AiDailyLimitNotice, AiRechargeFailedNotice};
 use crate::tokens::AiTokenUsageSum;
 
 /// The AI columns of a project's row, as `AIService` and `AIBillingService` read them.
@@ -166,22 +166,31 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
     ) -> Result<(), DbError>;
 
     /// Atomically claims the once-per-refill `lowAiBalanceNotificationSentToOwners` flag
-    /// (`ProjectService.claimAiCreditsUsedUpNotice`). Returns `true` ONLY for the first caller
-    /// that transitions it from `false` to `true` on a non-deleted project.
+    /// (`ProjectService.claimAiCreditsUsedUpNotice`), and writes down with it that the project's
+    /// owners are owed an email. Returns `true` ONLY for the first caller that transitions it from
+    /// `false` to `true` on a non-deleted project.
     async fn claim_ai_credits_used_up_notice(&self, _project_id: Uuid) -> Result<bool, DbError> {
         Ok(false)
     }
 
-    /// Atomically marks one of the project's daily AI limits as reached today (`now`) if it has
-    /// not yet been marked today (`ProjectService.markAiDailyLimitReached`). Returns `true` ONLY
-    /// for the first caller that writes the UTC day's timestamp.
+    /// Atomically marks the project's daily AI limit `reached` as reached today (`now`) if it has
+    /// not yet been marked today (`ProjectService.markAiDailyLimitReached`), and writes down with
+    /// it that the project's owners are owed an email. Returns `true` ONLY for the first caller
+    /// that writes the UTC day's timestamp.
     async fn mark_ai_daily_limit_reached(
         &self,
-        _project_id: Uuid,
-        _limit: ProjectAiDailyLimit,
+        _reached: &AiDailyLimitNotice,
         _now: DateTime<Utc>,
     ) -> Result<bool, DbError> {
         Ok(false)
+    }
+
+    /// Writes down that the project's owners are owed an email about an Auto Recharge that failed.
+    async fn owe_recharge_failed_notice(
+        &self,
+        _notice: &AiRechargeFailedNotice,
+    ) -> Result<(), DbError> {
+        Ok(())
     }
 
     /// Records that owners were notified of a failed AI balance auto-recharge

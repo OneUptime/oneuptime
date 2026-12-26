@@ -92,7 +92,7 @@ fn home_reader_of(state: &NotificationRouterState) -> Option<HomeReader<'_>> {
         service,
         auth: state.auth_resolver.as_deref(),
         product_name: product_name_of(state),
-        dashboard_url: state.broken_notice.dashboard_url.as_deref(),
+        dashboard_url: state.dashboard_url.as_deref(),
     })
 }
 
@@ -297,7 +297,7 @@ async fn say_hello(
     if !seen.is_first(cache, &key, GREETED_FOR).await {
         return;
     }
-    let dashboard_url = state.broken_notice.dashboard_url.as_deref();
+    let dashboard_url = state.dashboard_url.as_deref();
     let product_name = product_name_of(state);
     let blocks = hello_blocks(product_name, &projects, dashboard_url);
     let text = format!(

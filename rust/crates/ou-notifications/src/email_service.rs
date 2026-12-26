@@ -1523,9 +1523,7 @@ impl MailService {
                 .map(|(error, from)| ProjectFailure::of_email(error, from, &failure_status(error))),
             at: Utc::now(),
         };
-        self.store
-            .record_project_email_outcome(&outcome, self)
-            .await;
+        self.store.record_project_email_outcome(&outcome).await;
     }
 
     /// Keeps the email in the server's own log when it is one the log keeps

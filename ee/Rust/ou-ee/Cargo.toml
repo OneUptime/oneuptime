@@ -80,6 +80,7 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-notifications = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
+ou-workers = { workspace = true, features = ["testkit"] }
 rcgen.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

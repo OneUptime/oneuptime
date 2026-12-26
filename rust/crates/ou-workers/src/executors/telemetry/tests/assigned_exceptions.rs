@@ -1,13 +1,13 @@
 //! Who is told that an exception was assigned to them, and what they are told.
 
 use super::*;
-use crate::execution::CronRunReport;
 use crate::executors::telemetry::assigned_exceptions::{
     exception_name, message_to, Assignment, Facts,
 };
-use crate::notices_on_their_way;
-use crate::test_helpers::{seed_person, CapturedEmails};
+use crate::test_helpers::seed_person;
+use crate::testing::run_owed_notices;
 use crate::user_notifications::EVENT_EXCEPTION_ASSIGNED;
+use ou_notifications::test_mail::TestMail;
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
 
@@ -17,7 +17,7 @@ struct Shop {
     _database: TestPgDatabase,
     pool: PgPool,
     deps: ExecutorDeps,
-    mails: CapturedEmails,
+    mail: TestMail,
     project: String,
     /// The service that sends the exceptions, which carries the label `payments`.
     service: String,
@@ -33,7 +33,8 @@ impl Shop {
             return Ok(None);
         };
         let project = seed_row(&pool, "", "Project", json!({ "name": "Shop" })).await?;
-        let (mail_service, mails) = capture_mail_service(&pool, false);
+        let (deps, mail) = (test_deps(pool.clone()), TestMail::default());
+        let mail_service = mail.service(Arc::clone(&deps.service));
         let label = |name: &'static str| {
             let row = json!({ "name": name, "color": "#64748b" });
             seed_row(&pool, &project, "Label", row)
@@ -44,8 +45,8 @@ impl Shop {
         seed_row(&pool, &project, "ServiceLabel", labelled).await?;
         Ok(Some(Self {
             _database: database,
-            deps: test_deps(pool.clone()).with_mail_service(mail_service),
-            mails,
+            deps: deps.with_mail_service(mail_service),
+            mail,
             service,
             payments,
             vault,
@@ -88,14 +89,20 @@ impl Shop {
         Ok(exception)
     }
 
-    /// Whom one run of the job mailed, and about what.
+    /// Runs the job, and what is owed once: why somebody could not be told.
+    async fn run(&self) -> TestResult<Vec<String>> {
+        send_assigned_exception_notifications(&self.deps, &JobDeadline::none()).await?;
+        let mut jobs = DomainExecutorRegistry::ported_only();
+        register(&mut jobs, &self.deps);
+        Ok(run_owed_notices(&jobs, &self.pool).await?)
+    }
+
+    /// Whom one run mailed, and about what.
     async fn mailed(&self) -> TestResult<Vec<(String, String)>> {
-        let report = CronRunReport::new();
-        send_assigned_exception_notifications(&self.deps, &JobDeadline::none(), &report).await?;
-        assert_eq!(report.into_failure(), None);
-        notices_on_their_way::finish().await;
-        let sent = std::mem::take(&mut *self.mails.lock().await);
-        let mut mailed: Vec<_> = sent.into_iter().map(|(to, about, _)| (to, about)).collect();
+        let before = self.mail.taken().len();
+        let failures = self.run().await?;
+        assert!(failures.is_empty(), "{failures:?}");
+        let mut mailed = self.mail.taken().split_off(before);
         mailed.sort();
         Ok(mailed)
     }
@@ -208,12 +215,10 @@ async fn an_assignment_that_cannot_be_read_now_is_told_by_the_next_run() -> Test
     // What the message says, and what its person may read.
     for table in ["Project", "TeamPermission"] {
         rename(table, "NotReadable").await?;
-        let (no_end, report) = (JobDeadline::none(), CronRunReport::new());
-        let taken = send_assigned_exception_notifications(&shop.deps, &no_end, &report).await;
+        let failures = shop.run().await;
         rename("NotReadable", table).await?;
-        assert_eq!(taken?, 0, "{table}");
-        assert!(report.into_failure().is_some(), "{table}");
-        assert_eq!(shop.mails.lock().await.len(), 0, "{table}");
+        assert_eq!(failures?.len(), 1, "{table}");
+        assert!(shop.mail.taken().is_empty(), "{table}");
     }
     let told = (
         "mia@example.com".to_string(),
@@ -224,13 +229,41 @@ async fn an_assignment_that_cannot_be_read_now_is_told_by_the_next_run() -> Test
     Ok(())
 }
 
+/// One person whose email is refused holds up nobody else, and whoever heard of it is not told
+/// again with them.
+#[tokio::test]
+async fn whoever_could_not_be_told_of_an_assignment_is_told_by_a_later_run() -> TestResult {
+    let Some(shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let ana = shop.person("ana", &[whole("ProjectOwner")]).await?;
+    for name in ["mia", "pat"] {
+        shop.person(name, &[whole("ProjectMember")]).await?;
+    }
+    shop.mail.refuse_address("mia@example.com");
+    let team = json!({ "assigneeTeamId": shop.members });
+    shop.assign("ErrH", &ana, team).await?;
+
+    let told = |name: &str| {
+        let about = "Exception assigned to Members: ErrH";
+        (format!("{name}@example.com"), about.to_string())
+    };
+    for _ in 0..2 {
+        assert_eq!(shop.run().await?.len(), 1);
+        assert_eq!(shop.mail.taken(), [told("pat")]);
+    }
+    shop.mail.take_every_address();
+    assert_eq!(shop.mailed().await?, [told("mia")]);
+    assert_eq!(shop.mailed().await?, [], "each is told once");
+    Ok(())
+}
+
 #[test]
 fn every_channel_says_what_was_assigned_by_whom_to_whom_and_in_which_project() {
     let [project, exception, person, team] = [1, 2, 3, 4].map(Uuid::from_u128);
     let url = format!("https://oneuptime.example.com/dashboard/{project}/exceptions/{exception}");
     let link = format!(r#"<a href="{url}">{url}</a>"#);
     let to_person = Assignment {
-        id: Uuid::from_u128(5),
         project_id: project,
         telemetry_exception_id: exception,
         user_id: Some(Uuid::from_u128(6)),

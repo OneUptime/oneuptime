@@ -1,23 +1,29 @@
 //! Tells people that somebody mentioned them in an incident's postmortem, or in a comment on it
 //! (Node's `PostmortemMentionNotifications`): those who are in the project and may read the
 //! incident themselves, never the one who wrote the mention.
+//!
+//! They are owed it from the moment it is noted that they were told: whoever nothing reached is
+//! told by a later run.
 
+use crate::catalog::JobDomain;
 use crate::cron::HandlerError;
-use crate::execution::{CronRunReport, JobDeadline};
+use crate::execution::JobDeadline;
 use crate::executors::incidents::parse_uuid_array_json;
 use crate::executors::support::{failed, may_read, ExecutorDeps};
+use crate::owed_notices::{Notice, Telling};
 use crate::owner_words::{call, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_POSTMORTEM_MENTION,
 };
 use async_trait::async_trait;
-use futures::future::BoxFuture;
 use ou_config::escape::escape_html;
 use ou_config::js;
+use ou_db_pg::owed_notices::change_owing;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_realtime::postmortem::{PostmortemMentionDispatch, PostmortemMentionNotifier};
+use ou_realtime::postmortem::{PostmortemMentionDispatch, POSTMORTEM_MENTION_NOTICE_JOB_NAME};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Row};
@@ -107,68 +113,92 @@ impl<'r> FromRow<'r, PgRow> for Facts {
     }
 }
 
-/// Tells whom the text of a postmortem mentions, once those who wrote it are done.
-#[derive(Debug, Clone)]
-pub struct WorkerPostmortemMentionNotifier {
-    deps: ExecutorDeps,
-}
-
-impl WorkerPostmortemMentionNotifier {
-    /// Tells them through the stores of `deps`.
-    pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
-    }
-}
-
+/// The text of a postmortem mentions people, who are to be told once those who wrote it are done.
 #[async_trait]
-impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
-    async fn prepare(
+impl Notice for PostmortemMentionDispatch {
+    const JOB: &'static str = POSTMORTEM_MENTION_NOTICE_JOB_NAME;
+    const DOMAIN: JobDomain = JobDomain::Postmortem;
+
+    async fn tell(
         &self,
-        dispatch: &PostmortemMentionDispatch,
-    ) -> Result<BoxFuture<'static, ()>, String> {
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
         let id = |id: &str| Uuid::parse_str(id).ok();
-        let (Some(project_id), Some(incident_id)) =
-            (id(&dispatch.project_id), id(&dispatch.incident_id))
+        let (Some(project_id), Some(incident_id)) = (id(&self.project_id), id(&self.incident_id))
         else {
-            return Ok(Box::pin(async {}));
+            return Ok(());
         };
         let mentions = Mentions {
             project_id,
             incident_id,
-            by: dispatch.mentioned_by_user_id.as_deref().and_then(id),
-            people: dispatch.user_ids.iter().filter_map(|one| id(one)).collect(),
+            by: self.mentioned_by_user_id.as_deref().and_then(id),
+            people: self.user_ids.iter().filter_map(|one| id(one)).collect(),
             place: Place::Postmortem,
-            text: dispatch.context_text.clone(),
+            text: self.context_text.clone(),
         };
-        let messages = messages(&self.deps, &mentions).await.map_err(|error| {
-            tracing::error!(
-                %project_id,
-                %incident_id,
-                "nobody could be told yet of a mention in a postmortem: {error}"
-            );
-            error.to_string()
-        })?;
-        let notifications = UserNotificationService::from_executor_deps(&self.deps);
-        Ok(Box::pin(async move {
-            if let Err(error) = notifications.start_each(&messages).await {
-                tracing::error!(
-                    %project_id,
-                    %incident_id,
-                    "not everybody could be told of a mention in a postmortem: {error}"
-                );
-            }
-        }))
+        tell_mentioned(deps, telling, &mentions).await
     }
 }
 
-/// Tells the people that comments mention and who were not told yet, the oldest comment first:
-/// how many comments it took. Each is marked once all its messages are written, and before the
-/// first is sent: what cannot be read now is told by the next run, and a message that fails is
-/// not sent again every minute.
+/// A comment on a postmortem mentions people who are to be told.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct CommentMentionNotice {
+    comment: Uuid,
+    people: Vec<Uuid>,
+}
+
+#[async_trait]
+impl Notice for CommentMentionNotice {
+    const JOB: &'static str = "PostmortemComment:TellMentioned";
+    const DOMAIN: JobDomain = JobDomain::Postmortem;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let comment: Option<Comment> = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "incidentId", "createdByUserId", "note",
+                      "mentionedUserIds", "notifiedUserIds"
+               FROM "IncidentPostmortemComment" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.comment)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some(comment) = comment else {
+            return Ok(());
+        };
+        // Whom it does not mention any more is told nothing.
+        let mentioned = parse_uuid_array_json(comment.mentioned.as_ref());
+        let mut people = self.people.clone();
+        people.retain(|person| mentioned.contains(person));
+        let mentions = Mentions {
+            people,
+            ..comment.mentions
+        };
+        tell_mentioned(deps, telling, &mentions).await
+    }
+}
+
+/// Tells the people of `mentions`.
+async fn tell_mentioned(
+    deps: &ExecutorDeps,
+    telling: &mut Telling<'_>,
+    mentions: &Mentions,
+) -> Result<(), HandlerError> {
+    let messages = messages(deps, mentions).await?;
+    let service = UserNotificationService::from_executor_deps(deps);
+    telling.tell_people(&service, messages, false).await;
+    Ok(())
+}
+
+/// Notes the people that comments mention and who were not told yet as told, the oldest comment
+/// first, and owes it to them: how many comments it took.
 pub(super) async fn send_postmortem_mention_notifications(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
-    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
@@ -185,63 +215,41 @@ pub(super) async fn send_postmortem_mention_notifications(
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    let notifications = UserNotificationService::from_executor_deps(deps);
     let mut taken = 0;
     for comment in comments {
         if deadline.has_passed() {
             break;
         }
-        let told = match messages(deps, &comment.mentions).await {
-            Ok(messages) => {
-                // Another worker took it first, or it was edited since: the next run reads it.
-                if !mark_as_told(deps, &comment).await? {
-                    continue;
-                }
-                taken += 1;
-                notifications.start_each(&messages).await.map_err(failed)
-            }
-            Err(error) => Err(error),
+        let notice = CommentMentionNotice {
+            comment: comment.id,
+            people: comment.mentions.people,
         };
-        match told {
-            Ok(()) => report.partial("comments", 0, 1, None),
-            Err(error) => {
-                tracing::error!(
-                    project_id = %comment.mentions.project_id,
-                    incident_id = %comment.mentions.incident_id,
-                    "not everybody could be told of a mention in a comment on a postmortem: {error}"
-                );
-                report.partial("comments", 1, 0, Some(error.to_string()));
-            }
-        }
+        let name = format!("postmortem-comment:{}:{}", comment.id, Uuid::new_v4());
+        let owed = (!notice.people.is_empty()).then(|| notice.owed(name));
+        let mark = sqlx::query(
+            r#"UPDATE "IncidentPostmortemComment"
+               SET "isMentionNotificationPending" = FALSE,
+                   "notifiedUserIds" = (
+                       SELECT COALESCE(jsonb_agg(DISTINCT "id"), '[]'::jsonb)
+                       FROM jsonb_array_elements(
+                           COALESCE("notifiedUserIds", '[]'::jsonb)
+                           || COALESCE("mentionedUserIds", '[]'::jsonb)
+                       ) AS "told"("id")
+                   ),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "isMentionNotificationPending" AND "deletedAt" IS NULL
+                 AND "mentionedUserIds" IS NOT DISTINCT FROM $2::jsonb
+                 AND "notifiedUserIds" IS NOT DISTINCT FROM $3::jsonb"#,
+        )
+        .bind(comment.id)
+        .bind(comment.mentioned)
+        .bind(comment.told);
+        // Another worker may have taken it first, or it was edited since: the next run reads it.
+        let is_taken = change_owing(&deps.pool, mark, owed.as_ref()).await;
+        taken += u64::from(is_taken.map_err(failed)?);
     }
     Ok(taken)
-}
-
-/// Marks whom `comment` mentions as told, unless that is not what it says any more.
-async fn mark_as_told(deps: &ExecutorDeps, comment: &Comment) -> Result<bool, HandlerError> {
-    let marked = sqlx::query(
-        r#"UPDATE "IncidentPostmortemComment"
-           SET "isMentionNotificationPending" = FALSE,
-               "notifiedUserIds" = (
-                   SELECT COALESCE(jsonb_agg(DISTINCT "id"), '[]'::jsonb)
-                   FROM jsonb_array_elements(
-                       COALESCE("notifiedUserIds", '[]'::jsonb)
-                       || COALESCE("mentionedUserIds", '[]'::jsonb)
-                   ) AS "told"("id")
-               ),
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "isMentionNotificationPending" AND "deletedAt" IS NULL
-             AND "mentionedUserIds" IS NOT DISTINCT FROM $2::jsonb
-             AND "notifiedUserIds" IS NOT DISTINCT FROM $3::jsonb"#,
-    )
-    .bind(comment.id)
-    .bind(&comment.mentioned)
-    .bind(&comment.told)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(marked.rows_affected() > 0)
 }
 
 /// What everybody is told that is told of `mentions`.

@@ -41,6 +41,7 @@ use ou_billing::{
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::testing::owed_notices;
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor, UpdateBy,
@@ -70,7 +71,6 @@ use ou_ee::scim::{
     build_pg_scim_identity_router, hash_scim_bearer_token, PgScimApiState, PgScimStore,
 };
 use ou_telemetry_jobs::telemetry_usage::staging::{start_of_day, usage_day_string};
-use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::AssertSqlSafe;
@@ -94,37 +94,20 @@ fn scim_store(
     Ok(PgScimStore::new(pool.clone(), service, is_billing_enabled))
 }
 
-#[derive(Debug, Clone)]
-struct RecordedEmail {
-    to: String,
-    template: String,
-}
-
-#[derive(Debug, Default)]
-struct RecordingMailer {
-    sent: Mutex<Vec<RecordedEmail>>,
-}
-
-impl RecordingMailer {
-    fn sent(&self) -> Vec<RecordedEmail> {
-        self.sent.lock().clone()
-    }
-}
+/// Takes every email.
+#[derive(Debug)]
+struct TakesEveryEmail;
 
 #[async_trait]
-impl BillingMailer for RecordingMailer {
+impl BillingMailer for TakesEveryEmail {
     async fn send_template(
         &self,
-        recipient: &str,
+        _recipient: &str,
         _subject: &str,
-        template: &str,
+        _template: &str,
         _vars: Map<String, Value>,
         _project_id: Option<Uuid>,
     ) -> Result<(), String> {
-        self.sent.lock().push(RecordedEmail {
-            to: recipient.to_string(),
-            template: template.to_string(),
-        });
         Ok(())
     }
 }
@@ -529,7 +512,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     let base_url = mock.serve().await?;
     let stripe_prov =
         Arc::new(StripeBillingProvider::new("sk_test_w3f", Some(base_url))?.with_retry_scale_ms(1));
-    let mailer = Arc::new(RecordingMailer::default());
+    let mailer = Arc::new(TakesEveryEmail);
     let store = Arc::new(PgBillingStore::new(pool.clone()));
     let plans = test_plans();
     let billing_settings = BillingSettings {
@@ -711,22 +694,18 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         vec![reply(200, json!({ "id": "mbur_mon" }))],
     );
     let reported = store
-        .report_telemetry_metered_plan_with_alerts(
+        .report_telemetry_metered_plan_with_provider(
             &billing_service,
             &payg,
             Some(cache.as_ref()),
             &semaphore,
-            Some(mailer.as_ref()),
-            "https://oneuptime.test",
             now,
             false,
         )
         .await?;
     assert!(reported >= 1);
-    assert!(mailer
-        .sent()
-        .iter()
-        .any(|m| m.template == "TelemetrySpendAlert.hbs" && m.to == "owner@w3f.test"));
+    let owed = owed_notices(&pool, "Project:TellWhatItsTelemetryCosts").await?;
+    assert!(!owed.is_empty(), "its people are owed what it costs");
 
     // 3. EnterpriseBillingProvider trait delegations + AI balance atomic recharge (#14484 #6)
     let ent_prov = EnterpriseBillingProvider::new(
@@ -1729,7 +1708,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     let stripe_prov = Arc::new(
         StripeBillingProvider::new("sk_test_cov", Some(base_url.clone()))?.with_retry_scale_ms(1),
     );
-    let mailer = Arc::new(RecordingMailer::default());
+    let mailer = Arc::new(TakesEveryEmail);
     let store = Arc::new(PgBillingStore::new(pool.clone()));
     let plans = test_plans();
     let billing_settings = BillingSettings {
@@ -2499,7 +2478,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .reconcile_drifted_seats(Some(stripe_prov.as_ref()), &plans, &semaphore)
         .await?;
 
-    // 3f. report_telemetry_metered_plan_with_alerts: claimed.is_empty() trigger, provider error isolation
+    // 3f. report_telemetry_metered_plan_with_provider: claimed.is_empty() trigger, provider error isolation
     owe_for_logs(&pool, sp_proj, 20.0).await?;
     mock.on(
         "GET /payment_methods",
@@ -2532,13 +2511,11 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         ],
     );
     let _ = store
-        .report_telemetry_metered_plan_with_alerts(
+        .report_telemetry_metered_plan_with_provider(
             &billing_service,
             &payg,
             None,
             &semaphore,
-            None,
-            "",
             now,
             true,
         )
@@ -2552,13 +2529,11 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         r#"CREATE TRIGGER trg_skip_tub_claim BEFORE UPDATE ON "TelemetryUsageBilling" FOR EACH ROW EXECUTE FUNCTION skip_tub_claim();"#,
     ).execute(&pool).await?;
     let _ = store
-        .report_telemetry_metered_plan_with_alerts(
+        .report_telemetry_metered_plan_with_provider(
             &billing_service,
             &payg,
             None,
             &semaphore,
-            None,
-            "",
             now,
             true,
         )

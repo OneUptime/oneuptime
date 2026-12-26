@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
+use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -34,6 +35,10 @@ pub async fn sync_reaction_notes(
         .await
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "OneUptime".to_string());
+    let approvals = deps
+        .public_note_approvals
+        .clone()
+        .map(|approvals| approvals as Arc<dyn PublicNoteApprovalPresses>);
     let notes = MicrosoftTeamsReactionNotes::new(
         deps.pool.clone(),
         Arc::clone(&deps.service),
@@ -42,7 +47,7 @@ pub async fn sync_reaction_notes(
         format!("{}/dashboard", deps.public_base_url()),
         product_name,
     )
-    .with_public_note_approvals(deps.public_note_approvals.clone());
+    .with_public_note_approvals(approvals);
     let channels = notes.watched_channels().await.map_err(failed)?;
     let total = channels.len();
     let last = read_cursor(deps.cache.as_ref(), JOB).await;

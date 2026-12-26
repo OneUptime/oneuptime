@@ -10,7 +10,7 @@
 //!   nothing any more.
 //!
 //! Each hears of a policy once, however many of its rules it is about. A job decides this
-//! ([`ou_auth::joined_and_left`]), and queues what it tells everybody in one go
+//! ([`ou_auth::joined_and_left`]), and owes everybody what they are to be told in one go
 //! ([`policy_notices`](super::policy_notices)): one that fails and runs again tells nobody twice.
 //!
 //! Whoever joined the project while they are on call in a schedule, or next, is also told of to
@@ -28,7 +28,6 @@ use crate::hooks::open_policy_time_log_if_needed;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, RuleOfTeam};
-use ou_jobs::EnqueueJob;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -222,8 +221,8 @@ fn notice_of_leaving(project_id: Uuid, rules: &[&RuleOfTeam]) -> Option<PolicyNo
 /// What follows when somebody joined, or left.
 #[derive(Debug, Default)]
 pub(crate) struct News {
-    /// What people are told of the policies, one job for each of both.
-    pub(crate) notices: Vec<EnqueueJob>,
+    /// What people are told of the policies, one for each of both.
+    pub(crate) notices: Vec<(Uuid, PolicyNotice)>,
     /// What the policies are told: the shifts that somebody joined the project in.
     pub(crate) shifts: Vec<Handoff>,
 }
@@ -267,7 +266,7 @@ pub(crate) async fn read_news_of_joining(
         notices: rules
             .chunk_by(|a, b| a.policy_id == b.policy_id)
             .filter_map(|of_policy| notice_of_joining(joined.project_id, &what, of_policy))
-            .map(|notice| notice.job_for(joined.user_id))
+            .map(|notice| (joined.user_id, notice))
             .collect(),
         shifts: match what {
             Joined::Project if !joined.is_late => read_shifts_joined_in(pool, joined, now).await?,
@@ -325,7 +324,7 @@ async fn read_shifts_joined_in(
     Ok(shifts)
 }
 
-/// What those who `left` teams are told at `now`, one job for each of them and policy.
+/// What those who `left` teams are told at `now`, one notice for each of them and policy.
 pub(crate) async fn read_news_of_leaving(
     pool: &PgPool,
     store: &dyn OnCallStore,
@@ -368,7 +367,7 @@ pub(crate) async fn read_news_of_leaving(
                 .copied()
                 .collect();
             if let Some(notice) = notice_of_leaving(left.project_id, &of_policy) {
-                notices.push(notice.job_for(leaver.user_id));
+                notices.push((leaver.user_id, notice));
             }
         }
     }

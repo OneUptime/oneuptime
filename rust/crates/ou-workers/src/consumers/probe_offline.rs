@@ -6,27 +6,33 @@
 //! onto `"probe-offline-report"` in PostgreSQL `ou_jobs`. This consumer:
 //! - skips ping-only failures (the probe falls back to TCP port 80 for ping);
 //! - skips when `billing_enabled` is `true` (OneUptime Cloud);
-//! - deduplicates emails to at most once per 24h per probe via atomic
-//!   `set_if_absent` (`probe-offline-email-{probeId}`), failing open on cache
-//!   errors so a real outage is never silently dropped;
-//! - sends `ProbeOffline.hbs` via `MailService` to `GlobalConfig.adminNotificationEmail`
-//!   for global probes, or to `ProjectOwner` members for custom project probes.
+//! - writes down what is owed for the rest, which has a job of its own
+//!   ([`crate::owed_notices`]).
+//!
+//! That job sends `ProbeOffline.hbs` to `GlobalConfig.adminNotificationEmail` for global probes,
+//! or to `ProjectOwner` members for custom project probes: at most once per 24h per probe, by a
+//! claim (`probe-offline-email-{probeId}`) that is given back while nobody could be told, and
+//! that a cache which does not answer does not hold up.
 
+use crate::catalog::{DomainExecutorRegistry, JobDomain};
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
-use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owed_notices::{self, Notice, Telling};
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_service::EmailSendOptions;
 use ou_notifications::email_templates::EmailEnvelope;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::Row;
-use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// Raw `ou_jobs.queue` name and registered handler name for probe offline reports.
 pub const PROBE_OFFLINE_REPORT_QUEUE: &str = "probe-offline-report";
+
+/// The job that sends the email.
+pub const PROBE_OFFLINE_NOTICE_JOB_NAME: &str = "Probe:TellThatItCannotReachTheInternet";
 
 /// Cache key namespace for daily per-probe email deduplication.
 pub const PROBE_OFFLINE_EMAIL_CACHE_NAMESPACE: &str = "probe-offline-email";
@@ -46,7 +52,8 @@ pub const PROJECT_PROBE_OFFLINE_EMAIL_REASON: &str =
     "This email is sent to you because you are listed as an owner of the project that this probe is associated with. To change this email, please visit the Project Dashboard > Settings > Teams and Members > Owners.";
 
 /// Connectivity check failure flags parsed from a probe's startup status report.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProbeOfflineChecks {
     /// Probe could not reach well-known websites over HTTPS.
     pub is_website_check_offline: bool,
@@ -206,27 +213,6 @@ impl ProbeOfflineReport {
     pub fn daily_claim_key(probe_id: Uuid) -> String {
         format!("{PROBE_OFFLINE_EMAIL_CACHE_NAMESPACE}-{probe_id}")
     }
-
-    /// Atomically claims today's offline email slot for `probe_id`.
-    /// Fails open (`true`) on cache errors so a broken cache never suppresses a real outage email.
-    pub async fn claim_todays_email(deps: &ExecutorDeps, probe_id: Uuid) -> bool {
-        let key = Self::daily_claim_key(probe_id);
-        let ttl = Duration::from_secs(PROBE_OFFLINE_EMAIL_EVERY_SECONDS);
-        let claims = deps.effective_claims();
-        match claims
-            .set_if_absent(&key, Utc::now().to_rfc3339(), ttl)
-            .await
-        {
-            Ok(claimed) => claimed,
-            Err(err) => {
-                tracing::error!(
-                    probe_id = %probe_id,
-                    "Could not read whether the owners of probe {probe_id} were emailed about it today, so they are emailed now: {err}"
-                );
-                true
-            }
-        }
-    }
 }
 
 /// Queue consumer draining `"probe-offline-report"` jobs (`#14142`).
@@ -282,27 +268,92 @@ pub async fn handle_probe_offline_report(
         return Ok(());
     }
 
-    let probe_row = sqlx::query(
-        r#"SELECT "_id", "name", "description", "projectId", "isGlobalProbe"
-           FROM "Probe"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(probe_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let Some(probe) = probe_row else {
-        return Ok(());
+    let hostname = status_report
+        .and_then(|report| report.get("hostname"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|hostname| !hostname.is_empty());
+    let notice = ProbeWithoutInternet {
+        probe_id,
+        checks,
+        hostname: hostname.map(str::to_string),
     };
+    // One that waits says it already.
+    let key = format!("probe-without-internet:{probe_id}");
+    let owed = notice.owed(format!("{key}:{}", Utc::now().timestamp_millis()));
+    let written = owed.unless_owed(key).write_down(&deps.pool).await;
+    written.map_err(failed)
+}
 
-    let probe_name: Option<String> = probe.try_get("name").ok().flatten();
-    let probe_description: Option<String> = probe.try_get("description").ok().flatten();
-    let project_id: Option<Uuid> = probe.try_get("projectId").ok().flatten();
-    let is_global_probe: bool = probe.try_get("isGlobalProbe").unwrap_or(false);
+/// What is owed about a probe that, as it started, could not reach the internet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeWithoutInternet {
+    probe_id: Uuid,
+    checks: ProbeOfflineChecks,
+    hostname: Option<String>,
+}
 
-    let (recipients, email_reason, mail_project_id) = if is_global_probe || project_id.is_none() {
-        let admin_email: Option<String> = sqlx::query_scalar(
+#[async_trait]
+impl Notice for ProbeWithoutInternet {
+    const JOB: &'static str = PROBE_OFFLINE_NOTICE_JOB_NAME;
+    const DOMAIN: JobDomain = JobDomain::Probe;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let probe = sqlx::query(
+            r#"SELECT "name", "description", "projectId",
+                      COALESCE("isGlobalProbe", FALSE) AS "isGlobalProbe"
+               FROM "Probe"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.probe_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some(probe) = probe else {
+            return Ok(());
+        };
+        let text = |column| probe.try_get::<Option<String>, _>(column).map_err(failed);
+        let (name, description) = (text("name")?, text("description")?);
+        let is_global: bool = probe.try_get("isGlobalProbe").map_err(failed)?;
+        let project_id: Option<Uuid> = probe.try_get("projectId").map_err(failed)?;
+        let project_id = project_id.filter(|_| !is_global);
+
+        let window = Duration::from_secs(PROBE_OFFLINE_EMAIL_EVERY_SECONDS);
+        let claim = ProbeOfflineReport::daily_claim_key(self.probe_id);
+        if !telling.claim(&claim, window).await {
+            return Ok(());
+        }
+        let vars = ProbeOfflineReport::get_email_vars(&ProbeOfflineEmailVarsInput {
+            probe_name: name.as_deref(),
+            probe_description: description.as_deref(),
+            project_id,
+            probe_id: self.probe_id,
+            hostname: self.hostname.as_deref(),
+            email_reason: match project_id {
+                Some(_) => PROJECT_PROBE_OFFLINE_EMAIL_REASON,
+                None => GLOBAL_PROBE_OFFLINE_EMAIL_REASON,
+            },
+            checks: self.checks,
+        });
+        let envelope = EmailEnvelope {
+            subject: ProbeOfflineReport::get_subject(name.as_deref(), self.checks),
+            is_subject_literal: true,
+            template_type: Some("ProbeOffline.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        };
+        if let Some(project_id) = project_id {
+            return telling
+                .email_each_project_owner(project_id, &envelope)
+                .await;
+        }
+        let admin: Option<Option<String>> = sqlx::query_scalar(
             r#"SELECT "adminNotificationEmail"
                FROM "GlobalConfig"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -310,100 +361,21 @@ pub async fn handle_probe_offline_report(
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&deps.pool)
         .await
-        .map_err(failed)?
-        .flatten();
-        let list = admin_email
-            .map(|e| e.trim().to_string())
-            .filter(|e| !e.is_empty())
-            .into_iter()
-            .collect::<Vec<_>>();
-        (list, GLOBAL_PROBE_OFFLINE_EMAIL_REASON, None)
-    } else if let Some(pid) = project_id {
-        let owner_ids = resolve_project_owner_user_ids(&deps.pool, pid)
-            .await
-            .map_err(failed)?;
-        let emails: Vec<String> = if owner_ids.is_empty() {
-            Vec::new()
-        } else {
-            sqlx::query_scalar(
-                r#"SELECT DISTINCT "email"
-                   FROM "User"
-                   WHERE "_id" = ANY($1::uuid[])
-                     AND "deletedAt" IS NULL
-                     AND "email" IS NOT NULL
-                     AND BTRIM("email") <> ''"#,
-            )
-            .bind(&owner_ids)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?
-        };
-        (emails, PROJECT_PROBE_OFFLINE_EMAIL_REASON, Some(pid))
-    } else {
-        (Vec::new(), GLOBAL_PROBE_OFFLINE_EMAIL_REASON, None)
-    };
-
-    let mut unique_recipients = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in recipients {
-        let trimmed = raw.trim().to_string();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
-            unique_recipients.push(trimmed);
+        .map_err(failed)?;
+        let admin = admin.flatten().unwrap_or_default();
+        if !admin.trim().is_empty() {
+            let options = EmailSendOptions::default();
+            telling
+                .email("admin", admin.trim(), envelope, &options)
+                .await;
         }
+        Ok(())
     }
-    if unique_recipients.is_empty() {
-        return Ok(());
-    }
+}
 
-    if !ProbeOfflineReport::claim_todays_email(deps, probe_id).await {
-        return Ok(());
-    }
-
-    let hostname = status_report
-        .and_then(|v| v.get("hostname"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let subject = ProbeOfflineReport::get_subject(probe_name.as_deref(), checks);
-    let vars = ProbeOfflineReport::get_email_vars(&ProbeOfflineEmailVarsInput {
-        probe_name: probe_name.as_deref(),
-        probe_description: probe_description.as_deref(),
-        project_id: mail_project_id,
-        probe_id,
-        hostname,
-        email_reason,
-        checks,
-    });
-
-    let mail = deps.effective_mail_service();
-    for to_email in unique_recipients {
-        let outgoing = OutgoingEmail {
-            to_email: to_email.clone(),
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("ProbeOffline.hbs".to_string()),
-                vars: vars.clone(),
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: mail_project_id.map(|id| id.to_string()),
-            ..EmailSendOptions::default()
-        };
-        if let Err(err) = mail.send(&outgoing, &options).await {
-            tracing::warn!(
-                probe_id = %probe_id,
-                to_email = %to_email,
-                "Failed to send ProbeOffline.hbs email: {err}"
-            );
-        }
-    }
-
-    Ok(())
+/// Registers the job that sends the email.
+pub fn register_notice(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    owed_notices::register_notice::<ProbeWithoutInternet>(registry, deps);
 }
 
 #[cfg(test)]
@@ -411,12 +383,14 @@ mod tests {
     use super::*;
     use crate::execution::JobDeadline;
     use crate::queues::QueueName;
-    use crate::test_helpers::{capture_mail_service, seed_row};
-    use ou_cache::{CacheBackend, LocalCacheBackend};
-    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use crate::test_helpers::test_deps;
+    use crate::testing::{run_owed_notices, seed, seed_project};
     use ou_notifications::email_templates::render_email_template;
+    use ou_notifications::test_mail::TestMail;
     use serde_json::json;
-    use std::sync::Arc;
+    use sqlx::PgPool;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn read_checks_and_needs_email_skip_ping_only_reports() {
@@ -492,149 +466,142 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn live_pg_probe_offline_consumer_notifies_global_admin_and_project_owners(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let (mail_svc, sent) = capture_mail_service(&pool, false);
-        let pg_service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
-        let deps = ExecutorDeps::new(
-            pool.clone(),
-            pg_service,
-            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
-        )
-        .with_mail_service(mail_svc);
+    /// The worker, whose emails `mail` takes.
+    struct Worker {
+        pool: PgPool,
+        deps: ExecutorDeps,
+        mail: TestMail,
+    }
 
-        let consumer = ProbeOfflineReportConsumer::new(deps.clone());
-        let mk_ctx = |payload: Value| {
-            WorkerJobContext::new(
-                "probe-offline-report",
-                QueueName::MonitorIngest,
-                payload,
+    impl Worker {
+        fn new(pool: PgPool) -> Self {
+            let mail = TestMail::default();
+            let deps = test_deps(pool.clone());
+            let deps = deps.clone().with_mail_service(mail.service(deps.service));
+            Self { pool, deps, mail }
+        }
+
+        /// A probe of `project`, or a global one, as `name`.
+        async fn probe(&self, project: Option<Uuid>, name: &str) -> Result<Uuid, String> {
+            let probe = json!({
+                "projectId": project, "name": name, "description": "An edge", "key": name,
+                "probeVersion": "18.8.0", "isGlobalProbe": project.is_none(),
+            });
+            seed(&self.pool, project.unwrap_or_default(), "Probe", probe).await
+        }
+
+        /// The probe's report, as the ingest queues it.
+        async fn reports(&self, report: Value) -> Result<(), HandlerError> {
+            let queue = QueueName::MonitorIngest;
+            let ctx = WorkerJobContext::new(
+                PROBE_OFFLINE_REPORT_QUEUE,
+                queue,
+                report,
                 JobDeadline::none(),
-            )
-        };
+            );
+            let consumer = ProbeOfflineReportConsumer::new(self.deps.clone());
+            consumer.run(ctx).await
+        }
 
-        // 1. Billing enabled skips; missing probeId skips; healthy report skips; missing probe row skips.
-        let mut cloud_deps = deps.clone();
-        cloud_deps.billing_enabled = true;
-        handle_probe_offline_report(&cloud_deps, &json!({})).await?;
-        consumer.run(mk_ctx(json!({}))).await?;
-        consumer
-            .run(mk_ctx(json!({
-                "probeId": Uuid::new_v4(),
-                "statusReport": { "isWebsiteCheckOffline": false, "isPortCheckOffline": false, "isPingCheckOffline": true }
-            })))
-            .await?;
-        consumer
-            .run(mk_ctx(json!({
-                "jobName": "probe-offline-report",
-                "data": {
-                    "probeId": Uuid::new_v4(),
-                    "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": true }
-                }
-            })))
-            .await?;
-        assert!(sent.lock().await.is_empty());
+        /// What is owed is told: how much of it still is.
+        async fn tell(&self) -> Result<usize, String> {
+            let mut registry = DomainExecutorRegistry::ported_only();
+            register_notice(&mut registry, &self.deps);
+            let failed = run_owed_notices(&registry, &self.pool).await?;
+            Ok(failed.len())
+        }
 
-        // 2. Global probe notifies GlobalConfig.adminNotificationEmail.
-        sqlx::query(
-            r#"UPDATE "GlobalConfig" SET "adminNotificationEmail" = 'admin@example.com'
-               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        async fn is_owed(&self) -> Result<bool, sqlx::Error> {
+            sqlx::query_scalar(r#"SELECT EXISTS (SELECT 1 FROM "ou_jobs")"#)
+                .fetch_one(&self.pool)
+                .await
+        }
+    }
+
+    fn told(name: &str, what: &str) -> (String, String) {
+        (
+            format!("{name}@example.com"),
+            format!("ACTION REQUIRED: Probe {what}"),
         )
+    }
+
+    #[tokio::test]
+    async fn only_a_probe_that_is_there_and_cannot_reach_the_internet_is_told_of() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let worker = Worker::new(pool.clone());
+        let offline = json!({ "isWebsiteCheckOffline": true, "isPortCheckOffline": true });
+        let probe = worker.probe(None, "Global-EU").await?;
+
+        let cloud = worker.deps.clone().with_billing_enabled(true);
+        let report = json!({ "probeId": probe, "statusReport": offline });
+        handle_probe_offline_report(&cloud, &report).await?;
+        worker.reports(json!({})).await?;
+        let no_ping = json!({ "isPingCheckOffline": true });
+        let report = json!({ "probeId": probe, "statusReport": no_ping });
+        worker.reports(report).await?;
+        assert!(!worker.is_owed().await?);
+
+        // One that is gone by then.
+        let gone = json!({ "probeId": Uuid::new_v4(), "statusReport": offline });
+        let gone = json!({ "jobName": PROBE_OFFLINE_REPORT_QUEUE, "data": gone });
+        worker.reports(gone).await?;
+        assert!(worker.is_owed().await?);
+        assert_eq!(worker.tell().await?, 0);
+        assert!(worker.mail.taken().is_empty());
+
+        // The people of a global probe are whoever the server names.
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "adminNotificationEmail")
+               VALUES ($1, 1, 'admin@example.com')
+               ON CONFLICT ("_id")
+               DO UPDATE SET "adminNotificationEmail" = EXCLUDED."adminNotificationEmail""#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
         .execute(&pool)
         .await?;
-        let global_probe = Uuid::new_v4();
-        seed_row(
-            &pool,
-            "",
-            "Probe",
-            json!({
-                "_id": global_probe,
-                "projectId": null,
-                "name": "Global-EU",
-                "description": "EU edge",
-                "key": "k-gl",
-                "probeVersion": "18.8.0",
-                "isGlobalProbe": true
-            }),
-        )
-        .await?;
-        consumer
-            .run(mk_ctx(json!({
-                "probeId": global_probe,
-                "hostname": "eu-probe.internal",
-                "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": true }
-            })))
+        worker
+            .reports(json!({ "probeId": probe, "statusReport": offline }))
             .await?;
-        assert_eq!(sent.lock().await.len(), 1);
+        assert_eq!(worker.tell().await?, 0);
+        let global = told("admin", "Global-EU cannot reach the internet");
+        assert_eq!(worker.mail.taken(), [global]);
+        Ok(())
+    }
 
-        // 3. Project probe notifies project owners.
-        let pid = Uuid::new_v4();
-        let pid_str = pid.to_string();
-        seed_row(
-            &pool,
-            &pid_str,
-            "Project",
-            json!({ "_id": pid, "name": "P", "slug": "p" }),
-        )
-        .await?;
-        let owner_id = Uuid::new_v4();
-        seed_row(
-            &pool,
-            &pid_str,
-            "User",
-            json!({ "_id": owner_id, "email": "owner@example.com", "name": "Owner" }),
-        )
-        .await?;
-        let team_id = Uuid::new_v4();
-        seed_row(
-            &pool,
-            &pid_str,
-            "Team",
-            json!({ "_id": team_id, "name": "Owners", "slug": "owners" }),
-        )
-        .await?;
-        seed_row(
-            &pool,
-            &pid_str,
-            "TeamPermission",
-            json!({ "teamId": team_id, "permission": "ProjectOwner", "isBlockPermission": false }),
-        )
-        .await?;
-        seed_row(
-            &pool,
-            &pid_str,
-            "TeamMember",
-            json!({ "teamId": team_id, "userId": owner_id, "hasAcceptedInvitation": true }),
-        )
-        .await?;
-        let proj_probe = Uuid::new_v4();
-        seed_row(
-            &pool,
-            &pid_str,
-            "Probe",
-            json!({
-                "_id": proj_probe,
-                "name": "Priv-1",
-                "key": "k-pr",
-                "probeVersion": "18.8.0",
-                "isGlobalProbe": false
-            }),
-        )
-        .await?;
-        consumer
-            .run(mk_ctx(json!({
-                "probeId": proj_probe,
-                "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": false }
-            })))
-            .await?;
-        assert_eq!(sent.lock().await.len(), 2);
+    /// Its owners are told once a day. A day on which nobody could be told counts as none, and an
+    /// owner whose address does not work holds up no other.
+    #[tokio::test]
+    async fn the_owners_of_a_probe_are_told_by_the_run_that_can_tell_them() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let worker = Worker::new(pool.clone());
+        let (project, _) = seed_project(&pool, &["ada", "ben"]).await?;
+        let probe = worker.probe(Some(project), "Edge").await?;
+        let report = json!({
+            "probeId": probe,
+            "statusReport": { "isWebsiteCheckOffline": true, "hostname": "edge.example.com" },
+        });
+        let claim = ProbeOfflineReport::daily_claim_key(probe);
+        let claims = worker.deps.effective_claims();
+
+        worker.reports(report.clone()).await?;
+        worker.mail.refuse(2);
+        assert_eq!(worker.tell().await?, 1);
+        assert!(worker.mail.taken().is_empty());
+        assert_eq!(claims.take(&claim).await?, None);
+
+        // The probe starts again meanwhile: the notice that waits says so already.
+        worker.reports(report.clone()).await?;
+        worker.mail.refuse_address("ada@example.com");
+        assert_eq!(worker.tell().await?, 1);
+        worker.mail.take_every_address();
+        assert_eq!(worker.tell().await?, 0);
+        let both = ["ben", "ada"].map(|name| told(name, "Edge cannot reach websites"));
+        assert_eq!(worker.mail.taken(), both);
+        assert!(worker.mail.bodies()[0].contains("edge.example.com"));
+
+        worker.reports(report).await?;
+        assert_eq!(worker.tell().await?, 0);
+        assert_eq!(worker.mail.taken().len(), 2);
         Ok(())
     }
 }

@@ -4,6 +4,7 @@ use crate::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay, WEBHOOK_RETRY_DELAYS,
 };
 use crate::project_messaging::ProjectSendChecks;
+use crate::project_notices::dashboard_url;
 use crate::server_test_sends::SmsDeliveryWait;
 use crate::slack::SlackClient;
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient};
@@ -15,7 +16,6 @@ use crate::voice_sms::{
 #[cfg(any(test, feature = "testkit"))]
 use crate::whatsapp_store::InMemoryWhatsAppStatusStore;
 use crate::whatsapp_store::WhatsAppStatusStore;
-use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::extract::State;
 use axum::http::uri::PathAndQuery;
@@ -258,11 +258,9 @@ pub struct NotificationRouterState {
     /// Server-side Slack bot token fallback used when no per-project `WorkspaceProjectAuthToken`
     /// is loaded from `data_store` (`#13926`: `/api/slack/send` never reads tokens from caller JSON).
     pub slack_bot_token: Option<String>,
-    /// What tells a project's owners and admins that Slack uninstalled the app or revoked its
-    /// bot's token, and so their connection stopped working (`WorkspaceBrokenState`, #12939): the
-    /// Dashboard the email links to, at the server's `HOST` by default, and the mail service it
-    /// is sent with - [`Self::mail_service`] when it names none.
-    pub broken_notice: BrokenNotice,
+    /// The Dashboard's address, which messages in chats link to: `https://<HOST>/dashboard` of
+    /// this server. None on one without a `HOST`.
+    pub dashboard_url: Option<String>,
     /// Incoming Slack webhook URL told of 👍/👎 feedback on OneUptime AI answers in Microsoft Teams
     /// (`NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`, #14691).
     pub notification_slack_webhook_on_ai_feedback: Option<String>,
@@ -355,7 +353,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_expo_client", &self.expo_client.is_some())
             .field("push_relay_server_enabled", &self.push_relay_server_enabled)
             .field("has_slack_client", &self.slack_client.is_some())
-            .field("broken_notice", &self.broken_notice)
+            .field("dashboard_url", &self.dashboard_url)
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
             .field("teams_app", &self.teams_app)
@@ -461,9 +459,7 @@ impl NotificationRouterState {
             slack_signing_secret: None,
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
-            broken_notice: BrokenNotice::from_env(
-                &EnvSource::from_process_env().unwrap_or_default(),
-            ),
+            dashboard_url: dashboard_url(&EnvSource::from_process_env().unwrap_or_default()),
             notification_slack_webhook_on_ai_feedback: None,
             teams_client: None,
             teams_bot_token: None,

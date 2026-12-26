@@ -90,6 +90,8 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     ] {
         registry.register_domain(domain, Arc::clone(&executor));
     }
+    runner_status::register_notice(registry, deps);
+    ai_agent_status::register_notice(registry, deps);
 }
 
 /// Executes AI, platform hygiene, instance health, workflow, runbook, certificate,

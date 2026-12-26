@@ -301,21 +301,6 @@ impl UserNotificationService {
             .await
     }
 
-    /// [`Self::start_user_notification`] for each of `messages`. One that fails keeps none of the
-    /// others from their people; the first failure is the answer.
-    pub(crate) async fn start_each(
-        &self,
-        messages: &[SendUserNotificationRequest],
-    ) -> Result<(), sqlx::Error> {
-        let mut started = Ok(());
-        for message in messages {
-            if let Err(error) = self.start_user_notification(message).await {
-                started = started.and(Err(error));
-            }
-        }
-        started
-    }
-
     /// [`Self::start_user_notification`] with full delivery options.
     pub async fn start_user_notification_with_options(
         &self,

@@ -352,8 +352,7 @@ impl TestSend<'_> {
             failed: failed.map(ProjectFailure::of_telephony),
             at: Utc::now(),
         };
-        let mail = self.state.mail_service.as_deref();
-        if let Err(error) = record_project_sending_outcome(pool, &outcome, mail).await {
+        if let Err(error) = record_project_sending_outcome(pool, &outcome).await {
             tracing::warn!(%error, "It could not be written down how a project's own phone account did");
         }
     }

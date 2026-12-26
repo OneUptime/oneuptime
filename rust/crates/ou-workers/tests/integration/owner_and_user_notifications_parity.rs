@@ -1063,6 +1063,16 @@ async fn email_rollup_bundling_and_exception_assigned_channel_preferences() -> T
         }
     };
 
+    // What no mail server takes is no part of a burst: the tries of one notice are not rolled up.
+    transport.set_fail(true);
+    for _ in 0..5 {
+        let summary = notif_service
+            .send_user_notification(&went_offline(1))
+            .await?;
+        assert_eq!((summary.succeeded, summary.failed), (0, 1));
+    }
+    transport.set_fail(false);
+
     // 1. Send 5 monitor-status owner emails in a burst: first 4 sent immediately, 5th deferred to rollup!
     for idx in 1..=5 {
         let summary = notif_service

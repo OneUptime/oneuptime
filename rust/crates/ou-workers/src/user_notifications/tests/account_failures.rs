@@ -2,7 +2,10 @@
 //! of the account, credentials that it refuses stop its SMS and calls until one of them goes out,
 //! and the project's owners are told once each time.
 
+use crate::catalog::DomainExecutorRegistry;
+use crate::executors::project_notices;
 use crate::test_helpers::{seed_person, CapturedEmails};
+use crate::testing::run_owed_notices;
 
 use super::secret_messages::{project, serve};
 use super::*;
@@ -34,14 +37,8 @@ async fn kept(pool: &PgPool) -> Result<(Value, bool), sqlx::Error> {
     .await
 }
 
-/// Who was emailed, and about what, once there are so many emails.
-async fn told(emails: &CapturedEmails, expected: usize) -> Vec<(String, String)> {
-    for _ in 0..400 {
-        if emails.lock().await.len() >= expected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+/// Who was emailed, and about what.
+async fn told(emails: &CapturedEmails) -> Vec<(String, String)> {
     let emails = emails.lock().await;
     let told = emails
         .iter()
@@ -70,6 +67,9 @@ async fn a_projects_account_fails_for_what_stops_its_pages(
     };
     let answer = Answer::default();
     let (mail, emails) = capture_mail_service(&pool, false);
+    let mut registry = DomainExecutorRegistry::ported_only();
+    let deps = test_deps(pool.clone()).with_mail_service(Arc::clone(&mail));
+    project_notices::register(&mut registry, &deps);
     let url = "https://oneuptime.example.com";
     let dispatcher =
         ChannelDispatcher::new(pool.clone(), Some(mail), &EnvSource::new(), false, url)
@@ -105,13 +105,14 @@ async fn a_projects_account_fails_for_what_stops_its_pages(
         for is_call in [is_call, !is_call] {
             assert!(!page(is_call).await);
         }
-        let (health, is_told) = kept(&pool).await?;
+        let (health, _) = kept(&pool).await?;
         let account = &health["account"];
         assert!(account["failingSince"].is_string(), "{health}");
         assert_eq!(account["lastFailure"], "Authenticate", "{health}");
         assert_eq!(account["errorCode"], "20003", "{health}");
-        assert!(is_told, "{health}");
-        assert_eq!(told(&emails, times).await, of_ada(times));
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        assert_eq!(told(&emails).await, of_ada(times));
+        assert!(kept(&pool).await?.1, "her owner has it");
 
         // The next one that goes out ends it, for the other kind too.
         *answer.lock() = None;
@@ -120,7 +121,7 @@ async fn a_projects_account_fails_for_what_stops_its_pages(
         assert_eq!(health["account"]["failingSince"], Value::Null, "{health}");
         assert!(!is_told, "{health}");
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(told(&emails, 2).await, of_ada(2));
+    assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+    assert_eq!(told(&emails).await, of_ada(2));
     Ok(())
 }

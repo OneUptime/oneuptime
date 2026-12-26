@@ -27,14 +27,14 @@ const BY_NOTIFICATIONS: &str = "Notifications";
 const IN_CHAT: &str = "Chat";
 
 /// The step of a note's round an ask is about (`PublicNoteApprovalRequestKey`).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RequestKey<'a> {
+#[derive(Debug, Clone)]
+pub(super) struct RequestKey {
     pub(super) kind: PublicNoteKind,
     pub(super) project_id: Uuid,
     pub(super) note_id: Uuid,
     /// The round: when the note was sent for approval.
-    pub(super) submitted_at: &'a str,
-    pub(super) step_id: &'a str,
+    pub(super) submitted_at: String,
+    pub(super) step_id: String,
     /// Approving the step publishes the note, as a chat message's button says.
     pub(super) is_final: bool,
     /// Every step had approved the note, so its last one is asked once more.
@@ -68,7 +68,7 @@ impl PublicNoteAsks {
     /// Whom `key` asked already, and by what.
     pub(super) async fn read_asked(
         &self,
-        key: &RequestKey<'_>,
+        key: &RequestKey,
     ) -> Result<HashMap<Uuid, AskedBy>, sqlx::Error> {
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             r#"SELECT "userId", "kind" FROM "PublicNoteApprovalRequest"
@@ -79,8 +79,8 @@ impl PublicNoteAsks {
         )
         .bind(key.project_id)
         .bind(key.note_id)
-        .bind(key.submitted_at)
-        .bind(key.step_id)
+        .bind(&key.submitted_at)
+        .bind(&key.step_id)
         .bind(key.is_asked_again)
         .bind(key.is_final)
         .fetch_all(&self.0.pool)
@@ -98,7 +98,7 @@ impl PublicNoteAsks {
     /// more: whoever changed it has the note looked after again.
     pub(super) async fn claim(
         &self,
-        key: &RequestKey<'_>,
+        key: &RequestKey,
         user_id: Uuid,
         read: &ApprovalColumns,
     ) -> Result<AskedBy, sqlx::Error> {
@@ -123,8 +123,8 @@ impl PublicNoteAsks {
         .bind(key.project_id)
         .bind(user_id)
         .bind(key.note_id)
-        .bind(key.submitted_at)
-        .bind(key.step_id)
+        .bind(&key.submitted_at)
+        .bind(&key.step_id)
         .bind(key.is_asked_again)
         .bind(key.is_final)
         .bind(read.is_published)
@@ -139,7 +139,7 @@ impl PublicNoteAsks {
 
     /// Takes back what [`claim`](Self::claim) gave, once asking the person failed: the next ask
     /// asks them. Best effort.
-    pub(super) async fn release(&self, key: &RequestKey<'_>, user_id: Uuid, claimed: AskedBy) {
+    pub(super) async fn release(&self, key: &RequestKey, user_id: Uuid, claimed: AskedBy) {
         let released = sqlx::query(
             r#"DELETE FROM "PublicNoteApprovalRequest"
                WHERE "projectId" = $1 AND "noteId" = $2 AND "submittedAt" = $3 AND "stepId" = $4
@@ -149,8 +149,8 @@ impl PublicNoteAsks {
         )
         .bind(key.project_id)
         .bind(key.note_id)
-        .bind(key.submitted_at)
-        .bind(key.step_id)
+        .bind(&key.submitted_at)
+        .bind(&key.step_id)
         .bind(user_id)
         .bind(key.is_asked_again)
         .bind(claimed.notifications)

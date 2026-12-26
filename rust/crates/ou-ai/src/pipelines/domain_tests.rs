@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -29,7 +30,7 @@ use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::memory::{InMemoryAiStore, InMemoryProject};
 use crate::store::{
     AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord, ProjectAiRow, ProjectAiStore,
-    ProjectBillingDetails, ProjectOwnerRecipient, RunCompletionUsage, TokensUsedQuery,
+    ProjectBillingDetails, RunCompletionUsage, TokensUsedQuery,
 };
 use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 use crate::tokens::AiTokenUsageSum;
@@ -81,13 +82,15 @@ impl ProjectLlm for StubProjectLlm {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct FailingProjectStore {
     fail_provider: bool,
     fail_deduct: bool,
     fail_log: bool,
     provider: Option<LlmProviderRecord>,
     row: Option<ProjectAiRow>,
+    /// How often its owners came to be owed an email that the AI credits are used up.
+    owed_used_up: AtomicU32,
 }
 
 #[async_trait]
@@ -127,18 +130,8 @@ impl ProjectAiStore for FailingProjectStore {
     }
 
     async fn claim_ai_credits_used_up_notice(&self, _project_id: Uuid) -> Result<bool, DbError> {
+        self.owed_used_up.fetch_add(1, Ordering::SeqCst);
         Ok(true)
-    }
-
-    async fn project_owner_recipients(
-        &self,
-        _project_id: Uuid,
-    ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
-        Ok(vec![ProjectOwnerRecipient {
-            user_id: Uuid::new_v4(),
-            email: "owner@example.com".to_string(),
-            name: Some("Owner".to_string()),
-        }])
     }
 
     async fn resolve_pipeline_provider(
@@ -379,7 +372,6 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         .with_run_feed(OnCallRunFeedRelay::default())
         .with_pull_request_opened(Arc::new(StubPrOpened))
         .with_connection_tokens_kept_off_global_runners(true)
-        .with_notifier(Arc::new(RecordingAiNotificationSender::new()))
         .with_product_name(Arc::new(StubBrandName))
         .with_enterprise_features(Arc::new(CommunityEditionFeatures))
         .with_remediation_locks(Semaphore::in_process());
@@ -431,7 +423,6 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
     .with_notifier(notifier.clone());
     let live_state = AiState::new(default_provider.clone())
         .with_live_billing(live_billing, empty_store.clone())
-        .with_notifier(notifier.clone())
         .with_dashboard_url("https://app.example/dashboard");
     assert!(live_state.is_billing_enabled());
     assert!(live_state
@@ -501,8 +492,7 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         fail_provider: true,
         fail_deduct: true,
         fail_log: true,
-        provider: None,
-        row: None,
+        ..FailingProjectStore::default()
     });
     let state_fail_1 = AiState::new(default_provider.clone())
         .with_live_billing(billing_on.clone(), failing_store_1)
@@ -516,7 +506,7 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         fail_deduct: true,
         fail_log: true,
         provider: Some(global_provider.clone()),
-        row: None,
+        ..FailingProjectStore::default()
     });
     let state_fail_2 = AiState::new(default_provider.clone())
         .with_live_billing(billing_on.clone(), failing_store_2);
@@ -524,16 +514,14 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         .record_usage_and_log(&project_str, "chat", "gpt-4o", &usage, None, None)
         .await;
 
-    let low_store: Arc<dyn ProjectAiStore> = Arc::new(FailingProjectStore {
-        fail_provider: false,
-        fail_deduct: false,
-        fail_log: false,
+    let low_store = Arc::new(FailingProjectStore {
         provider: Some(global_provider),
         row: Some(ProjectAiRow {
             enable_ai: true,
             ai_current_balance_in_usd_cents: 0,
             ..ProjectAiRow::default()
         }),
+        ..FailingProjectStore::default()
     });
     let billing_low = AiBilling::new(
         low_store.clone(),
@@ -542,9 +530,8 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         Some(Arc::new(StubCreditCharger { fail: true })),
     )
     .with_notifier(notifier.clone());
-    let state_low = AiState::new(default_provider)
-        .with_live_billing(billing_low, low_store)
-        .with_notifier(notifier.clone());
+    let state_low =
+        AiState::new(default_provider).with_live_billing(billing_low, low_store.clone());
     let started: DateTime<Utc> = Utc::now();
     state_low
         .record_usage_and_log_with_timing(
@@ -563,6 +550,6 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
             started,
         )
         .await;
-    assert!(!notifier.emails().is_empty());
+    assert_eq!(low_store.owed_used_up.load(Ordering::SeqCst), 1);
     Ok(())
 }

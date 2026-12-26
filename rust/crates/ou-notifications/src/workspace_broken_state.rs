@@ -8,8 +8,8 @@
 //! workspace's answer) is written where it belongs:
 //!
 //! - the connection's refusal on the project's connection (`WorkspaceProjectAuthToken
-//!   .brokenSince`, `brokenReason`), and the project's owners and admins are emailed once, by
-//!   whichever server marks it first (one statement claims the mark);
+//!   .brokenSince`, `brokenReason`), and with it that the project's owners and admins are owed an
+//!   email about it ([`BrokenConnectionNotice`]), by whichever server marks it first;
 //! - a channel's on the rules that post in it (`WorkspaceNotificationRule.brokenSince`,
 //!   `brokenReason`);
 //! - a post that goes out clears both, as connecting again clears the connection's;
@@ -33,29 +33,16 @@
 //! Never fails: how a post went is bookkeeping, and the post itself, and the other destinations of
 //! the message, carry on whatever happens here.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
-use ou_cache::LocalCacheBackend;
 use ou_config::escape::escape_html;
-use ou_config::{should_block_private_addresses, EnvSource};
+use ou_db_pg::owed_notices::change_owing;
 use ou_db_pg::project_people::{users_holding, ProjectPerson};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
-use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::email_log::EmailAbout;
-use crate::email_service::{
-    EmailSendError, EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
-};
-use crate::email_settings::{read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES};
-use crate::email_store::PgEmailStore;
-use crate::email_templates::{EmailEnvelope, EmailRenderSettings};
-use crate::smtp_egress::EgressPolicy;
+use crate::project_notices::BrokenConnectionNotice;
 use crate::workspace_app_health::MicrosoftTeamsPostOutcome;
 use crate::workspace_app_outcomes;
 use crate::workspace_post_refusal::{PostRefusal, RefusalScope};
@@ -63,12 +50,6 @@ use crate::workspace_refusal::workspace_display_name;
 
 /// The longest reason kept: the columns hold 500 characters (`MAX_REASON_LENGTH`).
 const MAX_REASON_LENGTH: usize = 500;
-
-/// How long the mail service is waited on for one person's email (`OWNER_EMAIL_TIMEOUT_IN_MS`).
-const OWNER_EMAIL_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The template the email is written with (`EmailTemplateType.SimpleMessage`).
-const SIMPLE_MESSAGE_TEMPLATE: &str = "SimpleMessage.hbs";
 
 /// The permissions whose holders are told a connection stopped working, in the order they are
 /// asked for.
@@ -278,42 +259,6 @@ fn changes_of(posts: &[PostOutcome]) -> Changes {
     changes
 }
 
-/// What tells a project's owners and admins that a connection stopped taking posts: the mail
-/// service, and the Dashboard's address the email links to.
-#[derive(Clone, Default)]
-pub struct BrokenNotice {
-    /// The mail service; the server's own, built from its settings when first needed, by default.
-    pub mail: Option<Arc<MailService>>,
-    /// The Dashboard's address (`DashboardClientUrl`): `https://oneuptime.example.com/dashboard`.
-    /// None when the server's address is not configured (no `HOST`), and the email names no page.
-    pub dashboard_url: Option<String>,
-}
-
-impl std::fmt::Debug for BrokenNotice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrokenNotice")
-            .field("dashboard_url", &self.dashboard_url)
-            .finish_non_exhaustive()
-    }
-}
-
-impl BrokenNotice {
-    /// The notice as the server's settings configure it: the Dashboard at `HTTP_PROTOCOL://HOST`.
-    pub fn from_env(env: &EnvSource) -> Self {
-        Self {
-            mail: None,
-            dashboard_url: dashboard_url(env),
-        }
-    }
-}
-
-/// The Dashboard's address: none on a server without a `HOST`.
-pub(crate) fn dashboard_url(env: &EnvSource) -> Option<String> {
-    let host = env.get("HOST")?.trim().trim_end_matches('/');
-    let protocol = env.http_protocol();
-    (!host.is_empty()).then(|| format!("{protocol}://{host}/dashboard"))
-}
-
 /// The page of each workspace, under a project's settings, where the project is connected, and
 /// under a person's own, where they connect their account.
 pub(crate) const fn integration_page(workspace_type: WorkspaceType) -> &'static str {
@@ -376,57 +321,10 @@ pub fn broken_email(
     )
 }
 
-fn server_mail_service_from_env(service: Arc<PgService>, env: &EnvSource) -> MailService {
-    let mut warnings = Vec::new();
-    let is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
-    let block_private = should_block_private_addresses(env, is_billing_enabled, &mut warnings);
-    let environment: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-        .collect();
-    let notice = BrokenNotice::from_env(env);
-    let admin_dashboard_url = notice
-        .dashboard_url
-        .as_deref()
-        .and_then(|dashboard| dashboard.strip_suffix("/dashboard"))
-        .map_or_else(
-            || "http://localhost/admin".to_string(),
-            |base| format!("{base}/admin"),
-        );
-    MailService::new(
-        Arc::new(PgEmailStore::new(service)),
-        Arc::new(ProviderMailTransports::new(
-            Arc::new(LocalCacheBackend::new(16)),
-            EgressPolicy::new(block_private),
-        )),
-        read_server_email_environment(&environment),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled,
-            server_support_email: None,
-            year: None,
-        },
-        admin_dashboard_url,
-    )
-}
-
-/// The server's own mail service, as the process's settings configure it (`MailService`): its
-/// `GLOBAL_EMAIL_` variables, else the email settings saved in OneUptime.
-fn server_mail_service(service: Arc<PgService>) -> MailService {
-    let env = EnvSource::from_process_env().unwrap_or_default();
-    server_mail_service_from_env(service, &env)
-}
-
 /// Writes how the posts of one message went (`recordPosts`): on the project's connections and on
 /// the rules whose channels they were, and to OneUptime Health for the server's Teams bot. Never
 /// fails: what cannot be written is logged.
-pub async fn record_posts(
-    pool: &PgPool,
-    service: &Arc<PgService>,
-    notice: &BrokenNotice,
-    project_id: Uuid,
-    posts: &[PostOutcome],
-) {
+pub async fn record_posts(pool: &PgPool, project_id: Uuid, posts: &[PostOutcome]) {
     if posts.is_empty() {
         return;
     }
@@ -437,16 +335,11 @@ pub async fn record_posts(
     }
     let written = async {
         for (connection_id, workspace_type, reason) in &changes.connections_broken {
-            mark_connection_broken(
-                pool,
-                service,
-                notice,
+            let connection = ProjectConnection {
+                id: *connection_id,
                 project_id,
-                *workspace_type,
-                *connection_id,
-                reason,
-            )
-            .await?;
+            };
+            mark_connection_broken(pool, *workspace_type, connection, reason).await?;
         }
         for connection_id in &changes.connections_cleared {
             sqlx::query(
@@ -533,23 +426,12 @@ pub async fn connections_of(
 /// are marked all the same.
 pub async fn mark_connections_broken(
     pool: &PgPool,
-    service: &Arc<PgService>,
-    notice: &BrokenNotice,
     workspace_type: WorkspaceType,
     connections: &[ProjectConnection],
     reason: &str,
 ) {
     for connection in connections {
-        let marked = mark_connection_broken(
-            pool,
-            service,
-            notice,
-            connection.project_id,
-            workspace_type,
-            connection.id,
-            reason,
-        )
-        .await;
+        let marked = mark_connection_broken(pool, workspace_type, *connection, reason).await;
         if let Err(error) = marked {
             tracing::warn!(
                 project_id = %connection.project_id,
@@ -562,52 +444,42 @@ pub async fn mark_connections_broken(
 }
 
 /// Marks the connection as not working since now, once (`markConnectionBroken`): the statement
-/// that finds it working marks it, and only that server tells the project's owners and admins.
+/// that finds it working marks it, and only with that one the project's owners and admins are owed
+/// an email about it.
 async fn mark_connection_broken(
     pool: &PgPool,
-    service: &Arc<PgService>,
-    notice: &BrokenNotice,
-    project_id: Uuid,
     workspace_type: WorkspaceType,
-    connection_id: Uuid,
+    connection: ProjectConnection,
     reason: &str,
 ) -> Result<(), sqlx::Error> {
     let broken_since = Utc::now();
     let reason = cut(reason);
-    let marked = sqlx::query(
+    let mark = sqlx::query(
         r#"UPDATE "WorkspaceProjectAuthToken"
            SET "brokenSince" = $2, "brokenReason" = $3
            WHERE "_id" = $1 AND "brokenSince" IS NULL"#,
     )
-    .bind(connection_id)
+    .bind(connection.id)
     .bind(broken_since)
-    .bind(&reason)
-    .execute(pool)
-    .await?;
-    if marked.rows_affected() == 0 {
-        return Ok(());
+    .bind(&reason);
+    let notice = BrokenConnectionNotice {
+        connection_id: connection.id,
+    };
+    let owed = notice.owed_since(broken_since);
+    if change_owing(pool, mark, Some(&owed)).await? {
+        tracing::warn!(
+            project_id = %connection.project_id,
+            workspace = workspace_type.as_str(),
+            %reason,
+            "A project's workspace connection stopped taking posts."
+        );
     }
-    tracing::warn!(
-        %project_id,
-        workspace = workspace_type.as_str(),
-        %reason,
-        "A project's workspace connection stopped taking posts."
-    );
-    tell_owners_and_admins(
-        pool,
-        service,
-        notice,
-        project_id,
-        workspace_type,
-        broken_since,
-        &reason,
-    )
-    .await;
     Ok(())
 }
 
-/// The people who hold Project Owner or Project Admin in the project, each once.
-async fn owners_and_admins(
+/// The people who hold Project Owner or Project Admin in the project, each once: those who are
+/// told that a connection of the project's stopped taking posts.
+pub async fn owners_and_admins(
     service: &PgService,
     project_id: Uuid,
 ) -> Result<Vec<ProjectPerson>, ou_db_pg::DbError> {
@@ -622,110 +494,10 @@ async fn owners_and_admins(
     Ok(people)
 }
 
-/// Emails the project's owners and admins that the connection stopped taking posts
-/// (`tellOwnersAndAdmins`). A failure to email is logged: the project's page and OneUptime Health
-/// still say it.
-async fn tell_owners_and_admins(
-    pool: &PgPool,
-    service: &Arc<PgService>,
-    notice: &BrokenNotice,
-    project_id: Uuid,
-    workspace_type: WorkspaceType,
-    broken_since: DateTime<Utc>,
-    reason: &str,
-) {
-    let people = match owners_and_admins(service, project_id).await {
-        Ok(people) => people,
-        Err(error) => {
-            tracing::error!(
-                %project_id,
-                %error,
-                "Could not read who to tell that a project's workspace connection stopped taking posts."
-            );
-            return;
-        }
-    };
-    if people.is_empty() {
-        return;
-    }
-    let project_name: Option<String> =
-        sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-    let project_name = project_name
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "your project".to_string());
-    let (subject, html) = broken_email(
-        notice.dashboard_url.as_deref(),
-        project_id,
-        &project_name,
-        workspace_type,
-        broken_since,
-        reason,
-    );
-    let mail = notice
-        .mail
-        .clone()
-        .unwrap_or_else(|| Arc::new(server_mail_service(Arc::clone(service))));
-    for person in people {
-        if let Err(error) = email_person(&mail, project_id, person, &subject, &html).await {
-            tracing::error!(
-                %project_id,
-                %error,
-                "Could not tell a Project Owner or Project Admin that the project's workspace connection stopped taking posts."
-            );
-        }
-    }
-}
-
-/// Emails `person` something about a project of theirs, through the server's own mail service.
-/// Somebody without an address is left out.
-pub(crate) async fn email_person(
-    mail: &MailService,
-    project_id: Uuid,
-    person: ProjectPerson,
-    subject: &str,
-    html: &str,
-) -> Result<(), EmailSendError> {
-    let Some(to_email) = person.email.filter(|email| !email.trim().is_empty()) else {
-        return Ok(());
-    };
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), Value::String(subject.to_string()));
-    vars.insert("message".to_string(), Value::String(html.to_string()));
-    let outgoing = OutgoingEmail {
-        to_email,
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-            vars,
-            body: None,
-            language: None,
-        },
-        ..OutgoingEmail::default()
-    };
-    let options = EmailSendOptions {
-        project_id: Some(project_id.to_string()),
-        timeout: Some(OWNER_EMAIL_TIMEOUT),
-        about: EmailAbout {
-            user_id: Some(person.id.to_string()),
-            ..EmailAbout::default()
-        },
-        ..EmailSendOptions::default()
-    };
-    mail.send(&outgoing, &options).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::email_settings::{EmailServer, MailTransportType};
     use chrono::TimeZone;
-    use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig};
 
     const SLACK: WorkspaceType = WorkspaceType::Slack;
 
@@ -911,106 +683,16 @@ mod tests {
     }
 
     #[test]
-    fn the_dashboard_is_where_the_server_says_it_is() {
-        let settings = |host: Option<&'static str>, protocol: Option<&'static str>| {
-            let set = [("HOST", host), ("HTTP_PROTOCOL", protocol)];
-            let set = set
-                .into_iter()
-                .filter_map(|(name, value)| Some((name, value?)));
-            BrokenNotice::from_env(&EnvSource::from_pairs(set)).dashboard_url
-        };
-        assert_eq!(
-            settings(Some("ou.test"), Some("https")).as_deref(),
-            Some("https://ou.test/dashboard")
-        );
-        assert_eq!(
-            settings(Some("ou.test/"), Some("HTTPS")).as_deref(),
-            Some("http://ou.test/dashboard")
-        );
-        assert_eq!(settings(None, Some("https")), None);
-    }
-
-    #[tokio::test]
-    async fn matrix_settings_path_and_default_server_mail_service_construct_cleanly(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let since = Utc
-            .with_ymd_and_hms(2026, 12, 19, 17, 25, 0)
-            .single()
-            .ok_or("date")?;
+    fn matrix_has_a_settings_page_of_its_own() {
+        let dashboard = Some("https://ou.test/dashboard");
         let (_, html) = broken_email(
-            Some("https://ou.test/dashboard"),
+            dashboard,
             id(9),
             "Acme",
             WorkspaceType::Matrix,
-            since,
+            DateTime::UNIX_EPOCH,
             "M_UNKNOWN_TOKEN",
         );
         assert!(html.contains("/settings/matrix-integration"), "{html}");
-
-        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
-            let svc = Arc::new(ou_db_pg::PgService::new(
-                Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
-                ou_db_pg::PgServiceConfig::default(),
-            ));
-            let mail = server_mail_service(svc);
-            let _ = mail.is_server_email_configured().await?;
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn broken_state_mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let svc = Arc::new(PgService::new(
-            Arc::new(InMemoryPgExecutor::new()),
-            PgServiceConfig::default(),
-        ));
-        let cloud_env = EnvSource::from_pairs([
-            ("BILLING_ENABLED", "true"),
-            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
-        ]);
-        let cloud_mail = server_mail_service_from_env(Arc::clone(&svc), &cloud_env);
-        assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
-        for host in ["10.0.0.1", "192.168.1.10"] {
-            let email = OutgoingEmail {
-                to_email: "admin@acme.test".to_string(),
-                envelope: EmailEnvelope {
-                    subject: "Workspace disconnected".to_string(),
-                    is_subject_literal: true,
-                    body: Some("<p>reconnect</p>".to_string()),
-                    ..EmailEnvelope::default()
-                },
-                ..OutgoingEmail::default()
-            };
-            let opts = EmailSendOptions {
-                email_server: Some(EmailServer {
-                    id: Some("smtp-1".to_string()),
-                    transport_type: MailTransportType::Smtp,
-                    host: Some(host.to_string()),
-                    port: Some(2525),
-                    from_email: "noreply@acme.test".to_string(),
-                    from_name: "Acme".to_string(),
-                    ..EmailServer::default()
-                }),
-                ..EmailSendOptions::default()
-            };
-            let err = cloud_mail
-                .send(&email, &opts)
-                .await
-                .err()
-                .ok_or("expected private SMTP refusal")?;
-            assert!(
-                err.to_string().contains("private network address"),
-                "expected private network refusal for {host}, got: {err}"
-            );
-        }
-
-        let self_hosted_env = EnvSource::from_pairs([
-            ("BILLING_ENABLED", "false"),
-            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
-        ]);
-        let self_hosted_mail = server_mail_service_from_env(svc, &self_hosted_env);
-        assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
-        Ok(())
     }
 }

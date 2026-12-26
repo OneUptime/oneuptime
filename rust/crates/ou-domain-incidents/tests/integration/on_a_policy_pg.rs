@@ -6,6 +6,7 @@
 //! second time, nor told so.
 
 use crate::on_call_world::{Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT};
+use ou_notifications::email::EmailError;
 use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
@@ -203,6 +204,74 @@ async fn whomever_nothing_on_a_rule_pages_any_more_is_told_once() -> TestResult 
             email("dan", removed)
         ]
     );
+    Ok(())
+}
+
+/// Neither delete of the two knows of the other, and the later one is what ends her pages.
+#[tokio::test]
+async fn whoever_two_rows_page_that_go_at_the_same_moment_is_told_once() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    let backend = world.team("Backend", &[ADA]).await?;
+    for _ in 0..3 {
+        let by_name = rule.add(PEOPLE, json!({ "userId": ADA })).await?;
+        let by_team = rule.add(TEAMS, json!({ "teamId": backend })).await?;
+        rule.told().await?;
+        let (one, other) =
+            tokio::join!(world.delete(PEOPLE, by_name), world.delete(TEAMS, by_team));
+        one?;
+        other?;
+        let told = rule.told().await?;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, "ada");
+    }
+    Ok(())
+}
+
+/// The mail server does not answer for some of them: that holds up nobody else, and they hear of it
+/// once it does, of what is still so.
+#[tokio::test]
+async fn whoever_could_not_be_told_of_a_rule_is_told_by_a_later_run() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    let backend = world.team("Backend", &[ADA, BOB]).await?;
+    let away = || EmailError::Transport("The mail server did not answer.".to_string());
+    for person in ["ada", "cat"] {
+        world.mail.refuse_to(person, Some(away));
+    }
+    let team = rule.add(TEAMS, json!({ "teamId": backend })).await?;
+    let cat = rule.add(PEOPLE, json!({ "userId": CAT })).await?;
+
+    // Whom it is about, and then each of them.
+    assert_eq!(world.run_owed().await?, Vec::<String>::new());
+    let for_backend = "You have been added to the on-call policy Payments for team Backend";
+    for _ in 0..2 {
+        assert_eq!(world.run_owed().await?.len(), 2);
+        assert_eq!(world.mail.sent(), [email("bob", for_backend)]);
+    }
+    // By then the rule does not page Cat any more.
+    world.delete(PEOPLE, cat).await?;
+    for person in ["ada", "cat"] {
+        world.mail.refuse_to(person, None);
+    }
+    let removed = "You have been removed from the on-call policy Payments";
+    assert_eq!(
+        rule.told().await?,
+        [email("ada", for_backend), email("cat", removed)]
+    );
+    assert_eq!(rule.told().await?, NOBODY);
+
+    // The same of what a rule no longer pages them for.
+    world.mail.refuse_to("ada", Some(away));
+    world.mail.empty();
+    world.delete(TEAMS, team).await?;
+    assert_eq!(world.run_owed().await?, Vec::<String>::new());
+    assert_eq!(world.run_owed().await?.len(), 1);
+    let for_backend = "You have been removed from the on-call policy Payments for team Backend";
+    assert_eq!(world.mail.sent(), [email("bob", for_backend)]);
+    world.mail.refuse_to("ada", None);
+    assert_eq!(rule.told().await?, [email("ada", for_backend)]);
+    assert_eq!(rule.told().await?, NOBODY);
     Ok(())
 }
 

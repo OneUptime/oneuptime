@@ -61,8 +61,6 @@ pub(super) struct ReportRun<'a> {
     /// Who is told of the usage.
     pub(super) usage: UsageReporting<'a>,
     cache: Option<&'a dyn CacheBackend>,
-    mailer: Option<&'a dyn BillingMailer>,
-    dashboard_url: &'a str,
     tuning: MeteredReportTuning,
     deadline: &'a JobDeadline,
     lock: &'a HeldLock,
@@ -173,7 +171,7 @@ async fn save_pass(cache: Option<&dyn CacheBackend>, pass: &MeteredReportPassSta
 }
 
 impl PgBillingStore {
-    /// `MeteredPlan:ReportTelemetryMeteredPlan` with no limit to its time and nobody to alert.
+    /// `MeteredPlan:ReportTelemetryMeteredPlan` with no limit to its time.
     pub async fn report_telemetry_metered_plan_with_provider(
         &self,
         billing_service: &BillingService,
@@ -183,39 +181,11 @@ impl PgBillingStore {
         now: DateTime<Utc>,
         start_pass_when_done: bool,
     ) -> Result<u64, String> {
-        self.report_telemetry_metered_plan_with_alerts(
-            billing_service,
-            payg,
-            cache,
-            semaphore,
-            None,
-            "",
-            now,
-            start_pass_when_done,
-        )
-        .await
-    }
-
-    /// The same, telling `mailer` of the projects whose telemetry costs more than they may expect.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn report_telemetry_metered_plan_with_alerts(
-        &self,
-        billing_service: &BillingService,
-        payg: &PgPayAsYouGoService,
-        cache: Option<&dyn CacheBackend>,
-        semaphore: &Semaphore,
-        mailer: Option<&dyn BillingMailer>,
-        dashboard_url: &str,
-        now: DateTime<Utc>,
-        start_pass_when_done: bool,
-    ) -> Result<u64, String> {
         self.report_telemetry_metered_plan_with_tuning(
             billing_service,
             payg,
             cache,
             semaphore,
-            mailer,
-            dashboard_url,
             now,
             start_pass_when_done,
             MeteredReportTuning::default(),
@@ -234,8 +204,6 @@ impl PgBillingStore {
         payg: &PgPayAsYouGoService,
         cache: Option<&dyn CacheBackend>,
         semaphore: &Semaphore,
-        mailer: Option<&dyn BillingMailer>,
-        dashboard_url: &str,
         now: DateTime<Utc>,
         start_pass_when_done: bool,
         tuning: MeteredReportTuning,
@@ -266,8 +234,6 @@ impl PgBillingStore {
                 before_usage_write: Some(&pace),
             },
             cache,
-            mailer,
-            dashboard_url,
             tuning,
             deadline,
             lock: &lock,
@@ -511,19 +477,11 @@ impl PgBillingStore {
             }
         }
         let is_authorized = setup.is_some_and(|setup| setup.live.is_some());
-        // What was told is kept in the cache: with none, nothing is told.
-        let alerting = run.mailer.zip(run.cache);
-        if let Some((mailer, cache)) = alerting.filter(|_| is_authorized && is_telemetry_reported) {
-            let alerted = self
-                .send_telemetry_spend_alerts_for_project(
-                    project_id,
-                    mailer,
-                    cache,
-                    run.dashboard_url,
-                    run.now(),
-                )
-                .await;
-            if let Err(err) = alerted {
+        // What Node told is in the cache alone: with none, nothing is told.
+        let cache = run.cache.filter(|_| is_authorized && is_telemetry_reported);
+        if let Some(cache) = cache {
+            let owed = self.owe_telemetry_spend_alerts(project_id, cache, run.now());
+            if let Err(err) = owed.await {
                 tracing::warn!(
                     "{METERED_REPORT_LOCK_KEY}: failed to evaluate the telemetry spend alerts of project {project_id}: {err}"
                 );

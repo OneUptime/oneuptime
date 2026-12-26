@@ -1293,6 +1293,7 @@ impl VercelProvider {
             return Ok(());
         }
         let new_plan_id = plan.and_then(SubscriptionPlan::monthly_plan_id);
+        let mut transaction = self.pool.begin().await?;
         let before: Option<(Option<String>, i64)> = sqlx::query_as(
             r#"WITH before AS (
                    SELECT _id, "paymentProviderPlanId" FROM "Project"
@@ -1312,30 +1313,34 @@ impl VercelProvider {
         .bind(name)
         .bind(new_plan_id)
         .bind(plan.map(SubscriptionPlan::name))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await?;
-        let (Some((from_plan_id, seats)), Some(to_plan_id)) = (before, new_plan_id) else {
-            return Ok(());
+        let moved = before
+            .zip(new_plan_id)
+            .filter(|((from, _), to)| from.as_deref() != Some(*to));
+        let Some(((from_plan_id, seats), to_plan_id)) = moved else {
+            return transaction.commit().await;
         };
-        if from_plan_id.as_deref() == Some(to_plan_id) {
-            return Ok(());
-        }
-        self.analytics
-            .on_plan_changed(
-                &self.pool,
-                &self.plans,
-                project_id,
-                from_plan_id.as_deref(),
-                to_plan_id,
-                seats.unsigned_abs(),
-            )
-            .await;
         let change = PlanChanged {
             project_id,
             from_plan_id,
             to_plan_id: to_plan_id.to_string(),
             subscription_ids_pending_cancellation: Vec::new(),
         };
+        if let Some(owed) = self.plan_changes.owed_for(&change) {
+            owed.write_on(&mut transaction).await?;
+        }
+        transaction.commit().await?;
+        self.analytics
+            .on_plan_changed(
+                &self.pool,
+                &self.plans,
+                project_id,
+                change.from_plan_id.as_deref(),
+                to_plan_id,
+                seats.unsigned_abs(),
+            )
+            .await;
         self.plan_changes.after_plan_change(&change).await;
         Ok(())
     }

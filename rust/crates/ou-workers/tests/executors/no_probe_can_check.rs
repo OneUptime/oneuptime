@@ -2,14 +2,17 @@
 //! its probes can check says why, and its owners are told once when that starts and once when it
 //! ends (#16934).
 
-use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
+use super::fixtures::{deps, mail_to, run_waiting_jobs, server_email, Mailbox, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::EnqueueJob;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::executors::monitors::{checked_again_job, no_probe_can_check_job};
-use ou_workers::{notices_on_their_way, register_executors, ExecutorDeps, WorkerRuntime};
+use ou_workers::executors::monitors::{
+    checked_again_job, no_probe_can_check_job, NO_PROBE_NOTICE_JOB_NAME,
+};
+use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use sqlx::PgPool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -20,11 +23,14 @@ pub(super) async fn run(
     job: EnqueueJob,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     let changed = start(deps, job).await?;
-    notices_on_their_way::finish().await;
+    let (_, failed) = run_waiting_jobs(deps, NO_PROBE_NOTICE_JOB_NAME).await?;
+    if !failed.is_empty() {
+        return Err(failed.join("; ").into());
+    }
     Ok(changed)
 }
 
-/// [`run`], with what it tells people still on its way.
+/// [`run`], with what it tells people still on its way, or still owed.
 pub(super) async fn start(
     deps: &ExecutorDeps,
     job: EnqueueJob,
@@ -226,15 +232,16 @@ async fn a_monitor_no_probe_can_check_says_why_and_tells_its_owners_once() -> Te
     Ok(())
 }
 
-/// Who is told is read before the monitor says anything (#17806). When that fails, the probe's
-/// next check-in names the monitor again, and its owners are told then: that no probe can check
-/// it, and that one does again.
+/// What the owners are owed is written down with what the monitor says (#17806). The database fails
+/// as they are to be told, then the mail server does: a later run tells them, once, that no probe
+/// can check it, and that one does again.
 #[tokio::test]
-async fn owners_that_cannot_be_read_are_told_at_the_next_check_in() -> TestResult {
+async fn owners_who_could_not_be_told_are_told_by_a_later_run() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let now = Utc::now();
     let acme = Acme::new(&pool, now).await?;
     let monitors = [acme.unchecked];
+    let tell = || run_waiting_jobs(&acme.deps, NO_PROBE_NOTICE_JOB_NAME);
     let mut so_far = Vec::new();
     for (job, subject) in [
         (
@@ -246,21 +253,39 @@ async fn owners_that_cannot_be_read_are_told_at_the_next_check_in() -> TestResul
             "[Monitor Checked Again] Checkout",
         ),
     ] {
-        let said = says(&pool, acme.unchecked).await?;
+        assert_eq!(start(&acme.deps, job.clone()).await?, 1, "{subject}");
         sqlx::query(r#"ALTER TABLE "MonitorOwnerUser" RENAME TO "NotReadable""#)
             .execute(&pool)
             .await?;
-        assert!(run(&acme.deps, job.clone()).await.is_err(), "{subject}");
+        assert_eq!(tell().await?.1.len(), 1, "{subject}");
         sqlx::query(r#"ALTER TABLE "NotReadable" RENAME TO "MonitorOwnerUser""#)
             .execute(&pool)
             .await?;
-        assert_eq!(says(&pool, acme.unchecked).await?, said, "{subject}");
+        acme.mailbox.is_away.store(true, Ordering::Relaxed);
+        assert_eq!(tell().await?.1.len(), 1, "{subject}");
+        acme.mailbox.is_away.store(false, Ordering::Relaxed);
         assert_eq!(acme.sent(), so_far, "{subject}");
 
-        assert_eq!(run(&acme.deps, job).await?, 1, "{subject}");
-        assert_ne!(says(&pool, acme.unchecked).await?, said, "{subject}");
         so_far.push(told(subject));
+        assert_eq!(tell().await?, (1, Vec::new()), "{subject}");
+        // The next check-in names it again: it says so already.
+        assert_eq!(run(&acme.deps, job).await?, 0, "{subject}");
         assert_eq!(acme.sent(), so_far, "{subject}");
     }
+    Ok(())
+}
+
+/// A monitor that a probe checks again before its owners could be told is not told of as one that
+/// no probe can check.
+#[tokio::test]
+async fn what_is_no_longer_so_of_a_monitor_is_not_told() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let acme = Acme::new(&pool, now).await?;
+    let monitors = [acme.unchecked];
+    let unchecked = no_probe_can_check_job(&monitors, "No browser.", now);
+    assert_eq!(start(&acme.deps, unchecked).await?, 1);
+    assert_eq!(run(&acme.deps, checked_again_job(&monitors)).await?, 1);
+    assert_eq!(acme.sent(), [told("[Monitor Checked Again] Checkout")]);
     Ok(())
 }

@@ -1,12 +1,15 @@
 //! Project-owner emails and operator Slack alerts for AI credits and daily AI limits
 //! (`#13950`, `#14195`, `#14281`), matching Node's:
-//! - `AIBillingService` recharge confirmation email + failed auto-recharge email (with 24h
-//!   `BillingFailureNoticeThrottle` failing open);
+//! - `AIBillingService` recharge confirmation email + failed auto-recharge email (once in 24h,
+//!   `BillingFailureNoticeThrottle`);
 //! - `OperatorSlackNotice.getBalanceRefilledText` posted to
 //!   `NotificationSlackWebhookOnSubscriptionUpdate`;
 //! - `AiCreditsUsedUpOwnerNotice` (`lowAiBalanceNotificationSentToOwners` atomic claim);
 //! - `ProjectAiDailyLimitOwnerNotice` (`aiDailyTokenLimitReachedAt` /
 //!   `aiDailySpendLimitReachedAt` atomic daily claim).
+//!
+//! That credits are used up, a daily limit is reached or a recharge failed is written down as owed
+//! with what notes it; a job tells the owners ([`crate::owner_notices`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -18,18 +21,17 @@ use bytes::Bytes;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use http::{HeaderMap, HeaderValue, Method};
 pub use ou_billing::cloud_marketplace_display_name;
-use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
 use parking_lot::Mutex;
 use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use crate::billing::auto_recharge_settings;
 use crate::daily_limits::{
     day_start, reached_sentence, who_can_change_sentence, ProjectAiDailyLimit,
     PROJECT_AI_DAILY_LIMITS_LOCATION,
 };
+use crate::owner_notices::AiDailyLimitNotice;
 use crate::store::{ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient};
 use crate::usage::ProjectAiDailyLimitStatus;
 
@@ -341,58 +343,6 @@ pub fn billing_failure_notice_throttle_key(project_id: Uuid) -> String {
     format!("{BILLING_FAILURE_NOTICE_NAMESPACE}-{project_id}-{AI_CREDIT_RECHARGE_FAILED_KIND}")
 }
 
-/// Claims the 24h auto-recharge failure owner notice window for `project_id`
-/// (`BillingFailureNoticeThrottle.shouldSendBillingFailureNotice`).
-///
-/// Uses atomic `SET NX PX` on Valkey or an [`AtomicCacheBackend`], and **fails open** (`true`)
-/// whenever no cache is connected or the cache returns an error (matching Node: a suppressed
-/// billing failure is worse than a duplicated one).
-pub async fn should_send_ai_credit_recharge_failed_notice(
-    project_id: Uuid,
-    atomic_cache: Option<&Arc<dyn AtomicCacheBackend>>,
-    cache: Option<&Arc<dyn CacheBackend>>,
-) -> bool {
-    let key = billing_failure_notice_throttle_key(project_id);
-    let token = Uuid::new_v4().to_string();
-
-    if let Some(atomic) = atomic_cache {
-        return match atomic
-            .set_if_absent(&key, token, BILLING_FAILURE_NOTICE_WINDOW)
-            .await
-        {
-            Ok(claimed) => claimed,
-            Err(err) => {
-                tracing::warn!(
-                    %project_id,
-                    error = %err,
-                    "Billing failure notice throttle: atomic cache unavailable; failing open."
-                );
-                true
-            }
-        };
-    }
-
-    if let Some(valkey) = cache.and_then(|c| c.as_valkey()) {
-        return match valkey
-            .set_if_absent(&key, token, BILLING_FAILURE_NOTICE_WINDOW)
-            .await
-        {
-            Ok(claimed) => claimed,
-            Err(err) => {
-                tracing::warn!(
-                    %project_id,
-                    error = %err,
-                    "Billing failure notice throttle: Valkey unavailable; failing open."
-                );
-                true
-            }
-        };
-    }
-
-    // No atomic cache available: fail open, matching Node.
-    true
-}
-
 /// Owner email after a manual AI balance recharge (`AIBillingService.chargeAndCredit`).
 #[derive(Debug, Clone, Copy)]
 pub struct AiBalanceRechargeOwnerNotice;
@@ -578,11 +528,11 @@ fn build_dashboard_settings_link(
 pub enum AiCreditsUsedUpNoticeOutcome {
     /// The credits are not used up: nothing to tell.
     NotUsedUp,
-    /// This caller won the claim and emailed the project's owners.
-    Told,
-    /// Owners were already told since credits were last added.
+    /// This caller won the claim: the project's owners are owed the email.
+    Owed,
+    /// They were told since credits were last added, or are owed it already.
     AlreadyTold,
-    /// The claim or email failed (logged, never throws).
+    /// It could not be written down (logged): the next one that finds the credits used up does.
     Failed,
 }
 
@@ -635,79 +585,34 @@ impl AiCreditsUsedUpOwnerNotice {
         .join(" <br/> <br/> ")
     }
 
-    /// Claims `lowAiBalanceNotificationSentToOwners` once and emails project owners if first.
-    /// Never fails the caller.
+    /// Writes down once per refill that the project's owners are owed the email
+    /// (`lowAiBalanceNotificationSentToOwners` with it). Never fails the caller.
     pub async fn notify_if_first(
         projects: &dyn ProjectAiStore,
-        notifier: &dyn AiNotificationSender,
-        dashboard_url: Option<&str>,
         project_id: Uuid,
-        is_auto_recharge_on: bool,
         already_told: bool,
     ) -> AiCreditsUsedUpNoticeOutcome {
         if already_told {
             return AiCreditsUsedUpNoticeOutcome::AlreadyTold;
         }
-        let claimed = match projects.claim_ai_credits_used_up_notice(project_id).await {
-            Ok(claimed) => claimed,
+        match projects.claim_ai_credits_used_up_notice(project_id).await {
+            Ok(true) => AiCreditsUsedUpNoticeOutcome::Owed,
+            Ok(false) => AiCreditsUsedUpNoticeOutcome::AlreadyTold,
             Err(error) => {
                 tracing::error!(
                     %project_id,
                     %error,
                     "AI credits: could not claim credits-used-up owner notice."
                 );
-                return AiCreditsUsedUpNoticeOutcome::Failed;
+                AiCreditsUsedUpNoticeOutcome::Failed
             }
-        };
-        if !claimed {
-            return AiCreditsUsedUpNoticeOutcome::AlreadyTold;
         }
-        let project_name = match projects.project_billing_details(project_id).await {
-            Ok(details) => details.and_then(|d| d.name),
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    %error,
-                    "AI credits: could not read project name for credits-used-up owner notice."
-                );
-                return AiCreditsUsedUpNoticeOutcome::Failed;
-            }
-        };
-        let recipients = match projects.project_owner_recipients(project_id).await {
-            Ok(recipients) => recipients,
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    %error,
-                    "AI credits: could not read project owners for credits-used-up owner notice."
-                );
-                return AiCreditsUsedUpNoticeOutcome::Failed;
-            }
-        };
-        let email = OwnerEmailMessage {
-            project_id,
-            recipients,
-            subject: Self::subject(project_name.as_deref()),
-            body: Self::html(dashboard_url, project_id, is_auto_recharge_on),
-            is_html: true,
-        };
-        if let Err(error) = notifier.send_owner_email(email).await {
-            tracing::error!(
-                %project_id,
-                %error,
-                "AI credits: could not tell the owners that AI credits are used up."
-            );
-            return AiCreditsUsedUpNoticeOutcome::Failed;
-        }
-        AiCreditsUsedUpNoticeOutcome::Told
     }
 
     /// Reads the current project row (used after a billed call) and calls [`Self::notify_if_first`]
     /// only if the balance is now `<= 0` (`AiCreditsUsedUpOwnerNotice.notifyIfUsedUp`).
     pub async fn notify_if_used_up(
         projects: &dyn ProjectAiStore,
-        notifier: &dyn AiNotificationSender,
-        dashboard_url: Option<&str>,
         project_id: Uuid,
     ) -> AiCreditsUsedUpNoticeOutcome {
         let row = match projects.project_ai_row(project_id).await {
@@ -725,15 +630,8 @@ impl AiCreditsUsedUpOwnerNotice {
         if row.ai_current_balance_in_usd_cents > 0 {
             return AiCreditsUsedUpNoticeOutcome::NotUsedUp;
         }
-        Self::notify_if_first(
-            projects,
-            notifier,
-            dashboard_url,
-            project_id,
-            auto_recharge_settings(&row, None).is_set_up,
-            row.low_ai_balance_notification_sent_to_owners,
-        )
-        .await
+        let already_told = row.low_ai_balance_notification_sent_to_owners;
+        Self::notify_if_first(projects, project_id, already_told).await
     }
 }
 
@@ -743,11 +641,11 @@ impl AiCreditsUsedUpOwnerNotice {
 pub enum ProjectAiDailyLimitNoticeOutcome {
     /// Neither daily limit was reached.
     NotReached,
-    /// This caller won today's atomic claim and emailed project owners.
-    Told,
-    /// Owners were already told today for this limit.
+    /// This caller won today's atomic claim: the project's owners are owed the email.
+    Owed,
+    /// They were told of this limit today, or are owed it already.
     AlreadyTold,
-    /// The claim or email failed (logged, never throws).
+    /// It could not be written down (logged): the next one that the limit stops does.
     Failed,
 }
 
@@ -857,22 +755,20 @@ impl DailyLimitNoticeTracker {
         Self::default()
     }
 
-    /// Tells project owners that `status.reached_limit` stopped AI if nobody has today.
-    /// Never fails the caller.
-    #[allow(clippy::too_many_arguments)]
+    /// Writes down that the project's owners are owed an email that `status.reached_limit` stopped
+    /// AI, if nobody has today. Never fails the caller.
     pub async fn notify_if_first_today(
         &self,
         projects: &dyn ProjectAiStore,
-        notifier: &dyn AiNotificationSender,
-        dashboard_url: Option<&str>,
         project_id: Uuid,
         status: &ProjectAiDailyLimitStatus,
         last_reached_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> ProjectAiDailyLimitNoticeOutcome {
-        let Some(limit) = status.reached_limit else {
+        let Some(reached) = AiDailyLimitNotice::of(project_id, status) else {
             return ProjectAiDailyLimitNoticeOutcome::NotReached;
         };
+        let limit = reached.limit;
         let today = day_start(now);
         let key = (project_id, limit);
 
@@ -886,10 +782,7 @@ impl DailyLimitNoticeTracker {
             return ProjectAiDailyLimitNoticeOutcome::AlreadyTold;
         }
 
-        let claimed = match projects
-            .mark_ai_daily_limit_reached(project_id, limit, now)
-            .await
-        {
+        let claimed = match projects.mark_ai_daily_limit_reached(&reached, now).await {
             Ok(claimed) => claimed,
             Err(error) => {
                 tracing::error!(
@@ -903,53 +796,11 @@ impl DailyLimitNoticeTracker {
         };
 
         self.remember(key, today);
-
-        if !claimed {
-            return ProjectAiDailyLimitNoticeOutcome::AlreadyTold;
+        if claimed {
+            ProjectAiDailyLimitNoticeOutcome::Owed
+        } else {
+            ProjectAiDailyLimitNoticeOutcome::AlreadyTold
         }
-
-        let project_name = match projects.project_billing_details(project_id).await {
-            Ok(details) => details.and_then(|d| d.name),
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    ?limit,
-                    %error,
-                    "AI: could not read project name for daily AI limit owner notice."
-                );
-                return ProjectAiDailyLimitNoticeOutcome::Failed;
-            }
-        };
-        let recipients = match projects.project_owner_recipients(project_id).await {
-            Ok(recipients) => recipients,
-            Err(error) => {
-                tracing::error!(
-                    %project_id,
-                    ?limit,
-                    %error,
-                    "AI: could not read project owners for daily AI limit owner notice."
-                );
-                return ProjectAiDailyLimitNoticeOutcome::Failed;
-            }
-        };
-
-        let email = OwnerEmailMessage {
-            project_id,
-            recipients,
-            subject: ProjectAiDailyLimitOwnerNotice::subject(limit, project_name.as_deref()),
-            body: ProjectAiDailyLimitOwnerNotice::html(dashboard_url, project_id, status, true),
-            is_html: true,
-        };
-        if let Err(error) = notifier.send_owner_email(email).await {
-            tracing::error!(
-                %project_id,
-                ?limit,
-                %error,
-                "AI: could not tell project owners that a daily AI limit was reached."
-            );
-            return ProjectAiDailyLimitNoticeOutcome::Failed;
-        }
-        ProjectAiDailyLimitNoticeOutcome::Told
     }
 
     fn remember(&self, key: (Uuid, ProjectAiDailyLimit), today: DateTime<Utc>) {

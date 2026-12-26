@@ -1,27 +1,37 @@
-//! What a project's plan change tells people on OneUptime Cloud, once the new plan is written
-//! (the end of Node's `ProjectService.changePlan` and `changeMarketplaceBilledPlan`, at
-//! `9d77202ce4e`): every server works out the project's pay-as-you-go answer again
-//! (`PayAsYouGoBillingService.invalidate`), replaced subscriptions the change could not cancel
-//! are raised to the operator (`alertOnSubscriptionsPendingCancellation`), the project's owners
-//! hear what a downgrade stopped (`PlanDowngradeOwnerNotice.notifyIfStopped`), and the
-//! operator's Slack channel hears of the change (`sendSubscriptionChangeWebhookSlackNotification`,
-//! `OperatorSlackNotice.getProjectPlanChangedText`). None of it ever fails the change.
+//! What a project's plan change tells people on OneUptime Cloud (the end of Node's
+//! `ProjectService.changePlan` and `changeMarketplaceBilledPlan`, at `9d77202ce4e`).
 //!
-//! All but the owners' notice is told of every other change of a project's subscription too
-//! ([`SubscriptionNotices`]): one that is reactivated, and one of a cloud marketplace that is
-//! linked, suspended, ended or active again.
+//! The project's owners hear what a downgrade stopped (`PlanDowngradeOwnerNotice.notifyIfStopped`):
+//! that is written down with the new plan, and a job of its own tells them ([`StoppedByPlan`]).
+//!
+//! Once the new plan is written, every server works out the project's pay-as-you-go answer again
+//! (`PayAsYouGoBillingService.invalidate`), replaced subscriptions the change could not cancel are
+//! raised to the operator (`alertOnSubscriptionsPendingCancellation`), and the operator's Slack
+//! channel hears of the change (`sendSubscriptionChangeWebhookSlackNotification`,
+//! `OperatorSlackNotice.getProjectPlanChangedText`). None of it ever fails the change. The same is
+//! told of every other change of a project's subscription ([`SubscriptionNotices`]): one that is
+//! reactivated, and one of a cloud marketplace that is linked, suspended, ended or active again.
 
-use crate::pg_billing::BillingMailer;
+use crate::pg_billing::subscription_plans_from_env;
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
 use ou_billing::SubscriptionPlans;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, PlanType, SqlxPgExecutor};
+use ou_db_pg::owed_notices::OwedNotice;
+use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::PlanChanged;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::slack::SlackClient;
 use ou_telemetry::forget_billing_answer;
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::failed;
+use ou_workers::owed_notices::{Notice, Telling};
+use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -270,17 +280,6 @@ pub fn notice_html(
     paragraphs.join(" <br/> <br/> ")
 }
 
-/// What the owners' notice of a plan change did (`PlanDowngradeNoticeOutcome`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanDowngradeNoticeOutcome {
-    /// Nothing worked before that does not work now: nobody was told.
-    NothingStopped,
-    /// The owners were emailed.
-    Told,
-    /// Counting or emailing failed; logged.
-    Failed,
-}
-
 /// The plan `plan_id` is a price of (`getPlanType`), none when it is no configured plan's.
 fn plan_type_of(plans: &SubscriptionPlans, plan_id: Option<&str>) -> Option<PlanType> {
     plans
@@ -473,146 +472,96 @@ impl SubscriptionNotices {
     }
 }
 
-/// What the notices of a plan change are sent with.
-pub struct PlanChangeNotices<'a> {
-    pub pool: &'a PgPool,
-    pub plans: &'a SubscriptionPlans,
-    /// Where the owners' emails go out; none on a server that sends no billing email.
-    pub mailer: Option<&'a dyn BillingMailer>,
-    /// The Dashboard's address, the owners' email links to.
-    pub dashboard_url: &'a str,
-    /// Who hears of every change of a project's subscription.
-    pub subscriptions: &'a SubscriptionNotices,
+/// What a project's owners are owed when it moved to a smaller plan: they hear what the new plan
+/// stopped, as long as it is stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedByPlan {
+    project_id: Uuid,
+    /// The plan the project was on (`paymentProviderPlanId`).
+    from_plan_id: String,
+    /// The plan it moved to.
+    to_plan_id: String,
 }
 
-impl std::fmt::Debug for PlanChangeNotices<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PlanChangeNotices")
-            .field("dashboard_url", &self.dashboard_url)
-            .field("has_mailer", &self.mailer.is_some())
-            .field("subscriptions", self.subscriptions)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PlanChangeNotices<'_> {
-    /// Everything a plan change tells: what every change of a subscription does, then the owners'
-    /// notice.
-    pub async fn after_plan_change(&self, change: &PlanChanged) {
-        let not_cancelled = &change.subscription_ids_pending_cancellation;
-        self.subscriptions
-            .subscription_changed(self.pool, change.project_id, not_cancelled)
-            .await;
-        self.notify_if_stopped(change, Utc::now()).await;
-    }
-
-    /// `PlanDowngradeOwnerNotice.notifyIfStopped`: tells the project's owners what moving from
-    /// the old plan to the new one stopped, if it stopped anything, and records that they were
-    /// told (`planCutoffNoticeSentAt`). Never fails.
-    pub async fn notify_if_stopped(
-        &self,
-        change: &PlanChanged,
-        now: DateTime<Utc>,
-    ) -> PlanDowngradeNoticeOutcome {
-        match self.tell_owners(change, now).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                tracing::error!(
-                    "Billing: could not tell the owners of project {} what its plan change stopped: {err}",
-                    change.project_id
-                );
-                PlanDowngradeNoticeOutcome::Failed
-            }
-        }
-    }
-
-    async fn tell_owners(
-        &self,
-        change: &PlanChanged,
-        now: DateTime<Utc>,
-    ) -> Result<PlanDowngradeNoticeOutcome, String> {
-        let from_plan = plan_type_of(self.plans, change.from_plan_id.as_deref());
-        let Some(to_plan) = plan_type_of(self.plans, Some(&change.to_plan_id)) else {
-            return Ok(PlanDowngradeNoticeOutcome::NothingStopped);
-        };
-        let credentials = credentials_stopped_by_move(self.plans, from_plan, to_plan)?;
-        // An unknown old plan stops nothing (`credentials_stopped_by_move`).
-        let (false, Some(from_plan)) = (credentials.is_empty(), from_plan) else {
-            return Ok(PlanDowngradeNoticeOutcome::NothingStopped);
-        };
-        let project_id = change.project_id;
-        let stopped = count_stopped(self.pool, project_id, &credentials, now)
-            .await
-            .map_err(|err| err.to_string())?;
-        if stopped.api_keys == 0 && stopped.scim_connections == 0 {
-            return Ok(PlanDowngradeNoticeOutcome::NothingStopped);
-        }
-        let project_name: Option<String> =
-            sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
-                .bind(project_id)
-                .fetch_optional(self.pool)
-                .await
-                .map_err(|err| err.to_string())?
-                .flatten();
-        let subject = notice_subject(stopped, project_name.as_deref());
-        let message = notice_html(
+impl StoppedByPlan {
+    /// What the owners are owed for `change`: nothing when the project had no plan before, or has
+    /// the same one now.
+    pub fn owed_for(change: &PlanChanged) -> Option<OwedNotice> {
+        let (project_id, to_plan_id) = (change.project_id, change.to_plan_id.clone());
+        let from_plan_id = change.from_plan_id.clone()?;
+        let moved = Self {
             project_id,
-            project_name.as_deref(),
-            from_plan,
-            to_plan,
-            stopped,
-            self.dashboard_url,
-        );
-        self.send_email_to_project_owners(project_id, &subject, &message)
-            .await?;
-        // So the one-time notice does not tell them again; best effort, the email went out.
-        if let Err(err) =
-            sqlx::query(r#"UPDATE "Project" SET "planCutoffNoticeSentAt" = $1 WHERE "_id" = $2"#)
-                .bind(now)
-                .bind(project_id)
-                .execute(self.pool)
-                .await
-        {
-            tracing::error!(
-                "Billing: could not record that the owners of project {project_id} were told what its plan change stopped: {err}"
-            );
-        }
-        Ok(PlanDowngradeNoticeOutcome::Told)
-    }
-
-    /// `ProjectService.sendEmailToProjectOwners`: the project's owners now - the accepted
-    /// members of its owner teams - each sent the email, and a send that fails logged, never
-    /// waited for.
-    async fn send_email_to_project_owners(
-        &self,
-        project_id: Uuid,
-        subject: &str,
-        message: &str,
-    ) -> Result<(), String> {
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::without_key(),
-        );
-        let owners = ou_db_pg::project_people::owners(&service, project_id)
-            .await
-            .map_err(|err| err.to_string())?;
-        let Some(mailer) = self.mailer else {
-            return Err("no mailer is set up to email the project's owners".to_string());
+            from_plan_id,
+            to_plan_id,
         };
-        for owner in owners {
-            let Some(email) = owner.email.filter(|email| !email.trim().is_empty()) else {
-                continue;
-            };
-            if let Err(err) = mailer
-                .send_owner_email(&email, owner.id, subject, message, project_id)
-                .await
-            {
-                tracing::error!(
-                    project_id = %project_id,
-                    "Could not email Project Owner {} of project {project_id}: {err}",
-                    owner.id
-                );
+        let is_other = !moved.from_plan_id.is_empty() && moved.from_plan_id != moved.to_plan_id;
+        is_other.then(|| moved.owed(format!("plan-change:{project_id}:{}", Uuid::new_v4())))
+    }
+}
+
+#[async_trait]
+impl Notice for StoppedByPlan {
+    const JOB: &'static str = "Project:TellOwnersWhatTheirPlanStopped";
+    const DOMAIN: JobDomain = JobDomain::EnterpriseBilling;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let plans = subscription_plans_from_env(&deps.env);
+        let plan = |id: &str| plan_type_of(&plans, Some(id));
+        let (Some(from), Some(to)) = (plan(&self.from_plan_id), plan(&self.to_plan_id)) else {
+            return Ok(());
+        };
+        let project: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "paymentProviderPlanId" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some((name, plan_id)) = project else {
+            return Ok(());
+        };
+        // The project may have changed its plan again: what works on that one is not stopped.
+        let now_on = plan_type_of(&plans, plan_id.as_deref()).unwrap_or(to);
+        let mut kinds = Vec::new();
+        for kind in credentials_stopped_by_move(&plans, Some(from), to).map_err(failed)? {
+            if !is_on_plan(&plans, kind, now_on).map_err(failed)? {
+                kinds.push(kind);
             }
+        }
+        let stopped = count_stopped(&deps.pool, self.project_id, &kinds, Utc::now())
+            .await
+            .map_err(failed)?;
+        if stopped == StoppedByPlanChange::default() {
+            return Ok(());
+        }
+        let subject = notice_subject(stopped, name.as_deref());
+        let dashboard = DashboardUrl::from_env(&deps.env);
+        let html = notice_html(
+            self.project_id,
+            name.as_deref(),
+            from,
+            to,
+            stopped,
+            dashboard.as_str(),
+        );
+        telling
+            .email_project_owners(self.project_id, &subject, &html)
+            .await?;
+        if telling.has_told_somebody().await? {
+            // So the one-time notice does not tell them again.
+            sqlx::query(
+                r#"UPDATE "Project" SET "planCutoffNoticeSentAt" = NOW() WHERE "_id" = $1"#,
+            )
+            .bind(self.project_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
         }
         Ok(())
     }

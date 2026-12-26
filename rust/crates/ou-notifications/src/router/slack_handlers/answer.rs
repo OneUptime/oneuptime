@@ -378,7 +378,7 @@ impl SlackPlace {
             }),
             teams: None,
         };
-        let dashboard_url = state.broken_notice.dashboard_url.as_deref();
+        let dashboard_url = state.dashboard_url.as_deref();
         connect_link(state.cache.as_deref(), dashboard_url, workspace, request).await
     }
 }

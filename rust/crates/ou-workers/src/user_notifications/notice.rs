@@ -23,7 +23,8 @@ use ou_notifications::custom_channel::{
 };
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::telephony_config::{
-    fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
+    fit_notification_sms_for_sending, forget_unsent_owner_email, record_or_defer_owner_email,
+    EmailRollupDecision,
 };
 use ou_notifications::voice_sms::TwimlStep;
 use serde_json::Value;
@@ -211,18 +212,11 @@ impl Notice {
                     tab_query(&req.event_type)
                 ))
             });
+        let (pool, project, person) = (self.dispatcher.pool(), req.project_id, req.user_id);
+        let (event, now) = (req.event_type.as_str(), Utc::now());
         if !self.options.at_once
             && self.options.attachments.is_empty()
-            && record_or_defer_owner_email(
-                self.dispatcher.pool(),
-                req.project_id,
-                req.user_id,
-                to,
-                &req.event_type,
-                &envelope,
-                Utc::now(),
-            )
-            .await
+            && record_or_defer_owner_email(pool, project, person, to, event, &envelope, now).await
                 == EmailRollupDecision::DeferredToRollup
         {
             return Some(ChannelDeliveryOutcome::taken(
@@ -232,11 +226,14 @@ impl Notice {
             ));
         }
         let attachments = self.options.attachments.clone();
-        Some(
-            self.dispatcher
-                .send_email_with_attachments(to, envelope, attachments, &self.about, None)
-                .await,
-        )
+        let outcome = self
+            .dispatcher
+            .send_email_with_attachments(to, envelope, attachments, &self.about, None)
+            .await;
+        if !outcome.sent {
+            forget_unsent_owner_email(pool, project, person, to, event, now).await;
+        }
+        Some(outcome)
     }
 
     /// A text, cut to what one may be long (`NotificationSms`).

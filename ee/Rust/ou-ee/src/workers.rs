@@ -19,16 +19,16 @@ use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
     billing_settings_from_env, end_subscriptions, subscription_plans_from_env, BillingMailer,
-    MeteredReportTuning, PgBillingStore, PgPayAsYouGoService, END_SUBSCRIPTIONS_JOB,
-    SETTLE_BALANCE_RECHARGES_JOB,
+    MeteredReportTuning, PgBillingStore, PgPayAsYouGoService, TelemetrySpend,
+    END_SUBSCRIPTIONS_JOB, SETTLE_BALANCE_RECHARGES_JOB,
 };
 use crate::pg_governance::{
-    AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
-    AUDIT_LOG_EXPORT_RUN_BUDGET,
+    AuditLogExportRunOptions, FailingExport, PgAuditLogRecorder, PgGovernanceStore,
+    AUDIT_LOG_EXPORT_LOCK_TIMEOUT, AUDIT_LOG_EXPORT_RUN_BUDGET,
 };
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
-use crate::plan_change_notices::SubscriptionNotices;
+use crate::plan_change_notices::{StoppedByPlan, SubscriptionNotices};
 use crate::server::is_billing_enabled;
 use crate::session_length::SessionLengthProvider;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -47,7 +47,9 @@ use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::owed_notices::register_notice;
 use ou_workers::queues::QueueName;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::fmt;
@@ -345,11 +347,6 @@ impl EnterpriseJobExecutor {
                 Ok((count, format!("ended {count} expired user session(s)")))
             }
             "AuditLogExport:ExportAuditLogs" => {
-                if let Some(mailer) = &self.ctx.billing_mailer {
-                    self.ctx
-                        .governance_store
-                        .set_mailer(Some(Arc::clone(mailer)));
-                }
                 let is_billing_enabled = crate::server::is_billing_enabled(&self.ctx.env);
                 let ssrf_policy = SsrfPolicy {
                     allowlist: self.ctx.governance_store.webhook_ssrf_policy().allowlist,
@@ -364,7 +361,6 @@ impl EnterpriseJobExecutor {
                 let is_exporting_active = self
                     .feature_is_active(EnterpriseFeature::AuditLogs, now)
                     .await;
-                let host = self.ctx.env.get_non_empty("HOST").unwrap_or_default();
                 let run = self
                     .ctx
                     .governance_store
@@ -376,8 +372,6 @@ impl EnterpriseJobExecutor {
                             run_budget: AUDIT_LOG_EXPORT_RUN_BUDGET,
                             retry_delay: Duration::from_secs(1),
                             lock_timeout: AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
-                            dashboard_url: &self.ctx.dashboard_url,
-                            host: &host,
                         },
                         now,
                     )
@@ -693,8 +687,6 @@ impl EnterpriseJobExecutor {
                         &payg,
                         self.ctx.cache.as_deref(),
                         &self.ctx.semaphore,
-                        self.ctx.billing_mailer.as_deref(),
-                        &self.ctx.dashboard_url,
                         now,
                         false,
                         tuning,
@@ -1193,4 +1185,12 @@ pub fn register_enterprise_worker_jobs(
     for spec in enterprise_job_catalog() {
         executors.register_job(spec.name, Arc::clone(&executor));
     }
+}
+
+/// Registers the jobs that tell a project's people, or the people who run the server, what the
+/// Enterprise Edition owes them ([`ou_workers::owed_notices`]).
+pub fn register_owed_notices(executors: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    register_notice::<StoppedByPlan>(executors, deps);
+    register_notice::<TelemetrySpend>(executors, deps);
+    register_notice::<FailingExport>(executors, deps);
 }

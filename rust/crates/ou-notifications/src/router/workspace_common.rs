@@ -55,7 +55,7 @@ use crate::router::NotificationRouterState;
 use crate::slack::SlackClient;
 use crate::workflow_approval::{decide_in_chat, WorkflowApprovalAnswer, WorkflowApprovalChatPress};
 use crate::workspace_app_outcomes::{self};
-use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
+use crate::workspace_broken_state::{connections_of, mark_connections_broken};
 
 /// What a question asked in Slack or Microsoft Teams is answered with on a server that does
 /// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
@@ -84,7 +84,7 @@ pub(super) fn unknown_button(product_name: &str) -> String {
 
 /// The server's own address, when it knows it.
 pub(super) fn base_url_of(state: &NotificationRouterState) -> Option<&str> {
-    server_address(state.broken_notice.dashboard_url.as_deref()?)
+    server_address(state.dashboard_url.as_deref()?)
 }
 
 /// What `member` is shown is read through this; none without a database.
@@ -810,31 +810,14 @@ pub(super) fn mark_installation_broken(
     let Some(store) = state.data_store.as_deref() else {
         return;
     };
-    let (Some(pool), Some(service)) = (store.pg_pool().cloned(), store.pg_service().cloned())
-    else {
+    let Some(pool) = store.pg_pool().cloned() else {
         return;
-    };
-    let notice = BrokenNotice {
-        mail: state
-            .broken_notice
-            .mail
-            .clone()
-            .or_else(|| state.mail_service.clone()),
-        dashboard_url: state.broken_notice.dashboard_url.clone(),
     };
     let reason = event_type.to_owned();
     ou_runtime::requests::spawn(async move {
         match connections_of(&pool, WorkspaceType::Slack, &installation_id).await {
             Ok(connections) => {
-                mark_connections_broken(
-                    &pool,
-                    &service,
-                    &notice,
-                    WorkspaceType::Slack,
-                    &connections,
-                    &reason,
-                )
-                .await;
+                mark_connections_broken(&pool, WorkspaceType::Slack, &connections, &reason).await;
             }
             Err(error) => tracing::error!(
                 %installation_id,

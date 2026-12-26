@@ -25,11 +25,10 @@ use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
 use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_billing::{
-    BillingMailer, EndedBy, PgBillingStore, PgPayAsYouGoService, SubscriptionsToEnd,
-    INVOICE_LIST_LOCK_NAMESPACE,
+    EndedBy, PgBillingStore, PgPayAsYouGoService, SubscriptionsToEnd, INVOICE_LIST_LOCK_NAMESPACE,
 };
 use crate::pg_marketplace::PgMarketplaceStore;
-use crate::plan_change_notices::{PlanChangeNotices, SubscriptionNotices};
+use crate::plan_change_notices::{StoppedByPlan, SubscriptionNotices};
 use crate::server::or_logged;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::VercelBilling;
@@ -39,6 +38,7 @@ use ou_billing::{active_monitor_limit_refusal_message, ActiveMonitorPlanLimit};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::FreePlanLimits;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::{
     CarryForward, CountBy, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
@@ -182,24 +182,6 @@ impl Default for BillingHookRuntime {
     }
 }
 
-/// What the owners' notice of a plan change is sent with on this server ([`PlanChangeNotices`]).
-#[derive(Clone, Default)]
-pub struct PlanChangeNoticeSettings {
-    /// Where the owners' emails go out.
-    pub mailer: Option<Arc<dyn BillingMailer>>,
-    /// The Dashboard's address (`DashboardClientUrl`), the emails link to.
-    pub dashboard_url: String,
-}
-
-impl fmt::Debug for PlanChangeNoticeSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PlanChangeNoticeSettings")
-            .field("has_mailer", &self.mailer.is_some())
-            .field("dashboard_url", &self.dashboard_url)
-            .finish()
-    }
-}
-
 /// Thread-safe cell allowing `OneUptimeEnterprise::register_model_hooks` (called before
 /// `init`/`routers`) to bind hooks that receive live runtime config as soon as boot runs.
 #[derive(Debug, Default)]
@@ -207,8 +189,6 @@ pub struct BillingHookRuntimeCell {
     inner: RwLock<BillingHookRuntime>,
     /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
     free_plan: RwLock<FreePlanLimits>,
-    /// What a plan change's notices are sent with.
-    plan_change_notices: RwLock<PlanChangeNoticeSettings>,
 }
 
 impl BillingHookRuntimeCell {
@@ -217,7 +197,6 @@ impl BillingHookRuntimeCell {
         Self {
             inner: RwLock::new(runtime),
             free_plan: RwLock::new(FreePlanLimits::default()),
-            plan_change_notices: RwLock::new(PlanChangeNoticeSettings::default()),
         }
     }
 
@@ -239,16 +218,6 @@ impl BillingHookRuntimeCell {
     /// What a project on the Free plan may have now.
     pub fn free_plan_limits(&self) -> FreePlanLimits {
         *self.free_plan.read()
-    }
-
-    /// Replaces what a plan change's notices are sent with.
-    pub fn set_plan_change_notices(&self, settings: PlanChangeNoticeSettings) {
-        *self.plan_change_notices.write() = settings;
-    }
-
-    /// What a plan change's notices are sent with now.
-    pub fn plan_change_notices(&self) -> PlanChangeNoticeSettings {
-        self.plan_change_notices.read().clone()
     }
 }
 

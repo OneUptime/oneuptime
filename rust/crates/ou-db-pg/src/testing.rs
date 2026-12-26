@@ -339,6 +339,19 @@ fn is_missing_template(message: &str) -> bool {
     message.contains("does not exist")
 }
 
+/// What the job `job` has to tell people of now, the oldest first: the data of each notice that
+/// was written down for it ([`crate::owed_notices`]) and is not told yet.
+pub async fn owed_notices(pool: &PgPool, job: &str) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "payload" -> 'data' FROM "ou_jobs"
+           WHERE "status" = 'queued' AND "payload" ->> 'jobName' = $1
+           ORDER BY "id""#,
+    )
+    .bind(job)
+    .fetch_all(pool)
+    .await
+}
+
 /// `fresh_database`, with a pool of connections to it.
 pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
     with_pool(fresh_database().await?).await
