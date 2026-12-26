@@ -397,9 +397,14 @@ impl MonitorExecutor {
         let servers = if resolver_str.is_empty() {
             Ok(system_dns_servers(&self.resolv_conf_path).await)
         } else {
-            self.resolve_server_addr("DNS server", resolver_str, port, dns_timeout)
-                .await
-                .map(|addr| vec![addr])
+            let look_up = self.resolve_server_addr(
+                "DNS server",
+                resolver_str,
+                port,
+                dns_timeout,
+                dns_retries,
+            );
+            look_up.await.map(|addr| vec![addr])
         };
         let question = DnsQuestion {
             name: query_name,
@@ -426,11 +431,18 @@ impl MonitorExecutor {
                 };
                 query_dns(question, check).await?
             }
-            Err(refusal) => DnsMonitorResponse {
-                failure_cause: refusal.failure_cause,
-                is_timeout: Some(refusal.is_timeout),
-                ..DnsMonitorResponse::default()
-            },
+            Err(refusal) => {
+                if refusal.check_probe_online
+                    && !self.online_check.can_probe_website_monitors().await
+                {
+                    return None;
+                }
+                DnsMonitorResponse {
+                    failure_cause: refusal.failure_cause,
+                    is_timeout: Some(refusal.is_timeout),
+                    ..DnsMonitorResponse::default()
+                }
+            }
         };
         resp.is_online = Some(dns_res.is_online);
         resp.is_timeout = dns_res.is_timeout;
@@ -464,7 +476,8 @@ impl MonitorExecutor {
             self.retry_limit,
             DEFAULT_LOOKUP_RETRIES,
         );
-        let sec_res = match self.resolve_dnssec_resolvers(cfg, dnssec_timeout).await {
+        let resolvers = self.resolve_dnssec_resolvers(cfg, dnssec_timeout, dnssec_retries);
+        let sec_res = match resolvers.await {
             Ok(resolvers) => {
                 let res = query_dnssec(
                     domain,
