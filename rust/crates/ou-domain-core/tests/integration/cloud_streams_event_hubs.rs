@@ -16,9 +16,12 @@
 //!   not read, and events the ingest could not take are read again; it says which event hubs are
 //!   behind and what they let go of, and its project's owner is emailed (#18736);
 //! - one read of a connection waits or runs at a time, and of two that run all the same only one
-//!   ingests (#18679).
+//!   ingests (#18679);
+//! - a batch packed in several gzip streams is read whole, and one that cannot be read is passed
+//!   over and logged (#18816).
 
 use super::cloud_savings_pg::mail_kept;
+use super::logged::logged_while;
 use super::many_cloud_resources;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -26,6 +29,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -47,6 +52,7 @@ use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -181,6 +187,9 @@ async fn start_fake_azure() -> Result<(Arc<FakeAzure>, String), AnyError> {
 /// What the broker holds: each partition's earliest offset and its events from there.
 struct Broker {
     partitions: BTreeMap<i32, (i64, Vec<&'static str>)>,
+    /// What stands in the place of a partition's events: their batches as they are, and the
+    /// offset behind the last one.
+    packed: Mutex<BTreeMap<i32, (Vec<u8>, i64)>>,
     /// The token it takes.
     token: &'static str,
     /// The tokens it was signed in with.
@@ -204,8 +213,8 @@ fn varint(value: i64) -> Vec<u8> {
     }
 }
 
-/// A v2 batch of `values` from `base_offset`.
-fn batch(base_offset: i64, values: &[&str]) -> Result<Vec<u8>, AnyError> {
+/// The records of a v2 batch of `values`, not packed.
+fn records(values: &[&str]) -> Result<Vec<u8>, AnyError> {
     let mut records = Vec::new();
     for (index, value) in values.iter().enumerate() {
         let index = i64::try_from(index)?;
@@ -219,17 +228,40 @@ fn batch(base_offset: i64, values: &[&str]) -> Result<Vec<u8>, AnyError> {
         records.extend(varint(i64::try_from(record.len())?));
         records.extend(record);
     }
+    Ok(records)
+}
+
+/// `data` packed with gzip, as one stream.
+fn gzip(data: &[u8]) -> Result<Vec<u8>, AnyError> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(data)?;
+    Ok(packed.finish()?)
+}
+
+/// A v2 batch of `values` from `base_offset`.
+fn batch(base_offset: i64, values: &[&str]) -> Result<Vec<u8>, AnyError> {
+    let count = i32::try_from(values.len())?;
+    framed(base_offset, 0, count, &records(values)?)
+}
+
+/// A v2 batch of `count` records from `base_offset`, packed as its `attributes` say.
+fn framed(
+    base_offset: i64,
+    attributes: i16,
+    count: i32,
+    records: &[u8],
+) -> Result<Vec<u8>, AnyError> {
     let mut checked = KafkaWriter::new();
     checked
-        .int16(0)
-        .int32(i32::try_from(values.len())? - 1)
+        .int16(attributes)
+        .int32(count - 1)
         .int64(1_766_000_000_000)
         .int64(1_766_000_000_000)
         .int64(-1)
         .int16(-1)
         .int32(-1)
-        .int32(i32::try_from(values.len())?)
-        .raw(&records);
+        .int32(count)
+        .raw(records);
     let checked = checked.into_bytes();
     let mut inner = KafkaWriter::new();
     inner
@@ -250,6 +282,7 @@ impl Broker {
     fn holding(partitions: BTreeMap<i32, (i64, Vec<&'static str>)>) -> Self {
         Self {
             partitions,
+            packed: Mutex::default(),
             token: HUB_TOKEN,
             tokens: Mutex::new(Vec::new()),
             events_per_fetch: usize::MAX,
@@ -258,6 +291,9 @@ impl Broker {
     }
 
     fn latest(&self, partition: i32) -> i64 {
+        if let Some((_, latest)) = self.packed.lock().get(&partition) {
+            return *latest;
+        }
         self.partitions
             .get(&partition)
             .map_or(0, |(first, events)| {
@@ -360,10 +396,11 @@ impl Broker {
                     let skip = usize::try_from(offset - first).unwrap_or(0);
                     let brought = events.iter().skip(skip).take(self.events_per_fetch);
                     let values: Vec<&str> = brought.copied().collect();
-                    let records = if values.is_empty() {
-                        Vec::new()
-                    } else {
-                        batch(offset, &values)?
+                    let packed = self.packed.lock().get(&partition).cloned();
+                    let records = match packed {
+                        Some((batches, latest)) if offset < latest => batches,
+                        None if !values.is_empty() => batch(offset, &values)?,
+                        _ => Vec::new(),
                     };
                     out.int32(partition)
                         .int16(0)
@@ -501,6 +538,8 @@ struct Recording {
     offsets: Mutex<Vec<(String, i32, i64)>>,
     /// Each region's partition that let go of events, how many, and its first one now.
     lost: Mutex<Vec<(String, i32, i64, i64)>>,
+    /// Each namespace's batches passed over, how many, and what is said of the first.
+    skipped: Mutex<Vec<(String, u32, String)>>,
     refuse: Mutex<bool>,
 }
 
@@ -543,6 +582,12 @@ impl EventHubsDelivery for Recording {
         self.lost
             .lock()
             .push((namespace.region.clone(), partition, events, first));
+    }
+
+    fn on_skipped(&self, namespace: &str, batches: u32, first: &str) {
+        self.skipped
+            .lock()
+            .push((namespace.to_string(), batches, first.to_string()));
     }
 }
 
@@ -707,6 +752,7 @@ async fn a_read_takes_each_partition_from_where_it_was_read_to() -> TestResult {
         moved,
         vec![(NAMESPACE.to_string(), 0, 3), (NAMESPACE.to_string(), 1, 6)]
     );
+    assert!(recording.skipped.lock().is_empty());
     assert_eq!(*connector.dialed.lock(), vec![(HOST.to_string(), 9093)]);
     assert_eq!(*broker.tokens.lock(), vec![HUB_TOKEN.to_string()]);
     assert!(fake
@@ -1273,6 +1319,58 @@ async fn an_event_finds_its_resource_however_many_went_before_it() -> TestResult
     );
     let metrics = w.ingest.metrics.lock().clone();
     assert!(metrics[0].to_string().contains(VM), "{metrics:?}");
+    Ok(())
+}
+
+/// Gzip data may be several streams, one after another; the event hubs' reader takes them as one,
+/// goes on behind a batch it cannot read, and the server's log says so (#18816).
+#[tokio::test]
+async fn a_batch_in_several_gzip_streams_is_read_and_one_passed_over_is_logged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let (gzipped, snappy) = (1, 2);
+    let events = records(&[METRIC_EVENT, LOG_EVENT])?;
+    let (start, end) = events.split_at(events.len() / 2);
+    let streams = [gzip(start)?, gzip(end)?].concat();
+    let batches = [
+        framed(0, gzipped, 2, &streams)?,
+        framed(2, snappy, 1, &events)?,
+        framed(3, snappy, 1, &events)?,
+        batch(4, &[LOG_EVENT])?,
+    ];
+    let held = (batches.concat(), 5);
+    w.connector.broker.packed.lock().insert(0, held);
+
+    let code = "ou_domain_core::cloud_streams";
+    let (outcome, lines) = logged_while(code, w.read()).await?;
+    assert_eq!(
+        (outcome.status, outcome.events),
+        (StreamReadStatus::Read, 3)
+    );
+    assert_eq!(w.ingest.metrics.lock().len(), 1);
+    let (state, summary) = w.stream().await?;
+    assert_eq!(state["offsets"], json!({ NAMESPACE: { "0": 5, "1": 0 } }));
+    assert!(summary["lastRefusal"].is_null(), "{summary}");
+    let told: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("passed over"))
+        .collect();
+    let says = format!("Cloud stream: batches of events in {NAMESPACE} could not be read and were passed over: 2. The first, at offset 2 of partition 0, is packed in a way that OneUptime does not read.");
+    assert_eq!(told.len(), 1, "{lines:#?}");
+    assert!(told[0].contains(&says), "{}", told[0]);
+    assert!(told[0].contains(CONNECTION), "{}", told[0]);
+
+    // A read that fails, as the events behind such a batch are not taken, says so too.
+    let held = BTreeMap::from([
+        (0, (framed(5, snappy, 1, &events)?, 6)),
+        (1, (batch(0, &[LOG_EVENT])?, 1)),
+    ]);
+    *w.connector.broker.packed.lock() = held;
+    *w.ingest.refuse.lock() = true;
+    let (outcome, lines) = logged_while(code, w.read()).await?;
+    assert_eq!(outcome.status, StreamReadStatus::Failed);
+    let says = "passed over: 1. The first, at offset 5 of partition 0, ";
+    assert!(lines.iter().any(|line| line.contains(says)), "{lines:#?}");
     Ok(())
 }
 
