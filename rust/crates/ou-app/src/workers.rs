@@ -412,6 +412,10 @@ fn register_core_and_security_executors(
         deps,
         Some(Arc::clone(ai_service) as Arc<dyn ProjectLlm>),
     );
+    ou_domain_platform::status_page_subscribers::register_first_messages(
+        executors,
+        Arc::clone(&shared.platform),
+    );
     ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
         executors,
         deps,

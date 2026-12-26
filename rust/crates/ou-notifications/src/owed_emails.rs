@@ -121,6 +121,12 @@ impl OwedEmailsQueue<'_> {
 }
 
 impl MailService {
+    /// Whether what this server owes somebody can wait in a queue. It cannot in a unit test
+    /// without one.
+    pub fn has_queue(&self) -> bool {
+        self.store().owed_emails_queue().is_some()
+    }
+
     /// The job that sends `email`, to be queued in the transaction that writes what it tells of.
     /// `None` where there is no queue, as in a unit test: it is then sent after that is written,
     /// with [`MailService::send_or_owe`].

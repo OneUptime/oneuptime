@@ -25,6 +25,7 @@ mod detection_rules_pg_ch;
 mod drop_filter_impact;
 mod external_calendar_read_now;
 mod file_response;
+mod first_messages_pg;
 mod form_conversations_pg;
 mod form_files_by_every_way_pg;
 mod form_followers_told_pg;

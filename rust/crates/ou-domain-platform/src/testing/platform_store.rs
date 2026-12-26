@@ -24,6 +24,7 @@ use crate::topology::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::job_with_record::JobWithRecord;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -250,10 +251,11 @@ impl PlatformStore for TwinStore {
         &self,
         subscriber: StatusPageSubscriberFull,
         limits: Vec<Arc<dyn CreateLimit>>,
+        jobs: Vec<JobWithRecord>,
     ) -> StoreResult<()> {
         match &self.postgres {
-            Some(store) => store.add_subscriber(subscriber, limits).await,
-            None => self.memory.add_subscriber(subscriber, limits).await,
+            Some(store) => store.add_subscriber(subscriber, limits, jobs).await,
+            None => self.memory.add_subscriber(subscriber, limits, jobs).await,
         }
     }
 
