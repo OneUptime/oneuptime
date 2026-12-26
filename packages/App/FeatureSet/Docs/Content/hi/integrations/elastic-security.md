@@ -145,7 +145,7 @@ Stopped after collecting 10000 alerts; the window holds more.
 
 ## Elastic Security को सुरक्षा इवेंट भेजें
 
-OneUptime जो पाता है उसे डेटा स्ट्रीम में Elastic Common Schema (ECS) दस्तावेज़ों के रूप में Elasticsearch को भी भेज सकता है, ताकि Elastic Security के अलर्ट, टाइमलाइन और डिटेक्शन नियम आपके अपने डिटेक्शन के साथ OneUptime के डिटेक्शन भी देखें। डिटेक्शन `event.kind` `alert` वाला दस्तावेज़ होता है, और बाकी हर इवेंट का `event.kind` `event` होता है।
+OneUptime जो पाता है उसे डेटा स्ट्रीम में Elastic Common Schema (ECS) दस्तावेज़ों के रूप में Elasticsearch को भी भेज सकता है, ताकि Elastic Security के अलर्ट, टाइमलाइन और डिटेक्शन नियम आपके अपने डिटेक्शन के साथ OneUptime के डिटेक्शन भी देखें। डिटेक्शन `event.kind` `alert` वाला दस्तावेज़ होता है, और बाकी हर इवेंट का `event.kind` `event` होता है। जिस इवेंट में `event.category` होता है, उसमें `event.type` भी होता है, जैसे साइन-इन के लिए `start`, साइन-आउट के लिए `end`, नेटवर्क कनेक्शन के लिए `connection` और ब्लॉक किए गए कनेक्शन के लिए `denied`।
 
 :::steps
 ### लिखने वाली API कुंजी बनाएँ

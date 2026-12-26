@@ -150,7 +150,7 @@ Cada solicitud de una prueba tiene un plazo de 20 segundos. Una prueba nunca imp
 
 ## Enviar eventos de seguridad a Splunk
 
-OneUptime también puede enviar lo que encuentra a Splunk, a través de su HTTP Event Collector (HEC), para que tus búsquedas y paneles vean las detecciones de OneUptime junto a las tuyas. Cada evento de seguridad es un evento de HEC con el sourcetype `oneuptime:security`, con sus campos nombrados como los nombra el Common Information Model de Splunk: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` y `severity`.
+OneUptime también puede enviar lo que encuentra a Splunk, a través de su HTTP Event Collector (HEC), para que tus búsquedas y paneles vean las detecciones de OneUptime junto a las tuyas. Cada evento de seguridad es un evento de HEC con el sourcetype `oneuptime:security`, con sus campos nombrados como los nombra el Common Information Model de Splunk: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` y `severity`. En un inicio de sesión, `action` es `success` o `failure`; en cualquier otro evento, `allowed` o `blocked`.
 
 :::steps
 ### Crear un token de HEC

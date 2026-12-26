@@ -145,7 +145,7 @@ Stopped after collecting 10000 alerts; the window holds more.
 
 ## Отправка событий безопасности в Elastic Security
 
-OneUptime также может отправлять то, что находит, в Elasticsearch в виде документов Elastic Common Schema (ECS) в потоке данных, чтобы оповещения, хронологии и правила обнаружения Elastic Security видели обнаружения OneUptime рядом с вашими собственными. Обнаружение — это документ с `event.kind` `alert`, а у любого другого события `event.kind` `event`.
+OneUptime также может отправлять то, что находит, в Elasticsearch в виде документов Elastic Common Schema (ECS) в потоке данных, чтобы оповещения, хронологии и правила обнаружения Elastic Security видели обнаружения OneUptime рядом с вашими собственными. Обнаружение — это документ с `event.kind` `alert`, а у любого другого события `event.kind` `event`. У события с `event.category` есть и `event.type`, например `start` для входа, `end` для выхода, `connection` для сетевого соединения и `denied` для заблокированного.
 
 :::steps
 ### Создайте API-ключ с правом записи

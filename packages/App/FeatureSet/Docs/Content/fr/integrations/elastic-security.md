@@ -145,7 +145,7 @@ Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais r
 
 ## Envoyer des événements de sécurité à Elastic Security
 
-OneUptime peut aussi envoyer ce qu'il trouve à Elasticsearch, sous forme de documents Elastic Common Schema (ECS) dans un flux de données, pour que les alertes, chronologies et règles de détection d'Elastic Security voient les détections de OneUptime à côté des vôtres. Une détection est un document avec `event.kind` `alert`, et tout autre événement a `event.kind` `event`.
+OneUptime peut aussi envoyer ce qu'il trouve à Elasticsearch, sous forme de documents Elastic Common Schema (ECS) dans un flux de données, pour que les alertes, chronologies et règles de détection d'Elastic Security voient les détections de OneUptime à côté des vôtres. Une détection est un document avec `event.kind` `alert`, et tout autre événement a `event.kind` `event`. Un événement qui a un `event.category` a aussi un `event.type`, par exemple `start` pour la connexion d'un utilisateur, `end` pour sa déconnexion, `connection` pour une connexion réseau et `denied` pour une connexion réseau bloquée.
 
 :::steps
 ### Créer une clé d'API qui peut écrire

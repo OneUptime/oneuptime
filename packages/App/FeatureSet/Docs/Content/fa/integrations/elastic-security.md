@@ -145,7 +145,7 @@ Stopped after collecting 10000 alerts; the window holds more.
 
 ## ارسال رویدادهای امنیتی به Elastic Security
 
-OneUptime می‌تواند آنچه را می‌یابد به‌صورت سندهای Elastic Common Schema (ECS) در یک جریان داده به Elasticsearch هم بفرستد، تا هشدارها، خط‌های زمانی و قاعده‌های تشخیص Elastic Security تشخیص‌های OneUptime را کنار تشخیص‌های خودتان ببینند. یک تشخیص سندی با `event.kind` برابر `alert` است، و هر رویداد دیگری `event.kind` برابر `event` دارد.
+OneUptime می‌تواند آنچه را می‌یابد به‌صورت سندهای Elastic Common Schema (ECS) در یک جریان داده به Elasticsearch هم بفرستد، تا هشدارها، خط‌های زمانی و قاعده‌های تشخیص Elastic Security تشخیص‌های OneUptime را کنار تشخیص‌های خودتان ببینند. یک تشخیص سندی با `event.kind` برابر `alert` است، و هر رویداد دیگری `event.kind` برابر `event` دارد. رویدادی که `event.category` دارد `event.type` هم دارد، برای نمونه `start` برای ورود، `end` برای خروج، `connection` برای اتصال شبکه و `denied` برای اتصالی که مسدود شده است.
 
 :::steps
 ### ساختن یک کلید API که بتواند بنویسد

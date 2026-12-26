@@ -150,7 +150,7 @@ Stopped after collecting 10000 records; the window holds more. Records are read 
 
 ## ارسال رویدادهای امنیتی به Splunk
 
-OneUptime می‌تواند آنچه را می‌یابد از راه HTTP Event Collector (HEC) به Splunk هم بفرستد، تا جستجوها و داشبوردهای شما تشخیص‌های OneUptime را کنار تشخیص‌های خودتان ببینند. هر رویداد امنیتی یک رویداد HEC با sourcetype `oneuptime:security` است، و فیلدهایش همان نام‌هایی را دارند که Common Information Model در Splunk به آن‌ها می‌دهد: `src`، `src_ip`، `src_user`، `dest`، `dest_ip`، `dest_port`، `user`، `signature` و `severity`.
+OneUptime می‌تواند آنچه را می‌یابد از راه HTTP Event Collector (HEC) به Splunk هم بفرستد، تا جستجوها و داشبوردهای شما تشخیص‌های OneUptime را کنار تشخیص‌های خودتان ببینند. هر رویداد امنیتی یک رویداد HEC با sourcetype `oneuptime:security` است، و فیلدهایش همان نام‌هایی را دارند که Common Information Model در Splunk به آن‌ها می‌دهد: `src`، `src_ip`، `src_user`، `dest`، `dest_ip`، `dest_port`، `user`، `signature` و `severity`. برای یک ورود، `action` برابر `success` یا `failure` است، و برای هر رویداد دیگری `allowed` یا `blocked`.
 
 :::steps
 ### ساختن یک توکن HEC

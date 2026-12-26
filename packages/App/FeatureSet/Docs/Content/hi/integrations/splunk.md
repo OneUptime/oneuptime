@@ -150,7 +150,7 @@ Stopped after collecting 10000 records; the window holds more. Records are read 
 
 ## Splunk को सुरक्षा इवेंट भेजें
 
-OneUptime जो पाता है उसे Splunk के HTTP Event Collector (HEC) के ज़रिए Splunk को भी भेज सकता है, ताकि आपकी खोजें और डैशबोर्ड आपके अपने डिटेक्शन के साथ OneUptime के डिटेक्शन भी देखें। हर सुरक्षा इवेंट sourcetype `oneuptime:security` वाला एक HEC इवेंट होता है, और उसके फ़ील्ड के नाम वही होते हैं जो Splunk का Common Information Model रखता है: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` और `severity`।
+OneUptime जो पाता है उसे Splunk के HTTP Event Collector (HEC) के ज़रिए Splunk को भी भेज सकता है, ताकि आपकी खोजें और डैशबोर्ड आपके अपने डिटेक्शन के साथ OneUptime के डिटेक्शन भी देखें। हर सुरक्षा इवेंट sourcetype `oneuptime:security` वाला एक HEC इवेंट होता है, और उसके फ़ील्ड के नाम वही होते हैं जो Splunk का Common Information Model रखता है: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` और `severity`। साइन-इन के लिए `action` `success` या `failure` होता है, और बाकी हर इवेंट के लिए `allowed` या `blocked`।
 
 :::steps
 ### HEC टोकन बनाएँ
