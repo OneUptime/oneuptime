@@ -37,7 +37,7 @@ import {
   OpenStackResourceKind,
 } from "Common/Types/OpenStack/OpenStackResourceKind";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
-import { ResourceStatusTone } from "../Infrastructure/ResourceTable";
+import { ResourceStatusTone } from "../Infrastructure/ResourceStatusTone";
 
 /*
  * How a row's state reads in an OpenStack list: OpenStack's own word, with a

@@ -106,6 +106,8 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "The build: no frontend's browser code imports a service, not even a type, which would bring Common/Server into its type check.",
   "packages/App/Tests/Dashboard/RustNetworkPagesGuard.test.ts":
     "The API: the parsers of the network pages read what the Rust server answers them (#17105).",
+  "packages/App/Tests/Dashboard/RustOpenStackPagesGuard.test.ts":
+    "The API: the pages of an OpenStack cloud read what the Rust server answers them (#18330).",
 };
 
 // Sections of the guide that hold no rules: the principles and the guide's own upkeep.

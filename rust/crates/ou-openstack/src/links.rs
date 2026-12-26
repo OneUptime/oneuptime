@@ -5,6 +5,7 @@
 
 use ou_kubernetes::js_builtins::{number_to_string, trim};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum entries named in each across-products list (`OPENSTACK_REACH_LIST_LIMIT`).
 pub const OPENSTACK_REACH_LIST_LIMIT: usize = 50;
@@ -17,6 +18,15 @@ const PROVIDER_ID_MAX_LENGTH: usize = 512;
 
 /// Magnum Heat driver server roles (`OPENSTACK_MAGNUM_SERVER_ROLES`).
 const MAGNUM_SERVER_ROLES: [&str; 3] = ["master", "node", "minion"];
+
+/// How far past what a cluster was asked for the numbers of its servers are looked for: a server
+/// keeps its number when another goes, so a cluster scaled down and up again holds higher ones
+/// (`OPENSTACK_MAGNUM_SERVER_NUMBERS_PAST_COUNT`).
+const MAGNUM_SERVER_NUMBERS_PAST_COUNT: u16 = 20;
+
+/// Kubernetes itself says that a cluster should not pass this many nodes
+/// (`OPENSTACK_MAGNUM_SERVER_NUMBERS_READ`).
+const MAGNUM_SERVER_NUMBERS_READ: u16 = 5_000;
 
 /// Generic hostnames that name no machine in particular (`NAMES_OF_NO_MACHINE_IN_PARTICULAR`).
 const NAMES_OF_NO_MACHINE_IN_PARTICULAR: [&str; 6] = [
@@ -187,6 +197,105 @@ pub fn stack_name_of_server(server_name: Option<&str>) -> Option<String> {
         return None;
     }
     Some(prefix[..before_role].to_string())
+}
+
+/// `getOpenStackServerNamesOfStack`: the names a stack's servers can have, so that a read can ask
+/// for them by name instead of walking every instance of a cloud. The counts are the ones Magnum
+/// says the cluster was asked for.
+pub fn server_names_of_stack(
+    stack_name: &str,
+    master_count: Option<f64>,
+    node_count: Option<f64>,
+) -> Vec<String> {
+    let numbers = |count: Option<f64>| {
+        let most = f64::from(MAGNUM_SERVER_NUMBERS_READ - MAGNUM_SERVER_NUMBERS_PAST_COUNT);
+        // Rounds down, and a count that is none is 0.
+        let asked_for = count.unwrap_or(0.0).clamp(0.0, most) as u16;
+        0..asked_for + MAGNUM_SERVER_NUMBERS_PAST_COUNT
+    };
+    MAGNUM_SERVER_ROLES
+        .into_iter()
+        .flat_map(|role| {
+            let count = if role == "master" {
+                master_count
+            } else {
+                node_count
+            };
+            numbers(count).map(move |number| format!("{stack_name}-{role}-{number}"))
+        })
+        .collect()
+}
+
+/// An instance that a Kubernetes node says it is (`OpenStackServerOfNode`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerOfNode {
+    /// The instance's UUID.
+    pub instance_id: String,
+    /// The cloud that holds it.
+    pub cloud_id: String,
+    /// Its region.
+    pub region_name: Option<String>,
+    /// Its name, which says which stack built it.
+    pub name: Option<String>,
+}
+
+/// A Magnum cluster, and the stack that built it (`OpenStackMagnumClusterOfStack`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MagnumCluster {
+    /// The cloud it is in.
+    pub cloud_id: String,
+    /// Its region.
+    pub region_name: Option<String>,
+    /// Magnum's UUID of it.
+    pub external_id: String,
+    /// The name of the Heat stack that built it.
+    pub stack_name: String,
+    /// Its name.
+    pub name: Option<String>,
+    /// What Magnum says of it.
+    pub status: Option<String>,
+    /// How many masters it was asked for.
+    pub master_count: Option<f64>,
+    /// How many other nodes it was asked for.
+    pub node_count: Option<f64>,
+}
+
+/// `getOpenStackMagnumClusterOfServers`: the one Magnum cluster these servers say they are, or
+/// nothing. A UUID that two clouds hold is a copy of a cloud, which cannot be told apart, so that
+/// server says nothing.
+pub fn magnum_cluster_of_servers(
+    servers: &[ServerOfNode],
+    clusters: Vec<MagnumCluster>,
+) -> Option<MagnumCluster> {
+    let mut times_held: BTreeMap<&str, usize> = BTreeMap::new();
+    for server in servers {
+        *times_held.entry(&server.instance_id).or_default() += 1;
+    }
+    let region = |name: &Option<String>| name.clone().filter(|name| !name.is_empty());
+    let built_by: BTreeSet<(&str, Option<String>, String)> = servers
+        .iter()
+        .filter(|server| times_held.get(server.instance_id.as_str()) == Some(&1))
+        .filter_map(|server| {
+            let stack_name = stack_name_of_server(server.name.as_deref())?;
+            Some((
+                server.cloud_id.as_str(),
+                region(&server.region_name),
+                stack_name,
+            ))
+        })
+        .collect();
+    only_match(
+        clusters
+            .into_iter()
+            .filter(|cluster| {
+                built_by.contains(&(
+                    cluster.cloud_id.as_str(),
+                    region(&cluster.region_name),
+                    cluster.stack_name.clone(),
+                ))
+            })
+            .collect(),
+    )
 }
 
 fn is_address(name: &str) -> bool {
@@ -461,5 +570,81 @@ mod tests {
             instance_id_of_provider_id(Some(&"a".repeat(PROVIDER_ID_MAX_LENGTH + 1))),
             None
         );
+    }
+
+    #[test]
+    fn the_servers_of_a_stack_are_asked_for_by_every_name_they_can_have() {
+        let names = server_names_of_stack("shop-x7", Some(3.0), Some(2.9));
+        assert_eq!(names.len(), 23 + 22 + 22);
+        for name in ["shop-x7-master-0", "shop-x7-node-0", "shop-x7-minion-21"] {
+            assert!(names.iter().any(|one| one == name), "{name}");
+        }
+        // Each is a name of that stack, which is what the other end reads it back as.
+        assert!(names
+            .iter()
+            .all(|name| stack_name_of_server(Some(name)).as_deref() == Some("shop-x7")));
+        // Neither a cluster that does not say its size nor one that says nonsense asks for all.
+        assert_eq!(server_names_of_stack("a", None, Some(-4.0)).len(), 60);
+        assert_eq!(server_names_of_stack("a", Some(f64::NAN), None).len(), 60);
+        assert_eq!(server_names_of_stack("a", Some(1e9), None).len(), 5_040);
+    }
+
+    #[test]
+    fn servers_say_which_magnum_cluster_they_are_and_nothing_on_a_guess() {
+        let server =
+            |instance_id: &str, cloud_id: &str, region: Option<&str>, name: &str| ServerOfNode {
+                instance_id: instance_id.to_string(),
+                cloud_id: cloud_id.to_string(),
+                region_name: region.map(str::to_string),
+                name: Some(name.to_string()),
+            };
+        let cluster =
+            |external_id: &str, cloud_id: &str, region: Option<&str>, stack: &str| MagnumCluster {
+                cloud_id: cloud_id.to_string(),
+                region_name: region.map(str::to_string),
+                external_id: external_id.to_string(),
+                stack_name: stack.to_string(),
+                name: None,
+                status: None,
+                master_count: None,
+                node_count: None,
+            };
+        let of = |servers: &[ServerOfNode], clusters: &[MagnumCluster]| {
+            magnum_cluster_of_servers(servers, clusters.to_vec()).map(|found| found.external_id)
+        };
+        let shop = cluster("shop", "lab", Some("one"), "shop-x7");
+        let stock = cluster("stock", "lab", Some("one"), "stock-y8");
+        let nodes = [
+            server("i-1", "lab", Some("one"), "shop-x7-master-0"),
+            server("i-2", "lab", Some("one"), "shop-x7-node-0"),
+            // A machine joined by hand says nothing either way.
+            server("i-3", "lab", Some("one"), "gpu-box"),
+        ];
+        let both = [shop.clone(), stock.clone()];
+        assert_eq!(of(&nodes, &both).as_deref(), Some("shop"));
+
+        // A server of a second cluster, and a stack of the name in another region or cloud.
+        let mut mixed = nodes.to_vec();
+        mixed.push(server("i-4", "lab", Some("one"), "stock-y8-node-0"));
+        assert_eq!(of(&mixed, &both), None);
+        let elsewhere = [
+            cluster("two", "lab", Some("two"), "shop-x7"),
+            cluster("other", "copy", Some("one"), "shop-x7"),
+        ];
+        assert_eq!(of(&nodes, &elsewhere), None);
+
+        // Two clouds hold the instance: it could be either.
+        let held_twice = [
+            server("i-1", "lab", Some("one"), "shop-x7-master-0"),
+            server("i-1", "copy", Some("one"), "shop-x7-master-0"),
+        ];
+        assert_eq!(of(&held_twice, &both), None);
+        // No region is no region, however it is written.
+        let nowhere = [server("i-1", "lab", None, "shop-x7-node-1")];
+        assert_eq!(
+            of(&nowhere, &[cluster("shop", "lab", Some(""), "shop-x7")]).as_deref(),
+            Some("shop")
+        );
+        assert_eq!(of(&[], &both), None);
     }
 }
