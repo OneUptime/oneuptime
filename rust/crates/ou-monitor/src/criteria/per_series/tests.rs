@@ -457,6 +457,128 @@ async fn a_device_without_a_port_to_judge_is_judged_on_every_criteria() -> TestR
     Ok(())
 }
 
+/// Issue #17813: a criteria on every port or row is neither met nor over while a poll read none
+/// of them. Once it read some, the criteria is judged on those.
+#[tokio::test]
+async fn a_criteria_on_parts_that_a_poll_did_not_read_is_undecided() -> TestResult {
+    let port_down = device_filter(
+        extra_check_on::SNMP_INTERFACE_IS_DOWN,
+        json!({ "interfaceName": "*" }),
+    );
+    let row_unhealthy = device_filter(
+        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY,
+        json!({ "tableKey": "vpn", "tableRow": "*" }),
+    );
+    let offline = json!({ "checkOn": extra_check_on::SNMP_IS_ONLINE, "filterType": "False" });
+    let mut step = step_with(&[
+        ("port", "degraded", json!([port_down])),
+        ("row", "degraded", json!([row_unhealthy])),
+        ("port-or-offline", "offline", json!([port_down, offline])),
+        ("port-and-offline", "offline", json!([port_down, offline])),
+        ("offline", "offline", json!([offline])),
+    ]);
+    step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][3]["value"]
+        ["filterCondition"] = json!("All");
+    let ports = json!([{ "interfaceIndex": 1, "name": "Gi1/0/1", "isAdministrativelyUp": true,
+                         "isOperationallyUp": true }]);
+    let table = |cause: Value| {
+        json!([{ "key": "vpn", "name": "VPN Tunnels", "columns": [], "rows": [],
+                 "failureCause": cause }])
+    };
+    let failed = "Request timed out";
+    for (walk, undecided) in [
+        (
+            json!({ "isOnline": false }),
+            vec!["port", "row", "port-or-offline", "port-and-offline"],
+        ),
+        (
+            json!({ "isOnline": true, "interfaceWalkFailure": failed, "tables": table(Value::Null) }),
+            vec!["port", "port-or-offline"],
+        ),
+        (
+            json!({ "isOnline": true, "interfaces": ports, "tables": table(json!(failed)) }),
+            vec!["row"],
+        ),
+        (
+            json!({ "isOnline": true, "interfaces": ports, "interfaceWalkFailure": failed,
+                    "tables": table(Value::Null) }),
+            vec![],
+        ),
+        // Nobody asks the device for its ports any more, nor for the table.
+        (json!({ "isOnline": true }), vec![]),
+    ] {
+        let check = json!({ "isOnline": walk["isOnline"], "snmpResponse": walk });
+        let (verdict, summary) = judge("Network Device", &step, &check).await?;
+        assert_eq!(verdict.undecided_criteria_ids, undecided, "{check}");
+        let evaluated = verdict.evaluated_criteria_ids;
+        let all = [
+            "port",
+            "row",
+            "port-or-offline",
+            "port-and-offline",
+            "offline",
+        ];
+        assert_eq!(evaluated, all);
+        // The monitor's log says what could not be read, and why.
+        for id in undecided {
+            let mut results = summary.criteria_results.iter();
+            let result = results.find(|result| result.criteria_id.as_deref() == Some(id));
+            let filters = &result.ok_or("no result")?.filters;
+            assert!(
+                filters
+                    .iter()
+                    .any(|filter| filter.message.ends_with(" was not judged.")),
+                "{id}: {filters:?}"
+            );
+        }
+        let met: Vec<&str> = verdict
+            .met
+            .iter()
+            .map(|met| met.criteria_id.as_str())
+            .collect();
+        // That the device is offline is met without a port, and once for the device.
+        let is_offline = walk["isOnline"] == false;
+        let expected = if is_offline {
+            vec!["port-or-offline", "offline"]
+        } else {
+            vec![]
+        };
+        assert_eq!(met, expected, "{check}");
+        let fingerprints = verdict.series_matches.iter().map(|one| &one.fingerprint);
+        assert!(fingerprints
+            .clone()
+            .all(|fingerprint| fingerprint == WHOLE_MONITOR_FINGERPRINT));
+        assert_eq!(fingerprints.count(), expected.len(), "{check}");
+    }
+    Ok(())
+}
+
+/// Issue #17821: a server that is silent reports no disk, and one of its criteria asks for a full
+/// disk or for that silence.
+#[tokio::test]
+async fn a_criteria_on_every_disk_or_a_silent_server_is_met_without_a_disk() -> TestResult {
+    let full = json!({
+        "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90,
+        "serverMonitorOptions": { "diskPath": "*" }
+    });
+    let silent = json!({ "checkOn": "Is Online", "filterType": "False" });
+    let step = step_with(&[("full-or-silent", "offline", json!([full, silent]))]);
+    let last_seen = Utc::now() - chrono::Duration::hours(1);
+    let check = json!({
+        "onlyCheckRequestReceivedAt": true,
+        "requestReceivedAt": last_seen.to_rfc3339(),
+        "timeNow": Utc::now().to_rfc3339()
+    });
+    let (verdict, _) = judge("Server", &step, &check).await?;
+    let [met] = verdict.series_matches.as_slice() else {
+        return Err(format!("{:?}", verdict.series_matches).into());
+    };
+    assert_eq!(met.criteria_id, "full-or-silent");
+    assert_eq!(met.fingerprint, WHOLE_MONITOR_FINGERPRINT);
+    assert!(verdict.undecided_criteria_ids.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
     let full = json!([{
