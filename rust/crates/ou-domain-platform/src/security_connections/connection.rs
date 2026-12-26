@@ -4,6 +4,7 @@
 use crate::security_data_hooks::common::{date_of, id_of, select, table, text_of};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, PgRow, PgService};
+use ou_model_hooks::saved_credentials::{title_of, SECURITY_EVENT_CONNECTION};
 use ou_security_connectors::settings::{blocking_of, definition_of, parse_json_object};
 use ou_security_connectors::{ConnectorSettings, Provider};
 use serde_json::{Map, Value};
@@ -12,6 +13,21 @@ use uuid::Uuid;
 
 /// The interval of a connection whose own is missing or zero.
 const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
+
+/// Refuses `settings` that take a saved connection somewhere else than `was_at`, its settings so
+/// far, with a credential that is not among those `given` with them.
+pub(crate) fn check_saved_credentials(
+    was_at: &Map<String, Value>,
+    settings: &ConnectorSettings,
+    given: &Map<String, Value>,
+) -> Result<(), String> {
+    let fields = settings.provider.definition().secret_fields;
+    SECURITY_EVENT_CONNECTION.check_documents(
+        (was_at, &settings.config),
+        (&settings.secrets, given),
+        |key| title_of(fields, key),
+    )
+}
 
 const COLUMNS: [&str; 18] = [
     "_id",

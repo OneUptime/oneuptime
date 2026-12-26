@@ -8,16 +8,13 @@
 //! a destination may test it; its stored credentials are read here and never returned. Nothing is
 //! kept.
 
-use super::catalog::{
-    definition_of, merge_destination_secrets, validate_destination_settings, validate_settings_of,
-};
+use super::catalog::{changed_settings, definition_of, validate_destination_settings};
 use super::settings_of_row;
 use super::siems::{send_test_event, DestinationSettings};
 use crate::caller::RequestHeaders;
 use crate::caller_guard::{
     first_refusal, Check, Envelope, Model, Permissions, NOT_AUTHORIZED_FOR_PROJECT,
 };
-use crate::security_connections::routes::target_config_changed;
 use crate::security_connections::SecurityConnections;
 use crate::security_data_hooks::common::{id_of, select, table};
 use crate::state::PlatformDomainState;
@@ -193,17 +190,10 @@ async fn settings_to_test(
         None | Some(Value::Null) => stored.config.clone(),
         Some(_) => given("config", "Configuration")?,
     };
-    let definition = definition_of(stored.siem);
-    // A4-T5-05 (`#16527` parity): drop stored write-only secrets whenever the caller overrides
-    // any target endpoint/host/region/cloud/tenant config key relative to the saved destination.
-    let empty_secrets = Map::new();
-    let base_secrets = if target_config_changed(definition.config_fields, &stored.config, &config) {
-        &empty_secrets
-    } else {
-        &stored.secrets
-    };
-    let secrets =
-        merge_destination_secrets(&definition, base_secrets, &given("secrets", "Credentials")?)
-            .map_err(bad_data)?;
-    validate_settings_of(&definition, config, secrets, true).map_err(bad_data)
+    changed_settings(
+        &definition_of(stored.siem),
+        (&stored.config, &stored.secrets),
+        (config, &given("secrets", "Credentials")?),
+    )
+    .map_err(bad_data)
 }

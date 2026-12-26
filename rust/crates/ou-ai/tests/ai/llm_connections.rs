@@ -80,7 +80,7 @@ async fn what_is_emptied_in_the_form_of_an_ai_connection_is_gone() -> TestResult
     });
     let mut one_group = app.clone();
     one_group["groupId"] = json!(GROUP);
-    one_group["cloud"] = json!("usgov");
+    one_group["cloud"] = json!("public");
     let secrets = json!({ "clientSecret": "a made-up secret" });
     let mut data = form(&one_group, &secrets);
     data["provider"] = json!("microsoft-365-copilot");

@@ -105,6 +105,14 @@ async fn settings_that_cannot_be_saved_never_reach_the_provider() -> TestResult 
             "Client secret is required for Microsoft Teams.",
         ),
         (
+            json!({
+                "connectionId": saved_teams,
+                "config": with(teams.clone(), "tenantId", json!(Uuid::new_v4())),
+                "secrets": { "clientSecret": "" },
+            }),
+            "Enter the client secret again: a saved client secret is only sent to the address it was entered for.",
+        ),
+        (
             json!({ "provider": "Zoom", "config": zoom("ops"), "secrets": secrets }),
             "Meeting host must be the email address of a Zoom user, such as incidents@example.com.",
         ),

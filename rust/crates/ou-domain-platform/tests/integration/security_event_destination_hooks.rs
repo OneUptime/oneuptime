@@ -430,7 +430,7 @@ async fn an_edit_keeps_a_key_left_blank_and_holds_the_siem_and_one_destination_a
     // The edit form's save: its configuration whole, a key left blank kept.
     update(json!({
         "name": "Elastic Cloud",
-        "config": { "elasticsearchUrl": "https://es2.example.com", "dataStream": "logs-security-default" },
+        "config": { "elasticsearchUrl": "https://ES.example.com/", "dataStream": "logs-security-default" },
         "sendScope": "all-events",
         "isEnabled": true,
         "secrets": json!({ "apiKey": "" }).to_string(),
@@ -439,7 +439,7 @@ async fn an_edit_keeps_a_key_left_blank_and_holds_the_siem_and_one_destination_a
     let row = stored(&pool, id).await?;
     assert_eq!(
         row.config,
-        json!({ "elasticsearchUrl": "https://es2.example.com", "dataStream": "logs-security-default" })
+        json!({ "elasticsearchUrl": "https://ES.example.com/", "dataStream": "logs-security-default" })
     );
     assert_eq!(row.send_scope, "all-events");
     assert_eq!(
@@ -447,8 +447,27 @@ async fn an_edit_keeps_a_key_left_blank_and_holds_the_siem_and_one_destination_a
         json!({ "apiKey": "stored-key" })
     );
     // A configuration sent alone replaces the stored one whole; a new key replaces the stored.
-    update(json!({ "config": { "elasticsearchUrl": "https://es3.example.com" } })).await?;
-    update(json!({ "secrets": json!({ "apiKey": "new-key" }).to_string() })).await?;
+    update(json!({ "config": { "elasticsearchUrl": "https://es.example.com" } })).await?;
+    assert_eq!(
+        stored(&pool, id).await?.config,
+        json!({ "elasticsearchUrl": "https://es.example.com" })
+    );
+    update(json!({ "secrets": json!({ "apiKey": "another-key" }).to_string() })).await?;
+    assert_eq!(
+        secrets_of(&service, id).await?,
+        json!({ "apiKey": "another-key" })
+    );
+    // The key goes only to the address it was entered for: another address asks for it.
+    let elsewhere = json!({ "elasticsearchUrl": "https://es3.example.com" });
+    assert_eq!(
+        refusal(update(json!({ "config": elsewhere })).await),
+        "Enter the API key again: a saved API key is only sent to the address it was entered for."
+    );
+    update(json!({
+        "config": elsewhere,
+        "secrets": json!({ "apiKey": "new-key" }).to_string(),
+    }))
+    .await?;
     assert_eq!(
         stored(&pool, id).await?.config,
         json!({ "elasticsearchUrl": "https://es3.example.com" })
@@ -481,7 +500,10 @@ async fn an_edit_keeps_a_key_left_blank_and_holds_the_siem_and_one_destination_a
             "Configuration contains an unknown setting \"index\" for Elastic Security.",
         ),
         (
-            json!({ "config": { "elasticsearchUrl": "https://[::1]:9200" } }),
+            json!({
+                "config": { "elasticsearchUrl": "https://[::1]:9200" },
+                "secrets": json!({ "apiKey": "another-key" }).to_string(),
+            }),
             "Elasticsearch URL host ::1 is not allowed: loopback address.",
         ),
     ] {

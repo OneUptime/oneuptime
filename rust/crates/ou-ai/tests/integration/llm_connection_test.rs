@@ -1295,12 +1295,24 @@ async fn a_saved_connection_is_tested_with_what_its_form_would_store() -> RouteR
     let secrets = json!({ "clientSecret": AZURE_SECRET });
     let saved = save_connection_with(&route, "azure-openai", json!(config), secrets).await?;
     config.remove("cloud");
-    let form = json!({
-        "connectionId": saved.to_string(),
-        "config": config,
-        "secrets": { "clientSecret": "" },
-    });
-    let (status, result) = post_test(&route, route.project_a, &route.owner_a, form).await?;
+    let form = |secret: &str| {
+        json!({
+            "connectionId": saved.to_string(),
+            "config": config,
+            "secrets": { "clientSecret": secret },
+        })
+    };
+    // The stored secret was entered for the other cloud's sign-in: it is asked for.
+    let (_, refused) = post_test(&route, route.project_a, &route.owner_a, form("")).await?;
+    assert!(
+        refused.to_string().contains(
+            "Enter the client secret again: a saved client secret is only sent to the address it was entered for."
+        ),
+        "{refused}"
+    );
+    assert!(route.api.requests().is_empty());
+    let (status, result) =
+        post_test(&route, route.project_a, &route.owner_a, form(AZURE_SECRET)).await?;
     assert_eq!(status, StatusCode::OK, "{result}");
     let asked = route.api.requests();
     let first = asked.first().ok_or(format!("nobody was asked: {result}"))?;

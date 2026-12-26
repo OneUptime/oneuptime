@@ -61,6 +61,22 @@ fn changes() -> [(&'static str, Value); 24] {
     ]
 }
 
+/// The credentials that are sent to the address `setting` is a part of, and what is said to who
+/// changes it without them.
+fn sent_to(setting: &str) -> (&'static [&'static str], &'static str) {
+    match setting {
+        "hostname" | "port" => (
+            &["password", "clientSecret"],
+            "Enter the password and the client secret again: saved credentials are only sent to the address they were entered for.",
+        ),
+        "tokenUrl" => (
+            &["clientSecret"],
+            "Enter the client secret again: a saved client secret is only sent to the address it was entered for.",
+        ),
+        _ => (&[], ""),
+    }
+}
+
 /// What the server answers the caller that `headers` name when they send `data`.
 async fn ask(
     server: &Router,
@@ -192,7 +208,18 @@ fn whoever_runs_a_project_changes_every_setting_of_its_mail_server() -> TestResu
                 .bind(id)
                 .execute(&pool)
                 .await?;
-                let change = json!({ setting: value });
+                let mut change = json!({ setting: value });
+                // A credential goes only to the address it was entered for: another address asks
+                // for those that are sent there.
+                let (credentials, sentence) = sent_to(setting);
+                if !credentials.is_empty() {
+                    let alone = ask(server, caller, Method::PUT, &path, change.clone()).await?;
+                    assert_eq!(alone.status, StatusCode::BAD_REQUEST, "{setting}");
+                    assert!(alone.body.contains(sentence), "{setting}: {}", alone.body);
+                }
+                for credential in credentials {
+                    change[*credential] = json!(format!("{credential} for {setting}"));
+                }
                 let saved = ask(server, caller, Method::PUT, &path, change).await?;
                 assert_eq!(saved.status, StatusCode::OK, "{setting}: {}", saved.body);
                 let now = kept(&pool, id).await?;
