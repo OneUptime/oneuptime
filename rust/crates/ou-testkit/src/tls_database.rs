@@ -180,7 +180,7 @@ async fn refuse_mysql_login(
     stream.shutdown().await
 }
 
-async fn write_mysql_packet<S: AsyncWrite + Unpin>(
+pub(crate) async fn write_mysql_packet<S: AsyncWrite + Unpin>(
     stream: &mut S,
     number: u8,
     payload: &[u8],
