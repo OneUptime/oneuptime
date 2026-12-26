@@ -144,7 +144,7 @@ fn nothing_that_is_offered_is_said_to_be_out_of_reach() {
         let text = prompt_of(&left, &[], None, PermissionMode::ReadOnly);
         assert!(
             text.contains(&format!(
-                "- No tool here reads this project's {what}, usually because"
+                "- No tool here reads this project's {what}. When asked about them, say that"
             )),
             "{what}"
         );
@@ -191,7 +191,7 @@ fn a_tool_that_is_not_offered_is_not_named() {
         .filter(|name| !COMMANDS.contains(name))
         .collect();
     assert_eq!(named, Vec::<&str>::new());
-    assert!(nothing.contains("- No tool that reads this project's data is offered to the person"));
+    assert!(nothing.contains("- No tool here reads this project's "));
 }
 
 #[test]

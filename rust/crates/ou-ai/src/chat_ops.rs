@@ -38,7 +38,9 @@ use crate::ask_ai::actions::PermissionMode;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::page_context::PageContext;
 use crate::ask_ai::prompt::{build_system_prompt, ChatAppPrompt, PromptInputs};
-use crate::ask_ai::tools::{citation_label, offered_tool_names, ASK_AI_WORKFLOW_READS};
+use crate::ask_ai::tools::{
+    citation_label, offered_tool_names, refused_read, ASK_AI_WORKFLOW_READS,
+};
 use crate::external_mcp::toolkit::{
     may_use_servers, servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChatApp,
     McpPurpose, McpRunToolkit,
@@ -361,8 +363,8 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         let mut caller_props = request.props.clone();
         caller_props.tenant_id = Some(project_id.to_string());
 
-        // Read-only tools permitted for the asking member (excluding workflow builder reads).
-        let mut offered_tools: Vec<String> = offered_tool_names(&caller_props, self.has_clickhouse)
+        // The read-only tools (excluding workflow builder reads).
+        let mut offered_tools: Vec<String> = offered_tool_names(self.has_clickhouse)
             .into_iter()
             .filter(|name| !ASK_AI_WORKFLOW_READS.contains(&name.as_str()))
             .collect();
@@ -643,6 +645,11 @@ impl ObservabilityToolExecutor for ChatOpsTools {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
+        // One the person may not use reads nothing, and is answered with why.
+        if let Some((refused, _)) = refused_read(&self.props, self.project_id, tool_name, arguments)
+        {
+            return Ok(refused);
+        }
         let tool_args_value = Value::Object(arguments.clone());
         let executed = if let Some(read) = crate::incidents_tool_reads::run(
             None,

@@ -203,11 +203,8 @@ fn what_is_not_read(offered: &Offered<'_>, is_run: bool) -> Option<String> {
             in_a_row(&not_read)
         ));
     }
-    if not_read.len() == WHAT_A_PROJECT_HOLDS.len() {
-        return Some("- No tool that reads this project's data is offered to the person asking: their role may not read every record a tool here would return. Say so when they ask about the project's data, and answer nothing about it from memory.".to_string());
-    }
     Some(format!(
-        "- No tool here reads this project's {}, usually because the person asking has no permission to read them. When asked about them, say that you cannot read them here rather than guess.",
+        "- No tool here reads this project's {}. When asked about them, say that you cannot read them here rather than guess.",
         in_a_row(&not_read)
     ))
 }

@@ -462,7 +462,7 @@ fn is_blocked_from_any(held: &HeldPermissions, group: &[&str]) -> bool {
 }
 
 /// Whether one of the group is granted (`isGrantedAny`).
-fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
+pub(crate) fn is_granted_any(held: &HeldPermissions, group: &[&str]) -> bool {
     !group.is_empty()
         && group
             .iter()

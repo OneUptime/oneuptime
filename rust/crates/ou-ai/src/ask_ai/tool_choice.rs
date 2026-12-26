@@ -7,6 +7,9 @@
 //! Words do not always tell: people say "the weekend upgrade" and mean scheduled maintenance, and
 //! they ask in their own language. So [`GET_MORE_TOOLS`] names every tool that was left out and
 //! gives the model those it asks for, and nothing is out of an answer's reach.
+//!
+//! A tool the person may not use says which permission is missing when it is called. It is sent
+//! with a question an owner gets it with, and takes no place from those they may use.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -230,21 +233,28 @@ pub(super) fn instructions<'a>(offered: impl Iterator<Item = &'a str>) -> Option
 pub(super) struct QuestionTools {
     /// The page the question was asked on.
     page: Option<PageContext>,
+    /// The tools the person asking may not use.
+    kept: HashSet<&'static str>,
 }
 
 impl QuestionTools {
-    /// For a question asked on `page`.
-    pub(super) fn on_page(page: Option<PageContext>) -> Self {
-        Self { page }
+    /// For a question asked on `page` by someone who may not use the tools in `kept`.
+    pub(super) fn new(page: Option<PageContext>, kept: HashSet<&'static str>) -> Self {
+        Self { page, kept }
     }
 
     /// The tools of `offered` that `messages` need; `None` for all of them.
     fn chosen<'a>(
         &self,
         messages: &'a [LLMMessage],
-        offered: &HashSet<&str>,
+        offered: &HashSet<&'a str>,
     ) -> Option<Vec<&'a str>> {
-        if offered.iter().filter(|name| is_known(name)).count() <= MAX_TOOLS {
+        let known: Vec<&str> = offered
+            .iter()
+            .copied()
+            .filter(|name| is_known(name))
+            .collect();
+        if known.len() <= MAX_TOOLS {
             return None;
         }
         let said = said(messages);
@@ -275,15 +285,21 @@ impl QuestionTools {
         let longest = areas.iter().map(|area| area.tools.len()).max().unwrap_or(0);
         let in_turn = (0..longest)
             .flat_map(|place| areas.iter().filter_map(move |area| area.tools.get(place)));
-        let mut chosen: Vec<&str> = Vec::new();
+        let mut fitting: Vec<&str> = Vec::new();
         for name in CORE.iter().chain(general).chain(in_turn).copied() {
-            if chosen.len() == MAX_TOOLS {
-                break;
-            }
-            if offered.contains(name) && !chosen.contains(&name) {
-                chosen.push(name);
+            if offered.contains(name) && !fitting.contains(&name) {
+                fitting.push(name);
             }
         }
+        // Someone who may use no more tools than a question is sent has them all with each.
+        let is_theirs = |name: &&str| !self.kept.contains(*name);
+        let mut chosen: Vec<&str> = known.into_iter().filter(is_theirs).collect();
+        if chosen.len() > MAX_TOOLS {
+            let theirs = fitting.iter().copied().filter(is_theirs);
+            chosen = theirs.take(MAX_TOOLS).collect();
+        }
+        let sent_to_an_owner = fitting.into_iter().take(MAX_TOOLS);
+        chosen.extend(sent_to_an_owner.filter(|name| self.kept.contains(*name)));
         // On top of them, what the answer called already and what the model asked for.
         chosen.extend(said.called);
         Some(chosen)

@@ -13,7 +13,7 @@ use crate::state::PlatformDomainState;
 use crate::{PlatformError, RequestHeaders};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
-use ou_ai::ask_ai::tools::{all_tools, offered_tool_names};
+use ou_ai::ask_ai::tools::kept_tools;
 use ou_ai::investigation_card::evidence::evidence_rows;
 use ou_ai::investigation_report::{
     build_investigation_evidence, citation_number, collect_investigation_tool_calls,
@@ -463,14 +463,12 @@ pub(super) async fn rerun_case_ai_triage_evidence_pg(
         ));
     }
 
-    if all_tools().any(|tool| tool.name == tool_call.tool_name) {
-        let permitted = offered_tool_names(&viewer_props, true);
-        if !permitted.iter().any(|name| name == &tool_call.tool_name) {
-            return Err(PlatformError::BadData(format!(
-                "Permission denied for tool: {}",
-                tool_call.tool_name
-            )));
-        }
+    // Opening the case is not enough: the viewer's own permissions decide what is read again.
+    if kept_tools(&viewer_props, project_uuid).contains(tool_call.tool_name.as_str()) {
+        return Err(PlatformError::BadData(format!(
+            "Permission denied for tool: {}",
+            tool_call.tool_name
+        )));
     }
 
     let (args, is_pinned) = pin_evidence_arguments_to_investigation_time(

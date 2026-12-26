@@ -5,7 +5,7 @@
 //! - Node's gate comes first (`AIToolbox.hasPermissionForTool`): for each kind of thing the tool
 //!   reads, the viewer holds one of the permissions that read it, and no team of theirs blocks
 //!   any of them, even on some labels. Else they are told "Permission denied for tool: <name>",
-//!   Node's words.
+//!   Node's words, and a model which permission is missing or blocked.
 //! - Its telemetry is read only from the resources whose telemetry the viewer may read, less
 //!   those a block takes away ([`TelemetryReadScopes`]), as Node's tools read it.
 //! - Its records are read under the viewer's own props: one they may not read is not listed, and
@@ -16,15 +16,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
-use ou_db_pg::{
-    find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine, ReadAudience,
-};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService, RbacEngine, ReadAudience};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
-use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
+use crate::ask_ai::tools::{readers_of, reads_whole_table, refused_by_permission};
 use crate::command_reach::{is_command_tool, CommandReach};
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
@@ -340,27 +338,24 @@ fn holding(tool: &str) -> Option<&'static Holding> {
         .find(|holding| holding.tools.contains(&tool))
 }
 
+/// How `tool` is held to whoever asks for it in Ask AI, and to the readers of a run's report.
+fn holding_of_reader(tool: &str) -> Option<&'static Holding> {
+    holding(tool).or_else(|| (tool == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
+}
+
+/// The groups of permissions `tool_name` takes one of each of, for what `args` ask of it
+/// (`getRequiredPermissionGroups`); none for a tool that is not held to its reader here.
+pub(crate) fn permission_groups(
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Vec<Vec<&'static str>> {
+    holding_of_reader(tool_name).map_or_else(Vec::new, |holding| holding.permission_groups(args))
+}
+
 /// The ClickHouse telemetry tables `tool_name` queries, if any (checked by
 /// `ask_ai::tools::reads_all_of_tool` before bypassing viewer scoping, #16578).
 pub(crate) fn telemetry_tables_of_tool(tool_name: &str) -> &'static [&'static str] {
     holding(tool_name).map_or(&[], |holding| holding.telemetry)
-}
-
-/// Whether `held` grants one of `permissions` (or `wildcard`), and blocks none of them, even on
-/// some labels.
-fn opens(held: &HeldPermissions, permissions: &[&str], wildcard: Option<&str>) -> bool {
-    !blocks_any(held, permissions, wildcard) && held.is_granted_any(permissions, wildcard)
-}
-
-/// Whether a team of the viewer's blocks one of `permissions`, on some labels or on all.
-fn blocks_any(held: &HeldPermissions, permissions: &[&str], wildcard: Option<&str>) -> bool {
-    permissions
-        .iter()
-        .copied()
-        .chain(wildcard)
-        .any(|permission| {
-            held.blocked.contains(permission) || held.blocked_for_some_labels.contains(permission)
-        })
 }
 
 /// The telemetry the arguments' `signal` names (`query_resource_telemetry`): metrics by default.
@@ -373,40 +368,31 @@ fn signal_table(args: &Map<String, Value>) -> &'static str {
 }
 
 impl Reads {
-    /// Whether `held` admits the viewer (`HeldPermissionsUtil.holdsAnyOf` with
-    /// `labelledBlocksRefuse`).
-    fn admits(self, held: &HeldPermissions, args: &Map<String, Value>) -> bool {
-        let table_opens = |table: &str| {
-            read_permissions_of(table)
-                .is_some_and(|(names, wildcard)| opens(held, &names, wildcard))
-        };
-        match self {
-            Self::Table(table) => table_opens(table),
-            Self::AnyTable(tables) => {
-                let permissions: Vec<(Vec<&str>, Option<&str>)> = tables
-                    .iter()
-                    .filter_map(|table| read_permissions_of(table))
-                    .collect();
-                permissions
-                    .iter()
-                    .any(|(names, wildcard)| held.is_granted_any(names, *wildcard))
-                    && !permissions
-                        .iter()
-                        .any(|(names, wildcard)| blocks_any(held, names, *wildcard))
+    /// The permissions the viewer holds one of, while no team of theirs blocks any of them, even
+    /// on some labels (`HeldPermissionsUtil.holdsAnyOf` with `labelledBlocksRefuse`). `None` when
+    /// `args` name no kind of resource, or none there is: the read refuses that itself, before it
+    /// reads anything.
+    fn permissions(self, args: &Map<String, Value>) -> Option<Vec<&'static str>> {
+        Some(match self {
+            Self::Table(table) => readers_of(&[table]),
+            Self::AnyTable(tables) => readers_of(tables),
+            Self::AnyOf(permissions) => permissions.to_vec(),
+            Self::Signal => readers_of(&[signal_table(args)]),
+            Self::ResourceType => {
+                let named = args.get("resourceType").and_then(Value::as_str)?;
+                readers_of(&[resource_table(named.trim())?])
             }
-            Self::AnyOf(permissions) => opens(held, permissions, None),
-            Self::Signal => table_opens(signal_table(args)),
-            Self::ResourceType => match args
-                .get("resourceType")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .and_then(resource_table)
-            {
-                Some(table) => table_opens(table),
-                // The read refuses one that is missing or unknown, before it reads anything.
-                None => true,
-            },
-        }
+        })
+    }
+}
+
+impl Holding {
+    /// What every one of its [`Reads`] takes of the viewer, for what `args` ask.
+    fn permission_groups(&self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        self.reads
+            .iter()
+            .filter_map(|reads| reads.permissions(args))
+            .collect()
     }
 }
 
@@ -545,9 +531,7 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                 .execute_observability_tool(&self.project_id.to_string(), tool_name, arguments)
                 .await;
         }
-        let Some(holding) = holding(tool_name)
-            .or_else(|| (tool_name == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
-        else {
+        let Some(holding) = holding_of_reader(tool_name) else {
             return Err(format!("Unknown AI read tool '{tool_name}'."));
         };
         execute_held_for_viewer(
@@ -627,8 +611,9 @@ async fn execute_held_for_viewer(
     if !viewer.is_root && !viewer.is_master_admin {
         let held =
             RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
-        if !holding.reads.iter().all(|reads| reads.admits(&held, args)) {
-            return Err(format!("Permission denied for tool: {tool_name}"));
+        let groups = holding.permission_groups(args);
+        if let Some((refused, _)) = refused_by_permission(tool_name, &held, groups) {
+            return Ok(refused);
         }
     }
     if let Some(read) =
@@ -844,9 +829,11 @@ mod reads_for_others;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ask_ai::tools::read_permissions_of;
     use crate::investigation_report::is_rerunnable_evidence_tool;
+    use crate::setup_actions::holds_any_of;
     use crate::toolbox::build_all_tool_metadata;
-    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{HeldPermissions, UserPermission, UserTenantAccessPermission};
 
     const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
 
@@ -901,22 +888,33 @@ mod tests {
         }
     }
 
+    /// Whether `reads` admits someone who holds `permissions`, for what `args` ask.
+    fn admits(reads: Reads, permissions: Vec<UserPermission>, args: &Map<String, Value>) -> bool {
+        let held = held(permissions);
+        reads
+            .permissions(args)
+            .is_none_or(|group| holds_any_of(&held, &group))
+    }
+
     #[test]
     fn the_gate_asks_for_one_permission_and_refuses_a_block_on_any() {
         let none = Map::new();
         let monitors = Reads::Table("Monitor");
-        assert!(monitors.admits(
-            &held(vec![UserPermission::allow("ReadProjectMonitor")]),
+        assert!(admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectMonitor")],
             &none
         ));
         // Granted on some labels only: admitted, the rows are held to them afterwards.
-        assert!(monitors.admits(
-            &held(vec![UserPermission::allow("ReadProjectMonitor")
-                .with_labels(vec![Uuid::new_v4().to_string()])]),
+        assert!(admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectMonitor")
+                .with_labels(vec![Uuid::new_v4().to_string()])],
             &none
         ));
-        assert!(!monitors.admits(
-            &held(vec![UserPermission::allow("ReadProjectIncident")]),
+        assert!(!admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectIncident")],
             &none
         ));
         // A team's block on one of the permissions, even on one label, refuses the tool.
@@ -925,18 +923,30 @@ mod tests {
             label_ids: vec![Uuid::new_v4().to_string()],
             ..UserPermission::allow("ReadProjectMonitor")
         };
-        assert!(!monitors.admits(
-            &held(vec![UserPermission::allow("ProjectMember"), block]),
+        assert!(!admits(
+            monitors,
+            vec![UserPermission::allow("ProjectMember"), block],
             &none
         ));
         // Logs, traces or metrics, as the arguments' signal names.
         let logs: Map<String, Value> = [("signal".to_string(), json!("logs"))]
             .into_iter()
             .collect();
-        let log_reader = held(vec![UserPermission::allow("ReadTelemetryServiceLog")]);
-        assert!(Reads::Signal.admits(&log_reader, &logs));
-        assert!(!Reads::Signal.admits(&log_reader, &none));
-        assert!(Reads::AnyOf(SETUP_HEALTH_READERS)
-            .admits(&held(vec![UserPermission::allow("Viewer")]), &none));
+        let log_reader = || vec![UserPermission::allow("ReadTelemetryServiceLog")];
+        assert!(admits(Reads::Signal, log_reader(), &logs));
+        assert!(!admits(Reads::Signal, log_reader(), &none));
+        assert!(admits(
+            Reads::AnyOf(SETUP_HEALTH_READERS),
+            vec![UserPermission::allow("Viewer")],
+            &none
+        ));
+        // A kind of resource there is not is the read's own to refuse, whoever asks.
+        let of_kind = |kind: &str| Map::from_iter([("resourceType".to_string(), json!(kind))]);
+        assert!(admits(
+            Reads::ResourceType,
+            Vec::new(),
+            &of_kind("Mainframe")
+        ));
+        assert!(!admits(Reads::ResourceType, Vec::new(), &of_kind("Host")));
     }
 }

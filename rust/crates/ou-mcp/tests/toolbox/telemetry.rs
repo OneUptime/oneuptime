@@ -766,6 +766,20 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 .to_owned()
         )
     );
+    // The attributes of what a team blocks: the block is named.
+    assert_eq!(
+        mcp.refusal(
+            &mcp.keys.blocked_from_logs_a,
+            "lookup_context",
+            json!({ "type": "attributeKeys", "telemetryType": "Log" })
+        )
+        .await?,
+        (
+            403,
+            "You are not authorized to read Log because Read Logs is in your team's permission block list."
+                .to_owned()
+        )
+    );
     Ok(())
 }
 

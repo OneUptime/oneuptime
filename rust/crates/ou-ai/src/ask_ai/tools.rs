@@ -3,20 +3,30 @@
 //! Every PostgreSQL read tool runs directly through `PgService` under the signed-in caller's
 //! `InteractionProps` (applying table/label RBAC and private-record narrowing inside SQL before
 //! `LIMIT`), and every ClickHouse telemetry tool runs with the caller's `TelemetryScope` and
-//! `without_company_ai_chats` privacy filter. Offering therefore follows Node's viewer-scoped
+//! `without_company_ai_chats` privacy filter. Who may use a tool follows Node's viewer-scoped
 //! toolbox gate (`AIToolbox.hasPermissionForTool` with `labelledBlocksRefuse: true`): whoever
-//! holds a read permission for what a tool reads — with no team block on any of it — is offered
-//! the tool and sees only the records and telemetry they are authorized to read.
+//! holds a read permission for what a tool reads — with no team block on any of it — sees through
+//! it only the records and telemetry they are authorized to read.
+//!
+//! Every read this server can answer is offered to whoever asks. One they may not use reads
+//! nothing when it is called and says why (`refused_read`), so that the answer names the
+//! permission that is missing, or the one a team of theirs blocks (`#19169`).
+
+use std::collections::HashSet;
 
 use ou_db_pg::record_privacy::{private_record_columns, should_bypass_record_privacy};
 use ou_db_pg::table_permission::ModelPermissions;
 use ou_db_pg::{find_table, DatabaseRequestType, HeldPermissions, InteractionProps, RbacEngine};
+use serde_json::{Map, Value};
+use uuid::Uuid;
 
-use crate::setup_actions::holds_any_of;
+use crate::agentic::ToolExecutionOutcome;
 use crate::setup_actions::workflow::{
     CHECK_WORKFLOW_DRAFT, FIND_WORKFLOW_COMPONENTS, WORKFLOW_COMPONENTS_CITATION,
     WORKFLOW_DRAFT_CITATION,
 };
+use crate::setup_actions::{holds_any_of, is_granted_any, permission_refusal, ToolRefusal};
+use crate::shared_tool_reads::refused;
 
 /// The reads Ask AI answers itself, as the person: what a workflow can be made of, and whether
 /// a draft holds together (`FindWorkflowComponentsTool`, `CheckWorkflowDraftTool`).
@@ -68,7 +78,10 @@ const RESOURCE_TABLES: [&str; 16] = [
     "IoTFleet",
 ];
 
-/// How Ask AI decides whether a person may be offered a read tool.
+/// The permission that reads every operational resource (`HeldPermissionsUtil.getModelWildcard`).
+const READS_EVERY_RESOURCE: &str = "ReadAllOperationalResources";
+
+/// How Ask AI decides whether a person may use a read tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskAiGate {
     /// Viewer-scoped table reads: caller holds any read permission (including label-scoped) for
@@ -95,7 +108,7 @@ pub struct AskAiTool {
     pub reads_clickhouse: bool,
     /// Whether it reads OneUptime AI's own runs.
     pub reads_ai_runs: bool,
-    /// How Ask AI gates offering this tool to a signed-in person.
+    /// Which signed-in people may use it.
     pub gate: AskAiGate,
 }
 
@@ -277,7 +290,7 @@ pub fn all_tools() -> impl Iterator<Item = &'static AskAiTool> {
 }
 
 /// The permissions any of which lets one read `table`, and its wildcard, or `None` for a table
-/// this server does not know (which no one is offered).
+/// this server does not know (which no one may read).
 pub(crate) fn read_permissions_of(
     table: &str,
 ) -> Option<(Vec<&'static str>, Option<&'static str>)> {
@@ -343,74 +356,111 @@ pub(crate) fn reads_all_of_tool(props: &InteractionProps, tool_name: &str) -> bo
         .all(|table| reads_whole_table(&held, table))
 }
 
-/// Whether `held` holds any read permission of `table` (including label-scoped) with no block
-/// on any of them (matching Node's viewer-scoped tool gates).
-fn holds_any_table_read(held: &HeldPermissions, table: &str) -> bool {
-    let Some((names, wildcard)) = read_permissions_of(table) else {
-        return false;
-    };
-    let mut all = names;
-    if let Some(wildcard) = wildcard {
-        if !all.contains(&wildcard) {
-            all.push(wildcard);
-        }
-    }
-    holds_any_of(held, &all)
-}
-
-/// Whether `held` holds any read permission across `tables` and has no block on any of them.
-fn holds_any_of_tables(held: &HeldPermissions, tables: &[&str]) -> bool {
-    let mut combined = Vec::new();
-    for table in tables {
-        if let Some((names, wildcard)) = read_permissions_of(table) {
-            for name in names.into_iter().chain(wildcard) {
-                if !combined.contains(&name) {
-                    combined.push(name);
-                }
+/// Every permission any of which reads one of `tables`, on some labels or on all, each once.
+/// None for tables this server does not know.
+pub(crate) fn readers_of(tables: &[&str]) -> Vec<&'static str> {
+    let mut readers = Vec::new();
+    for (names, wildcard) in tables.iter().filter_map(|table| read_permissions_of(table)) {
+        for name in names.into_iter().chain(wildcard) {
+            if !readers.contains(&name) {
+                readers.push(name);
             }
         }
     }
-    !combined.is_empty() && holds_any_of(held, &combined)
+    readers
 }
 
-/// Whether `held` may read the project's workflows, as Node's workflow reads asked
-/// (`requiredPermissions`): one of Workflow's read permissions, and no block on any of them.
-fn reads_workflows(held: &HeldPermissions) -> bool {
-    read_permissions_of("Workflow").is_some_and(|(names, _)| holds_any_of(held, &names))
+/// Who may use the read `tool_name`: whoever holds one permission of every group, while no team
+/// of theirs blocks any of them, even on some labels (`getRequiredPermissionGroups`). `None` for
+/// a tool that is not one of Ask AI's reads.
+fn permission_groups(tool_name: &str) -> Option<Vec<Vec<&'static str>>> {
+    if ASK_AI_WORKFLOW_READS.contains(&tool_name) {
+        // Without the wildcard, as Node asked for them (`requiredPermissions`).
+        let readers = read_permissions_of("Workflow").map_or_else(Vec::new, |(names, _)| names);
+        return Some(vec![readers]);
+    }
+    let tool = all_tools().find(|tool| tool.name == tool_name)?;
+    Some(match tool.gate {
+        AskAiGate::ViewerTables => tool
+            .tables
+            .iter()
+            .map(|table| readers_of(&[*table]))
+            .collect(),
+        AskAiGate::AnyOfTables => vec![readers_of(tool.tables)],
+        AskAiGate::Containers => vec![
+            readers_of(&["DockerHost", "PodmanHost"]),
+            readers_of(&["MetricItemV3"]),
+        ],
+        AskAiGate::AnyPermission(permissions) => vec![permissions.to_vec()],
+    })
 }
 
-/// The names of the tools Ask AI offers `props`, with ClickHouse's when this server reads it.
-pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> Vec<String> {
-    // OneUptime's own run holds no permission to offer a tool by. What a tool answers is held to
-    // the readers of its report, when it has some.
-    let sees_everything = props.is_root || props.is_master_admin;
-    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-    let workflow_reads = ASK_AI_WORKFLOW_READS
-        .iter()
-        .filter(|_| sees_everything || reads_workflows(&held))
-        .map(|name| (*name).to_string());
+/// What `props` hold in `project_id`. `None` for a server admin, and for OneUptime's own run,
+/// which holds no permission to use a tool by: what a tool answers it is held to the readers of
+/// its report, when it has some.
+fn held_in(props: &InteractionProps, project_id: Uuid) -> Option<HeldPermissions> {
+    (!props.is_root && !props.is_master_admin)
+        .then(|| RbacEngine::held_permissions_for(props, Some(&project_id.to_string())))
+}
+
+/// The names of the reads Ask AI offers whoever asks, with ClickHouse's when this server reads it.
+pub fn offered_tool_names(reads_clickhouse: bool) -> Vec<String> {
     all_tools()
         .filter(|tool| reads_clickhouse || !tool.reads_clickhouse)
-        .filter(|tool| {
-            if sees_everything {
-                return true;
-            }
-            match tool.gate {
-                AskAiGate::ViewerTables => tool
-                    .tables
-                    .iter()
-                    .all(|table| holds_any_table_read(&held, table)),
-                AskAiGate::AnyOfTables => holds_any_of_tables(&held, tool.tables),
-                AskAiGate::Containers => {
-                    holds_any_of_tables(&held, &["DockerHost", "PodmanHost"])
-                        && holds_any_table_read(&held, "MetricItemV3")
-                }
-                AskAiGate::AnyPermission(permissions) => holds_any_of(&held, permissions),
-            }
-        })
-        .map(|tool| tool.name.to_string())
-        .chain(workflow_reads)
+        .map(|tool| tool.name)
+        .chain(ASK_AI_WORKFLOW_READS)
+        .map(str::to_string)
         .collect()
+}
+
+/// The reads of Ask AI that `props` may not use in `project_id`, whatever is asked of them.
+pub fn kept_tools(props: &InteractionProps, project_id: Uuid) -> HashSet<&'static str> {
+    let Some(held) = held_in(props, project_id) else {
+        return HashSet::new();
+    };
+    let may_use = |groups: Vec<Vec<&str>>| groups.iter().all(|group| holds_any_of(&held, group));
+    all_tools()
+        .map(|tool| tool.name)
+        .chain(ASK_AI_WORKFLOW_READS)
+        .filter(|name| !permission_groups(name).is_some_and(may_use))
+        .collect()
+}
+
+/// The answer of the read `tool_name` when `props` may not use it with `arguments` in
+/// `project_id`, and what kind of refusal it is. To be asked before anything is read: the answer
+/// tells the model which permission is missing, or which one a team blocks. `None` when they may
+/// use it, and for a tool that is not one of Ask AI's reads.
+pub(crate) fn refused_read(
+    props: &InteractionProps,
+    project_id: Uuid,
+    tool_name: &str,
+    arguments: &Map<String, Value>,
+) -> Option<(ToolExecutionOutcome, ToolRefusal)> {
+    let held = held_in(props, project_id)?;
+    let mut groups = permission_groups(tool_name)?;
+    groups.extend(crate::evidence_for_viewer::permission_groups(
+        tool_name, arguments,
+    ));
+    refused_by_permission(tool_name, &held, groups)
+}
+
+/// The answer of `tool_name`, and what kind of refusal it is, when `held` does not hold one
+/// permission of each of `groups` or a team blocks any of them; `None` when it may be used.
+pub(crate) fn refused_by_permission(
+    tool_name: &str,
+    held: &HeldPermissions,
+    groups: Vec<Vec<&'static str>>,
+) -> Option<(ToolExecutionOutcome, ToolRefusal)> {
+    let mut missing = groups
+        .into_iter()
+        .find(|group| !holds_any_of(held, group))?;
+    // Many of these reads take more than the wildcard, so it is not named as one to ask for.
+    if !is_granted_any(held, &missing) {
+        missing.retain(|permission| *permission != READS_EVERY_RESOURCE);
+    }
+    let (told_model, refusal) = permission_refusal(tool_name, held, &[missing]);
+    let why = format!("Permission denied for tool: {tool_name}");
+    Some((refused(told_model, why), refusal))
 }
 
 /// What a citation of `tool_name` is called on its chip.
@@ -493,9 +543,11 @@ mod tests {
     use super::*;
     use crate::toolbox::ALL_AI_READ_TOOL_NAMES;
     use ou_db_pg::{UserPermission, UserTenantAccessPermission, UserType};
+    use serde_json::json;
     use std::collections::{BTreeSet, HashMap};
 
     const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+    const PROJECT_ID: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
 
     fn member_with(permissions: &[&str]) -> InteractionProps {
         let mut props = InteractionProps::root();
@@ -545,147 +597,292 @@ mod tests {
         );
     }
 
+    /// The reads that only those who work on the project's security may use.
+    const OF_SECURITY: [&str; 11] = [
+        "draft_data_security_rule",
+        "lookup_threat_intel",
+        "query_data_security_issues",
+        "query_data_security_proposals",
+        "query_data_store_access",
+        "query_data_stores",
+        "query_security_cases",
+        "query_security_playbooks",
+        "search_security_events",
+        "security_entity_activity",
+        "security_event_summary",
+    ];
+
+    /// `props`, in a team that has `rows` too.
+    fn with_rows(mut props: InteractionProps, rows: Vec<UserPermission>) -> InteractionProps {
+        if let Some(access) = props.user_tenant_access_permission.get_mut(PROJECT) {
+            access.permissions.extend(rows);
+        }
+        props
+    }
+
+    fn may_use(props: &InteractionProps, tool: &str) -> bool {
+        !kept_tools(props, PROJECT_ID).contains(tool)
+    }
+
+    /// The reads `props` may use, whatever is offered.
+    fn usable(props: &InteractionProps) -> BTreeSet<String> {
+        offered_tool_names(true)
+            .into_iter()
+            .filter(|name| may_use(props, name))
+            .collect()
+    }
+
+    fn names(tools: &[&str]) -> BTreeSet<String> {
+        tools.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    /// What the model is told of `tool` when `props` may not use it with `arguments`.
+    fn told(
+        props: &InteractionProps,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<(String, ToolRefusal)> {
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        let (refused, refusal) = refused_read(props, PROJECT_ID, tool, &arguments)?;
+        assert!(!refused.success && refused.details.is_none(), "{refused:?}");
+        assert_eq!(
+            refused.error_message,
+            Some(format!("Permission denied for tool: {tool}"))
+        );
+        Some((refused.text, refusal))
+    }
+
     #[test]
-    fn an_owner_is_offered_every_tool_and_clickhouse_decides_the_telemetry_tools() {
-        let owner = member_with(&["ProjectOwner"]);
-        let with_clickhouse = offered_tool_names(&owner, true);
+    fn every_read_is_offered_whoever_asks_and_clickhouse_decides_the_telemetry_tools() {
+        let with_clickhouse = offered_tool_names(true);
         assert_eq!(
             with_clickhouse.len(),
             all_tools().count() + ASK_AI_WORKFLOW_READS.len()
         );
-        let without = offered_tool_names(&owner, false);
+        let without = offered_tool_names(false);
         assert!(without.iter().all(|name| name != "search_logs"));
-        assert!(without.iter().any(|name| name == "query_incidents"));
-        assert!(without.iter().any(|name| name == "search_docs"));
-        assert!(without.iter().any(|name| name == "lookup_context"));
+        for read in [
+            "query_incidents",
+            "query_security_cases",
+            "search_docs",
+            "lookup_context",
+            "check_workflow_draft",
+        ] {
+            assert!(without.iter().any(|name| name == read), "{read}");
+        }
     }
 
     #[test]
-    fn non_admin_members_and_viewers_get_viewer_scoped_incidents_alerts_docs_and_telemetry() {
-        let member = member_with(&["ProjectMember"]);
-        let offered = offered_tool_names(&member, true);
-        for tool in [
-            "query_incidents",
-            "search_incidents",
-            "get_incident_timeline",
-            "query_alerts",
-            "search_alerts",
-            "get_alert_timeline",
-            "get_ai_investigation",
-            "query_on_call_pages",
-            "query_monitors",
-            "search_docs",
-            "read_docs",
-            "find_dashboard_page",
-            "get_profile_hotspots",
-            "compare_profiles",
-            "get_profile_function",
-            "get_data_table_freshness",
-            "get_data_table_lineage",
-        ] {
-            assert!(offered.iter().any(|name| name == tool), "missing {tool}");
+    fn each_role_may_use_the_reads_its_permissions_open() {
+        let everything = names(
+            &all_tools()
+                .map(|tool| tool.name)
+                .chain(ASK_AI_WORKFLOW_READS)
+                .collect::<Vec<_>>(),
+        );
+        for role in ["ProjectOwner", "ProjectAdmin"] {
+            assert_eq!(usable(&member_with(&[role])), everything, "{role}");
         }
+        let without = |kept: BTreeSet<String>| -> BTreeSet<String> {
+            everything.difference(&kept).cloned().collect()
+        };
+        let member = member_with(&["ProjectMember"]);
+        assert_eq!(usable(&member), without(names(&OF_SECURITY)));
+        let mut kept_from_a_viewer = names(&OF_SECURITY);
+        kept_from_a_viewer.insert("query_ai_insights".to_string());
+        assert_eq!(
+            usable(&member_with(&["Viewer"])),
+            without(kept_from_a_viewer)
+        );
+        let of_a_blocked_member = with_rows(
+            member.clone(),
+            vec![
+                UserPermission::block("ReadProjectIncident").with_labels(["lbl-1"]),
+                UserPermission::block("ReadTelemetryServiceLog"),
+                UserPermission::block("ReadProjectMonitor").with_labels(["lbl-1"]),
+            ],
+        );
+        let mut kept_by_the_blocks = names(&OF_SECURITY);
+        kept_by_the_blocks.extend(names(&[
+            "get_change_details",
+            "get_incident_timeline",
+            "log_histogram",
+            "query_incidents",
+            "query_monitors",
+            "query_probes",
+            "recent_changes",
+            "search_incidents",
+            "search_logs",
+            "who_is_told",
+        ]));
+        assert_eq!(usable(&of_a_blocked_member), without(kept_by_the_blocks));
+        for (permission, opens) in [
+            ("SecurityViewer", &OF_SECURITY[..]),
+            (
+                "IncidentMember",
+                &[
+                    "get_incident_timeline",
+                    "query_incidents",
+                    "search_incidents",
+                ][..],
+            ),
+            (
+                "ReadProjectMonitor",
+                &["query_monitors", "query_probes", "who_is_told"][..],
+            ),
+            (
+                "ReadWorkflow",
+                &[
+                    "check_workflow_draft",
+                    "find_workflow_components",
+                    "query_workflows",
+                ][..],
+            ),
+        ] {
+            assert_eq!(
+                usable(&member_with(&[permission])),
+                names(opens),
+                "{permission}"
+            );
+        }
+        assert_eq!(usable(&member_with(&[])), BTreeSet::new());
+
         // ProjectMember does NOT bypass record privacy in investigation_card::may_read_all_of.
         assert!(!reads_all_of_tool(&member, "query_incidents"));
         assert!(!reads_all_of_tool(&member, "query_alerts"));
         assert!(!reads_all_of_tool(&member, "get_ai_investigation"));
+    }
 
-        // ProjectMember does NOT get Security/Data Security tools without Security roles.
-        assert!(!offered.iter().any(|name| name == "query_data_stores"));
-        assert!(!offered.iter().any(|name| name == "search_security_events"));
-        assert!(!offered
-            .iter()
-            .any(|name| name == "draft_data_security_rule"));
-
-        // SecurityViewer gets Data Security & SIEM read tools.
-        let sec_viewer = member_with(&["SecurityViewer"]);
-        let sec_offered = offered_tool_names(&sec_viewer, true);
-        for tool in [
-            "query_data_stores",
-            "query_data_security_issues",
-            "query_data_store_access",
-            "query_data_security_proposals",
-            "draft_data_security_rule",
-            "search_security_events",
-            "security_event_summary",
-            "security_entity_activity",
-            "lookup_threat_intel",
-            "query_security_cases",
-            "query_security_playbooks",
+    #[test]
+    fn a_read_that_is_kept_from_a_role_names_the_permissions_it_needs() {
+        let member = member_with(&["ProjectMember"]);
+        for (tool, permission) in [
+            ("query_security_cases", "Read Security Case"),
+            ("query_data_stores", "Read Data Store"),
+            ("lookup_threat_intel", "Read Threat Intel Feed"),
         ] {
-            assert!(
-                sec_offered.iter().any(|name| name == tool),
-                "SecurityViewer missing {tool}"
+            assert_eq!(
+                told(&member, tool, &Value::Null),
+                Some((
+                    format!("Error: the current user does not have permission to use {tool}. Answer with the data you already have, and tell the user which permission is missing. It needs one of these permissions: Project Owner, Project Admin, Security Admin, Security Member, Security Viewer, {permission}."),
+                    ToolRefusal::Permission
+                ))
             );
         }
-    }
-
-    #[test]
-    fn someone_with_no_read_permission_is_offered_nothing_it_reads() {
+        // Whoever holds none is told the permissions that open the read, and not the one of every
+        // operational resource, which opens few of them.
         let nobody = member_with(&[]);
-        let offered = offered_tool_names(&nobody, true);
-        assert!(offered.is_empty(), "unexpected tools: {offered:?}");
-    }
-
-    #[test]
-    fn whoever_may_read_the_workflows_is_offered_the_workflow_reads() {
-        let reader = member_with(&["ReadWorkflow"]);
-        let offered = offered_tool_names(&reader, false);
-        for read in ASK_AI_WORKFLOW_READS {
-            assert!(offered.iter().any(|name| name == read), "{read}");
+        for tool in offered_tool_names(true) {
+            let words = told(&nobody, &tool, &Value::Null).map(|(words, _)| words);
+            assert!(
+                words.as_deref().is_some_and(|words| words
+                    .contains(" It needs one of these permissions: Project Owner, ")
+                    && !words.contains("Read All Operational Resources")),
+                "{tool}: {words:?}"
+            );
         }
-        assert!(!offered.iter().any(|name| name == "query_monitors"));
-        assert_eq!(citation_label("check_workflow_draft"), "Workflow draft");
+        // What is no read of Ask AI's is refused by its own rules.
+        for other in ["create_incident", "run_kubectl", "mcp__github__search"] {
+            assert_eq!(told(&nobody, other, &Value::Null), None, "{other}");
+        }
     }
 
     #[test]
-    fn label_scoped_readers_get_their_tools_and_blocks_remove_them() {
-        // A label-scoped Monitor reader gets both `who_is_told` and `query_monitors` (executed
+    fn a_read_that_a_team_blocks_names_the_block_and_whether_it_is_for_some_labels() {
+        let member = member_with(&["ProjectMember"]);
+        let in_a_team = |blocks: Vec<UserPermission>| with_rows(member.clone(), blocks);
+        let logs_blocked = in_a_team(vec![UserPermission::block("ReadTelemetryServiceLog")]);
+        let blocks_logs = |tool: &str| {
+            Some((
+                format!("Error: the current user does not have permission to use {tool}. Answer with the data you already have, and tell the user why: they hold a permission it needs, but a team they belong to blocks Read Logs, and a block on any permission this tool accepts refuses it."),
+                ToolRefusal::TeamBlock,
+            ))
+        };
+        assert_eq!(
+            told(&logs_blocked, "search_logs", &Value::Null),
+            blocks_logs("search_logs")
+        );
+        // One that reads several kinds of record is refused for the kind that is blocked alone.
+        let of_a_host = |signal: &str| json!({ "resourceType": "Host", "signal": signal });
+        let tool = "query_resource_telemetry";
+        assert!(may_use(&logs_blocked, tool));
+        assert_eq!(
+            told(&logs_blocked, tool, &of_a_host("logs")),
+            blocks_logs(tool)
+        );
+        assert_eq!(told(&logs_blocked, tool, &of_a_host("metrics")), None);
+
+        let some_incidents = in_a_team(vec![
+            UserPermission::block("ReadProjectIncident").with_labels(["lbl-1"])
+        ]);
+        assert_eq!(
+            told(&some_incidents, "query_incidents", &Value::Null),
+            Some((
+                "Error: the current user does not have permission to use query_incidents. Answer with the data you already have, and tell the user why: they hold a permission it needs, but a team they belong to blocks Read Incident on some labels, and a block on any permission this tool accepts refuses it everywhere.".to_string(),
+                ToolRefusal::TeamBlock
+            ))
+        );
+        assert_eq!(told(&some_incidents, "query_alerts", &Value::Null), None);
+
+        // The one of every operational resource is named when it is what a team blocks.
+        let no_resources = in_a_team(vec![UserPermission::block(READS_EVERY_RESOURCE)]);
+        let words = told(&no_resources, "query_monitors", &Value::Null).map(|(words, _)| words);
+        assert!(
+            words
+                .as_deref()
+                .is_some_and(|words| words.contains(" blocks Read All Operational Resources, and ")),
+            "{words:?}"
+        );
+    }
+
+    #[test]
+    fn a_server_admin_and_oneuptimes_own_run_are_refused_nothing() {
+        let admin = InteractionProps {
+            is_master_admin: true,
+            ..InteractionProps::default()
+        };
+        for props in [admin, InteractionProps::root()] {
+            assert!(kept_tools(&props, PROJECT_ID).is_empty());
+            for tool in offered_tool_names(true) {
+                assert_eq!(told(&props, &tool, &json!({ "signal": "logs" })), None);
+            }
+        }
+    }
+
+    #[test]
+    fn label_scoped_readers_use_their_tools_and_blocks_keep_them() {
+        // A label-scoped Monitor reader uses both `who_is_told` and `query_monitors` (executed
         // through PgService so only labeled monitors are returned), while `reads_all_of_tool`
         // remains false!
-        let mut monitor_reader = member_with(&[]);
-        if let Some(access) = monitor_reader
-            .user_tenant_access_permission
-            .get_mut(PROJECT)
-        {
-            access
-                .permissions
-                .push(UserPermission::allow("ReadProjectMonitor").with_labels(["lbl-1"]));
-        }
-        let offered = offered_tool_names(&monitor_reader, false);
-        assert!(offered.iter().any(|name| name == "who_is_told"));
-        assert!(offered.iter().any(|name| name == "query_monitors"));
-        assert!(!offered.iter().any(|name| name == "get_setup_health"));
+        let monitor_reader = with_rows(
+            member_with(&[]),
+            vec![UserPermission::allow("ReadProjectMonitor").with_labels(["lbl-1"])],
+        );
+        assert!(may_use(&monitor_reader, "who_is_told"));
+        assert!(may_use(&monitor_reader, "query_monitors"));
+        assert!(!may_use(&monitor_reader, "get_setup_health"));
         assert!(!reads_all_of_tool(&monitor_reader, "query_monitors"));
 
-        // Blocking ReadProjectMonitor removes both who_is_told and query_monitors.
-        let mut blocked_monitor = member_with(&["ProjectMember"]);
-        if let Some(access) = blocked_monitor
-            .user_tenant_access_permission
-            .get_mut(PROJECT)
-        {
-            access
-                .permissions
-                .push(UserPermission::block("ReadProjectMonitor"));
-        }
-        let offered = offered_tool_names(&blocked_monitor, false);
-        assert!(!offered.iter().any(|name| name == "who_is_told"));
-        assert!(!offered.iter().any(|name| name == "query_monitors"));
-        assert!(offered.iter().any(|name| name == "get_setup_health"));
+        // Blocking ReadProjectMonitor keeps both who_is_told and query_monitors.
+        let blocked_monitor = with_rows(
+            member_with(&["ProjectMember"]),
+            vec![UserPermission::block("ReadProjectMonitor")],
+        );
+        assert!(!may_use(&blocked_monitor, "who_is_told"));
+        assert!(!may_use(&blocked_monitor, "query_monitors"));
+        assert!(may_use(&blocked_monitor, "get_setup_health"));
 
-        // A CodeRepository reader gets search_code, read_code_file, and find_code_for_exception.
+        // A CodeRepository reader uses search_code, read_code_file, and find_code_for_exception.
         let code_reader = member_with(&["ReadCodeRepository"]);
-        let offered = offered_tool_names(&code_reader, false);
         for tool in ["search_code", "read_code_file", "find_code_for_exception"] {
-            assert!(offered.iter().any(|name| name == tool), "{tool}");
+            assert!(may_use(&code_reader, tool), "{tool}");
         }
 
-        // An exception-only reader gets find_code_for_exception but not search_code / read_code_file.
+        // An exception-only reader uses find_code_for_exception but not search_code / read_code_file.
         let exception_reader = member_with(&["ReadTelemetryException"]);
-        let offered = offered_tool_names(&exception_reader, false);
-        assert!(offered.iter().any(|name| name == "find_code_for_exception"));
-        assert!(!offered.iter().any(|name| name == "search_code"));
-        assert!(!offered.iter().any(|name| name == "read_code_file"));
+        assert!(may_use(&exception_reader, "find_code_for_exception"));
+        assert!(!may_use(&exception_reader, "search_code"));
+        assert!(!may_use(&exception_reader, "read_code_file"));
     }
 
     #[test]
