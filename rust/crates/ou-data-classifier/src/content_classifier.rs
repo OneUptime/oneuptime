@@ -48,6 +48,7 @@ use crate::text_readers::{
 use crate::text_scanner::{find_in, Scanner, TextScanOptions, MAX_SCANNED_TEXT_LENGTH};
 use crate::unplaced_fields::UnplacedField;
 use crate::zip_reader::{ZipError, ZipReader};
+use ou_config::limits::MAX_GZIP_STREAMS;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -539,14 +540,14 @@ enum InflateRefusal {
 
 /// Gzip data inflated to at most `max_output` bytes, as Node's `zlib.gunzipSync` inflates it with
 /// `finishFlush: Z_SYNC_FLUSH`: a stream cut short - the first bytes of a large object - gives
-/// what it holds so far, and members follow one another. What follows a member is read as another
-/// unless it starts with a zero byte, padding that ends the data: anything else that is no member
-/// makes it no gzip, as Node's zlib reads it.
+/// what it holds so far, and members follow one another, as many as are read anywhere. What
+/// follows a member is read as another unless it starts with a zero byte, padding that ends the
+/// data: anything else that is no member makes it no gzip, as Node's zlib reads it.
 fn gunzip(bytes: &[u8], max_output: usize) -> Result<Vec<u8>, InflateRefusal> {
     let mut output = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     let mut rest = bytes;
-    loop {
+    for _ in 0..MAX_GZIP_STREAMS {
         // zlib refuses a header by its first bytes, however few of them there are: a member cut
         // short is what it held so far, but bytes no member starts with are no gzip.
         if !may_start_member(rest) {
@@ -575,6 +576,7 @@ fn gunzip(bytes: &[u8], max_output: usize) -> Result<Vec<u8>, InflateRefusal> {
             return Ok(output);
         }
     }
+    Err(InflateRefusal::TooLarge)
 }
 
 /// Whether bytes start a gzip member as far as zlib reads them: its magic number once there are
@@ -1130,6 +1132,13 @@ mod tests {
             assert_eq!(gunzip(&two, 100).is_err(), refused, "{tail:?}");
         }
         assert_eq!(gunzip(&one, 10), Err(InflateRefusal::TooLarge));
+        // As many members as in a request or in telemetry.
+        let member = gzipped(b"a");
+        let most = gunzip(&member.repeat(MAX_GZIP_STREAMS), MAX_GZIP_STREAMS);
+        assert_eq!(most.map(|read| read.len()), Ok(MAX_GZIP_STREAMS));
+        let more = member.repeat(MAX_GZIP_STREAMS + 1);
+        let refused = gunzip(&more, MAX_DECOMPRESSED_BYTES);
+        assert_eq!(refused, Err(InflateRefusal::TooLarge));
     }
 
     #[test]
