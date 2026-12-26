@@ -41,9 +41,9 @@ use crate::investigation_recording::{
 };
 use crate::investigation_report::{build_branded_report, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
-use crate::pipelines::InvestigationTldr;
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
+use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
 use crate::root_cause_post::post_root_cause;
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
@@ -760,10 +760,7 @@ pub async fn run_agentic_investigation(
         )
         .with_recorder(recorder.clone()),
     );
-    let system = match &ai_context {
-        Some(ai_context) => ai_context.with_prompt(&briefing.system),
-        None => briefing.system,
-    };
+    let system = with_ai_context(ai_context.as_ref(), briefing.system);
     let run_lane = AIRunLane::of_subject(subject_kind);
     let run_limits = services
         .run_limits
@@ -1087,9 +1084,10 @@ async fn finalize_and_post_investigation_report(
             }
         }
     }
-    // What the card shows above the report, stored before the report is posted.
+    // What the card shows above the report, stored before the report is posted. Where the model
+    // gave none, the report's own summary.
     let summary = tldr
-        .or_else(|| InvestigationTldr::summarize(report).map(|tldr| tldr.summary))
+        .or_else(|| report_summary(report))
         .filter(|_| subject.is_some());
     if let Some(summary) = &summary {
         let stored = sqlx::query(
@@ -1581,36 +1579,6 @@ async fn finalize_code_fix_recommendation(
         }
     }
     false
-}
-
-/// Extracts up to `max_items` ruled-out causes from a markdown investigation report.
-pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_section = false;
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        // A heading, or a section's title in bold as the persona asks for it.
-        if trimmed.starts_with('#') || trimmed.starts_with("**") {
-            in_section = lower.contains("ruled out") || lower.contains("ruled-out");
-            continue;
-        }
-        if in_section {
-            if let Some(item) = trimmed
-                .strip_prefix("- ")
-                .or_else(|| trimmed.strip_prefix("* "))
-            {
-                let clean = item.trim();
-                if !clean.is_empty() {
-                    out.push(clean.to_string());
-                    if out.len() >= max_items {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 // ============================================================================

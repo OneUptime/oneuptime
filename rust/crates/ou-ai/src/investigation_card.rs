@@ -36,7 +36,6 @@ use crate::api::{NOT_AUTHORIZED_FOR_PROJECT_MESSAGE, PROJECT_ID_REQUIRED_MESSAGE
 use crate::ask_ai::store::ThreadSubject;
 use crate::ask_ai::tools::reads_all_of_tool;
 use crate::auto_remediation::suggestion::Subject as RemediationSubject;
-use crate::insights_api::summary_section;
 use crate::investigation_cluster_access::cluster_access_for_panel;
 use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
@@ -54,6 +53,7 @@ use crate::investigation_start::{
 use crate::pipelines::{authenticate_user, AiState};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::report_text::summary_section;
 use crate::toolbox::ProjectScopedToolExecutor;
 use crate::AiError;
 
