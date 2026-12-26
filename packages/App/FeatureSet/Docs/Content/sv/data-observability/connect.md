@@ -161,19 +161,19 @@ Var femte minut ger Web API varje tabells definition, dess rader och dess nyaste
 Kontroller körs som SQL med enbart läsbehörighet mot miljöns TDS-endpoint, på port 1433 eller 5558, inloggade som samma app. Den är påslagen om inte en administratör har stängt av den. Där åtkomstkontroll på användarnivå är påslagen för den behöver appens roll behörigheten **Allow user to access TDS endpoint**. Dess SQL har inga reguljära uttryck, inget `WITH` och inget stickprov, så en kontroll där läser varje rad.
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## TLS till PostgreSQL, Redshift och MySQL
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+Anslutningssträngen säger om OneUptime använder TLS och vad som kontrolleras. Överallt där en PostgreSQL- eller Redshift-sträng begär TLS kontrollerar OneUptime certifikatet och den värd det anger, så `sslmode=require` är lika strängt som `sslmode=verify-full`, till skillnad från i `psql`.
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL och Redshift | MySQL och MariaDB | Vad det gör |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`, `sslmode=verify-ca` eller `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Ansluter över TLS, och bara till en databas vars certifikat är betrott och anger värden i anslutningssträngen. |
+| | `ssl-mode=VERIFY_CA` med `ssl-ca` | Ansluter över TLS, och bara till en databas vars certifikat är signerat av utfärdaren i `ssl-ca`, vilken värd det än anger. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Ansluter över TLS och godtar vilket certifikat som helst. Någon mellan OneUptime och databasen skulle kunna läsa lösenordet och datan, så använd det bara i ett nätverk du litar på. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Ansluter utan TLS. |
+| Inget av dessa | Inget av dessa | Använder TLS där databasen erbjuder det, med vilket certifikat som helst, och ansluter annars utan TLS. |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+Ett certifikat är betrott när en offentlig certifikatutfärdare har signerat det. För ett som din egen utfärdare har signerat ansluter du via en sond och anger filen med utfärdarens certifikat, med dess sökväg på sonden: lägg till `sslrootcert=/path/to/ca.pem` i en PostgreSQL- eller Redshift-sträng, eller `ssl-ca=/path/to/ca.pem` i en MySQL-sträng. Om du driver OneUptime själv kan du i stället [lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) för alla anslutningar på en gång.
 
 ## Vad som läses, och hur ofta
 
