@@ -194,6 +194,7 @@ impl BaseModelStore for BrokenStore {
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
+        _: usize,
     ) -> Result<usize, WorkflowError> {
         Err(broken())
     }
@@ -1902,11 +1903,11 @@ async fn the_store_updates_a_project_s_records_but_not_their_id_or_project(
     let name_a = object(json!({ "name": "a" }));
     let data = object(json!({ "description": "new", "_id": uid(9), "projectId": OTHER_PROJECT }));
     let updated = store
-        .update_many("Label", &principal(PROJECT), &name_a, &data, 1)
+        .update_many("Label", &principal(PROJECT), &name_a, &data, 0, 1)
         .await?;
     assert_eq!(updated, 1);
     let updated = store
-        .update_many("Label", &principal(PROJECT), &name_a, &data, 10)
+        .update_many("Label", &principal(PROJECT), &name_a, &data, 0, 10)
         .await?;
     assert_eq!(updated, 2);
     let mut first = label(1, "a");
