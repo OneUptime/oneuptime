@@ -6,12 +6,9 @@
 //! with what brought the page to them, and the targets that reach nobody, with why.
 
 use super::targets::{NotPaged, ReachedThrough};
-use crate::schedule_math::{
-    schedule_on_call_hours, LayerInput, ScheduleResolution, UserOverrideRecord,
-    ON_CALL_HOURS_SETTLE_SECONDS,
-};
+use crate::schedule_math::{off_hours_until, LayerInput, ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainError, IncidentsDomainState};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -19,9 +16,6 @@ use uuid::Uuid;
 
 /// How many rows of a kind are read for a project (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
-
-/// How far ahead a schedule's on-call hours are looked for (`ON_CALL_HOURS_LOOKAHEAD_DAYS`).
-const ON_CALL_HOURS_LOOKAHEAD_DAYS: i64 = 62;
 
 /// Somebody a level pages, and why them (`PolicyLevelTarget`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,41 +251,6 @@ fn pick_away_override(overrides: &[OverrideRow], policy: &str) -> Option<AwayOve
             .filter(|id| !id.is_empty()),
         ends_at: winner.record.ends_at,
     })
-}
-
-/// When the hours of a schedule nobody is on call in begin, while it is in its off hours at `at`
-/// (`ScheduleOnCallHours.getOffHoursAt`): it covers only its layers' active hours, and they
-/// begin later - within the days paging looks ahead. The first seconds of the hours count as
-/// off hours until they settle. `None` while it is not in its off hours.
-pub fn off_hours_until(
-    covers_only_active_hours: bool,
-    layers: &[LayerInput],
-    at: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    if !covers_only_active_hours || layers.is_empty() {
-        return None;
-    }
-    let from = at - Duration::seconds(60);
-    let until = at
-        .checked_add_signed(Duration::days(ON_CALL_HOURS_LOOKAHEAD_DAYS))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC);
-    let windows = schedule_on_call_hours(layers, from, until);
-    let millis = |moment: DateTime<Utc>| moment.timestamp_millis();
-    if let Some((start, end)) = windows
-        .iter()
-        .find(|(start, end)| *start <= at && at < *end)
-    {
-        let settled_at = *start + Duration::seconds(ON_CALL_HOURS_SETTLE_SECONDS);
-        // Hours that began seconds ago: nobody may be on call yet.
-        let is_settling = millis(*start) > millis(from) && at < settled_at && settled_at < *end;
-        return is_settling.then_some(settled_at);
-    }
-    // The next start after `at` (`getNextStart`).
-    windows
-        .iter()
-        .map(|(start, _)| *start)
-        .filter(|start| millis(*start) > millis(at))
-        .min()
 }
 
 /// A schedule's layers as a level reads them (`getScheduleLayerProps`): the people in them who
@@ -816,10 +775,7 @@ impl<'a> LevelReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule_math::{
-        DailyRestriction, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
-        RotationUnit, WallClockTime,
-    };
+    use chrono::Duration;
 
     fn rule(id: &str, order: Option<i64>) -> EscalationRuleRow {
         EscalationRuleRow {
@@ -941,51 +897,6 @@ mod tests {
                 cover_user_id: None,
                 ends_at: now() + Duration::hours(5),
             })
-        );
-    }
-
-    fn office_hours_layer(start: DateTime<Utc>) -> LayerInput {
-        LayerInput {
-            layer_id: "l".to_string(),
-            priority: 1,
-            users: vec!["ana".to_string()],
-            config: LayerConfig {
-                start_date_time_of_layer: start,
-                hand_off_time: start,
-                rotation: RotationInterval::new(RotationUnit::Day, 1),
-                restriction_times: RestrictionTimes {
-                    restriction_type: RestrictionType::Daily,
-                    day_restriction_times: Some(DailyRestriction {
-                        start_time: WallClockTime::new(8, 0, 0),
-                        end_time: WallClockTime::new(16, 0, 0),
-                    }),
-                    weekly_restriction_times: Vec::new(),
-                },
-                timezone: Some("UTC".to_string()),
-            },
-            holidays: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn a_schedule_is_in_its_off_hours_until_the_active_hours_it_covers_only_begin() {
-        let monday = DateTime::parse_from_rfc3339("2026-12-14T00:00:00Z")
-            .map(|at| at.with_timezone(&Utc))
-            .unwrap_or_default();
-        let layers = [office_hours_layer(monday - Duration::days(7))];
-        let evening = monday + Duration::hours(20);
-        let noon = monday + Duration::hours(12);
-        let next_opening = monday + Duration::hours(32);
-        assert_eq!(off_hours_until(true, &layers, evening), Some(next_opening));
-        assert_eq!(off_hours_until(true, &layers, noon), None);
-        // Around the clock, and with no layers, there are no off hours.
-        assert_eq!(off_hours_until(false, &layers, evening), None);
-        assert_eq!(off_hours_until(true, &[], evening), None);
-        // The first seconds of the hours are off hours still, until they settle.
-        let opening = monday + Duration::hours(8);
-        assert_eq!(
-            off_hours_until(true, &layers, opening + Duration::seconds(2)),
-            Some(opening + Duration::seconds(ON_CALL_HOURS_SETTLE_SECONDS))
         );
     }
 }

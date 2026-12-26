@@ -26,7 +26,7 @@
 
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::policy_runs::chat_people::PolicyChannels;
-use crate::policy_runs::handoff_posts::{self, Handoff};
+use crate::policy_runs::handoff_posts::{self, gap_after_off_hours, Handoff};
 use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -110,6 +110,8 @@ impl HandoffPolicy {
             schedule_timezone: self.schedule_timezone.clone(),
             previous_user_id: previous.current_user_id,
             previous_next_user_id: previous.next_user_id,
+            was_covered_after_off_hours: previous.off_hours_until.is_some()
+                && gap_after_off_hours(previous.off_hours_until, previous.next_start_at).is_none(),
             current_user_id: new.current_user_id,
             handoff_at: new.handoff_at,
             next_user_id: new.next_user_id,
