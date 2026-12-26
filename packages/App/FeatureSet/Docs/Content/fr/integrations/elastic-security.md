@@ -182,7 +182,10 @@ Les privilèges de la clé, pour le flux de données par défaut :
 ```
 
 - Les documents partent par lots de 500 au plus, chacun avec l'id propre de son événement, si bien qu'un événement envoyé deux fois est stocké une seule fois.
-- Un document qu'Elasticsearch ne peut pas mapper est laissé de côté et nommé dans **Voir l'erreur**, et un document qu'il ne peut pas accepter pour l'instant (`429`) est renvoyé.
+- Un document qu'Elasticsearch ne peut pas accepter pour l'instant (`429`) est réessayé.
+- Un document qu'Elasticsearch ne peut pas mapper est nommé dans **Voir l'erreur**, et le **Statut** indique **Certains événements non envoyés**. OneUptime le renvoie au bout de cinq minutes, puis moins souvent, pendant 7 jours au plus ; jusqu'à 200 événements attendent à la fois.
+- Quand Elasticsearch ne répond pas, ou refuse les paramètres ou tous les événements, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Elasticsearch. Au bout d'une heure, vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent un e-mail.
+- Ce qui est arrivé il y a plus d'un jour et n'a pas encore pu être envoyé ne l'est plus. **Voir l'erreur** indique combien d'événements c'était et quand ils sont arrivés.
 - Les alertes que OneUptime a importées d'Elastic Security ne lui sont jamais renvoyées.
 
 ## Dépannage

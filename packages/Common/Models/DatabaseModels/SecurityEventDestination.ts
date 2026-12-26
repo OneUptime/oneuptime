@@ -261,7 +261,7 @@ export default class SecurityEventDestination extends BaseModel {
     required: false,
     title: "Last Send Result",
     description:
-      "What the last attempt sent: events delivered, events the SIEM refused, and the window they came from.",
+      "What the last attempt sent, and the window it came from: events delivered, and events the SIEM refused, which OneUptime sends again.",
   })
   public lastSendResult?: JSONObject = undefined;
 
@@ -277,7 +277,7 @@ export default class SecurityEventDestination extends BaseModel {
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
     description:
-      "Why the last attempt failed, with credentials redacted, if it did. Cleared by the next attempt that succeeds.",
+      "Why the last attempt failed, and which events the SIEM did not get, with credentials redacted. Empty when it got every event.",
   })
   public lastError?: string = undefined;
 

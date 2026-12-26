@@ -751,6 +751,7 @@ pub const READ_KINDS: &[RecordKind] = &[
     RecordKind::DockerHost,
     RecordKind::CloudConnection,
     RecordKind::SecurityEventConnection,
+    RecordKind::SecurityEventDestination,
     RecordKind::DataBiConnection,
 ];
 

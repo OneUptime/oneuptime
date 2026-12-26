@@ -955,6 +955,13 @@ fn owner_workspace_telemetry_ingestion_key_fleet_and_resource_watch_findings() {
                 last_error: Some("401".to_string()),
             },
             ConnectionFact {
+                id: "sd-1".to_string(),
+                name: "Splunk".to_string(),
+                kind: RecordKind::SecurityEventDestination,
+                is_enabled: true,
+                last_error: Some("Splunk refused 1 event".to_string()),
+            },
+            ConnectionFact {
                 id: "dc-1".to_string(),
                 name: "Snowflake".to_string(),
                 kind: RecordKind::DataBiConnection,
@@ -992,6 +999,15 @@ fn owner_workspace_telemetry_ingestion_key_fleet_and_resource_watch_findings() {
     assert!(ff
         .iter()
         .any(|x| x.check == Check::SecurityEventConnectionFailed));
+    let destinations: Vec<&str> = ff
+        .iter()
+        .filter(|x| x.check == Check::SecurityEventDestinationFailed)
+        .map(|x| x.sentence.as_str())
+        .collect();
+    assert_eq!(
+        destinations,
+        ["SIEM destination Splunk does not get every security event."]
+    );
     assert!(ff.iter().any(|x| x.check == Check::DataConnectionFailed));
 
     // Wildcard watch coverage check

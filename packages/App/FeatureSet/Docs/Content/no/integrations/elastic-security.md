@@ -182,7 +182,10 @@ Nøkkelens rettigheter, for standard datastrøm:
 ```
 
 - Dokumenter sendes i bunter på opptil 500, hvert med sin hendelses egen id, så en hendelse som sendes to ganger, lagres én gang.
-- Et dokument Elasticsearch ikke kan mappe, utelates og nevnes i **Vis feil**, og et den ikke kan ta imot akkurat nå (`429`), sendes på nytt.
+- Et dokument Elasticsearch ikke kan ta imot akkurat nå (`429`), prøves på nytt.
+- Et dokument Elasticsearch ikke kan mappe, nevnes i **Vis feil**, og **Status** viser **Noen hendelser ikke sendt**. OneUptime sender det på nytt etter fem minutter, deretter sjeldnere, i opptil 7 dager; opptil 200 hendelser venter om gangen.
+- Når Elasticsearch ikke svarer, eller avviser innstillingene eller alle hendelser, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Elasticsearch svarte. Etter en time får Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, en e-post.
+- Det som kom inn for mer enn et døgn siden og ennå ikke kunne sendes, sendes ikke lenger. **Vis feil** sier hvor mange hendelser det var, og når de kom inn.
 - Varsler OneUptime har importert fra Elastic Security, sendes aldri tilbake dit.
 
 ## Feilsøking

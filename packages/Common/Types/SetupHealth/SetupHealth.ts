@@ -164,6 +164,8 @@ export enum SetupHealthCheck {
   DockerHostDisconnected = "docker_host_disconnected",
   CloudConnectionFailed = "cloud_connection_failed",
   SecurityEventConnectionFailed = "security_event_connection_failed",
+  // A SIEM that security events are sent to does not get them all (#18737).
+  SecurityEventDestinationFailed = "security_event_destination_failed",
   DataConnectionFailed = "data_connection_failed",
   AgentOutdated = "agent_outdated",
   /*
@@ -210,6 +212,7 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.DockerHostDisconnected,
   SetupHealthCheck.CloudConnectionFailed,
   SetupHealthCheck.SecurityEventConnectionFailed,
+  SetupHealthCheck.SecurityEventDestinationFailed,
   SetupHealthCheck.DataConnectionFailed,
   SetupHealthCheck.StatusPageShowsNoMonitor,
   SetupHealthCheck.StatusPageDomainNotVerified,
@@ -271,6 +274,7 @@ export enum SetupHealthRecordKind {
   DockerHost = "DockerHost",
   CloudConnection = "CloudConnection",
   SecurityEventConnection = "SecurityEventConnection",
+  SecurityEventDestination = "SecurityEventDestination",
   DataBiConnection = "DataBiConnection",
 }
 
@@ -556,6 +560,7 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   dockerHostDisconnected: string;
   cloudConnectionFailed: string;
   securityEventConnectionFailed: string;
+  securityEventDestinationFailed: string;
   dataConnectionFailed: string;
   agentOutdated: string;
   hostNotWatched: string;
@@ -812,6 +817,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   securityEventConnectionFailed: translationKey(
     "Security connection {{connection}} failed its last sync.",
   ),
+  securityEventDestinationFailed: translationKey(
+    "SIEM destination {{connection}} does not get every security event.",
+  ),
   dataConnectionFailed: translationKey(
     "Data connection {{connection}} failed its last sync.",
   ),
@@ -982,6 +990,7 @@ export interface SetupHealthMonitorWatch {
 export type SetupHealthConnectionRecordKind =
   | SetupHealthRecordKind.CloudConnection
   | SetupHealthRecordKind.SecurityEventConnection
+  | SetupHealthRecordKind.SecurityEventDestination
   | SetupHealthRecordKind.DataBiConnection;
 
 export interface SetupHealthConnectionFact {
@@ -3309,6 +3318,19 @@ export function getFleetFindings(
           values: { connection: connection.name },
         }),
       );
+    } else if (
+      connection.kind === SetupHealthRecordKind.SecurityEventDestination
+    ) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.SecurityEventDestinationFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.SecurityEventConnections,
+          words: SETUP_HEALTH_WORDS.securityEventDestinationFailed,
+          values: { connection: connection.name },
+        }),
+      );
     } else if (connection.kind === SetupHealthRecordKind.DataBiConnection) {
       findings.push(
         makeSetupHealthFinding({
@@ -3775,6 +3797,7 @@ export interface SetupHealthReadable {
   dockerHostIds?: ReadonlySet<string> | undefined;
   cloudConnectionIds?: ReadonlySet<string> | undefined;
   securityEventConnectionIds?: ReadonlySet<string> | undefined;
+  securityEventDestinationIds?: ReadonlySet<string> | undefined;
   dataBiConnectionIds?: ReadonlySet<string> | undefined;
 }
 
@@ -3834,6 +3857,8 @@ function isRecordReadable(
       return Boolean(readable.cloudConnectionIds?.has(record.id));
     case SetupHealthRecordKind.SecurityEventConnection:
       return Boolean(readable.securityEventConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.SecurityEventDestination:
+      return Boolean(readable.securityEventDestinationIds?.has(record.id));
     case SetupHealthRecordKind.DataBiConnection:
       return Boolean(readable.dataBiConnectionIds?.has(record.id));
   }

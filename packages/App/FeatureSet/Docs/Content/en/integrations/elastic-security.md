@@ -182,7 +182,10 @@ The key's privileges, for the default data stream:
 ```
 
 - Documents go in batches of up to 500, each with its event's own id, so an event sent twice is stored once.
-- A document Elasticsearch cannot map is left out and named in **View Error**, and one it cannot take for now (`429`) is sent again.
+- A document Elasticsearch cannot take for now (`429`) is tried again.
+- A document Elasticsearch cannot map is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Elasticsearch does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Elasticsearch answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
 - Alerts OneUptime imported from Elastic Security are never sent back to it.
 
 ## Troubleshooting

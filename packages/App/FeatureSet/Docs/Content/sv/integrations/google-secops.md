@@ -260,7 +260,9 @@ Behåll **Endast upptäckter** under **Vad som ska skickas**, alltså det dina r
 
 - Ett mål skickar de händelser som kommer in från det ögonblick det sparas, aldrig projektets historik, och skickar nya varje minut.
 - Larm som OneUptime har importerat från Google SecOps skickas aldrig tillbaka dit.
-- När Google SecOps inte svarar eller avvisar en batch behåller målet sin plats och försöker igen vid nästa körning. Dess **Status** visar då **Misslyckas**, och **Visa fel** visar vad Google SecOps svarade.
+- En händelse som Google SecOps avvisar nämns i **Visa fel**, och **Status** visar **Vissa händelser inte skickade**. OneUptime skickar den igen efter fem minuter, sedan mer sällan, i upp till 7 dagar; upp till 200 händelser väntar åt gången.
+- När Google SecOps inte svarar, eller avvisar inställningarna eller alla händelser, behåller målet sin plats och försöker igen vid nästa körning. Dess **Status** visar då **Misslyckas**, och **Visa fel** visar vad Google SecOps svarade. Efter en timme får dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, ett e-postmeddelande.
+- Det som kom in för mer än ett dygn sedan och ännu inte har kunnat skickas skickas inte längre. **Visa fel** säger hur många händelser det var och när de kom in.
 
 ## Felsökning
 
