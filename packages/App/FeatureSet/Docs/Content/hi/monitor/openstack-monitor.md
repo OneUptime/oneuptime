@@ -308,7 +308,10 @@ exporter किसी मशीन को उस पते से नाम द�
 | कोई राउटर | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | कोई नेटवर्क | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | कोई प्रोजेक्ट | `openstack limits show --absolute --project <project>` |
-| कोई बेयर मेटल नोड | `openstack baremetal node show <node>`, काम पूरा होने पर `openstack baremetal node maintenance unset <node>` |
+| कोई Kubernetes क्लस्टर | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| कोई बेयर मेटल नोड | `openstack baremetal node show <node>` |
+
+जब किसी नोड पर काम पूरा हो जाए, तो `openstack baremetal node maintenance unset <node>` उसे रखरखाव से बाहर निकालता है। यह नोड को बदलता है, इसलिए कोई घटना इसे नहीं सुझाती।
 
 ## इकट्ठा किए गए मेट्रिक्स
 

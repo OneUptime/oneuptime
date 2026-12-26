@@ -5,6 +5,10 @@
 //! Every command only reads. One is given only when all it names is known. What it names comes
 //! from outside, so it is quoted: a name such as `web; rm -rf /` stays one argument.
 
+mod openstack;
+
+pub use openstack::short_host_name;
+
 use ou_config::js;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_markdown::series_labels::find_label_value;
@@ -51,12 +55,18 @@ const XCP_NG_KINDS: [(&str, &str); 9] = [
     ("xcp_ng.vm.", "vm"),
 ];
 
+/// A metric that a check reads, and the attributes its query asks for.
+pub(super) struct MetricRead<'a> {
+    pub(super) metric: &'a str,
+    pub(super) attributes: Option<&'a Map<String, Value>>,
+}
+
 /// The commands for a series of a monitor of `monitor_type` as Markdown, or "" when there are
-/// none. `metrics` are the ones the monitor reads.
+/// none. `reads` is what its check reads.
 pub(super) fn first_commands(
     monitor_type: &str,
     series_labels: &Map<String, Value>,
-    metrics: &[&str],
+    reads: &[MetricRead<'_>],
 ) -> String {
     if series_labels.is_empty() {
         return String::new();
@@ -72,13 +82,13 @@ pub(super) fn first_commands(
         "Docker Swarm" => series.docker_swarm(),
         "Host" | "Server" => series.host(),
         "Proxmox" => series.proxmox(),
-        "OpenStack" => series.openstack(),
+        "OpenStack" => series.openstack(reads),
         "VMware" => series.vmware(),
         "Ceph" => series.ceph(),
         "Storage Array" => series.storage_array(),
-        "XCP-ng" => series.xcp_ng(metrics),
+        "XCP-ng" => series.xcp_ng(reads),
         "Traces" => series.mobile_install(),
-        "Metrics" => series.managed_device(metrics),
+        "Metrics" => series.managed_device(reads),
         // What the others are grouped by is a service, a route or a device: no command that only
         // reads is right for all of them.
         _ => {}
@@ -469,179 +479,6 @@ impl Series<'_> {
         }
     }
 
-    /// The `openstack` CLI asks one region at a time, and the caller's may be another.
-    fn openstack(&mut self) {
-        let cli = match self.argument(&["openstack.region.name"]) {
-            Some(region) => format!("openstack --os-region-name {region}"),
-            None => "openstack".to_string(),
-        };
-        self.openstack_worker(&cli);
-        if let Some(instance) = self.argument(&["uuid"]) {
-            self.add(
-                "The instance's status, host and any fault Nova recorded",
-                format!("{cli} server show {instance}"),
-            );
-            self.add(
-                "What was done to the instance, and which step failed",
-                format!("{cli} server event list {instance} --long"),
-            );
-        }
-        if let Some(router) = self.argument(&["router_id"]) {
-            self.add(
-                "The router's status and its external gateway",
-                format!("{cli} router show {router}"),
-            );
-            self.add(
-                "Which L3 agents hold the router, and which is active",
-                format!("{cli} network agent list --router {router} --long"),
-            );
-        }
-        if let Some(network) = self.argument(&["network_id"]) {
-            self.add(
-                "How many addresses each of the network's subnets has left",
-                format!("{cli} ip availability show {network}"),
-            );
-            self.add(
-                "The floating IPs taken from it, and the spare ones to release",
-                format!("{cli} floating ip list --network {network} --long"),
-            );
-        }
-        // "id" means something else on every series: only a volume's has a volume's type too.
-        let volume = self.argument(&["id"]);
-        if let Some(volume) = volume.filter(|_| self.labels.contains_key("volume_type")) {
-            self.add(
-                "The volume's status, and what it is attached to",
-                format!("{cli} volume show {volume}"),
-            );
-        }
-        if self.label(&["volume_backend_name"]).is_some() {
-            self.add(
-                "How full each storage pool is, and what its backend reports",
-                format!("{cli} volume backend pool list --long"),
-            );
-            self.add(
-                "Whether the cinder-volume behind the pool is up",
-                format!("{cli} volume service list --service cinder-volume --long"),
-            );
-        }
-        if let Some(project) = self.argument(&["tenant_id"]) {
-            self.add(
-                "What the project has used of each quota",
-                format!("{cli} limits show --absolute --project {project}"),
-            );
-            self.add(
-                "The project's quotas",
-                format!("{cli} quota show {project}"),
-            );
-        }
-        // Nova writes its statuses in capitals, Cinder in small letters.
-        if let Some(status) = self.label(&["status"]) {
-            let argument = quoted(&status);
-            if status == status.to_uppercase() {
-                self.add(
-                    "The instances in this status, across every project",
-                    format!("{cli} server list --all-projects --status {argument} --long"),
-                );
-            } else {
-                self.add(
-                    "The volumes in this status, across every project",
-                    format!("{cli} volume list --all-projects --status {argument} --long"),
-                );
-            }
-        }
-        if self.commands.is_empty() {
-            self.openstack_service(&cli);
-        }
-    }
-
-    /// A worker of Nova or Cinder, an agent of Neutron, or a hypervisor, by the host's name.
-    fn openstack_worker(&mut self, cli: &str) {
-        let host = self.argument(&["hostname"]);
-        let Some(worker) = self.label(&["service"]) else {
-            if let Some(host) = host {
-                self.add(
-                    "What the hypervisor has, and what Nova has promised on it",
-                    format!("{cli} hypervisor show {host}"),
-                );
-            }
-            return;
-        };
-        let of_worker = format!(" --service {}", quoted(&worker));
-        let on_host = host
-            .as_ref()
-            .map_or_else(String::new, |host| format!(" --host {host}"));
-        if worker.starts_with("nova-") {
-            self.add(
-                "The worker's state, and why it was disabled if it was",
-                format!("{cli} compute service list{on_host}{of_worker} --long"),
-            );
-            if let Some(host) = host.filter(|_| worker == "nova-compute") {
-                self.add(
-                    "The instances Nova has on this host",
-                    format!("{cli} server list --all-projects --host {host}"),
-                );
-                self.add(
-                    "This host's hypervisor, and whether Nova can reach it",
-                    format!("{cli} hypervisor list --matching {host} --long"),
-                );
-            }
-        } else if worker.starts_with("cinder-") {
-            self.add(
-                "The service's state, and why it was disabled if it was",
-                format!("{cli} volume service list{on_host}{of_worker} --long"),
-            );
-            self.add(
-                "How full the storage pools behind it are",
-                format!("{cli} volume backend pool list --long"),
-            );
-        } else {
-            self.add(
-                "The agents on this host, and which of them are alive",
-                format!("{cli} network agent list{on_host} --long"),
-            );
-        }
-    }
-
-    /// What a whole API, or a count of a region, is about.
-    fn openstack_service(&mut self, cli: &str) {
-        let service = self.label(&["openstack_service"]).unwrap_or_default();
-        let commands: &[(&'static str, &str)] = match service.as_str() {
-            "identity" => &[(
-                "Whether Keystone gives this credential a token",
-                "token issue",
-            )],
-            "compute" => &[(
-                "Whether Nova's API answers, and the state of its workers",
-                "compute service list --long",
-            )],
-            "network" => &[
-                (
-                    "Whether Neutron's API answers, and which agents are alive",
-                    "network agent list --long",
-                ),
-                ("Each router's status", "router list --long"),
-                (
-                    "Each floating IP's status, and what it is attached to",
-                    "floating ip list --long",
-                ),
-            ],
-            "volume" => &[(
-                "Whether Cinder's API answers, and the state of its services",
-                "volume service list --long",
-            )],
-            "image" => &[("Whether Glance's API answers", "image list --limit 1")],
-            // The CLI has no commands of its own for Placement.
-            "placement" => &[(
-                "Where this region publishes its APIs",
-                "endpoint list --service placement",
-            )],
-            _ => &[("Where this region publishes its APIs", "endpoint list")],
-        };
-        for &(answers, command) in commands {
-            self.add(answers, format!("{cli} {command}"));
-        }
-    }
-
     /// govc, which has the vCenter's address and its credentials from the caller's environment.
     fn vmware(&mut self) {
         let datacenter = self.argument(&["vcenter.datacenter.name"]);
@@ -761,12 +598,12 @@ impl Series<'_> {
 
     /// `xe`, on the master of the pool. A series names its object's id; what kind of object it is
     /// says a label of its own, or the name of the metric that the monitor reads.
-    fn xcp_ng(&mut self, metrics: &[&str]) {
+    fn xcp_ng(&mut self, reads: &[MetricRead<'_>]) {
         let kind = self.label(&["xcp_ng.scope"]).or_else(|| {
-            let mut kinds = metrics.iter().filter_map(|metric| {
+            let mut kinds = reads.iter().filter_map(|read| {
                 let kind = XCP_NG_KINDS
                     .iter()
-                    .find(|(start, _)| metric.starts_with(start))?;
+                    .find(|(start, _)| read.metric.starts_with(start))?;
                 Some(kind.1.to_string())
             });
             kinds.next()
@@ -835,11 +672,12 @@ impl Series<'_> {
 
     /// A device that a device manager knows: the readings that the monitor reads, or all of them
     /// when it reads none. A series may also be the connection to the device manager itself.
-    fn managed_device(&mut self, metrics: &[&str]) {
+    fn managed_device(&mut self, reads: &[MetricRead<'_>]) {
         const DEVICE: &str = "oneuptime.managed_device.name";
         const CONNECTION: &str = "oneuptime.managed_device.connection.name";
         if let Some(device) = self.label(&[DEVICE]) {
-            let is_read = |reading: &(&str, &str)| metrics.contains(&reading.0);
+            let is_read =
+                |reading: &(&str, &str)| reads.iter().any(|read| read.metric == reading.0);
             let reads_one = DEVICE_READINGS.iter().any(is_read);
             for reading in DEVICE_READINGS {
                 if is_read(&reading) || !reads_one {

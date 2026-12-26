@@ -135,6 +135,18 @@ pub fn read_label(labels: Option<&Map<String, Value>>, key: &str) -> Option<Stri
         .map(str::to_string)
 }
 
+/// The services whose workers the inventory has rows of.
+const WORKER_FAMILIES: [&str; 8] = [
+    "compute",
+    "network",
+    "volume",
+    "orchestration",
+    "container-infra",
+    "baremetal",
+    "sharev2",
+    "dns",
+];
+
 /// `getOpenStackPartOfSeries`: the parts one series may be about, most likely first. A series names
 /// its part by labels, and `id` means an instance on one series and a router on another, so each is
 /// a candidate for a row to confirm. A series that names none of these is about a whole region,
@@ -152,13 +164,7 @@ pub fn part_of_series(
         |kind: &'static str, external_id: String| parts.push(SeriesPart { kind, external_id });
 
     if let (Some(service), Some(host)) = (&service, &host) {
-        for family in [
-            "compute",
-            "network",
-            "volume",
-            "orchestration",
-            "container-infra",
-        ] {
+        for family in WORKER_FAMILIES {
             part("Service", format!("{region}/{family}/{host}/{service}"));
         }
     }
@@ -888,6 +894,38 @@ mod tests {
             ),
             "{md}"
         );
+    }
+
+    /// A worker often shares its machine with a hypervisor: its alert is about the worker.
+    #[test]
+    fn a_worker_of_every_service_comes_before_the_hypervisor_of_its_host() {
+        for (family, worker) in [
+            ("compute", "nova-compute"),
+            ("network", "neutron-l3-agent"),
+            ("volume", "cinder-volume"),
+            ("orchestration", "heat-engine"),
+            ("container-infra", "magnum-conductor"),
+            ("baremetal", "ironic-conductor"),
+            ("sharev2", "manila-share"),
+            ("dns", "designate-worker"),
+        ] {
+            let labels = serde_json::json!({
+                "openstack.region.name": "RegionOne",
+                "hostname": "compute-01",
+                "service": worker,
+            });
+            let parts = part_of_series(labels.as_object(), &[]);
+            let place_of = |kind: &str, id: &str| {
+                let mut parts = parts.iter();
+                parts.position(|part| part.kind == kind && part.external_id == id)
+            };
+            let own = place_of(
+                "Service",
+                &format!("RegionOne/{family}/compute-01/{worker}"),
+            );
+            let host = place_of("Hypervisor", "RegionOne/compute-01");
+            assert!(own.is_some() && own < host, "{family}: {parts:?}");
+        }
     }
 
     #[test]
