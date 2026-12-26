@@ -54,6 +54,7 @@ mod promql_monitors;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod records_in_the_log;
 mod renamed_resources;
 mod resource_parts;
 mod security_events;

@@ -1438,7 +1438,12 @@ fn severity_keys_for(record: Record) -> [&'static str; 2] {
     }
 }
 
+/// Whether the update writes something that the record's metrics say. Those of a private one say
+/// none of its fields.
 fn is_analytics_update_written(record: Record, data: &PgRow) -> bool {
+    if data.contains_key("isPrivate") {
+        return true;
+    }
     match record {
         Record::Incident => {
             data.contains_key("impactStartedAt")

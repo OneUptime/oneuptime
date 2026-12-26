@@ -9,7 +9,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::mutable_metric::{
-    insert_mutable_metric_points, replace_entity_mutable_metrics, MutableMetricPoint,
+    insert_mutable_metric_points, replace_entity_mutable_metrics, take_attributes_off_points,
+    MutableMetricPoint,
 };
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseClient, ClickHouseError};
 use ou_db_pg::PgService;
@@ -17,6 +18,7 @@ use ou_domain_incidents::hooks::{IncidentAnalyticsMilestone, MeasuredRecordKind}
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, to_state_list_row, StateListDefinition, StateListRow,
 };
+use ou_model_hooks::told_to_others::{is_told_in_metrics, leave_what_metrics_tell};
 use ou_telemetry::measurements::{recompute, retention_days, MeasuredRecord};
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use ou_telemetry::resource_attributes::resource_attributes;
@@ -49,6 +51,10 @@ const INCIDENT_REFRESH_METRIC_NAMES: [&str; 6] = [
     INCIDENT_TIME_IN_STATE,
     INCIDENT_POSTMORTEM_TIME,
 ];
+
+/// The metrics a refresh does not work out again: each point says what was then.
+const INCIDENT_ONCE_WRITTEN_METRIC_NAMES: [&str; 2] =
+    [INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_TO_RCA];
 
 /// All 8 built-in `IncidentMetricType` names tombstoned on incident delete.
 const ALL_INCIDENT_METRIC_NAMES: [&str; 8] = [
@@ -268,6 +274,7 @@ impl RecordMetrics {
     ) -> Result<Option<IncidentMetricContext>, sqlx::Error> {
         let row = sqlx::query(
             r#"SELECT i."createdAt", i."declaredAt", i."postmortemPostedAt",
+                      COALESCE(i."isPrivate", FALSE) AS is_private,
                       i."incidentSeverityId", sev."name" AS severity_name, i."customFields",
                       ARRAY(SELECT l."name" FROM "IncidentLabel" j
                             JOIN "Label" l ON l."_id" = j."labelId" AND l."deletedAt" IS NULL
@@ -365,10 +372,16 @@ impl RecordMetrics {
             "ownerTeamNames",
             row.try_get::<Vec<String>, _>("owner_team_names")?,
         );
+        // Whoever may read the project's metrics reads them, also who may not read the incident.
+        let is_private: bool = row.try_get("is_private")?;
+        if is_private {
+            leave_what_metrics_tell(&mut attrs);
+        }
         Ok(Some(IncidentMetricContext {
             created_at: row.try_get("createdAt")?,
             declared_at: row.try_get("declaredAt")?,
             postmortem_posted_at: row.try_get("postmortemPostedAt")?,
+            is_private,
             base_attributes: attrs,
         }))
     }
@@ -568,6 +581,19 @@ impl RecordMetrics {
             retention,
         )
         .await?;
+        // One made private had points before that say its fields.
+        if ctx.is_private {
+            take_attributes_off_points(
+                &self.clickhouse,
+                &pid,
+                "Incident",
+                &incident_id.to_string(),
+                &INCIDENT_ONCE_WRITTEN_METRIC_NAMES.map(str::to_string),
+                is_told_in_metrics,
+                retention,
+            )
+            .await?;
+        }
         self.list_metrics(service, &pid, &catalog).await;
         Ok(())
     }
@@ -580,6 +606,7 @@ impl RecordMetrics {
     ) -> Result<(), MetricsError> {
         let row = sqlx::query(
             r#"SELECT a."createdAt", a."monitorId", m."name" AS monitor_name,
+                      COALESCE(a."isPrivate", FALSE) AS is_private,
                       a."alertSeverityId", sev."name" AS severity_name, a."customFields",
                       ARRAY(SELECT l."name" FROM "AlertLabel" j
                             JOIN "Label" l ON l."_id" = j."labelId" AND l."deletedAt" IS NULL
@@ -632,6 +659,9 @@ impl RecordMetrics {
         }
         if let Some(sname) = row.try_get::<Option<String>, _>("severity_name")? {
             base.insert("alertSeverityName".into(), sname);
+        }
+        if row.try_get("is_private")? {
+            leave_what_metrics_tell(&mut base);
         }
 
         let timelines: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -734,6 +764,7 @@ struct IncidentMetricContext {
     created_at: Option<DateTime<Utc>>,
     declared_at: Option<DateTime<Utc>>,
     postmortem_posted_at: Option<DateTime<Utc>>,
+    is_private: bool,
     base_attributes: BTreeMap<String, String>,
 }
 

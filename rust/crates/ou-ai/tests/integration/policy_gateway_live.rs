@@ -348,6 +348,22 @@ async fn an_open_critical_incident_freezes_a_feature_change_on_its_service() -> 
         .and_then(|reason| reason.details.clone())
         .ok_or("no details")?;
     assert_eq!(details["incidentIds"], json!([outage.to_string()]));
+    // A private one is named by its number: people who may not read it read the reason (#18807).
+    sqlx::query(
+        r#"UPDATE "Incident" SET "isPrivate" = TRUE, "incidentNumber" = 7,
+                                 "incidentNumberWithPrefix" = 'INC-7'
+           WHERE "_id" = $1"#,
+    )
+    .bind(outage)
+    .execute(&h.pool)
+    .await?;
+    let refused = h.gateway.evaluate(on(Some(checkout)), None).await.decision;
+    assert_eq!(
+        refused.summary,
+        "Action blocked during active critical incident freeze (private incident INC-7)."
+    );
+    let told = serde_json::to_string(&refused.reasons)?;
+    assert!(!told.contains("Checkout is down"), "{told}");
     // Another service's change goes ahead; one naming no service is held by it.
     assert!(
         h.gateway
