@@ -20,7 +20,8 @@
 //! 4. never an address a proxy nothing vouches for forwarded: the address may be the client's own
 //!    words;
 //! 5. never an address a signed-in user used in the last 30 days, hashed addresses included; one
-//!    it cannot tell about is left for a person;
+//!    it cannot tell about is left for a person. For failed sign-ins those count who used it
+//!    before they began: the sign-in that ended them is the attack's, and its address is blocked;
 //! 6. the repeat-offender ladder: the policy's first length, longer for an address blocked before;
 //! 7. at most the project's hourly limit of automatic blocks: past it the policy stops, and pages
 //!    the project's security owners, once an hour.
@@ -33,7 +34,7 @@
 //! decided.
 
 use super::markdown::{
-    describe_block_count, describe_signed_in_user_names, limit_markdown,
+    describe_block_count, describe_signed_in_user_names, guessed_markdown, limit_markdown,
     limit_page_description_markdown, spared_markdown, trial_markdown,
 };
 use super::owners;
@@ -45,13 +46,15 @@ use super::policy::{
 };
 use super::repeat_offenders::{next_duration, read_record};
 use super::signed_in::{
-    read_failed_message, SignedInCheck, SignedInReader, SignedInSource, SignedInUser,
+    read_failed_message, AttackedCheck, FailedSignIns, SignedInCheck, SignedInReader,
+    SignedInSource, SignedInUser,
 };
 use crate::security_case_follow_ups::follow_up;
 use crate::security_data_hooks::common::id_of;
 use crate::security_data_hooks::security_block::find_covering_block_row;
 use crate::security_data_hooks::security_block_rules::{
     check_failed_message, checked_value, reach_of, read_indicator, read_value, IndicatorValue,
+    STATE_LIFTED,
 };
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
@@ -61,7 +64,7 @@ use crate::security_protected_addresses::{
 };
 use crate::security_signals::matched_events::{read_matched_events, MatchedEvents};
 use crate::security_threat_intel_lookup::find_active_indicators_by_values;
-use crate::security_trusted_proxies::read_trusted_proxies;
+use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
@@ -83,6 +86,12 @@ use sqlx::{PgConnection, PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// The class of a security event that is a sign-in.
+const AUTHENTICATION: &str = "Authentication";
+
+/// The most earlier actions on an address a decision reads.
+const EARLIER_ACTIONS_LIMIT: i64 = 50;
 
 /// The decision's job (`SECURITY_AUTOMATIC_RESPONSE_DECIDE_JOB`).
 pub const DECIDE_JOB: &str = "SecurityAutomaticResponse:Decide";
@@ -129,6 +138,9 @@ pub struct RecordedDetection {
     pub mitre_techniques: Vec<String>,
     /// The value its source grouped it on.
     pub group_value: Option<String>,
+    /// When the first of the events it was recorded for happened: of this firing, as a detection
+    /// made again keeps the events of its first.
+    pub first_event_at: Option<DateTime<Utc>>,
     /// A setup test's: never acted on.
     pub is_setup_test: bool,
 }
@@ -146,6 +158,8 @@ pub struct DecideJob {
     pub security_detection_id: Uuid,
     /// The address it is about, as blocks are written.
     pub address: String,
+    /// When the first of the events that made it happened.
+    pub first_event_at: Option<DateTime<Utc>>,
 }
 
 impl DecideJob {
@@ -166,6 +180,7 @@ impl DecideJob {
             security_case_id: id("securityCaseId")?,
             security_detection_id: id("securityDetectionId")?,
             address,
+            first_event_at: record.get("firstEventAt").and_then(read_time),
         })
     }
 
@@ -177,8 +192,16 @@ impl DecideJob {
             "securityCaseId": self.security_case_id.to_string(),
             "securityDetectionId": self.security_detection_id.to_string(),
             "address": self.address,
+            "firstEventAt": self
+                .first_event_at
+                .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
         })
     }
+}
+
+fn read_time(value: &Value) -> Option<DateTime<Utc>> {
+    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(time.with_timezone(&Utc))
 }
 
 /// What a decision came to (`SecurityAutomaticResponseDecision`).
@@ -367,6 +390,7 @@ impl ActivePolicies {
                 security_case_id: detection.security_case_id,
                 security_detection_id: detection.security_detection_id,
                 address,
+                first_event_at: detection.first_event_at,
             };
             let mut job = follow_up(DECIDE_JOB, decision.to_json());
             job.idempotency_key = Some(key);
@@ -601,15 +625,23 @@ pub fn first_request_at(
     matched: Option<&MatchedEvents>,
     first_seen_at: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
-    let earliest = matched
-        .map(|matched| matched.events.as_slice())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|event| event.get("time").and_then(Value::as_str))
-        .filter_map(|time| DateTime::parse_from_rfc3339(time).ok())
-        .map(|time| time.with_timezone(&Utc))
-        .min();
-    earliest.or(first_seen_at)
+    first_event_at(matched).or(first_seen_at)
+}
+
+/// When the first of the events a detection kept happened.
+pub fn first_event_at(matched: Option<&MatchedEvents>) -> Option<DateTime<Utc>> {
+    let events = matched?.events.iter();
+    events
+        .filter_map(|event| event.get("time").and_then(read_time))
+        .min()
+}
+
+/// Whether every event a detection kept is a sign-in.
+fn is_about_sign_ins(matched: Option<&MatchedEvents>) -> bool {
+    let class = |event: &Map<String, Value>| {
+        event.get("className").and_then(Value::as_str) == Some(AUTHENTICATION)
+    };
+    matched.is_some_and(|matched| !matched.events.is_empty() && matched.events.iter().all(class))
 }
 
 /// Why a policy left an address for a person: its requests came through a proxy the project
@@ -743,6 +775,15 @@ pub fn describe_signed_in(value: &str, users: &[SignedInUser]) -> String {
         ));
     }
     format!("A signed-in user used {value} in the last 30 days: {}. An address someone signed in uses, such as an office's or a customer's, is never blocked automatically.", parts.join(", and "))
+}
+
+/// Why a policy blocked an address although OneUptime could not tell who uses it.
+fn describe_guessed(value: &str, guessed: &[SignedInUser]) -> String {
+    let names: Vec<String> = guessed.iter().map(|user| user.name.clone()).collect();
+    format!(
+        "A sign-in from {value} worked after failed ones ({}), so the policy blocks it, though OneUptime could not tell whether a signed-in user used it before.",
+        describe_signed_in_user_names(&names)
+    )
 }
 
 /// What protects an address, as a policy's record and the case say it: the record that protects
@@ -936,6 +977,62 @@ async fn is_listed_by_threat_intel(
     listed
         .map(|indicators| !indicators.is_empty())
         .map_err(|error| error.to_string())
+}
+
+/// When a policy acted on an address, the first request it was about, and how long its block was
+/// to last.
+type EarlierAction = (DateTime<Utc>, Option<DateTime<Utc>>, Option<String>);
+
+/// When the project's policies acted on the address in the window, each from the first request it
+/// was about to the end of its block: a password guessed meanwhile is no sign-in of somebody who
+/// works from there. A block that was lifted, by a person or on doubt, was wrong, and is left out.
+async fn earlier_actions(
+    pool: &PgPool,
+    project_id: Uuid,
+    address: &str,
+    (since, until): (DateTime<Utc>, DateTime<Utc>),
+) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>, String> {
+    let left = [
+        Outcome::StoppedAtLimit,
+        Outcome::Failed,
+        Outcome::SparedCannotTell,
+    ];
+    let outcomes: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .copied()
+        .chain(left.iter().map(|outcome| outcome.as_str()))
+        .map(str::to_string)
+        .collect();
+    let rows: Vec<EarlierAction> = sqlx::query_as(
+        r#"SELECT a."createdAt", a."firstRequestAt", a."duration"
+           FROM "SecurityAutomaticResponseAction" a
+           LEFT JOIN "SecurityBlock" b ON b."_id" = a."securityBlockId"
+           WHERE a."projectId" = $1 AND a."value" = $2 AND a."outcome" = ANY($3)
+             AND a."createdAt" >= $4 AND a."createdAt" < $5 AND a."doubtSeenAt" IS NULL
+             AND b."state" IS DISTINCT FROM $6 AND a."deletedAt" IS NULL
+           ORDER BY a."createdAt" DESC
+           LIMIT $7"#,
+    )
+    .bind(project_id)
+    .bind(address)
+    .bind(&outcomes)
+    .bind(since)
+    .bind(until)
+    .bind(STATE_LIFTED)
+    .bind(EARLIER_ACTIONS_LIMIT)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let span = |(created, first, duration): EarlierAction| {
+        // A detection made again and again keeps the time of its first.
+        let hour_before = created - Duration::hours(1);
+        let from = first.map_or(hour_before, |first| first.max(hour_before));
+        let duration = duration.as_deref().and_then(BlockDuration::from_name);
+        let length = duration.unwrap_or(BlockDuration::OneHour).in_ms();
+        let to = length.map_or(until, |ms| created + Duration::milliseconds(ms));
+        (from, to.min(until))
+    };
+    Ok(rows.into_iter().map(span).collect())
 }
 
 /// Whether the policy decided about the address lately, so it is left as it is: a block it made,
@@ -1258,6 +1355,17 @@ impl Deciding<'_> {
         })
     }
 
+    /// Says on the case whose password was guessed from the address, when its block does not wait
+    /// for what OneUptime cannot tell of it.
+    async fn tell_of_guessed(&self, guessed: Option<&[SignedInUser]>) {
+        let Some(guessed) = guessed else {
+            return;
+        };
+        let line = guessed_markdown(&self.address, &self.policy_name, guessed);
+        let project_id = self.job.project_id;
+        write_timeline(self.with.deps, project_id, self.case_id, &line, YELLOW_500).await;
+    }
+
     /// OneUptime could not tell about the address, since it could not read `what`: it is asked for
     /// again while another try follows soon, and the address is left to a person after that, as
     /// `detail` says.
@@ -1332,7 +1440,9 @@ impl WritesWithRecord for BlockRecord {
 }
 
 enum GuardrailVerdict {
-    Proceed,
+    /// Nothing keeps the policy from acting. With those whose password was guessed from the
+    /// address, when OneUptime cannot tell who else uses it.
+    Proceed(Option<Vec<SignedInUser>>),
     Skip,
     Spared(Decision),
 }
@@ -1406,49 +1516,78 @@ async fn check_automatic_response_guardrails(
     }
 
     // Never an address a signed-in user used in the last 30 days.
-    let signed_in = match deps.clickhouse.as_ref() {
-        Some(clickhouse) => {
-            SignedInReader {
-                pool: &deps.pool,
-                clickhouse,
-                encryption_secret: deps.service.encryption_secret(),
-            }
-            .read_check(
-                job.project_id,
-                address,
-                (
-                    now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS),
-                    now,
-                ),
-            )
-            .await
+    let checked = match check_signed_in(deciding, detection_matched, now).await {
+        Ok(checked) => checked,
+        Err(error) => {
+            let detail = read_failed_message(address);
+            let left = deciding.could_not_read("who signed in from the address", &error, detail);
+            return Ok(GuardrailVerdict::Spared(left.await?));
         }
-        None => Err("There is no ClickHouse.".to_string()),
     };
-    let spared = match signed_in {
-        Ok(SignedInCheck::None) => return Ok(GuardrailVerdict::Proceed),
-        Ok(SignedInCheck::SignedIn(users)) => {
+    let spared = match checked.check {
+        SignedInCheck::None => return Ok(GuardrailVerdict::Proceed(None)),
+        // The block of an address a password was guessed from does not wait for what OneUptime
+        // cannot tell.
+        SignedInCheck::CannotTell(_) if !checked.guessed.is_empty() => {
+            return Ok(GuardrailVerdict::Proceed(Some(checked.guessed)));
+        }
+        SignedInCheck::SignedIn(users) => {
             let detail = describe_signed_in(address, &users);
             deciding.spare(Outcome::SparedSignedIn, detail).await?
         }
-        Ok(SignedInCheck::CannotTell(reason)) => {
+        SignedInCheck::CannotTell(reason) => {
             deciding.spare(Outcome::SparedCannotTell, reason).await?
-        }
-        Err(error) => {
-            let detail = read_failed_message(address);
-            deciding
-                .could_not_read("who signed in from the address", &error, detail)
-                .await?
         }
     };
     Ok(GuardrailVerdict::Spared(spared))
 }
 
+/// Whether a signed-in user used the address in the last 30 days: up to now, or, when the
+/// detection is about sign-ins, up to the first of them, and whose sign-in from it ended them.
+async fn check_signed_in(
+    deciding: &Deciding<'_>,
+    matched: Option<&MatchedEvents>,
+    now: DateTime<Utc>,
+) -> Result<AttackedCheck, String> {
+    let deps = deciding.with.deps;
+    let (job, address) = (deciding.job, &deciding.address);
+    let clickhouse = deps.clickhouse.as_ref().ok_or("There is no ClickHouse.")?;
+    let (proxies, is_complete) = read_trusted_proxies(deps, job.project_id).await;
+    let reader = SignedInReader {
+        pool: &deps.pool,
+        clickhouse,
+        encryption_secret: deps.service.encryption_secret(),
+        proxies: &proxies,
+    };
+    let since = now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS);
+    let began_at = job.first_event_at.or_else(|| first_event_at(matched));
+    let checked = if let Some(began_at) = began_at.filter(|_| is_about_sign_ins(matched)) {
+        let before = (since, began_at);
+        let failed = FailedSignIns {
+            began_at,
+            earlier: earlier_actions(&deps.pool, job.project_id, address, before).await?,
+        };
+        let check = reader.check_attacked(job.project_id, address, (since, now), &failed);
+        check.await?
+    } else {
+        let check = reader.check_for_decision(job.project_id, address, (since, now));
+        AttackedCheck {
+            check: check.await?,
+            guessed: Vec::new(),
+        }
+    };
+    // A proxy that could not be read may have forwarded a user whom a header only names now.
+    if !is_complete && matches!(checked.check, SignedInCheck::CannotTell(_)) {
+        return Err(PROXIES_NOT_READ.to_string());
+    }
+    Ok(checked)
+}
+
 async fn execute_automatic_block(
     deciding: &Deciding<'_>,
     outcome: Outcome,
-    duration: BlockDuration,
-    prior: i64,
+    (duration, prior): (BlockDuration, i64),
+    guessed: Option<&[SignedInUser]>,
     now: DateTime<Utc>,
 ) -> Result<Decision, String> {
     let with = deciding.with;
@@ -1457,11 +1596,12 @@ async fn execute_automatic_block(
     let policy = deciding.policy;
     let definition = &policy.definition;
 
+    let detail = guessed.map(|guessed| describe_guessed(&deciding.address, guessed));
     let record = ActionRecord {
         outcome,
         duration: Some(duration),
         prior_block_count: Some(prior),
-        detail: None,
+        detail: detail.as_deref(),
     };
     // A trial run records what it would have done, and does nothing else.
     if deciding.is_trial_run {
@@ -1474,7 +1614,9 @@ async fn execute_automatic_block(
             prior,
         );
         write_timeline(deps, job.project_id, deciding.case_id, &line, INDIGO_500).await;
+        deciding.tell_of_guessed(guessed).await;
         return Ok(Decision {
+            detail,
             action_id: Some(action_id),
             ..deciding.decision(outcome, Some(duration))
         });
@@ -1506,7 +1648,9 @@ async fn execute_automatic_block(
         Ok(run_id) => {
             let actions = "SecurityAutomaticResponseAction";
             deps.service.announce_insert(actions, &[block.id]).await;
+            deciding.tell_of_guessed(guessed).await;
             Ok(Decision {
+                detail,
                 action_id: Some(block.id),
                 run_id: Some(run_id),
                 ..deciding.decision(outcome, Some(duration))
@@ -1606,11 +1750,12 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         address: address.clone(),
     };
 
-    match check_automatic_response_guardrails(&deciding, detection.matched.as_ref(), now).await? {
-        GuardrailVerdict::Proceed => {}
+    let matched = detection.matched.as_ref();
+    let guessed = match check_automatic_response_guardrails(&deciding, matched, now).await? {
+        GuardrailVerdict::Proceed(guessed) => guessed,
         GuardrailVerdict::Skip => return Ok(None),
         GuardrailVerdict::Spared(decision) => return Ok(Some(decision)),
-    }
+    };
     // Known-bad addresses are what the policy is for, and whether this is one could not be read.
     if let Some(error) = unread_threat_intel {
         let detail = unread_threat_intel_message(&address);
@@ -1681,9 +1826,15 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         Outcome::Blocked
     };
 
-    execute_automatic_block(&deciding, outcome, duration, prior, now)
-        .await
-        .map(Some)
+    execute_automatic_block(
+        &deciding,
+        outcome,
+        (duration, prior),
+        guessed.as_deref(),
+        now,
+    )
+    .await
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -1699,8 +1850,14 @@ mod tests {
             security_case_id: Uuid::new_v4(),
             security_detection_id: Uuid::new_v4(),
             address: "35.205.11.131".to_string(),
+            first_event_at: read_time(&json!("2026-12-20T10:00:00.250Z")),
         };
         assert_eq!(DecideJob::read(&job.to_json()), Some(job.clone()));
+        // One an older version queued names no time.
+        let mut older = job.to_json();
+        older["firstEventAt"] = Value::Null;
+        let read = DecideJob::read(&older);
+        assert_eq!(read.and_then(|job| job.first_event_at), None);
         let mut broken = job.to_json();
         broken["securityCaseId"] = json!("not-an-id");
         assert_eq!(DecideJob::read(&broken), None);

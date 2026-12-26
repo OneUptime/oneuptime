@@ -36,10 +36,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use ou_db_pg::{InteractionProps, PgService};
-use ou_security::log_parsers::client_address_trust::{
-    CLIENT_ADDRESS_FORWARDED_CLIENT_KEYS, CLIENT_ADDRESS_FORWARDED_FOR_KEYS,
-    CLIENT_ADDRESS_FORWARDED_KEYS, CLIENT_ADDRESS_PEER_KEYS,
-};
+use ou_security::log_parsers::client_address_trust::span_address_attributes;
 use ou_telemetry::pipelines::{
     compile_scrub_rules, does_scrub_rule_find, does_scrub_rule_find_under_key,
     is_sensitive_attribute_key, trim_js, CompiledScrubRule, ScrubActionType, ScrubFieldsTarget,
@@ -111,11 +108,7 @@ fn ip_address_keys() -> impl Iterator<Item = &'static str> {
 
 /// Where Security Events reads a request's client address (`CLIENT_ADDRESS_ATTRIBUTES_READ`).
 fn client_address_attributes_read() -> impl Iterator<Item = &'static str> {
-    CLIENT_ADDRESS_PEER_KEYS
-        .into_iter()
-        .chain(CLIENT_ADDRESS_FORWARDED_CLIENT_KEYS)
-        .chain(CLIENT_ADDRESS_FORWARDED_FOR_KEYS)
-        .chain(CLIENT_ADDRESS_FORWARDED_KEYS)
+    span_address_attributes().all().into_iter()
 }
 
 /// The span attributes Security Events reads a user by (`TRACE_SCAN_ATTRIBUTE_KEYS.userId`).

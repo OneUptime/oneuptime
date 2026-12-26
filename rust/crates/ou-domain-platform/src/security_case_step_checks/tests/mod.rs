@@ -768,7 +768,7 @@ fn address_request_buckets_serialize_cache_key_and_merge() -> Result<(), &'stati
         start,
     );
     assert!(key.starts_with(&format!(
-        "security-case-address-requests-v1-{project_id}-spans-"
+        "security-case-address-requests-v2-{project_id}-spans-"
     )));
     assert!(key.ends_with(&format!("-{}", start.timestamp_millis())));
 

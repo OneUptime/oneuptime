@@ -65,7 +65,6 @@ pub(super) const USER_AGENT_ATTRIBUTE: &str = "user_agent.original";
 pub(super) const CLIENT_ADDRESS_HIDDEN_ATTRIBUTE: &str = "oneuptime.request.client_address_hidden";
 pub(super) const CLOUDFLARE_ASN_ATTRIBUTE: &str = "cloudflare.client.asn";
 pub(super) const CLOUDFLARE_ASN_NAME_ATTRIBUTE: &str = "cloudflare.client.asn_name";
-pub(super) const SIGNED_IN_LOOKBACK_DAYS: i64 = 30;
 pub(super) const BLOCKLIST_READ_LIMIT: u32 = 10_000;
 
 pub(super) const KINDS_KEPT: usize = 5;
