@@ -906,12 +906,46 @@ pub fn unchecked_finding(check: &str, reason: &UncheckedReason) -> Option<Health
     Some(built.build())
 }
 
+/// Writes to the log why a check could not run, where its finding sends an administrator to for
+/// the reason: the guide of OneUptime Health has them search for "AdminHealth". What has no
+/// finding ([`unchecked_finding`]) has no line.
+pub(crate) fn log_unchecked(check: &str, reason: &UncheckedReason) {
+    match reason {
+        UncheckedReason::Failed(_) | UncheckedReason::TimedOut(_) => {
+            let said = unchecked(check, reason);
+            tracing::warn!("AdminHealth: {}. {}", said.title, said.sentence);
+        }
+        UncheckedReason::NotMade(_) | UncheckedReason::DatastoreDown(_) => {}
+    }
+}
+
 /// How the finding of a check that could not run is named: this, then the check.
 pub const UNCHECKED_PREFIX: &str = "unchecked-";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_a_check_could_not_run_is_in_the_log() {
+        let log = ou_testkit::CapturedLog::default();
+        let listening = log.listen();
+        let failed = UncheckedReason::Failed("connection reset by peer".to_string());
+        log_unchecked("postgres", &failed);
+        log_unchecked("clickhouse", &UncheckedReason::TimedOut(5));
+        // Neither has a finding: nothing is asked of anybody.
+        let not_made = UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string());
+        log_unchecked("valkey", &not_made);
+        log_unchecked("valkey", &UncheckedReason::DatastoreDown("Valkey"));
+        drop(listening);
+        assert_eq!(
+            log.lines(),
+            [
+                "WARN AdminHealth: PostgreSQL. Could not be checked: connection reset by peer",
+                "WARN AdminHealth: ClickHouse. Could not be checked: no answer within 5 seconds.",
+            ]
+        );
+    }
 
     #[test]
     fn the_catalogue_reads_whole() {

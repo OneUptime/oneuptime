@@ -8,10 +8,11 @@ use crate::common::{saml_provider, user, App, Idp, TestResult, HOST, PROJECT};
 use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_auth::router::IdentityStore;
+use ou_auth::router::{IdentityStore, SamlProviderConfig};
 use ou_auth::saml::{GlobalSsoAttachment, SamlServiceProvider};
 use ou_auth::store::InvitationRecord;
 use ou_auth::HttpProtocol;
+use ou_testkit::CapturedLog;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
@@ -186,6 +187,104 @@ async fn a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are() -> TestRe
     Ok(())
 }
 
+/// What the log says of `email`'s sign-in through a provider of the server's own: the lines about
+/// it, and the page's status.
+async fn lines_of_a_server_wide_sign_in(
+    app: &App,
+    idp: &Idp,
+    provider: SamlProviderConfig,
+    email: &str,
+) -> Result<(StatusCode, Vec<String>), Box<dyn std::error::Error>> {
+    let id = provider.id.clone();
+    app.store.seed_saml_provider(provider);
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &id);
+    let response = STANDARD.encode(idp.response(&sp, email)?);
+    let acs = format!("/api/identity/global-idp-login/{id}");
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    drop(listening);
+    let mut lines = log.lines();
+    lines.retain(|line| line.contains("The server's SAML provider"));
+    Ok((status, lines))
+}
+
+/// Somebody without an account whom the server's provider turns away reads only that they need to
+/// be invited: the log says which provider it was and why, and not who.
+async fn the_log_says_why_the_servers_provider_turned_somebody_away() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(ATTACHED, vec![ATTACHED_TEAM.to_string()], Some(10));
+    let attached = |teams: &[&str]| GlobalSsoAttachment {
+        project_id: ATTACHED.to_string(),
+        is_enabled: true,
+        valid_team_ids: teams.iter().map(ToString::to_string).collect(),
+    };
+    for (is_invited_first, attachments, why) in [
+        (
+            true,
+            vec![attached(&[ATTACHED_TEAM])],
+            "\"People without an account\" is \"Must be invited first\"",
+        ),
+        (false, Vec::new(), "no project is attached to it"),
+        (
+            false,
+            vec![attached(&[])],
+            "none of its attached projects has teams of that project",
+        ),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let mut provider = saml_provider(&id, &idp, &[]);
+        provider.owner_id = None;
+        provider.disable_sign_up_with_sso = is_invited_first;
+        provider.global_attachments = attachments;
+        let named = format!("The server's SAML provider \"{}\" ({id})", provider.name);
+        let (status, lines) =
+            lines_of_a_server_wide_sign_in(&app, &idp, provider, "newcomer@example.com").await?;
+        assert_eq!(status, StatusCode::OK);
+        let [line] = lines.as_slice() else {
+            return Err(format!("{why}: {lines:?}").into());
+        };
+        assert!(line.contains(&named) && line.contains(why), "{line}");
+        assert!(!line.contains("newcomer"), "{line}");
+    }
+    Ok(())
+}
+
+/// Somebody whom an attached project has no room for signs in, and is not in the project: the log
+/// says so.
+async fn the_log_says_that_an_attached_project_has_no_room() -> TestResult {
+    // Only a server that bills its projects holds them to how many people they have room for.
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(ATTACHED, vec![ATTACHED_TEAM.to_string()], Some(1));
+    for (email, is_added) in [("ada@example.com", true), ("bo@example.com", false)] {
+        let person = app.store.upsert_user(user(email, &password())?).await?;
+        let mut provider = saml_provider(&Uuid::new_v4().to_string(), &idp, &[]);
+        provider.owner_id = None;
+        provider.global_attachments = vec![GlobalSsoAttachment {
+            project_id: ATTACHED.to_string(),
+            is_enabled: true,
+            valid_team_ids: vec![ATTACHED_TEAM.to_string()],
+        }];
+        let (_, lines) = lines_of_a_server_wide_sign_in(&app, &idp, provider, email).await?;
+        let projects = app.store.user_projects(&person.id).await?;
+        assert_eq!(projects.contains(ATTACHED), is_added, "{email}");
+        let no_room = format!(
+            "did not add user {} to project {ATTACHED}: it has no room for another person.",
+            person.id
+        );
+        assert_eq!(
+            lines.iter().any(|line| line.contains(&no_room)),
+            !is_added,
+            "{email}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The server's provider, attached to [`ATTACHED`] with its [`ATTACHED_TEAM`], and the address
 /// its sign-ins are answered at.
 pub fn attached_global_provider(app: &App, idp: &Idp) -> (SamlServiceProvider, String) {
@@ -257,6 +356,8 @@ ou_auth::twin_tests!(
     a_single_sign_on_builds_its_persons_permissions_once_they_joined,
     a_sign_in_whose_permissions_cannot_be_built_makes_no_session,
     a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are,
+    the_log_says_why_the_servers_provider_turned_somebody_away,
+    the_log_says_that_an_attached_project_has_no_room,
     a_server_wide_sign_in_is_kept_as_a_single_sign_on,
     a_server_wide_sign_in_proves_the_address,
 );
