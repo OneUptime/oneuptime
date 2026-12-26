@@ -40,7 +40,7 @@ chrono.workspace = true
 ou-db-pg = { workspace = true, optional = true }
 # The roots this process trusts, for the requests to GitHub; the egress guard and the
 # pinned requests a Git server a person named is reached with.
-ou-http-kit = { workspace = true, optional = true }
+ou-http-kit = { workspace = true, features = ["openssl"], optional = true }
 # What a Git server said, cleaned before it is shown or kept.
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction", optional = true }
 ou-schema-ir = { workspace = true, optional = true }

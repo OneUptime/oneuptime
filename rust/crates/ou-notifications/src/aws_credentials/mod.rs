@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use ou_http_kit::{causes, tls_failure_code};
 use parking_lot::Mutex;
 use reqwest::{redirect, Client, Method};
 use serde_json::{Map, Value};
@@ -343,19 +344,19 @@ pub fn describe_time_limit(limit: Duration) -> String {
     format!("{seconds} {unit}")
 }
 
-/// The words a failed request is said in: the code of the system error under it (`ECONNREFUSED`),
-/// else its innermost words.
+/// The words a failed request is said in: the code of the TLS or system error under it
+/// (`CERT_HAS_EXPIRED`, `ECONNREFUSED`), else its innermost words.
 fn describe_network_error(error: &reqwest::Error) -> String {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    if let Some(code) = tls_failure_code(error) {
+        return code;
+    }
     let mut innermost = error.to_string();
-    while let Some(current) = source {
-        if let Some(io) = current.downcast_ref::<std::io::Error>() {
-            if let Some(code) = node_error_code(io) {
-                return code.to_string();
-            }
+    for cause in causes(error) {
+        let io = cause.downcast_ref::<std::io::Error>();
+        if let Some(code) = io.and_then(node_error_code) {
+            return code.to_string();
         }
-        innermost = current.to_string();
-        source = current.source();
+        innermost = cause.to_string();
     }
     if innermost.is_empty() {
         "the request failed".to_string()

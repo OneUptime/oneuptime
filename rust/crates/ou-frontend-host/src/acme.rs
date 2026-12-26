@@ -75,7 +75,7 @@ impl UnansweredRequest {
             .to_string();
         Self {
             url: url.to_string(),
-            code: unanswered_code(error).map(ToString::to_string),
+            code: unanswered_code(error),
             message,
         }
     }
@@ -177,11 +177,10 @@ impl AcmeOrderExecutor {
         // Trusting this process's roots, a certificate it refuses told in Node's words.
         let tls = node_tls_config(CertificateCheck::Required)
             .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
-        let http =
-            through_the_outbound_proxy(reqwest::Client::builder().use_preconfigured_tls(tls))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
+        let http = through_the_outbound_proxy(tls.onto(reqwest::Client::builder()))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
         Ok(Self {
             config,
             http,

@@ -18,10 +18,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use base64::Engine as _;
-use ou_http_kit::{certificate_name_mismatch, certificate_problem};
+use ou_http_kit::{certificate_name_mismatch, certificate_problem, connect_in_turn};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
@@ -150,20 +149,13 @@ impl Server {
         tls: Option<&dyn IrcTlsConnector>,
     ) -> Result<Box<dyn IrcAsyncStream>, String> {
         let timed_out = |_| self.timed_out(&format!("connecting to the IRC server {}", self.name));
-        let mut failures = Vec::new();
-        let mut connected = None;
-        for address in addresses {
-            let connect = timeout_at(self.deadline, TcpStream::connect(address)).await;
-            match connect.map_err(timed_out)? {
-                Ok(stream) => {
-                    connected = Some(stream);
-                    break;
-                }
-                Err(error) => failures.push(connect_failure(&error, address)),
-            }
-        }
-        let stream = connected.ok_or_else(|| {
-            let why = failures.join("; ");
+        let connecting = connect_in_turn(addresses, Some(self.deadline));
+        let connected = timeout_at(self.deadline, connecting).await;
+        let stream = connected.map_err(timed_out)?.map_err(|unreached| {
+            let why = unreached
+                .iter()
+                .map(|one| connect_failure(&one.error, &one.address));
+            let why = why.collect::<Vec<_>>().join("; ");
             format!("Could not connect to the IRC server {}: {why}.", self.name)
         })?;
         if !settings.use_tls {

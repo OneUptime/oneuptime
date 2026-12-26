@@ -19,12 +19,12 @@ aws-lc-rs.workspace = true
 base64.workspace = true
 chrono.workspace = true
 http.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-security.workspace = true
+# A pasted certificate and key are checked as a connection will use them.
+ou-tls.workspace = true
 parking_lot.workspace = true
-# A pasted certificate and key are checked as rustls will use them.
-rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -37,7 +37,9 @@ url.workspace = true
 axum.workspace = true
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-security-connectors = { path = ".", features = ["testing"] }
+ou-tls = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
+rustls.workspace = true
 tokio-rustls.workspace = true
 # A wait Cloudflare asks for is waited out on a paused clock.
 tokio = { workspace = true, features = ["test-util"] }

@@ -27,7 +27,7 @@ ou-config.workspace = true
 ou-data-classifier.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-kubectl-policy.workspace = true
 ou-mcp = { version = "18.8.0", path = "../ou-mcp" }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }

@@ -27,7 +27,7 @@ ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-ical.workspace = true
 ou-jobs.workspace = true

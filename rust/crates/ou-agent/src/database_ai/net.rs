@@ -7,6 +7,7 @@
 
 use super::settings::DatabaseTlsMode;
 use super::types::DbError;
+use ou_http_kit::connect_to_one_of;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::{CertificateError, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use rustls_pki_types::pem::PemObject;
@@ -122,20 +123,15 @@ pub async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream,
             Err(err) => return Err(lookup_failure(host, &err)),
         },
     };
-    let mut last: Option<std::io::Error> = None;
-    for address in addresses {
-        match tokio::net::TcpStream::connect(address).await {
-            Ok(stream) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(stream);
-            }
-            Err(err) => last = Some(err),
-        }
+    if addresses.is_empty() {
+        let words = format!("getaddrinfo ENOTFOUND {host}");
+        return Err(DbError::coded("ENOTFOUND", words));
     }
-    Err(match last {
-        Some(err) => io_failure(&err, &endpoint),
-        None => DbError::coded("ENOTFOUND", format!("getaddrinfo ENOTFOUND {host}")),
-    })
+    let stream = connect_to_one_of(&addresses)
+        .await
+        .map_err(|err| io_failure(&err, &endpoint))?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 /// Accepts any certificate, as Node's `rejectUnauthorized: false` does, while the handshake's

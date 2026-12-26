@@ -6,22 +6,21 @@
 //!
 //! The server's TLS certificate is made for each run, never kept.
 use crate::email_support::TINY_PNG_B64;
+use ou_http_kit::testing::SilentAddress;
 use ou_markdown::email::EmailInlineImage;
 use ou_notifications::email::{
     EmailError, EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
     SmtpTransport,
 };
 use ou_notifications::email_mime::{local_hostname, smtp_client_name};
+use ou_tls::testing::{accept, Certificate, Key, Speaks, SslContext, TestError, Wanted};
 use parking_lot::Mutex;
-use rcgen::{CertificateParams, KeyPair};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -160,27 +159,16 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// A self-signed certificate for `fake.smtp.test`, made for this run.
-fn acceptor(
-    versions: &[&'static rustls::SupportedProtocolVersion],
-) -> Result<TlsAcceptor, Box<dyn std::error::Error + Send + Sync>> {
-    let key = KeyPair::generate()?;
-    let cert = CertificateParams::new(vec!["fake.smtp.test".to_owned()])?.self_signed(&key)?;
-    let chain: Vec<CertificateDer<'static>> = vec![cert.der().clone()];
-    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(versions)?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)?;
-    Ok(TlsAcceptor::from(Arc::new(config)))
+/// The TLS of a server that speaks so, with a self-signed certificate made for this run.
+fn tls(speaks: Speaks) -> Result<SslContext, TestError> {
+    speaks.server(&Certificate::self_signed(Wanted::default())?, None)
 }
 
 /// The scripted server on 127.0.0.1: its port and what it read. With
 /// `implicit`, each connection is secured before the greeting.
 async fn serve(
     scenario: Scenario,
-    tls: TlsAcceptor,
+    tls: SslContext,
     implicit: bool,
 ) -> Result<(u16, Log), Box<dyn std::error::Error + Send + Sync>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -197,7 +185,7 @@ async fn serve(
                     .clone()
                     .unwrap_or_else(|| "220 fake.smtp.test ESMTP ready\r\n".to_owned());
                 if implicit {
-                    if let Ok(mut secure) = tls.accept(socket).await {
+                    if let Ok(mut secure) = accept(&tls, socket).await {
                         let _ = secure.write_all(greeting.as_bytes()).await;
                         let _ = converse(secure, true, &scenario, &log).await;
                     }
@@ -208,7 +196,7 @@ async fn serve(
                     return;
                 }
                 if let Ok(Next::Upgrade(plain)) = converse(socket, false, &scenario, &log).await {
-                    if let Ok(secure) = tls.accept(plain).await {
+                    if let Ok(secure) = accept(&tls, plain).await {
                         let _ = converse(secure, true, &scenario, &log).await;
                     }
                 }
@@ -316,7 +304,7 @@ async fn every_session_goes_as_nodes_goes() -> TestResult {
     );
     let fixture: Fixture = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     assert!(fixture.scenarios.len() > 20);
-    let tls = acceptor(&[&rustls::version::TLS13])?;
+    let tls = tls(Speaks::Tls13)?;
     let mut mismatches: Vec<String> = Vec::new();
     for scenario in &fixture.scenarios {
         let (port, log) = serve(scenario.clone(), tls.clone(), false).await?;
@@ -411,12 +399,7 @@ async fn a_pinned_session_connects_only_to_the_addresses_its_host_was_checked_at
     // A host no resolver knows: the session goes to the checked address all the same,
     // as Node's pinned socket does for a project's SMTP server.
     let scenario = relay(false);
-    let (port, log) = serve(
-        scenario.clone(),
-        acceptor(&[&rustls::version::TLS13])?,
-        true,
-    )
-    .await?;
+    let (port, log) = serve(scenario.clone(), tls(Speaks::Tls13)?, true).await?;
     let mut pinned = transport(
         &scenario,
         "smtp.no-such-host.invalid",
@@ -430,27 +413,83 @@ async fn a_pinned_session_connects_only_to_the_addresses_its_host_was_checked_at
     Ok(())
 }
 
+/// One mail server of several is down: the email goes to the next one, as Node's pinned socket
+/// falls through to it (#17559).
 #[tokio::test]
-async fn an_unchecked_tls_server_is_sent_to_over_either_tls_version() -> TestResult {
-    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
-        let scenario = relay(false);
-        let (port, log) = serve(scenario.clone(), acceptor(&[version])?, true).await?;
-        let transport = transport(
-            &scenario,
-            "127.0.0.1",
-            port,
-            SmtpTlsMode::ImplicitTlsUnverified,
-        );
-        let sent = tokio::time::timeout(BOUND, transport.send_mail(&message(&scenario))).await?;
-        assert_eq!(sent?, Some("4ABCDEF123".to_owned()));
-        assert!(log.lock().iter().any(|l| l == "<message>"));
+async fn an_email_goes_to_the_next_address_when_one_does_not_answer() -> TestResult {
+    let scenario = relay(false);
+    let (port, log) = serve(scenario.clone(), tls(Speaks::Tls13)?, true).await?;
+    let silent = SilentAddress::on(port).await?;
+    let mode = SmtpTlsMode::ImplicitTlsUnverified;
+    let mut transport = transport(&scenario, "smtp.no-such-host.invalid", port, mode);
+    let alive = std::net::Ipv4Addr::LOCALHOST.into();
+    transport.pinned_addresses = vec![silent.address().ip(), alive];
+    transport.retries.attempts = 1;
+    let sent = tokio::time::timeout(BOUND, transport.send_mail(&message(&scenario))).await?;
+    assert_eq!(sent?, Some("4ABCDEF123".to_owned()));
+    assert!(log.lock().iter().any(|l| l == "<message>"));
+    Ok(())
+}
+
+/// An email to a server of `tls`, which is not asked for a certificate of any kind: with TLS from
+/// the start if `implicit`, else after `STARTTLS`.
+async fn send_unchecked(tls: SslContext, implicit: bool) -> Result<Option<String>, TestError> {
+    let scenario = relay(!implicit);
+    let (port, log) = serve(scenario.clone(), tls, implicit).await?;
+    let mode = if implicit {
+        SmtpTlsMode::ImplicitTlsUnverified
+    } else {
+        SmtpTlsMode::None
+    };
+    let mut transport = transport(&scenario, "127.0.0.1", port, mode);
+    transport.retries.attempts = 1;
+    let sent = tokio::time::timeout(BOUND, transport.send_mail(&message(&scenario))).await?;
+    assert_eq!(log.lock().iter().any(|l| l == "<message>"), sent.is_ok());
+    Ok(sent?)
+}
+
+/// Every kind of server Node sent to is sent to: TLS 1.3, and TLS 1.2 with older ciphers alone
+/// (#17371).
+#[tokio::test]
+async fn an_unchecked_tls_server_is_sent_to_over_any_cipher_node_had() -> TestResult {
+    for (speaks, _) in Speaks::SITES {
+        for implicit in [false, true] {
+            let sent = send_unchecked(tls(speaks)?, implicit).await?;
+            assert_eq!(sent, Some("4ABCDEF123".to_owned()), "{speaks:?}");
+        }
+    }
+    Ok(())
+}
+
+/// TLS 1.1 is too old, as it was for Node, and the error says so.
+#[tokio::test]
+async fn a_server_that_speaks_tls_1_1_alone_is_not_sent_to() -> TestResult {
+    let sent = send_unchecked(tls(Speaks::Tls11)?, false).await;
+    let said = sent.err().ok_or("it was sent")?.to_string();
+    let expected = "email transport error: STARTTLS handshake: no common TLS version:";
+    assert!(said.starts_with(expected), "{said}");
+    Ok(())
+}
+
+/// Where no certificate is checked, none is refused for its form (#17370): X.509 version 1, and a
+/// key of 1024 bits.
+#[tokio::test]
+async fn an_unchecked_certificate_may_be_of_any_form() -> TestResult {
+    let weak = Wanted {
+        key: Key::Rsa1024,
+        ..Wanted::default()
+    };
+    for wanted in [Wanted::version_1(), weak] {
+        let tls = Speaks::Tls13.server(&Certificate::self_signed(wanted)?, None)?;
+        let sent = send_unchecked(tls, false).await?;
+        assert_eq!(sent, Some("4ABCDEF123".to_owned()), "{wanted:?}");
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn a_checked_tls_server_must_show_a_certificate_the_web_trusts() -> TestResult {
-    let tls = acceptor(&[&rustls::version::TLS13])?;
+    let tls = tls(Speaks::Tls13)?;
     // Implicit TLS, and a STARTTLS upgrade the settings require.
     for (mode, implicit, starttls, step) in [
         (
@@ -480,12 +519,7 @@ async fn an_unchecked_upgrade_to_a_host_that_is_no_tls_name_goes_on() -> TestRes
     // `127.1` reaches 127.0.0.1 but is no name a certificate could carry: the
     // upgrade names the server by its address, as nodemailer goes on without one.
     let scenario = relay(true);
-    let (port, log) = serve(
-        scenario.clone(),
-        acceptor(&[&rustls::version::TLS13])?,
-        false,
-    )
-    .await?;
+    let (port, log) = serve(scenario.clone(), tls(Speaks::Tls13)?, false).await?;
     let transport = transport(&scenario, "127.1", port, SmtpTlsMode::None);
     let sent = tokio::time::timeout(BOUND, transport.send_mail(&message(&scenario))).await?;
     assert_eq!(sent?, Some("4ABCDEF123".to_owned()));
@@ -514,12 +548,7 @@ async fn tries_after_the_first_wait_longer_each_time() -> TestResult {
         )],
         ..relay(false)
     };
-    let (port, log) = serve(
-        scenario.clone(),
-        acceptor(&[&rustls::version::TLS13])?,
-        false,
-    )
-    .await?;
+    let (port, log) = serve(scenario.clone(), tls(Speaks::Tls13)?, false).await?;
     let mut transport = transport(&scenario, "127.0.0.1", port, SmtpTlsMode::None);
     transport.retries.base_delay = Duration::from_millis(40);
     let started = std::time::Instant::now();

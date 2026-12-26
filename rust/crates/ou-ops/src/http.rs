@@ -2,10 +2,10 @@
 //! Doctor.js's and BackupScriptRun.js's `defaultRequest`: no redirect
 //! followed, ten seconds, and an error said by its Node code.
 
-use std::error::Error as _;
 use std::io::ErrorKind;
 use std::time::Duration;
 
+use ou_http_kit::{causes, tls_failure_code};
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 
@@ -94,8 +94,6 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
         ),
         None => ou_http_kit::trusting_process_roots(reqwest::Client::builder()),
     }
-    // As the kit's clients.
-    .use_rustls_tls()
     .redirect(Policy::none())
     .timeout(request.timeout);
     if accept_invalid_certs {
@@ -138,8 +136,10 @@ pub fn code_of(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         return "ETIMEDOUT".to_string();
     }
-    let mut source = error.source();
-    while let Some(cause) = source {
+    if let Some(code) = tls_failure_code(error) {
+        return code;
+    }
+    for cause in causes(error).skip(1) {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             return io_code_of(io.kind()).to_string();
         }
@@ -150,7 +150,6 @@ pub fn code_of(error: &reqwest::Error) -> String {
         if words.contains("connection closed") {
             return "ECONNRESET".to_string();
         }
-        source = cause.source();
     }
     "ERROR".to_string()
 }

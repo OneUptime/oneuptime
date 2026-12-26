@@ -18,26 +18,67 @@ use answer::{Refusal, HEADER_BYTES, MAX_MESSAGE_BYTES};
 use axum::serve::Listener;
 use mongodb::error::ErrorKind;
 use mongodb::options::{ClientOptions, ServerAddress, Tls, TlsOptions};
-use ou_http_kit::{
-    certificate_name_mismatch, certificate_problem, node_tls_config_with_options, CertificateCheck,
-    TrustRoots,
-};
+use ou_tls::{Check, Connector, Identity, Options, Roots};
 use parking_lot::Mutex;
-use rustls::pki_types::ServerName;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio_rustls::TlsConnector;
 
 /// The port of a server whose address names none.
 const DEFAULT_PORT: u16 = 27017;
 /// How long a connection to the server may take where the options do not say.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection string's option that has the server's certificate taken whatever name it is for.
+const ANY_NAME: &str = "tlsAllowInvalidHostnames";
+
+/// The options of a connection string. The driver has `tlsAllowInvalidHostnames` among its
+/// options and refuses a string that names it, so it is read here, as Node's driver read it.
+pub async fn read_connection_string(text: &str) -> mongodb::error::Result<ClientOptions> {
+    let (text, any_name) = without_any_name(text.trim());
+    let mut options = ClientOptions::parse(text).await?;
+    if let (Some(_), Some(Tls::Enabled(tls))) = (any_name, &mut options.tls) {
+        tls.allow_invalid_hostnames = any_name;
+    }
+    Ok(options)
+}
+
+/// The connection string without [`ANY_NAME`], and what that said. The driver is left to refuse
+/// it where it says neither "true" nor "false", twice, and beside `tlsInsecure`. It refuses an
+/// empty option too, as after a last `&`, which Node's driver passed over: those are left out.
+fn without_any_name(text: &str) -> (String, Option<bool>) {
+    let Some((address, query)) = text.split_once('?') else {
+        return (text.to_string(), None);
+    };
+    let with = |options: &[&str]| {
+        if options.is_empty() {
+            return address.to_string();
+        }
+        format!("{address}?{}", options.join("&"))
+    };
+    let options: Vec<&str> = query
+        .split('&')
+        .filter(|option| !option.is_empty())
+        .collect();
+    let mut any_name = None;
+    let mut kept = Vec::new();
+    for option in options.iter().copied() {
+        let (name, value) = option.split_once('=').unwrap_or((option, ""));
+        if name.eq_ignore_ascii_case("tlsInsecure") {
+            return (with(&options), None);
+        }
+        let is_first = any_name.is_none() && name.eq_ignore_ascii_case(ANY_NAME);
+        match value.parse::<bool>() {
+            Ok(said) if is_first => any_name = Some(said),
+            _ => kept.push(option),
+        }
+    }
+    (with(&kept), any_name)
+}
 
 /// Carries one client's connections to its server, for as long as it is kept.
 #[derive(Debug)]
@@ -128,7 +169,7 @@ struct Server {
     name: String,
     address: SocketAddr,
     /// TLS, when it is asked for, and the name the certificate has to be for.
-    tls: Option<(TlsConnector, ServerName<'static>)>,
+    tls: Option<(Connector, String)>,
     connect_timeout: Duration,
 }
 
@@ -142,11 +183,7 @@ impl Server {
             .map_err(|_| format!("{ip} is not the address of a MongoDB server."))?;
         let port = port.unwrap_or(DEFAULT_PORT);
         let tls = match &options.tls {
-            Some(Tls::Enabled(tls)) => Some((
-                connector(tls)?,
-                ServerName::try_from(host.to_string())
-                    .map_err(|_| format!("{host} is not a name a certificate can be for."))?,
-            )),
+            Some(Tls::Enabled(tls)) => Some((connector(tls)?, host.to_string())),
             _ => None,
         };
         Ok(Self {
@@ -163,7 +200,7 @@ impl Server {
         let connected = tokio::time::timeout(self.connect_timeout, self.connect()).await;
         let (from_server, mut to_server) = connected
             .map_err(|_| "did not answer.".to_string())?
-            .map_err(|error| format!("could not be reached: {}", reason(&error)))?;
+            .map_err(|error| format!("could not be reached: {error}"))?;
         // An answer goes on at once, as the driver's own connections send what they have.
         let _ = driver.set_nodelay(true);
         let (mut from_driver, to_driver) = driver.into_split();
@@ -178,7 +215,7 @@ impl Server {
         connection.set_nodelay(true)?;
         Ok(match &self.tls {
             Some((tls, name)) => {
-                let connection = tls.connect(name.clone(), connection).await?;
+                let connection = tls.connect(name, connection).await?;
                 let (from, to) = tokio::io::split(connection);
                 (Box::new(from), Box::new(to))
             }
@@ -249,43 +286,36 @@ async fn read_up_to(
         .map_err(Broken::Connection)
 }
 
-/// Why a connection failed: a refused certificate in the words other clients use for it.
-fn reason(error: &io::Error) -> String {
-    if let Some(problem) = certificate_problem(error) {
-        return problem.to_string();
-    }
-    certificate_name_mismatch(error).map_or_else(|| error.to_string(), |names| names.to_string())
-}
-
-/// TLS as the connection string asks for it.
-fn connector(options: &TlsOptions) -> Result<TlsConnector, String> {
-    let read = |path: &Path| {
-        std::fs::read_to_string(path)
+/// TLS as the connection string asks for it. The authorities it names are trusted alone, as Node's
+/// driver did.
+fn connector(options: &TlsOptions) -> Result<Connector, String> {
+    let read = |path: &PathBuf| {
+        std::fs::read(path)
             .map_err(|error| format!("The file {} could not be read: {error}", path.display()))
     };
-    let identity = options
-        .cert_key_file_path
-        .as_deref()
-        .map(read)
-        .transpose()?;
-    let authorities = options.ca_file_path.as_deref().map(read).transpose()?;
-    let check = match options.allow_invalid_certificates {
-        Some(true) => CertificateCheck::Skipped,
-        _ => CertificateCheck::Required,
+    let authorities = options.ca_file_path.as_ref().map(read).transpose()?;
+    let certificate_and_key = options.cert_key_file_path.as_ref().map(read).transpose()?;
+    let password = options.tls_certificate_key_file_password.as_deref();
+    let password = password.map(String::from_utf8_lossy);
+    let identity = certificate_and_key
+        .map(|pem| Identity::from_pem(&pem, &pem, password.as_deref()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let check = match (
+        options.allow_invalid_certificates,
+        options.allow_invalid_hostnames,
+    ) {
+        (Some(true), _) => Check::Skipped,
+        (_, Some(true)) => Check::ChainOnly,
+        _ => Check::Required,
     };
-    let mut config = node_tls_config_with_options(
+    let roots = authorities.map_or_else(Roots::of_process, |pem| Roots::of_pem(&pem));
+    let options = Options {
         check,
-        &TrustRoots::of_process(),
-        &ou_http_kit::TlsOptions {
-            ca_pems: authorities.map(|pem| vec![pem]),
-            cert_pems: identity.iter().cloned().collect(),
-            key_pems: identity.into_iter().collect(),
-            ..ou_http_kit::TlsOptions::default()
-        },
-    )?;
-    // What an HTTPS client asks for.
-    config.alpn_protocols.clear();
-    Ok(TlsConnector::from(Arc::new(config)))
+        identity,
+        ..Options::default()
+    };
+    Connector::new(&roots, options).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

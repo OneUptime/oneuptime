@@ -814,6 +814,7 @@ fn a_failed_connection_is_told_by_its_code() {
         ("DEPTH_ZERO_SELF_SIGNED_CERT", untrusted("DEPTH_ZERO_SELF_SIGNED_CERT")),
         ("UNABLE_TO_VERIFY_LEAF_SIGNATURE", untrusted("UNABLE_TO_VERIFY_LEAF_SIGNATURE")),
         ("EPROTO", "Could not make a TLS connection to the Mattermost server. If it does not use TLS, Mattermost Incoming Webhook URL starts with http://.".to_string()),
+        ("ERR_SSL_WRONG_VERSION_NUMBER", "Could not make a TLS connection to the Mattermost server. If it does not use TLS, Mattermost Incoming Webhook URL starts with http://.".to_string()),
         ("HPE_INVALID_CONSTANT", "Could not reach the Mattermost server (HPE_INVALID_CONSTANT).".to_string()),
         ("", "Could not reach the Mattermost server.".to_string()),
     ];

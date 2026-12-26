@@ -92,6 +92,12 @@ impl Identity {
         })
     }
 
+    /// Whether the key is the certificate's.
+    pub fn is_a_pair(&self) -> bool {
+        let public = self.certificate.public_key();
+        public.is_ok_and(|public| public.public_eq(&self.key))
+    }
+
     pub(crate) fn show(&self, ssl: &mut SslRef) -> Result<(), ErrorStack> {
         ssl.set_certificate(&self.certificate)?;
         for certificate in &self.chain {

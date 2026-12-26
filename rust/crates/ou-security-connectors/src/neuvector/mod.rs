@@ -6,7 +6,7 @@
 pub(crate) mod client;
 
 use crate::catalog::{Provider, PUSHED_ALERTS_NOTHING_TO_POLL};
-use crate::pem::{certificates, Problem};
+use crate::pem::{check_certificates, Problem};
 use crate::transport::{is_reached_in_the_clear, ConnectorTransport};
 use crate::{
     setting_text, CheckStatus, ConnectorCheck, ConnectorError, ConnectorSettings, FetchOptions,
@@ -55,7 +55,7 @@ fn check_ca(ca: &str, is_https: bool, title: &str) -> Result<(), ConnectorError>
     if !is_https {
         return refuse(format!("is used only over https, and the Controller URL is http. Use https or leave {title} empty."));
     }
-    let Err(problem) = certificates(ca) else {
+    let Err(problem) = check_certificates(ca) else {
         return Ok(());
     };
     refuse(match problem {

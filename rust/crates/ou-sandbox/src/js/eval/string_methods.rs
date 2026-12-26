@@ -190,6 +190,7 @@ impl Evaluator {
             max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
             tls_options: sanitized.tls_options.clone(),
+            connect_within_ms: request_timeout.unwrap_or(remaining_ms),
         };
 
         // The request goes on while the script does: many can be on their way

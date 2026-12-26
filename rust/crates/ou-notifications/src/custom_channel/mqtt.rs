@@ -12,23 +12,23 @@ mod wire;
 
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy, TrustRoots};
+use ou_http_kit::{
+    connect_to_one_of, node_tls_config_with_options, sign_oneuptime_webhook, tls_failure_code,
+    CertificateCheck, ClientTls, SsrfPolicy, TlsOptions, TrustRoots,
+};
 use ou_runtime::job_places::WaitsOutside as _;
 use percent_encoding::percent_decode_str;
 use rand::RngCore as _;
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::ClientConfig;
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::Value;
-use tokio_rustls::TlsConnector;
 use url::Url;
 
 use self::packets::{Answer, Version, DISCONNECT, PACKET_ID, PUBREL_PACKET};
-use self::wire::{dial, Socket, Wire};
+use self::wire::{Socket, Wire};
 use super::{
     find_host_ips, render_mqtt_topic_template, CustomChannelDeliveryOutcome, CustomChannelFailure,
     MqttChannelConfig, CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_SIGNATURE_HEADER,
@@ -87,9 +87,8 @@ impl Refusal {
 
     /// The connection failed while `awaited` was waited for.
     fn of(error: &io::Error, awaited: &str) -> Self {
-        let is_tls = error
-            .get_ref()
-            .is_some_and(|inner| inner.is::<rustls::Error>());
+        // A connection that ends in the handshake has the code of a reset one.
+        let is_tls = tls_failure_code(error).is_some_and(|code| code != "ECONNRESET");
         let failure = match error.kind() {
             _ if is_tls => CustomChannelFailure::Certificate,
             io::ErrorKind::ConnectionRefused => CustomChannelFailure::ConnectionRefused,
@@ -130,9 +129,8 @@ struct Broker<'a> {
     channel: &'a MqttChannelConfig,
     /// Without the user name and the password it may have been written with.
     address: Url,
-    ips: Vec<IpAddr>,
-    port: u16,
-    tls: Option<(TlsConnector, ServerName<'static>)>,
+    addresses: Vec<SocketAddr>,
+    tls: Option<ClientTls>,
     username: Option<String>,
     password: Option<String>,
 }
@@ -274,17 +272,10 @@ impl<'a> Broker<'a> {
         port: u16,
         channel: &'a MqttChannelConfig,
     ) -> Result<Self, Refusal> {
-        let tls = if matches!(address.scheme(), "mqtts" | "wss") {
-            let refused =
-                |why: String| Refusal::of_settings(CustomChannelFailure::Certificate, why);
-            let host = address.host_str().unwrap_or_default();
-            let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
-                .map_err(|_| refused("Invalid MQTT TLS server name.".to_owned()))?;
-            let config = build_mqtt_tls_config(channel).map_err(refused)?;
-            Some((TlsConnector::from(config), name))
-        } else {
-            None
-        };
+        let tls = matches!(address.scheme(), "mqtts" | "wss")
+            .then(|| tls_of(channel))
+            .transpose()
+            .map_err(|why| Refusal::of_settings(CustomChannelFailure::Certificate, why))?;
 
         // What the channel's own fields say goes before what its address does.
         let in_address = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
@@ -301,11 +292,11 @@ impl<'a> Broker<'a> {
             return Err(Refusal::of_settings(CustomChannelFailure::UrlRefused, why));
         }
         let given = |text: String| Some(text).filter(|text| !text.is_empty());
+        let with_port = |ip| SocketAddr::new(ip, port);
         Ok(Self {
             channel,
             address,
-            ips,
-            port,
+            addresses: ips.into_iter().map(with_port).collect(),
             tls,
             username: given(username),
             password: given(password),
@@ -341,9 +332,10 @@ impl<'a> Broker<'a> {
     }
 
     async fn connect(&self) -> io::Result<Wire> {
-        let socket = dial(&self.ips, self.port).await?;
+        let socket = connect_to_one_of(&self.addresses).await?;
+        let host = self.address.host_str().unwrap_or_default();
         let socket: Box<dyn Socket> = match &self.tls {
-            Some((connector, name)) => Box::new(connector.connect(name.clone(), socket).await?),
+            Some(tls) => Box::new(tls.connect(host, socket).await?),
             None => Box::new(socket),
         };
         if matches!(self.address.scheme(), "ws" | "wss") {
@@ -480,55 +472,29 @@ fn read_acknowledgement(answer: Answer, said: &[u8]) -> Result<(), Refusal> {
     }
 }
 
-fn build_mqtt_tls_config(cfg: &MqttChannelConfig) -> Result<Arc<ClientConfig>, String> {
-    let mut extra_certs = Vec::new();
-    if let Some(ca_pem) = cfg
-        .ca_cert_pem
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        for cert_res in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-            let cert = cert_res.map_err(|e| format!("Invalid MQTT CA certificate PEM: {e}"))?;
-            extra_certs.push(cert);
-        }
+/// The TLS of a broker: the channel's own authority is trusted beside this process's roots, and
+/// its client certificate is shown if it has one with a key.
+fn tls_of(channel: &MqttChannelConfig) -> Result<ClientTls, String> {
+    let given = |pem: &Option<String>| {
+        let pem = pem.as_deref().map(str::trim).unwrap_or_default();
+        (!pem.is_empty()).then(|| pem.to_owned())
+    };
+    let certificates = |pem: &str, whose: &str| {
+        let read: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(pem.as_bytes()).collect();
+        read.map_err(|error| format!("Invalid MQTT {whose} certificate PEM: {error}"))
+    };
+    let authority = certificates(&given(&channel.ca_cert_pem).unwrap_or_default(), "CA")?;
+    let mut options = TlsOptions::default();
+    let own = given(&channel.client_cert_pem).zip(given(&channel.client_key_pem));
+    if let Some((certificate, key)) = own {
+        certificates(&certificate, "client")?;
+        PrivateKeyDer::from_pem_slice(key.as_bytes())
+            .map_err(|error| format!("Invalid MQTT client private key PEM: {error}"))?;
+        options.cert_pems = vec![certificate];
+        options.key_pems = vec![key];
     }
-    let roots = if extra_certs.is_empty() {
-        TrustRoots::of_process().store()
-    } else {
-        TrustRoots::of_process().with_extra(extra_certs).store()
-    };
-
-    let builder = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| format!("Failed configuring MQTT TLS protocol versions: {e}"))?
-    .with_root_certificates(roots);
-    let client_cfg = match (
-        cfg.client_cert_pem
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        cfg.client_key_pem
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) {
-        (Some(cert_pem), Some(key_pem)) => {
-            let mut chain = Vec::new();
-            for cert_res in CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
-                chain.push(
-                    cert_res.map_err(|e| format!("Invalid MQTT client certificate PEM: {e}"))?,
-                );
-            }
-            let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
-                .map_err(|e| format!("Invalid MQTT client private key PEM: {e}"))?;
-            builder
-                .with_client_auth_cert(chain, key)
-                .map_err(|e| format!("Invalid MQTT client TLS credentials: {e}"))?
-        }
-        _ => builder.with_no_client_auth(),
-    };
-    Ok(Arc::new(client_cfg))
+    let roots = TrustRoots::of_process().with_extra(authority);
+    node_tls_config_with_options(CertificateCheck::Required, &roots, &options)
+        .and_then(|tls| tls.offering(&[]))
+        .map_err(|error| format!("Invalid MQTT client TLS credentials: {error}"))
 }

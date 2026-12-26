@@ -9,13 +9,14 @@ mod on_rustls;
 use on_openssl as library;
 #[cfg(not(feature = "openssl"))]
 use on_rustls as library;
+use ou_http_kit::connect_to_one_of;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::ConnectOptions;
 use std::error::Error;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::lookup_host;
 
 /// What asks a server for TLS: how long the question is, and what it is known by.
 const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
@@ -27,18 +28,23 @@ pub(crate) trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 
-/// Connects to the server `options` name, with TLS as they ask for it. What fails does so with the
-/// driver's own errors.
-pub(crate) async fn to_server(options: &PgConnectOptions) -> Result<Server, sqlx::Error> {
+/// Connects to the server `options` name, at one of the addresses `approved` where the caller has
+/// some, with TLS as they ask for it. What fails does so with the driver's own errors.
+pub(crate) async fn to_server(
+    options: &PgConnectOptions,
+    approved: Option<&[IpAddr]>,
+) -> Result<Server, sqlx::Error> {
     let way = Way::of(options);
     let (host, port) = (
         options.get_host().trim_matches(['[', ']']),
         options.get_port(),
     );
-    let mut server = match way.address {
-        Some(address) => TcpStream::connect((address, port)).await?,
-        None => TcpStream::connect((host, port)).await?,
+    let addresses: Vec<SocketAddr> = match (approved, way.address) {
+        (Some(approved), _) => approved.iter().map(|&at| (at, port).into()).collect(),
+        (None, Some(address)) => vec![(address, port).into()],
+        (None, None) => lookup_host((host, port)).await?.collect(),
     };
+    let mut server = connect_to_one_of(&addresses).await?;
     server.set_nodelay(true)?;
     let mode = options.get_ssl_mode();
     if matches!(mode, PgSslMode::Disable | PgSslMode::Allow) {

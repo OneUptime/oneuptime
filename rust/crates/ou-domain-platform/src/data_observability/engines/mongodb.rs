@@ -33,7 +33,7 @@ use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerA
 use mongodb::{Client as MongoClient, Collection, Database};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
-use ou_mongodb_relay::MongoRelay;
+use ou_mongodb_relay::{read_connection_string, MongoRelay};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -584,7 +584,7 @@ impl MongoCatalog {
     ) -> Result<Self, EngineError> {
         let parsed_uri = read_mongo_uri(connection_string)
             .ok_or_else(|| EngineError::plain("Not a valid MongoDB connection string."))?;
-        // Fail closed before ClientOptions::parse (which performs SRV lookups for mongodb+srv://)
+        // Fail closed before the string is parsed (which performs SRV lookups for mongodb+srv://)
         // if any seed host in the URI lacks approved addresses.
         for seed in &parsed_uri.hosts {
             if approved
@@ -598,7 +598,7 @@ impl MongoCatalog {
             }
         }
 
-        let mut base_options = ClientOptions::parse(connection_string.trim())
+        let mut base_options = read_connection_string(connection_string)
             .await
             .map_err(|e| format_mongo_error(&e.to_string()))?;
         base_options.app_name = Some(APPLICATION_NAME.to_string());
@@ -1173,7 +1173,7 @@ mod tests {
     #[tokio::test]
     async fn mongo_pinning_fails_closed_rewrites_hosts_and_enforces_direct_connection() {
         let empty = ApprovedHosts::default();
-        // Unapproved seed host fails closed before ClientOptions::parse or any socket connect.
+        // Unapproved seed host fails closed before the string is parsed or any socket connect.
         let err = MongoCatalog::open("mongodb://u:p@db.test.invalid:27017/shop", &empty)
             .await
             .err()
@@ -1673,7 +1673,7 @@ mod tests {
                 "ok": 1.0,
             };
             let answer = ou_mongodb_relay::testing::nested_answer(&hello, levels)?;
-            let port = ou_mongodb_relay::testing::serve(answer, None).await?;
+            let port = ou_mongodb_relay::testing::serve(answer).await?;
             let mut approved = ApprovedHosts::default();
             approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
             let address = format!("mongodb://127.0.0.1:{port}/shop");
