@@ -99,6 +99,34 @@ pub fn first_paragraphs(markdown: &str, count: usize) -> Vec<String> {
     paragraphs
 }
 
+/// `text` with each `[label](address)` as its label, and all else as it is written: for a line of
+/// Markdown whose other marks its reader takes off itself.
+pub fn links_as_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(label) = rest[open + 1..].find(']') else {
+            break;
+        };
+        let close = open + 1 + label;
+        let Some(address) = rest[close + 1..].strip_prefix('(') else {
+            // This bracket ends no link, whichever one opened it.
+            out.push_str(&rest[..=close]);
+            rest = &rest[close + 1..];
+            continue;
+        };
+        // Where this address has no end, none after it has one.
+        let Some(end) = address.find(')') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..close]);
+        rest = &address[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A block of HTML's text: each `<...>` tag left out, what lies between kept.
 fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
@@ -149,6 +177,29 @@ mod tests {
         );
         assert_eq!(convert_to_plain_text("- one\n- two"), "one\ntwo");
         assert_eq!(convert_to_plain_text("![chart](x.png) up"), "chart up");
+    }
+
+    #[test]
+    fn links_are_read_once_from_start_to_end_as_their_labels() {
+        for (line, read) in [
+            (
+                "See [the runbook](https://example.com/rb) now",
+                "See the runbook now",
+            ),
+            ("[a](b)[c](d)", "ac"),
+            ("[a] [b](c), [d]", "[a] b, [d]"),
+            ("[a [b](c)", "a [b"),
+            ("[a](b [c](d)", "a"),
+            ("[a](b [c", "[a](b [c"),
+            ("[a] (b) c] [", "[a] (b) c] ["),
+            ("[](x) é", " é"),
+        ] {
+            assert_eq!(links_as_labels(line), read, "{line}");
+        }
+        for piece in ["[", "[a](", "[a] "] {
+            let line = piece.repeat(2 << 20);
+            assert_eq!(links_as_labels(&line), line);
+        }
     }
 
     #[test]

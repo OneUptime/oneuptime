@@ -314,8 +314,12 @@ pub fn decode_character_references(text: &str) -> String {
 /// stands for, and how long it is with its `;`: `#x` and hex digits, `#`
 /// and decimal digits, or a name; `None` for anything else.
 fn character_reference(after: &str) -> Option<(String, usize)> {
-    let end = after.find(';')?;
-    let body = &after[..end];
+    let mut bytes = after.bytes();
+    let end = bytes.position(|byte| byte != b'#' && !byte.is_ascii_alphanumeric())?;
+    let (body, rest) = after.split_at(end);
+    if !rest.starts_with(';') {
+        return None;
+    }
     let decoded = if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -367,15 +371,14 @@ fn is_script_tag_at(lowered: &str, at: usize) -> bool {
 
 /// `/[\s"'/]on[a-z]+\s*=/i` on text in lower case.
 fn has_event_handler(lowered: &str) -> bool {
-    lowered.match_indices("on").any(|(at, _)| {
-        let before_ok = lowered[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_js_space(c) || matches!(c, '"' | '\'' | '/'));
+    let mut names = lowered.match_indices("on").filter(|(at, _)| {
+        let before = lowered[..*at].chars().next_back();
+        before.is_some_and(|c| is_js_space(c) || matches!(c, '"' | '\'' | '/'))
+    });
+    names.any(|(at, _)| {
         let after = &lowered[at + 2..];
         let letters = after.bytes().take_while(u8::is_ascii_lowercase).count();
-        before_ok
-            && letters > 0
+        letters > 0
             && after[letters..]
                 .trim_start_matches(is_js_space)
                 .starts_with('=')

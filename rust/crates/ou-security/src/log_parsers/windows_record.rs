@@ -909,6 +909,9 @@ fn from_winlogbeat(body: &JsObject) -> Option<WindowsEventRecord> {
 
 // ---------- XML reader ----------
 
+/// The longest entity that is decoded, from its `&` to its `;`.
+const MAX_XML_ENTITY_LENGTH: usize = 11;
+
 /// `decodeXmlText`: decodes the five named XML entities and decimal/hex numeric entities.
 pub fn decode_xml_text(text: &str) -> String {
     if !text.contains('&') {
@@ -923,16 +926,12 @@ pub fn decode_xml_text(text: &str) -> String {
         };
         let amp = index + rel_amp;
         output.push_str(&text[index..amp]);
-        let Some(rel_semi) = text[amp..].find(';') else {
+        let mut nearest = text[amp..].bytes().take(MAX_XML_ENTITY_LENGTH);
+        let Some(rel_semi) = nearest.position(|byte| byte == b';') else {
             output.push('&');
             index = amp + 1;
             continue;
         };
-        if rel_semi > 10 {
-            output.push('&');
-            index = amp + 1;
-            continue;
-        }
         let semi = amp + rel_semi;
         let entity = &text[amp..=semi];
         match entity {
@@ -1194,6 +1193,20 @@ pub fn read_windows_event_record(body: &str) -> Option<WindowsEventRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_of_an_event_is_read_once_from_start_to_end() {
+        assert_eq!(
+            decode_xml_text("&amp;&lt;&gt;&quot;&apos;&#65;&#x42; & b; &nbsp; &#0; &a_long_name;"),
+            "&<>\"'AB & b; &nbsp; &#0; &a_long_name;"
+        );
+        assert_eq!(
+            decode_xml_text("&#x010FFFF;&#x0010FFFF;"),
+            "\u{10FFFF}&#x0010FFFF;"
+        );
+        let text = "&".repeat(8 << 20);
+        assert!(decode_xml_text(&text) == text);
+    }
 
     #[test]
     fn reads_otlp_kvlist_xml_winlogbeat_and_fluentbit_string_inserts() {
