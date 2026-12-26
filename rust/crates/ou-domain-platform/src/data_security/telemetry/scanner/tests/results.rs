@@ -114,6 +114,33 @@ async fn what_a_store_excludes_is_not_looked_at_and_takes_no_place() {
     assert!(result.is_complete, "{:?}", result.warnings);
 }
 
+/// OneUptime AI is told of the same neighbours of a field by every scan of the same telemetry
+/// (#20513).
+#[tokio::test]
+async fn a_field_no_detector_placed_has_the_neighbours_that_the_scan_met_first() -> TestResult {
+    let mut sample = sample_of(kind::TELEMETRY_LOGS, false);
+    for number in 0..5 {
+        add(
+            &mut sample,
+            "attributes.kundennr",
+            &format!("KD-{number}x7Q"),
+        );
+    }
+    let names: Vec<String> = (0..30).map(|number| format!("field_{number}")).collect();
+    for name in &names {
+        add(&mut sample, &format!("attributes.{name}"), "x");
+    }
+    let result = finished(sample, &synthetic_test_scan_setup(None)).await;
+    let field = result
+        .unplaced_fields
+        .iter()
+        .find(|field| field.location == "attributes.kundennr")
+        .ok_or("the field was placed")?;
+    assert_eq!(field.neighbours, names[..field.neighbours.len()]);
+    assert_eq!(field.neighbours.len(), 20);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_scan_gives_a_telemetry_store_no_fingerprints_and_no_number_of_records() {
     let mut sample = sample_of(kind::TELEMETRY_LOGS, false);
