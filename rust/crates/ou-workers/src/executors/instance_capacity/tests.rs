@@ -1593,3 +1593,41 @@ fn health_names_the_settings_this_check_names() {
         }
     }
 }
+
+/// The disks of every ClickHouse replica are judged and sampled, not those of the one asked. One
+/// near its limit is told while another replica is away, but that none is only once each answered.
+#[tokio::test]
+async fn the_disks_of_every_clickhouse_replica_are_judged() -> Result<(), Box<dyn std::error::Error>>
+{
+    let deps = crate::test_helpers::test_deps(crate::test_helpers::unreachable_pg_pool()?);
+    let settings = ou_admin::HealthSettings::default();
+    for (free, was_near_limit, state, sampled) in [
+        (
+            [Some(60), Some(50), Some(10)],
+            false,
+            CapacityState::NearLimit,
+            3,
+        ),
+        (
+            [Some(60), None, Some(10)],
+            false,
+            CapacityState::NearLimit,
+            2,
+        ),
+        ([Some(60), None, Some(50)], true, CapacityState::Unknown, 2),
+        (
+            [Some(60), Some(50), Some(50)],
+            true,
+            CapacityState::Healthy,
+            3,
+        ),
+    ] {
+        let clickhouse = crate::test_helpers::clickhouse_cluster(free).await?;
+        let deps = deps.clone().with_clickhouse(clickhouse);
+        let (judged, samples) =
+            read_clickhouse_disk_capacity(&deps, &settings, Utc::now(), was_near_limit).await;
+        assert_eq!(judged.state, state, "{free:?}");
+        assert_eq!(samples.len(), sampled, "{free:?}");
+    }
+    Ok(())
+}

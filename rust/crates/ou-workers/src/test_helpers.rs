@@ -219,6 +219,47 @@ pub(crate) fn unreachable_ch_client() -> Result<ClickHouseClient, ClickHouseErro
     ClickHouseClient::new(cfg)
 }
 
+/// A ClickHouse cluster of three replicas, each with a disk of 100 GB of which `free` GB are free:
+/// none while the replica does not answer. The first of them is the server asked.
+pub(crate) async fn clickhouse_cluster(
+    free: [Option<u64>; 3],
+) -> Result<ClickHouseClient, Box<dyn std::error::Error>> {
+    let answer = move |uri: Uri, sql: String| async move {
+        let host = |number: usize| format!("clickhouse-{number}");
+        let disk = |(number, free): (usize, &Option<u64>)| {
+            let free = (*free)? * 1_000_000_000;
+            Some(json!({
+                "shard_num": number + 1, "host": host(number), "disk_name": "default",
+                "path": "/var/lib/clickhouse/", "free_space": free, "unreserved_space": free,
+                "total_space": 100_000_000_000_u64, "is_local_writable": 1,
+            }))
+        };
+        let mut rows: Vec<Value> = free.iter().enumerate().filter_map(disk).collect();
+        let skips = uri
+            .query()
+            .is_some_and(|query| query.contains("skip_unavailable_shards=1"));
+        if sql.contains("system.clusters") {
+            let hosts = (0..free.len()).map(|number| json!({ "host_name": host(number) }));
+            rows = hosts.collect();
+        } else if !sql.contains("system.disks") {
+            rows.clear();
+        } else if !sql.contains("clusterAllReplicas(") {
+            rows.truncate(1);
+        } else if rows.len() < free.len() && !skips {
+            let refused = "Code: 279. DB::NetException: All connection tries failed.";
+            return (StatusCode::INTERNAL_SERVER_ERROR, refused.to_string());
+        }
+        let lines = rows.iter().map(|row| format!("{row}\n")).collect();
+        (StatusCode::OK, lines)
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, Router::new().fallback(answer)).await;
+    });
+    Ok(ClickHouseClient::new(ClickHouseConfig::new(url))?)
+}
+
 /// The server has been up for a while: the jobs that look for what went silent ran a minute ago
 /// too. In the first minutes after a downtime they call nothing offline.
 pub(crate) async fn has_been_up(deps: &ExecutorDeps) -> Result<(), CacheError> {

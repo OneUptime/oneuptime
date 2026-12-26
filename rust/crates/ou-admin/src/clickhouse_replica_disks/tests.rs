@@ -7,7 +7,9 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use super::ReplicaDisk;
 use crate::health_findings::PgInstallationHealthFindings;
+use crate::instance_capacity_read::read_clickhouse_disks;
 use crate::status_health::InstallationHealthLevel;
 use crate::support_bundle_probes::clickhouse_stats;
 
@@ -71,7 +73,8 @@ impl Server {
         } else if !is_across {
             disks.into_iter().take(1).collect()
         } else if self.asks_no_others {
-            let refused = "Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)";
+            // Its word "cluster" does not say that there is none.
+            let refused = "Code: 516. DB::Exception: clickhouse-1.clickhouse.svc.cluster.local: Authentication failed. (AUTHENTICATION_FAILED)";
             return (StatusCode::FORBIDDEN, refused.to_string());
         } else if disks.len() < self.replicas.len() && !skips {
             let refused = "Code: 279. DB::NetException: All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)";
@@ -190,5 +193,44 @@ async fn health_judges_the_disks_that_answer_and_says_which_replica_does_not() -
             assert_eq!(gap.fix_sentence.as_deref(), Some(fix));
         }
     }
+    Ok(())
+}
+
+/// The capacity limits and the messages to master admins get the disks of every replica that
+/// answers, with word of one that does not, and never those of one server as if they were all.
+#[tokio::test]
+async fn the_limits_are_judged_on_the_disks_of_every_replica_that_answers() -> TestResult {
+    for (hosts, replicas, asks_no_others, expected) in [
+        (HOSTS, ALL_ANSWER, false, Some((3, false))),
+        (HOSTS, ONE_IS_AWAY, false, Some((2, true))),
+        (NO_CLUSTER, ALL_ANSWER, false, Some((1, false))),
+        (HOSTS, ALL_ANSWER, true, None),
+    ] {
+        let server = Server {
+            hosts,
+            replicas,
+            asks_no_others,
+        };
+        let client = server.start().await?;
+        let disks = read_clickhouse_disks(&client, "oneuptime").await;
+        let read = disks.map(|disks| (disks.readings.len(), disks.is_partial));
+        assert_eq!(read, expected);
+    }
+    Ok(())
+}
+
+/// ClickHouse gives a large number as text, and what is neither is refused.
+#[test]
+fn a_disk_is_read_from_numbers_and_from_text() -> TestResult {
+    let disk = |free: Value| {
+        serde_json::from_value::<ReplicaDisk>(json!({
+            "shard_num": 1, "host": "clickhouse-0", "disk_name": "default", "path": "/",
+            "free_space": free, "unreserved_space": 40, "total_space": 100,
+            "is_local_writable": 1,
+        }))
+    };
+    assert_eq!(disk(json!("40"))?.free_space, 40.0);
+    assert_eq!(disk(json!(40))?.free_space, 40.0);
+    assert!(disk(json!(true)).is_err());
     Ok(())
 }

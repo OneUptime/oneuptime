@@ -16,6 +16,8 @@ use ou_admin::custom_channels::{read_custom_channels_that_are_on, CustomChannelF
 use ou_admin::global_probes_disconnected::{
     read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
 };
+use ou_admin::instance_capacity::ClickhouseDiskReading;
+use ou_admin::instance_capacity_read::read_clickhouse_disks;
 use ou_admin::own_work::{read_global_runners, GlobalRunner};
 use ou_admin::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use ou_admin::probe_work_refusals::{read_work_refusals, ProbeWorkRefusals};
@@ -24,7 +26,7 @@ use ou_admin::valkey_health::{
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
 };
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{ClickHouseSettings, EnvSource};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
@@ -32,8 +34,6 @@ use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
 use ou_notifications::workspace_app_health::{
     read_workspace_app_health, MicrosoftTeamsAppSettings, SlackAppSettings, WorkspaceAppStatus,
 };
-use serde::Deserialize;
-use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
@@ -677,19 +677,6 @@ pub fn evaluate_postgres_connections(
     })
 }
 
-/// One of ClickHouse's disks (`InstanceCapacityClickhouseDiskReading`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClickhouseDiskReading {
-    /// Its ClickHouse host.
-    pub host: String,
-    /// Its name.
-    pub disk_name: String,
-    /// What is used.
-    pub used_bytes: f64,
-    /// Its size.
-    pub total_bytes: f64,
-}
-
 /// ClickHouse's fullest disk judged (`evaluateClickhouseDisk`): failing
 /// once it is critical on Health > Capacity, working again five points
 /// below that, nothing to say in between, nor when a master admin turned
@@ -817,32 +804,12 @@ pub(super) async fn read_postgres_connections(pool: &PgPool) -> Option<PostgresC
     evaluate_postgres_connections(backends?, usable)
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct ClickhouseDiskRow {
-    pub(super) host: String,
-    pub(super) disk_name: String,
-    #[serde(deserialize_with = "number")]
-    pub(super) free_space: f64,
-    #[serde(deserialize_with = "number")]
-    pub(super) total_space: f64,
-}
-
-/// A number ClickHouse answers as a number or as a string.
-pub(super) fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    match &value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-    .ok_or_else(|| serde::de::Error::custom("not a number"))
-}
-
 /// ClickHouse's writable local disks, and what master admins chose for its
 /// notification (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 pub(super) async fn read_clickhouse_disk(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    cluster: &str,
 ) -> Option<ClickhouseDiskSignal> {
     let clickhouse = clickhouse?;
     let settings: Option<(Option<bool>, Option<i32>)> = sqlx::query_as(
@@ -857,36 +824,11 @@ pub(super) async fn read_clickhouse_disk(
     .ok()
     .flatten();
     let (is_on, near_limit) = settings.unwrap_or((None, None));
-    let sql = "SELECT hostName() AS host, name AS disk_name, free_space, total_space \
-               FROM system.disks \
-               WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
-               ORDER BY host ASC, disk_name ASC";
-    let disks = match tokio::time::timeout(
-        READ_TIMEOUT,
-        clickhouse.query_readonly_json_rows::<ClickhouseDiskRow>(sql, 10),
-    )
-    .await
-    {
-        Ok(Ok(disks)) => disks,
-        Ok(Err(err)) => {
-            tracing::warn!(error = %err, "Could not read ClickHouse's disks; master admins are told nothing of them this time.");
-            return None;
-        }
-        Err(_) => {
-            tracing::warn!("Could not read ClickHouse's disks in time; master admins are told nothing of them this time.");
-            return None;
-        }
-    };
-    let readings: Vec<ClickhouseDiskReading> = disks
-        .into_iter()
-        .map(|disk| ClickhouseDiskReading {
-            host: disk.host,
-            disk_name: disk.disk_name,
-            used_bytes: (disk.total_space - disk.free_space).max(0.0),
-            total_bytes: disk.total_space,
-        })
-        .collect();
-    evaluate_clickhouse_disk(&readings, is_on != Some(false), near_limit.map(f64::from))
+    let disks = read_clickhouse_disks(clickhouse, cluster).await?;
+    let near_limit = near_limit.map(f64::from);
+    let signal = evaluate_clickhouse_disk(&disks.readings, is_on != Some(false), near_limit)?;
+    // That all have room is not known until every replica answered.
+    (signal.is_failing || !disks.is_partial).then_some(signal)
 }
 
 /// Valkey's memory and evictions (`readValkeyPressure`), judged from the
@@ -1051,7 +993,12 @@ pub async fn read_subject_signals(
         valkey_pressure: read_valkey_pressure(valkey, env).await,
         clickhouse_backpressure: read_clickhouse_backpressure(cache).await,
         postgres_connections: read_postgres_connections(pool).await,
-        clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
+        clickhouse_disk: read_clickhouse_disk(
+            pool,
+            clickhouse,
+            &ClickHouseSettings::cluster_of(env),
+        )
+        .await,
         extended_channels,
         custom_channels,
     }

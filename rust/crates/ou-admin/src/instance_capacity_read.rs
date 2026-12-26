@@ -28,18 +28,18 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
-use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::clickhouse_growth::{
     disk_outlooks, read_clickhouse_disk_forecast_reads, ClickhouseDiskForecastInput,
 };
+use crate::clickhouse_replica_disks::read_replica_disks;
 use crate::instance_capacity::{
     answer, clickhouse_disk_scope, CapacityAnswer, CapacityCheck, CapacityFacts, CapacityValkey,
-    ClickhouseDiskReading, ClickhouseDiskSettings, NearLimitBefore, PostgresDiskReading,
-    PostgresReading, ProbeReading, QueueJobsRunBy, QueueReading, TrendPoint, ValkeyReading,
-    CAPACITY_QUEUES, PROBE_MONITOR_LATE_AFTER_MS, TREND_DAYS, TREND_POINT_MS,
+    ClickhouseDiskReading, ClickhouseDiskSettings, ClickhouseDisks, NearLimitBefore,
+    PostgresDiskReading, PostgresReading, ProbeReading, QueueJobsRunBy, QueueReading, TrendPoint,
+    ValkeyReading, CAPACITY_QUEUES, PROBE_MONITOR_LATE_AFTER_MS, TREND_DAYS, TREND_POINT_MS,
 };
 use crate::postgres_health;
 use crate::queue_health::read_waiting_jobs;
@@ -185,85 +185,30 @@ pub async fn read_postgres_disk(
     })
 }
 
-#[derive(Debug, Deserialize)]
-struct DiskRow {
-    #[serde(default)]
-    host: String,
-    #[serde(default)]
-    disk_name: String,
-    #[serde(deserialize_with = "number")]
-    free_space: f64,
-    #[serde(deserialize_with = "number")]
-    total_space: f64,
-}
-
-/// A ClickHouse number, which JSON gives as a string for 64-bit integers.
-pub(crate) fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0)),
-        serde_json::Value::String(text) => text.trim().parse().map_err(serde::de::Error::custom),
-        _ => Err(serde::de::Error::custom("not a number")),
-    }
-}
-
-/// The ClickHouse SQL of the writable local disks of `source`.
-fn disks_sql(source: &str) -> String {
-    format!(
-        "SELECT hostName() AS host, name AS disk_name, free_space, total_space FROM {source} \
-         WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
-         ORDER BY host ASC, disk_name ASC"
-    )
-}
-
-/// ClickHouse's writable local disks, every shard's and replica's
-/// (`readClickhouseDisks`), or none when ClickHouse could not be read:
-/// never an empty answer for a ClickHouse that did not answer. A replica
-/// that does not answer fails the read, as in Node. Where the cluster is
-/// not set up, the server asked is read alone.
+/// ClickHouse's writable local disks, every shard's and replica's (`readClickhouseDisks`), as far
+/// as they answered; none when ClickHouse could not be read.
 pub async fn read_clickhouse_disks(
     client: &ClickHouseClient,
     cluster: &str,
-) -> Option<Vec<ClickhouseDiskReading>> {
-    let across = format!(
-        "clusterAllReplicas({}, system.disks)",
-        ou_db_ch::quote_clickhouse_string(cluster)
-    );
-    let rows = match tokio::time::timeout(
-        READ_TIMEOUT,
-        client.query_readonly_json_rows::<DiskRow>(&disks_sql(&across), 10),
-    )
-    .await
-    {
-        Ok(Ok(rows)) => Some(rows),
-        Ok(Err(err)) if err.to_string().to_lowercase().contains("cluster") => {
-            tracing::debug!(error = %err, "InstanceCapacity: reading ClickHouse's disks on the server asked alone.");
-            within(
-                "ClickHouse's disks",
-                client.query_readonly_json_rows::<DiskRow>(&disks_sql("system.disks"), 10),
-            )
-            .await
-        }
-        Ok(Err(err)) => {
-            tracing::warn!(error = %err, "InstanceCapacity: could not read ClickHouse's disks.");
-            None
-        }
-        Err(_) => {
-            tracing::warn!("InstanceCapacity: ClickHouse's disks took over 10 seconds to read.");
-            None
-        }
-    }?;
-    Some(
-        rows.into_iter()
-            .map(|row| ClickhouseDiskReading {
-                used_bytes: (row.total_space - row.free_space).max(0.0),
-                total_bytes: row.total_space,
-                host: row.host,
-                disk_name: row.disk_name,
-                forecast: None,
-            })
-            .collect(),
-    )
+) -> Option<ClickhouseDisks> {
+    let read = within("ClickHouse's disks", read_replica_disks(client, cluster)).await?;
+    if !read.unanswered.is_empty() {
+        tracing::warn!(
+            "InstanceCapacity: ClickHouse's disks could not be read on {}, which did not answer.",
+            read.unanswered.join(", ")
+        );
+    }
+    let readings = read.disks.into_iter().map(|disk| ClickhouseDiskReading {
+        used_bytes: (disk.total_space - disk.free_space).max(0.0),
+        total_bytes: disk.total_space,
+        host: disk.host,
+        disk_name: disk.disk_name,
+        forecast: None,
+    });
+    Some(ClickhouseDisks {
+        readings: readings.collect(),
+        is_partial: !read.unanswered.is_empty(),
+    })
 }
 
 /// What the ClickHouse page sets for its disk (`readClickhouseDiskSettings`):
@@ -576,6 +521,7 @@ pub async fn read_capacity_facts(
     let clickhouse_disks = clickhouse_disks.map(|mut disks| {
         if let Some(reads) = clickhouse_disk_forecast_reads.as_ref() {
             let inputs: Vec<ClickhouseDiskForecastInput> = disks
+                .readings
                 .iter()
                 .map(|disk| ClickhouseDiskForecastInput {
                     host: disk.host.clone(),
@@ -585,7 +531,7 @@ pub async fn read_capacity_facts(
                 })
                 .collect();
             let outlooks = disk_outlooks(&inputs, reads, now);
-            for disk in &mut disks {
+            for disk in &mut disks.readings {
                 let scope = clickhouse_disk_scope(&disk.host, &disk.disk_name);
                 if let Some(outlook) = outlooks.get(&scope) {
                     disk.forecast = Some(outlook.forecast.clone());

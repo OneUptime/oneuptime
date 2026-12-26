@@ -1,17 +1,16 @@
-//! ClickHouse's disks as OneUptime Health, the ClickHouse page and the support bundle read them:
-//! those of every replica that answers, and which replicas do not
+//! ClickHouse's disks as OneUptime Health, the capacity limits, the messages to master admins and
+//! the support bundle read them: those of every replica that answers, and which replicas do not
 //! (`getClickhouseDiskSnapshotsOfAnsweringReplicas`). One that is away hides its own disks alone.
 //!
-//! Not for what prunes telemetry or judges a limit: that asks every replica, and does nothing on
-//! a part of the cluster's view.
+//! Not for what prunes telemetry: that asks every replica, and does nothing on a part of the
+//! cluster's view.
 
 use std::collections::HashSet;
 
 use ou_db_ch::diagnostics::normalize_host_label;
 use ou_db_ch::{quote_clickhouse_string, ClickHouseClient, ClickHouseError};
-use serde::Deserialize;
-
-use crate::instance_capacity_read::number;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 #[cfg(test)]
 mod tests;
@@ -55,6 +54,15 @@ pub(crate) struct ReplicaDisks {
 struct ConfiguredReplica {
     #[serde(default)]
     host_name: String,
+}
+
+/// A ClickHouse number, which JSON gives as a string for 64-bit integers.
+fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0)),
+        Value::String(text) => text.trim().parse().map_err(serde::de::Error::custom),
+        _ => Err(serde::de::Error::custom("not a number")),
+    }
 }
 
 /// The SQL of every disk of `source`, whose replicas `shard_num` tells apart.
