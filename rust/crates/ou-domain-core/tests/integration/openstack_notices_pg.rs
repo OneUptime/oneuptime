@@ -37,10 +37,42 @@ const WEBHOOK: &str = "https://hooks.billing.invalid/services/secret-path";
 struct Cloud {
     pool: PgPool,
     app: Router,
+    people: Arc<InMemoryAuthResolver>,
     jwt: String,
     project: Uuid,
     cloud: Uuid,
     service: Arc<PgService>,
+}
+
+/// The session of somebody with one permission in the project.
+fn signed_in(
+    people: &InMemoryAuthResolver,
+    person: Uuid,
+    project: Uuid,
+    permission: &str,
+) -> Res<String> {
+    people.set_user_global_permissions(
+        person.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    people.set_user_tenant_permissions(
+        person.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow(permission)],
+        },
+        Vec::new(),
+    );
+    Ok(people.sign_user_jwt(&UserSessionClaims {
+        user_id: person.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?)
 }
 
 impl Cloud {
@@ -105,34 +137,13 @@ impl Cloud {
             is_subscription_unpaid: false,
             requires_sso: false,
         });
-        resolver.set_user_global_permissions(
-            owner.to_string(),
-            UserGlobalAccessPermission {
-                project_ids: vec![project.to_string()],
-                global_permissions: vec!["User".to_string()],
-            },
-        );
-        resolver.set_user_tenant_permissions(
-            owner.to_string(),
-            project.to_string(),
-            UserTenantAccessPermission {
-                is_sso_sign_in_awaited: false,
-                permissions: vec![UserPermission::allow("ProjectOwner")],
-            },
-            Vec::new(),
-        );
-        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
-            user_id: owner.to_string(),
-            is_master_admin: false,
-            session_id: None,
-            exp: None,
-        })?;
+        let jwt = signed_in(&resolver, owner, project, "ProjectOwner")?;
         let state = CoreDomainState::with_refusing_providers(
             CoreDomainConfig {
                 encryption_secret: SECRET.to_string(),
                 ..CoreDomainConfig::default()
             },
-            resolver as Arc<dyn ou_base_api::AuthResolver>,
+            Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
             Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>,
             Arc::new(LocalCacheBackend::new(64)),
             &EnvSource::new(),
@@ -150,6 +161,7 @@ impl Cloud {
         Ok(Self {
             pool: pool.clone(),
             app: build_router(Arc::new(state)),
+            people: resolver,
             jwt,
             project,
             cloud,
@@ -178,10 +190,14 @@ impl Cloud {
     }
 
     async fn post(&self, route: &str, body: Value) -> Res<(StatusCode, Value)> {
+        self.post_as(&self.jwt, route, body).await
+    }
+
+    async fn post_as(&self, jwt: &str, route: &str, body: Value) -> Res<(StatusCode, Value)> {
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!("/api/openstack-project-notice/{route}"))
-            .header("cookie", format!("user-token={}", self.jwt))
+            .header("cookie", format!("user-token={jwt}"))
             .header(HEADER_PROJECT_ID, self.project.to_string())
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))?;
@@ -655,5 +671,130 @@ async fn who_would_be_told_matches_send_decisions_for_parts_and_maintenance() ->
         "{missing_part}"
     );
 
+    Ok(())
+}
+
+/// The page of a disabled host says that it is planned while an event in progress is on the host,
+/// on its zone or on the whole of its cloud, whatever the event is called, and to everybody who
+/// may read the cloud.
+#[tokio::test]
+async fn a_host_is_covered_by_what_is_in_progress_on_it_its_zone_or_its_cloud() -> Res<()> {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let cloud = Cloud::new(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "OpenStackResource"
+           SET "regionName" = 'RegionOne', "availabilityZone" = 'az-1'
+           WHERE "openStackCloudId" = $1"#,
+    )
+    .bind(cloud.cloud)
+    .execute(&pool)
+    .await?;
+    let on = |kind: &str, name: &str, region: &str| {
+        Some(json!([{
+            "openStackCloudId": cloud.cloud,
+            "kind": kind,
+            "name": name,
+            "regionName": region,
+        }]))
+    };
+    let host = on("Hypervisor", "Compute-01.example.internal", "RegionOne");
+    for (order, state, events) in [
+        (
+            1i16,
+            "Scheduled",
+            vec![("compute-01, next month", host.clone(), true)],
+        ),
+        (
+            2,
+            "Ongoing",
+            vec![
+                ("Kernel upgrade", host.clone(), true),
+                (
+                    "Power work",
+                    on("AvailabilityZone", "az-1", "RegionOne"),
+                    true,
+                ),
+                ("New release", None, true),
+                (
+                    "Beside compute-01",
+                    on("Hypervisor", "compute-02", "RegionOne"),
+                    true,
+                ),
+                (
+                    "Another compute-01",
+                    on("Hypervisor", "compute-01", "RegionTwo"),
+                    true,
+                ),
+                ("The office of compute-01", None, false),
+            ],
+        ),
+        (3, "Ended", vec![("compute-01, last month", host, true)]),
+    ] {
+        let state: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+               ("projectId", "name", "slug", "color", "order",
+                "isScheduledState", "isOngoingState", "isEndedState", "version")
+               VALUES ($1, $2::text, lower($2::text), '#000000', $3,
+                       $2::text = 'Scheduled', $2::text = 'Ongoing', $2::text = 'Ended', 1)
+               RETURNING "_id""#,
+        )
+        .bind(cloud.project)
+        .bind(state)
+        .bind(order)
+        .fetch_one(&pool)
+        .await?;
+        for (title, parts, is_linked) in events {
+            let event: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "ScheduledMaintenance"
+                   ("projectId", "title", "slug", "currentScheduledMaintenanceStateId",
+                    "startsAt", "endsAt", "openStackParts", "version")
+                   VALUES ($1, $2, gen_random_uuid()::text, $3,
+                           now(), now() + interval '1 hour', $4, 1)
+                   RETURNING "_id""#,
+            )
+            .bind(cloud.project)
+            .bind(title)
+            .bind(state)
+            .bind(parts)
+            .fetch_one(&pool)
+            .await?;
+            if is_linked {
+                sqlx::query(
+                    r#"INSERT INTO "ScheduledMaintenanceOpenStackCloud"
+                       ("scheduledMaintenanceId", "openStackCloudId") VALUES ($1, $2)"#,
+                )
+                .bind(event)
+                .bind(cloud.cloud)
+                .execute(&pool)
+                .await?;
+            }
+        }
+    }
+
+    let route = format!("maintenance-covering/{}", cloud.cloud);
+    let host = json!({ "hostName": "compute-01", "regionName": "RegionOne" });
+    let titles = |answer: &Value| {
+        let events = answer["events"].as_array().into_iter().flatten();
+        let mut titles: Vec<String> = events.map(|event| event["title"].to_string()).collect();
+        titles.sort();
+        titles.join(", ")
+    };
+    let (status, answer) = cloud.post(&route, host.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        titles(&answer),
+        r#""Kernel upgrade", "New release", "Power work""#
+    );
+
+    // Somebody who may read no events is told that there are some, not what they are called.
+    let reader = signed_in(
+        &cloud.people,
+        Uuid::new_v4(),
+        cloud.project,
+        "ReadOpenStackCloud",
+    )?;
+    let (status, answer) = cloud.post_as(&reader, &route, host).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(titles(&answer), r#""", "", """#);
     Ok(())
 }
