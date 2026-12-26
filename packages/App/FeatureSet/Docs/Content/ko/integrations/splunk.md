@@ -150,7 +150,7 @@ Splunk의 오류로 실행이 완전히 실패하면, 커서와 구간 길이는
 
 ## Splunk로 보안 이벤트 보내기
 
-OneUptime은 찾은 것을 Splunk의 HTTP Event Collector(HEC)를 통해 Splunk로 보낼 수도 있어, 검색과 대시보드에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 각 보안 이벤트는 sourcetype이 `oneuptime:security` 인 HEC 이벤트 하나이며, 필드 이름은 Splunk의 Common Information Model이 부르는 이름을 따릅니다: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature`, `severity`.
+OneUptime은 찾은 것을 Splunk의 HTTP Event Collector(HEC)를 통해 Splunk로 보낼 수도 있어, 검색과 대시보드에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 각 보안 이벤트는 sourcetype이 `oneuptime:security` 인 HEC 이벤트 하나이며, 필드 이름은 Splunk의 Common Information Model이 부르는 이름을 따릅니다: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature`, `severity`. 로그인의 `action` 은 `success` 또는 `failure` 이고, 그 밖의 모든 이벤트의 `action` 은 `allowed` 또는 `blocked` 입니다.
 
 :::steps
 ### HEC 토큰 만들기

@@ -145,7 +145,7 @@ Varje begäran i ett test har en tidsgräns på 20 sekunder. Ett test importerar
 
 ## Skicka säkerhetshändelser till Elastic Security
 
-OneUptime kan också skicka det den hittar till Elasticsearch, som Elastic Common Schema (ECS)-dokument i en dataström, så att larmen, tidslinjerna och upptäcktsreglerna i Elastic Security ser OneUptimes upptäckter bredvid dina egna. En upptäckt är ett dokument med `event.kind` `alert`, och alla andra händelser har `event.kind` `event`.
+OneUptime kan också skicka det den hittar till Elasticsearch, som Elastic Common Schema (ECS)-dokument i en dataström, så att larmen, tidslinjerna och upptäcktsreglerna i Elastic Security ser OneUptimes upptäckter bredvid dina egna. En upptäckt är ett dokument med `event.kind` `alert`, och alla andra händelser har `event.kind` `event`. En händelse med `event.category` har också en `event.type`, till exempel `start` för en inloggning, `end` för en utloggning, `connection` för en nätverksanslutning och `denied` för en som blockerades.
 
 :::steps
 ### Skapa en API-nyckel som får skriva

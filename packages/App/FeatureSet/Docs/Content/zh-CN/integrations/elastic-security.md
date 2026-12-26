@@ -145,7 +145,7 @@ Stopped after collecting 10000 alerts; the window holds more.
 
 ## 将安全事件发送到 Elastic Security
 
-OneUptime 也可以把它发现的内容作为数据流中的 Elastic Common Schema（ECS）文档发送到 Elasticsearch，让 Elastic Security 的警报、时间线和检测规则在你自己的检测结果旁边看到 OneUptime 的检测结果。检测结果是 `event.kind` 为 `alert` 的文档，其他所有事件的 `event.kind` 为 `event`。
+OneUptime 也可以把它发现的内容作为数据流中的 Elastic Common Schema（ECS）文档发送到 Elasticsearch，让 Elastic Security 的警报、时间线和检测规则在你自己的检测结果旁边看到 OneUptime 的检测结果。检测结果是 `event.kind` 为 `alert` 的文档，其他所有事件的 `event.kind` 为 `event`。带有 `event.category` 的事件还带有 `event.type`，例如登录为 `start`，注销为 `end`，网络连接为 `connection`，被阻止的连接为 `denied`。
 
 :::steps
 ### 创建可以写入的 API 密钥

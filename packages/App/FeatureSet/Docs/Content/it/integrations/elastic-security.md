@@ -145,7 +145,7 @@ Ogni richiesta di un test ha una scadenza di 20 secondi. Un test non importa mai
 
 ## Inviare eventi di sicurezza a Elastic Security
 
-OneUptime può anche inviare ciò che trova a Elasticsearch, come documenti Elastic Common Schema (ECS) in un data stream, così gli avvisi, le timeline e le regole di rilevamento di Elastic Security vedono i rilevamenti di OneUptime accanto ai tuoi. Un rilevamento è un documento con `event.kind` `alert`, e ogni altro evento ha `event.kind` `event`.
+OneUptime può anche inviare ciò che trova a Elasticsearch, come documenti Elastic Common Schema (ECS) in un data stream, così gli avvisi, le timeline e le regole di rilevamento di Elastic Security vedono i rilevamenti di OneUptime accanto ai tuoi. Un rilevamento è un documento con `event.kind` `alert`, e ogni altro evento ha `event.kind` `event`. Un evento con un `event.category` ha anche un `event.type`, per esempio `start` per un accesso, `end` per una disconnessione, `connection` per una connessione di rete e `denied` per una che è stata bloccata.
 
 :::steps
 ### Creare una chiave API che possa scrivere

@@ -150,7 +150,7 @@ Elk verzoek in een test heeft een deadline van 20 seconden. Een test importeert 
 
 ## Beveiligingsgebeurtenissen naar Splunk sturen
 
-OneUptime kan wat het vindt ook naar Splunk sturen, via de HTTP Event Collector (HEC), zodat je zoekopdrachten en dashboards de detecties van OneUptime naast die van jezelf zien. Elke beveiligingsgebeurtenis is één HEC-gebeurtenis met de sourcetype `oneuptime:security`, met velden die heten zoals het Common Information Model van Splunk ze noemt: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` en `severity`.
+OneUptime kan wat het vindt ook naar Splunk sturen, via de HTTP Event Collector (HEC), zodat je zoekopdrachten en dashboards de detecties van OneUptime naast die van jezelf zien. Elke beveiligingsgebeurtenis is één HEC-gebeurtenis met de sourcetype `oneuptime:security`, met velden die heten zoals het Common Information Model van Splunk ze noemt: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` en `severity`. Bij een aanmelding is `action` `success` of `failure`, bij elke andere gebeurtenis `allowed` of `blocked`.
 
 :::steps
 ### Een HEC-token maken

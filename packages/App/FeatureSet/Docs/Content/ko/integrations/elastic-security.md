@@ -145,7 +145,7 @@ Kibana의 오류로 실행이 완전히 실패하면, 커서와 구간 길이는
 
 ## Elastic Security로 보안 이벤트 보내기
 
-OneUptime은 찾은 것을 데이터 스트림 안의 Elastic Common Schema(ECS) 문서로 Elasticsearch에도 보낼 수 있어, Elastic Security의 경고, 타임라인, 탐지 규칙에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 탐지는 `event.kind` 가 `alert` 인 문서이고, 그 밖의 모든 이벤트는 `event.kind` 가 `event` 입니다.
+OneUptime은 찾은 것을 데이터 스트림 안의 Elastic Common Schema(ECS) 문서로 Elasticsearch에도 보낼 수 있어, Elastic Security의 경고, 타임라인, 탐지 규칙에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 탐지는 `event.kind` 가 `alert` 인 문서이고, 그 밖의 모든 이벤트는 `event.kind` 가 `event` 입니다. `event.category` 가 있는 이벤트에는 `event.type` 도 있습니다. 예를 들어 로그인은 `start`, 로그아웃은 `end`, 네트워크 연결은 `connection`, 차단된 연결은 `denied` 입니다.
 
 :::steps
 ### 쓸 수 있는 API 키 만들기

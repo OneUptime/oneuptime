@@ -145,7 +145,7 @@ Kibana のエラーで完全に失敗した実行は、カーソルと時間枠�
 
 ## Elastic Security にセキュリティイベントを送る
 
-OneUptime は見つけたものを、データストリーム内の Elastic Common Schema (ECS) ドキュメントとして Elasticsearch にも送ることができ、Elastic Security のアラート、タイムライン、検出ルールで OneUptime の検出を自分の検出と並べて見られます。検出は `event.kind` が `alert` のドキュメントになり、それ以外のイベントは `event.kind` が `event` になります。
+OneUptime は見つけたものを、データストリーム内の Elastic Common Schema (ECS) ドキュメントとして Elasticsearch にも送ることができ、Elastic Security のアラート、タイムライン、検出ルールで OneUptime の検出を自分の検出と並べて見られます。検出は `event.kind` が `alert` のドキュメントになり、それ以外のイベントは `event.kind` が `event` になります。`event.category` を持つイベントには `event.type` も付きます。たとえばサインインは `start`、サインアウトは `end`、ネットワーク接続は `connection`、ブロックされた接続は `denied` です。
 
 :::steps
 ### 書き込める API キーを作成する
