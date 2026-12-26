@@ -125,9 +125,13 @@ tests:
         inlineStagingMaxBytes: 65536
         workerConcurrency: 20
       app:
+        enableProfiling: false
         telemetryFanInMaxBatchRowsSessionReplay: 2000
         telemetryFanInMaxPendingRows: 200000
         telemetryFanInRetryMaxAttempts: 6
+      probes:
+        one:
+          enableProfiling: false
       testServer:
         disableTelemetryCollection: false
         enableProfiling: false
@@ -186,6 +190,64 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: NODE_MAX_HEAP_MB
+          any: true
+
+  # No service has a profiler, so there is none to turn on (#19586).
+  - it: names an enableProfiling the install turned on, and gives no pod the switch
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+    set:
+      app:
+        enableProfiling: true
+      probes:
+        one:
+          enableProfiling: true
+      globalRunner:
+        enableProfiling: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.enableProfiling: OneUptime''s services have no profiler, so there is nothing to turn on\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  probes\.one\.enableProfiling: OneUptime''s services have no profiler, so there is nothing to turn on\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  globalRunner\.enableProfiling: OneUptime''s services have no profiler, so there is nothing to turn on\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: .*app\.enableProfiling: '
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLE_PROFILING
+          any: true
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLE_PROFILING
+          any: true
+      - template: templates/global-runner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLE_PROFILING
           any: true
 
   # The queues are in PostgreSQL, so a Valkey for them alone held a pod and a volume that nothing used (#14694).

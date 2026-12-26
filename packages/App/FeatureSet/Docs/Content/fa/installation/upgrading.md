@@ -1090,7 +1090,6 @@ docker run --name oneuptime-runner --restart unless-stopped \
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 خط‌های قدیمی `AI_AGENT_*` می‌توانند در `config.env` بمانند؛ دیگر هیچ چیز آن‌ها را نمی‌خواند.
 

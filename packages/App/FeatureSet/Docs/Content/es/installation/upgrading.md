@@ -1090,7 +1090,6 @@ El servicio de Compose `ai-agent` ahora es `runner`. Si actualiza con el flujo h
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 Las líneas antiguas `AI_AGENT_*` pueden quedarse en `config.env`; ya nada las lee.
 

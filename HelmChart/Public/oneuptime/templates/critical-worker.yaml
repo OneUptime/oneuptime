@@ -190,8 +190,6 @@ spec:
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.criticalWorker.disableTelemetryCollection)) }}
             {{- . | nindent 12 }}
             {{- end }}
-            - name: ENABLE_PROFILING
-              value: {{ $.Values.criticalWorker.enableProfiling | quote }}
             # The probes' results and the telemetry monitors' evaluations run
             # through the telemetry consumers, with the worker's settings.
             - name: TELEMETRY_CONCURRENCY

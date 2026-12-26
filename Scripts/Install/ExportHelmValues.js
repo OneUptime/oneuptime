@@ -1202,23 +1202,6 @@ const SETTINGS = {
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY: {
     path: "browserOpenTelemetryExporter.browserIngestionKey",
   },
-  ENABLE_PROFILING_FOR_APP: {
-    path: [
-      "app.enableProfiling",
-      "worker.enableProfiling",
-      "telemetryWriter.enableProfiling",
-      "ingest.enableProfiling",
-    ],
-    as: asBoolean,
-  },
-  ENABLE_PROFILING_FOR_PROBE: {
-    path: "probes.one.enableProfiling",
-    as: asBoolean,
-  },
-  ENABLE_PROFILING_FOR_RUNNER: {
-    path: "globalRunner.enableProfiling",
-    as: asBoolean,
-  },
   ENABLE_QUEUE_DASHBOARD: { path: "queueDashboard.enabled", as: asBoolean },
   QUEUE_DASHBOARD_SECRET: { path: "queueDashboard.secret" },
   SLACK_APP_CLIENT_ID: { path: "slackApp.clientId" },

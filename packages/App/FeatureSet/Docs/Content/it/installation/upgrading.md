@@ -1090,7 +1090,6 @@ Il servizio compose `ai-agent` è ora `runner`. Se aggiornate con il normale flu
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 Le vecchie righe `AI_AGENT_*` possono restare in `config.env`; nulla le legge più.
 

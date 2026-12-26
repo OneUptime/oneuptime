@@ -1090,7 +1090,6 @@ compose सेवा `ai-agent` अब `runner` है। अगर आप स�
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 पुरानी `AI_AGENT_*` पंक्तियाँ `config.env` में रह सकती हैं; अब उन्हें कुछ नहीं पढ़ता।
 

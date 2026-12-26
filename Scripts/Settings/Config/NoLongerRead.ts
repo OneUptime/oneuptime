@@ -8,6 +8,10 @@ const QUEUES_ARE_IN_POSTGRES: string =
 const SERVICES_RUN_NO_NODE: string =
   "OneUptime's services run no Node.js any more, so there is no heap to size.";
 
+// Why no switch for profiles of a service's own code does anything.
+const SERVICES_HAVE_NO_PROFILER: string =
+  "OneUptime's services have no profiler, so there is nothing to turn on.";
+
 // Why neither setting of where a migration was written against does anything.
 const MIGRATIONS_ARE_SQL_FILES: string =
   "The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.";
@@ -110,6 +114,40 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
       helm: ["testServer.disableTelemetryCollection"],
       shipped: ["true", "false"],
+    },
+    {
+      name: "ENABLE_PROFILING",
+      why: SERVICES_HAVE_NO_PROFILER,
+      lastShippedIn: "18.7.0",
+      shipped: ["false"],
+    },
+    {
+      name: "ENABLE_PROFILING_FOR_APP",
+      why: SERVICES_HAVE_NO_PROFILER,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "app.enableProfiling",
+        "worker.enableProfiling",
+        "criticalWorker.enableProfiling",
+        "telemetryWriter.enableProfiling",
+        "ingest.enableProfiling",
+        "home.enableProfiling",
+      ],
+      shipped: ["false"],
+    },
+    {
+      name: "ENABLE_PROFILING_FOR_PROBE",
+      why: SERVICES_HAVE_NO_PROFILER,
+      lastShippedIn: "18.7.0",
+      helm: ["probes.*.enableProfiling"],
+      shipped: ["false"],
+    },
+    {
+      name: "ENABLE_PROFILING_FOR_RUNNER",
+      why: SERVICES_HAVE_NO_PROFILER,
+      lastShippedIn: "18.7.0",
+      helm: ["globalRunner.enableProfiling"],
+      shipped: ["false"],
     },
     {
       name: "ENABLE_PROFILING_FOR_TEST_SERVER",

@@ -403,42 +403,6 @@ fn self_monitoring_endpoint_answer_and_failure_rate_limit_match_node() {
         .is_some());
 }
 
-#[test]
-fn profiling_config_derives_pyroscope_url_and_token_from_otlp_settings() {
-    assert_eq!(
-        profiling_server_address(Some("https://oneuptime.example.com/otlp/")).as_deref(),
-        Some("https://oneuptime.example.com/pyroscope")
-    );
-    assert_eq!(
-        profiling_server_address(Some("https://oneuptime.example.com/")).as_deref(),
-        Some("https://oneuptime.example.com/pyroscope")
-    );
-    assert_eq!(profiling_server_address(Some("   ")), None);
-
-    let own = read_otlp_headers(Some("X-OneUptime-Token=from-own==;x-other=1")).headers;
-    let std_h = read_standard_otlp_headers(Some("x-oneuptime-token=from-std"));
-    let cfg = ProfilingConfig::build(
-        true,
-        Some("https://oneuptime.example.com/otlp"),
-        &own,
-        &std_h,
-    );
-    assert_eq!(
-        cfg.server_address.as_deref(),
-        Some("https://oneuptime.example.com/pyroscope")
-    );
-    assert_eq!(cfg.auth_token.as_deref(), Some("from-own=="));
-    assert!(!format!("{cfg:?}").contains("from-own=="));
-
-    let fallback = ProfilingConfig::build(
-        true,
-        Some("https://oneuptime.example.com/otlp"),
-        &BTreeMap::new(),
-        &std_h,
-    );
-    assert_eq!(fallback.auth_token.as_deref(), Some("from-std"));
-}
-
 /// What each sampler of OpenTelemetry's sends of a request without a caller's trace, of one whose
 /// caller sends its trace, and of one whose caller does not.
 #[test]
