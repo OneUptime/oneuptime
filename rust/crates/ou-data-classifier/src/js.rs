@@ -12,6 +12,8 @@
 
 use std::fmt;
 
+pub use ou_config::js::number_to_string;
+
 /// A text of UTF-16 code units, owned.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct JsString(Vec<u16>);
@@ -397,55 +399,6 @@ impl<'a> JsStr<'a> {
             Some(code_point)
         })
     }
-}
-
-/// `String(value)` for a JavaScript number.
-///
-/// The shortest digits that read back as the number, written out for a magnitude from 1e-6 up
-/// to 1e21 and with an exponent beyond it.
-pub fn number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    if value.is_infinite() {
-        return format!("{sign}Infinity");
-    }
-    // "d.ddde±x": the shortest digits, and the exponent of the first.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
-    // Where the decimal point sits, counted from before the first digit.
-    let point = exponent + 1;
-    let body = if count <= point && point <= 21 {
-        let zeros = usize::try_from(point - count).unwrap_or(0);
-        format!("{digits}{}", "0".repeat(zeros))
-    } else if 0 < point && point <= 21 {
-        let at = usize::try_from(point).unwrap_or(0);
-        format!(
-            "{}.{}",
-            digits.get(..at).unwrap_or_default(),
-            digits.get(at..).unwrap_or_default()
-        )
-    } else if -6 < point && point <= 0 {
-        let zeros = usize::try_from(-point).unwrap_or(0);
-        format!("0.{}{digits}", "0".repeat(zeros))
-    } else {
-        let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        let (first, rest) = digits.split_at(1);
-        let fraction = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        format!("{first}{fraction}e{exponent_sign}{}", exponent.abs())
-    };
-    format!("{sign}{body}")
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 
 use crate::project_references::{resolve_reference_id, ProjectScopedReference};
 use ou_config::each_once;
+use ou_config::js::number_to_string as js_number_text;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -38,37 +39,6 @@ fn is_uuid(text: &str) -> bool {
             8 | 13 | 18 | 23 => *byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
-}
-
-/// JavaScript's `String(number)`: the shortest digits that read back as `value`, in decimal
-/// from 1e-7 up to 1e21, else with an exponent ("1e+21", "1.5e-7").
-fn js_number_text(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    if value < 0.0 {
-        return format!("-{}", js_number_text(-value));
-    }
-    // Rust's `{:e}` writes the same shortest digits: "1.5e-7", "1e21".
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
-    let zeros = |count: i64| "0".repeat(usize::try_from(count).unwrap_or(0));
-    if k <= n && n <= 21 {
-        format!("{digits}{}", zeros(n - k))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", zeros(-n))
-    } else {
-        let sign = if n < 1 { '-' } else { '+' };
-        let (first, rest) = digits.split_at(1);
-        let point = if rest.is_empty() { "" } else { "." };
-        format!("{first}{point}{rest}e{sign}{}", (n - 1).abs())
-    }
 }
 
 /// A list Node reads with `JSON.parse` when it is text; none when it is not a list.

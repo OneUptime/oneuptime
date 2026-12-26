@@ -7,6 +7,8 @@
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
+pub use ou_config::js::number_to_string as js_number_text;
+
 /// One value: what `typeof` and `Array.isArray` would tell apart.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
@@ -248,49 +250,6 @@ pub fn to_number(value: &Val) -> Option<f64> {
 /// `toNumber` of an optional value (`undefined` is no number).
 pub fn to_number_of(value: Option<&Val>) -> Option<f64> {
     value.and_then(to_number)
-}
-
-/// `String(number)`: the shortest digits that read back as `value`, in decimal from 1e-6 up
-/// to 1e21, else with an exponent (`1e+21`, `1.5e-7`).
-pub fn js_number_text(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    if value < 0.0 {
-        return format!("-{}", js_number_text(-value));
-    }
-    // Rust's `{:e}` writes the same shortest digits: "1.5e-7", "1e21".
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
-    if k <= n && n <= 21 {
-        format!(
-            "{digits}{}",
-            "0".repeat(usize::try_from(n - k).unwrap_or(0))
-        )
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
-    } else {
-        let sign = if n - 1 < 0 { '-' } else { '+' };
-        let (first, rest) = digits.split_at(1);
-        let rest = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        format!("{first}{rest}e{sign}{}", (n - 1).abs())
-    }
 }
 
 /// `number.toFixed(digits)` for a number below 1e21: the exact value rounded to `digits`
