@@ -5,16 +5,12 @@
 //! `OnCallDutyPolicyEscalationRuleScheduleService`).
 
 use crate::on_call_world::{Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT};
-use ou_workers::catalog::DomainExecutorRegistry;
-use ou_workers::cron::WorkerJobContext;
-use ou_workers::execution::JobDeadline;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const PEOPLE: &str = "OnCallDutyPolicyEscalationRuleUser";
 const TEAMS: &str = "OnCallDutyPolicyEscalationRuleTeam";
 const SCHEDULES: &str = "OnCallDutyPolicyEscalationRuleSchedule";
-const TELL: &str = "OnCallDutyPolicy:TellAddedOrRemoved";
 const NOBODY: [(String, String); 0] = [];
 
 /// The one rule of the policy "Payments".
@@ -28,18 +24,7 @@ impl<'a> Rule<'a> {
     /// Everybody but Fay is emailed at once when a policy pages them from now on, and when it no
     /// longer does.
     async fn of(world: &'a OnCallWorld) -> TestResult<Self> {
-        for person in [ADA, BOB, CAT, DAN, EVE] {
-            let settings = format!(
-                r#"INSERT INTO "UserNotificationEmailRollupSetting" ("version", "projectId", "userId", "isEnabled")
-                   VALUES (1, '{PROJECT}', '{person}', false);
-                   INSERT INTO "UserNotificationSetting" ("version", "projectId", "userId", "eventType", "alertByEmail")
-                   VALUES (1, '{PROJECT}', '{person}', 'When user is added to on-call policy', true),
-                          (1, '{PROJECT}', '{person}', 'When user is removed from on-call policy', true);"#
-            );
-            sqlx::raw_sql(sqlx::AssertSqlSafe(settings))
-                .execute(&world.pool)
-                .await?;
-        }
+        world.hear_of_policies(&[ADA, BOB, CAT, DAN, EVE]).await?;
         let level = Level {
             minutes: 5,
             ..Level::default()
@@ -72,32 +57,9 @@ impl<'a> Rule<'a> {
         self.add(SCHEDULES, names).await
     }
 
-    /// Runs the jobs that wait to tell people, as the workers do: whom they emailed what.
+    /// Whom the jobs that wait emailed what.
     async fn told(&self) -> TestResult<Vec<(String, String)>> {
-        let deps = self.world.workers();
-        let mut registry = DomainExecutorRegistry::ported_only();
-        ou_domain_incidents::register_executors(&mut registry, &deps);
-        let job = registry
-            .extra_jobs()
-            .iter()
-            .copied()
-            .find(|job| job.name == TELL)
-            .ok_or("no such job")?;
-        assert!(registry.runs(job));
-        let waiting: Vec<Value> = sqlx::query_scalar(
-            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 RETURNING "payload""#,
-        )
-        .bind(TELL)
-        .fetch_all(&self.world.pool)
-        .await?;
-        let before = self.world.mail.sent().len();
-        for payload in waiting {
-            let context = WorkerJobContext::new(job.name, job.queue, payload, JobDeadline::none());
-            registry.resolve(job).execute(job, &context).await?;
-        }
-        let mut sent = self.world.mail.sent().split_off(before);
-        sent.sort();
-        Ok(sent)
+        self.world.told_of_policies().await
     }
 }
 
