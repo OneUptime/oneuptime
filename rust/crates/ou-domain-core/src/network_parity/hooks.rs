@@ -1,8 +1,10 @@
 use super::alert_policy_checks::{check_create, check_update};
 use super::deleted_devices::delete_monitors_made_for_devices;
+use super::device_values::{read_own_oids, read_own_tables};
 use super::site_probe::default_probe_of_site;
 use super::*;
 use crate::infra_jobs::alert_policies::queue_policy_sync;
+use crate::network_controller::meraki::normalize_mac;
 use std::collections::BTreeMap;
 
 // ============================================================================
@@ -73,6 +75,7 @@ struct DeviceBefore {
     is_monitor_backed: bool,
     /// Whether the write changes what the site rules look at, and says nothing of its site.
     reapplies_site_rules: bool,
+    has_new_address: bool,
 }
 
 struct NetworkDeviceUpdateCarry {
@@ -237,6 +240,11 @@ pub(super) async fn assign_site_by_rules(service: &PgService, pool: &PgPool, dev
     }
 }
 
+/// Everything that discovery read of a device was read at its address: another address is
+/// another machine. The next scan, poll and walk of a router read it again.
+const FORGET_DETAILS_SQL: &str =
+    r#"UPDATE "NetworkDevice" SET "discoveredDetails" = NULL WHERE "_id" = ANY($1)"#;
+
 /// What a create says of the name discovery or a rule gave the device
 /// (`recordDiscoveredNameOnCreate`): a rule's name is kept as one only while it is the
 /// device's, and the discovered name is the device's unless a rule named it.
@@ -293,17 +301,14 @@ pub(super) fn settle_addresses(data: &mut PgRow) -> Result<(), DbError> {
     let settled = match data.get("macAddress") {
         None | Some(Value::Null) => None,
         Some(Value::String(mac)) if mac.trim().is_empty() => Some(Value::Null),
-        Some(Value::String(mac)) => {
-            let mac = normalize_mac_address(mac).map_err(|e| DbError::BadData(e.to_string()))?;
-            Some(json!(mac))
-        }
+        Some(Value::String(mac)) => match normalize_mac(mac) {
+            Some(mac) => Some(json!(mac)),
+            None => return bad("MAC Address must be six pairs of hex digits, for example aa:bb:cc:dd:ee:ff. Dashes, dots and bare hex are accepted too."),
+        },
         Some(_) => return bad("MAC Address must be text."),
     };
     if let Some(mac) = settled {
         data.insert("macAddress".to_string(), mac);
-        // A learned address is corrected by the next ARP table, a typed one is kept.
-        let is_learned = data.entry("isMacAddressLearned");
-        is_learned.or_insert(Value::Bool(false));
     }
 
     let others = match data.get("otherAddresses") {
@@ -350,7 +355,8 @@ impl ModelHooks for NetworkDeviceHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         settle_addresses(&mut create_by.data)?;
-        enforce_device_oid_limits(&create_by.data)?;
+        read_own_tables(&mut create_by.data)?;
+        read_own_oids(&mut create_by.data, &[])?;
         record_discovered_name(&mut create_by.data)?;
         let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
         create_by
@@ -405,7 +411,13 @@ impl ModelHooks for NetworkDeviceHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         settle_addresses(&mut update_by.data)?;
-        enforce_device_oid_limits(&update_by.data)?;
+        if writes(&update_by, &["macAddress"]) && !writes(&update_by, &["isMacAddressLearned"]) {
+            // A learned address is corrected by the next ARP table, a typed one is kept.
+            update_by
+                .server_set_columns
+                .insert("isMacAddressLearned".to_string(), Value::Bool(false));
+        }
+        read_own_tables(&mut update_by.data)?;
 
         let becomes_monitor_backed = has_monitor_method(&update_by.data);
         let becomes_polled = !becomes_monitor_backed && writes(&update_by, &["monitoringMethod"]);
@@ -422,23 +434,36 @@ impl ModelHooks for NetworkDeviceHooks {
         }
 
         let moves = writes(&update_by, &["siteId"]);
+        let links = json_uuid_field(&update_by.data, "oidTemplateId").is_some();
         let is_compared = moves
             || turns_polling_on
+            || links
+            || writes(&update_by, &["snmpOids"])
             || writes(&update_by, &SITE_RULE_COLUMNS)
             || writes(&update_by, &ALERT_POLICY_COLUMNS)
             || writes(&update_by, &ROLLUP_INPUT_COLUMNS);
         if !is_compared {
             return Ok(OnUpdate::new(update_by));
         }
-        let select = ["_id", "projectId", "siteId", "monitoringMethod", "probeId"]
+        let columns = [
+            "_id",
+            "projectId",
+            "siteId",
+            "monitoringMethod",
+            "probeId",
+            "oidTemplateId",
+        ];
+        let select = columns
             .iter()
             .chain(&SITE_RULE_COLUMNS)
+            .chain(links.then_some(&"snmpOids"))
             .map(|column| ((*column).to_string(), Value::Bool(true)))
             .collect();
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        read_own_oids(&mut update_by.data, &rows)?;
         let identity = |value: Option<&Value>| {
             let text = value.and_then(Value::as_str).unwrap_or_default();
             text.trim().to_lowercase()
@@ -452,12 +477,15 @@ impl ModelHooks for NetworkDeviceHooks {
                         site_id.is_none() || identity(Some(written)) != identity(row.get(*column))
                     })
                 };
+                let address = update_by.data.get("hostname");
                 Some(DeviceBefore {
                     id: json_uuid_field(row, "_id")?,
                     project_id: json_uuid_field(row, "projectId")?,
                     site_id,
                     is_monitor_backed: has_monitor_method(row),
                     reapplies_site_rules: !moves && SITE_RULE_COLUMNS.iter().any(is_named_anew),
+                    has_new_address: address.is_some()
+                        && identity(address) != identity(row.get("hostname")),
                 })
             })
             .collect();
@@ -519,7 +547,18 @@ impl ModelHooks for NetworkDeviceHooks {
         for device in before.iter().filter(|device| device.reapplies_site_rules) {
             assign_site_by_rules(ctx.service, pool, device.id).await;
         }
-        if writes(update_by, &MANUFACTURER_INPUTS) {
+        let moved: Vec<Uuid> = before
+            .iter()
+            .filter(|device| device.has_new_address)
+            .map(|device| device.id)
+            .collect();
+        if !moved.is_empty() {
+            let forget = sqlx::query(FORGET_DETAILS_SQL).bind(&moved);
+            if let Err(err) = forget.execute(pool).await {
+                tracing::error!("What discovery read of network devices at the addresses they had before could not be cleared: {err}");
+            }
+        }
+        if !moved.is_empty() || writes(update_by, &MANUFACTURER_INPUTS) {
             if let Err(err) = refresh_manufacturer(pool, updated_ids).await {
                 tracing::error!(
                     "The updated network devices' makers were not worked out again: {err}"
@@ -608,24 +647,6 @@ impl ModelHooks for NetworkDeviceHooks {
         }
         Ok(())
     }
-}
-
-pub(super) fn enforce_device_oid_limits(data: &PgRow) -> Result<(), DbError> {
-    if let Some(oids) = data.get("snmpOids").and_then(Value::as_array) {
-        if oids.len() > MAX_NETWORK_DEVICE_CUSTOM_OIDS {
-            return Err(DbError::BadData(format!(
-                "A network device may have at most {MAX_NETWORK_DEVICE_CUSTOM_OIDS} custom SNMP OIDs."
-            )));
-        }
-    }
-    if let Some(tables) = data.get("snmpTables").and_then(Value::as_array) {
-        if tables.len() > MAX_NETWORK_DEVICE_CUSTOM_TABLES {
-            return Err(DbError::BadData(format!(
-                "A network device may have at most {MAX_NETWORK_DEVICE_CUSTOM_TABLES} custom SNMP tables."
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// A write that points policies at a template.

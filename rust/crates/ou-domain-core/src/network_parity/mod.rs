@@ -34,6 +34,7 @@ pub(super) use uuid::Uuid;
 
 mod alert_policy_checks;
 mod deleted_devices;
+mod device_values;
 mod discovery_scan_hooks;
 mod hooks;
 mod site_hooks;
@@ -50,12 +51,6 @@ pub use site_hooks::NetworkSiteHooks;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
 pub const MAX_NETWORK_SITE_DEPTH: i32 = 12;
-
-/// Maximum custom SNMP OIDs allowed on a single `NetworkDevice`.
-pub const MAX_NETWORK_DEVICE_CUSTOM_OIDS: usize = 100;
-
-/// Maximum custom SNMP tables allowed on a single `NetworkDevice`.
-pub const MAX_NETWORK_DEVICE_CUSTOM_TABLES: usize = 20;
 
 /// Maximum sites deletable in a single `delete-empty-sites` request (`#14160`).
 pub const DELETE_EMPTY_SITES_MAX: usize = 10_000;
@@ -789,26 +784,6 @@ pub fn iso_from_ms(ms: i64) -> String {
 // ============================================================================
 // #14429 — Shared Network Normalization & Pattern Matching
 // ============================================================================
-
-/// Validates and normalizes a MAC address into lowercase colon-separated form
-/// (`aa:bb:cc:dd:ee:ff`). Accepts colon (`aa:bb:...`), hyphen (`aa-bb-...`),
-/// Cisco dot (`aabb.ccdd.eeff`), or bare 12-hex (`aabbccddeeff`) inputs.
-pub fn normalize_mac_address(raw: &str) -> Result<String, DomainError> {
-    let hex: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ':' | '-' | '.' | ' '))
-        .collect();
-    if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(DomainError::BadData(
-            "Invalid MAC address. Provide 12 hexadecimal characters (for example aa:bb:cc:dd:ee:ff)."
-                .to_string(),
-        ));
-    }
-    let lower = hex.to_ascii_lowercase();
-    let pairs: Vec<&str> = (0..12).step_by(2).map(|i| &lower[i..i + 2]).collect();
-    Ok(pairs.join(":"))
-}
 
 /// Returns `true` if `ip_str` falls within `cidr_or_ip` (supports both exact IP
 /// and IPv4/IPv6 CIDR notation such as `10.0.0.0/24` or `2001:db8::/32`).

@@ -212,22 +212,6 @@ fn network_parity_helpers_cover_sites_likeness_logcat_mac_cidr_wildcards_and_sco
     );
     assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
 
-    // normalize_mac_address
-    assert_eq!(
-        normalize_mac_address("AA:BB:CC:DD:EE:FF")?,
-        "aa:bb:cc:dd:ee:ff"
-    );
-    assert_eq!(
-        normalize_mac_address("aa-bb-cc-dd-ee-ff")?,
-        "aa:bb:cc:dd:ee:ff"
-    );
-    assert_eq!(
-        normalize_mac_address("aabb.ccdd.eeff")?,
-        "aa:bb:cc:dd:ee:ff"
-    );
-    assert_eq!(normalize_mac_address("aabbccddeeff")?, "aa:bb:cc:dd:ee:ff");
-    assert!(normalize_mac_address("not-a-mac").is_err());
-
     // ip_matches_cidr (v4, v6, /0, exact, invalid)
     assert!(ip_matches_cidr("10.0.1.5", "10.0.1.0/24"));
     assert!(!ip_matches_cidr("10.0.2.5", "10.0.1.0/24"));
@@ -298,16 +282,15 @@ fn a_device_is_given_only_addresses_it_can_be_matched_by() {
         json!(" AA-BB-CC-dd-ee-ff "),
         json!("10.255.0.1;  2001:DB8:0::1\n10.255.0.1"),
     ));
-    let expected = json!({
-        "macAddress": "aa:bb:cc:dd:ee:ff",
-        "otherAddresses": "10.255.0.1, 2001:db8::1",
-        "isMacAddressLearned": false,
-    });
+    let expected = typed(json!("aa:bb:cc:dd:ee:ff"), json!("10.255.0.1, 2001:db8::1"));
     assert_eq!(stored, Ok(expected));
-    let cleared = settled(typed(json!("  "), json!("  ")));
-    let expected =
-        json!({ "macAddress": null, "otherAddresses": null, "isMacAddressLearned": false });
-    assert_eq!(cleared, Ok(expected));
+    for mac in ["aabb.ccdd.eeff", "AABBCCDDEEFF"] {
+        let stored = settled(typed(json!(mac), json!("::ffff:10.0.0.2,")));
+        let expected = typed(json!("aa:bb:cc:dd:ee:ff"), json!("10.0.0.2"));
+        assert_eq!(stored, Ok(expected), "{mac}");
+    }
+    let cleared = settled(typed(json!("  "), json!(" , ")));
+    assert_eq!(cleared, Ok(typed(Value::Null, Value::Null)));
     for untouched in [json!({}), typed(Value::Null, Value::Null)] {
         assert_eq!(settled(untouched.clone()), Ok(untouched));
     }
@@ -317,6 +300,11 @@ fn a_device_is_given_only_addresses_it_can_be_matched_by() {
     let eleven: Vec<String> = (1..=11).map(|host| format!("10.0.0.{host}")).collect();
     for (mac, others, refusal) in [
         (json!(12345), Value::Null, "MAC Address must be text."),
+        (
+            json!("aa:bb:cc"),
+            Value::Null,
+            "MAC Address must be six pairs of hex digits, for example aa:bb:cc:dd:ee:ff. Dashes, dots and bare hex are accepted too.",
+        ),
         (Value::Null, json!(["10.255.0.1"]), "Other Addresses must be text."),
         (
             Value::Null,
