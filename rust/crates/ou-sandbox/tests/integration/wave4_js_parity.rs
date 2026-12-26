@@ -919,3 +919,49 @@ async fn class_escapes_match_what_javascript_matches_by_them() {
     )
     .await;
 }
+
+/// A script tells letters and signs of any language apart by their Unicode property (#17144). The
+/// answers are V8's.
+#[tokio::test]
+async fn a_script_finds_letters_and_signs_of_any_language_by_their_property() {
+    assert_js(
+        r#"
+        const answer = (pattern, flags) => {
+            try {
+                return String(new RegExp(pattern, flags));
+            } catch (error) {
+                return `${error.name}: ${error.message}`;
+            }
+        };
+        return {
+            words: "Größe, 中文 ٣!".match(/[\p{L}\p{Nd}]+/gu),
+            ascii: "naïve café".replace(/\P{ASCII}/gu, "?"),
+            parts: "a, b; c – d".split(/\s*\p{P}\s*/u),
+            capitals: [..."aÀbΩ𝐀"].filter((c) => /^\p{Lu}$/u.test(c)),
+            cyrillic: "Ω и я".replace(/\p{Script=Cyrillic}/gu, "x"),
+            sets: "Ab1".match(/\p{L}/gv),
+            withoutFlag: ["p{L}".replace(/\p{L}/, "x"), /\p{L}/.test("a")],
+            names: [
+                answer("\\p{Foo}", "u"),
+                answer("[\\p{script=greek}]", "v"),
+                answer("\\p{Foo}", ""),
+            ],
+        };
+        "#,
+        json!({
+            "words": ["Größe", "中文", "٣"],
+            "ascii": "na?ve caf?",
+            "parts": ["a", "b", "c", "d"],
+            "capitals": ["À", "Ω", "𝐀"],
+            "cyrillic": "Ω x x",
+            "sets": ["A", "b"],
+            "withoutFlag": ["x", false],
+            "names": [
+                "SyntaxError: Invalid regular expression: /\\p{Foo}/u: Invalid property name",
+                "SyntaxError: Invalid regular expression: /[\\p{script=greek}]/v: Invalid property name in character class",
+                "/\\p{Foo}/",
+            ],
+        }),
+    )
+    .await;
+}

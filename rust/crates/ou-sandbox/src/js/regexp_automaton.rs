@@ -6,15 +6,33 @@
 //! as many as it likes.
 
 use crate::js::regexp::MatchGroups;
+use crate::js::regexp_backtrack::{AnchorKind, Flags, Node, LINE_TERMINATORS};
+use crate::js::regexp_case::CaseMatching;
 use parking_lot::Mutex;
-use regex_automata::meta::{BuildError, Builder, Cache, Config, Regex};
+use regex_automata::meta::{Builder, Cache, Config, Regex};
 use regex_automata::nfa::thompson::{State, WhichCaptures};
-use regex_automata::{Input, Match, PatternID};
+use regex_automata::{Input, Match};
+use regex_syntax::hir::{Capture, Class, ClassUnicode, ClassUnicodeRange, Hir, Look, Repetition};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How much memory a compiled expression may take, and what it works out in each direction.
 const SIZE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// How many parts an expression may have, the ranges of its classes among them. Those of a larger
+/// one are not looked at: each takes about a step, and together more than [`SIZE_LIMIT`].
+const MOST_PARTS: usize = SIZE_LIMIT / size_of::<State>();
+
+/// In an expression of how many parts at most `regex-automata` looks for literals that a match
+/// has, to look for these first. It tries each part for itself, which takes seconds for thousands.
+const MOST_PARTS_WITH_LITERALS: usize = 1_000;
+
+/// How often an expression may say that a part is repeated: each time takes the part's steps
+/// again.
+const MOST_REPEATED: usize = 1_000;
+
+/// How deep its parts may sit in one another: `regex-automata` calls itself for each.
+const DEEPEST: usize = 128;
 
 /// How much memory all expressions may keep together from one match to the next.
 const KEPT_LIMIT: usize = 64 * 1024 * 1024;
@@ -49,21 +67,38 @@ pub(super) struct Automaton {
 }
 
 impl Automaton {
-    /// Compiles what `build` hands to the builder, with these of its groups.
-    pub(super) fn compile(
-        groups: WhichCaptures,
-        build: impl FnOnce(&Builder) -> Result<Regex, Box<BuildError>>,
-    ) -> Result<Self, Box<BuildError>> {
+    /// Compiles an expression that has so many parts, with these of its groups; none when it takes
+    /// more memory than it may.
+    pub(super) fn compile(expression: &Hir, parts: usize, groups: WhichCaptures) -> Option<Self> {
+        let is_list_of_words = expression.properties().is_alternation_literal();
         let config = Config::new()
             .which_captures(groups)
+            .auto_prefilter(parts <= MOST_PARTS_WITH_LITERALS || is_list_of_words)
             .nfa_size_limit(Some(SIZE_LIMIT))
             .dfa_size_limit(Some(SIZE_LIMIT))
             .hybrid_cache_capacity(SIZE_LIMIT);
-        let regex = build(Builder::new().configure(config))?;
-        Ok(Self {
+        let mut builder = Builder::new();
+        let regex = builder.configure(config).build_from_hir(expression).ok()?;
+        Some(Self {
             regex,
             kept: Mutex::default(),
         })
+    }
+
+    /// The pattern `root` with these of its groups; none for one with a part that no automaton
+    /// reads as JavaScript does, and for one that takes more memory than it may.
+    pub(super) fn of(
+        root: &Node,
+        flags: Flags,
+        unicode: bool,
+        groups: WhichCaptures,
+    ) -> Option<Self> {
+        let mut parts = Parts {
+            unicode,
+            left: MOST_PARTS,
+        };
+        let expression = parts.of(root, flags, DEEPEST)?;
+        Self::compile(&expression, MOST_PARTS - parts.left, groups)
     }
 
     /// The first match in the part of a text that `input` says.
@@ -99,15 +134,6 @@ impl Automaton {
         found
     }
 
-    /// The groups that have a name, each with its place in a match.
-    pub(super) fn named_groups(&self) -> Vec<(String, usize)> {
-        let names = self.regex.group_info().pattern_names(PatternID::ZERO);
-        names
-            .enumerate()
-            .filter_map(|(place, name)| Some((name?.to_string(), place)))
-            .collect()
-    }
-
     /// How much memory the compiled expression takes.
     pub(super) fn size(&self) -> usize {
         self.regex.memory_usage()
@@ -132,19 +158,129 @@ impl Automaton {
     }
 }
 
+/// Writes a pattern's parts as `regex-syntax` has them, until there are too many.
+struct Parts {
+    /// Whether the pattern has the `u` or the `v` flag.
+    unicode: bool,
+    left: usize,
+}
+
+impl Parts {
+    /// The part `node`, which others may sit in so many levels deep; none for one with a
+    /// look-around, a reference back to a group, flags of its own, very many repetitions, or `^` or
+    /// `$` at every line: JavaScript has four characters that end one. The sandbox's own engines run
+    /// those.
+    fn of(&mut self, node: &Node, flags: Flags, levels: usize) -> Option<Hir> {
+        self.take(1)?;
+        let levels = levels.checked_sub(1)?;
+        Some(match node {
+            Node::Empty => Hir::empty(),
+            Node::Seq(nodes) => Hir::concat(self.sequence(nodes, flags, levels)?),
+            Node::Alt(branches) => Hir::alternation(self.each(branches, flags, levels)?),
+            Node::Literal(c) => {
+                let case = CaseMatching::of(flags.ignore_case, self.unicode);
+                let mut cases: Vec<char> = case.others_of_range(*c, *c).collect();
+                if cases.is_empty() {
+                    Hir::literal(c.encode_utf8(&mut [0; 4]).as_bytes())
+                } else {
+                    cases.push(*c);
+                    self.class(ClassUnicode::new(
+                        cases.into_iter().map(|c| ClassUnicodeRange::new(c, c)),
+                    ))?
+                }
+            }
+            Node::Dot => {
+                let ends = LINE_TERMINATORS.iter().filter(|_| !flags.dot_all);
+                let mut class = ClassUnicode::new(ends.map(|c| ClassUnicodeRange::new(*c, *c)));
+                class.negate();
+                self.class(class)?
+            }
+            Node::CharClass(class) => self.class(class.to_set())?,
+            Node::Anchor(AnchorKind::Start) if !flags.multiline => Hir::look(Look::Start),
+            Node::Anchor(AnchorKind::End) if !flags.multiline => Hir::look(Look::End),
+            Node::Anchor(AnchorKind::WordBoundary) => Hir::look(Look::WordAscii),
+            Node::Anchor(AnchorKind::NonWordBoundary) => Hir::look(Look::WordAsciiNegate),
+            Node::Group { index: None, body } => self.of(body, flags, levels)?,
+            Node::Group {
+                index: Some(index),
+                body,
+            } => Hir::capture(Capture {
+                index: u32::try_from(*index).ok()?,
+                name: None,
+                sub: Box::new(self.of(body, flags, levels)?),
+            }),
+            Node::Repeat { min, max, .. } if *min.max(&max.unwrap_or(0)) > MOST_REPEATED => {
+                return None;
+            }
+            Node::Repeat {
+                body,
+                min,
+                max,
+                greedy,
+                ..
+            } => Hir::repetition(Repetition {
+                min: u32::try_from(*min).ok()?,
+                max: max.map(u32::try_from).transpose().ok()?,
+                greedy: *greedy,
+                sub: Box::new(self.of(body, flags, levels)?),
+            }),
+            Node::Anchor(_)
+            | Node::Lookaround { .. }
+            | Node::Backref(_)
+            | Node::Modified { .. } => return None,
+        })
+    }
+
+    /// The parts that follow one another, each text of characters without another case as one.
+    fn sequence(&mut self, nodes: &[Node], flags: Flags, levels: usize) -> Option<Vec<Hir>> {
+        let case = CaseMatching::of(flags.ignore_case, self.unicode);
+        let plain = |node: &Node| match node {
+            Node::Literal(c) => Some(*c).filter(|c| case.others_of_range(*c, *c).next().is_none()),
+            _ => None,
+        };
+        let parts = nodes.chunk_by(|one, next| plain(one).is_some() && plain(next).is_some());
+        parts
+            .map(|part| match part {
+                [node] => self.of(node, flags, levels),
+                text => {
+                    self.take(1)?;
+                    let text: String = text.iter().filter_map(plain).collect();
+                    Some(Hir::literal(text.into_bytes()))
+                }
+            })
+            .collect()
+    }
+
+    fn each(&mut self, nodes: &[Node], flags: Flags, levels: usize) -> Option<Vec<Hir>> {
+        nodes
+            .iter()
+            .map(|node| self.of(node, flags, levels))
+            .collect()
+    }
+
+    fn class(&mut self, class: ClassUnicode) -> Option<Hir> {
+        self.take(class.ranges().len())?;
+        Some(Hir::class(Class::Unicode(class)))
+    }
+
+    fn take(&mut self, parts: usize) -> Option<()> {
+        self.left = self.left.checked_sub(parts)?;
+        Some(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    type TestResult = Result<(), Box<BuildError>>;
+    type TestResult = Result<(), &'static str>;
 
     const TEXT: &str = "request 1f0c2d3e-0000-4000-8000-00000000abcd, 12 ms";
 
-    fn ids() -> Result<Automaton, Box<BuildError>> {
+    fn ids() -> Result<Automaton, &'static str> {
         let id = "([0-9a-f]{8})-(?:([0-9a-f]{4})-){3}[0-9a-f]{12}";
-        Automaton::compile(WhichCaptures::All, |builder| {
-            builder.build(id).map_err(Box::new)
-        })
+        let id = regex_syntax::parse(id).map_err(|_| "not read")?;
+        Automaton::compile(&id, 9, WhichCaptures::All).ok_or("not compiled")
     }
 
     fn groups(ids: &Automaton) -> Option<MatchGroups> {
