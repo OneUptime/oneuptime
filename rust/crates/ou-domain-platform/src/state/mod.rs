@@ -23,6 +23,8 @@ use crate::status_page_subscribers::{
 use crate::topology::TopologyReads;
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::telemetry_api::VariableValues;
 use ou_base_api::{AuthResolver, SubscriptionPlan};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
@@ -620,6 +622,9 @@ pub struct PlatformDomainState {
     /// marking the team told about a status page subscriber unsubscribing
     /// (`status-page-subscriber-unsubscribe-notice-*`).
     pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
+    /// What the pickers of public dashboards' variables offer, kept in
+    /// [`Self::workspace_cache`].
+    pub(crate) variable_values: VariableValues,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
@@ -811,6 +816,7 @@ impl PlatformDomainState {
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
+            variable_values: VariableValues::new(SnappedWindowCache::new(workspace_cache.clone())),
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
             on_call_answers: OnCallKeypadAnswersRelay::default(),
@@ -984,13 +990,16 @@ impl PlatformDomainState {
         ]
     }
 
-    /// Keeps what the workspace routes keep in Node's `GlobalCache` in
-    /// `cache` (Valkey on a server, so every replica reads the same).
+    /// Keeps what the workspace routes keep in Node's `GlobalCache`, and what
+    /// the pickers of public dashboards offer, in `cache` (Valkey on a server,
+    /// so every replica reads the same).
     pub fn with_workspace_cache<C>(mut self, cache: Arc<C>) -> Self
     where
         C: CacheBackend + AtomicCacheBackend + 'static,
     {
         self.workspace_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        self.variable_values =
+            VariableValues::new(SnappedWindowCache::new(Arc::clone(&self.workspace_cache)));
         self.workspace_lock_cache = cache;
         self
     }
