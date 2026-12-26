@@ -1,0 +1,190 @@
+{
+  "about": "What OneUptime keeps of a text that a configuration writes, by the attribute that holds it. ou-domain-core's kept_spellings_tests.rs holds the server to it, and the provider's spelling_test.go the state, the plans and the rules of spelling.go.",
+  "cases": [
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "https://keystone.example.com:5000/v3",
+      "kept": "https://keystone.example.com:5000"
+    },
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "https://keystone.example.com:5000/V3/",
+      "kept": "https://keystone.example.com:5000"
+    },
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "keystone.example.com:5000",
+      "kept": "https://keystone.example.com:5000"
+    },
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "https://Cloud.example.com:443/identity/v3",
+      "kept": "https://cloud.example.com/identity"
+    },
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "https://cloud.example.com/identity/v2.0",
+      "kept": "https://cloud.example.com/identity"
+    },
+    {
+      "attribute": "oneuptime_openstack_cloud.auth_url",
+      "written": "https://keystone.example.com:5000",
+      "kept": "https://keystone.example.com:5000"
+    },
+    {
+      "attribute": "oneuptime_vcenter.vcenter_url",
+      "written": "https://vcsa.example.com/ui",
+      "kept": "https://vcsa.example.com"
+    },
+    {
+      "attribute": "oneuptime_vcenter.vcenter_url",
+      "written": "https://vcsa.example.com/ui/",
+      "kept": "https://vcsa.example.com"
+    },
+    {
+      "attribute": "oneuptime_vcenter.vcenter_url",
+      "written": "vcsa.example.com",
+      "kept": "https://vcsa.example.com"
+    },
+    {
+      "attribute": "oneuptime_vcenter.vcenter_url",
+      "written": "https://VCSA.example.com:9443/sdk",
+      "kept": "https://vcsa.example.com:9443"
+    },
+    {
+      "attribute": "oneuptime_status_page_domain.subdomain",
+      "written": "@",
+      "kept": ""
+    },
+    {
+      "attribute": "oneuptime_status_page_domain.subdomain",
+      "written": "Status",
+      "kept": "status"
+    },
+    {
+      "attribute": "oneuptime_dashboard_domain.subdomain",
+      "written": "@",
+      "kept": ""
+    },
+    {
+      "attribute": "oneuptime_form_domain.subdomain",
+      "written": "@",
+      "kept": ""
+    },
+    {
+      "attribute": "oneuptime_status_page_header_link.link",
+      "written": "https://www.example.com",
+      "kept": "https://www.example.com/"
+    },
+    {
+      "attribute": "oneuptime_status_page_header_link.link",
+      "written": "HTTPS://www.example.com",
+      "kept": "https://www.example.com/"
+    },
+    {
+      "attribute": "oneuptime_status_page_header_link.link",
+      "written": "www.example.com/help",
+      "kept": "https://www.example.com/help"
+    },
+    {
+      "attribute": "oneuptime_status_page_header_link.link",
+      "written": "mailto:help@example.com",
+      "kept": "mailto:help@example.com"
+    },
+    {
+      "attribute": "oneuptime_status_page_footer_link.link",
+      "written": "https://www.example.com//help//start/",
+      "kept": "https://www.example.com/help/start/"
+    },
+    {
+      "attribute": "oneuptime_status_page_footer_link.link",
+      "written": "https://www.example.com?from=status",
+      "kept": "https://www.example.com/?from=status"
+    },
+    {
+      "attribute": "oneuptime_status_page_footer_link.link",
+      "written": "https://www.example.com#help",
+      "kept": "https://www.example.com/#help"
+    },
+    {
+      "attribute": "oneuptime_service.runbook_url",
+      "written": "https://runbooks.example.com",
+      "kept": "https://runbooks.example.com/"
+    },
+    {
+      "attribute": "oneuptime_service.runbook_url",
+      "written": "https://Runbooks.example.com/Start",
+      "kept": "https://Runbooks.example.com/Start"
+    },
+    {
+      "attribute": "oneuptime_service.repository_url",
+      "written": "http://git.example.com:3000",
+      "kept": "http://git.example.com:3000/"
+    },
+    {
+      "attribute": "oneuptime_status_page_subscriber.subscriber_email",
+      "written": "Jane@Example.com",
+      "kept": "jane@example.com"
+    },
+    {
+      "attribute": "oneuptime_status_page_private_user.email",
+      "written": "Jane@Example.com",
+      "kept": "jane@example.com"
+    },
+    {
+      "attribute": "oneuptime_dashboard_private_user.email",
+      "written": "Jane@Example.com",
+      "kept": "jane@example.com"
+    },
+    {
+      "attribute": "oneuptime_form_private_user.email",
+      "written": " jane@example.com ",
+      "kept": "jane@example.com"
+    },
+    {
+      "attribute": "oneuptime_smtp_config.from_email",
+      "written": "Status@Example.com",
+      "kept": "status@example.com"
+    },
+    {
+      "attribute": "oneuptime_status_page_subscriber.subscriber_phone",
+      "written": "(415) 555-0100",
+      "kept": "4155550100"
+    },
+    {
+      "attribute": "oneuptime_status_page_subscriber.subscriber_phone",
+      "written": "0044 20 7946 0958",
+      "kept": "+442079460958"
+    },
+    {
+      "attribute": "oneuptime_status_page_subscriber.subscriber_phone",
+      "written": "+44 20 7946 0958",
+      "kept": "+442079460958"
+    },
+    {
+      "attribute": "oneuptime_call_and_sms_config.twilio_primary_phone_number",
+      "written": "+1 415 555 0100",
+      "kept": "+14155550100"
+    },
+    {
+      "attribute": "oneuptime_call_and_sms_config.twilio_primary_phone_number",
+      "written": "(415) 555-0100",
+      "kept": "(415) 555-0100"
+    },
+    {
+      "attribute": "oneuptime_service_ai_note.note",
+      "written": "Restart the worker before the API.\n",
+      "kept": "Restart the worker before the API."
+    },
+    {
+      "attribute": "oneuptime_service_ai_note.note",
+      "written": "Restart the worker before the API.\nThen wait for its first job.\n",
+      "kept": "Restart the worker before the API.\nThen wait for its first job."
+    },
+    {
+      "attribute": "oneuptime_status_page_header_link.status_page_id",
+      "written": "5E11A000-0000-4000-8000-00000000000A",
+      "kept": "5e11a000-0000-4000-8000-00000000000a"
+    }
+  ]
+}
