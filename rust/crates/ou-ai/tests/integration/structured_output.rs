@@ -427,6 +427,20 @@ fn strings_are_held_to_their_pattern_and_format_as_node_holds_them() -> TestResu
             "string does not match pattern /^(api|web)-([0-9]{1,4})(-(eu|us))?$/"
         )
     );
+    // It is read as JavaScript reads it.
+    for (pattern, value, matches) in [
+        (r"(?<=INC-)\d+", "INC-4711", true),
+        (r"(?<=INC-)\d+", "REQ-4711", false),
+        (r"^\d+$", "٤٢", false),
+        ("^a.b$", "a\u{2028}b", false),
+    ] {
+        let expected = if matches {
+            Vec::new()
+        } else {
+            one("$", &format!("string does not match pattern /{pattern}/"))
+        };
+        assert_eq!(string(value, json!({ "pattern": pattern })), expected);
+    }
     // A pattern no check could have let through: one that does not compile, and one longer than
     // the matcher reads.
     for pattern in ["(".to_string(), "a".repeat(20_001)] {

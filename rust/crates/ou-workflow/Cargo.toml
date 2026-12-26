@@ -29,6 +29,7 @@ ou-delivery-ledger.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
@@ -39,7 +40,6 @@ ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 regex-automata.workspace = true
-regex-syntax.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

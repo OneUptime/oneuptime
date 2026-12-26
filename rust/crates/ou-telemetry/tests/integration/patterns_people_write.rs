@@ -61,11 +61,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "what the eval's own cases expect in a fix",
     ),
     (
-        "rust/crates/ou-ai/src/agentic/schema.rs",
-        1,
-        "the schema of a connected server's tool, not on linear_regexp yet",
-    ),
-    (
         "rust/crates/ou-ai/src/auto_remediation/command_policy.rs",
         1,
         "the file's own patterns",
@@ -186,6 +181,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the patterns of the syslog catalog",
     ),
     (
+        "rust/crates/ou-network-events/src/vendor_health_template.rs",
+        1,
+        "the patterns of the file's own templates",
+    ),
+    (
         "rust/crates/ou-notifications/src/whose_failure.rs",
         2,
         "the file's own patterns",
@@ -254,11 +254,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "rust/crates/ou-telemetry/src/stack_trace_parser.rs",
         1,
         "the file's own patterns",
-    ),
-    (
-        "rust/crates/ou-workflow/src/transform.rs",
-        1,
-        "the pattern of a workflow's Transform Data step, not on linear_regexp yet",
     ),
 ];
 

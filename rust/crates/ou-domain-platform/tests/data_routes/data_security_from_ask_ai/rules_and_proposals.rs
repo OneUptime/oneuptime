@@ -44,6 +44,7 @@ async fn a_rule_is_saved_and_run_as_its_card_showed_it() -> TestResult {
     let kind = "PostgreSQL";
     let orders = insert_store(&platform, "payments-orders", kind, None).await?;
     insert_store(&platform, "payments-archive", kind, None).await?;
+    insert_store(&platform, "payments-test", kind, None).await?;
     insert_store(&platform, "website", kind, None).await?;
     let (team, _) = insert_team(&platform, "Payments", "Grace Hopper").await?;
     let (production, cards) = (
@@ -61,7 +62,7 @@ async fn a_rule_is_saved_and_run_as_its_card_showed_it() -> TestResult {
         "kind": "owner",
         "name": "Payments stores",
         "description": "Payments owns its stores.",
-        "nameRegexPattern": "^payments-",
+        "nameRegexPattern": "^payments-(?!test)",
         "owners": ["payments"],
     });
     assert_eq!(
@@ -69,7 +70,7 @@ async fn a_rule_is_saved_and_run_as_its_card_showed_it() -> TestResult {
         Card {
             title: "Save owner rule \"Payments stores\"".to_string(),
             changes: lines(&[
-                "Payments become the owners of every store that matches: its name matches \"^payments-\"",
+                "Payments become the owners of every store that matches: its name matches \"^payments-(?!test)\"",
                 "It matches 2 stores today: \"payments-archive\", \"payments-orders\"",
                 RULE_RUNS_NOW,
             ]),
@@ -128,7 +129,7 @@ async fn a_rule_is_saved_and_run_as_its_card_showed_it() -> TestResult {
             "_id": rule_id,
             "name": "Payments stores",
             "description": "Payments owns its stores.",
-            "nameRegexPattern": "^payments-",
+            "nameRegexPattern": "^payments-(?!test)",
             "isEnabled": true,
             "notifyOwners": true,
             "team": team,
