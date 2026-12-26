@@ -7,6 +7,7 @@ mod client;
 mod crud;
 mod data_checks;
 mod deploy;
+mod left_out;
 mod prompts;
 mod reads;
 mod session;
