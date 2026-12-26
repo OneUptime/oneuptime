@@ -189,7 +189,7 @@ async fn in_memory_core_store_helpers_and_github_welcome_channel_paths_work(
         referenced_by_rules_count: 0,
     });
     let matched = store
-        .verify_matching_call_numbers_for_sms(pid, uid3, "+15551234567", None)
+        .verify_matching_call_numbers_for_sms(pid, uid3, "+15551234567")
         .await?;
     assert_eq!(matched, 1);
     let impact = store

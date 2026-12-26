@@ -4,14 +4,20 @@
 use super::team_memberships_pg::{add, add_team, memberships, object, project_and_team, user};
 use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
 use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
+use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_core::hooks::register_model_hooks;
 use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::state::{
+    ChannelStore, NotificationChannelRecord, PushDeviceChange, PushDeviceRecord,
+    VerificationChannelKind,
+};
 use ou_domain_core::ProjectStore;
 use ou_testkit::or_skip;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
@@ -276,6 +282,123 @@ async fn whoever_makes_a_project_can_be_paged_in_it() -> TestResult {
         ..ALL
     };
     assert_eq!(found, [expected; 2]);
+    Ok(())
+}
+
+/// Runs the jobs that wait to give a method its default rules, as the worker does: how many.
+async fn give_rules(pool: &PgPool) -> TestResult<usize> {
+    let jobs = r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1
+                  RETURNING "payload"->'data'"#;
+    let jobs = sqlx::query_scalar(jobs).bind(GIVE_RULES_JOB);
+    let ways: Vec<Value> = jobs.fetch_all(pool).await?;
+    for way in &ways {
+        let way = WayToBePaged::deserialize(way)?;
+        way.give_rules_later(pool, None).await?;
+    }
+    Ok(ways.len())
+}
+
+/// Somebody who verifies a number, or signs in on a phone, after they joined is paged by it, also
+/// when the server stops right then or the database takes no rules: the job does it that was saved
+/// with the number. One that is gone by then, or no longer verified, gets none.
+#[tokio::test]
+async fn a_number_or_a_phone_that_is_verified_later_pages_its_owner() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool)?;
+    let store = PgCoreStore::new(pool.clone());
+    let ours = project(&pool).await?;
+    let acme = ours.0.to_string();
+    for fails in [&[][..], &[RULES]] {
+        let person = person(&pool, true).await?;
+        add(&service, ours, person, true).await?;
+        let [text, call, phone, gone, silent] = [(); 5].map(|()| Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "UserCall" ("_id", "version", "projectId", "userId", "phone",
+                   "isVerified", "verificationCode", "createdByUserId")
+               VALUES ($1, 1, $2, $3, '+1 415 555 0100', FALSE, '', $3)"#,
+        )
+        .bind(call)
+        .bind(ours.0)
+        .bind(person)
+        .execute(&pool)
+        .await?;
+        let owner = person.to_string();
+
+        refuse(&pool, fails).await?;
+        let number = NotificationChannelRecord {
+            id: text.to_string(),
+            project_id: acme.clone(),
+            user_id: owner.clone(),
+            kind: VerificationChannelKind::Sms,
+            address: "+14155550100".to_string(),
+            is_verified: true,
+            is_added_by_admin: false,
+            verification_code_digest: None,
+            verification_code_expires_at_ms: None,
+            verification_failed_attempts: 0,
+            verification_code_sent_at_ms: None,
+            last_send_error: None,
+            referenced_by_rules_count: 0,
+        };
+        store.verify_notification_channel(number.clone()).await?;
+        let kind = VerificationChannelKind::Sms;
+        let given = store
+            .create_default_notification_rules_for_channel(&acme, &owner, kind, &number.id)
+            .await;
+        assert_eq!(given.is_ok(), fails.is_empty());
+        // Its calls are verified with it, whatever becomes of their rules.
+        let calls = store.verify_matching_call_numbers_for_sms(&acme, &owner, &number.address);
+        assert_eq!(calls.await?, 1);
+        // The server stops before it writes the rules of these.
+        for device in [phone, gone, silent] {
+            let device = PushDeviceRecord {
+                id: device.to_string(),
+                project_id: acme.clone(),
+                user_id: owner.clone(),
+                device_token: format!("ExponentPushToken[{device}]"),
+                platform: "ios".to_string(),
+                device_name: Some("Phone".to_string()),
+                is_verified: true,
+                critical_alerts_enabled: false,
+                critical_alert_sound: "alarm".to_string(),
+                critical_alert_volume: 100,
+            };
+            store.upsert_push_device(device).await?;
+        }
+        store.delete_push_device(&gone.to_string()).await?;
+        let off = PushDeviceChange {
+            is_verified: Some(false),
+            ..PushDeviceChange::default()
+        };
+        store.change_push_device(&silent.to_string(), off).await?;
+        take_again(&pool, fails).await?;
+
+        let waiting = if fails.is_empty() { 3 } else { 5 };
+        assert_eq!(give_rules(&pool).await?, waiting, "{fails:?}");
+        let rules = |id: Uuid| {
+            let rules = r#"SELECT count(*) FROM "UserNotificationRule"
+                           WHERE $1 IN ("userSmsId", "userCallId", "userPushId")"#;
+            sqlx::query_scalar::<_, i64>(rules)
+                .bind(id)
+                .fetch_one(&pool)
+        };
+        for paged in [text, call, phone] {
+            assert_eq!(rules(paged).await?, ALL.rules, "{fails:?}");
+        }
+        for not_paged in [gone, silent] {
+            assert_eq!(rules(not_paged).await?, 0, "{fails:?}");
+        }
+
+        // A phone that is turned on again gets its rules, as when it was registered.
+        let on = PushDeviceChange {
+            is_verified: Some(true),
+            gives_default_rules: true,
+            ..PushDeviceChange::default()
+        };
+        assert!(store.change_push_device(&silent.to_string(), on).await?);
+        assert_eq!(give_rules(&pool).await?, 1);
+        assert_eq!(rules(silent).await?, ALL.rules);
+    }
     Ok(())
 }
 
