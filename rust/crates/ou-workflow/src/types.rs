@@ -81,6 +81,23 @@ pub enum WorkflowError {
     /// Caller lacks permission or Run-As authority.
     #[error("{0}")]
     NotAuthorized(String),
+    /// A create or an update gives a value to a column its caller may not write
+    /// (`ColumnWriteRefusedException`).
+    #[error("{message}")]
+    ColumnRefused {
+        /// The column.
+        column: String,
+        /// Why, and who may write it.
+        message: String,
+    },
+    /// No step of such a run makes this change, whatever else it may do: the words say who can
+    /// (`WorkflowAccessChangeRefusedException`, `ProductSwitchedOffException`).
+    #[error("{0}")]
+    StepRefused(String),
+    /// The project's plan does not have it, or the project has not paid
+    /// (`PaymentRequiredException`).
+    #[error("{0}")]
+    PaymentRequired(String),
     /// Requested workflow, log, or schema entity does not exist.
     #[error("{0}")]
     NotFound(String),
@@ -112,8 +129,12 @@ impl WorkflowError {
     /// permission the caller lacks 422 (`NotAuthorizedException`), a blocked project 403.
     pub fn http_status(&self) -> u16 {
         match self {
-            Self::BadData(_) | Self::CyclicWorkflow(_) | Self::PrivateRecordRefused(_) => 400,
-            Self::NotAuthorized(_) => 422,
+            Self::BadData(_)
+            | Self::CyclicWorkflow(_)
+            | Self::PrivateRecordRefused(_)
+            | Self::ColumnRefused { .. } => 400,
+            Self::NotAuthorized(_) | Self::StepRefused(_) => 422,
+            Self::PaymentRequired(_) => 402,
             Self::NotFound(_) => 404,
             Self::Timeout(_) => 408,
             Self::PayloadTooLarge(_) => 413,

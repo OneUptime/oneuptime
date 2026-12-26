@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_db_pg::rbac::answer_of_create;
+use ou_db_pg::table_permission::refused_column;
 use ou_db_pg::{
     find_column, find_table, CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps,
     PgRow, PgService, UpdateBy,
@@ -60,7 +61,7 @@ impl PgBaseModelStore {
 
     /// The run's caller, and what it acts with.
     fn caller(principal: &RunPrincipal) -> Result<(RunAsGrant, InteractionProps), WorkflowError> {
-        let grant = principal.grant().map_err(WorkflowError::NotAuthorized)?;
+        let grant = principal.grant().map_err(WorkflowError::StepRefused)?;
         let props = principal.props(&grant);
         Ok((grant, props))
     }
@@ -74,7 +75,7 @@ impl PgBaseModelStore {
         data: &Map<String, Value>,
     ) -> Result<(), WorkflowError> {
         match crate::principal::runner_work_refusal(table.table_name, write, grant, data) {
-            Some(refusal) => Err(WorkflowError::NotAuthorized(refusal)),
+            Some(refusal) => Err(WorkflowError::StepRefused(refusal)),
             None => Ok(()),
         }
     }
@@ -86,7 +87,7 @@ impl PgBaseModelStore {
         grant: &RunAsGrant,
     ) -> Result<(), WorkflowError> {
         match RunPrincipal::write_refusal(table.table_name, write, grant) {
-            Some(refusal) => Err(WorkflowError::NotAuthorized(refusal)),
+            Some(refusal) => Err(WorkflowError::StepRefused(refusal)),
             None => Ok(()),
         }
     }
@@ -290,7 +291,7 @@ impl PgBaseModelStore {
                 .map_err(stored)?;
             if is_private {
                 let noun = table_of(column.record_table)?.singular_name.to_lowercase();
-                return Err(WorkflowError::PrivateRecordRefused(format!(
+                return Err(WorkflowError::NotAuthorized(format!(
                     "You do not have permission to create {}. The {noun} it belongs to is private, so it is changed only with the permissions of the teams that own that {noun} and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
                     table.singular_name
                 )));
@@ -422,7 +423,7 @@ impl BaseModelStore for PgBaseModelStore {
             .service
             .create_with(table, create_by)
             .await
-            .map_err(stored)?;
+            .map_err(stored_db)?;
         if table_name == "Incident" {
             if let (Some(tpl_id), Some(inc_id)) = (
                 template_id_to_stamp,
@@ -697,7 +698,7 @@ impl BaseModelStore for PgBaseModelStore {
             .service
             .delete_by(table, delete)
             .await
-            .map_err(stored)?;
+            .map_err(stored_db)?;
         Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
     }
 
@@ -712,7 +713,7 @@ impl BaseModelStore for PgBaseModelStore {
         self.service
             .count_rows_kept_on_delete(table, query.clone(), &props)
             .await
-            .map_err(stored)
+            .map_err(stored_db)
     }
 
     async fn list_project_incident_severities(
@@ -815,10 +816,22 @@ fn stored(error: impl std::fmt::Display) -> WorkflowError {
     WorkflowError::BadData(error.to_string())
 }
 
-/// Maps `DbError` preserving `NotAuthorized` for RBAC refusals on columns and nested relations.
-fn stored_db(error: ou_db_pg::DbError) -> WorkflowError {
+/// What the database refused or failed at, by who or what refused it: the log of the run says what
+/// its step was held to (`LogComponentError.ts`).
+fn stored_db(error: DbError) -> WorkflowError {
+    if let Some(column) = refused_column(&error) {
+        return WorkflowError::ColumnRefused {
+            column: column.to_string(),
+            message: error.to_string(),
+        };
+    }
     match error {
-        ou_db_pg::DbError::NotAuthorized(msg) => WorkflowError::NotAuthorized(msg),
+        DbError::NotAuthorized(refusal) | DbError::NotAuthenticated(refusal) => {
+            WorkflowError::NotAuthorized(refusal)
+        }
+        DbError::PaymentRequired(refusal) => WorkflowError::PaymentRequired(refusal),
+        // The product is switched off on this server, or the project is blocked.
+        DbError::Forbidden(refusal) => WorkflowError::StepRefused(refusal),
         other => WorkflowError::BadData(other.to_string()),
     }
 }

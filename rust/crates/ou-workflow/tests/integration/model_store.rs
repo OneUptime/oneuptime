@@ -1149,7 +1149,9 @@ async fn workflow_execution_populates_billing_plan_unpaid_flag_and_run_as_audit(
             "Free project workflow must be denied on Scale-gated MonitorGroup (with_resolver={with_resolver})"
         );
         assert!(
-            free_paid_log.logs.contains("Scale"),
+            free_paid_log.logs.contains(
+                "\"Create One Monitor Group\" was refused because of this project's plan: This feature needs the Scale plan or above."
+            ),
             "expected Scale plan refusal in logs, got: {}",
             free_paid_log.logs
         );
