@@ -7,6 +7,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use chrono::TimeZone;
+use ou_admin::health_catalogue::{catalogue, QueueJobsSetting};
 use ou_admin::instance_capacity::{
     evaluate_clickhouse_disk, evaluate_pgbouncer, evaluate_postgres, evaluate_postgres_disk,
     evaluate_probes, evaluate_queues, evaluate_valkey, CapacityForecast, CapacityResult,
@@ -1552,5 +1553,37 @@ fn capacity_words_cover_all_forecast_growths_subjects_durations_and_telemetry_wr
         r.setting = ou_admin::instance_capacity::CapacitySetting::TelemetryWriters;
         let w = words::render_capacity_words(&r, now, "en", false);
         assert!(w.setting.contains("telemetry writers"));
+    }
+}
+
+/// OneUptime Health names the setting that gives a queue's workers more room
+/// in the words of its catalogue: they are this check's.
+#[test]
+fn health_names_the_settings_this_check_names() {
+    for install_kind in [
+        InstallKind::DockerCompose,
+        InstallKind::DockerComposeQuickstart,
+        InstallKind::Kubernetes,
+    ] {
+        for run_by in [
+            QueueJobsRunBy::App,
+            QueueJobsRunBy::Workers,
+            QueueJobsRunBy::CriticalWorkers,
+        ] {
+            let (template, slots) =
+                words::workers_setting_template(Some(install_kind), Some(run_by));
+            let setting = QueueJobsSetting {
+                template: template.to_string(),
+                slots: slots
+                    .iter()
+                    .map(|(slot, name)| ((*slot).to_string(), (*name).to_string()))
+                    .collect(),
+            };
+            assert_eq!(
+                catalogue().queue_jobs_setting(install_kind, run_by),
+                Some(&setting),
+                "{install_kind:?} {run_by:?}"
+            );
+        }
     }
 }

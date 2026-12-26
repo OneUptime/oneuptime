@@ -62,17 +62,6 @@ pub(super) const FORECAST_HISTORY_DAYS: i64 = 14;
 pub(super) const FORECAST_MIN_CHANGES: usize = 3;
 pub(super) const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
-/// Exact queues scanned by `queue-backlog` (`INSTANCE_CAPACITY_QUEUES`).
-pub(super) const INSTANCE_CAPACITY_QUEUES: [&str; 7] = [
-    "Telemetry",
-    "MonitorIngest",
-    "Worker",
-    "WorkerCritical",
-    "WorkerNotifications",
-    "TelemetryMonitorEvaluation",
-    "RecordCreatedFollowUp",
-];
-
 pub(super) const QUEUE_DEFAULT_NEAR_MS: f64 = 10.0 * 60.0 * 1000.0; // 10 min
 
 /// Capacity state of one check.

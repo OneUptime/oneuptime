@@ -91,7 +91,7 @@ use ou_workers::execution::{JobDeadline, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
-use ou_workers::queues::QueueName;
+use ou_workers::queues::{QueueName, ALL_QUEUES};
 use ou_workers::scheduled_job_records::PgRegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
@@ -723,11 +723,7 @@ pub(crate) async fn start_with(
         pg_runbook.store(),
     ));
 
-    let deps = executor_deps_watching(
-        composition,
-        announces,
-        Some(scheduled_job_records(&runtime, &composition.datastores)),
-    );
+    let deps = executor_deps_of(composition, announces, Some(&runtime));
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
     let mut executors = DomainExecutorRegistry::ported_only();
@@ -957,15 +953,32 @@ pub fn scheduled_job_records(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
-    executor_deps_watching(composition, announces, None)
+    executor_deps_of(composition, announces, None)
 }
 
-/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
-/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
-fn executor_deps_watching(
+/// The queues `worker` takes jobs from, as its settings say: this is asked
+/// before its consumers are registered. `SessionReplay` has none.
+fn queues_taken_by(worker: &WorkerRuntime) -> Vec<&'static str> {
+    let config = worker.config();
+    if config.disable_queue_workers {
+        return Vec::new();
+    }
+    ALL_QUEUES
+        .iter()
+        .filter(|queue| {
+            **queue != QueueName::SessionReplay && config.worker_queues.is_worked_here(**queue)
+        })
+        .map(|queue| queue.as_str())
+        .collect()
+}
+
+/// [`executor_deps`] of a process that runs `worker`, whose queues and
+/// scheduled jobs OneUptime Health looks at in what its record of findings
+/// checks.
+fn executor_deps_of(
     composition: &Composition,
     announces: bool,
-    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+    worker: Option<&WorkerRuntime>,
 ) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
@@ -997,7 +1010,10 @@ fn executor_deps_watching(
             Some(Arc::clone(&cache)),
         )
         .with_read_replica(composition.datastores.read_replica.clone())
-        .with_scheduled_jobs(scheduled_jobs)
+        .with_queues_worked_here(worker.map(queues_taken_by).unwrap_or_default())
+        .with_scheduled_jobs(
+            worker.map(|worker| scheduled_job_records(worker, &composition.datastores)),
+        )
         .with_update_source(Some(Arc::new(
             ou_workers::update_check::HealthUpdates::new(
                 composition.datastores.postgres.clone(),

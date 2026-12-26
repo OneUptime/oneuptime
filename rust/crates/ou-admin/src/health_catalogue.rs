@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::instance_capacity::QueueJobsRunBy;
 use crate::status_health::InstallationHealthLevel;
 
 const CATALOGUE_JSON: &str = include_str!("health_catalogue.json");
@@ -69,6 +70,16 @@ pub struct ActionWords {
     pub label: String,
     /// What it asks before it runs.
     pub confirm: String,
+}
+
+/// What gives the background jobs more room, and the names that go in its
+/// slots (`QueueJobsSetting`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct QueueJobsSetting {
+    /// The sentence.
+    pub template: String,
+    /// The settings it names, by slot.
+    pub slots: BTreeMap<String, String>,
 }
 
 /// The limits OneUptime Health judges by.
@@ -205,6 +216,9 @@ pub struct Catalogue {
     /// Fixes each install has its own words for, by what they fix: `both`, on
     /// any install, and each install kind's own (`getInstallKindWords`).
     pub install_words: BTreeMap<String, BTreeMap<String, String>>,
+    /// What gives the background jobs more room, by install kind and by who
+    /// runs them (`QUEUE_JOBS_SETTINGS`).
+    pub queue_jobs_settings: BTreeMap<String, BTreeMap<String, QueueJobsSetting>>,
     /// Counts' words.
     pub plurals: BTreeMap<String, PluralWords>,
     /// The presets' titles (`PRESET_TITLES`).
@@ -304,6 +318,18 @@ impl Catalogue {
                     .or_else(|| by_kind.get("both").cloned())
                     .unwrap_or_default()
             })
+    }
+
+    /// What gives the background jobs that `run_by` runs more room, where an
+    /// `install_kind` has a setting for it (`getQueueJobsSetting`).
+    pub fn queue_jobs_setting(
+        &self,
+        install_kind: InstallKind,
+        run_by: QueueJobsRunBy,
+    ) -> Option<&QueueJobsSetting> {
+        self.queue_jobs_settings
+            .get(install_kind_name(install_kind))?
+            .get(run_by.as_str())
     }
 
     /// A preset's title (`PRESET_TITLES`).
