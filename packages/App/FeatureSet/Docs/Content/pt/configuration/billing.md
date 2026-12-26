@@ -193,6 +193,13 @@ Um projeto no plano Free precisa de um método de pagamento antes de criar monit
 Um projeto com faturas não pagas fica inativo, e é excluído se elas continuarem sem pagamento. Abra **Faturas** e clique em **Pagar fatura** em cada uma que ainda está em aberto.
 :::
 
+:::details Um aviso vermelho diz que a compra em um marketplace terminou
+A compra no AWS Marketplace, Microsoft Marketplace ou Google Cloud Marketplace que pagava o projeto foi cancelada. O projeto está inativo: nada nele é monitorado, e tudo o que há nele é mantido. Um Proprietário do projeto ou alguém com **Manage Billing** pode continuar com ele de duas maneiras. Ele volta a funcionar na hora, e o que usou antes não é cobrado de novo.
+
+- **Pagar com cartão.** Na página **Cobrança**, adicione um método de pagamento, clique em **Pagar com cartão** no cartão **Plano Atual**, escolha um plano e clique em **Salvar alterações**. A partir daí, o plano é cobrado no cartão.
+- **Comprar o OneUptime de novo** em um desses marketplaces e escolher este projeto ao configurar a compra.
+:::
+
 :::details Alterar plano abre Add a Payment Method
 O projeto ainda não tem método de pagamento. Adicione um e depois mude o plano.
 :::

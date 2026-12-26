@@ -48,6 +48,11 @@ import ButtonType from "Common/UI/Components/Button/ButtonTypes";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import Card from "Common/UI/Components/Card/Card";
+import MarketplacePurchaseEndedCard from "../../Components/Billing/MarketplacePurchaseEndedCard";
+import {
+  getEndedPurchaseMarketplace,
+  MarketplacePurchaseEndedCopy,
+} from "../../Components/Billing/MarketplacePurchaseEnded";
 import MarketplaceUsageCard from "../../Components/Billing/MarketplaceUsageCard";
 import TelemetrySpendingGuardrailsCard from "../../Components/Billing/TelemetrySpendingGuardrailsCard";
 import ProjectPaymentMethods from "../../Utils/ProjectPaymentMethods";
@@ -138,6 +143,15 @@ const Settings: FunctionComponent<ComponentProps> = (
   const [billingMarketplace, setBillingMarketplace] =
     useState<CloudMarketplace | null>(null);
 
+  /*
+   * The marketplace that billed the project until its purchase ended. The
+   * project is paid by card again once its owner chooses a plan here, so
+   * the page is that of a project billed by card, which saves the plan to
+   * /billing/pay-by-card (Components/Billing/MarketplacePurchaseEnded).
+   */
+  const [endedMarketplace, setEndedMarketplace] =
+    useState<CloudMarketplace | null>(null);
+
   const [balance, setBalance] = useState<number>(0);
   const [hasBusinessDetails, setHasBusinessDetails] = useState<boolean>(false);
 
@@ -193,6 +207,9 @@ const Settings: FunctionComponent<ComponentProps> = (
           .addRoute(projectCrudRoute)
           .addRoute(`/${currentProjectId.toString()}/change-plan`)
       : undefined;
+  const payByCardApiUrl: URL = URL.fromString(APP_API_URL.toString()).addRoute(
+    `/billing/pay-by-card`,
+  );
 
   /*
    * Each count here is the project's payment methods as the payment
@@ -446,6 +463,7 @@ const Settings: FunctionComponent<ComponentProps> = (
           paymentProviderPlanId: true,
           trialEndsAt: true,
           billingMarketplace: true,
+          paymentProviderSubscriptionStatus: true,
           reseller: {
             name: true,
             description: true,
@@ -470,7 +488,12 @@ const Settings: FunctionComponent<ComponentProps> = (
 
       setTrialEndsAt(project?.trialEndsAt || null);
 
-      if (
+      const endedPurchaseMarketplace: CloudMarketplace | null =
+        getEndedPurchaseMarketplace(project);
+
+      if (endedPurchaseMarketplace) {
+        setEndedMarketplace(endedPurchaseMarketplace);
+      } else if (
         project?.billingMarketplace &&
         CloudMarketplaceUtil.isCloudMarketplace(project.billingMarketplace)
       ) {
@@ -787,6 +810,10 @@ const Settings: FunctionComponent<ComponentProps> = (
         <div>
           <PlanCutoffNote counts={planCutoffCounts} plan={currentPlanType} />
 
+          {endedMarketplace && (
+            <MarketplacePurchaseEndedCard marketplace={endedMarketplace} />
+          )}
+
           {billingMarketplace && (
             <Card
               title={translator.translateTemplate(
@@ -845,9 +872,17 @@ const Settings: FunctionComponent<ComponentProps> = (
               isEditable={
                 paymentMethodsCount !== null || Boolean(billingMarketplace)
               }
-              editButtonText={"Change Plan"}
+              editButtonText={
+                endedMarketplace
+                  ? MarketplacePurchaseEndedCopy.payByCard
+                  : "Change Plan"
+              }
               // The dialog is the plan change itself, as wide as Create New Project's.
-              editModalTitle={"Change Plan"}
+              editModalTitle={
+                endedMarketplace
+                  ? MarketplacePurchaseEndedCopy.payByCard
+                  : "Change Plan"
+              }
               createEditModalWidth={ModalWidth.Medium}
               onBeforeEdit={() => {
                 if (!billingMarketplace && paymentMethodsCount === 0) {
@@ -856,11 +891,23 @@ const Settings: FunctionComponent<ComponentProps> = (
                 }
                 return true;
               }}
-              createOrUpdateApiUrl={changePlanApiUrl}
+              createOrUpdateApiUrl={
+                endedMarketplace ? payByCardApiUrl : changePlanApiUrl
+              }
               onSaveSuccess={() => {
-                capturePlanChangeEvents().catch(() => {
-                  // Analytics must never break the billing page.
-                });
+                capturePlanChangeEvents()
+                  .catch(() => {
+                    // Analytics must never break the billing page.
+                  })
+                  .finally(() => {
+                    if (endedMarketplace) {
+                      /*
+                       * The project is active again and paid by card: the
+                       * rest of the Dashboard has to read that too.
+                       */
+                      Navigation.reload();
+                    }
+                  });
               }}
               formFields={[
                 {
@@ -876,10 +923,15 @@ const Settings: FunctionComponent<ComponentProps> = (
                    * Save Changes with the plan the project is on still
                    * picked says so under the plans, rather than running a
                    * plan change that changes nothing (getChangePlanError).
+                   * To pay for it by card again does change something.
                    */
                   customValidation: (
                     values: FormValues<Project>,
                   ): string | null => {
+                    if (endedMarketplace) {
+                      return null;
+                    }
+
                     const error: string | null = getChangePlanError({
                       plans:
                         SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()),
@@ -930,7 +982,10 @@ const Settings: FunctionComponent<ComponentProps> = (
                     );
                   },
                   footerElement: BILLING_ENABLED ? (
-                    <ChangePlanBillingNote trialEndsAt={trialEndsAt} />
+                    <ChangePlanBillingNote
+                      trialEndsAt={trialEndsAt}
+                      isPaidByCardAgain={Boolean(endedMarketplace)}
+                    />
                   ) : undefined,
                 },
               ]}
@@ -1278,6 +1333,10 @@ const Settings: FunctionComponent<ComponentProps> = (
             />
           )}
 
+          {endedMarketplace && (
+            <MarketplaceUsageCard marketplace={endedMarketplace} />
+          )}
+
           {showNoPaymentMethodModal ? (
             <ConfirmModal
               title={`Add a Payment Method`}
@@ -1592,7 +1651,7 @@ const Settings: FunctionComponent<ComponentProps> = (
             />
           )}
 
-          {!reseller && !billingMarketplace && (
+          {!reseller && !billingMarketplace && !endedMarketplace && (
             <CancelPlanCard
               plans={SubscriptionPlan.getSubscriptionPlans(getAllEnvVars())}
               currentPlanId={currentPlanId}

@@ -193,6 +193,13 @@ A project on the Free plan needs a payment method before it creates active monit
 A project with unpaid invoices becomes inactive, and is deleted if they stay unpaid. Open **Invoices** and click **Pay Invoice** on each one that still owes money.
 :::
 
+:::details A red banner says the purchase on a marketplace has ended
+The purchase on AWS Marketplace, Microsoft Marketplace or Google Cloud Marketplace that paid for the project was cancelled. The project is inactive: nothing in it is monitored, and everything in it is kept. A Project Owner or somebody with **Manage Billing** can go on with it in two ways. It works again at once, and what it used before is not billed again.
+
+- **Pay by card.** On the **Billing** page, add a payment method, click **Pay by Card** on the **Current Plan** card, pick a plan and click **Save Changes**. The plan is billed to the card from then on.
+- **Buy OneUptime again** on one of these marketplaces, and choose this project when you set up the purchase.
+:::
+
 :::details Change Plan opens Add a Payment Method
 The project has no payment method yet. Add one, then change the plan.
 :::

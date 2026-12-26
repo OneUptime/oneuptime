@@ -65,6 +65,7 @@ const ENTERPRISE_EDITION: &[(&str, &str)] = &[
     ("POST", "/api/billing-payment-methods/setup"),
     ("GET", "/api/billing/customer-balance"),
     ("GET", "/api/billing/pay-as-you-go-status"),
+    ("ANY", "/api/billing/pay-by-card"),
     ("ANY", "/api/enterprise-license-page/details"),
     ("ANY", "/api/enterprise-license-page/license-key"),
     ("ANY", "/api/enterprise-license-page/offline-token"),

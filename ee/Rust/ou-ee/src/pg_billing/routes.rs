@@ -1,5 +1,6 @@
 //! Notification/AI balance recharge service and PostgreSQL-backed `/api/billing/*` HTTP router.
 
+use super::pay_by_card::{customer_after_a_purchase, pg_pay_by_card};
 use super::store_core::pg_billing_err;
 use super::*;
 use crate::billing::{
@@ -8,13 +9,13 @@ use crate::billing::{
     StripeInvoiceEmailDetails, StripeWebhookEvent, SubscriptionPlans, NO_PAYMENT_METHODS_MESSAGE,
     PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
-use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth};
+use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth, Session};
 use crate::server::or_logged;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::{
@@ -422,6 +423,7 @@ impl fmt::Debug for PgBillingApiState {
 /// - `POST /billing-invoices/pay`
 /// - `GET /billing/pay-as-you-go-status`
 /// - `GET /billing/customer-balance`
+/// - `PUT /billing/pay-by-card`
 /// - `POST /billing/webhook`
 pub fn build_pg_billing_router(state: Arc<PgBillingApiState>, auth: EeAuth) -> Router {
     let router = Router::new()
@@ -431,6 +433,7 @@ pub fn build_pg_billing_router(state: Arc<PgBillingApiState>, auth: EeAuth) -> R
             get(pg_pay_as_you_go_status),
         )
         .route("/billing/customer-balance", get(pg_customer_balance))
+        .route("/billing/pay-by-card", put(pg_pay_by_card))
         .route(
             "/billing-payment-methods/setup",
             post(pg_payment_method_setup),
@@ -462,7 +465,7 @@ fn body_contains_project_id(body: &Map<String, Value>) -> bool {
     body.get("projectId").is_some_and(|v| !v.is_null())
 }
 
-fn billing_error_response(err: BillingError, headers: &HeaderMap) -> Response {
+pub(super) fn billing_error_response(err: BillingError, headers: &HeaderMap) -> Response {
     let (status, message) = err.node_answer();
     match message {
         Some(text) => thrown(
@@ -473,11 +476,12 @@ fn billing_error_response(err: BillingError, headers: &HeaderMap) -> Response {
     }
 }
 
-async fn load_project_customer_id(
+/// The project a request is sent for, and its customer at the payment provider, if it has one.
+pub(super) async fn load_project_customer(
     state: &PgBillingApiState,
     pid_raw: Option<&str>,
     headers: &HeaderMap,
-) -> Result<(Uuid, String), Response> {
+) -> Result<(Uuid, Option<String>), Response> {
     let Some(project_id) = pid_raw.and_then(|s| Uuid::parse_str(s).ok()) else {
         return Err(thrown(StatusCode::BAD_REQUEST, "Project not found"));
     };
@@ -489,23 +493,46 @@ async fn load_project_customer_id(
             return Err(unexplained(headers));
         }
     };
-    let Some(cid) = project.customer_id.filter(|s| !s.is_empty()) else {
-        return Err(thrown(
-            StatusCode::BAD_REQUEST,
-            "Payment Provider customer not found",
-        ));
-    };
-    Ok((project_id, cid))
+    Ok((project_id, project.customer_id.filter(|s| !s.is_empty())))
 }
 
-async fn prepare_billing_post_request(
+/// The refusal of a request about cards for a project that has none to add them to.
+pub(super) fn no_customer() -> Response {
+    thrown(
+        StatusCode::BAD_REQUEST,
+        "Payment Provider customer not found",
+    )
+}
+
+async fn load_project_customer_id(
     state: &PgBillingApiState,
-    caller: Caller,
+    pid_raw: Option<&str>,
     headers: &HeaderMap,
+) -> Result<(Uuid, String), Response> {
+    let (project_id, customer) = load_project_customer(state, pid_raw, headers).await?;
+    Ok((project_id, customer.ok_or_else(no_customer)?))
+}
+
+/// What the project's cards are charged through.
+pub(super) fn provider_of(
+    state: &PgBillingApiState,
+    headers: &HeaderMap,
+) -> Result<Arc<dyn BillingProvider>, Response> {
+    state.provider.clone().ok_or_else(|| {
+        failed_because(NO_PROVIDER);
+        unexplained(headers)
+    })
+}
+
+/// Who asks, and what for: the session behind a request to change how a project is billed, by
+/// somebody who holds one of `permissions` in the project, and the request's body.
+pub(super) async fn checked_billing_request(
+    state: &PgBillingApiState,
+    caller: &Caller,
     raw_body: &Bytes,
     permissions: &[&str],
     perm_refusal: &str,
-) -> Result<(Uuid, String, Map<String, Value>, Arc<dyn BillingProvider>), Response> {
+) -> Result<(Session, Map<String, Value>), Response> {
     let session = caller.signed_in().await?;
     if !state.is_billing_enabled {
         return Err(thrown(
@@ -523,37 +550,46 @@ async fn prepare_billing_post_request(
     if !session.holds_any_of(permissions) && !session.is_master_admin() {
         return Err(thrown(StatusCode::BAD_REQUEST, perm_refusal));
     }
-    let (project_id, cid) = load_project_customer_id(state, session.project_id(), headers).await?;
-    let Some(provider) = state.provider.clone() else {
-        failed_because(NO_PROVIDER);
-        return Err(unexplained(headers));
-    };
-    Ok((project_id, cid, body, provider))
+    Ok((session, body))
 }
 
+async fn prepare_billing_post_request(
+    state: &PgBillingApiState,
+    caller: Caller,
+    headers: &HeaderMap,
+    raw_body: &Bytes,
+    permissions: &[&str],
+    perm_refusal: &str,
+) -> Result<(Uuid, String, Map<String, Value>, Arc<dyn BillingProvider>), Response> {
+    let (session, body) =
+        checked_billing_request(state, &caller, raw_body, permissions, perm_refusal).await?;
+    let (project_id, cid) = load_project_customer_id(state, session.project_id(), headers).await?;
+    Ok((project_id, cid, body, provider_of(state, headers)?))
+}
+
+/// What a card is added with. A project that a marketplace purchase paid for until it ended may
+/// have no customer at the payment provider yet, and gets one here.
 async fn pg_payment_method_setup(
     State(state): State<Arc<PgBillingApiState>>,
     Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     raw_body: Bytes,
-) -> Response {
-    let (_project_id, cid, _body, provider) = match prepare_billing_post_request(
-        &state,
-        caller,
-        &headers,
-        &raw_body,
-        PAYMENT_METHOD_ADD_PERMISSIONS,
-        "Only Project Owners or members with Manage Billing access can add payment methods.",
-    )
-    .await
-    {
-        Ok(parts) => parts,
-        Err(resp) => return resp,
+) -> Result<Response, Response> {
+    let refusal =
+        "Only Project Owners or members with Manage Billing access can add payment methods.";
+    let may_add = PAYMENT_METHOD_ADD_PERMISSIONS;
+    let (session, _) =
+        checked_billing_request(&state, &caller, &raw_body, may_add, refusal).await?;
+    let (project_id, customer) =
+        load_project_customer(&state, session.project_id(), &headers).await?;
+    let customer = match customer {
+        Some(customer) => customer,
+        None => customer_after_a_purchase(&state, &caller, &headers, project_id).await?,
     };
-    match provider.get_setup_intent_secret(&cid).await {
-        Ok(secret) => (StatusCode::OK, Json(json!({ "setupIntent": secret }))).into_response(),
-        Err(err) => billing_error_response(err, &headers),
-    }
+    let provider = provider_of(&state, &headers)?;
+    let secret = provider.get_setup_intent_secret(&customer).await;
+    let secret = secret.map_err(|err| billing_error_response(err, &headers))?;
+    Ok((StatusCode::OK, Json(json!({ "setupIntent": secret }))).into_response())
 }
 
 async fn pg_payment_method_set_default(

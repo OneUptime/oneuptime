@@ -645,7 +645,8 @@ async fn pg_claimed_purchase(
 /// Whether the buyer may link a purchase to `project_id`, as
 /// `MarketplacePurchaseClaim.validateChoice` asked before the marketplace is asked anything:
 /// it is one of the buyer's projects and not blocked, and its refusal
-/// ([`ProjectRefusal::of`]) is none. Refused in Node's words.
+/// ([`ProjectRefusal::of`]) is none. A project whose purchase has ended may be linked to another.
+/// Refused in Node's words.
 async fn assert_may_link(
     state: &PgCloudMarketplaceState,
     caller: &Caller,
@@ -663,6 +664,8 @@ async fn assert_may_link(
     .fetch_optional(state.store.pool())
     .await
     .map_err(|failure| caller.failed(failure))?;
+    let ended = with_an_ended_purchase(state.store.pool(), &[project_id]).await;
+    let ended = ended.map_err(|failure| caller.failed(failure))?;
     let buyer = caller
         .user_in_project(&user_id.to_string(), &project_id.to_string())
         .await
@@ -671,6 +674,7 @@ async fn assert_may_link(
         return Err(thrown(StatusCode::BAD_REQUEST, NOT_A_MEMBER_OF_THE_PROJECT));
     };
     let may_link = buyer.holds_any_of(MAY_LINK_A_PURCHASE);
+    let is_billed_by_marketplace = is_billed_by_marketplace && ended.is_empty();
     match ProjectRefusal::of(is_billed_by_marketplace, is_resold, may_link) {
         Some(refusal) => Err(thrown(StatusCode::BAD_REQUEST, refusal.words())),
         None => Ok(()),
@@ -688,7 +692,7 @@ struct BuyerProject {
 /// `purchase` cannot pay for it, if it cannot (`MarketplacePurchaseClaim.listProjects`):
 /// listed rather than hidden, so a buyer who cannot find their project knows what to do
 /// about it. The project the purchase already pays for is its own, not one billed by
-/// another marketplace purchase.
+/// another marketplace purchase; nor is one whose purchase has ended.
 async fn buyer_projects(
     state: &PgCloudMarketplaceState,
     caller: &Caller,
@@ -711,6 +715,9 @@ async fn buyer_projects(
     .fetch_all(state.store.pool())
     .await
     .map_err(|failure| caller.failed(failure))?;
+    let ids: Vec<Uuid> = rows.iter().map(|(id, ..)| *id).collect();
+    let ended = with_an_ended_purchase(state.store.pool(), &ids).await;
+    let ended = ended.map_err(|failure| caller.failed(failure))?;
     let mut projects = Vec::with_capacity(rows.len());
     for (id, name, is_billed_by_marketplace, is_resold) in rows {
         let buyer = caller
@@ -718,7 +725,8 @@ async fn buyer_projects(
             .await
             .map_err(|err| caller.thrown_error(&err))?;
         let may_link = buyer.is_some_and(|buyer| buyer.holds_any_of(MAY_LINK_A_PURCHASE));
-        let is_billed_by_another = is_billed_by_marketplace && purchase.project_id != Some(id);
+        let is_billed_by_another =
+            is_billed_by_marketplace && purchase.project_id != Some(id) && !ended.contains(&id);
         projects.push(BuyerProject {
             id,
             name,
@@ -973,7 +981,9 @@ enum Choice<'a> {
 /// first, then the marketplace asked to activate the purchase - which, on Microsoft
 /// Marketplace, is when billing starts - and only once it has it active is a project created
 /// or moved over, linked with what the marketplace answered. A refusal from the marketplace
-/// is shown to the buyer in its own words.
+/// is shown to the buyer in its own words. Purchases that are set up for the same project at the
+/// same time are taken one after the other: the first pays for it, and the marketplaces of the
+/// others are asked nothing.
 async fn complete_purchase(
     state: &PgCloudMarketplaceState,
     caller: &Caller,
@@ -992,10 +1002,16 @@ async fn complete_purchase(
     }
     let target =
         target.ok_or_else(|| thrown(StatusCode::BAD_REQUEST, CHOOSE_A_PROJECT_OR_NAME_ONE))?;
-    let choice = match target {
+    match target {
         ClaimProjectTarget::Existing(project_id) => {
-            assert_may_link(state, caller, user_id, project_id).await?;
-            Choice::Existing(project_id)
+            let set_up = async {
+                assert_may_link(state, caller, user_id, project_id).await?;
+                let choice = Choice::Existing(project_id);
+                activate_and_link(state, caller, user_id, &purchase, choice).await
+            };
+            one_billing_change_at_a_time(&state.semaphore, project_id, set_up)
+                .await
+                .map_err(|failure| caller.failed(failure))?
         }
         ClaimProjectTarget::CreateNew { name, plan_id } => {
             let plan = new_project_plan(&state.plans, &name, &plan_id)?;
@@ -1009,9 +1025,22 @@ async fn complete_purchase(
             if let Some(taken) = taken.map_err(|failure| caller.failed(failure))? {
                 return Err(caller.thrown_error(&taken));
             }
-            Choice::New { name, plan }
+            let choice = Choice::New { name, plan };
+            activate_and_link(state, caller, user_id, &purchase, choice).await
         }
-    };
+    }
+}
+
+/// Has the marketplace activate the purchase, then links it to the buyer's checked `choice`.
+/// Answers the project it pays for now.
+async fn activate_and_link(
+    state: &PgCloudMarketplaceState,
+    caller: &Caller,
+    user_id: Uuid,
+    purchase: &MarketplacePurchase,
+    choice: Choice<'_>,
+) -> Result<Uuid, Response> {
+    let purchase_id = purchase.id;
     let marketplace = purchase.marketplace.display_name();
     let Some(adapter) = state.adapters.get(purchase.marketplace) else {
         return Err(thrown(
@@ -1019,7 +1048,7 @@ async fn complete_purchase(
             &format!("{marketplace} is not available on this server."),
         ));
     };
-    let activation = adapter.activate(&purchase).await.map_err(|refusal| match refusal {
+    let activation = adapter.activate(purchase).await.map_err(|refusal| match refusal {
         ActivationRefusal::Refused(words) => thrown(StatusCode::BAD_REQUEST, words),
         ActivationRefusal::Unreachable(err) => {
             tracing::error!(

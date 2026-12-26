@@ -15,8 +15,8 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_ee::billing::{PgBillingStore, StripeBillingProvider};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap};
-use stripe::{list, pairs, refusal, reply, Call, MockStripe};
+use std::collections::BTreeSet;
+use stripe::{list, made_for, pairs, refusal, reply, Call, MockStripe};
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -135,21 +135,6 @@ impl World {
         sqlx::query(statement).execute(&self.pool).await?;
         Ok(())
     }
-}
-
-/// How Stripe lists the subscription `call` asked it for, under `id`.
-fn made_for(call: &Call, id: &str) -> Value {
-    let form: HashMap<String, String> = call.form().into_iter().collect();
-    json!({
-        "id": id,
-        "customer": form.get("customer"),
-        "status": "active",
-        "items": { "data": [{ "id": format!("si_{id}"), "price": { "id": form.get("items[0][price]") } }] },
-        "metadata": {
-            "projectId": form.get("metadata[projectId]"),
-            "replacedSubscriptionId": form.get("metadata[replacedSubscriptionId]"),
-        },
-    })
 }
 
 fn named(plan: &str, usage: &str) -> (String, String) {

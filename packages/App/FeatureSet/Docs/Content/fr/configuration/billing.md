@@ -193,6 +193,13 @@ Un projet au forfait Free a besoin d'un moyen de paiement avant de créer des mo
 Un projet avec des factures impayées devient inactif, et il est supprimé si elles restent impayées. Ouvrez **Factures** et cliquez sur **Payer la facture** sur chacune qui reste due.
 :::
 
+:::details Une bannière rouge indique que l'achat sur une marketplace a pris fin
+L'achat sur AWS Marketplace, Microsoft Marketplace ou Google Cloud Marketplace qui payait le projet a été annulé. Le projet est inactif : rien n'y est surveillé, et tout ce qu'il contient est conservé. Un Propriétaire du projet ou une personne ayant **Manage Billing** peut continuer de deux façons. Le projet fonctionne à nouveau aussitôt, et ce qu'il a utilisé auparavant n'est pas facturé une seconde fois.
+
+- **Payer par carte.** Sur la page **Facturation**, ajoutez un moyen de paiement, cliquez sur **Payer par carte** sur la carte **Forfait actuel**, choisissez un forfait et cliquez sur **Enregistrer les modifications**. Le forfait est dès lors facturé sur la carte.
+- **Acheter de nouveau OneUptime** sur l'une de ces marketplaces, et choisir ce projet en configurant l'achat.
+:::
+
 :::details Changer de forfait ouvre Ajouter un moyen de paiement
 Le projet n'a pas encore de moyen de paiement. Ajoutez-en un, puis changez de forfait.
 :::

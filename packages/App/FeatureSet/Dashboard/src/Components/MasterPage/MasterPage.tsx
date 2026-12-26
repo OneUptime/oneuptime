@@ -2,6 +2,10 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Footer from "../Footer/Footer";
 import ProjectBlocked from "../Project/ProjectBlocked";
+import {
+  getEndedPurchaseMarketplace,
+  MarketplacePurchaseEndedCopy,
+} from "../Billing/MarketplacePurchaseEnded";
 import Header from "../Header/Header";
 import NavBar from "../NavBar/NavBar";
 import WelcomeNextStep from "../Home/WelcomeChecklist/WelcomeNextStep";
@@ -10,6 +14,9 @@ import SubscriptionStatus, {
   SubscriptionStatusUtil,
 } from "Common/Types/Billing/SubscriptionStatus";
 import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationException";
+import CloudMarketplace, {
+  CloudMarketplaceUtil,
+} from "Common/Types/Marketplace/CloudMarketplace";
 import AppLink from "../AppLink/AppLink";
 import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import TopAlert, { TopAlertType } from "Common/UI/Components/TopAlert/TopAlert";
@@ -140,6 +147,14 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
       );
   }
 
+  /*
+   * A project whose marketplace purchase has ended owes no invoice: its
+   * banner says what ended, and leads to where it is paid for again.
+   */
+  const endedMarketplace: CloudMarketplace | null = getEndedPurchaseMarketplace(
+    props.selectedProject,
+  );
+
   return (
     <div>
       {/*
@@ -181,8 +196,33 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
        * Nothing anywhere else, nor on OneUptime Cloud.
        */}
       <ServerImpactBanner />
+      {BILLING_ENABLED && endedMarketplace && !showProjectBlocked && (
+        <TopAlert
+          alertType={TopAlertType.DANGER}
+          title={translator.translateTemplate(
+            MarketplacePurchaseEndedCopy.bannerTitle,
+            {
+              marketplace:
+                CloudMarketplaceUtil.getDisplayName(endedMarketplace),
+            },
+          )}
+          description={
+            <AppLink
+              className="underline"
+              to={RouteUtil.populateRouteParams(
+                RouteMap[PageMap.SETTINGS_BILLING] as Route,
+              )}
+            >
+              {translator.translateText(
+                MarketplacePurchaseEndedCopy.bannerLink,
+              ) || ""}
+            </AppLink>
+          }
+        />
+      )}
       {BILLING_ENABLED &&
         isSubscriptionInactiveOrOverdue &&
+        !endedMarketplace &&
         !showProjectBlocked && (
           <TopAlert
             alertType={TopAlertType.DANGER}

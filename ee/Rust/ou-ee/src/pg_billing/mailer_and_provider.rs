@@ -972,6 +972,16 @@ impl BillingProvider for EnterpriseBillingProvider {
         self.stripe.change_plan_full(request).await
     }
 
+    async fn subscribe_after_a_purchase(
+        &self,
+        customer_id: &str,
+        request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        self.stripe
+            .subscribe_after_a_purchase(customer_id, request)
+            .await
+    }
+
     async fn extend_trial_to_date(
         &self,
         request: ExtendTrialRequest<'_>,

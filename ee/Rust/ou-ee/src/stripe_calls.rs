@@ -1066,13 +1066,36 @@ impl StripeApi<'_> {
         &self,
         request: ChangePlanRequest<'_>,
     ) -> Result<ChangePlanOutcome, BillingError> {
-        let now = Utc::now();
         let flat_sub = self
             .get(&subscription_path(request.subscription_id), &[])
             .await?;
         let customer_id = id_of(&flat_sub["customer"]).unwrap_or_default().to_string();
+        self.move_to_plan(&customer_id, request, Some(flat_sub))
+            .await
+    }
 
-        let payment_methods = self.get_payment_methods(&customer_id).await?;
+    /// Subscribes a customer whose project a marketplace purchase paid for until it ended, so the
+    /// project names no subscription here. The request's subscription IDs name the purchase in
+    /// their place, and the new subscriptions keep them: asked again, as when the answer was lost,
+    /// the project goes on with those that were made, and pays once.
+    pub(crate) async fn subscribe_after_a_purchase(
+        &self,
+        customer_id: &str,
+        request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        self.move_to_plan(customer_id, request, None).await
+    }
+
+    /// Has the customer subscribed to the plan asked for, on `flat_sub`, the subscription of the
+    /// plan the project is on, where there is one that can take the price.
+    async fn move_to_plan(
+        &self,
+        customer_id: &str,
+        request: ChangePlanRequest<'_>,
+        flat_sub: Option<Value>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        let now = Utc::now();
+        let payment_methods = self.get_payment_methods(customer_id).await?;
         if payment_methods.is_empty() && request.require_payment_method {
             return Err(BillingError::BadData(
                 NO_PAYMENT_METHODS_MESSAGE.to_string(),
@@ -1080,7 +1103,8 @@ impl StripeApi<'_> {
         }
 
         let old_metered_id = request.metered_subscription_id.filter(|s| !s.is_empty());
-        let metered_sub = match old_metered_id {
+        // Without a plan's subscription there is none for the usage either.
+        let metered_sub = match old_metered_id.filter(|_| flat_sub.is_some()) {
             Some(mid) => Some(self.get(&subscription_path(mid), &[]).await?),
             None => None,
         };
@@ -1093,25 +1117,27 @@ impl StripeApi<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| BillingError::BadData("Plan ID is invalid".to_string()))?;
 
-        let made = if !can_take_a_price(&flat_sub) || metered_sub.as_ref().is_some_and(is_finished)
+        let made = if !flat_sub.as_ref().is_some_and(can_take_a_price)
+            || metered_sub.as_ref().is_some_and(is_finished)
         {
-            self.replacements_made(&customer_id, request.project_id)
+            self.replacements_made(customer_id, request.project_id)
                 .await?
         } else {
             Vec::new()
         };
 
         let mut to_cancel: Vec<Value> = Vec::new();
-        let old_trial_end = subscription_trial_end(&flat_sub);
-        let own_flat = if can_take_a_price(&flat_sub) {
-            Some(flat_sub)
-        } else {
-            let mut left = replacements_of(&made, request.subscription_id);
-            let own = left.iter().position(can_take_a_price);
-            let own = own.map(|at| left.remove(at));
-            left.push(flat_sub);
-            to_cancel.extend(left.into_iter().filter(|left| !is_finished(left)));
-            own
+        let old_trial_end = flat_sub.as_ref().and_then(subscription_trial_end);
+        let own_flat = match flat_sub {
+            Some(alive) if can_take_a_price(&alive) => Some(alive),
+            replaced => {
+                let mut left = replacements_of(&made, request.subscription_id);
+                let own = left.iter().position(can_take_a_price);
+                let own = own.map(|at| left.remove(at));
+                left.extend(replaced);
+                to_cancel.extend(left.into_iter().filter(|left| !is_finished(left)));
+                own
+            }
         };
         let own_trial_end = own_flat.as_ref().and_then(subscription_trial_end);
         let trial_end_at_stripe = old_trial_end.max(own_trial_end);
@@ -1149,7 +1175,7 @@ impl StripeApi<'_> {
                 .post(
                     "/subscriptions",
                     &[
-                        ("customer", customer_id.as_str()),
+                        ("customer", customer_id),
                         ("items[0][price]", target_price),
                         ("items[0][quantity]", qty_str.as_str()),
                         ("proration_behavior", "always_invoice"),
@@ -1163,12 +1189,12 @@ impl StripeApi<'_> {
             text(&created["id"])
         };
 
-        let own_metered = match (old_metered_id, metered_sub) {
-            (Some(mid), Some(ended)) if is_finished(&ended) => {
-                replacements_of(&made, mid).into_iter().next()
-            }
-            (_, alive) => alive,
-        };
+        let own_metered = metered_sub
+            .filter(|metered| !is_finished(metered))
+            .or_else(|| {
+                let made = replacements_of(&made, old_metered_id?);
+                made.into_iter().next()
+            });
         let new_metered_subscription_id = if let Some(own_metered) = own_metered {
             let mid = id_of(&own_metered["id"]).or(old_metered_id);
             let mid = mid.unwrap_or_default();
@@ -1193,7 +1219,7 @@ impl StripeApi<'_> {
             let created = self
                 .subscribe_to_metered_plan(SubscribeToMeteredPlan {
                     project_id: request.project_id,
-                    customer_id: &customer_id,
+                    customer_id,
                     server_metered_plans: request.server_metered_plans,
                     trial_date: end_trial_at,
                     default_payment_method_id: None,

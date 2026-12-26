@@ -258,7 +258,7 @@ pub(super) fn pg_billing_err(err: sqlx::Error) -> BillingError {
 
 /// The status of a subscription just created, or nothing when it cannot be read
 /// (`findSubscriptionStatus`): that is no reason to lose the subscription itself.
-async fn find_subscription_status(
+pub(super) async fn find_subscription_status(
     provider: &dyn BillingProvider,
     subscription_id: &str,
 ) -> Option<SubscriptionStatus> {
@@ -356,6 +356,11 @@ impl PgBillingStore {
     pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
         self.notices = notices;
         self
+    }
+
+    /// Who hears that a project's subscription changed.
+    pub(super) fn notices(&self) -> &SubscriptionNotices {
+        &self.notices
     }
 
     /// The same store, its metered report staging the usage of the telemetry in `clickhouse`.
