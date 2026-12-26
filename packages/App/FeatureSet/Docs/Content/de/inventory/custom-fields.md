@@ -11,7 +11,7 @@ OneUptime erkennt, was in Ihrer Umgebung steckt. Benutzerdefinierte Felder halte
 
 ## Wie benutzerdefinierte Felder funktionieren
 
-Ein Feld wird einmal für das Projekt definiert, und jedes Element kann einen Wert dafür tragen: die Elemente, die OneUptime erkannt hat, die, die es spiegelt, und die, die Sie von Hand hinzugefügt haben. Ein Feld wird zu einem Filter-Chip über der Liste, zu einer optionalen Spalte und zu einer Spalte des CSV-Exports. Die API liest und schreibt dieselben Werte, unter `customFields` jedes Elements.
+Ein Feld wird einmal für das Projekt definiert, und jedes Element kann einen Wert dafür tragen: die Elemente, die OneUptime erkannt hat, die, die es spiegelt, und die, die Sie von Hand hinzugefügt haben. Ein Feld wird zu einem Filter-Chip über der Liste, zu einer optionalen Spalte und zu einer Spalte des CSV-Exports. Die API liest und schreibt dieselben Werte, unter `customFields` jedes Elements. Eine Anfrage, die sie schreibt, ersetzt sie alle, sodass ein Feld, das sie auslässt, seinen Wert verliert: siehe [Zurückschreiben](/docs/inventory/cmdb-sync#zurückschreiben).
 
 ```mermaid title="Von einer Definition zu jedem Element"
 flowchart TB

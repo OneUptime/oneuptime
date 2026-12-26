@@ -208,7 +208,7 @@ Nøglen er ikke en API-nøgle til OneUptime, er udløbet eller er blevet nulstil
 På OneUptime Cloud er projektet under abonnementet **Growth**, så dets API-nøgler holdt op med at virke. Opgradér projektet, og den samme nøgle virker igen: der er intet at ændre i CLI'en.
 :::
 
-:::details Meddelelsen "API error (422): You do not have permissions"
+:::details Meddelelsen "API error (422): You do not have permission to read incidents"
 Nøglens tilladelser rækker ikke til det, kommandoen beder om. Giv nøglen en rolle eller en tilladelse på dens side under **Projektindstillinger → Avanceret → API-nøgler**: meddelelsen nævner de tilladelser, der ville lukke anmodningen igennem.
 :::
 

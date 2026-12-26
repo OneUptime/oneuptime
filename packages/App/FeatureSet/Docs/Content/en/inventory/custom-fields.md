@@ -11,7 +11,7 @@ OneUptime discovers what is in your estate. Custom fields record what no amount 
 
 ## How custom fields work
 
-A field is defined once for the project, and every item can carry a value for it: the ones OneUptime discovered, the ones it mirrors and the ones you added by hand. A field becomes a filter chip above the list, an optional column, and a column of the CSV export. The API reads and writes the same values, under each item's `customFields`.
+A field is defined once for the project, and every item can carry a value for it: the ones OneUptime discovered, the ones it mirrors and the ones you added by hand. A field becomes a filter chip above the list, an optional column, and a column of the CSV export. The API reads and writes the same values, under each item's `customFields`. A request that writes them replaces them all, so a field it leaves out loses its value: see [Write back](/docs/inventory/cmdb-sync#write-back).
 
 ```mermaid title="From one definition to every item"
 flowchart TB

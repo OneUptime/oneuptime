@@ -208,7 +208,7 @@ A chave não é uma chave de API do OneUptime, expirou ou foi redefinida. Encont
 No OneUptime Cloud, o projeto está abaixo do plano **Growth**, então as chaves de API dele pararam de funcionar. Atualize o plano do projeto, e a mesma chave volta a funcionar: nada a mudar na CLI.
 :::
 
-:::details A mensagem "API error (422): You do not have permissions"
+:::details A mensagem "API error (422): You do not have permission to read incidents"
 As permissões da chave não alcançam o que o comando pede. Dê à chave uma função ou uma permissão na página dela em **Configurações do projeto → Avançado → Chaves de API**: a mensagem nomeia as permissões que deixariam a requisição passar.
 :::
 

@@ -208,7 +208,7 @@ La clé n'est pas une clé API de OneUptime, a expiré ou a été réinitialisé
 Sur OneUptime Cloud, le projet est en dessous de l'offre **Growth**, ses clés API ont donc cessé de fonctionner. Passez le projet à une offre supérieure, et la même clé fonctionne de nouveau : rien à changer dans la CLI.
 :::
 
-:::details Le message « API error (422): You do not have permissions »
+:::details Le message « API error (422): You do not have permission to read incidents »
 Les autorisations de la clé ne couvrent pas ce que la commande demande. Donnez à la clé un rôle ou une autorisation sur sa page dans **Paramètres du projet → Avancé → Clés API** : le message nomme les autorisations qui laisseraient passer la requête.
 :::
 

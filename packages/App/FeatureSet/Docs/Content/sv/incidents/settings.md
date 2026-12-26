@@ -301,6 +301,8 @@ På `POST /api/incident` och vid uppdateringar av en incident är `customFields`
 }
 ```
 
+En uppdatering ersätter värdena i alla incidentens anpassade fält: varje fält som den utelämnar förlorar sitt värde, och en fil som bara det fältet hade raderas med det. Om du vill ändra ett fält och behålla de andra läser du incidentens `customFields`, ändrar ditt fält i dem och skickar alla.
+
 När en användare eller en API-nyckel skapar eller uppdaterar en incident måste varje värde som begäran sätter eller ändrar passa sitt fält, annars avvisas begäran med ett fel `400` som nämner fältet och värdet som det fick:
 
 | Fälttyp                                                            | Accepterar                                                     |

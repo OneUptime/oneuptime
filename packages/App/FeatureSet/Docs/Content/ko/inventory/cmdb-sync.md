@@ -45,7 +45,7 @@ REST 리소스는 세 가지이며, 각각 [OneUptime API](/docs/api-reference/a
 | `descriptiveAttributes` | 그 밖에 항목에서 관찰된 모든 것. 아래의 [자산 세부 정보](#자산-세부-정보), [호스트 자산 속성](#호스트-자산-속성), [네트워크 장치 자산 속성](#네트워크-장치-자산-속성) 참조 |
 | `customFields` | 사용자의 필드. 필드 이름이 키입니다 |
 | `resourceType` / `resourceId` | 더 자세한 OneUptime 레코드가 있을 때 그 레코드를 가리키는 포인터 |
-| `firstSeenAt` / `lastSeenAt` | 처음과 마지막으로 관찰된 시각 |
+| `firstSeenAt` / `lastSeenAt` | 처음과 마지막으로 관찰된 시각. `lastSeenAt`은 일부 항목에서만 앞으로 이동합니다. [최신 상태 유지](#최신-상태-유지) 참조 |
 | `isArchived` | 활성 목록에서 빠졌는지 여부 |
 
 ## 시작하기 전에
@@ -225,15 +225,33 @@ ENTITY-MIB 행은 장치의 첫 SNMP 워크 뒤에 채워집니다. ping으로�
 
 ## 최신 상태 유지
 
-변경 피드는 없습니다. 원하는 간격으로 목록 엔드포인트를 폴링하고 `entityKey`로 비교하세요. `lastSeenAt`은 항목이 마지막으로 관찰된 시각을 알려 주며, 지난 실행 이후 조용해진 것을 찾는 가장 손쉬운 방법인 경우가 많습니다.
+변경 피드는 없습니다. 원하는 간격으로 목록 엔드포인트를 폴링하고 `entityKey`로 비교하세요.
 
-다음 폴링과 다음 복사를 기다리지 않고 네트워크 장치를 지금 다시 읽으려면, 항목의 **자산 세부 정보** 카드에서 **새로고침**을 누르거나 **Edit Network Device** 권한이 있는 키로 `POST /api/network-device/{id}/refresh`를 보냅니다. 프로브가 1분 안에 장치를 폴링하고, Meraki 연결이 조직을 다시 읽으며, 새 읽기 결과가 도착하는 즉시 항목이 복사됩니다.
+`lastSeenAt`은 텔레메트리에서 검색된 항목이면 텔레메트리가 도착할 때마다, 관리형 디바이스이면 디바이스 관리 서비스에 체크인할 때마다 앞으로 이동합니다. 이런 항목에서는 지난 실행 이후 조용해진 것을 찾는 가장 손쉬운 방법인 경우가 많습니다. 그 밖의 미러링된 항목(네트워크 장치, 클라우드 리소스, IoT 장치, 서버리스 함수, RUM 애플리케이션, Docker 호스트, Podman 호스트)과 직접 추가한 항목에서는 대상이 아무리 활발하게 동작해도 항목이 만들어진 시각에 머무릅니다. 이 값을 기준으로 해당 행을 제거하지 마세요. 이런 항목은 목록에 더 이상 없거나 보관되어 있을 때 사라진 것입니다.
+
+다음 폴링과 다음 복사를 기다리지 않고 네트워크 장치를 지금 다시 읽으려면, 항목의 **자산 세부 정보** 카드에서 **새로고침**을 누르거나 **Read Network Device**와 **Edit Network Device** 권한이 있는 키로 `POST /api/network-device/{id}/refresh`를 보냅니다. 프로브가 1분 안에 장치를 폴링하고, Meraki 연결이 조직을 다시 읽으며, 새 읽기 결과가 도착하는 즉시 항목이 복사됩니다.
 
 실행 사이에 사라진 항목은 만료되었거나(기간을 넘겨 조용했던 검색된 항목), 원본 레코드가 삭제된 것입니다. 사용자 정의 필드 값이 있는 미러링된 항목은 원본 레코드가 사라질 때 삭제되지 않고 보관되므로, `"isArchived": true`로 조회하면 연결된 자산 데이터를 잃지 않고 폐기된 것을 볼 수 있습니다.
 
 ## 다시 쓰기
 
-같은 엔드포인트는 쓰기도 받으므로, 동기화가 `customFields`에 값을 보낼 수 있습니다. 예를 들어 CMDB가 이미 관리하는 자산 태그를 대응하는 OneUptime 항목에 지정할 수 있습니다. 이를 위해 키에 **Edit Inventory Item**가 필요합니다.
+`customFields`를 쓰는 요청은 항목의 모든 사용자 정의 필드 값을 바꿉니다. 요청에서 빠진 필드는 값을 잃고, 그 필드에만 있던 파일도 함께 삭제됩니다. 한 필드만 쓰고 나머지를 유지하려면 항목의 `customFields`를 읽고, 그 안에서 해당 필드를 바꾼 뒤 모두 보내세요.
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+예를 들어 동기화는 이렇게 CMDB가 이미 관리하는 자산 태그를 대응하는 OneUptime 항목에 지정합니다. 이를 위해 키에 **Read Inventory Item**과 **Edit Inventory Item**이 필요합니다.
 
 OneUptime이 볼 수 없는 것에 대한 항목도 `POST /api/inventory-item`으로 추가할 수 있습니다. `entityType`에 `external.service`, `external.database`, `appliance` 중 하나를, 그리고 `displayName`을 지정합니다. 식별 키는 OneUptime이 계산하며, 이런 항목은 만료되지 않습니다. 이 작업에는 키에 **Create Inventory Item**가 필요합니다.
 
@@ -243,8 +261,8 @@ OneUptime이 볼 수 없는 것에 대한 항목도 `POST /api/inventory-item`�
 OneUptime Cloud에서 API 키는 프로젝트가 **Growth** 이상의 플랜에 있는 동안에만 작동합니다. 아무것도 삭제되지 않습니다. 프로젝트가 플랜으로 돌아오면 키는 그대로 다시 작동합니다. [플랜 미만의 API 키와 SCIM](/docs/api-reference/api-reference#플랜-미만의-api-키와-scim)을 참조하세요.
 :::
 
-:::details 모든 요청이 422 You do not have permissions로 응답함
-키에 인벤토리를 읽는 권한이 없습니다. **나중에 권한 선택**으로 만든 키는 권한을 받기 전까지 아무것도 할 수 없습니다. [시작하기 전에](#시작하기-전에)처럼 키의 페이지에서 **Read Inventory Item**를 추가하세요.
+:::details 모든 요청이 422 You do not have permission to read inventory items로 응답함
+키에 인벤토리를 읽는 권한이 없습니다. 메시지의 나머지 부분에는 요청을 통과시킬 권한이 나옵니다. **나중에 권한 선택**으로 만든 키는 권한을 받기 전까지 아무것도 할 수 없습니다. [시작하기 전에](#시작하기-전에)처럼 키의 페이지에서 **Read Inventory Item**를 추가하세요.
 :::
 
 :::details 필요한 열 없이 목록이 돌아옴

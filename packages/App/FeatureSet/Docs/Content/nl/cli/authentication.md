@@ -208,7 +208,7 @@ De sleutel is geen API-sleutel van OneUptime, is verlopen of is opnieuw ingestel
 Op OneUptime Cloud zit het project onder het **Growth**-abonnement, dus de API-sleutels ervan werken niet meer. Upgrade het project, en dezelfde sleutel werkt weer: in de CLI hoeft niets te veranderen.
 :::
 
-:::details De melding "API error (422): You do not have permissions"
+:::details De melding "API error (422): You do not have permission to read incidents"
 De rechten van de sleutel reiken niet tot wat de opdracht vraagt. Geef de sleutel een rol of een recht op zijn pagina in **Projectinstellingen → Geavanceerd → API-sleutels**: de melding noemt de rechten die het verzoek zouden doorlaten.
 :::
 

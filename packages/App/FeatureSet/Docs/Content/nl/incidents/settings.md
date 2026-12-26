@@ -301,6 +301,8 @@ Bij `POST /api/incident` en bij updates van een incident is `customFields` een o
 }
 ```
 
+Een update vervangt de waarden van alle aangepaste velden van het incident: elk veld dat hij weglaat, verliest zijn waarde, en een bestand dat alleen dat veld bevatte, wordt ermee verwijderd. Om één veld te wijzigen en de andere te behouden, lees je de `customFields` van het incident, wijzig je daarin jouw veld en stuur je ze allemaal.
+
 Als een gebruiker of een API-sleutel een incident aanmaakt of bijwerkt, moet elke waarde die het verzoek instelt of wijzigt bij haar veld passen, anders wordt het verzoek geweigerd met een fout `400` die het veld en de meegestuurde waarde noemt:
 
 | Veldtype                                                           | Accepteert                                                     |

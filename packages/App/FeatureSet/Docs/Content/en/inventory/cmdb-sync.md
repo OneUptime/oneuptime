@@ -45,7 +45,7 @@ The useful columns of an inventory item:
 | `descriptiveAttributes` | Everything else observed on it: see [Asset Details](#asset-details), [Host Asset Attributes](#host-asset-attributes) and [Network device asset attributes](#network-device-asset-attributes) below |
 | `customFields` | Your own fields, keyed by field name |
 | `resourceType` / `resourceId` | A pointer to the richer OneUptime record, when there is one |
-| `firstSeenAt` / `lastSeenAt` | When it was first and last observed |
+| `firstSeenAt` / `lastSeenAt` | When it was first and last observed. `lastSeenAt` moves for some items only: see [Keep it fresh](#keep-it-fresh) |
 | `isArchived` | Whether it has been taken out of the live list |
 
 ## Before you begin
@@ -225,15 +225,33 @@ Dates in `customFields` are ISO-8601 UTC strings, and the CSV export writes them
 
 ## Keep it fresh
 
-There is no change feed. Poll the list endpoint at whatever interval suits you, and compare on `entityKey`. `lastSeenAt` says when an item was last observed, which is usually the cheapest way to spot what has gone quiet since your last run.
+There is no change feed. Poll the list endpoint at whatever interval suits you, and compare on `entityKey`.
 
-To read a network device again now, without waiting for its next poll and the next copy, press **Refresh** on its item's **Asset Details** card, or send `POST /api/network-device/{id}/refresh` with a key that has **Edit Network Device**. Its probe polls it within a minute, its Meraki connection reads the organization again, and its item is copied as soon as the new reading lands.
+`lastSeenAt` moves on for the items telemetry discovers, each time telemetry for them arrives, and for managed devices, each time they check in with their device manager. For those it is usually the cheapest way to spot what has gone quiet since your last run. For the other mirrored items (network devices, cloud resources, IoT devices, serverless functions, RUM applications, Docker hosts and Podman hosts) and for the ones you added, it stays at the moment the item was made, however alive the thing is. Don't retire their rows by it: such an item is gone when it is no longer in the list, or is archived.
+
+To read a network device again now, without waiting for its next poll and the next copy, press **Refresh** on its item's **Asset Details** card, or send `POST /api/network-device/{id}/refresh` with a key that has **Read Network Device** and **Edit Network Device**. Its probe polls it within a minute, its Meraki connection reads the organization again, and its item is copied as soon as the new reading lands.
 
 An item that disappears between runs has either aged out (a discovered item that stayed silent past its window) or had its owning record deleted. A mirrored item that carries custom field values is archived rather than deleted when its record goes, so query with `"isArchived": true` to see what has been retired without losing the asset data attached to it.
 
 ## Write back
 
-The same endpoints take writes, so a sync can push values into `customFields`: the asset tag your CMDB already owns, stamped onto the matching OneUptime item, for example. The key needs **Edit Inventory Item** for that.
+A request that writes `customFields` replaces the values of all custom fields of the item: each field it leaves out loses its value, and a file that only that field held is deleted with it. To write one field and keep the others, read the item's `customFields`, change your field in them, and send them all:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+That is how a sync stamps the asset tag your CMDB already owns onto the matching OneUptime item, for example. The key needs **Read Inventory Item** and **Edit Inventory Item** for that.
 
 You can also add items for things OneUptime cannot see, with `POST /api/inventory-item`, an `entityType` of `external.service`, `external.database` or `appliance`, and a `displayName`. OneUptime works out the identity key for you, and those items never expire. The key needs **Create Inventory Item** for that.
 
@@ -243,8 +261,8 @@ You can also add items for things OneUptime cannot see, with `POST /api/inventor
 On OneUptime Cloud, API keys work only while the project is on the **Growth** plan or above. Nothing is deleted: the key works again as it is once the project is back on the plan. See [API keys and SCIM below their plan](/docs/api-reference/api-reference#api-keys-and-scim-below-their-plan).
 :::
 
-:::details Every request answers 422 You do not have permissions
-The key has no permission that reads the inventory. A key made with **Choose permissions later** can do nothing until it gets one: add **Read Inventory Item** on its page, as in [Before you begin](#before-you-begin).
+:::details Every request answers 422 You do not have permission to read inventory items
+The key has no permission that reads the inventory; the rest of the message names the ones that would let it in. A key made with **Choose permissions later** can do nothing until it gets one: add **Read Inventory Item** on its page, as in [Before you begin](#before-you-begin).
 :::
 
 :::details The list comes back without the columns I need
