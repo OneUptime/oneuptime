@@ -198,6 +198,7 @@ fn ctx_for<'a>(
         ssrf_policy: None,
         containment_transport: None,
         clouds: None,
+        code_tasks: None,
     }
 }
 

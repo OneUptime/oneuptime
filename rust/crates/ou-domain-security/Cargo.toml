@@ -29,6 +29,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# What starts Code's tasks, for the step that asks OneUptime AI to fix a case's code.
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 # The test ClickHouse, for the steps that read threat intel and security events.

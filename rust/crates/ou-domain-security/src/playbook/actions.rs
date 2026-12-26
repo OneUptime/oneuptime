@@ -28,6 +28,7 @@ use ou_domain_platform::security_case_values::{CaseValues, StateRow};
 use ou_domain_platform::security_data_hooks::common::{object, table};
 use ou_domain_platform::security_data_hooks::security_block_rules::Source as BlockSource;
 use ou_domain_platform::security_data_hooks::security_case::PLAYBOOK_NAME_KEY;
+use ou_domain_platform::security_playbook_ai_fix::CodeTaskApiState;
 use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_domain_platform::security_protected_entities::protected_rules;
 use ou_domain_platform::security_signals::entities::{
@@ -127,6 +128,8 @@ pub struct StepContext<'a> {
     pub clouds: Option<Arc<Clouds>>,
     /// Optional SSRF policy override for loopback mock destinations (tests).
     pub ssrf_policy: Option<&'a SsrfPolicy>,
+    /// What starts Code's tasks, for the step that asks OneUptime AI for a fix: the server's.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
 }
 
 /// What a step did (`PlaybookStepOutcome`).
