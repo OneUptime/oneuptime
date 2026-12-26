@@ -5,7 +5,7 @@
 //! Wires:
 //! - Follow-up job enqueues onto PostgreSQL `"ou_jobs"` (`QueueName::RecordCreatedFollowUp`):
 //!   `RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `RecordStateChangeSteps`,
-//!   `EpisodeMembersAddedPost`, and `RecordChangedPaging`.
+//!   `EpisodeMembersAddedPost`, `RecordChangedPaging`, and `DeclaredAlertsFollowUp`.
 //! - Immediate activity feed entries on `IncidentFeed`, `AlertFeed`, `IncidentEpisodeFeed`,
 //!   `AlertEpisodeFeed`, `ScheduledMaintenanceFeed`, and `OnCallDutyPolicyFeed` for creates,
 //!   state changes, edits, owners added/removed, internal notes, episode members, and on-call
@@ -170,7 +170,11 @@ pub(crate) fn follow_up_job(job_name: &str, data: Value, idempotency_key: String
     }
 }
 
-async fn try_enqueue_follow_up_job(pool: &PgPool, job: &JobWithRecord) -> Result<(), sqlx::Error> {
+/// Queues a job with nothing else, for whoever has another way where that fails.
+pub(super) async fn try_enqueue_follow_up_job(
+    pool: &PgPool,
+    job: &JobWithRecord,
+) -> Result<(), sqlx::Error> {
     let mut conn = pool.acquire().await?;
     job.queue_on(&mut conn).await
 }

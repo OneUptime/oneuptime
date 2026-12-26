@@ -9,6 +9,7 @@ use super::cut_creates_pg::{
 use super::quiet_alerts_pg::{on_a_deep_stack, worker_with, TestResult};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::RecordingWorkflowEmitter;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_model_hooks::network_device_owners::DEVICE_WITH_OWNERS_UNREAD;
 use ou_workers::queues::QueueName;
@@ -39,6 +40,7 @@ async fn failing_worker(server: &Server) -> TestResult<WorkerRuntime> {
 
 /// Has `worker` run every follow-up job that waits, once: whether each came to a good end.
 async fn run_once(server: &Server, worker: &WorkerRuntime) -> TestResult<Vec<bool>> {
+    on_their_way::finish().await;
     sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#)
         .execute(&server.pool)
         .await?;

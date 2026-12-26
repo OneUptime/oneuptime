@@ -16,6 +16,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -35,6 +36,10 @@ use uuid::Uuid;
 
 /// What the server that is stopped calls itself to PostgreSQL.
 const STOPPED_SERVER: &str = "a server that stops";
+
+/// Behind the name of a table that a server gets to while the rest of a create goes on. It stops
+/// there once that is all it does, so always at the same place.
+const BEHIND_THE_CREATE: &str = " behind the create";
 
 /// What every record is called.
 const TITLE: &str = "Checkout is slow";
@@ -656,7 +661,8 @@ impl Server {
     /// Runs the follow-up jobs until none waits.
     pub(super) async fn follow_up(&self) -> TestResult {
         loop {
-            // The server that queued it is gone, or done with it.
+            // The server that queued it is gone, or done with it and with what it does behind it.
+            on_their_way::finish().await;
             sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#)
                 .execute(&self.pool)
                 .await?;
@@ -736,7 +742,7 @@ impl Server {
     }
 
     /// Creates a record on a server that stops at `step`: where it first reads or writes the table
-    /// of that name or, for `table: name`, where it writes that row.
+    /// of that name or, for `table: name`, where it writes that row. See [`BEHIND_THE_CREATE`] too.
     async fn create_and_stop(&self, acme: &Acme, create: Create, step: &str) -> TestResult {
         self.stop_over(acme, create.table(), create.in_project(acme), step)
             .await
@@ -749,6 +755,10 @@ impl Server {
         create_by: CreateBy,
         step: &str,
     ) -> TestResult {
+        let (step, is_behind) = match step.strip_suffix(BEHIND_THE_CREATE) {
+            Some(table) => (table, true),
+            None => (step, false),
+        };
         let mut holder = self.pool.begin().await?;
         let hold = match step.split_once(": ") {
             Some((table, name)) => format!(
@@ -765,6 +775,7 @@ impl Server {
         let options = self.pool.connect_options().as_ref().clone();
         let options = options.application_name(STOPPED_SERVER);
         let (stop, stopped) = oneshot::channel::<()>();
+        let (make, is_made) = oneshot::channel::<()>();
         let server = std::thread::Builder::new()
             .stack_size(DEEP_HOOKS_STACK_BYTES)
             .spawn(move || -> TestResult {
@@ -777,8 +788,14 @@ impl Server {
                         .connect_with(options)
                         .await?;
                     let service = service_on(&pool)?;
+                    let creating = async {
+                        let created = service.create_with(table, create_by).await;
+                        let _ = make.send(());
+                        on_their_way::finish().await;
+                        created
+                    };
                     tokio::select! {
-                        created = service.create_with(table, create_by) => {
+                        created = creating => {
                             created?;
                             Err("the create came to its end before it got there".into())
                         }
@@ -789,6 +806,12 @@ impl Server {
                 runtime.shutdown_background();
                 ran
             })?;
+        if is_behind {
+            let _ = is_made.await;
+            while !server.is_finished() && on_their_way::left() > 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
         while !server.is_finished() && !self.is_connected(true).await? {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -832,6 +855,7 @@ impl Server {
             .failing
             .create_with(table, create.in_project(acme))
             .await;
+        on_their_way::finish().await;
         self.show(step).await?;
         created?;
         let are_due: Option<bool> = sqlx::query_scalar(
@@ -1094,6 +1118,7 @@ fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> Te
             "IncidentAlert",
             // The alert's feed says that it was linked.
             "AlertFeed",
+            "AlertStateTimeline behind the create",
             "IncidentOwnerTeam",
             "IncidentLabelRule",
             "IncidentOwnerRule",
