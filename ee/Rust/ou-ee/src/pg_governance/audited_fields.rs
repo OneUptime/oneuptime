@@ -526,6 +526,24 @@ mod tests {
         }
     }
 
+    /// Whoever has the link of a shared calendar reads the calendar. So an entry never holds it, nor
+    /// a part or a hash of it: only that it was changed, where the write names it.
+    #[test]
+    fn an_entry_never_holds_the_link_of_a_calendar() {
+        for table in [
+            "OnCallDutyPolicyScheduleCalendarFeed",
+            "ProjectOnCallCalendarFeed",
+            "ScheduledMaintenanceCalendarFeed",
+        ] {
+            for field in ["token", "tokenHash", "tokenHint", "previousTokenHash"] {
+                assert_eq!(held(table, field), None, "{table}.{field}");
+                let named = AuditedFields::of(find_table(table), &[field]).held(field);
+                assert_eq!(named, Some(Held::Marker), "{table}.{field}");
+            }
+            assert_eq!(held(table, "isEnabled"), Some(Held::Value), "{table}");
+        }
+    }
+
     /// The ways to reach a person are theirs alone to read, so an entry says no more of one than
     /// whose it is and whether it is verified, not even where the write names every field it has.
     #[test]
