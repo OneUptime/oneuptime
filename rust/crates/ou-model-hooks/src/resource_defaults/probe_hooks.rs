@@ -7,7 +7,9 @@
 //!   `deletedAt` changes; records `probe-key-reset-<probeId>` (7d TTL) on key rotation;
 //!   bumps `snmp-trap-receiver-users-generation` (`probe:<probeId>`) on probe scope
 //!   changes; and refreshes `Monitor.{isNoProbeEnabledOnThisMonitor,
-//!   isAllProbesDisconnectedFromThisMonitor}` on `connectionStatus` flips.
+//!   isAllProbesDisconnectedFromThisMonitor}` on `connectionStatus` flips, and has the owners of
+//!   the monitors that changed told: a global probe that was gone is written as connected when it
+//!   registers again, so the job that looks at every probe each minute finds no change to tell of.
 //! - `on_delete_success` / `on_hard_delete_success`: revokes `probe-auth-key-hash-<probeId>`
 //!   and bumps `snmp-trap-receiver-users-generation` so deleted probes stop authenticating
 //!   immediately. The monitors that a deleted probe checked say again whether one checks them,
@@ -15,7 +17,7 @@
 
 use super::*;
 use crate::monitor_probe::refresh_probe_flags;
-use crate::probe_flags::refresh_monitors_of_probe;
+use crate::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -192,8 +194,11 @@ impl ProbeHooks {
         let Some(pool) = self.postgres.as_ref() else {
             return;
         };
-        if let Err(err) = refresh_monitors_of_probe(pool, probe_id, self.billing_enabled).await {
-            tracing::warn!(probe_id = %probe_id, error = %err, "failed refreshing monitor probe status flags");
+        match refresh_monitors_of_probe(pool, probe_id, self.billing_enabled).await {
+            Ok(changed) => tell_owners_of_given_monitors(pool, probe_id, &changed).await,
+            Err(err) => {
+                tracing::warn!(probe_id = %probe_id, error = %err, "failed refreshing monitor probe status flags");
+            }
         }
     }
 }
