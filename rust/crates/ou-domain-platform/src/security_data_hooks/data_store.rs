@@ -12,6 +12,7 @@
 //! raised ends with it.
 
 use super::common::{date_text, id_of, now, select, text_of, truthy_text_of, SecurityDataHookDeps};
+use super::content_scans_due::ScansDue;
 use super::data_rows::{project_ids_of, rows_deleted};
 use super::data_security_jobs::queue_data_security_evaluations;
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
@@ -613,6 +614,7 @@ impl ModelHooks for DataStoreHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        ScansDue::Store.go_with(&mut update_by);
         read_record_columns(&mut update_by.data)?;
         if let Some(value) = update_by.data.get_mut("environment") {
             *value = read_environment(value)?;

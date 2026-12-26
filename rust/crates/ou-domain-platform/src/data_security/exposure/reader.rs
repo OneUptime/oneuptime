@@ -1001,7 +1001,7 @@ pub async fn read_access_logs(
     let connection: Option<CloudConnectionForLogsRow> = match sqlx::query_as(
         r#"SELECT "_id", "provider", "config", "secrets"::text AS "secretsText"
            FROM "CloudConnection"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "projectId" = $2 AND "isEnabled" = true AND "deletedAt" IS NULL"#,
     )
     .bind(connection_id)
     .bind(project_id)

@@ -27,4 +27,5 @@ mod rules;
 mod store_workflows;
 mod support;
 mod unread_configuration;
+mod ways_in;
 mod worse_issues;

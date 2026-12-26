@@ -24,6 +24,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -33,6 +34,8 @@ const TABLES: &str = "/gcp-bigquery/projects/demo-proj/datasets/shop/tables";
 const ROWS_PER_PAGE: usize = 20;
 /// The table that does not answer the first time it is asked for its rows.
 const LATE: &str = "late";
+/// The table whose rows are sent once [`Google::meanwhile`] is done.
+pub const HELD: &str = "held";
 
 /// Card numbers, as people write them.
 const CARDS: [&str; 8] = [
@@ -47,24 +50,34 @@ const CARDS: [&str; 8] = [
 ];
 
 /// A table: its name, the fields of its schema, and its rows, each with the values of its cells.
-type Table = (&'static str, Value, Vec<Vec<Value>>);
+pub type Table = (&'static str, Value, Vec<Vec<Value>>);
 
 /// A Google on this machine that holds the dataset `shop`.
-struct Google {
+pub struct Google {
     clouds: Clouds,
     /// What it was asked about the dataset's tables, the first first.
     asked: Arc<Mutex<Vec<String>>>,
+    held: Arc<Held>,
     server: JoinHandle<()>,
 }
 
+/// When the rows of [`HELD`] are asked for, and when they may go.
+#[derive(Default)]
+struct Held {
+    asked_for: Notify,
+    let_go: Notify,
+}
+
 impl Google {
-    async fn start(tables: Vec<Table>) -> TestResult<Self> {
+    pub async fn start(tables: Vec<Table>) -> TestResult<Self> {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let requests = Arc::clone(&asked);
+        let held = Arc::new(Held::default());
+        let (requests, holding) = (Arc::clone(&asked), Arc::clone(&held));
         let tables = Arc::new(tables);
         let app = axum::Router::new().fallback(move |uri: Uri| {
             let (tables, requests) = (Arc::clone(&tables), Arc::clone(&requests));
-            async move { answer(&uri, &tables, &requests).await }
+            let held = Arc::clone(&holding);
+            async move { answer(&uri, &tables, &requests, &held).await }
         });
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
@@ -74,17 +87,26 @@ impl Google {
         Ok(Self {
             clouds: Clouds::local(&base, test_aws_keys())?,
             asked,
+            held,
             server,
         })
     }
 
+    /// Runs `change` while a scan reads [`HELD`].
+    pub async fn meanwhile(&self, h: &Harness, change: &str) -> TestResult {
+        self.held.asked_for.notified().await;
+        h.run(&[change]).await?;
+        self.held.let_go.notify_one();
+        Ok(())
+    }
+
     /// What it was asked since this was called last.
-    fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         std::mem::take(&mut *self.asked.lock())
     }
 
     /// Reads what `store` holds, as the worker does.
-    async fn scan(&self, h: &Harness, store: Uuid) -> TestResult<ScanOutcome> {
+    pub async fn scan(&self, h: &Harness, store: Uuid) -> TestResult<ScanOutcome> {
         let service = &h.deps.service;
         let scanning = ScanContext {
             pool: &h.pool,
@@ -123,7 +145,12 @@ fn cells<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
     json!({ "f": cells })
 }
 
-async fn answer(uri: &Uri, tables: &[Table], asked: &Mutex<Vec<String>>) -> (StatusCode, String) {
+async fn answer(
+    uri: &Uri,
+    tables: &[Table],
+    asked: &Mutex<Vec<String>>,
+    held: &Held,
+) -> (StatusCode, String) {
     let request = uri.to_string();
     let Some(request) = request.strip_prefix(TABLES) else {
         let token = json!({ "access_token": "token", "expires_in": 3600 });
@@ -152,6 +179,10 @@ async fn answer(uri: &Uri, tables: &[Table], asked: &Mutex<Vec<String>>) -> (Sta
     }
     if name == LATE && times == 1 {
         std::future::pending::<()>().await;
+    }
+    if name == HELD {
+        held.asked_for.notify_one();
+        held.let_go.notified().await;
     }
 
     let Ok(Query(query)) = Query::<HashMap<String, String>>::try_from_uri(uri) else {
@@ -183,7 +214,7 @@ async fn answer(uri: &Uri, tables: &[Table], asked: &Mutex<Vec<String>>) -> (Sta
 }
 
 /// A table with an email address and a long note in each row.
-fn addresses(name: &'static str, rows: usize) -> Table {
+pub fn addresses(name: &'static str, rows: usize) -> Table {
     let fields =
         json!([{ "name": "email", "type": "STRING" }, { "name": "note", "type": "STRING" }]);
     let rows = (0..rows)
@@ -198,7 +229,7 @@ fn addresses(name: &'static str, rows: usize) -> Table {
 }
 
 /// The project looks for no names in free text, which needs a model that no test has.
-async fn harness() -> TestResult<Option<Harness>> {
+pub async fn harness() -> TestResult<Option<Harness>> {
     let Some(h) = Harness::start().await? else {
         return Ok(None);
     };
@@ -211,7 +242,7 @@ async fn harness() -> TestResult<Option<Harness>> {
 }
 
 /// The dataset as a store of the project, that leaves `exclusions` out of its scans.
-async fn dataset(h: &Harness, exclusions: Value) -> TestResult<Uuid> {
+pub async fn dataset(h: &Harness, exclusions: Value) -> TestResult<Uuid> {
     let (connection, store) = (Uuid::new_v4(), Uuid::new_v4());
     let keys = json!({ "serviceAccountKey": make_gcp_sa_json("demo-proj")? }).to_string();
     let keys = ou_crypto::encrypt(&keys, h.deps.service.encryption_secret());

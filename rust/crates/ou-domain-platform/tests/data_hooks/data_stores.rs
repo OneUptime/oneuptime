@@ -1,7 +1,7 @@
 //! `DataStore`: a store a person adds is checked, named by OneUptime and said on its timeline; it
 //! takes its labels and owners from the project's rules; what a person changes is said too, has
-//! the project evaluated, and makes a probe's store due at once; and a deleted store's alerts end
-//! with it.
+//! the project evaluated, and makes a store due at once whose content may be scanned since
+//! (#20406); and a deleted store's alerts end with it.
 
 use crate::support::{
     admin, new_id, oneuptime, person, refusal, Harness, TestResult, ADA, PROJECT,
@@ -329,6 +329,93 @@ async fn a_probes_store_is_due_at_once_and_its_probe_told() -> TestResult {
     .fetch_one(&h.pool)
     .await?;
     assert_eq!((scan, health), (true, false));
+    Ok(())
+}
+
+/// Whether the store's content is due, whose next scan is put off for thirty days after.
+async fn was_due(h: &Harness, store: &str) -> TestResult<bool> {
+    let due = r#"SELECT "nextContentScanAt" <= now() FROM "DataStore" WHERE "_id" = $1::uuid"#;
+    let due = sqlx::query_scalar(due).bind(store).fetch_one(&h.pool);
+    let due = due.await?;
+    h.exec(
+        r#"UPDATE "DataStore" SET "nextContentScanAt" = now() + interval '30 days' WHERE "_id" = $1::uuid"#,
+        &[store],
+    )
+    .await?;
+    Ok(due)
+}
+
+#[tokio::test]
+async fn a_store_is_due_at_once_when_a_change_of_it_lets_a_scan_in() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let store = h.create("DataStore", added("Orders"), &admin()).await?;
+    let other = h.create("DataStore", added("Ledger"), &admin()).await?;
+    for store in [&store, &other] {
+        h.exec(
+            r#"UPDATE "DataStore" SET "nextContentScanAt" = now() + interval '30 days' WHERE "_id" = $1::uuid"#,
+            &[store],
+        )
+        .await?;
+    }
+    for (change, is_due) in [
+        (json!({ "name": "Orders of the shop" }), false),
+        (
+            json!({ "connectionString": "postgresql://reader:p@db.example.com/orders" }),
+            true,
+        ),
+        (json!({ "isContentScanEnabled": true }), false),
+        (json!({ "isContentScanEnabled": false }), false),
+        (json!({ "isContentScanEnabled": true }), true),
+        (json!({ "connectionString": "" }), false),
+    ] {
+        h.update("DataStore", &store, change.clone(), &admin())
+            .await?;
+        assert_eq!(was_due(&h, &store).await?, is_due, "{change}");
+        assert!(!was_due(&h, &other).await?, "{change}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_stores_of_a_connection_are_due_at_once_when_it_is_raised_or_turned_on() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let (raised, other) = (new_id(), new_id());
+    let (store, elsewhere) = (new_id(), new_id());
+    for (connection, store) in [(&raised, &store), (&other, &elsewhere)] {
+        h.exec(
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+               VALUES ($1::uuid, 1, $2::uuid, 'Production', 'aws', '{"dataSecurity": "configuration"}', '{}', true)"#,
+            &[connection, PROJECT],
+        )
+        .await?;
+        h.exec(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "cloudConnectionId", "nextContentScanAt")
+               VALUES ($1::uuid, 1, $2::uuid, 'orders', $1, 'AWS S3 Bucket', $3::uuid, now() + interval '30 days')"#,
+            &[store, PROJECT, connection],
+        )
+        .await?;
+    }
+    let level = |level: &str| json!({ "config": { "dataSecurity": level } });
+    for (change, is_due) in [
+        (level("content"), true),
+        (level("content"), false),
+        (json!({ "isEnabled": false }), false),
+        (json!({ "isEnabled": true }), true),
+        (level("configuration"), false),
+        (json!({ "isEnabled": false }), false),
+        (level("content"), false),
+        (json!({ "isEnabled": true }), true),
+        (json!({ "name": "Shop" }), false),
+    ] {
+        h.update("CloudConnection", &raised, change.clone(), &oneuptime())
+            .await?;
+        assert_eq!(was_due(&h, &store).await?, is_due, "{change}");
+        assert!(!was_due(&h, &elsewhere).await?, "{change}");
+    }
     Ok(())
 }
 
