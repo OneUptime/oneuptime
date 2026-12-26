@@ -237,3 +237,57 @@ async fn an_array_held_in_many_places_is_walked_once_and_its_copy_held_to_memory
         );
     }
 }
+
+/// The name of a list goes out with each value in it, and counts each time, for all requests of a
+/// run together.
+#[tokio::test]
+async fn the_params_and_forms_of_a_run_hold_ten_megabytes_together() {
+    let over = "The params and forms of a script's requests may hold 10 MB together. The name of a list or an object is sent again with each value in it.";
+    for (calls, answer, sent) in [
+        ("await axios.get(url, { params: list(2000) })", "sent", 1),
+        ("await axios.get(url, { params: list(11000) })", over, 0),
+        (
+            "await axios.get(url, { params: { a: list(11000) } })",
+            over,
+            0,
+        ),
+        ("await axios.post(url, list(2000), form)", "sent", 1),
+        ("await axios.post(url, list(11000), form)", over, 0),
+        ("await axios.post(url, { a: list(11000) }, form)", over, 0),
+        (
+            "for (let i = 0; i < 6; i++) await axios.post(url, list(2000), form)",
+            over,
+            5,
+        ),
+    ] {
+        let bridge = Arc::new(CountingBridge::default());
+        let (result, _) = run_with(
+            &format!(
+                "const url = 'http://example.com/';
+                 const list = count => ({{ ['n'.repeat(1000)]: Array(count).fill(1) }});
+                 const form = {{ headers: {{ 'content-type': 'application/x-www-form-urlencoded' }} }};
+                 try {{ {calls}; return 'sent'; }} catch (e) {{ return e.message; }}"
+            ),
+            Some(Arc::clone(&bridge)),
+        )
+        .await;
+        assert_eq!(result.return_value, json!(answer), "{calls}: {result:?}");
+        assert_eq!(bridge.sent.load(Ordering::SeqCst), sent, "{calls}");
+    }
+}
+
+/// Where a function stands is written when one is found, not for each value looked into.
+#[tokio::test]
+async fn a_request_with_a_long_name_over_many_values_is_looked_through_once() {
+    let bridge = Arc::new(CountingBridge::default());
+    let (result, took) = run_with(
+        "const values = JSON.parse('[' + '{},'.repeat(3e5) + '{}]');
+         await axios.post('http://example.com/', { ['n'.repeat(8e6)]: values });
+         return 'sent';",
+        Some(Arc::clone(&bridge)),
+    )
+    .await;
+    assert_eq!(result.return_value, json!("sent"), "{result:?}");
+    assert_eq!(bridge.sent.load(Ordering::SeqCst), 1);
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
