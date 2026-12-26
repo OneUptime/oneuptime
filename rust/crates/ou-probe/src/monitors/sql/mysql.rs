@@ -183,7 +183,7 @@ impl MySqlSession {
             let mut stream = connection.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             while let Some(row) = stream.try_next().await? {
                 size.row_is_read();
-                match rows.push(|| mysql_row(&row)) {
+                match rows.push(row.len(), || mysql_row(&row)) {
                     Ok(read) if read < limit => {}
                     stopped => return Ok::<_, sqlx::Error>(Some(stopped)),
                 }
