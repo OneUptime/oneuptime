@@ -116,7 +116,6 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     assert_eq!(module.version(), env!("CARGO_PKG_VERSION"));
     // Before init, branding & help-and-support return None cleanly.
     assert!(module.product_branding().await.is_none());
-    assert!(module.product_branding_logo().is_none());
     assert!(!module.is_white_label_allowed());
     assert_eq!(module.help_and_support_settings().await?, None);
     module.forget_help_and_support_settings();
@@ -483,7 +482,6 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     // whatever is stored (#16862).
     assert!(module.product_branding().await.is_none());
     assert!(module.held_product_branding().is_none());
-    assert!(module.product_branding_logo().is_none());
     assert!(!module.is_white_label_allowed());
 
     // With a signed Ed25519 white-label token trusted by a custom key ring, product_branding()
@@ -550,10 +548,6 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         wl_module.held_product_branding(),
         wl_module.product_branding().await
     );
-    let logo_bytes = wl_module
-        .product_branding_logo()
-        .ok_or("expected licensed white-label logo")?;
-    assert!(logo_bytes.starts_with(b"\x89PNG"));
     assert!(wl_module.help_and_support_settings().await?.is_some());
 
     // With nothing set, a license that allows a white label still answers a branding: an empty
@@ -575,7 +569,6 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         empty_wl_module.product_branding().await,
         Some(ProductBranding::default())
     );
-    assert!(empty_wl_module.product_branding_logo().is_none());
 
     // Once the license lapses past its grace, all of it is OneUptime's own again (#14825,
     // #16862).
@@ -619,7 +612,6 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     assert_eq!(lapsed_module.help_and_support_settings().await?, None);
     assert!(lapsed_module.product_branding().await.is_none());
     assert!(lapsed_module.held_product_branding().is_none());
-    assert!(lapsed_module.product_branding_logo().is_none());
     assert!(!lapsed_module.is_white_label_allowed());
     Ok(())
 }

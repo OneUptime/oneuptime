@@ -1456,3 +1456,64 @@ async fn a_limit_is_of_characters_and_not_of_bytes() -> TestResult {
     assert_eq!(settings["inviteMessage"]["value"], json!(message));
     Ok(())
 }
+
+/// The white label and the help settings are kept in a row that is made when the server is first
+/// set up. A save before that says that nothing was saved, and nothing of it shows; the same save
+/// is one as soon as the row is there.
+#[tokio::test]
+async fn settings_are_only_said_to_be_saved_once_they_are() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(true)?,
+        internal_service_secret: "secret".to_string(),
+        store: Arc::clone(&store),
+    });
+    let names = build_pg_white_label_router(Arc::clone(&state), ids.auth());
+    let help = build_pg_help_and_support_router(state, ids.auth());
+    let name = json!({ "productName": "Acme Status" });
+    let link = json!({ "item": "helpLink", "choice": "link", "value": "https://help.example.com" });
+    let saves = [
+        (&names, "PUT", "/branding/settings", name),
+        (&help, "POST", "/global-config/help-and-support", link),
+    ];
+    let shown = || async {
+        let name = store.branding().await;
+        let name = name.and_then(|branding| branding.product_branding().product_name);
+        (name, store.load_help_and_support().await)
+    };
+
+    for (router, method, path, change) in &saves {
+        let (status, refused) = send(router, method, path, &[admin], Some(change.clone())).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        let why = "The settings could not be saved because this installation is still being set up. Try again in a minute.";
+        assert_eq!(refused, json!({ "error": why }), "{path}");
+    }
+    assert_eq!(shown().await, (None, None));
+
+    sqlx::query(r#"INSERT INTO "GlobalConfig" (_id, version) VALUES ($1, 1)"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    for (router, method, path, change) in &saves {
+        let (status, saved) = send(router, method, path, &[admin], Some(change.clone())).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {saved}");
+    }
+    let (product_name, help_and_support) = shown().await;
+    assert_eq!(product_name.as_deref(), Some("Acme Status"));
+    let help_and_support = help_and_support.ok_or("no help settings are shown")?;
+    assert_eq!(
+        help_and_support["helpLink"]["value"],
+        "https://help.example.com"
+    );
+    Ok(())
+}

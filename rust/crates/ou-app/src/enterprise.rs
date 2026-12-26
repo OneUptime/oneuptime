@@ -270,12 +270,6 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         false
     }
 
-    /// The bytes of the installation's own logo for light backgrounds
-    /// (Node's `getProductBrandingLogo`), or `None`.
-    fn product_branding_logo(&self) -> Option<Vec<u8>> {
-        None
-    }
-
     /// The payment provider core's billing calls go to (Node's
     /// `getBillingProvider`), on the server's `context`, or `None` on a
     /// server without billing.

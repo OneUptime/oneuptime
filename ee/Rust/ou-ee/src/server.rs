@@ -16,7 +16,7 @@
 //! - `routers`: every Enterprise router in [`ENTERPRISE_ROUTERS`], mounted
 //!   against PostgreSQL, ClickHouse, Valkey, and Stripe (`EnterpriseMount::Identity`,
 //!   `EnterpriseMount::Api`, `EnterpriseMount::AdminHealth`).
-//! - `product_branding` / `product_branding_logo` / `help_and_support_settings`:
+//! - `product_branding` / `help_and_support_settings`:
 //!   served from `GlobalConfig`, gated by license entitlement for white-label.
 //! - `session_lengths`: [`SessionLengthProvider`] over [`PgSessionLengthStore`].
 //! - `register_model_hooks`: `EnterpriseLicense` lifecycle hooks.
@@ -904,15 +904,6 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .get()
             .filter(|_| self.is_white_label_allowed())?;
         Some(store.held_branding()?.product_branding())
-    }
-
-    fn product_branding_logo(&self) -> Option<Vec<u8>> {
-        let store = self
-            .governance_store
-            .get()
-            .filter(|_| self.is_white_label_allowed())?;
-        let branding = store.held_branding()?;
-        branding.logo.as_ref().map(|logo| logo.bytes.clone())
     }
 
     fn is_white_label_allowed(&self) -> bool {

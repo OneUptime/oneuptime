@@ -153,10 +153,6 @@ impl EnterpriseModule for Module {
         })
     }
 
-    fn product_branding_logo(&self) -> Option<Vec<u8>> {
-        Some(b"<svg/>".to_vec())
-    }
-
     async fn help_and_support_settings(
         &self,
     ) -> Result<Option<serde_json::Value>, EnterpriseError> {
@@ -590,7 +586,6 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
         Some("Acme Status".to_string())
     );
     assert!(format!("{branding:?}").starts_with("EnterpriseBranding(Module {"));
-    assert_eq!(module.product_branding_logo(), Some(b"<svg/>".to_vec()));
     assert_eq!(
         module.help_and_support_settings().await,
         Ok(Some(json!({"docs": {"choice": "hidden"}})))
@@ -632,7 +627,6 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
             .await,
         None
     );
-    assert_eq!(bare.product_branding_logo(), None);
     assert_eq!(bare.held_product_branding(), None);
     assert!(bare.billing_provider(&context).is_none());
     // Nor is a marketplace-billed project's plan change told to it.
