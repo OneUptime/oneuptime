@@ -745,17 +745,10 @@ fn dataverse_error_code_of(response: &HttpResponse) -> Option<String> {
 }
 
 fn extract_guid(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 36 {
-        return None;
-    }
-    for i in 0..=bytes.len() - 36 {
-        let candidate = &text[i..i + 36];
-        if is_js_uuid(candidate) {
-            return Some(candidate.to_lowercase());
-        }
-    }
-    None
+    (0..text.len())
+        .filter_map(|at| text.get(at..at + 36))
+        .find(|candidate| is_js_uuid(candidate))
+        .map(str::to_lowercase)
 }
 
 fn dataverse_request_id_of(response: &HttpResponse) -> Option<String> {
@@ -1624,6 +1617,21 @@ mod tests {
             watched_tables: &[],
             skipped_tables: None,
             reads_columns: false,
+        }
+    }
+
+    #[test]
+    fn a_request_id_is_found_in_whatever_text_holds_it() {
+        let id = "11111111-2222-3333-4444-555555555ABC";
+        for text in [
+            id.to_string(),
+            format!("Überprüfung {id}"),
+            format!("参照{id}。"),
+        ] {
+            assert_eq!(extract_guid(&text), Some(id.to_lowercase()), "{text}");
+        }
+        for text in ["", "Überprüfung", "参照参照参照参照参照参照参照"] {
+            assert_eq!(extract_guid(text), None, "{text}");
         }
     }
 

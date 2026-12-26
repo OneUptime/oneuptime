@@ -263,7 +263,7 @@ pub fn read_requested_delay_seconds(request: &str) -> f64 {
         let start = waitfor + WAITFOR_DELAY.len();
         if let Some(rel_close) = text[start..].find('\'') {
             let close = start + rel_close;
-            let bound = close.min(start + 12);
+            let bound = text.floor_char_boundary(close.min(start + 12));
             let inner = &text[start..bound];
             let parts: Vec<&str> = inner.split(':').collect();
             if parts.len() == 3 {
@@ -917,6 +917,11 @@ mod tests {
         );
         assert_eq!(read_requested_delay_seconds("pg_sleep(5)"), 5.0);
         assert_eq!(read_requested_delay_seconds("WAITFOR DELAY '0:0:8'"), 8.0);
+        // Whatever script the text around the number is written in.
+        assert_eq!(
+            read_requested_delay_seconds("WAITFOR DELAY '00:00:00008é'"),
+            8.0
+        );
         assert_eq!(read_requested_delay_seconds("SLEEP(1)"), 0.0);
         assert_eq!(read_requested_delay_seconds("SLEEP(600)"), 0.0);
         assert!(did_request_wait_as_asked(10.0, 9_500.0));

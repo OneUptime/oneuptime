@@ -156,6 +156,14 @@ fn apply_storage_public_containers(draft: &mut AzureStoreDraft, entries: &mut Ve
     }
 }
 
+/// What `scope` names below the resource whose id is `id_key` in lower case, as Azure wrote it.
+/// Found by its parts: a letter may take more bytes in lower case than as it was written.
+pub(super) fn below<'a>(scope: &'a str, id_key: &str) -> Option<&'a str> {
+    let is_below = scope.to_lowercase().starts_with(&format!("{id_key}/"));
+    let parts = id_key.split('/').count();
+    scope.splitn(parts + 1, '/').nth(parts).filter(|_| is_below)
+}
+
 /// Adds whom roles and a database's administrators let reach the store. Returns whether that
 /// could be read of everybody who may be from outside.
 fn apply_rbac_and_database_access(
@@ -241,15 +249,9 @@ fn apply_rbac_and_database_access(
         if let Some(ref cosmos_roles) = draft.cosmos_roles {
             for a in &cosmos_roles.items {
                 let known = cosmos_data_role(&a.role_id);
-                let where_text = if a
-                    .scope
-                    .to_lowercase()
-                    .starts_with(&format!("{}/", draft.id_key))
-                {
-                    format!(" (on {})", &a.scope[draft.id_key.len() + 1..])
-                } else {
-                    String::new()
-                };
+                let where_text = below(&a.scope, &draft.id_key)
+                    .map(|part| format!(" (on {part})"))
+                    .unwrap_or_default();
                 let ptype = principal_types
                     .get(&a.principal_id.to_lowercase())
                     .map(String::as_str)

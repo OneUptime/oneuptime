@@ -1133,16 +1133,11 @@ fn extract_first_markdown_link(input: &str) -> Option<(String, String, String, S
                     let mut start = i;
                     let mut end = k + 1;
                     // Consume wrapping **...** or *...* around the link so bold cards unwrap cleanly.
-                    if start >= 2
-                        && &input[start - 2..start] == "**"
-                        && input[end..].starts_with("**")
-                    {
+                    let before = &input[..start];
+                    if before.ends_with("**") && input[end..].starts_with("**") {
                         start -= 2;
                         end += 2;
-                    } else if start >= 1
-                        && &input[start - 1..start] == "*"
-                        && input[end..].starts_with('*')
-                    {
+                    } else if before.ends_with('*') && input[end..].starts_with('*') {
                         start -= 1;
                         end += 1;
                     }
@@ -1302,6 +1297,16 @@ mod extensions_coverage_tests {
     #[test]
     fn docs_extensions_cover_callout_fallback_container_suffix_and_multiline_image_alt() {
         assert_eq!(localized_label("unknown-callout", None), "Note");
+        let link = extract_first_markdown_link("参照[ガイド](/docs/guide)。");
+        let link = link.as_ref().map(|(before, text, href, after)| {
+            (
+                before.as_str(),
+                text.as_str(),
+                href.as_str(),
+                after.as_str(),
+            )
+        });
+        assert_eq!(link, Some(("参照", "ガイド", "/docs/guide", "。")));
         assert_eq!(parse_container_open(":::tip!nope"), None);
 
         let screens = DocsScreenManifest::default();

@@ -13,10 +13,11 @@
 //! the run in Waiting for Approval before it does anything: an approval
 //! (`SecurityPlaybookRunDecision`) queues the run again, and it carries on from that step. A step
 //! this server does not take yet ([`actions::is_taken`]) fails at once - before anybody is asked
-//! to approve it - saying so, and stops the run unless the step carries on past a failure.
+//! to approve it - saying so, and stops the run unless the step carries on past a failure. So does
+//! a step that ends on an error in OneUptime's own code ([`take_step`]).
 
 use super::action::PlaybookAction;
-use super::actions::{self, said, StepContext};
+use super::actions::{self, said, Outcome, StepContext};
 use super::approvals::leave_waiting;
 use super::condition::why_skipped;
 use super::containment::containment_entity_type;
@@ -41,6 +42,7 @@ use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTranspo
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownText};
+use ou_runtime::faults::{caught, ENDED_ON_OWN_FAULT};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -324,24 +326,32 @@ pub async fn execute_run_with_code_tasks(
     if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
         return Ok(());
     }
-    if let Err(error) = run_steps(
+    let ran = caught(run_steps(
         deps,
         run_id,
         containment_transport,
         clouds,
         ssrf_policy,
         code_tasks,
-    )
-    .await
-    {
-        tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
-        let error = if error.is_empty() {
-            "The run stopped on an unexpected error.".to_string()
-        } else {
-            error
-        };
-        finish(deps, run_id, None, Ending::failed(error, None)).await?;
-    }
+    ))
+    .await;
+    let error = match ran {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(error)) => {
+            tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
+            if error.is_empty() {
+                "The run stopped on an unexpected error.".to_string()
+            } else {
+                error
+            }
+        }
+        Err(panicked) => {
+            let what = panicked.with_place();
+            tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {what}");
+            ENDED_ON_OWN_FAULT.to_string()
+        }
+    };
+    finish(deps, run_id, None, Ending::failed(error, None)).await?;
     Ok(())
 }
 
@@ -504,18 +514,61 @@ enum Next {
     Stop,
 }
 
+/// The step at `index`, as the timeline names it.
+fn name_of<'a>(run: &'a Run, step: &Step, index: usize) -> StepName<'a> {
+    StepName {
+        playbook: &run.playbook_name,
+        number: index + 1,
+        title: step.action.title(),
+    }
+}
+
+/// Takes the step at `index`. One that ends on an error in OneUptime's own code failed, as one
+/// that could not be taken: the run says so at once, and goes on after it where the step says to.
 async fn take_step(
     run: &Run,
     steps: &[Step],
     index: usize,
     progress: &mut Progress<'_>,
 ) -> Result<Next, String> {
-    let step = &steps[index];
-    let name = StepName {
-        playbook: &run.playbook_name,
-        number: index + 1,
-        title: step.action.title(),
+    let panicked = match caught(come_to_step(run, steps, index, progress)).await {
+        Ok(next) => return next,
+        Err(panicked) => panicked,
     };
+    let step = &steps[index];
+    let name = name_of(run, step, index);
+    tracing::error!(
+        "SecurityPlaybookEngine: step {} of run {} failed: {}",
+        name.number,
+        run.id,
+        panicked.with_place()
+    );
+    // It left the run waiting, or somebody cancelled it.
+    if !is_running(&progress.deps.pool, run.id).await? {
+        return Ok(Next::Stop);
+    }
+    // Nothing after a Stop step runs, whatever became of it.
+    if step.action == PlaybookAction::StopRun {
+        return Err(ENDED_ON_OWN_FAULT.to_string());
+    }
+    // It was over, and the error came as that was told.
+    let ended_as = progress.results[index].status;
+    if matches!(ended_as, StepStatus::Succeeded | StepStatus::Skipped) {
+        return Ok(Next::Step);
+    }
+    let outcome = Outcome::failed(ENDED_ON_OWN_FAULT);
+    end_step(run, step, name, index, progress, outcome).await
+}
+
+/// Comes to the step at `index`: passes over it, waits for whom it waits for, or runs it.
+async fn come_to_step(
+    run: &Run,
+    steps: &[Step],
+    index: usize,
+    progress: &mut Progress<'_>,
+) -> Result<Next, String> {
+    let step = &steps[index];
+    let name = name_of(run, step, index);
     // A step that waits on an earlier step's result runs only on that result.
     if let Some(why) = why_skipped(index, steps, &progress.results) {
         progress.skip(index, &why).await?;
@@ -771,7 +824,7 @@ async fn stop_run(
     Ok(())
 }
 
-/// Runs one step, and stores and says what it did.
+/// Runs one step.
 async fn run_step(
     run: &Run,
     step: &Step,
@@ -801,6 +854,19 @@ async fn run_step(
         code_tasks: progress.code_tasks.as_deref(),
     };
     let outcome = actions::execute(&context).await;
+    end_step(run, step, name, index, progress, outcome).await
+}
+
+/// Stores and says what a step did, and whether the run goes on after it.
+async fn end_step(
+    run: &Run,
+    step: &Step,
+    name: StepName<'_>,
+    index: usize,
+    progress: &mut Progress<'_>,
+    outcome: Outcome,
+) -> Result<Next, String> {
+    let deps = progress.deps;
     progress.threat_intel_matched |= outcome.threat_intel_matched;
     let result = &mut progress.results[index];
     result.status = outcome.status;

@@ -124,11 +124,8 @@ fn is_forbidden_ipv6(address: &str) -> bool {
         return true;
     }
     let first = lower.split(':').next().unwrap_or_default();
-    if first.len() == 4 && first.starts_with("fe") {
-        let second = u32::from_str_radix(&first[2..3], 16).unwrap_or(0);
-        if (8..=11).contains(&second) {
-            return true;
-        }
+    if let [b'f', b'e', b'8' | b'9' | b'a' | b'b', _] = first.as_bytes() {
+        return true;
     }
     if let Some(rest) = lower.strip_prefix("::ffff:") {
         if let Some(octets) = ipv4_octets(rest) {
@@ -754,6 +751,16 @@ mod tests {
             "metadata.google.internal",
         ] {
             assert_eq!(read(input), Err(AddressFault::Forbidden), "{input}");
+        }
+        // The addresses of a link, fe80 to febf, and nothing that only looks like one.
+        for (host, is_forbidden) in [
+            ("fe80::1", true),
+            ("FEBF::1", true),
+            ("fec0::1", false),
+            ("fe7f::1", false),
+            ("feé::1", false),
+        ] {
+            assert_eq!(is_forbidden_host(host), is_forbidden, "{host}");
         }
     }
 

@@ -24,7 +24,8 @@ fn is_hex_32(value: &str) -> bool {
 /// Returns `true` iff `sid` has the exact 64-lowercase-hex format emitted by `open_socket`
 /// (32-char session UUID + 32-char owning replica tag).
 pub(super) fn is_valid_session_id(sid: &str) -> bool {
-    sid.len() == 64 && is_hex_32(&sid[..32]) && is_hex_32(&sid[32..])
+    let halves = sid.split_at_checked(32);
+    halves.is_some_and(|(session, replica)| is_hex_32(session) && is_hex_32(replica))
 }
 
 fn polling_sid_cache_key(sid: &str) -> String {
@@ -1699,4 +1700,23 @@ pub(super) async fn run_websocket_session(
         server.disconnect_socket(&sock.socket_id);
     }
     writer_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_session_id;
+
+    #[test]
+    fn a_session_id_is_sixty_four_lower_case_hex_digits() {
+        assert!(is_valid_session_id(&"0a".repeat(32)));
+        for sid in [
+            String::new(),
+            "0a".repeat(31),
+            "0A".repeat(32),
+            "0a".repeat(33),
+            format!("{}é{}", "a".repeat(31), "a".repeat(31)),
+        ] {
+            assert!(!is_valid_session_id(&sid), "{sid}");
+        }
+    }
 }

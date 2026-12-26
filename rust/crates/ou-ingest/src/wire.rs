@@ -974,12 +974,12 @@ pub fn extract_multipart_boundary(content_type: &str) -> Option<String> {
         return None;
     }
     for part in content_type.split(';').skip(1) {
-        let trimmed = part.trim();
-        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
-            let val = trimmed[9..].trim().trim_matches('"');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
+        let Some((name, val)) = part.trim().split_at_checked("boundary=".len()) else {
+            continue;
+        };
+        let val = val.trim().trim_matches('"');
+        if name.eq_ignore_ascii_case("boundary=") && !val.is_empty() {
+            return Some(val.to_string());
         }
     }
     None
@@ -1288,11 +1288,8 @@ fn token_after_scheme(headers: &HeaderMap, scheme: &str) -> Option<String> {
 
 /// Extracts `(username, password)` from `Authorization: Basic <base64>`.
 pub fn extract_basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
-    let auth = header_str(headers, "authorization")?.trim();
-    if auth.len() <= 6 || !auth[..6].eq_ignore_ascii_case("basic ") {
-        return None;
-    }
-    let decoded = BASE64_STD.decode(auth[6..].trim()).ok()?;
+    let encoded = token_after_scheme(headers, "basic ")?;
+    let decoded = BASE64_STD.decode(encoded).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (user, pass) = text.split_once(':')?;
     Some((user.to_string(), pass.to_string()))

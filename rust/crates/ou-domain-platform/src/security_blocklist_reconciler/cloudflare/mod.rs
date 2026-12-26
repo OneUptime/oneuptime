@@ -538,7 +538,7 @@ pub(super) fn describe_rule_problems(status: &BlockingStatus, action: Action) ->
 /// Extracts unprotected IP/CIDR addresses from Cloudflare skip-rule expressions.
 pub fn read_skip_rule_addresses(expression: &str) -> Vec<String> {
     let text: String = expression.chars().take(8_192).collect();
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
     let mut push_addr = |raw: &str| {
         if let Some(read) = read_value(raw) {
@@ -548,8 +548,7 @@ pub fn read_skip_rule_addresses(expression: &str) -> Vec<String> {
         }
     };
     let is_negated = |pos: usize| -> bool {
-        let start = pos.saturating_sub(6);
-        let prefix = lower.get(start..pos).unwrap_or("").trim_end();
+        let prefix = lower[..pos].trim_end();
         let prefix = prefix.trim_end_matches('(').trim_end();
         prefix.ends_with('!') || prefix.ends_with("not")
     };
@@ -562,7 +561,7 @@ pub fn read_skip_rule_addresses(expression: &str) -> Vec<String> {
             continue;
         }
         let after = text[search_from..].trim_start();
-        let after_lower = after.to_lowercase();
+        let after_lower = after.to_ascii_lowercase();
         if let Some(rest_in) = after_lower.strip_prefix("in") {
             let offset = after.len() - rest_in.len();
             let rest_orig = after[offset..].trim_start();
