@@ -159,16 +159,20 @@ fn a_caller_here_only_as_themselves_keeps_to_their_own_rows(
             UserPermission::allow("ProjectMember"),
         ],
     );
-    let no_user = scoped(view, &key, update, json!({}))
-        .err()
-        .ok_or("refused")?;
-    assert_eq!(
-        (no_user.http_status(), no_user.to_string()),
-        (
-            422,
-            "A user session is required to update Table View.".to_string()
-        )
-    );
+    // Nor does it help the key to read the records: that is not what it is told to ask for.
+    let without_a_read = key_with_perms(P1, vec![UserPermission::allow("CurrentUser")]);
+    for key in [&key, &without_a_read] {
+        let no_user = scoped(view, key, update, json!({}))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            (no_user.http_status(), no_user.to_string()),
+            (
+                422,
+                "A user session is required to update Table View.".to_string()
+            )
+        );
+    }
     let unscoped = RbacEngine::current_user_scope(file, &member, update)
         .err()
         .ok_or("refused")?;
@@ -1117,6 +1121,47 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     Ok(())
 }
 
+/// An action with permissions of its own reaches the records that the caller's grants of them
+/// reach: all of them by one on the whole project, by the others those their labels or their
+/// owners name, and none without a grant.
+#[test]
+fn the_grants_of_an_action_reach_records_as_far_as_they_go(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let assets = find_table("DataAsset").ok_or("DataAsset")?;
+    let action = ["DataObservabilityAdmin", "EditDataAsset"];
+    let reach = |rows: Vec<UserPermission>| {
+        rbac.reach_of_grants(assets, &user_with_perms(P1, rows), &action)
+    };
+    let reads = UserPermission::allow("ReadDataAsset");
+    assert_eq!(reach(vec![reads.clone()]), vec![ScopePredicate::False]);
+    let labelled = UserPermission::allow("DataObservabilityAdmin").with_labels([L1]);
+    let owned = UserPermission::allow("EditDataAsset").with_scope(PermissionScope::Owned);
+    let every = UserPermission::allow("EditDataAsset");
+    assert!(reach(vec![labelled.clone(), owned.clone(), every]).is_empty());
+    assert!(rbac
+        .reach_of_grants(assets, &InteractionProps::root(), &action)
+        .is_empty());
+
+    let of_owner = ScopePredicate::OwnedByGrant {
+        owner_user_table: "DataAssetOwnerUser".to_string(),
+        owner_team_table: "DataAssetOwnerTeam".to_string(),
+        fk_column: "dataAssetId".to_string(),
+        user_id: Some(uuid(U1)?),
+        grant_team_ids: Vec::new(),
+    };
+    assert_eq!(reach(vec![reads.clone(), owned]), vec![of_owner]);
+    // A table carries its database's labels.
+    let by_label = reach(vec![reads, labelled]);
+    let of_database = format!("{:?}", by_label);
+    assert_eq!(by_label.len(), 1, "{of_database}");
+    assert!(
+        of_database.contains("DataStoreLabel") && of_database.contains(L1),
+        "{of_database}"
+    );
+    Ok(())
+}
+
 /// Every column a filter names is one the caller may read, inside the composite filters too;
 /// what is not a column of the table is left to the compiler, which refuses it.
 #[test]
@@ -1266,7 +1311,7 @@ fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
         false,
         &mut b,
     );
-    let refused = "Unknown query column 'filterGroups' on 'ApiKey'.";
+    let refused = "Invalid column on API Key - filterGroups. Column does not exist.";
     assert_eq!(compiled, Err(DbError::BadData(refused.to_string())));
     Ok(())
 }
@@ -1365,20 +1410,16 @@ fn anonymous_401_readonly_422_and_edition_master_admin_rules(
             None
         )
         .is_ok());
+    // It is told what to do about it, in the words every route has for it.
+    let told = DbError::NotAuthorized("This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.".to_string());
+    assert_eq!(told.http_status(), 422);
     for write_op in [DatabaseRequestType::Update, DatabaseRequestType::Delete] {
-        let werr = rbac
-            .check_query_permissions(incident, &Map::new(), None, None, &ro, write_op, None)
-            .err()
-            .ok_or("expected 422")?;
-        assert_eq!(werr.http_status(), 422);
+        let refused =
+            rbac.check_query_permissions(incident, &Map::new(), None, None, &ro, write_op, None);
+        assert_eq!(refused.err().as_ref(), Some(&told));
     }
-    assert_eq!(
-        rbac.check_create_permission(incident, &Map::new(), &ro, vec![])
-            .err()
-            .ok_or("expected 422")?
-            .http_status(),
-        422
-    );
+    let refused = rbac.check_create_permission(incident, &Map::new(), &ro, vec![]);
+    assert_eq!(refused.err(), Some(told));
 
     // 3. MasterAdmin bypasses RBAC, STILL enforces EditionPermissions on Create/Update
     let mut ma = InteractionProps::master_admin(Some(U1));
@@ -1440,13 +1481,11 @@ fn table_wide_block_overrides_allow_and_wildcards_work() -> Result<(), Box<dyn s
         .err()
         .ok_or("expected block")?;
     assert_eq!(err.http_status(), 422);
-    // On a tenant-scoped read, Node's QueryPermission runs before table block check and
-    // refuses pinned `projectId` in Node's exact query refusal words (#14173).
-    assert_eq!(
-        err.to_string(),
-        "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
-    );
-    // Direct table-level permission check names the PermissionHelper title and blocking team (#13941).
+    // The block is named before the columns of the query are looked at, whose `projectId` it takes
+    // away too: by the permission's title and the team (#13941, #18974).
+    let named = "You are not authorized to read Incident because Read Incident is in the \"Contractors\" team's permission block list.";
+    assert_eq!(err.to_string(), named);
+    // The table's own check says the same.
     let held_blocked = RbacEngine::held_permissions_for(&blocked_props, Some(P1));
     let tbl_err = rbac
         .check_table_permission(
@@ -1457,10 +1496,7 @@ fn table_wide_block_overrides_allow_and_wildcards_work() -> Result<(), Box<dyn s
         )
         .err()
         .ok_or("expected table block")?;
-    assert_eq!(
-        tbl_err.to_string(),
-        "You are not authorized to read Incident because Read Incident is in the \"Contractors\" team's permission block list."
-    );
+    assert_eq!(tbl_err.to_string(), named);
 
     // Operational wildcard ReadAllOperationalResources grants read on Incident
     let wc_props = user_with_perms(
@@ -1720,7 +1756,7 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
         400
     );
 
-    // 4. Cross-tenant query pin prevents reading P2 when authenticated for P1
+    // 4. A read that names P2 reads P1, the project of the request
     let p1_owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
     let p2_query = json!({"projectId": P2});
     let p2_query = p2_query.as_object().ok_or("obj")?;
@@ -1733,10 +1769,8 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
         DatabaseRequestType::Read,
         None,
     )?;
-    assert_eq!(
-        xtenant.branches[0].scope_predicates,
-        vec![ScopePredicate::False]
-    );
+    assert_eq!(xtenant.branches[0].query["projectId"], json!(P1));
+    assert!(xtenant.branches[0].scope_predicates.is_empty());
 
     // 5. Create strips server-owned & retired columns into fields_left_out; Update refuses them 400!
     let incident_data =
@@ -2148,21 +2182,17 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
             .http_status(),
         400
     );
-    // Cross-tenant projectId on create -> 422
-    assert_eq!(
-        rbac.check_create_permission(
-            incident,
-            json!({"projectId": P2, "title": "cross"})
-                .as_object()
-                .ok_or("obj")?,
-            &owner,
-            vec![]
-        )
-        .err()
-        .ok_or("422")?
-        .http_status(),
-        422
-    );
+    // Another project's id on a create -> saved in the request's project
+    for named in [
+        json!(P2),
+        json!({ "_type": "ObjectID", "value": P2 }),
+        json!("my-project"),
+    ] {
+        let sent = object(json!({ "projectId": named, "title": "cross" }));
+        let created = rbac.check_create_permission(incident, &sent, &owner, vec![])?;
+        assert_eq!(created.data["projectId"], json!(P1), "{named}");
+        assert!(created.fields_left_out.is_empty());
+    }
     // An unknown column is left out of a create, and refused in an update -> 400
     let created = rbac.check_create_permission(
         incident,
@@ -2319,6 +2349,85 @@ fn a_parent_read_is_optional_only_where_nodes_model_says_so(
     Ok(())
 }
 
+/// An AI insight is read by what it is about (#18911). A grant limited to labels reaches it through
+/// the record that carries one, and where that is of a kind no label sets apart; a block with
+/// labels leaves it out through the record, and where it does not say what it is about.
+#[test]
+fn an_insight_is_read_by_the_labels_of_what_it_is_about() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let insights = find_table("AIInsight").ok_or("AIInsight")?;
+    let props = user_with_perms(P1, Vec::new());
+    let scope = |rows: Vec<UserPermission>| {
+        let held = HeldPermissions::from_rows(&rows, &[]);
+        rbac.build_record_scope_predicates(insights, &props, DatabaseRequestType::Read, &held)
+    };
+    let label_tables = |kinds: &[LabelJoin]| -> Vec<String> {
+        kinds.iter().map(|kind| kind.join_table.clone()).collect()
+    };
+    let member = || UserPermission::allow("ProjectMember");
+    assert_eq!(scope(vec![member()])?, Vec::new());
+
+    let granted = scope(vec![member().with_labels([L1])])?;
+    let [ScopePredicate::Or(ways)] = &granted[..] else {
+        return Err(format!("{granted:?}").into());
+    };
+    let (of_no_label, through) = ways.split_first().ok_or("no way")?;
+    assert_eq!(
+        *of_no_label,
+        ScopePredicate::ColumnIn {
+            column: "resourceType".to_string(),
+            values: vec!["DataPipeline".to_string(), "Project".to_string()],
+        }
+    );
+    let mut by_column = HashMap::new();
+    for way in through {
+        let ScopePredicate::KeyLinkedToAnyLabel {
+            column,
+            kinds,
+            label_ids,
+        } = way
+        else {
+            return Err(format!("{way:?}").into());
+        };
+        assert_eq!(*label_ids, [uuid(L1)?]);
+        by_column.insert(column.as_str(), label_tables(kinds));
+    }
+    let columns: BTreeSet<&str> = by_column.keys().copied().collect();
+    let named = BTreeSet::from(["dataStoreId", "resourceId", "telemetryServiceId"]);
+    assert_eq!(columns, named);
+    assert_eq!(by_column["dataStoreId"], ["DataStoreLabel"]);
+    for labels in [
+        "ServiceLabel",
+        "HostLabel",
+        "RumApplicationLabel",
+        "DatabaseServerLabel",
+        "CloudAccountLabel",
+    ] {
+        assert!(
+            by_column["resourceId"].contains(&labels.to_string()),
+            "{labels}"
+        );
+    }
+
+    let blocked = UserPermission::block("ProjectMember").with_labels([L2]);
+    let left = scope(vec![member(), blocked])?;
+    let says_a_kind = left.iter().find_map(|condition| match condition {
+        ScopePredicate::ColumnIn { column, values } => Some((column.as_str(), values.len())),
+        _ => None,
+    });
+    assert_eq!(says_a_kind, Some(("resourceType", 25)));
+    let weighed: BTreeSet<&str> = left
+        .iter()
+        .filter_map(|condition| match condition {
+            ScopePredicate::KeyLinkedToNoLabel { column, .. } => Some(column.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(weighed, named);
+    Ok(())
+}
+
 /// Announcements, read through the status pages they are on: within the caller's read of
 /// status pages - on one they read, on none their block on reading pages takes away - and
 /// refused without one, as Node's `BasePermission` holds them. A grant on announcements
@@ -2458,6 +2567,89 @@ fn merged_column_lists_allow_rule_actor_and_working_hours_columns(
     ] {
         assert!(wh_kept.contains_key(key), "missing {key}");
     }
+    Ok(())
+}
+
+/// When a related record was made and last changed is read by who may read that record (#17317).
+/// Its ID is read by everybody who reads the relation.
+#[test]
+fn a_related_records_times_are_read_by_who_may_read_the_record(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let held_by_everybody = [
+        "Public",
+        "User",
+        "CurrentUser",
+        "UnAuthorizedSsoUser",
+        "ProjectUser",
+        "ProjectApiKey",
+    ];
+    let mut relations = 0;
+    for table in ou_schema_ir::pg_tables() {
+        for relation in table.relations() {
+            let Some(target) = target_table_of(relation) else {
+                continue;
+            };
+            let of_target = target.read_permissions();
+            let of_relation =
+                effective_relation_permissions(table, relation, DatabaseRequestType::Read);
+            let of_the_relation_alone = of_relation
+                .iter()
+                .find(|reader| !of_target.contains(reader) && !held_by_everybody.contains(reader));
+            let (Some(relation_reader), Some(target_reader)) =
+                (of_the_relation_alone, of_target.first())
+            else {
+                continue;
+            };
+            if of_target
+                .iter()
+                .any(|reader| held_by_everybody.contains(reader))
+            {
+                continue;
+            }
+            relations += 1;
+            let name = relation.property_name;
+            let place = format!("{}.{name}", table.table_name);
+            let permissions = [relation_reader, target_reader].map(|p| UserPermission::allow(*p));
+            let relation_alone = user_with_perms(P1, permissions[..1].to_vec());
+            let both = user_with_perms(P1, permissions.to_vec());
+            let check = |props: &InteractionProps, column: &str| {
+                let held = RbacEngine::held_permissions_for(props, Some(P1));
+                let select = object(json!({ name: { column: true } }));
+                rbac.check_select_permission(table, &select, props, &held)
+                    .map(|_| ())
+            };
+            assert_eq!(check(&relation_alone, "_id"), Ok(()), "{place}");
+            let times = ["createdAt", "updatedAt", "deletedAt", "version"];
+            for time in times {
+                let refused = check(&relation_alone, time)
+                    .err()
+                    .ok_or_else(|| place.clone())?;
+                assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+                let words = format!("You do not have permissions to read {time} of ");
+                assert!(
+                    refused.to_string().starts_with(&words),
+                    "{place}: {refused}"
+                );
+                assert_eq!(check(&both, time), Ok(()), "{place}.{time}");
+            }
+            let all: Map<String, Value> = times
+                .iter()
+                .chain(&["_id"])
+                .map(|column| (column.to_string(), json!(true)))
+                .collect();
+            let select = object(json!({ name: all }));
+            let kept = rbac.without_unreadable_columns(table, &select, &relation_alone);
+            assert_eq!(
+                Value::Object(kept),
+                json!({ name: { "_id": true } }),
+                "{place}"
+            );
+            let kept = rbac.without_unreadable_columns(table, &select, &both);
+            assert_eq!(kept, select, "{place}");
+        }
+    }
+    assert!(relations > 700, "{relations} relations");
     Ok(())
 }
 
@@ -2733,8 +2925,63 @@ fn billing_unknown_plan_refuses_non_free_gate_when_billing_enabled(
     Ok(())
 }
 
+/// Whoever changes or deletes a record without the permission to is told what takes it from them:
+/// the block of it, the block of reading the record, or the read they were not given.
 #[test]
-fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::Error>> {
+fn a_refused_write_names_the_block_or_the_missing_read() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let workflow = find_table("Workflow").ok_or("Workflow")?;
+    let blocked = |name: &str| UserPermission::block(name).with_team(T1, Some("Ops"));
+    let only = "You do not have permission to {verb} workflows: changing or deleting a record needs permission to read it too. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, ";
+    for (permissions, says) in [
+        (
+            vec![UserPermission::allow("WorkflowAdmin"), blocked("WorkflowAdmin")],
+            "You are not authorized to {verb} Workflow because Workflow Admin is in the \"Ops\" team's permission block list.",
+        ),
+        (
+            vec![UserPermission::allow("WorkflowAdmin"), blocked("ReadWorkflow")],
+            "You are not authorized to {verb} Workflow because you may not read it: Read Workflow is in the \"Ops\" team's permission block list.",
+        ),
+        (
+            vec![
+                UserPermission::allow("EditWorkflow"),
+                UserPermission::allow("DeleteWorkflow"),
+            ],
+            only,
+        ),
+    ] {
+        let caller = user_with_perms(P1, permissions);
+        let name = object(json!({ "name": "Renamed" }));
+        let changed = rbac
+            .check_update_permission(workflow, &Map::new(), &name, &caller)
+            .err()
+            .ok_or("changed")?;
+        let deleted = rbac
+            .check_query_permissions(
+                workflow,
+                &Map::new(),
+                None,
+                None,
+                &caller,
+                DatabaseRequestType::Delete,
+                None,
+            )
+            .err()
+            .ok_or("deleted")?;
+        for (verb, refusal) in [("update", changed), ("delete", deleted)] {
+            let says = says.replace("{verb}", verb);
+            assert!(
+                matches!(&refusal, DbError::NotAuthorized(said) if said.starts_with(&says)),
+                "{refusal:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rbac_refusals_of_a_read_say_what_is_missing_or_blocked() -> Result<(), Box<dyn std::error::Error>>
+{
     let rbac = RbacEngine::new();
     let service = find_table("Service").ok_or("Service")?;
 
@@ -2759,7 +3006,7 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
     );
 
-    // 2. Blocked owner on Service matches Node's `query on - projectId` sentence (#14173).
+    // 2. A blocked owner is told which team's block it is (#18974).
     let blocked_owner = user_with_perms(
         P1,
         vec![
@@ -2779,14 +3026,12 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
         .err()
         .ok_or("expected blocked owner refusal")?;
-    assert_eq!(
-        blocked_read,
-        DbError::NotAuthorized(
-            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.".to_string()
-        )
+    let named = DbError::NotAuthorized(
+        "You are not authorized to read Service because Project Owner is in the \"Ops\" team's permission block list.".to_string()
     );
+    assert_eq!(blocked_read, named);
 
-    // 3. Direct table block refusal names PermissionHelper title and team (#13941, #14173).
+    // 3. The table's own check says the same (#13941, #14173).
     let held_blocked = RbacEngine::held_permissions_for(&blocked_owner, Some(P1));
     let table_block = rbac
         .check_table_permission(
@@ -2797,12 +3042,7 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
         .err()
         .ok_or("expected table block")?;
-    assert_eq!(
-        table_block,
-        DbError::NotAuthorized(
-            "You are not authorized to read Service because Project Owner is in the \"Ops\" team's permission block list.".to_string()
-        )
-    );
+    assert_eq!(table_block, named);
 
     // 4. Read-for-Write refusal matches Node's `getReadForWriteRefusal` (#14173).
     let edit_only = user_with_perms(P1, vec![UserPermission::allow("EditService")]);
@@ -2897,8 +3137,8 @@ fn multi_tenant_create_allows_project_and_refuses_tenant_scoped_tables(
             &props,
         )
         .err()
-        .ok_or("expected 422")?;
-    assert_eq!(admin_col.http_status(), 422);
+        .ok_or("expected 400")?;
+    assert_eq!(admin_col.http_status(), 400);
 
     // `TeamMember` delete does not grant `CurrentUser`, so tenantless multi-tenant delete
     // is still refused with 422 NotAuthorized (never widens past table permissions).
@@ -3227,7 +3467,7 @@ fn sort_permission_enforces_relation_permissions_single_and_multi_hop(
 }
 
 #[test]
-fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
+fn a_request_in_one_project_reads_that_project_whatever_project_its_query_names(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
     let monitor = find_table("Monitor").ok_or("Monitor")?;
@@ -3289,62 +3529,42 @@ fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
         "{denied_sort:?}"
     );
 
-    // 3. Authorized caller whose projectId filter excludes their own tenant MUST get ScopePredicate::False
-    //    (never silently widened back to all rows of P1).
-    for excluded_filter in [
+    // 3. Whoever may read reads the request's project, whatever the query says of the project's
+    //    column: a script sends the project of the documentation, an old one, or none (#17043).
+    for filter in [
+        json!(P1),
         json!(P2),
+        json!("my-project"),
+        Value::Null,
         json!({ "_type": "EqualTo", "value": P2 }),
         json!({ "_type": "NotEqual", "value": P1 }),
-        json!({ "_type": "NotEqualOrNull", "value": P1 }),
+        json!({ "_type": "Includes", "value": [P1, P2] }),
         json!({ "_type": "Includes", "value": [P2] }),
-        json!({ "_type": "Includes", "value": [] }),
         json!({ "_type": "IncludesNone", "value": [P1] }),
         json!({ "_type": "IsNull" }),
-        Value::Null,
+        json!({ "_type": "Search", "value": "2222" }),
     ] {
-        let q = object(json!({ "projectId": excluded_filter }));
-        let res = rbac.check_query_permissions(
-            monitor,
-            &q,
-            None,
-            None,
-            &owner,
+        let q = object(json!({ "projectId": filter, "name": "Checkout" }));
+        for op in [
             DatabaseRequestType::Read,
-            None,
-        )?;
-        assert_eq!(
-            res.branches[0].scope_predicates,
-            vec![ScopePredicate::False],
-            "expected False for excluded filter {excluded_filter}"
-        );
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        ] {
+            let res = rbac.check_query_permissions(monitor, &q, None, None, &owner, op, None)?;
+            let asked = object(json!({ "projectId": P1, "name": "Checkout" }));
+            assert_eq!(res.branches.len(), 1);
+            assert_eq!(res.branches[0].query, asked, "{op:?} {filter}");
+            assert_eq!(res.branches[0].scope_predicates, vec![], "{op:?} {filter}");
+        }
     }
 
-    // 4. Authorized caller whose filter keeps P1 gets pinned to P1 without ScopePredicate::False.
-    for kept_filter in [
-        json!(P1),
-        json!({ "_type": "EqualTo", "value": P1 }),
-        json!({ "_type": "NotEqual", "value": P2 }),
-        json!({ "_type": "Includes", "value": [P1, P2] }),
-        json!({ "_type": "IncludesNone", "value": [P2] }),
-        json!({ "_type": "NotNull" }),
-    ] {
-        let q = object(json!({ "projectId": kept_filter }));
-        let res = rbac.check_query_permissions(
-            monitor,
-            &q,
-            None,
-            None,
-            &owner,
-            DatabaseRequestType::Read,
-            None,
-        )?;
-        assert_eq!(res.branches[0].query["projectId"], json!(P1));
-        assert!(
-            !res.branches[0]
-                .scope_predicates
-                .contains(&ScopePredicate::False),
-            "expected P1 kept for filter {kept_filter}"
-        );
+    // 4. A project asked for by its own id is that project or none, never the request's instead.
+    let project = find_table("Project").ok_or("Project")?;
+    for (id, kept) in [(P1, vec![]), (P2, vec![ScopePredicate::False])] {
+        let q = object(json!({ "_id": id }));
+        let read = DatabaseRequestType::Read;
+        let res = rbac.check_query_permissions(project, &q, None, None, &owner, read, None)?;
+        assert_eq!(res.branches[0].scope_predicates, kept, "{id}");
     }
 
     Ok(())
