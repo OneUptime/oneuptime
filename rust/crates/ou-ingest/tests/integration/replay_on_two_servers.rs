@@ -1,15 +1,17 @@
 //! A recording whose pieces are taken by more than one server, or by one that is started again in
-//! between: what was typed is hidden, and the visit is known, as if one server had taken them all
-//! (#17814).
+//! between: what was typed is hidden, the visit is known, and all of it is kept until the same day,
+//! as if one server had taken them all (#17814, #18711).
 
 use crate::replay_and_sourcemaps::{log_scrub_rule, make_replay_frame, send};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::testing::{each_server_cache, ValkeyAway};
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, MemoryIngestBuffer, TelemetryKeyPolicy};
 use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
+use ou_ingest::replay_valkey::{drop_counter_key, InMemoryReplayValkey};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -26,6 +28,7 @@ type TestResult = Result<(), Error>;
 struct Server {
     router: axum::Router,
     rows: Arc<MemoryIngestBuffer>,
+    counts: Arc<InMemoryReplayValkey>,
 }
 
 /// The two rows that a server writes of a piece.
@@ -53,6 +56,22 @@ impl Server {
         cache: Arc<dyn ServerCache>,
         masking_mode: &str,
     ) -> Result<Self, Error> {
+        let mode = ("sessionReplayMaskingMode", json!(masking_mode));
+        Self::start_with(project, cache, mode)
+    }
+
+    /// One whose application keeps its recordings for so many days.
+    fn start_keeping(project: &str, cache: Arc<dyn ServerCache>, days: i64) -> Result<Self, Error> {
+        let retention = ("sessionReplayRetentionInDays", json!(days));
+        Self::start_with(project, cache, retention)
+    }
+
+    /// One whose application has a setting of its own.
+    fn start_with(
+        project: &str,
+        cache: Arc<dyn ServerCache>,
+        (setting, value): (&str, Value),
+    ) -> Result<Self, Error> {
         let rows = Arc::new(MemoryIngestBuffer::new());
         let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
         let storage = SessionReplayChunkStorage::new(blob, rows.clone(), false).with_cache(cache);
@@ -64,7 +83,7 @@ impl Server {
         let (state, policies, _) = SessionReplayState::in_memory(keys, storage);
         policies.put_project(project, true);
         let mut view = new_application_view();
-        view.insert("sessionReplayMaskingMode".to_string(), json!(masking_mode));
+        view.insert(setting.to_string(), value);
         let application = RumApplicationRow {
             id: "shop-id".to_string(),
             updated_at_ms: Some(1),
@@ -75,16 +94,22 @@ impl Server {
             enabled_by_default: true,
             ..SessionReplaySettings::default()
         };
+        let counts = Arc::new(InMemoryReplayValkey::default());
         let state = SessionReplayState {
             settings: Arc::new(settings),
+            valkey: Some(counts.clone()),
             ..state
         };
         let router = session_replay::router(state.with_scrub_rules(rules));
-        Ok(Self { router, rows })
+        Ok(Self {
+            router,
+            rows,
+            counts,
+        })
     }
 
-    /// Takes piece `index` of the visit: its `events`, and what `more` its envelope says.
-    async fn take(&self, index: u32, events: &Value, more: Value) -> Result<Kept, Error> {
+    /// Accepts piece `index` of the visit: its `events`, and what `more` its envelope says.
+    async fn accept(&self, index: u32, events: &Value, more: Value) -> TestResult {
         let payload = events.to_string();
         let mut envelope = json!({
             "v": 1, "appIdentifier": "shop", "sessionId": "visit", "tabId": "page",
@@ -103,6 +128,12 @@ impl Server {
         let (status, _, body) = send(&self.router, request).await?;
         let answer = String::from_utf8_lossy(&body);
         assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        Ok(())
+    }
+
+    /// Accepts piece `index` of the visit, and answers with what it kept of it.
+    async fn take(&self, index: u32, events: &Value, more: Value) -> Result<Kept, Error> {
+        self.accept(index, events, more).await?;
         let last = |table| self.rows.rows_for_table(table).pop().ok_or(table);
         let (chunk, session) = (last("RumSessionChunkV1")?, last("RumSessionV1")?);
         assert_eq!(chunk["chunkIndex"], index);
@@ -365,5 +396,87 @@ async fn a_visit_is_known_by_its_first_piece_whichever_server_takes_the_next() -
             opened.chunk["chunkEndTime"]
         );
     }
+    Ok(())
+}
+
+/// What a recorder says of the piece from `start_ms` to fifteen seconds later, of a visit that
+/// began at `began`, when it sends it at `sent`.
+fn piece_at(began: DateTime<Utc>, start_ms: i64, sent: DateTime<Utc>) -> Value {
+    json!({
+        "sessionStartUnixMs": began.timestamp_millis(),
+        "clientSendUnixMs": sent.timestamp_millis(),
+        "chunkStartOffsetMs": start_ms, "chunkEndOffsetMs": start_ms + 15_000,
+    })
+}
+
+fn days_after(began: DateTime<Utc>, days: i64) -> String {
+    let expiry = began + ChronoDuration::days(days);
+    expiry.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// A visit goes as a whole: every piece of it and each header say the same expiry, whichever
+/// server takes the piece, after a restart too, and when the retention is changed meanwhile. It is
+/// the retention that the application had when the visit began, counted from then.
+#[tokio::test]
+async fn a_visit_expires_as_a_whole_whichever_server_takes_its_pieces() -> TestResult {
+    for cache in each_server_cache().await? {
+        for clock_is_behind in [ChronoDuration::zero(), ChronoDuration::days(2)] {
+            let project = a_project();
+            let sent = Utc::now() - clock_is_behind;
+            let began = sent - ChronoDuration::minutes(30);
+            let one = Server::start_keeping(&project, cache.clone(), 7)?;
+            let another = Server::start_keeping(&project, cache.clone(), 30)?;
+            let taken = [
+                one.take(0, &page(), piece_at(began, 0, sent)).await?,
+                another
+                    .take(1, &typed(), piece_at(began, 15_000, sent))
+                    .await?,
+                Server::start_keeping(&project, cache.clone(), 90)?
+                    .take(2, &typed(), piece_at(began, 30_000, sent))
+                    .await?,
+                one.take(3, &typed(), piece_at(began, 45_000, sent)).await?,
+            ];
+            let first = taken[0].chunk["retentionDate"].as_str().ok_or("a date")?;
+            for kept in &taken {
+                assert_eq!(kept.chunk["retentionDate"], first, "{cache:?}");
+                assert_eq!(kept.session["retentionDate"], first, "{cache:?}");
+                assert_eq!(kept.session["startTime"], taken[0].session["startTime"]);
+            }
+            // A clock that is days behind takes no more than the length of a session from it.
+            let least = Utc::now() - ChronoDuration::hours(5);
+            let is_right = if clock_is_behind.is_zero() {
+                first == days_after(began, 7)
+            } else {
+                first > days_after(least, 7).as_str()
+            };
+            assert!(is_right, "{first} {clock_is_behind}");
+        }
+    }
+    Ok(())
+}
+
+/// A recording that was made without a connection is kept as long as one that was sent at once,
+/// and not some days longer. Of one whose retention is over by then nothing is stored, and the
+/// recording health of its application says so.
+#[tokio::test]
+async fn a_recording_sent_days_later_is_kept_from_when_it_was_made() -> TestResult {
+    let made = Utc::now() - ChronoDuration::days(2);
+    let late = || piece_at(made, 0, Utc::now());
+    let project = a_project();
+    let cache = || Arc::new(LocalCacheBackend::new(100));
+
+    let week = Server::start_keeping(&project, cache(), 7)?;
+    let kept = week.take(0, &page(), late()).await?;
+    assert_eq!(kept.chunk["retentionDate"], days_after(made, 7));
+    assert_eq!(kept.session["retentionDate"], days_after(made, 7));
+
+    let day = Server::start_keeping(&project, cache(), 1)?;
+    day.accept(0, &page(), late()).await?;
+    for table in ["RumSessionChunkV1", "RumSessionV1"] {
+        assert!(day.rows.rows_for_table(table).is_empty(), "{table}");
+    }
+    let health = drop_counter_key(&project, "shop", Utc::now());
+    let dropped = day.counts.hash_entries(&health);
+    assert_eq!(dropped.get("past-retention"), Some(&1), "{dropped:?}");
     Ok(())
 }

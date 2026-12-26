@@ -20,7 +20,7 @@ const ENDED_WITHIN_MINUTES: i64 = 20;
 /// (`has_tab_recording_ended` in ou-analytics-api).
 const TRAILING_CHUNK_TOLERANCE_MS: i64 = 25 * 1000;
 /// How long ago a waiting session may have started: a recorder sends what it kept for three days
-/// (`MAX_SESSION_START_AGE_MS`). What is older is the hourly sweep's.
+/// (`SESSION_REPLAY_MAX_OFFLINE_DELAY_MS`). What is older is the hourly sweep's.
 const WAITING_LOOKBACK_DAYS: i64 = 4;
 /// How old a never-finalized session must be to be swept: past the longest a session records, and
 /// half an hour more (`SWEEP_MIN_SESSION_AGE_MS`).
