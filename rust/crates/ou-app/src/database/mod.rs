@@ -69,6 +69,7 @@ use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;
+use ou_domain_core::LiveDomainVerifier;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::hooks::{
     FormFollowUpStateChangeRelay, PostmortemExternalNoteChangeCallback,
@@ -877,7 +878,8 @@ pub(super) fn replica_router(datastores: &Datastores) -> ReadReplicaRouter {
 /// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), what
 /// a source map (`SOURCE_MAP_*`) and a project on the Free plan
 /// (`ALLOWED_*_IN_FREE_PLAN`) are held to, whether the server can send email
-/// (never asked on OneUptime Cloud, which always can), and the relay the hooks
+/// (never asked on OneUptime Cloud, which always can), the machine's DNS servers
+/// for the TXT record that verifies a domain, and the relay the hooks
 /// announce access changes through, which the composition fills with its
 /// session checks' resolver ([`AppDatabase::access_changes`]).
 pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
@@ -900,6 +902,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
         .with_webhook_addresses(webhook_addresses)
+        .with_domain_txt_records(Arc::new(LiveDomainVerifier::new()))
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),

@@ -153,9 +153,9 @@ pub mod xcp_ng_events;
 mod xcp_ng_pool_collection;
 
 pub use deps::{
-    AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
-    ScheduleRosterRefresher, ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker,
-    WorkflowChanges,
+    AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, DomainTxtRecord,
+    DomainTxtRecords, HookCache, ModelHookDeps, ScheduleRosterRefresher,
+    ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker, WorkflowChanges,
 };
 pub use ou_db_pg::archivable_values;
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
@@ -408,7 +408,12 @@ fn telemetry_and_resource_default_hooks(
             "WorkspaceProjectAuthToken",
             Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
         ),
-        ("Domain", Arc::new(resource_defaults::DomainHooks)),
+        (
+            "Domain",
+            Arc::new(resource_defaults::DomainHooks::new(
+                deps.domain_txt_records.clone(),
+            )),
+        ),
         (
             "Monitor",
             Arc::new(
