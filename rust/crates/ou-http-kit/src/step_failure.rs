@@ -120,7 +120,7 @@ impl StepRequest<'_> {
     pub fn failure(&self, error: &PinnedRequestError, elapsed: Duration) -> StepFailure {
         let reason = match error {
             PinnedRequestError::TooLarge { max_bytes, .. } => {
-                return StepFailure::Told(too_large(*max_bytes))
+                return StepFailure::Told(answer_too_large("The answer", *max_bytes))
             }
             PinnedRequestError::TooManyValues { .. } => {
                 return StepFailure::Told(error.to_string())
@@ -216,10 +216,11 @@ impl StepRequest<'_> {
 /// OpenSSL's code for a certificate whose signature is not its issuer's.
 const BAD_SIGNATURE: &str = "CERT_SIGNATURE_FAILURE";
 
-/// What a request whose answer was over its limit says (`ResponseTooLarge.getMessage`).
-fn too_large(max_bytes: usize) -> String {
+/// What a request says whose answer was over its limit, `answer` being what to call it: "The
+/// answer", "Zabbix's answer" (`ResponseTooLarge.getMessage`).
+pub fn answer_too_large(answer: &str, max_bytes: usize) -> String {
     let size = max_bytes / (1024 * 1024);
-    format!("The answer was larger than {size}\u{a0}MB, so it was not read.")
+    format!("{answer} was larger than {size}\u{a0}MB, so it was not read.")
 }
 
 /// The cause in the client's words: of `error sending request: client error (Connect): dns error:
