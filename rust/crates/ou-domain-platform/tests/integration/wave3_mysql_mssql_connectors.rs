@@ -99,8 +99,8 @@ fn mysql_err_packet(code: u16, msg: &str) -> Vec<u8> {
     out
 }
 
-fn mysql_rows_packets(cols: &[(String, u8)], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
-    let mut pkts = vec![vec![cols.len() as u8]];
+fn mysql_col_packets(cols: &[(String, u8)]) -> Vec<Vec<u8>> {
+    let mut pkts = Vec::new();
     for (name, col_type) in cols {
         let mut def = Vec::new();
         for part in ["def", "", "", ""] {
@@ -117,6 +117,21 @@ fn mysql_rows_packets(cols: &[(String, u8)], rows: &[Vec<Option<Vec<u8>>>]) -> V
         pkts.push(def);
     }
     pkts.push(MYSQL_EOF.to_vec());
+    pkts
+}
+
+/// What a prepared statement is answered with: its number, and the columns it gives.
+fn mysql_prepared_packets(cols: &[(String, u8)]) -> Vec<Vec<u8>> {
+    let mut pkts = vec![vec![0, 1, 0, 0, 0, cols.len() as u8, 0, 0, 0, 0, 0, 0]];
+    if !cols.is_empty() {
+        pkts.extend(mysql_col_packets(cols));
+    }
+    pkts
+}
+
+fn mysql_rows_packets(cols: &[(String, u8)], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
+    let mut pkts = vec![vec![cols.len() as u8]];
+    pkts.extend(mysql_col_packets(cols));
     for row in rows {
         let mut pkt = Vec::new();
         for cell in row {
@@ -166,14 +181,24 @@ async fn start_fake_mysql(script: FakeScript) -> std::io::Result<RunningFake> {
                     return;
                 }
                 while let Ok(cmd) = mysql_read(&mut socket).await {
-                    if cmd.first() != Some(&0x03) {
-                        break;
-                    }
                     let sql = String::from_utf8_lossy(&cmd[1..]).into_owned();
-                    log.lock().push(sql.clone());
+                    let is_prepare = match cmd.first() {
+                        Some(0x03) => false,
+                        Some(0x16) => true,
+                        // COM_STMT_CLOSE has no answer.
+                        Some(0x19) => continue,
+                        _ => break,
+                    };
+                    log.lock().push(if is_prepare {
+                        format!("<prepare> {sql}")
+                    } else {
+                        sql.clone()
+                    });
                     let reply = match script(&sql) {
-                        FakeAnswer::Done => vec![MYSQL_OK.to_vec()],
                         FakeAnswer::Error(code, msg) => vec![mysql_err_packet(code, &msg)],
+                        FakeAnswer::Rows(cols, _) if is_prepare => mysql_prepared_packets(&cols),
+                        FakeAnswer::Done if is_prepare => mysql_prepared_packets(&[]),
+                        FakeAnswer::Done => vec![MYSQL_OK.to_vec()],
                         FakeAnswer::Rows(cols, rows) => mysql_rows_packets(&cols, &rows),
                     };
                     if mysql_write(&mut socket, 1, &reply).await.is_err() {
@@ -508,8 +533,14 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
     assert!(stmts
         .iter()
         .any(|s| s == "SET SESSION SQL_SELECT_LIMIT = 1001"));
-    assert!(stmts.iter().any(|s| s == "START TRANSACTION READ ONLY"));
-    assert!(stmts.iter().any(|s| s == "ROLLBACK"));
+    // MySQL reads the text as one statement to prepare, and then runs the same text.
+    let [.., begin, prepared, run, end] = stmts.as_slice() else {
+        return Err("expected the statements of a transaction".into());
+    };
+    assert_eq!(begin, "START TRANSACTION READ ONLY");
+    assert!(run.starts_with("SELECT timestamp, value, host FROM metrics"));
+    assert_eq!(prepared, &format!("<prepare> {run}"));
+    assert_eq!(end, "ROLLBACK");
 
     // 5. TimeSeries query shapes timestamp + value into aggregated series.
     let ts = exec

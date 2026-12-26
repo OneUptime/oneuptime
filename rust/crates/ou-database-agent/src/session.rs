@@ -8,7 +8,7 @@
 //!   statement, `ROLLBACK`; the session itself is read-only too.
 //! - MySQL and MariaDB: a read-only session with `lock_wait_timeout` and `MAX_EXECUTION_TIME`
 //!   (MariaDB's `max_statement_time`), and each statement in `START TRANSACTION READ ONLY` ...
-//!   `ROLLBACK`.
+//!   `ROLLBACK`, once the server has taken it for one statement ([`one_mysql_statement`]).
 
 use crate::rows::{Cell, Row};
 use crate::work::DatabaseAgentEngine;
@@ -16,7 +16,8 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
 use sqlx::{
-    AssertSqlSafe, Column, ConnectOptions, Connection, Executor, Row as _, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, ConnectOptions, Connection, Executor, RawSql, Row as _, SqlSafeStr,
+    Statement, TypeInfo, ValueRef,
 };
 use std::net::IpAddr;
 use std::time::Duration;
@@ -123,6 +124,49 @@ pub async fn connect_mysql(options: &MySqlConnectOptions) -> Result<MySqlConnect
         }
         connected => connected,
     }
+}
+
+/// The words that begin a statement which gives rows.
+const READS: [&str; 8] = [
+    "SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN", "DESCRIBE", "DESC",
+];
+
+const NO_ROWS_REFUSAL: &str = "The database does not say that this query gives rows. Begin the \
+     query with the word that reads, such as SELECT or SHOW, and put a comment after that word.";
+
+/// `sql`, to run on MySQL or MariaDB once the server itself has taken it for one statement.
+///
+/// The driver lets a server take several statements in one text. Of a text to prepare a server
+/// takes one alone, so it reads `sql` that way first. What runs then is the text and not what was
+/// prepared: its values read as the server prints them (a FLOAT as 3.14159), and a statement that
+/// MySQL does not prepare, like SHOW WARNINGS, runs as well.
+pub async fn one_mysql_statement(
+    connection: &mut MySqlConnection,
+    sql: &str,
+) -> Result<RawSql, sqlx::Error> {
+    // However a server reads it, a text whose only semicolon is at its end is one statement.
+    let is_one = !sql
+        .trim_end_matches(|c: char| c == ';' || c.is_ascii_whitespace())
+        .contains(';');
+    let begins_as_a_read = || {
+        let sql = sql.trim_ascii_start();
+        let word = sql.split(|c: char| !c.is_ascii_alphabetic()).next();
+        READS
+            .iter()
+            .any(|read| word.is_some_and(|word| word.eq_ignore_ascii_case(read)))
+    };
+    let text = AssertSqlSafe(sql).into_sql_str();
+    match connection.prepare(text.clone()).await {
+        Ok(statement) if !statement.columns().is_empty() => {}
+        // MySQL names no columns for SHOW and EXPLAIN. MariaDB names none for a block of
+        // statements, which it takes for one.
+        Ok(_) if is_one || begins_as_a_read() => {}
+        Ok(_) => return Err(sqlx::Error::InvalidArgument(NO_ROWS_REFUSAL.to_string())),
+        // The server does not prepare it, or says once more what is wrong with it.
+        Err(sqlx::Error::Database(_)) if is_one => {}
+        Err(error) => return Err(error),
+    }
+    Ok(sqlx::raw_sql(text))
 }
 
 impl ReadOnlySession {
@@ -334,11 +378,11 @@ async fn mysql_rows(
     connection
         .execute(sqlx::raw_sql("START TRANSACTION READ ONLY"))
         .await?;
-    let read = if params.is_empty() {
-        sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
-            .fetch_all(&mut *connection)
-            .await
-    } else {
+    let read = async {
+        if params.is_empty() {
+            let statement = one_mysql_statement(connection, sql).await?;
+            return statement.fetch_all(&mut *connection).await;
+        }
         let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
         for param in params {
             query = match param {
@@ -347,7 +391,8 @@ async fn mysql_rows(
             };
         }
         query.fetch_all(&mut *connection).await
-    };
+    }
+    .await;
     let _ = connection.execute(sqlx::raw_sql("ROLLBACK")).await;
     Ok(read?.iter().map(mysql_row).collect())
 }
@@ -846,15 +891,23 @@ pub(crate) mod fake_mysql {
                     send_reply(&mut stream, &mut seq, reply, false).await?;
                 }
                 0x16 => {
-                    // COM_STMT_PREPARE
+                    // COM_STMT_PREPARE: the columns of the statement's answer, or its error.
                     let sql = String::from_utf8_lossy(&payload[1..]).into_owned();
+                    let cols = match handler(&sql) {
+                        FakeReply::Rows { cols, .. } => cols,
+                        FakeReply::Ok => Vec::new(),
+                        error @ FakeReply::Err(..) => {
+                            send_reply(&mut stream, &mut seq, error, true).await?;
+                            continue;
+                        }
+                    };
                     let num_params = sql.bytes().filter(|&b| b == b'?').count() as u16;
                     let id = next_stmt_id;
                     next_stmt_id += 1;
                     stmts.insert(id, sql);
                     let mut ok = vec![0x00];
                     ok.extend_from_slice(&id.to_le_bytes());
-                    ok.extend_from_slice(&0u16.to_le_bytes());
+                    ok.extend_from_slice(&(cols.len() as u16).to_le_bytes());
                     ok.extend_from_slice(&num_params.to_le_bytes());
                     ok.push(0x00);
                     ok.extend_from_slice(&0u16.to_le_bytes());
@@ -862,6 +915,9 @@ pub(crate) mod fake_mysql {
                     for _ in 0..num_params {
                         write_pkt(&mut stream, &mut seq, &col_def_packet(&FakeCol::text("?")))
                             .await?;
+                    }
+                    for col in &cols {
+                        write_pkt(&mut stream, &mut seq, &col_def_packet(col)).await?;
                     }
                 }
                 0x17 => {
@@ -888,7 +944,10 @@ pub(crate) mod fake_mysql {
 mod tests {
     use super::fake_mysql::*;
     use super::*;
+    use crate::statements::READ_AS_MYSQL;
+    use ou_testkit::TestMySqlDatabase;
     use std::str::FromStr;
+    use std::sync::{Arc, Mutex};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1128,6 +1187,158 @@ mod tests {
             assert!(error.contains("Host 'probe' is blocked"), "{error}");
         }
         database.abort();
+        Ok(())
+    }
+
+    async fn session_at(port: u16) -> Result<ReadOnlySession, SessionError> {
+        let options = MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(port)
+            .username("root")
+            .password("")
+            .ssl_mode(MySqlSslMode::Disabled);
+        ReadOnlySession::open_mysql(options, None, SessionError::from).await
+    }
+
+    #[tokio::test]
+    async fn a_statement_runs_once_the_server_has_taken_it_for_one() -> TestResult {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let port = spawn(move |sql| {
+            if let Ok(mut log) = log.lock() {
+                log.push(sql.to_string());
+            }
+            match sql {
+                "SELECT 1 AS a; SELECT 2" => FakeReply::Err(1064, "near 'SELECT 2'".to_string()),
+                "SHOW WARNINGS" => FakeReply::Err(1295, "not supported yet".to_string()),
+                _ if sql.starts_with("SELECT") => FakeReply::Rows {
+                    cols: vec![FakeCol::text("a")],
+                    rows: vec![vec![FakeVal::Text(b"1".to_vec())]],
+                },
+                _ => FakeReply::Ok,
+            }
+        })
+        .await?;
+        let mut session = session_at(port).await?;
+        let mut sent_for = async |sql: &str| {
+            if let Ok(mut seen) = seen.lock() {
+                seen.clear();
+            }
+            let rows = session.rows(sql, &[]).await;
+            let sent = seen.lock().map_or_else(|_| Vec::new(), |seen| seen.clone());
+            (rows.map(|rows| rows.len()).map_err(|error| error.0), sent)
+        };
+        let begin = "START TRANSACTION READ ONLY";
+
+        // The server reads the text as a statement to prepare, and then runs the same text.
+        let one = "SELECT 'a;b' AS a";
+        assert_eq!(
+            sent_for(one).await,
+            (
+                Ok(1),
+                vec![begin.into(), one.into(), one.into(), "ROLLBACK".into()]
+            )
+        );
+        // Where it takes the text for more than one, none of it runs.
+        let two = "SELECT 1 AS a; SELECT 2";
+        assert_eq!(
+            sent_for(two).await,
+            (
+                Err("near 'SELECT 2'".to_string()),
+                vec![begin.into(), two.into(), "ROLLBACK".into()]
+            )
+        );
+        // Nor does a text that reads nothing, as far as the server tells.
+        let block = "BEGIN NOT ATOMIC SELECT 1; SELECT 2; END";
+        assert_eq!(
+            sent_for(block).await,
+            (
+                Err(NO_ROWS_REFUSAL.to_string()),
+                vec![begin.into(), block.into(), "ROLLBACK".into()]
+            )
+        );
+        // SHOW and EXPLAIN run although a server names no columns for them, or does not prepare
+        // them at all.
+        for sql in [
+            "explain select ';'",
+            "-- The tables\nSHOW TABLES;",
+            "SHOW TABLES; -- all",
+        ] {
+            let (rows, sent) = sent_for(sql).await;
+            assert_eq!((rows, sent.len()), (Ok(0), 4), "{sql}");
+        }
+        assert_eq!(
+            sent_for("SHOW WARNINGS").await.0,
+            Err("not supported yet".to_string())
+        );
+        assert_eq!(sent_for("SHOW WARNINGS").await.1.len(), 4);
+        session.close().await;
+        Ok(())
+    }
+
+    /// The login may write.
+    #[tokio::test]
+    async fn a_real_server_reads_one_statement_and_writes_nothing() -> TestResult {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database
+                .execute("CREATE TABLE orders (id INT NOT NULL, note VARCHAR(20))")
+                .await?;
+            database
+                .execute("INSERT INTO orders VALUES (1, 'one'), (2, 'a;b')")
+                .await?;
+            let options = MySqlConnectOptions::from_str(database.url())?;
+            let mut session =
+                ReadOnlySession::open_mysql(options, None, SessionError::from).await?;
+            let mut read = async |sql: &str| {
+                let rows = session.rows(sql, &[]).await?;
+                let first = rows.first().and_then(|row| row.cells.first());
+                Ok::<_, SessionError>(first.map(|(_, cell)| cell.clone()))
+            };
+
+            for (sql, left, number) in READ_AS_MYSQL {
+                let number = number.map(|number| Some(Cell::Int(number)));
+                assert_eq!(read(sql).await.ok(), number, "{sql:?}");
+                // Without its comments a text says the same.
+                if !left.contains(['\'', '`']) {
+                    assert_eq!(read(left).await.ok(), number, "{left:?}");
+                }
+            }
+            for (sql, first) in [
+                (
+                    "SELECT note FROM orders WHERE note = 'a;b' -- ;",
+                    Cell::Text("a;b".to_string()),
+                ),
+                ("/* a; b */ SELECT COUNT(*) FROM orders; ", Cell::Int(2)),
+                (
+                    "SELECT id FROM orders ORDER BY id; # the first",
+                    Cell::Int(1),
+                ),
+            ] {
+                assert_eq!(read(sql).await?, Some(first), "{sql}");
+            }
+            for sql in [
+                "SHOW TABLES;",
+                "-- The tables\nSHOW TABLES",
+                "SHOW TABLES LIKE 'ord%'; -- all",
+                "EXPLAIN SELECT * FROM orders WHERE note = 'a;b'",
+                "DESCRIBE orders",
+                "SHOW FULL PROCESSLIST",
+            ] {
+                assert!(read(sql).await?.is_some(), "{sql}");
+            }
+            read("SHOW WARNINGS").await?;
+            for sql in [
+                "SELECT 1; SELECT 2",
+                "SELECT 1; INSERT INTO orders VALUES (3, 'three')",
+                "BEGIN NOT ATOMIC SELECT 1; SELECT 2; END",
+                "INSERT INTO orders VALUES (3, 'three')",
+                "SELECT nothing FROM nowhere",
+            ] {
+                assert!(read(sql).await.is_err(), "{sql}");
+            }
+            session.close().await;
+            assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 2);
+        }
         Ok(())
     }
 

@@ -36,6 +36,6 @@ url = { workspace = true, optional = true }
 
 [dev-dependencies]
 ou-postgres-relay = { workspace = true, features = ["testing"] }
-ou-testkit.workspace = true
+ou-testkit = { workspace = true, features = ["mysql"] }
 ou-tls = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
