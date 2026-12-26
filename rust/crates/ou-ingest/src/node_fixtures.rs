@@ -73,7 +73,7 @@ fn assert_same_rows(case: &Value, by: &[&str], ours: Vec<Value>, node: Vec<Value
     }
 }
 
-/// The service that the header of a case's request names.
+/// The service that the header of a case's request names, which everything in it is of.
 fn named_service(case: &Value) -> Option<&str> {
     case["serviceName"].as_str()
 }
@@ -85,7 +85,7 @@ pub(crate) fn assert_same_logs(case: &Value, node: &Value, ours: &OtlpLogsReques
         node => decode_logs_json(node.to_string().as_bytes())?,
     };
     let service = named_service(case);
-    let rows = |request| materialize_otlp_logs_to_json("project", request, None, service, now());
+    let rows = |request| materialize_otlp_logs_to_json("project", request, service, None, now());
     let by = ["body", "timeUnixNano", "attributes"];
     assert_same_rows(case, &by, rows(ours), rows(&node));
     Ok(())
@@ -102,7 +102,7 @@ pub(crate) fn assert_same_metrics(
         node => decode_metrics_json(node.to_string().as_bytes())?,
     };
     let service = named_service(case);
-    let rows = |request| materialize_otlp_metrics_to_json("project", request, None, service, now());
+    let rows = |request| materialize_otlp_metrics_to_json("project", request, service, None, now());
     let by = ["name", "timeUnixNano", "attributes", "value"];
     assert_same_rows(case, &by, rows(ours), rows(&node));
     Ok(())
@@ -119,7 +119,7 @@ pub(crate) fn assert_same_traces(
         node => decode_traces_json(node.to_string().as_bytes())?,
     };
     let service = named_service(case);
-    let rows = |request| materialize_otlp_traces_to_json("project", request, None, service, now());
+    let rows = |request| materialize_otlp_traces_to_json("project", request, service, None, now());
     let ((our_spans, our_exceptions), (spans, exceptions)) = (rows(ours), rows(&node));
     assert_same_rows(case, &["traceId", "spanId"], our_spans, spans);
     assert_same_rows(case, &["traceId", "spanId"], our_exceptions, exceptions);

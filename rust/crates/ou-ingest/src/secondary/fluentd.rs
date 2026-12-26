@@ -7,7 +7,7 @@ use chrono::Duration as ChronoDuration;
 use ou_config::{js, js_json};
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 
-/// The service of the records of a request that names none (`x-oneuptime-service-name`).
+/// The service of the records of a request whose `x-oneuptime-service-name` header names none.
 const DEFAULT_SERVICE_NAME: &str = "Fluentd";
 
 // The fields a log's body, level, trace, span and time are read from, first to last. What is
@@ -52,6 +52,7 @@ pub(super) async fn fluent_ingest(
         TelemetryIngestSurface::Fluent,
     )
     .await?;
+    let policy = pinned_by_header(policy, &headers);
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")

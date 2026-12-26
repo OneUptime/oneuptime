@@ -104,6 +104,7 @@ async fn authenticate_splunk(
         TelemetryIngestSurface::SplunkHec,
     )
     .await
+    .map(|policy| pinned_by_header(policy, headers))
 }
 
 pub(super) async fn splunk_hec_health() -> Response {

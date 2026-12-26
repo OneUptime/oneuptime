@@ -61,6 +61,7 @@ async fn read_request(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
+    let policy = pinned_by_header(policy, headers);
     check_project_signal_shed_429(&state.shedding, &policy, signal)?;
     let decoded = read_body_http(headers, body, LARGE_BODY_LIMIT, false).await?;
     Ok((policy, decoded))
@@ -75,7 +76,7 @@ pub(super) async fn datadog_logs(
     let (policy, decoded) =
         read_request(&state, &headers, &body, IngestSignal::Logs, false).await?;
     let named_service = service_name_header(&headers);
-    let logs = logs::logs_to_otlp(&decoded, &query, named_service, Utc::now())?;
+    let logs = logs::logs_to_otlp(&decoded, &query, named_service.as_deref(), Utc::now())?;
     if !logs.resource_logs.is_empty() {
         ingest_otlp_logs(
             &state,
