@@ -43,6 +43,7 @@ const SHARED_PARTS: &[&str] = &[
     "reads_clouds_live",
     "reads_code_host_commits",
     "reads_repositories",
+    "tells_investigations",
     "tells_record_feeds",
     "reads_setup_health",
     "reads_docs",

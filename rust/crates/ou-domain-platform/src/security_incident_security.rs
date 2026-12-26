@@ -286,6 +286,24 @@ async fn read(
     Ok(Some(answer))
 }
 
+/// The open security cases that name a host or cluster of the incident, as [`read`] lists them:
+/// what an investigation of it is told, read as whoever may see the incident.
+pub async fn cases_naming_what_it_affects(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    props: &InteractionProps,
+) -> Result<Vec<Value>, DbError> {
+    let (project_id, incident_id) = (project_id.to_string(), incident_id.to_string());
+    let read = read(service, pool, &project_id, &incident_id, props).await?;
+    let naming = read.and_then(|mut read| read.get_mut("namingItsResources").map(Value::take));
+    match naming {
+        Some(Value::Array(cases)) => Ok(cases),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// The open cases of `project`, but those in `declared`, whose entities hold any of `values`,
 /// whatever their case (`jsonArrayObjectsHaveTextAnyOf` on `entities`' `value`), read as
 /// OneUptime and bounded: what the caller may read of them is read as the caller.

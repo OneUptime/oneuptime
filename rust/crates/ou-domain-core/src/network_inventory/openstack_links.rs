@@ -11,7 +11,7 @@ use crate::openstack_ceph::{
 use crate::openstack_inventory::PartRow;
 use crate::openstack_links::{
     kubernetes_cluster_of_magnum_cluster, magnum_cluster_of_kubernetes_cluster, placement_of_host,
-    placement_of_kubernetes_node, placements_of_service, Placement,
+    placement_of_kubernetes_node, placements_of_service, telemetry_name_of_service, Placement,
 };
 use ou_openstack::links::ReachAcrossProducts;
 
@@ -307,20 +307,7 @@ pub(super) async fn handle_openstack_resource_action(
             answer(json!({ "placement": one(found).await?.first() }))
         }
         "placement-of-service" => {
-            // Its telemetry calls it by the name it was first reported with, whatever it is
-            // called since.
-            let telemetry_name: Option<Option<String>> = read_of(
-                sqlx::query_scalar(
-                    r#"SELECT COALESCE(NULLIF("telemetryServiceName", ''), "name") FROM "Service"
-                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .bind(pid)
-                .fetch_optional(pool)
-                .await,
-            )?;
-            let telemetry_name = telemetry_name
-                .flatten()
+            let telemetry_name = read_of(telemetry_name_of_service(pool, pid, id).await)?
                 .ok_or_else(|| DomainError::NotFound(not_found.to_string()))?;
             let now = now_of(&state);
             let found = read_of(placements_of_service(pool, pid, &telemetry_name, now).await)?;
