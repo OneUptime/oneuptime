@@ -303,7 +303,8 @@ fn a_negative_filter_is_met_when_no_varbind_is_what_it_excludes() -> TestResult 
             "snmpMonitorOptions": { "oid": oid },
         });
         let filter = filter.as_object().cloned().unwrap_or_else(Map::new);
-        judge_extended_filter(monitor, &trap, &filter)
+        let found = judge_extended_filter(monitor, &trap, &filter);
+        found.map(|found| found.map(|found| found.to_string()))
     };
     let status = "1.3.6.1.4.1.318.7.1";
     let two = json!([

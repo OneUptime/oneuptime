@@ -176,7 +176,7 @@ async fn a_device_that_loses_packets_has_one_incident_however_many_ports_it_has(
             assert_eq!(named, about, "minute {minute}: {open:?}");
             // With "Any" each says what is wrong with what it is about, with "All" everything.
             for (name, cause) in &open {
-                let says = [cause.contains("Is Down"), cause.contains("Packet Loss")];
+                let says = ["interface(s) down", "ICMP Packet Loss"].map(|of| cause.contains(of));
                 let is_of_port = !name.is_empty();
                 let expected = [is_of_port, monitor == all || !is_of_port];
                 assert_eq!(says, expected, "minute {minute}: {cause}");

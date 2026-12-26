@@ -24,10 +24,7 @@
 
 use crate::criteria::PerSeriesMatch;
 use crate::criteria_types::monitor_type;
-use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
 use crate::json::truthy;
-use crate::records::RecordKind;
-use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_domain_core::openstack_reach::hosts_of_zone;
 use ou_workers::monitor_resources::refs::series_refs;
@@ -580,80 +577,6 @@ pub fn is_every_breach_under_maintenance(
     breaching_fingerprints
         .iter()
         .all(|fp| suppressed_fingerprints.contains(fp))
-}
-
-/// Records `incident-skipped` / `alert-skipped` summary events for whole-monitor suppression
-/// (`MonitorMaintenanceSuppression.recordMonitorSuppressed`).
-pub fn record_monitor_suppressed(
-    summary: &mut MonitorEvaluationSummary,
-    criteria: &Map<String, Value>,
-    suppression: &MonitorMaintenanceSuppressionResult,
-    now: DateTime<Utc>,
-) {
-    let resources = suppression.describe_suppressing_resources();
-    if truthy(criteria.get("createIncidents")) {
-        summary.push_event(MonitorEvaluationEvent {
-            event_type: "incident-skipped".to_string(),
-            title: "Incident suppressed by scheduled maintenance".to_string(),
-            message: Some(format!(
-                "Skipped creating incidents because {resources} under an active scheduled maintenance window. This monitor's status still updates normally; open incidents still auto-resolve."
-            )),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
-        });
-    }
-    if truthy(criteria.get("createAlerts")) {
-        summary.push_event(MonitorEvaluationEvent {
-            event_type: "alert-skipped".to_string(),
-            title: "Alert suppressed by scheduled maintenance".to_string(),
-            message: Some(format!(
-                "Skipped creating alerts because {resources} under an active scheduled maintenance window. This monitor's status still updates normally; open alerts still auto-resolve."
-            )),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
-        });
-    }
-}
-
-/// Notes in the evaluation that the series got no incident, or no alert, because what it is
-/// about is under maintenance.
-pub fn record_series_suppressed(
-    summary: &mut MonitorEvaluationSummary,
-    kind: RecordKind,
-    fingerprint: &str,
-    now: DateTime<Utc>,
-) {
-    let (event_type, title, message) = match kind {
-        RecordKind::Incident => (
-            "incident-skipped",
-            "Incident suppressed by scheduled maintenance",
-            "Skipped creating incidents for this series because its resource is under an active scheduled maintenance window.",
-        ),
-        RecordKind::Alert => (
-            "alert-skipped",
-            "Alert suppressed by scheduled maintenance",
-            "Skipped creating alerts for this series because its resource is under an active scheduled maintenance window.",
-        ),
-    };
-    summary.push_event(MonitorEvaluationEvent {
-        event_type: event_type.to_string(),
-        title: title.to_string(),
-        message: Some(message.to_string()),
-        at: Some(now),
-        related_status_id: None,
-        related_incident_id: None,
-        related_alert_id: None,
-        series_fingerprint: Some(fingerprint.to_string()),
-        not_evaluated_reason: None,
-    });
 }
 
 type CachedMaintenanceEntry = (Instant, Arc<MaintainedResourceKeys>);

@@ -26,14 +26,22 @@ pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 const SENTENCE_REFERENCES: usize = 5;
 /// Maximum value length rendered into a finding sentence (`SENTENCE_VALUE_CHARS`).
 const SENTENCE_VALUE_CHARS: usize = 80;
+/// How many names of an expression an evaluation lists with their values
+/// (`MonitorEvaluationDetailsLimits.fieldValuesPerFilter`).
+const LISTED_REFERENCES: usize = 10;
 
 /// Extracted reference value for a JavaScript expression finding.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExpressionFieldValue {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_missing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_redacted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_truncated: bool,
 }
 
@@ -808,6 +816,20 @@ pub fn describe_met_expression(
         listed.join(", "),
         if is_truncated { ", …" } else { "" }
     )
+}
+
+/// What the names in an expression held in a check of a monitor type, with at most `max_chars` of
+/// each, and whether there are more names (`JavaScriptExpressionValues.readReferences`).
+pub(crate) fn values_of_expression(
+    (monitor_type, check): (&str, &Value),
+    written_expression: &str,
+    max_chars: usize,
+) -> (Vec<ExpressionFieldValue>, bool) {
+    let storage = build_expression_storage_map(monitor_type, check, written_expression);
+    let references = extract_expression_references(written_expression);
+    let listed = references.iter().take(LISTED_REFERENCES);
+    let values = listed.map(|path| read_reference(path, &storage, max_chars));
+    (values.collect(), references.len() > LISTED_REFERENCES)
 }
 
 fn read_reference(path: &str, storage: &Json, max_chars: usize) -> ExpressionFieldValue {

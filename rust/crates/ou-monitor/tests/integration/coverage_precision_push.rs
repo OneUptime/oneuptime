@@ -479,7 +479,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
 
     // --- grouping extra branches (not configured -> WholeMonitor None; invalid path recovered/firing; non-array recovered/firing) ---
     assert!(matches!(
-        decide_for_matched_criteria(&json!({ "requestBody": {} }), &Map::new(), false),
+        decide_for_matched_criteria(&json!({ "requestBody": {} }), &Map::new(), false).decision,
         GroupingDecision::WholeMonitor {
             root_cause_note: None
         }
@@ -503,7 +503,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     for grouped in [&bad_path_grp, &arr_grp] {
         let decide = |status: &str| {
             let body = json!({ "items": "not-array", "status": status });
-            decide_for_matched_criteria(&json!({ "requestBody": body }), grouped, false)
+            decide_for_matched_criteria(&json!({ "requestBody": body }), grouped, false).decision
         };
         assert_eq!(decide("ok"), GroupingDecision::NoNew);
         assert!(matches!(

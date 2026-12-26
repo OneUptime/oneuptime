@@ -1,3 +1,6 @@
+use super::nearness::Nearness;
+use super::words::explained::{about_series, met, name_of_series, not_met};
+use super::words::observed::Judged;
 use super::*;
 
 /// Full asynchronous context for judging a monitor step, including ClickHouse
@@ -47,7 +50,7 @@ pub(super) async fn judge_filter_instantaneous(
                     "JavaScript Expression - {expr} - could not be evaluated: {why}"
                 ))
             },
-            CheckJudgement::from,
+            |finding| finding.map(EvaluationText::from).into(),
         ));
     }
 
@@ -217,6 +220,8 @@ pub(super) struct JudgedCriteria {
     pub(super) is_undecided: bool,
     /// Whether it was in effect until now, and its recovery condition ends that.
     pub(super) has_recovered: bool,
+    /// How near each filter on a metric that is not met yet is to it, by its place.
+    pub(super) nearness: Vec<(usize, Nearness)>,
 }
 
 impl JudgedCriteria {
@@ -251,10 +256,8 @@ pub(super) async fn judge_criteria_async(
     input: &AsyncCriteriaEvalInput<'_>,
 ) -> Result<JudgedCriteria, NotJudged> {
     let criteria = input.criteria;
-    let filters = criteria.get("filters").and_then(Value::as_array);
-    let filters = filters.into_iter().flatten().filter_map(Value::as_object);
     let mut judged = Vec::new();
-    for filter in filters {
+    for filter in filters_of(criteria) {
         judged.push(JudgedFilter {
             filter,
             judgement: judge_filter_async(ctx, input, filter).await?,
@@ -282,22 +285,27 @@ pub(super) fn sum_up(
     let mut filter_results = Vec::with_capacity(filters.len());
     let mut met_findings: Vec<String> = Vec::new();
     let mut unread_count = 0;
-    for JudgedFilter {
-        filter,
-        judgement,
-        counts,
-    } in filters
-    {
+    let mut nearness = Vec::new();
+    for (place, judged) in filters.into_iter().enumerate() {
+        let JudgedFilter {
+            filter,
+            judgement,
+            counts,
+        } = judged;
         unread_count += usize::from(counts && judgement.is_unread);
+        nearness.extend(judgement.nearness.map(|nearness| (place, nearness)));
+        let message = judgement.message.map(EvaluationText::into_parts);
+        let (message, message_sentence) = message.unwrap_or_default();
         if counts && judgement.is_met {
-            met_findings.push(judgement.message.clone());
+            met_findings.push(message.clone());
         }
         filter_results.push(MonitorEvaluationFilterResult {
             check_on: text_of(filter, "checkOn").to_string(),
             filter_type: text_of(filter, "filterType").to_string(),
             value: filter.get("value").cloned(),
             met: judgement.is_met,
-            message: judgement.message,
+            message,
+            message_sentence,
         });
     }
 
@@ -325,23 +333,191 @@ pub(super) fn sum_up(
     let is_undecided = summary_text.is_none()
         && unread_count > 0
         && (filter_condition == "Any" || met_findings.len() + unread_count == filter_count);
+    let message = summary_text.as_deref();
     let result = MonitorEvaluationCriteriaResult {
-        criteria_id: stored_id(criteria.get("id")),
-        criteria_name: criteria
-            .get("name")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-        filter_condition,
         met: summary_text.is_some(),
-        message: summary_text.clone().unwrap_or_default(),
         filters: filter_results,
+        ..not_met_result(
+            criteria,
+            message.unwrap_or_else(|| not_enough_met(criteria)),
+        )
     };
     JudgedCriteria {
         finding: summary_text,
         result,
         is_undecided,
         has_recovered: false,
+        nearness,
     }
+}
+
+/// Why a criteria is not met, in a word: its filters say more.
+pub(super) fn not_enough_met(criteria: &Map<String, Value>) -> &'static str {
+    match text_of(criteria, "filterCondition") {
+        "Any" => "No filters met the configured conditions.",
+        _ => "One or more filters did not meet the configured conditions.",
+    }
+}
+
+/// What the monitor's log says of a criteria that is not met, and why.
+pub(super) fn not_met_result(
+    criteria: &Map<String, Value>,
+    why: &str,
+) -> MonitorEvaluationCriteriaResult {
+    let name = criteria.get("name").and_then(Value::as_str);
+    let filter_condition = match text_of(criteria, "filterCondition") {
+        "Any" => "Any",
+        _ => "All",
+    };
+    MonitorEvaluationCriteriaResult {
+        criteria_id: stored_id(criteria.get("id")),
+        criteria_name: name.map(str::to_string),
+        filter_condition: filter_condition.to_string(),
+        met: false,
+        message: why.to_string(),
+        filters: Vec::new(),
+        skipped: None,
+        skip_reason: None,
+        skip_cause: None,
+    }
+}
+
+/// What the monitor's log says of a criteria that was not judged.
+pub(super) fn left_out(
+    criteria: &Map<String, Value>,
+    cause: CriteriaSkipCause,
+) -> MonitorEvaluationCriteriaResult {
+    MonitorEvaluationCriteriaResult {
+        skipped: Some(true),
+        skip_reason: Some(cause.reason().to_string()),
+        skip_cause: Some(cause),
+        ..not_met_result(criteria, cause.reason())
+    }
+}
+
+/// Why a criteria is not judged at `now`, whatever the check found: it is off, or outside its
+/// active hours.
+pub(super) fn why_left_out(
+    criteria: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Option<CriteriaSkipCause> {
+    if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+        return Some(CriteriaSkipCause::Disabled);
+    }
+    (!is_criteria_active(criteria, now)).then_some(CriteriaSkipCause::OutsideActiveHours)
+}
+
+/// What an evaluation notes of a criteria it judged.
+pub(super) fn judged_event(
+    result: &MonitorEvaluationCriteriaResult,
+    now: DateTime<Utc>,
+) -> MonitorEvaluationEvent {
+    let name = result.criteria_name.as_deref();
+    let name = name
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Unnamed criteria");
+    let (kind, title) = if result.met {
+        let title = format!("Criteria met: {name}");
+        (MonitorEvaluationEventType::CriteriaMet, title)
+    } else {
+        let title = format!("Criteria not met: {name}");
+        (MonitorEvaluationEventType::CriteriaNotMet, title)
+    };
+    MonitorEvaluationEvent {
+        related_criteria_id: result.criteria_id.clone(),
+        ..MonitorEvaluationEvent::new(kind, title, result.message.as_str(), now)
+    }
+}
+
+pub(super) fn filters_of(
+    criteria: &Map<String, Value>,
+) -> impl Iterator<Item = &Map<String, Value>> {
+    let filters = criteria.get("filters").and_then(Value::as_array);
+    filters.into_iter().flatten().filter_map(Value::as_object)
+}
+
+/// Has each filter of `result` say what it found, as [`in_words`] does. `response` is the check as
+/// `criteria` was judged on it.
+pub(super) fn explain(
+    ctx: &AsyncJudgeContext<'_>,
+    response: &Value,
+    criteria: &Map<String, Value>,
+    result: &mut MonitorEvaluationCriteriaResult,
+) {
+    for (filter, told) in filters_of(criteria).zip(&mut result.filters) {
+        explain_filter(ctx, response, filter, told);
+    }
+}
+
+/// [`explain`] of one filter.
+pub(super) fn explain_filter(
+    ctx: &AsyncJudgeContext<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    told: &mut MonitorEvaluationFilterResult,
+) {
+    let said = std::mem::take(&mut told.message);
+    let said = match told.message_sentence.take() {
+        Some(sentence) => Some(sentence.into()),
+        None => (!said.is_empty()).then(|| said.into()),
+    };
+    let found = in_words(ctx, response, filter, told.met, said);
+    (told.message, told.message_sentence) = found.into_parts();
+}
+
+/// What a filter says of the check it was judged on, and of which series: what its judge said, or
+/// what it found and what it expected when that was nothing.
+pub(super) fn in_words(
+    ctx: &AsyncJudgeContext<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    is_met: bool,
+    said: Option<EvaluationText>,
+) -> EvaluationText {
+    let monitor_type = ctx.monitor.monitor_type;
+    let found = said.unwrap_or_else(|| {
+        let judged = Judged {
+            monitor_type,
+            filter,
+            response,
+            quotes_content: ctx.keep_response_content,
+            now: ctx.monitor.now,
+        };
+        if is_met {
+            return met(judged);
+        }
+        let opposite = opposite_of(filter).and_then(|opposite| {
+            let judged = judge_filter_with_in_effect(ctx.monitor, response, &opposite, false);
+            judged.ok()?.finding()
+        });
+        not_met(judged, opposite)
+    });
+    // What is said of a count that is not met names its group.
+    let names_group = matches!(monitor_type, monitor_type::LOGS | monitor_type::TRACES);
+    let series = name_of_series(monitor_type, response).filter(|_| is_met || !names_group);
+    match series {
+        Some(series) if !names_its_series(&found, response) => about_series(&series, found),
+        _ => found,
+    }
+}
+
+/// Whether what a filter says of a series has the series' name in it.
+fn names_its_series(found: &EvaluationText, response: &Value) -> bool {
+    let labels = response.get("seriesLabels").and_then(Value::as_object);
+    let name = labels.map(format_series_label_summary).unwrap_or_default();
+    !name.is_empty() && found.to_string().contains(&name)
+}
+
+/// The filter that is met where this one is not, of one for True or for False.
+fn opposite_of(filter: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let opposite = match text_of(filter, "filterType") {
+        filter_type::TRUE => filter_type::FALSE,
+        filter_type::FALSE => filter_type::TRUE,
+        _ => return None,
+    };
+    let mut filter = without_window(filter);
+    filter.insert("filterType".to_string(), Value::from(opposite));
+    Some(filter)
 }
 
 /// Full asynchronous step evaluator supporting all monitor types, ClickHouse
@@ -415,34 +591,22 @@ async fn judge_step_async_inner(
     .await?;
 
     if !per_series_handled {
-        for criteria in &instances {
-            if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
-                continue;
-            }
-            if !is_criteria_active(criteria, ctx.monitor.now) {
-                summary
-                    .criteria_results
-                    .push(MonitorEvaluationCriteriaResult {
-                        criteria_id: stored_id(criteria.get("id")),
-                        criteria_name: criteria
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                        filter_condition: match text_of(criteria, "filterCondition") {
-                            "Any" => "Any".to_string(),
-                            _ => "All".to_string(),
-                        },
-                        met: false,
-                        message: "Skipped: outside configured active hours.".to_string(),
-                        filters: Vec::new(),
-                    });
-                continue;
-            }
-
+        // Whether the first criteria that was met changes no status, and one after it does: the
+        // evaluation goes on for that one.
+        let mut goes_on = false;
+        for (place, criteria) in instances.iter().enumerate() {
             let judged_past_first = !verdict.met.is_empty();
-            if judged_past_first
-                && (verdict.status_met.is_some() || !changes_monitor_status(criteria))
-            {
+            let passed_over = match &verdict.status_met {
+                _ if !judged_past_first => None,
+                _ if !goes_on => Some(CriteriaSkipCause::EarlierCriterionMatched),
+                Some(_) => Some(CriteriaSkipCause::StatusAlreadySet),
+                None if !changes_monitor_status(criteria) => {
+                    Some(CriteriaSkipCause::ChangesNoStatus)
+                }
+                None => None,
+            };
+            if let Some(cause) = passed_over.or_else(|| why_left_out(criteria, ctx.monitor.now)) {
+                summary.criteria_results.push(left_out(criteria, cause));
                 continue;
             }
 
@@ -469,7 +633,7 @@ async fn judge_step_async_inner(
                 && criteria_already_in_effect
             {
                 let recovery_criteria = to_recovery_criteria(criteria);
-                let recovery = judge_criteria_async(
+                let mut recovery = judge_criteria_async(
                     ctx,
                     &AsyncCriteriaEvalInput {
                         step_id: &step_id,
@@ -482,9 +646,12 @@ async fn judge_step_async_inner(
                 )
                 .await?;
 
+                explain(ctx, response, &recovery_criteria, &mut recovery.result);
                 judged.take_in_recovery(&recovery);
             }
 
+            explain(ctx, response, criteria, &mut judged.result);
+            summary.push_event(judged_event(&judged.result, ctx.monitor.now));
             summary.criteria_results.push(judged.result);
             let criteria_id = stored_id(criteria.get("id")).unwrap_or_default();
             let Some(filters_met) = judged.finding else {
@@ -512,6 +679,12 @@ async fn judge_step_async_inner(
             }
             if changes_monitor_status(criteria) {
                 verdict.status_met = Some(met.clone());
+            } else {
+                let is_on = |criteria: &&&Map<String, Value>| {
+                    criteria.get("isEnabled") != Some(&Value::Bool(false))
+                };
+                let mut later = instances[place + 1..].iter().filter(is_on);
+                goes_on = later.any(|criteria| changes_monitor_status(criteria));
             }
             verdict.first_met = Some(met.clone());
             verdict.met.push(met);

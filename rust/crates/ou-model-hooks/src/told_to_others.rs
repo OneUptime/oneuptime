@@ -84,6 +84,11 @@ impl ToldRecord {
         self.is_private
     }
 
+    /// Its number as it reads, `INC-7`, or empty for one without.
+    pub fn number(&self) -> &str {
+        &self.number
+    }
+
     /// Its kind and number, which are said of any record: `Incident INC-7`.
     pub fn name(&self) -> String {
         with_number(self.label, &self.number)

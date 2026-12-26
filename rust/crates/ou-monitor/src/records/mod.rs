@@ -16,7 +16,7 @@
 use crate::criteria::stored_id;
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::monitor_type;
-use crate::evaluation_summary::OnCallPageTiming;
+use crate::evaluation_summary::{MonitorEvaluationSummary, OnCallPageTiming};
 use crate::grouping::{
     fingerprint_of_open_part, IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT,
 };
@@ -40,6 +40,7 @@ use ou_domain_core::openstack_reach::AlertContext;
 use ou_jobs::{JobError, PgJobQueue};
 use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_model_hooks::network_device_owners::{NetworkDeviceOwners, DEVICE_WITH_OWNERS_UNREAD};
+use ou_model_hooks::told_to_others::ToldRecord;
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, resolve_many_series,
     series_resources, ResolvedResources, ResourceKind,
@@ -156,6 +157,22 @@ impl RecordKind {
             Self::Incident => "incident",
             Self::Alert => "alert",
         }
+    }
+
+    /// The column with the number a project counts its records of the kind by.
+    const fn number_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentNumber",
+            Self::Alert => "alertNumber",
+        }
+    }
+
+    /// What [`NamedRecord::of_row`] reads of the record `r`.
+    fn name_columns(self) -> String {
+        let number = self.number_column();
+        format!(
+            r#"r."_id", r."title", r."isPrivate", r."createdAt", r."{number}" AS "number", r."{number}WithPrefix" AS "numberWithPrefix""#
+        )
     }
 
     const fn templates_key(self) -> &'static str {
@@ -450,10 +467,70 @@ impl AutoResolveTemplates {
     }
 }
 
+/// An incident or an alert as what is said about it names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedRecord {
+    pub id: Uuid,
+    pub title: Option<String>,
+    /// Whether it is only for some of those who read the monitor.
+    pub is_private: bool,
+    pub number: Option<i64>,
+    /// "INC-12".
+    pub number_with_prefix: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+impl NamedRecord {
+    /// The record as its create hands it back; `None` for one without an id.
+    fn of_created(kind: RecordKind, row: &PgRow) -> Option<Self> {
+        let text = |column: &str| {
+            let text = row.get(column).and_then(Value::as_str);
+            text.filter(|text| !text.is_empty()).map(str::to_string)
+        };
+        let number = kind.number_column();
+        Some(Self {
+            id: text("_id")?.parse().ok()?,
+            title: text("title"),
+            is_private: row.get("isPrivate") != Some(&Value::Bool(false)),
+            number: row.get(number).and_then(Value::as_i64),
+            number_with_prefix: text(&format!("{number}WithPrefix")),
+            created_at: text("createdAt").and_then(|at| at.parse().ok()),
+        })
+    }
+
+    /// The record of a row with [`RecordKind::name_columns`].
+    fn of_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let number: Option<i32> = row.try_get("number")?;
+        Ok(Self {
+            id: row.try_get("_id")?,
+            title: non_empty(row, "title")?,
+            is_private: row.try_get("isPrivate")?,
+            number: number.map(i64::from),
+            number_with_prefix: non_empty(row, "numberWithPrefix")?,
+            created_at: row.try_get("createdAt")?,
+        })
+    }
+
+    /// What the monitor's log names it by: its title, or its id when it has none. A private one
+    /// goes by its number alone, `private incident INC-12`: whoever reads the monitor reads its
+    /// log.
+    pub(crate) fn name(&self, kind: RecordKind) -> String {
+        let title = self.title.as_deref().filter(|title| !title.is_empty());
+        let named = title.map_or_else(|| self.id.to_string(), str::to_string);
+        self.told(kind).instead_of_title().unwrap_or(named)
+    }
+
+    /// The record of this `kind` as others are told of it.
+    pub(crate) fn told(&self, kind: RecordKind) -> ToldRecord {
+        let with_prefix = self.number_with_prefix.as_deref();
+        ToldRecord::numbered(kind.table(), with_prefix, self.number, self.is_private)
+    }
+}
+
 /// An incident or alert of the monitor that is not resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRecord {
-    pub id: Uuid,
+    pub named: NamedRecord,
     /// The criteria and the template it was opened for (empty as none).
     pub created_criteria_id: Option<String>,
     pub created_template_id: Option<String>,
@@ -462,6 +539,14 @@ pub struct OpenRecord {
     pub series_labels: Option<Map<String, Value>>,
     /// The series it stands for, when it is the one record of many; none for any other.
     pub rolled_up_fingerprints: Vec<String>,
+}
+
+impl OpenRecord {
+    /// The series it is about; none for a record of the whole monitor or of many series.
+    pub(crate) fn series(&self) -> Option<&str> {
+        let own = fingerprint_of_a_series(self.series_fingerprint.as_deref());
+        own.filter(|_| self.rolled_up_fingerprints.is_empty())
+    }
 }
 
 /// `shouldCloseIncident` and `shouldCloseAlert` for a check judged on its
@@ -536,9 +621,12 @@ pub struct Resolving<'a> {
 /// What resolving the monitor's open records did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resolution {
-    pub resolved: Vec<Uuid>,
+    /// The records it resolved, as they were.
+    pub resolved: Vec<OpenRecord>,
     /// The records still open after it, for the criteria's dedupe.
     pub open: Vec<OpenRecord>,
+    /// Which of those the check reported recovered, whose criteria resolves nothing on its own.
+    pub(crate) left_open: Vec<OpenRecord>,
 }
 
 /// A parent monitor whose status keeps this one from opening records.
@@ -970,7 +1058,7 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
     let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
     let labels: Option<Value> = row.try_get("seriesLabels")?;
     Ok(OpenRecord {
-        id: row.try_get("_id")?,
+        named: NamedRecord::of_row(row)?,
         created_criteria_id: non_empty(row, "createdCriteriaId")?,
         created_template_id: non_empty(row, "createdTemplateId")?,
         series_fingerprint: series_of_open_record(row)?,
@@ -1002,8 +1090,9 @@ use cloud_parents::SeriesOfParents;
 pub(crate) use emails::{EmailRecord, EmailRecords};
 use formatting::*;
 pub(crate) use message::MessageKey;
-pub(crate) use series_pass::{OwnRecords, RecordToOpen, SeriesToOpen};
-pub(crate) use series_rollup::name_of_series;
+use series_pass::fingerprint_of_a_series;
+pub(crate) use series_pass::{Opened, OwnRecords, RecordToOpen, SeriesToOpen};
+pub(crate) use series_rollup::{name_of_series, MAX_SERIES_RECORDS_PER_EVALUATION};
 pub(crate) use store::read_project_states;
 pub use store::MonitorRecords;
 use waiting::{is_written, NewRecord};

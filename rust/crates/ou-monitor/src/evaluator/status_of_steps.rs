@@ -1,8 +1,8 @@
 //! A monitor with several steps has the worst status that the last check of any of its steps leads
 //! to (#18229). A check is of one step, so what each of them led to is kept for the next.
 
-use super::kept_status::record_status_kept;
 use super::*;
+use crate::evaluation_events::{status_kept, StatusKeptFor};
 use crate::schedule::interval_in_ms;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
@@ -72,28 +72,24 @@ impl WorseStep<'_> {
 
     /// Why the monitor takes this status at a check of another step.
     pub(super) fn root_cause(&self) -> String {
-        let escaped = |name: &str| FeedMarkdown::join(&[MarkdownArg::Text(name)], "").into_string();
-        let found = self.last_check(escaped);
-        format!("The step that was in a worse status is better now. The monitor takes the worst status of its other steps: {found}.")
+        let number = self.number;
+        let met = match &self.led_to.criteria {
+            Some(name) => {
+                let name = FeedMarkdown::join(&[MarkdownArg::Text(name)], "");
+                format!("\"{}\"", name.into_string())
+            }
+            None => "no criteria that changes the status".to_string(),
+        };
+        format!("The step that was in a worse status is better now. The monitor takes the worst status of its other steps: step {number} met {met} when it was last checked.")
     }
 
     /// Says in the evaluation that the monitor keeps its status, and which step it has it from.
     pub(super) fn record_kept(&self, summary: &mut MonitorEvaluationSummary, now: DateTime<Utc>) {
-        let found = self.last_check(str::to_string);
-        let message = format!(
-            "The monitor keeps its status: it has the worst status of all its steps, and {found}."
-        );
-        record_status_kept(summary, message, now);
-    }
-
-    /// What the last check of the step found, with the name of the criteria as `written`.
-    fn last_check(&self, written: impl Fn(&str) -> String) -> String {
-        let number = self.number;
-        let met = match &self.led_to.criteria {
-            Some(name) => format!("\"{}\"", written(name)),
-            None => "no criteria that changes the status".to_string(),
+        let kept_for = StatusKeptFor::WorseStep {
+            number: self.number,
+            criteria: self.led_to.criteria.as_deref(),
         };
-        format!("step {number} met {met} when it was last checked")
+        summary.push_event(status_kept(kept_for, now));
     }
 }
 

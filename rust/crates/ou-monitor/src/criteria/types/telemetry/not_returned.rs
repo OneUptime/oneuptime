@@ -122,7 +122,7 @@ mod tests {
                 assert_eq!(judged(&check, "All Values", 1, is_in_effect), expected);
             }
             // A value that does not meet the condition is reason enough.
-            let expected = CheckJudgement::not_met(String::new());
+            let expected = CheckJudgement::not_found();
             assert_eq!(judged(&check, "All Values", 9, false), expected);
             // These ask for one value, or make one of those that are there.
             for window in ["Any Value", "Minimum Value"] {
