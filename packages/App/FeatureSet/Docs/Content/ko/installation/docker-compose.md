@@ -762,6 +762,22 @@ Application Load Balancer는 AWS Certificate Manager의 인증서로 TLS를 종�
 > [!NOTE]
 > HTTP를 통한 OTLP(`/otlp`)는 그대로 프록시를 거쳐 OneUptime에 도달합니다. gRPC를 통한 OTLP는 프록시가 포트 4317로 넘겨주게 하세요. [자체 프록시를 통해](#자체-프록시를-통해)를 참고하세요.
 
+### Let probes, agents and the CLI through a firewall
+
+A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+
+| Program | `User-Agent` |
+| --- | --- |
+| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+
+Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+
 ### 직접 운영하는 프록시 뒤의 사용자 정의 도메인
 
 자체 도메인에 있는 상태 페이지, 대시보드, 양식도 프록시를 거쳐 OneUptime에 닿으므로, 프록시는 그 도메인들을 각각 HTTPS로 제공해야 합니다. 다음 두 구성은 누군가 도메인을 추가해도 프록시를 바꿀 필요가 없으며, OneUptime이 CNAME 레코드를 확인한 도메인에만 그렇게 합니다:

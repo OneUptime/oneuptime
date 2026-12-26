@@ -375,6 +375,8 @@ Quando una sonda resta indietro di una o più versioni principali rispetto a One
 
 Ogni richiesta inviata dalla sonda contiene il suo ID e la sua chiave, la versione che esegue e cosa sa fare, e una volta al minuto la sonda comunica gli indirizzi con cui si identifica e cosa è andato storto da quando ha comunicato l'ultima volta. Della tua rete non viene inviato nient'altro, oltre ai risultati dei suoi controlli e a ciò che dicono i suoi avvisi e i suoi errori.
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | Campo | Inviato | Cosa ne fa OneUptime |
 | --- | --- | --- |
 | `probeVersion` | Con ogni richiesta | Conserva la versione che la sonda esegue. La sua pagina e **Sonde personalizzate** indicano quando è più vecchia di OneUptime, e i suoi proprietari ricevono un avviso una volta quando resta indietro di una versione principale. |

@@ -375,6 +375,8 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 프로브가 보내는 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 작업이 담기며, 1분에 한 번 체크인할 때는 프로브가 아는 자신의 주소와 마지막 체크인 이후 프로브에서 잘못된 것을 보냅니다. 검사 결과와 경고 및 오류의 내용 말고는 네트워크에 대한 어떤 것도 보내지 않습니다.
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | 필드 | 전송 시점 | OneUptime이 하는 일 |
 | --- | --- | --- |
 | `probeVersion` | 모든 요청 | 프로브가 실행 중인 릴리스를 보관합니다. 프로브 페이지와 **사용자 지정 프로브**는 OneUptime보다 오래되었을 때 이를 표시하고, 메이저 릴리스 하나만큼 뒤처지면 소유자에게 한 번 알립니다. |

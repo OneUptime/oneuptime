@@ -375,6 +375,8 @@ When a probe falls a major release or more behind OneUptime, its owners are told
 
 Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by and what went wrong on it since its last check-in. Nothing else about your network is sent, beyond the results of its checks and what its warnings and errors say.
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | Field | Sent | What OneUptime does with it |
 | --- | --- | --- |
 | `probeVersion` | With every request | Keeps the release the probe runs. Its page and **Custom Probes** say when it is older than OneUptime, and its owners are told once when it falls a major release behind. |

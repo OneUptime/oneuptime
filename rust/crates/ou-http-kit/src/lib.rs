@@ -67,7 +67,7 @@ pub use tls::{
     TlsOptions, TlsStream, TrustRoots, CHECKS_NOTHING,
 };
 pub use uri::encode_uri_component;
-pub use user_agent::outbound_user_agent;
+pub use user_agent::{outbound_user_agent, program_user_agent};
 pub use webhook::{
     is_within_timestamp_tolerance, sign_oneuptime_webhook, sign_timestamped_v1,
     verify_sha256_signature, verify_slack_signature, verify_standard_webhook,

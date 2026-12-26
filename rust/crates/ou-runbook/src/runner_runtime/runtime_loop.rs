@@ -70,6 +70,7 @@ impl RunnerRuntime {
                     *runner_id,
                     runner_key.clone(),
                     &executor.trust_roots,
+                    &config.runner_version,
                 )?;
                 let code_fix_client = if config.takes_code_fixes() {
                     Some(
@@ -78,6 +79,7 @@ impl RunnerRuntime {
                             runner_id.to_string(),
                             runner_key.clone(),
                             &executor.trust_roots,
+                            &config.runner_version,
                         )
                         .map_err(|err| RunnerRuntimeError::Config(err.to_string()))?,
                     )
@@ -88,7 +90,7 @@ impl RunnerRuntime {
             }
             RunnerRegistrationMode::KubernetesAgent { .. } => {
                 // Validate ONEUPTIME_URL scheme up front before starting any loops.
-                let _ = build_runner_http_client(&config.oneuptime_url, None)?;
+                let _ = build_runner_http_client(&config.oneuptime_url, None, "")?;
                 let executor = Arc::new(RunnerStepExecutor::new(config.clone(), String::new()));
                 (None, None, executor)
             }
@@ -441,6 +443,7 @@ impl RunnerRuntime {
             identity.runner_id,
             identity.runner_key,
             &self.executor.trust_roots,
+            &self.config.runner_version,
         )
         .map(Some)
     }

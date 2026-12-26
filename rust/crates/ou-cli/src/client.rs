@@ -3,7 +3,7 @@
 
 use crate::error::CliError;
 use crate::js_value::JsValue;
-use ou_http_kit::{connecting_within, with_process_roots};
+use ou_http_kit::{connecting_within, program_user_agent, with_process_roots};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -69,6 +69,12 @@ pub fn is_same_server_redirect(origin: &Url, next: &Url) -> bool {
     }
     origin.scheme() == "http" && p1 == Some(80) && next_scheme == "https" && p2 == Some(443)
 }
+
+/// The release of this CLI.
+pub const CLI_VERSION: &str = match option_env!("ONEUPTIME_CLI_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 /// How long the CLI waits to connect to the server before it gives up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -159,7 +165,7 @@ fn native_ca_certs() -> &'static [Vec<u8>] {
 /// Mozilla roots, OS native CA roots (`SSL_CERT_FILE`/`SSL_CERT_DIR`), process
 /// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and what `settings` names,
 /// that gives up on a connection after [`CONNECT_TIMEOUT`] and, when `answer_timeout` is
-/// given, on an answer that does not come.
+/// given, on an answer that does not come. Its requests say that this CLI sends them.
 pub fn build_same_server_client(
     settings: &ConnectionSettings,
     answer_timeout: Option<Duration>,
@@ -189,6 +195,7 @@ pub fn build_same_server_client(
             reqwest::ClientBuilder::add_root_certificate,
         )
         .redirect(policy)
+        .user_agent(program_user_agent("OneUptime-CLI", CLI_VERSION))
         .tcp_keepalive(Duration::from_secs(60))
         .danger_accept_invalid_certs(settings.accept_invalid_certs);
     builder = connecting_within(builder, CONNECT_TIMEOUT);

@@ -11,6 +11,7 @@ use crate::receivers::flow_address_namer::{
 };
 use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use ou_http_kit::program_user_agent;
 use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
@@ -929,7 +930,20 @@ fn parse_self_telemetry_settings(
     }
 }
 
+/// What the probe calls itself to OneUptime.
+pub(crate) fn probe_user_agent(probe_version: &str) -> String {
+    program_user_agent("OneUptime-Probe", probe_version)
+}
+
 impl ProbeConfig {
+    /// Starts a client for the probe's requests to OneUptime: they go through its proxy, trust
+    /// its certificate authorities, and say what sends them.
+    pub(crate) fn client_for_oneuptime(&self) -> reqwest::ClientBuilder {
+        self.proxy
+            .for_oneuptime(self.trusted_cas.trusted_by(reqwest::Client::builder()))
+            .user_agent(probe_user_agent(&self.probe_version))
+    }
+
     /// Parses `ProbeConfig` from `env` with an optional CLI `--port` override.
     pub fn from_env(env: &EnvSource, port_override: Option<u16>) -> Result<Self, ConfigError> {
         let mut warnings = Vec::new();

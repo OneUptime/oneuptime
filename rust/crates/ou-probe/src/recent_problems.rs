@@ -688,11 +688,13 @@ impl Visit for EventMessageVisitor {
 }
 
 /// Runs a layer-by-layer connectivity self-test (`dns`, `tcp`, `tls`, `http`) against
-/// `ingest_url`, matching `ProbeApiDiagnostics.runConnectivitySelfTest`.
+/// `ingest_url`, matching `ProbeApiDiagnostics.runConnectivitySelfTest`. Its request names
+/// itself as the probe's others do (`user_agent`), so that a firewall treats it as them.
 pub async fn run_connectivity_self_test(
     ingest_url: &str,
     trusted_cas: &TrustedCas,
     proxy: &ProbeProxy,
+    user_agent: &str,
 ) -> ProbeSelfTest {
     let tested_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let Ok(parsed) = Url::parse(ingest_url) else {
@@ -882,6 +884,7 @@ pub async fn run_connectivity_self_test(
         let t0 = Instant::now();
         let mut builder = trusted_cas
             .trusted_by(reqwest::Client::builder())
+            .user_agent(user_agent)
             .timeout(stage_timeout)
             .no_proxy();
         if let Some(p) = proxy.oneuptime_proxy_for(&parsed) {
@@ -1185,7 +1188,8 @@ mod tests {
 
         let url = format!("http://{addr}/probe-ingest");
         let self_test =
-            run_connectivity_self_test(&url, &TrustedCas::default(), &ProbeProxy::default()).await;
+            run_connectivity_self_test(&url, &TrustedCas::default(), &ProbeProxy::default(), "")
+                .await;
         let told = self_test.to_string();
         assert!(told.starts_with("dns skipped, tcp passed after "), "{told}");
         assert!(
