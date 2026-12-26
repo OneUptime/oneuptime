@@ -3002,7 +3002,8 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
                 OR NEW."statusMessage" LIKE '%opted out%'
                 OR NEW."statusMessage" LIKE '%No notification rules%'
                 OR NEW."statusMessage" LIKE '%notification rules executed%'
-                OR NEW."statusMessage" LIKE '%No verified notification%' THEN
+                OR NEW."statusMessage" LIKE '%notified via fallback%'
+                OR NEW."statusMessage" LIKE '%no verified notification method%' THEN
                RAISE EXCEPTION 'forced uocl update failure';
              END IF;
              RETURN NEW;
