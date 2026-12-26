@@ -466,7 +466,7 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         audited
             .iter()
             .any(|event| event.table_name == "StatusPageSubscriber"
-                && event.operation == "Create"
+                && event.operation == "create"
                 && event.record_id == subscriber),
         "{audited:?}"
     );
