@@ -1150,7 +1150,26 @@ impl BackupStorage {
 
     /// Every file whose key starts with `prefix`.
     pub async fn list(&self, prefix: &str) -> Result<Vec<StoredFile>, String> {
+        let (files, _) = self.list_all(prefix, false).await?;
+        Ok(files)
+    }
+
+    /// The key of every folder right in the folder `prefix`, with the `/` it ends with. The
+    /// files in them, millions in a backup of much telemetry, are not listed.
+    pub async fn list_folders(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let (_, folders) = self.list_all(prefix, true).await?;
+        Ok(folders)
+    }
+
+    /// The files whose keys start with `prefix`, or with `by_folder` only those right there, and
+    /// the folders beside them.
+    async fn list_all(
+        &self,
+        prefix: &str,
+        by_folder: bool,
+    ) -> Result<(Vec<StoredFile>, Vec<String>), String> {
         let mut files: Vec<StoredFile> = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
         let mut marker = String::new();
         loop {
             let mut ask =
@@ -1163,28 +1182,30 @@ impl BackupStorage {
                     .query("comp", "list")
                     .query("maxresults", "5000"),
             };
+            if by_folder {
+                ask = ask.query("delimiter", "/");
+            }
             if !marker.is_empty() {
                 ask = ask.query("marker", marker.clone());
             }
             let page = self.ask_text(ask).await?;
-            let (block, key, size) = match &self.service {
-                Service::S3(_) => ("Contents", "Key", "Size"),
-                Service::Azure(_) => ("Blob", "Name", "Content-Length"),
+            let (file, key, size, folder, name) = match &self.service {
+                Service::S3(_) => ("Contents", "Key", "Size", "CommonPrefixes", "Prefix"),
+                Service::Azure(_) => ("Blob", "Name", "Content-Length", "BlobPrefix", "Name"),
             };
-            files.extend(xml_blocks(&page, block).map(|block| StoredFile {
+            files.extend(xml_blocks(&page, file).map(|block| StoredFile {
                 key: xml_text(block, key),
                 size: xml_text(block, size).parse().unwrap_or(0),
             }));
+            folders.extend(xml_blocks(&page, folder).map(|block| xml_text(block, name)));
             let mut next = xml_text(&page, "NextMarker");
             if xml_text(&page, "IsTruncated") == "true" && next.is_empty() {
                 // Without a delimiter S3 names none: the last key is it.
-                next = files
-                    .last()
-                    .map(|file| file.key.clone())
-                    .unwrap_or_default();
+                let last = files.last().map(|file| &file.key).max(folders.last());
+                next = last.cloned().unwrap_or_default();
             }
             if next.is_empty() || next == marker {
-                return Ok(files);
+                return Ok((files, folders));
             }
             marker = next;
         }
@@ -1640,6 +1661,44 @@ mod tests {
             assert_eq!(storage.delete_prefix("f/a&b/").await?, 0);
             assert_eq!(held.keys(), vec!["f/other"]);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn folders_are_listed_without_the_files_in_them() -> TestResult {
+        let held = ObjectStorage::start(2).await?;
+        for key in [
+            "f/a&b/1",
+            "f/a&b/2",
+            "f/a&b/c/3",
+            "f/b/1",
+            "f/b/2",
+            "f/c/1",
+            "f/d",
+            "g/1",
+        ] {
+            held.write(key, "x");
+        }
+        let s3 = s3_at(&held.endpoint)?;
+        for storage in [&s3, &azure_at(&held.endpoint, "sas")?] {
+            // Three folders and a file, two at a time.
+            assert_eq!(
+                storage.list_folders("f/").await?,
+                vec!["f/a&b/", "f/b/", "f/c/"]
+            );
+            assert_eq!(held.take_requests().len(), 2);
+            assert_eq!(storage.list_folders("f/c/").await?, Vec::<String>::new());
+            held.take_requests();
+        }
+        // A storage that does not say where the next page starts: after what it listed last.
+        held.answer(Scripted {
+            to: "GET ?".to_string(),
+            times: 1,
+            status: 200,
+            headers: Vec::new(),
+            body: "<ListBucketResult><Prefix>f/</Prefix><IsTruncated>true</IsTruncated><CommonPrefixes><Prefix>f/b/</Prefix></CommonPrefixes></ListBucketResult>".to_string(),
+        });
+        assert_eq!(s3.list_folders("f/").await?, vec!["f/b/", "f/c/"]);
         Ok(())
     }
 
