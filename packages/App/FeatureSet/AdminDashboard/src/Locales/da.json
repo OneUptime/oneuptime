@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Log ud"
     },
-    "sendEmail": {
-      "title": "Send e-mail",
-      "testCardTitle": "Send test-e-mail",
-      "testCardDescription": "Send en test-meddelelses-e-mail til en enkelt e-mailadresse for at se et eksempel, før du sender til alle brugere.",
-      "allCardTitle": "Send e-mail til alle brugere",
-      "allCardDescription": "Send en meddelelses-e-mail til alle registrerede brugere. Send venligst en test-e-mail først for at verificere indholdet.",
-      "testSubmitButton": "Send test-e-mail",
-      "allSubmitButton": "Send til alle brugere",
-      "testSuccess": "Test-e-mail sendt med succes. Tjek venligst din indbakke.",
-      "allSuccess": "Broadcast-e-mail-job er startet. E-mails vil blive sendt i baggrunden.",
-      "testFailure": "Kunne ikke sende test-e-mail.",
-      "allFailure": "Kunne ikke sende e-mails.",
-      "fillAllFields": "Udfyld venligst alle felter.",
-      "confirmTitle": "Bekræft afsendelse til alle brugere",
-      "confirmDescription": "Er du sikker på, at du vil sende denne meddelelses-e-mail til alle registrerede brugere? Denne handling kan ikke fortrydes.",
-      "confirmButton": "Ja, send til alle brugere"
-    },
     "moreEmail": {
       "title": "Send e-mail",
       "cardTitle": "Send meddelelses-e-mail",

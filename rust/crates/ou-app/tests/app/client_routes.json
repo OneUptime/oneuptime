@@ -12,16 +12,14 @@
       "method": "POST",
       "path": "/api/admin/email/send-test",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/More/Email.tsx",
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/SendEmail/Index.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/More/Email.tsx"
       ]
     },
     {
       "method": "POST",
       "path": "/api/admin/email/send-to-all-users",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/More/Email.tsx",
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/SendEmail/Index.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/More/Email.tsx"
       ]
     },
     {

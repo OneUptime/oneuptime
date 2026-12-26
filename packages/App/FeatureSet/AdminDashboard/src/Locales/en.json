@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Sign Out"
     },
-    "sendEmail": {
-      "title": "Send Email",
-      "testCardTitle": "Send Test Email",
-      "testCardDescription": "Send a test announcement email to a single email address to preview how it looks before sending to all users.",
-      "allCardTitle": "Send Email to All Users",
-      "allCardDescription": "Send an announcement email to all registered users. Please send a test email first to verify the content.",
-      "testSubmitButton": "Send Test Email",
-      "allSubmitButton": "Send to All Users",
-      "testSuccess": "Test email sent successfully. Please check your inbox.",
-      "allSuccess": "Broadcast email job has been started. Emails will be sent in the background.",
-      "testFailure": "Failed to send test email.",
-      "allFailure": "Failed to send emails.",
-      "fillAllFields": "Please fill in all fields.",
-      "confirmTitle": "Confirm Send to All Users",
-      "confirmDescription": "Are you sure you want to send this announcement email to all registered users? This action cannot be undone.",
-      "confirmButton": "Yes, Send to All Users"
-    },
     "moreEmail": {
       "title": "Send Email",
       "cardTitle": "Send Announcement Email",

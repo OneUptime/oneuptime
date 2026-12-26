@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Logg ut"
     },
-    "sendEmail": {
-      "title": "Send e-post",
-      "testCardTitle": "Send test-e-post",
-      "testCardDescription": "Send en test-kunngjørings-e-post til én e-postadresse for å forhåndsvise hvordan den ser ut før du sender til alle brukere.",
-      "allCardTitle": "Send e-post til alle brukere",
-      "allCardDescription": "Send en kunngjørings-e-post til alle registrerte brukere. Send en test-e-post først for å bekrefte innholdet.",
-      "testSubmitButton": "Send test-e-post",
-      "allSubmitButton": "Send til alle brukere",
-      "testSuccess": "Test-e-post sendt vellykket. Sjekk innboksen din.",
-      "allSuccess": "Kringkastings-e-post-jobb er startet. E-poster vil bli sendt i bakgrunnen.",
-      "testFailure": "Kunne ikke sende test-e-post.",
-      "allFailure": "Kunne ikke sende e-poster.",
-      "fillAllFields": "Vennligst fyll ut alle feltene.",
-      "confirmTitle": "Bekreft sending til alle brukere",
-      "confirmDescription": "Er du sikker på at du vil sende denne kunngjørings-e-posten til alle registrerte brukere? Denne handlingen kan ikke angres.",
-      "confirmButton": "Ja, send til alle brukere"
-    },
     "moreEmail": {
       "title": "Send e-post",
       "cardTitle": "Send kunngjørings-e-post",
