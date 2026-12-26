@@ -18,7 +18,7 @@ use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
@@ -55,10 +55,18 @@ pub const TOOL_OUTPUT_MAX_PATTERN_MATCHES: usize = 400;
 pub const PLAN_MAX_STEPS: usize = 40;
 /// Characters a plan's step keeps (`PLAN_MAX_STEP_LENGTH`).
 pub const PLAN_MAX_STEP_LENGTH: usize = 400;
+/// All of a file is in memory while it is read, searched or changed: a larger one is refused
+/// (`MAX_TEXT_FILE_BYTES`).
+const MAX_TEXT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// All the long outputs kept for `read_tool_output` together; the oldest go first
+/// (`TOOL_OUTPUT_STORE_MAX_CHARS`).
+const SAVED_OUTPUTS_MAX_BYTES: usize = 40_000_000;
 /// Lines one search returns here before it stops (the output is then shortened as any).
 const SEARCH_MAX_RESULT_LINES: usize = 5_000;
-/// A file larger than this is not searched.
+/// A file larger than this is searched only when it is named, and else said to be passed over.
 const SEARCH_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// How many of the files passed over a search names.
+const SEARCH_MAX_NAMED_PASSED_OVER: usize = 10;
 const GIT_LOG_DEFAULT_COUNT: i64 = 20;
 const GIT_LOG_MAX_COUNT: i64 = 200;
 /// A commit of `log`: one line, with the author's name and not the e-mail address.
@@ -856,6 +864,52 @@ fn window_of(lines: &[(usize, &str)], is_alone: bool) -> (String, usize) {
     (shown.join("\n"), shown.len())
 }
 
+/// The long outputs of a task that the model was shown a part of, kept so that
+/// `read_tool_output` reads the rest (Node's `ToolOutputStore`).
+#[derive(Debug, Default)]
+pub struct SavedOutputs {
+    /// The oldest first.
+    kept: VecDeque<SavedOutput>,
+    /// How many there were, with those let go.
+    count: usize,
+}
+
+#[derive(Debug)]
+struct SavedOutput {
+    id: String,
+    /// What it is of, as the task's log says it: `run_command npm test`.
+    label: String,
+    text: String,
+}
+
+impl SavedOutputs {
+    /// The id the next output kept will have.
+    pub fn next_id(&self) -> String {
+        format!("out-{}", self.count + 1)
+    }
+
+    /// Keeps `text`, what `label` answered. The oldest are let go while all of them together
+    /// are more than `SAVED_OUTPUTS_MAX_BYTES`, but never this one.
+    pub fn keep(&mut self, label: String, text: String) {
+        let id = self.next_id();
+        self.count += 1;
+        self.kept.push_back(SavedOutput { id, label, text });
+        let mut bytes: usize = self.kept.iter().map(|output| output.text.len()).sum();
+        while bytes > SAVED_OUTPUTS_MAX_BYTES && self.kept.len() > 1 {
+            bytes -= self.kept.pop_front().map_or(0, |oldest| oldest.text.len());
+        }
+    }
+
+    /// What the output `id` is of, while it is kept.
+    pub fn label(&self, id: &str) -> Option<&str> {
+        self.find(id).map(|output| output.label.as_str())
+    }
+
+    fn find(&self, id: &str) -> Option<&SavedOutput> {
+        self.kept.iter().find(|output| output.id == id)
+    }
+}
+
 /// What a tool shows of a file or of a saved output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownText {
@@ -866,18 +920,15 @@ pub struct ShownText {
 }
 
 /// `read_tool_output`: a window of a saved output's lines, by number or by a text they hold.
-pub fn read_tool_output(
-    outputs: &HashMap<String, String>,
-    args: &Value,
-) -> Result<ShownText, CodeAgentError> {
+pub fn read_tool_output(outputs: &SavedOutputs, args: &Value) -> Result<ShownText, CodeAgentError> {
     let id = required_str(args, "output_id")?.trim();
-    let stored = outputs.get(id).ok_or_else(|| {
+    let stored = outputs.find(id).ok_or_else(|| {
         refuse(format!(
-            "No tool output has the id {id}: use the output_id a shortened output gave."
+            "No tool output has the id {id}: use the output_id a shortened output gave. An old one is let go when newer ones need its room: run its tool again."
         ))
         .narrated(format!("read_tool_output {id} failed: no such output"))
     })?;
-    let lines: Vec<(usize, &str)> = (1..).zip(stored.split('\n')).collect();
+    let lines: Vec<(usize, &str)> = (1..).zip(stored.text.split('\n')).collect();
     let total = lines.len();
     if let Some(pattern) = optional_str(args, "pattern") {
         let found = |text: String| ShownText { text, lines: None };
@@ -1294,6 +1345,56 @@ pub fn find_files(
     Ok(out)
 }
 
+/// `bytes` in megabytes: `4 MB`, `12.3 MB`.
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)).replace(".0 MB", " MB")
+}
+
+/// Refuses the file at `full` for `tool` when it is too large to be in memory whole, or is no
+/// regular file: a pipe may never end. That it is missing, or a folder, is said when it is read.
+pub(crate) fn refuse_unreadable(tool: &str, path: &str, full: &Path) -> Result<(), CodeAgentError> {
+    let Ok(meta) = fs::metadata(full) else {
+        return Ok(());
+    };
+    let (why, said) = if meta.is_file() && meta.len() > MAX_TEXT_FILE_BYTES {
+        let why = format!(
+            "is {}, too large to read here ({} at most). Leave it as it is, or look at a part of it with a command, if you can run one.",
+            megabytes(meta.len()),
+            megabytes(MAX_TEXT_FILE_BYTES)
+        );
+        (why, "too large")
+    } else if !meta.is_file() && !meta.is_dir() {
+        ("is not a regular file.".to_string(), "not a regular file")
+    } else {
+        return Ok(());
+    };
+    Err(refuse(format!("{path} {why}")).narrated(format!("{tool} {path} failed: {said}")))
+}
+
+/// Whether the file at `full` begins as a text, with no NUL, as git and grep tell it.
+fn begins_as_text(full: &Path) -> bool {
+    let mut first = Vec::new();
+    fs::File::open(full)
+        .and_then(|file| file.take(8_000).read_to_end(&mut first))
+        .is_ok()
+        && !first.contains(&0)
+}
+
+/// What a search says of the text files it passed over, as they are too large.
+fn describe_passed_over(files: &[String]) -> String {
+    let mut names = files[..files.len().min(SEARCH_MAX_NAMED_PASSED_OVER)].join(", ");
+    if files.len() > SEARCH_MAX_NAMED_PASSED_OVER {
+        names.push_str(&format!(
+            " and {} more",
+            files.len() - SEARCH_MAX_NAMED_PASSED_OVER
+        ));
+    }
+    format!(
+        "[Not searched, being larger than {}: {names}. Name one as path to search it.]",
+        megabytes(SEARCH_MAX_FILE_BYTES)
+    )
+}
+
 /// `search_files`: lines of the text files among the repository's `files` that match a
 /// regular expression (or hold a text), as `path:line:text`, with context lines as
 /// `path-line-text` and `--` between groups; or the paths alone.
@@ -1342,10 +1443,9 @@ pub fn search_files(
         Some(path) => {
             let target = guard.resolve_for_read(path)?;
             if target.absolute_path.is_file() {
-                (
-                    String::new(),
-                    Some([relative_string(&target.relative_path)]),
-                )
+                let file = relative_string(&target.relative_path);
+                refuse_unreadable("search_files", &file, &target.absolute_path)?;
+                (String::new(), Some([file]))
             } else {
                 (folder_prefix(guard, Some(path))?, None)
             }
@@ -1354,6 +1454,7 @@ pub fn search_files(
     };
     let files = named.as_ref().map_or(files, |file| file.as_slice());
     let mut out: Vec<String> = Vec::new();
+    let mut passed_over: Vec<String> = Vec::new();
     let mut stopped = false;
     for file in files {
         let Some(in_folder) = below(&prefix, file) else {
@@ -1365,7 +1466,13 @@ pub fn search_files(
             }
         }
         let full = guard.root().join(file);
-        if fs::metadata(&full).map_or(true, |meta| meta.len() > SEARCH_MAX_FILE_BYTES) {
+        let Ok(size) = fs::metadata(&full).map(|meta| meta.len()) else {
+            continue;
+        };
+        if size > SEARCH_MAX_FILE_BYTES && named.is_none() {
+            if begins_as_text(&full) {
+                passed_over.push(format!("{file} ({})", megabytes(size)));
+            }
             continue;
         }
         let Ok(bytes) = fs::read(&full) else {
@@ -1423,13 +1530,16 @@ pub fn search_files(
         }
     }
     if out.is_empty() {
-        return Ok("No matches.".to_string());
+        out.push("No matches.".to_string());
     }
     if stopped {
         out.push(format!(
             "[The search stopped at {} lines: narrow it with path or glob.]",
             en_us_count(SEARCH_MAX_RESULT_LINES as u64)
         ));
+    }
+    if !passed_over.is_empty() {
+        out.push(describe_passed_over(&passed_over));
     }
     Ok(out.join("\n"))
 }
