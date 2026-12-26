@@ -1,5 +1,6 @@
 //! `PgExecutor` trait, execution request types, and production `SqlxPgExecutor`.
 
+use super::workflow_changes::AwaitedUpdate;
 use super::*;
 use crate::empty_values::falls_back_to_its_default;
 use crate::hooks::create_limit::{decide, CreateLimit};
@@ -186,6 +187,9 @@ pub struct UpdateExecRequest {
     /// What else changes in the same transaction, each with the row of that id. The in-memory
     /// executor has no transaction, and leaves it.
     pub writes: Vec<(Uuid, Arc<dyn WritesWithRecord>)>,
+    /// What workflows wait for of it: what it changes is noted there, and the job that starts
+    /// them is queued in the same transaction.
+    pub(super) awaited: Option<Arc<AwaitedUpdate>>,
     /// Caller props.
     pub props: InteractionProps,
 }
@@ -890,7 +894,10 @@ async fn stored_columns(
         .await
         .map_err(database_error)?;
     match row.as_ref().map(row_json).transpose()? {
-        Some(Value::Object(row)) => Ok(Some(row)),
+        Some(Value::Object(mut row)) => {
+            decode_bytea_row(table, &mut row);
+            Ok(Some(row))
+        }
         _ => Ok(None),
     }
 }
@@ -948,6 +955,28 @@ async fn write_with_record(
         .map_err(database_error)?
 }
 
+/// Queues `job` in the transaction `tx`.
+async fn queue_in(tx: &mut TimedTransaction, job: JobWithRecord) -> Result<(), DbError> {
+    tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
+        .await
+        .map_err(database_error)
+}
+
+/// Notes in `awaited` what its row, which held `before`, was changed to on `tx`, and queues the
+/// job that starts the workflows waiting for that.
+pub(super) async fn queue_awaited(
+    tx: &mut TimedTransaction,
+    table: &'static PgTableDescriptor,
+    awaited: &AwaitedUpdate,
+    before: &PgRow,
+) -> Result<(), DbError> {
+    let after = stored_columns(tx, table, awaited.id, &awaited.columns(), false).await?;
+    match after.and_then(|after| awaited.note(before, &after)) {
+        Some(change) => queue_in(tx, change.job()).await,
+        None => Ok(()),
+    }
+}
+
 /// How one list of the rows an update writes changes.
 struct ListWrite<'a> {
     join_table: &'a str,
@@ -968,6 +997,14 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
     for (id, writes) in &req.writes {
         rows_before.push(stored_columns(tx, req.table, *id, writes.columns(), true).await?);
     }
+    let awaited = match &req.awaited {
+        Some(awaited) => {
+            let columns = awaited.columns();
+            let before = stored_columns(tx, req.table, awaited.id, &columns, true).await?;
+            before.map(|before| (awaited, before))
+        }
+        None => None,
+    };
     let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
     let params_owned = req.compiled.params.clone();
     let written = tx
@@ -1060,16 +1097,18 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
         .await
         .map_err(join_table_refusal(join_table))?;
     }
-    if !ids.is_empty() {
-        for ((id, writes), before) in req.writes.iter().zip(rows_before) {
-            write_with_record(tx, req.table, *id, writes, before).await?;
-        }
+    if ids.is_empty() {
+        return Ok(0);
     }
-    // Its job goes with them.
-    if let Some(job) = req.job.clone().filter(|_| !ids.is_empty()) {
-        tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
-            .await
-            .map_err(database_error)?;
+    for ((id, writes), before) in req.writes.iter().zip(rows_before) {
+        write_with_record(tx, req.table, *id, writes, before).await?;
+    }
+    // Its jobs go with them.
+    if let Some((awaited, before)) = awaited {
+        queue_awaited(tx, req.table, awaited, &before).await?;
+    }
+    if let Some(job) = req.job.clone() {
+        queue_in(tx, job).await?;
     }
     Ok(ids.len() as u64)
 }
@@ -1228,7 +1267,8 @@ impl PgExecutor for SqlxPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes_no_list =
             req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
-        if changes_no_list && req.writes.is_empty() && req.job.is_none() {
+        let goes_alone = req.writes.is_empty() && req.job.is_none() && req.awaited.is_none();
+        if changes_no_list && goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let res = self
