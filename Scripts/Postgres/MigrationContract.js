@@ -1,9 +1,7 @@
 // What a Postgres schema migration does to the release before it: whether its
 // up() drops, renames or retypes something that release still reads and
 // writes, and the contract marker that says since which release nothing does
-// (#12888). The check of new migrations (Tests/Ops/SchemaMigrationContracts),
-// npm run generate-postgres-migration, the schema drift check and npm run
-// rollback read migrations through it.
+// (#12888). npm run rollback reads migrations through it.
 
 /*
  * WHY
