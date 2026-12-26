@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}} کمکی نکرد",
   "{{count}} did not run": "{{count}} اجرا نشد",
   "{{count}} did not run_one": "{{count}} اجرا نشد",
+  "{{count}} did not start": "روشن‌نشده: {{count}}",
+  "{{count}} did not start_one": "{{count}} روشن نشد",
   "{{count}} different request": "{{count}} درخواست متفاوت",
   "{{count}} different requests": "{{count}} درخواست متفاوت",
   "{{count}} different requests_one": "{{count}} درخواست متفاوت",

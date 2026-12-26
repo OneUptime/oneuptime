@@ -1590,7 +1590,7 @@ async fn a_persons_failed_start_of_a_schedules_stop_is_emailed_to_the_owners() -
     assert!(sent[0].html.contains("Office hours"));
     assert!(sent[0]
         .html
-        .contains("OneUptime tries again when the schedule's working hours next begin."));
+        .contains("It is not in your cloud any more, so OneUptime does not try again."));
     let deliveries: Vec<(String, Uuid, bool)> = sqlx::query_as(
         r#"SELECT "status", "userId", "isProjectOwner" FROM "OwnerNotificationDelivery"
            WHERE "kind" = 'CloudSavingsStartFailed' AND "eventId" = $1"#,
@@ -1600,7 +1600,7 @@ async fn a_persons_failed_start_of_a_schedules_stop_is_emailed_to_the_owners() -
     .await?;
     assert_eq!(deliveries, vec![("Sent".to_string(), w.member.id, false)]);
 
-    // Pressed again the same day: it fails again, and the owners are not told twice.
+    // Pressed again: it fails again, and the owners are not told twice.
     let (status, _) = w
         .post(
             &w.member,

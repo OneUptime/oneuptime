@@ -86,6 +86,10 @@ struct FakeCloud {
     ec2_types: Mutex<HashMap<String, String>>,
     /// The instance type EC2 will not make: refused as InvalidParameterValue.
     refused_type: Mutex<Option<String>>,
+    /// Why EC2 starts no instance now: the error's status, code and message.
+    start_refused: Mutex<Option<(StatusCode, &'static str, &'static str)>>,
+    /// Whether Azure and Google Cloud have no room: they take a start, and the machine stays off.
+    no_room: Mutex<bool>,
     volumes: Mutex<HashMap<String, Volume>>,
     /// A snapshot's state: "pending", "completed".
     snapshots: Mutex<HashMap<String, String>>,
@@ -266,6 +270,9 @@ fn ec2(fake: &FakeCloud, action: &str, fields: &HashMap<String, String>) -> Resp
                     xml(StatusCode::OK, "<StopInstancesResponse/>".to_string())
                 }
                 _ => {
+                    if let Some((status, code, message)) = *fake.start_refused.lock() {
+                        return aws_error(status, code, message);
+                    }
                     ec2.insert(id, "running".to_string());
                     xml(StatusCode::OK, "<StartInstancesResponse/>".to_string())
                 }
@@ -535,12 +542,18 @@ fn azure(fake: &FakeCloud, method: &Method, arm: &str, body: &Value) -> Response
                 .get(&vm)
                 .cloned()
                 .unwrap_or_else(|| "Standard_B2s".to_string());
+            let provisioning = if *fake.no_room.lock() {
+                json!({"code": "ProvisioningState/failed/AllocationFailed",
+                       "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."})
+            } else {
+                json!({"code": "ProvisioningState/succeeded"})
+            };
             json_response(
                 StatusCode::OK,
                 json!({"properties": {
                     "hardwareProfile": {"vmSize": size},
                     "instanceView": {"statuses": [
-                        {"code": "ProvisioningState/succeeded"},
+                        provisioning,
                         {"code": format!("PowerState/{state}")}
                     ]}
                 }}),
@@ -551,7 +564,9 @@ fn azure(fake: &FakeCloud, method: &Method, arm: &str, body: &Value) -> Response
             StatusCode::ACCEPTED.into_response()
         }
         Some("start") => {
-            azure.insert(vm, "running".to_string());
+            if !*fake.no_room.lock() {
+                azure.insert(vm, "running".to_string());
+            }
             StatusCode::ACCEPTED.into_response()
         }
         Some(_) => StatusCode::BAD_REQUEST.into_response(),
@@ -690,7 +705,9 @@ fn gcp(fake: &FakeCloud, method: &Method, path: &str, body: &Value) -> Response 
             operation()
         }
         Some("start") => {
-            gcp.insert(instance, "RUNNING".to_string());
+            if !*fake.no_room.lock() {
+                gcp.insert(instance, "RUNNING".to_string());
+            }
             operation()
         }
         Some(_) => StatusCode::BAD_REQUEST.into_response(),
@@ -712,8 +729,9 @@ async fn start_fake_cloud() -> Result<(Arc<FakeCloud>, String), AnyError> {
 // Mail that is kept, not sent
 // ---------------------------------------------------------------------------------------
 
+/// The emails sent, and whether the mail server takes none now.
 #[derive(Debug, Default)]
-pub(super) struct Outbox(pub(super) Mutex<Vec<EmailMessage>>);
+pub(super) struct Outbox(pub(super) Mutex<Vec<EmailMessage>>, Mutex<bool>);
 
 #[derive(Debug)]
 struct Keeping(Arc<Outbox>);
@@ -725,6 +743,11 @@ impl MailTransport for Keeping {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if *self.0 .1.lock() {
+            return Err(EmailError::Validation(
+                "The mail server takes no mail now.".to_string(),
+            ));
+        }
         self.0 .0.lock().push(message.clone());
         Ok(None)
     }
@@ -1759,12 +1782,438 @@ async fn a_stop_that_cannot_be_started_again_is_told_to_its_owners() -> TestResu
     .await?;
     assert_eq!(deliveries, vec![("Sent".to_string(), w.owner_id, false)]);
 
-    // Five minutes later it is tried again, and fails again: told once that day.
-    w.engine
-        .run_all_schedules(at("2026-12-17T08:05:00Z"), None)
-        .await?;
-    assert_eq!(w.feed_types(resource).await?.len(), 2);
+    // Five minutes later, and the next day, it is tried again, and fails in the same way: said
+    // once.
+    for later in ["2026-12-17T08:05:00Z", "2026-12-18T08:00:00Z"] {
+        w.engine.run_all_schedules(at(later), None).await?;
+    }
+    assert_eq!(w.change_row(stop).await?["undoProgress"]["failedStarts"], 3);
+    assert_eq!(w.feed_types(resource).await?.len(), 1);
     assert_eq!(w.outbox.0.lock().len(), 1);
+    Ok(())
+}
+
+/// An instance of `owner@example.com` that a schedule stopped the evening before: the schedule
+/// runs again from 08:00 on Thursday.
+struct StoppedInstance {
+    schedule: Uuid,
+    resource: Uuid,
+    stop: Uuid,
+}
+
+const STOPPED: &str = "i-0eeeeeeeeeeeeeee1";
+const NO_CAPACITY: (StatusCode, &str, &str) = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "InsufficientInstanceCapacity",
+    "We currently do not have sufficient t3.micro capacity in the Availability Zone you requested.",
+);
+
+impl World {
+    async fn stopped_instance(
+        &self,
+        connection: Uuid,
+        account: Uuid,
+    ) -> Result<StoppedInstance, AnyError> {
+        let resource = self
+            .resource(
+                "dev-web",
+                "aws",
+                "AWS::EC2::Instance",
+                AWS_ACCOUNT,
+                "us-east-1",
+                STOPPED,
+                json!({"Schedule": "office-hours", "env": "dev"}),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceOwnerUser" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "cloudResourceId")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project_id)
+        .bind(self.owner_id)
+        .bind(resource)
+        .execute(&self.pool)
+        .await?;
+        self.fake
+            .ec2
+            .lock()
+            .insert(STOPPED.to_string(), "stopped".to_string());
+        let schedule = self
+            .schedule(true, Some(json!({"runningNow": false})))
+            .await?;
+        let stop = self
+            .standing_stop(
+                Some(schedule),
+                account,
+                connection,
+                resource,
+                "aws",
+                STOPPED,
+                json!({"provider": "aws", "type": "Instance", "id": STOPPED,
+                       "location": "us-east-1", "account": AWS_ACCOUNT}),
+                "2026-12-16T19:00:00Z",
+            )
+            .await?;
+        Ok(StoppedInstance {
+            schedule,
+            resource,
+            stop,
+        })
+    }
+
+    /// Runs the schedules at each of these times on Thursday, 17 December 2026.
+    async fn run_on_thursday(&self, times: &[&str]) -> TestResult {
+        for time in times {
+            self.engine
+                .run_all_schedules(at(&format!("2026-12-17T{time}:00Z")), None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The emails sent: to whom, and their subject.
+    fn emails(&self) -> Vec<(String, String)> {
+        let sent = self.outbox.0.lock();
+        sent.iter()
+            .map(|email| (email.to.clone(), email.subject.clone()))
+            .collect()
+    }
+
+    /// The starts asked of EC2, those sent again after a failure included.
+    fn starts_asked(&self) -> usize {
+        self.fake.aws_asked("StartInstances").len()
+    }
+
+    /// The emails kept about a stop: their status and how often they were tried.
+    async fn deliveries(&self, stop: Uuid) -> Result<Vec<(String, i32)>, AnyError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "attempts" FROM "OwnerNotificationDelivery"
+               WHERE "eventId" = $1 ORDER BY "createdAt", "kind""#,
+        )
+        .bind(stop)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// A start that fails is tried again every five minutes while working hours run, and what was
+/// started once is left as people leave it (#18823).
+#[tokio::test]
+async fn a_start_that_fails_is_tried_again_while_working_hours_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let stopped = w.stopped_instance(connection, account).await?;
+    *w.fake.start_refused.lock() = Some(NO_CAPACITY);
+
+    for (time, failed) in [("08:00", 1), ("08:05", 2)] {
+        w.run_on_thursday(&[time]).await?;
+        let (status, failure) = w.action_state(stopped.stop).await?;
+        assert_eq!(status, "Applied");
+        let failure = failure.unwrap_or_default();
+        assert!(
+            failure.contains("sufficient t3.micro capacity"),
+            "{failure}"
+        );
+        assert_eq!(
+            w.change_row(stopped.stop).await?["undoProgress"]["failedStarts"],
+            failed
+        );
+        let summary = w.summary_of(stopped.schedule).await?;
+        assert_eq!(summary["runningNow"], json!(true));
+        assert_eq!(summary["started"], json!(0));
+        assert_eq!(summary["failed"], json!(1));
+    }
+
+    *w.fake.start_refused.lock() = None;
+    w.run_on_thursday(&["08:10"]).await?;
+    assert_eq!(
+        w.action_state(stopped.stop).await?,
+        ("Ended".to_string(), None)
+    );
+    let state = || w.fake.ec2.lock().get(STOPPED).cloned();
+    assert_eq!(state().as_deref(), Some("running"));
+    let summary = w.summary_of(stopped.schedule).await?;
+    assert_eq!(summary["started"], json!(1));
+    assert_eq!(summary["failed"], json!(0));
+    // Two tries are no news for its owners, and its timeline says once that it failed.
+    assert!(w.emails().is_empty());
+    assert_eq!(
+        w.feed_types(stopped.resource).await?,
+        vec!["SavingsActionFailed"]
+    );
+
+    // Somebody stops it by hand: it stays stopped.
+    let asked = w.starts_asked();
+    w.fake
+        .ec2
+        .lock()
+        .insert(STOPPED.to_string(), "stopped".to_string());
+    w.run_on_thursday(&["08:15", "12:00"]).await?;
+    assert_eq!(state().as_deref(), Some("stopped"));
+    assert_eq!(w.starts_asked(), asked);
+    assert_eq!(w.summary_of(stopped.schedule).await?["started"], json!(0));
+    Ok(())
+}
+
+/// The owners hear once that a machine does not start, after some tries, and once that it runs
+/// again (#18823).
+#[tokio::test]
+async fn owners_hear_that_a_machine_does_not_start_and_that_it_runs_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let stopped = w.stopped_instance(connection, account).await?;
+    *w.fake.start_refused.lock() = Some(NO_CAPACITY);
+    let failed = (
+        "owner@example.com".to_string(),
+        "dev-web was not started again".to_string(),
+    );
+    let runs = (
+        "owner@example.com".to_string(),
+        "dev-web runs again".to_string(),
+    );
+
+    w.run_on_thursday(&["08:00", "08:05"]).await?;
+    assert!(w.emails().is_empty());
+    w.run_on_thursday(&["08:10"]).await?;
+    assert_eq!(w.emails(), std::slice::from_ref(&failed));
+    let html = w.outbox.0.lock()[0].html.clone();
+    for part in [
+        "Office hours",
+        "sufficient t3.micro capacity",
+        "OneUptime tries again every five minutes while the schedule's working hours run.",
+        "You hear from OneUptime when it runs again.",
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+
+    // It fails for the rest of the day, and on the next morning: nobody hears it twice.
+    w.run_on_thursday(&["08:15", "18:55"]).await?;
+    w.engine
+        .run_all_schedules(at("2026-12-18T08:00:00Z"), None)
+        .await?;
+    assert_eq!(w.emails(), std::slice::from_ref(&failed));
+
+    *w.fake.start_refused.lock() = None;
+    for time in ["2026-12-18T08:05:00Z", "2026-12-18T08:10:00Z"] {
+        w.engine.run_all_schedules(at(time), None).await?;
+        assert_eq!(w.action_state(stopped.stop).await?.0, "Ended");
+        assert_eq!(w.emails(), [failed.clone(), runs.clone()]);
+    }
+    Ok(())
+}
+
+/// The owners hear at once of a start that only a person can repair, and what kept them from
+/// hearing it is tried again: owners that could not be read, and an email that could not be sent
+/// (#18823).
+#[tokio::test]
+async fn an_email_about_a_start_that_failed_is_tried_until_it_is_sent() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let stopped = w.stopped_instance(connection, account).await?;
+    *w.fake.start_refused.lock() = Some((
+        StatusCode::FORBIDDEN,
+        "UnauthorizedOperation",
+        "You are not authorized to perform this operation.",
+    ));
+
+    // Who owns it cannot be read.
+    sqlx::query(r#"ALTER TABLE "CloudResourceOwnerUser" RENAME TO "Away""#)
+        .execute(&w.pool)
+        .await?;
+    w.run_on_thursday(&["08:00"]).await?;
+    sqlx::query(r#"ALTER TABLE "Away" RENAME TO "CloudResourceOwnerUser""#)
+        .execute(&w.pool)
+        .await?;
+    assert!(w.deliveries(stopped.stop).await?.is_empty());
+
+    // The mail server takes no mail.
+    *w.outbox.1.lock() = true;
+    w.run_on_thursday(&["08:05", "08:10"]).await?;
+    assert_eq!(
+        w.deliveries(stopped.stop).await?,
+        [("Failed".to_string(), 2)]
+    );
+    assert!(w.emails().is_empty());
+
+    // It takes mail again: sent at the next attempt, ten minutes after the last one.
+    *w.outbox.1.lock() = false;
+    w.run_on_thursday(&["08:15"]).await?;
+    assert!(w.emails().is_empty());
+    w.run_on_thursday(&["08:20", "08:25"]).await?;
+    assert_eq!(w.deliveries(stopped.stop).await?, [("Sent".to_string(), 3)]);
+    assert_eq!(w.emails().len(), 1);
+
+    // So is the email that it runs again.
+    *w.outbox.1.lock() = true;
+    *w.fake.start_refused.lock() = None;
+    w.run_on_thursday(&["08:30"]).await?;
+    assert_eq!(w.emails().len(), 1);
+    *w.outbox.1.lock() = false;
+    w.run_on_thursday(&["08:35", "08:40"]).await?;
+    let emails = w.emails();
+    assert_eq!(emails.len(), 2);
+    assert_eq!(emails[1].1, "dev-web runs again");
+    Ok(())
+}
+
+/// A machine that is not in its cloud any more is not tried again once its owners know, and they
+/// do not hear that it runs (#18823).
+#[tokio::test]
+async fn a_machine_that_is_gone_is_told_of_and_not_tried_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let stopped = w.stopped_instance(connection, account).await?;
+    w.fake.ec2.lock().clear();
+
+    *w.outbox.1.lock() = true;
+    w.run_on_thursday(&["08:00"]).await?;
+    assert_eq!(w.action_state(stopped.stop).await?.0, "Applied");
+    *w.outbox.1.lock() = false;
+    w.run_on_thursday(&["08:05"]).await?;
+    let (status, failure) = w.action_state(stopped.stop).await?;
+    assert_eq!(status, "Ended");
+    assert_eq!(
+        failure,
+        Some(format!(
+            "Undo failed: Instance {STOPPED} was not found: it may have been terminated."
+        ))
+    );
+    assert!(w.outbox.0.lock()[0]
+        .html
+        .contains("It is not in your cloud any more, so OneUptime does not try again."));
+
+    let asked = w.fake.seen().len();
+    w.run_on_thursday(&["08:10", "08:15"]).await?;
+    assert_eq!(w.fake.seen().len(), asked);
+    assert_eq!(w.emails().len(), 1);
+    assert_eq!(w.summary_of(stopped.schedule).await?["failed"], json!(0));
+    Ok(())
+}
+
+/// Azure and Google Cloud take a start first and look for room for the machine after that: a
+/// start is done once the machine runs, and one that found no room is made again (#18823).
+#[tokio::test]
+async fn a_start_that_finds_no_room_is_made_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let schedule = w.schedule(true, Some(json!({"runningNow": false}))).await?;
+    let azure = w
+        .connection(
+            "azure",
+            json!({
+                "tenantId": "contoso.onmicrosoft.com",
+                "clientId": "11111111-2222-3333-4444-555555555555",
+                "savingsActions": "clean-up",
+            }),
+            json!({"clientSecret": "app-secret"}),
+        )
+        .await?;
+    let gcp = w
+        .connection(
+            "gcp",
+            json!({"projectIds": GCP_PROJECT, "savingsActions": "clean-up"}),
+            json!({"serviceAccountJson": service_account_json()?}),
+        )
+        .await?;
+    let arm = format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/dev-rg/providers/Microsoft.Compute/virtualMachines/web-01");
+    let path = format!("projects/{GCP_PROJECT}/zones/us-central1-a/instances/batch-1");
+    let mut stops = Vec::new();
+    for (provider, account_id, connection, name, resource_type, resource_id, target) in [
+        (
+            "azure",
+            SUBSCRIPTION,
+            azure,
+            "web-01",
+            "Microsoft.Compute/virtualMachines",
+            arm.clone(),
+            json!({"provider": "azure", "type": "Instance", "id": "web-01", "location": "",
+                   "account": SUBSCRIPTION, "resourceGroup": "dev-rg", "armId": arm}),
+        ),
+        (
+            "gcp",
+            GCP_PROJECT,
+            gcp,
+            "batch-1",
+            "gce_instance",
+            format!("//compute.googleapis.com/{path}"),
+            json!({"provider": "gcp", "type": "Instance", "id": "batch-1",
+                   "location": "us-central1-a", "account": GCP_PROJECT, "gcpScope": "zone"}),
+        ),
+    ] {
+        let account = w
+            .account(provider, account_id, "NonProduction", Some(connection))
+            .await?;
+        let resource = w
+            .resource(
+                name,
+                provider,
+                resource_type,
+                account_id,
+                "",
+                &resource_id,
+                json!({"Schedule": "office-hours"}),
+            )
+            .await?;
+        stops.push(
+            w.standing_stop(
+                Some(schedule),
+                account,
+                connection,
+                resource,
+                provider,
+                &resource_id,
+                target,
+                "2026-12-16T19:00:00Z",
+            )
+            .await?,
+        );
+    }
+    let vm = arm.to_lowercase();
+    w.fake
+        .azure
+        .lock()
+        .insert(vm.clone(), "deallocated".to_string());
+    w.fake
+        .gcp
+        .lock()
+        .insert(path.clone(), "TERMINATED".to_string());
+
+    *w.fake.no_room.lock() = true;
+    w.run_on_thursday(&["08:00"]).await?;
+    for stop in &stops {
+        assert_eq!(w.action_state(*stop).await?.0, "Undoing");
+    }
+    w.engine.run_due(at("2026-12-17T08:01:00Z"), None).await?;
+    for (stop, reason) in stops.iter().zip([
+        "We do not have sufficient capacity for the requested VM size in this region.",
+        "its zone may have no room for it just now.",
+    ]) {
+        let (status, failure) = w.action_state(*stop).await?;
+        assert_eq!(status, "Applied");
+        let failure = failure.unwrap_or_default();
+        assert!(failure.contains("but it does not run"), "{failure}");
+        assert!(failure.contains(reason), "{failure}");
+    }
+
+    // There is room five minutes later.
+    *w.fake.no_room.lock() = false;
+    w.run_on_thursday(&["08:05"]).await?;
+    for stop in &stops {
+        assert_eq!(w.action_state(*stop).await?, ("Ended".to_string(), None));
+    }
+    let running = (
+        w.fake.azure.lock().get(&vm).cloned(),
+        w.fake.gcp.lock().get(&path).cloned(),
+    );
+    assert_eq!(
+        running,
+        (Some("running".to_string()), Some("RUNNING".to_string()))
+    );
+    let summary = w.summary_of(schedule).await?;
+    assert_eq!(summary["started"], json!(2));
+    assert_eq!(summary["failed"], json!(0));
     Ok(())
 }
 

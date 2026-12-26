@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}} 個無效",
   "{{count}} did not run": "{{count}} 個未執行",
   "{{count}} did not run_one": "{{count}} did not run",
+  "{{count}} did not start": "未能啟動：{{count}} 個",
+  "{{count}} did not start_one": "未能啟動：{{count}} 個",
   "{{count}} different request": "{{count}} 個不同的請求",
   "{{count}} different requests": "{{count}} 個不同的請求",
   "{{count}} different requests_one": "{{count}} 個不同的請求",

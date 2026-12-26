@@ -25,6 +25,7 @@ use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{
     DELETE_SNAPSHOT, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE,
 };
+use super::starts::{was_started, with_started};
 use super::target::{AZURE, TYPE_ADDRESS, TYPE_INSTANCE, TYPE_SNAPSHOT, TYPE_VOLUME};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::Method;
@@ -513,6 +514,8 @@ struct AzureVm {
     /// Its power state, as its instance view's `PowerState/...` code says: "running",
     /// "deallocated", ...
     power_state: String,
+    /// Why Azure's last change of it failed, in Azure's words; empty when it did not fail.
+    failure: String,
     /// `Standard_D2s_v5`, ...
     vm_size: String,
 }
@@ -526,20 +529,33 @@ async fn read_vm(clouds: &Clouds, call: &AzureCall) -> Result<Option<AzureVm>, C
     );
     let vm = match request(clouds, call, Method::GET, &url, None, "VM request").await {
         Ok(vm) => vm,
-        Err(error) if error.status == Some(404) => return Ok(None),
+        // A subscription that Azure does not find says nothing of the VM.
+        Err(error) if error.status == Some(404) && !error.body.contains("SubscriptionNotFound") => {
+            return Ok(None)
+        }
         Err(error) => return Err(explain(error, &call.what, VM_READ)),
     };
-    let power_state = vm
+    let statuses = vm
         .pointer("/properties/instanceView/statuses")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let code_of = |status: &Value| text_at(status.get("code")).to_lowercase();
+    let power_state = statuses
         .iter()
-        .map(|status| text_at(status.get("code")).to_lowercase())
-        .find_map(|code| code.strip_prefix("powerstate/").map(str::to_string))
+        .find_map(|status| {
+            let code = code_of(status);
+            code.strip_prefix("powerstate/").map(str::to_string)
+        })
+        .unwrap_or_default();
+    let failure = statuses
+        .iter()
+        .find(|status| code_of(status).starts_with("provisioningstate/failed"))
+        .map(|status| text_at(status.get("message")))
         .unwrap_or_default();
     Ok(Some(AzureVm {
         power_state,
+        failure,
         vm_size: text_at(vm.pointer("/properties/hardwareProfile/vmSize")),
     }))
 }
@@ -575,7 +591,7 @@ async fn vm_action(clouds: &Clouds, call: &AzureCall, deallocate: bool) -> Resul
 }
 
 fn vm_gone(call: &AzureCall) -> CloudError {
-    CloudError::settings(format!(
+    CloudError::gone(format!(
         "{} was not found: it may have been deleted.",
         capitalized(&call.what)
     ))
@@ -628,6 +644,8 @@ async fn stop_vm(
     ))
 }
 
+/// A start, done once the VM runs: Azure takes the start first and looks for room for the VM
+/// after that.
 async fn start_vm(
     clouds: &Clouds,
     call: &AzureCall,
@@ -636,30 +654,53 @@ async fn start_vm(
     let Some(vm) = read_vm(clouds, call).await? else {
         return Err(vm_gone(call));
     };
-    let state = vm.power_state;
-    if state == "running" || state == "starting" {
-        return Ok(StepOutcome::done(
+    let was_started = was_started(run.progress);
+    let started = || format!("Started {} again.", call.what);
+    match vm.power_state.as_str() {
+        "running" => Ok(StepOutcome::done(
             run.progress,
-            false,
-            format!(
-                "{} was already running; nothing changed.",
-                capitalized(&call.what)
-            ),
-        ));
-    }
-    // A deallocate still under way: Azure refuses a start until it is done.
-    if state == "deallocating" || state == "stopping" {
-        return Ok(StepOutcome::waiting(
+            was_started,
+            if was_started {
+                started()
+            } else {
+                format!(
+                    "{} was already running; nothing changed.",
+                    capitalized(&call.what)
+                )
+            },
+        )),
+        "starting" => Ok(StepOutcome::waiting(
+            run.progress,
+            format!("Waiting for {} to start.", call.what),
+        )),
+        _ if was_started => Err(CloudError::not_now(format!(
+            "Azure took the start of {}, but it does not run: {}",
+            call.what,
+            if vm.failure.is_empty() {
+                "it may have no room for it just now."
+            } else {
+                vm.failure.as_str()
+            }
+        ))),
+        // A deallocate still under way: Azure refuses a start until it is done.
+        "deallocating" | "stopping" => Ok(StepOutcome::waiting(
             run.progress,
             format!("Waiting for {} to deallocate.", call.what),
-        ));
+        )),
+        _ => {
+            vm_action(clouds, call, false).await?;
+            let progress = with_started(run.progress);
+            let runs = matches!(
+                read_vm(clouds, call).await,
+                Ok(Some(vm)) if vm.power_state == "running"
+            );
+            Ok(if runs {
+                StepOutcome::done(&progress, true, started())
+            } else {
+                StepOutcome::waiting(&progress, format!("Waiting for {} to start.", call.what))
+            })
+        }
     }
-    vm_action(clouds, call, false).await?;
-    Ok(StepOutcome::done(
-        run.progress,
-        true,
-        format!("Started {} again.", call.what),
-    ))
 }
 
 /// A resize: the one setting, PATCHed. Azure restarts the VM to make it - or answers that
@@ -1691,6 +1732,11 @@ mod tests {
             r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/deallocated"}]}}}"#,
         );
         mock.push(StatusCode::ACCEPTED, vec![], "");
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/running"}]}}}"#,
+        );
         let started = undo(&clouds, &settings, &run_stop)
             .await
             .map_err(|e| e.message)?;
@@ -1845,6 +1891,46 @@ mod tests {
             .await
             .map_err(|e| e.message)?;
         assert!(!wait_dealloc.done);
+        // A start under way, one that ran, and one that Azure found no room for.
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/deallocated"}]}}}"#,
+        );
+        mock.push(StatusCode::ACCEPTED, vec![], "");
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/starting"}]}}}"#,
+        );
+        let starting = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!starting.done);
+        let run_started = Run {
+            progress: &starting.progress,
+            ..run_stop
+        };
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/running"}]}}}"#,
+        );
+        let runs = undo(&clouds, &settings, &run_started)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(runs.done && runs.changed);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"ProvisioningState/failed/AllocationFailed","message":"Allocation failed."},{"code":"PowerState/deallocated"}]}}}"#,
+        );
+        let no_room = undo(&clouds, &settings, &run_started).await;
+        assert!(matches!(
+            no_room,
+            Err(CloudError { kind: FailureKind::Unavailable, ref message, .. })
+                if message.ends_with("but it does not run: Allocation failed.")
+        ));
         // ResizeInstance: already size + 400 bad size + 409 ScopeLocked
         let run_res = Run {
             action_id: "az-res-2",

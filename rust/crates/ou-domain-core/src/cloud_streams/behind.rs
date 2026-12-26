@@ -208,7 +208,7 @@ pub(super) async fn tell_owners(
             subject,
             body,
         };
-        told += email_owners(pool, mail, &email, &owners, now).await?;
+        told += email_owners(pool, mail, &email, &owners, now).await?.sent;
     }
     Ok(told)
 }

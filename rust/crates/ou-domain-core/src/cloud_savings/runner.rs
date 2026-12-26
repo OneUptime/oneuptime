@@ -13,6 +13,7 @@ use super::clouds::{Clouds, Run};
 use super::environment::{self, HoldReason, Readings};
 use super::feed::{self, FeedEvent};
 use super::notify;
+use super::starts::{self, KEPT_TRIES_SQL};
 use super::target::Target;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_notifications::email_service::MailService;
@@ -211,6 +212,25 @@ impl ActionRow {
     }
 }
 
+/// The status a change goes back to when its undo fails.
+fn status_before_undo(action: &ActionRow) -> &'static str {
+    let from = object_of(action.undo_progress.as_ref());
+    if from.get("from").and_then(Value::as_str) == Some(STATUS_APPLIED_WITHOUT_ASKING) {
+        STATUS_APPLIED_WITHOUT_ASKING
+    } else {
+        STATUS_APPLIED
+    }
+}
+
+/// The hours a schedule's stop has stood until `now`.
+fn saved_hours(action: &ActionRow, now: DateTime<Utc>) -> f64 {
+    let hours = action
+        .applied_at
+        .map(|at| ((now - at).num_milliseconds().max(0) as f64) / 3_600_000.0)
+        .unwrap_or(0.0);
+    (hours * 100.0).round() / 100.0
+}
+
 fn object_of(value: Option<&Value>) -> Map<String, Value> {
     value
         .and_then(Value::as_object)
@@ -396,17 +416,16 @@ impl Engine {
         let outcome = match self.step(&action, is_undo, &progress).await {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.record_failure(&action, is_undo, &error.message, now)
-                    .await?;
+                self.record_failure(&action, is_undo, &error, now).await?;
                 return Ok(Some(action));
             }
         };
         if !outcome.done && outcome.waits() > MAX_WAITS {
-            let message = format!(
+            let error = CloudError::settings(format!(
                 "{} It did not finish within an hour, so OneUptime stopped waiting; check it in your cloud's console.",
                 outcome.summary
-            );
-            self.record_failure(&action, is_undo, &message, now).await?;
+            ));
+            self.record_failure(&action, is_undo, &error, now).await?;
             return Ok(Some(action));
         }
         if !outcome.done {
@@ -490,7 +509,7 @@ impl Engine {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
-            CloudError::settings(format!(
+            CloudError::not_now(format!(
                 "The account's cloud connection could not be read: {e}"
             ))
         })?;
@@ -695,11 +714,6 @@ impl Engine {
         let summary = clamp_text(&outcome.summary, LONG_TEXT);
         let schedule_start = action.origin == ORIGIN_SCHEDULE && action.undone_by_user_id.is_none();
         if schedule_start {
-            let hours = action
-                .applied_at
-                .map(|at| ((now - at).num_milliseconds().max(0) as f64) / 3_600_000.0)
-                .unwrap_or(0.0);
-            let saved_hours = (hours * 100.0).round() / 100.0;
             sqlx::query(
                 r#"UPDATE "CloudSavingsAction"
                    SET "status" = 'Ended', "endedAt" = $2, "savedHours" = $3,
@@ -710,7 +724,7 @@ impl Engine {
             )
             .bind(action.id)
             .bind(now)
-            .bind(saved_hours)
+            .bind(saved_hours(action, now))
             .bind(Value::Object(outcome.progress.clone()))
             .bind(&summary)
             .execute(&self.pool)
@@ -749,28 +763,21 @@ impl Engine {
         &self,
         action: &ActionRow,
         is_undo: bool,
-        message: &str,
+        error: &CloudError,
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
-        let reason = message;
         let message = clamp_text(
             &if is_undo {
-                format!("Undo failed: {reason}")
+                format!("Undo failed: {}", error.message)
             } else {
-                reason.to_string()
+                error.message.clone()
             },
             LONG_TEXT,
         );
+        if is_undo && action.origin == ORIGIN_SCHEDULE {
+            return self.record_failed_start(action, error, &message, now).await;
+        }
         if is_undo {
-            let from = object_of(action.undo_progress.as_ref())
-                .get("from")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let back_to = if from.as_deref() == Some(STATUS_APPLIED_WITHOUT_ASKING) {
-                STATUS_APPLIED_WITHOUT_ASKING
-            } else {
-                STATUS_APPLIED
-            };
             sqlx::query(
                 r#"UPDATE "CloudSavingsAction"
                    SET "status" = $2, "undoneByUserId" = NULL, "undoneAt" = NULL,
@@ -779,7 +786,7 @@ impl Engine {
                    WHERE "_id" = $1 AND "status" = 'Undoing' AND "deletedAt" IS NULL"#,
             )
             .bind(action.id)
-            .bind(back_to)
+            .bind(status_before_undo(action))
             .bind(&message)
             .bind(now)
             .execute(&self.pool)
@@ -806,18 +813,117 @@ impl Engine {
             now,
         )
         .await;
-        // What a schedule stopped stays stopped: its owners are told.
-        if is_undo && action.origin == ORIGIN_SCHEDULE {
-            if let Some(mail) = &self.mail {
-                if let Err(error) =
-                    notify::tell_owners_start_failed(&self.pool, mail, action, reason, now).await
-                {
-                    tracing::error!(
-                        "Cloud savings: could not tell the owners that action {} was not started again: {error}",
-                        action.id
-                    );
-                }
+        Ok(())
+    }
+
+    /// What a schedule stopped stands again after a start that failed, to be tried once more by
+    /// the schedule's next run. Its owners are told once it takes them, or lasts; what is gone
+    /// is not tried again after that.
+    async fn record_failed_start(
+        &self,
+        action: &ActionRow,
+        error: &CloudError,
+        message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let before = action.undo_progress.as_ref();
+        let failed = starts::failed_starts(before) + 1;
+        let status = status_before_undo(action);
+        sqlx::query(
+            r#"UPDATE "CloudSavingsAction"
+               SET "status" = $2, "undoneByUserId" = NULL, "undoneAt" = NULL,
+                   "nextStepAt" = NULL, "failureMessage" = $3, "undoProgress" = $4,
+                   "updatedAt" = $5, "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = 'Undoing' AND "deletedAt" IS NULL"#,
+        )
+        .bind(action.id)
+        .bind(status)
+        .bind(message)
+        .bind(starts::after_failed_starts(status, failed, error))
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        let is_asked_for = action.undone_by_user_id.is_some();
+        // The timeline shows a failure once, not every five minutes.
+        if is_asked_for || !starts::failed_the_same_way(before, error) {
+            feed::write(
+                &self.pool,
+                FeedEvent::Failed,
+                action,
+                Some(message),
+                None,
+                now,
+            )
+            .await;
+        }
+        if !starts::is_for_the_owners(error, failed) {
+            return Ok(());
+        }
+        let are_owners_told = self.tell_owners_start_failed(action, error, now).await;
+        if is_asked_for || !starts::is_over(error, failed, are_owners_told) {
+            return Ok(());
+        }
+        sqlx::query(
+            r#"UPDATE "CloudSavingsAction"
+               SET "status" = 'Ended', "endedAt" = $2, "savedHours" = $3,
+                   "updatedAt" = $2, "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = $4 AND "deletedAt" IS NULL"#,
+        )
+        .bind(action.id)
+        .bind(now)
+        .bind(saved_hours(action, now))
+        .bind(status)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Tells the owners that a stop does not start again; what fails is tried again with the
+    /// next start. Returns whether each of them knows.
+    async fn tell_owners_start_failed(
+        &self,
+        action: &ActionRow,
+        error: &CloudError,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let Some(mail) = &self.mail else {
+            return true;
+        };
+        match notify::tell_owners_start_failed(&self.pool, mail, action, error, now).await {
+            Ok(emailed) => emailed.failed == 0,
+            Err(error) => {
+                tracing::error!(
+                    "Cloud savings: could not tell the owners that action {} was not started again: {error}",
+                    action.id
+                );
+                false
             }
+        }
+    }
+
+    /// Tells those who heard that a resource did not start that it runs again. An email that
+    /// could not be sent is tried again for a day.
+    pub(super) async fn tell_owners_started_again(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let Some(mail) = &self.mail else {
+            return Ok(());
+        };
+        let started = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {ACTION_COLUMNS} FROM "CloudSavingsAction"
+               WHERE "_id" IN (SELECT "eventId" FROM "OwnerNotificationDelivery"
+                               WHERE "kind" = $1 AND "status" = 'Sent')
+                 AND "status" IN ('Ended', 'Undone') AND "failureMessage" IS NULL
+                 AND COALESCE("endedAt", "undoneAt") > $2 AND "deletedAt" IS NULL"#
+        )))
+        .bind(notify::START_FAILED_KIND)
+        .bind(now - ChronoDuration::days(1))
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &started {
+            let action = ActionRow::from_row(row)?;
+            notify::tell_owners_started_again(&self.pool, mail, &action, now).await?;
         }
         Ok(())
     }
@@ -826,12 +932,12 @@ impl Engine {
     /// caller, which takes its first step at once (the step job takes it only if the caller
     /// dies before finishing it). Returns whether it was claimed.
     pub async fn claim_start(&self, id: Uuid, now: DateTime<Utc>) -> Result<bool, sqlx::Error> {
-        Ok(sqlx::query(
+        Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "CloudSavingsAction"
-               SET "status" = 'Undoing', "undoProgress" = $2, "nextStepAt" = $4,
-                   "updatedAt" = $3, "version" = "version" + 1
-               WHERE "_id" = $1 AND "status" = 'Applied' AND "deletedAt" IS NULL"#,
-        )
+               SET "status" = 'Undoing', "undoProgress" = $2 || {KEPT_TRIES_SQL},
+                   "nextStepAt" = $4, "updatedAt" = $3, "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = 'Applied' AND "deletedAt" IS NULL"#
+        )))
         .bind(id)
         .bind(json!({ "from": STATUS_APPLIED }))
         .bind(now)
