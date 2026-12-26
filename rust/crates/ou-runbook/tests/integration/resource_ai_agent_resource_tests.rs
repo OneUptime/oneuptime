@@ -4,6 +4,7 @@
 //! database whose id it was given, or whose endpoint it names. An agent whose resource cannot be
 //! named so is refused, and told what to set.
 
+use super::registration_key_pg_tests::{ingestion_keys, seed_ingestion_key};
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -11,7 +12,6 @@ use axum::{
 };
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
-use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_runbook::pg_store::{database_endpoint_of_identity, deterministic_resource_uuid};
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, ServerSecurityConfig,
@@ -77,7 +77,7 @@ impl Server {
         let store = Arc::new(
             PgRunbookStore::new(pool.clone()).with_encryption_secrets(ENCRYPTION_SECRET, None),
         );
-        let router = PgRunbookServerState::with_store(
+        let server = PgRunbookServerState::with_store(
             store,
             Arc::new(DefaultWorkerStepExecutor::default()),
             ServerSecurityConfig::default(),
@@ -85,8 +85,11 @@ impl Server {
             None,
             format!("resource-ai-agent-{}:", Uuid::new_v4().simple()),
             Arc::new(LocalCacheBackend::new(64)),
-        )
-        .router();
+        );
+        server
+            .server_state()
+            .set_ingestion_keys(ingestion_keys(&pool, ENCRYPTION_SECRET, None));
+        let router = server.router();
         let (project, key) = project(&pool).await?;
         Ok(Some(Self {
             _db: db,
@@ -193,18 +196,7 @@ async fn project(pool: &PgPool) -> TestResult<(Uuid, String)> {
     .bind(format!("shop-{}", project.simple()))
     .execute(pool)
     .await?;
-    let key = Uuid::new_v4().to_string();
-    sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-           ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
-           VALUES ($1, 1, $2, 'Agents', $3, $4, 'Server', true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(encrypt(&key, ENCRYPTION_SECRET))
-    .bind(legacy_hash_bare(&key.to_lowercase(), ENCRYPTION_SECRET))
-    .execute(pool)
-    .await?;
+    let (_, key) = seed_ingestion_key(pool, project, ENCRYPTION_SECRET).await?;
     Ok((project, key))
 }
 

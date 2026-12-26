@@ -127,7 +127,7 @@ pub use kubectl_step::{
 };
 pub use pg_store::{
     sha256_hex, AiAgentTable, PgRunbookServerState, PgRunbookStore, PgRunbookStoreError,
-    PresentedIngestKey, StepRunnerResolution,
+    StepRunnerResolution,
 };
 pub use runner_git::WorkingCopy;
 pub use runner_runtime::{
@@ -149,8 +149,8 @@ pub use runner_runtime::{
 pub use server_api::{
     build_router, inflate_ingest_json_body, DatabaseAgentDataObservability,
     ExternalMcpServerConfig, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent,
-    RegisteredRunner, RegistrationSurface, RunbookServerState, RunnerCapabilitySet,
-    ServerSecurityConfig, TelemetryIngestKeyRecord, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE,
+    RegisteredRunner, RunbookServerState, RunnerCapabilitySet, ServerSecurityConfig,
+    TelemetryIngestKeyRecord, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE,
     KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, MAX_INGEST_DECOMPRESSED_BODY_BYTES,
     RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE, RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
     RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS, RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,

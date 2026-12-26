@@ -343,46 +343,6 @@ pub enum StepRunnerResolution {
     Refused(String),
 }
 
-/// A telemetry ingestion key presented to register an agent: the project it is of, its type
-/// (`Server`, `Browser`, `Mobile`), the service it is pinned to, if any, and the requests a
-/// minute it may make (`TelemetryIngestionKeyPolicy`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PresentedIngestKey {
-    /// The key's own id (`TelemetryIngestionKey._id`), what its requests are counted under.
-    pub id: Option<Uuid>,
-    /// The key's project.
-    pub project_id: Uuid,
-    /// `TelemetryIngestionKey.keyType`; none on keys made before types, which are server keys.
-    pub key_type: Option<String>,
-    /// `TelemetryIngestionKey.pinnedServiceName`, when the key is held to one service.
-    pub pinned_service_name: Option<String>,
-    /// `TelemetryIngestionKey.requestsPerMinuteLimit`, when its owner set one.
-    pub requests_per_minute_limit: Option<i64>,
-}
-
-impl PresentedIngestKey {
-    fn of_row(project_id: Uuid, row: &sqlx::postgres::PgRow) -> Self {
-        let text = |column: &str| {
-            row.try_get::<Option<String>, _>(column)
-                .ok()
-                .flatten()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        Self {
-            id: row.try_get::<Option<Uuid>, _>("_id").ok().flatten(),
-            project_id,
-            key_type: text("keyType"),
-            pinned_service_name: text("pinnedServiceName"),
-            requests_per_minute_limit: row
-                .try_get::<Option<i32>, _>("requestsPerMinuteLimit")
-                .ok()
-                .flatten()
-                .map(i64::from),
-        }
-    }
-}
-
 /// The AI agents a registration makes rows of, each kept in a table of its own
 /// (`KubernetesAiAgent`, `ResourceAiAgent`), whose rows an ingestion key may create only so many
 /// of (`MAX_*_AI_AGENTS_PER_PROJECT`, `MAX_NEW_*_AI_AGENTS_PER_PROJECT_PER_HOUR`).
