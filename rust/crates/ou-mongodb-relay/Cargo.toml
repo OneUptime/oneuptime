@@ -13,6 +13,7 @@ workspace = true
 testing = []
 
 [dependencies]
+axum.workspace = true
 mongodb.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true

@@ -15,6 +15,7 @@ mod answer;
 pub mod testing;
 
 use answer::{Refusal, HEADER_BYTES, MAX_MESSAGE_BYTES};
+use axum::serve::Listener;
 use mongodb::error::ErrorKind;
 use mongodb::options::{ClientOptions, ServerAddress, Tls, TlsOptions};
 use ou_http_kit::{
@@ -102,15 +103,13 @@ impl Drop for MongoRelay {
     }
 }
 
-/// Takes each connection of the driver's on to `server`, until it is stopped.
-async fn relay(listener: TcpListener, server: Arc<Server>, trouble: Trouble) {
+/// Takes each connection of the driver's on to `server`, until it is stopped. One that cannot be
+/// accepted is said in the log, and the next is tried a moment later.
+async fn relay(mut listener: TcpListener, server: Arc<Server>, trouble: Trouble) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                let Ok((driver, _)) = accepted else {
-                    return;
-                };
+            (driver, _) = Listener::accept(&mut listener) => {
                 let (server, trouble) = (Arc::clone(&server), Arc::clone(&trouble));
                 connections.spawn(async move {
                     if let Err(why) = server.carry(driver, &trouble).await {
@@ -287,4 +286,32 @@ fn connector(options: &TlsOptions) -> Result<TlsConnector, String> {
     // What an HTTPS client asks for.
     config.alpn_protocols.clear();
     Ok(TlsConnector::from(Arc::new(config)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_testkit::FailingListener;
+
+    /// The system can fail to hand a connection over, as while the program has too many files open.
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_accepted_is_not_the_last(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut options = ClientOptions::default();
+        options.hosts = vec![ServerAddress::Tcp {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port: Some(database.local_addr()?.port()),
+        }];
+        let server = Arc::new(Server::of(&options, "db.example.com")?);
+        let (failing, listener) = ou_testkit::or_skip!(FailingListener::new()?);
+        let relaying = tokio::spawn(relay(listener, server, Trouble::default()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!relaying.is_finished());
+
+        let _driver = TcpStream::connect(failing.recovers()?).await?;
+        tokio::time::timeout(Duration::from_secs(10), database.accept()).await??;
+        relaying.abort();
+        Ok(())
+    }
 }

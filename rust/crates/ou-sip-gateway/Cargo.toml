@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 # AES-128 in counter mode for SRTP (RFC 3711), built on the block cipher.
 aes.workspace = true
+# A connection that cannot be accepted is logged and waited out, as in every server.
+axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
