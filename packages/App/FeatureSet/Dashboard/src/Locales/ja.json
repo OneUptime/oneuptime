@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}} 件は効果なし",
   "{{count}} did not run": "{{count}} 件は実行されませんでした",
   "{{count}} did not run_one": "{{count}} did not run",
+  "{{count}} did not start": "起動しなかった {{count}} 件",
+  "{{count}} did not start_one": "起動しなかった {{count}} 件",
   "{{count}} different request": "{{count}} 件の異なるリクエスト",
   "{{count}} different requests": "{{count}} 件の異なるリクエスト",
   "{{count}} different requests_one": "{{count}} 件の異なるリクエスト",

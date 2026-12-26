@@ -236,6 +236,8 @@ Välj arbetsdagarna, tiden de startar och tiden de stoppas, i 24-timmarsformat, 
 
 När arbetstiden slutar stoppar ett schema via sitt kontos anslutning varje resurs som körs, som dess tagg väljer och som är känd för att inte vara produktion, och när den börjar startar det bara det som det själv stoppade: En resurs som någon stoppade för hand förblir stoppad. **Visa resurser** listar vad ett schema väljer nu och varför det låter några köras. Det stoppar EC2-instanser och RDS-databaser på AWS, virtuella maskiner på Azure och Compute Engine-instanser på Google Cloud. AWS startar själv en databas som varit stoppad i sju dagar igen.
 
+En start kan misslyckas: molnet kanske saknar plats för instansen just då, eller svarar inte. Så länge arbetstiden pågår försöker schemat igen var femte minut, och **Moln → Utgifter → Scheman** säger hur många som inte startade. Resursens ägare får ett mejl med den senaste orsaken när den fortfarande inte körs efter tre försök, och genast när bare en människa kan rätta till det, till exempel för att anslutningens roll saknar behörigheten. De får ett till när den körs igen. En resurs som är borta försöker schemat inte starta igen. Det som en gång har startats förblir som du lämnar det: stoppa det för hand under arbetstiden, så förblir det stoppat.
+
 Ett schema stoppar aldrig produktion, och aldrig en resurs vars miljö inget säger. En resurs är känd för att inte vara produktion när:
 
 - en av dess taggar säger det, under en nyckel som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med ett ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;

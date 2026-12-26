@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}}개 효과 없음",
   "{{count}} did not run": "{{count}}개 실행되지 않음",
   "{{count}} did not run_one": "{{count}} did not run",
+  "{{count}} did not start": "시작 안 됨 {{count}}건",
+  "{{count}} did not start_one": "시작 안 됨 {{count}}건",
   "{{count}} different request": "서로 다른 요청 {{count}}개",
   "{{count}} different requests": "서로 다른 요청 {{count}}개",
   "{{count}} different requests_one": "서로 다른 요청 {{count}}개",

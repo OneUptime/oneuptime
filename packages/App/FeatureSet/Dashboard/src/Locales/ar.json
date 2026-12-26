@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "لم يُفد: {{count}}",
   "{{count}} did not run": "غير المنفَّذة: {{count}}",
   "{{count}} did not run_one": "غير المنفَّذة: {{count}}",
+  "{{count}} did not start": "لم يبدأ تشغيلها: {{count}}",
+  "{{count}} did not start_one": "{{count}} مورد لم يبدأ تشغيله",
   "{{count}} different request": "{{count}} طلب مختلف",
   "{{count}} different requests": "{{count}} من الطلبات المختلفة",
   "{{count}} different requests_one": "{{count}} طلب مختلف",

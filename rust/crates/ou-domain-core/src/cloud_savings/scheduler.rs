@@ -1,25 +1,24 @@
 //! Off-hours schedules (Node's `CloudOffHoursScheduler.ts`), every five minutes
 //! (`CloudSavings:RunOffHoursSchedules`).
 //!
-//! A schedule acts only when its hours turn: when working hours end (or on its first run
-//! outside them) it stops each non-production instance and database its tag picks; when
-//! they begin it starts again exactly what it stopped. What it stopped is started again
-//! even when the schedule is switched off (once in its working hours) or deleted (at once).
-//! It never stops what is production, or what nothing says is not.
+//! When working hours end (or on its first run outside them) a schedule stops each
+//! non-production instance and database its tag picks; when they begin it starts again exactly
+//! what it stopped. A start that fails is tried again in every run while they last (`starts`);
+//! what was started once is left as people leave it. What it stopped is started again even when
+//! the schedule is switched off (in its working hours) or deleted (at once). It never stops
+//! what is production, or what nothing says is not.
 //!
 //! A schedule's last run is kept on it (`lastRunSummary`): whether its hours were running,
 //! what it picked, stopped, started and skipped, its hours this month and its next change,
 //! which the Schedules page shows. A summary with no `runningNow` (a schedule's first run,
 //! or one written by the release that did not run schedules) is read as not knowing
-//! whether the hours turned: outside working hours the picked resources are stopped, in
-//! them what the schedule stopped is started again.
+//! whether the hours turned: outside working hours the picked resources are stopped.
 
 use super::environment::{self, HoldReason};
 use super::hours::{is_within_working_hours, next_change, OffHours, DEFAULT_TIMEZONE};
 use super::runner::{
     clamp_text, is_kind_allowed, savings_access, Engine, LONG_TEXT, ORIGIN_SCHEDULE, SHORT_TEXT,
-    STATUS_APPLIED, STATUS_APPLYING, STATUS_ENDED, STATUS_EXPIRED, STATUS_FAILED, STATUS_UNDOING,
-    STEP_LEASE,
+    STATUS_APPLIED, STATUS_APPLYING, STATUS_EXPIRED, STATUS_FAILED, STEP_LEASE,
 };
 use super::target::{read_resource_target, Target, AWS, AZURE, GCP};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
@@ -86,7 +85,8 @@ pub struct RunSummary {
     pub skipped_not_known: u64,
     /// Left running: their connection does not let OneUptime stop them.
     pub skipped_no_access: u64,
-    /// Stops or starts that failed in this run.
+    /// In working hours: what could not be started yet. Outside them: stops that failed in
+    /// this run.
     pub failed: u64,
     /// The hours its stops stand for this month.
     pub hours_this_month: f64,
@@ -259,7 +259,7 @@ impl Engine {
                 break;
             }
             let schedule = Schedule::from_row(&row)?;
-            match self.run_schedule(&schedule, now).await {
+            match self.run_schedule(&schedule, now, deadline).await {
                 Ok(Some(summary)) if summary.stopped > 0 || summary.started > 0 => acted += 1,
                 Ok(_) => {}
                 Err(error) => {
@@ -272,6 +272,11 @@ impl Engine {
             Err(error) => tracing::error!(
                 "Off-hours schedules: stops whose schedule went could not be started: {error}"
             ),
+        }
+        if let Err(error) = self.tell_owners_started_again(now).await {
+            tracing::error!(
+                "Off-hours schedules: owners could not be told what runs again: {error}"
+            );
         }
         Ok(acted)
     }
@@ -298,7 +303,7 @@ impl Engine {
         .bind(MAX_RESOURCES as i64)
         .fetch_all(&self.pool)
         .await?;
-        let mut started = self.start_stops(&orphans, now, deadline, None).await?;
+        let mut started = self.start_stops(&orphans, now, deadline).await?;
         // A schedule stays switched off for good: only those with something to start are read,
         // and all of them, as others may wait for their hours.
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -320,19 +325,20 @@ impl Engine {
                 continue;
             }
             let stops = self.read_stops(&schedule).await?;
-            started += self.start_stops(&stops, now, deadline, None).await?;
+            started += self.start_stops(&stops, now, deadline).await?;
         }
         Ok(started)
     }
 
-    /// The stops a schedule made that still stand.
+    /// The stops a schedule made that still stand; those that have waited longest since they
+    /// were made, or since they could not be started, come first.
     async fn read_stops(&self, schedule: &Schedule) -> Result<Vec<Uuid>, sqlx::Error> {
         sqlx::query_scalar(
             r#"SELECT "_id" FROM "CloudSavingsAction"
                WHERE "projectId" = $1 AND "cloudOffHoursScheduleId" = $2
                  AND "origin" = 'Schedule' AND "status" = 'Applied'
                  AND "deletedAt" IS NULL
-               ORDER BY "appliedAt" ASC NULLS FIRST
+               ORDER BY "updatedAt" ASC
                LIMIT $3"#,
         )
         .bind(schedule.project_id)
@@ -342,13 +348,13 @@ impl Engine {
         .await
     }
 
-    /// Claims each stop to be started again, and takes its first step at once.
+    /// Claims each stop to be started again, and takes its first step at once. Returns how many
+    /// were started.
     async fn start_stops(
         &self,
         stops: &[Uuid],
         now: DateTime<Utc>,
         deadline: Option<&JobDeadline>,
-        mut summary: Option<&mut RunSummary>,
     ) -> Result<u64, sqlx::Error> {
         let mut started = 0u64;
         for id in stops {
@@ -361,18 +367,32 @@ impl Engine {
             if let Err(error) = self.advance(*id, now).await {
                 tracing::error!("Cloud savings: action {id} could not be started: {error}");
             }
-            let after = self.status_of(*id).await?;
-            let status = after.as_ref().map(|(status, _)| status.as_str());
-            if status == Some(STATUS_ENDED) || status == Some(STATUS_UNDOING) {
+            let is_started: Option<bool> = sqlx::query_scalar(
+                r#"SELECT "status" IN ('Ended', 'Undoing') AND "failureMessage" IS NULL
+                   FROM "CloudSavingsAction" WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if is_started == Some(true) {
                 started += 1;
-                if let Some(summary) = summary.as_deref_mut() {
-                    summary.started += 1;
-                }
-            } else if let Some(summary) = summary.as_deref_mut() {
-                summary.failed += 1;
             }
         }
         Ok(started)
+    }
+
+    /// What the schedule stopped and could not start again yet.
+    async fn count_not_started(&self, schedule: &Schedule) -> Result<u64, sqlx::Error> {
+        let not_started: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "CloudSavingsAction"
+               WHERE "cloudOffHoursScheduleId" = $1 AND "origin" = 'Schedule'
+                 AND "status" IN ('Applied', 'Undoing') AND "failureMessage" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(schedule.id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(not_started).unwrap_or(0))
     }
 
     /// What a schedule's tag picks now, and what it does with each.
@@ -380,11 +400,13 @@ impl Engine {
         pick(&self.pool, schedule).await
     }
 
-    /// Runs one schedule: stops when its working hours end, starts when they begin.
+    /// Runs one schedule: stops when its working hours end, and while they run starts what it
+    /// stopped and could not start yet.
     pub async fn run_schedule(
         &self,
         schedule: &Schedule,
         now: DateTime<Utc>,
+        deadline: Option<&JobDeadline>,
     ) -> Result<Option<RunSummary>, sqlx::Error> {
         // A schedule switched off is start_left_stops' to finish.
         if !schedule.is_enabled {
@@ -411,12 +433,10 @@ impl Engine {
         if !running_now && was_running != Some(false) {
             self.stop_picked(schedule, &mut summary, now).await?;
         }
-        // Working hours began - or a run that does not know whether they did found them
-        // running: start what this schedule stopped.
-        if running_now && was_running != Some(true) {
+        if running_now {
             let stops = self.read_stops(schedule).await?;
-            self.start_stops(&stops, now, None, Some(&mut summary))
-                .await?;
+            summary.started = self.start_stops(&stops, now, deadline).await?;
+            summary.failed = self.count_not_started(schedule).await?;
         }
         summary.hours_this_month = self.hours_this_month(schedule.id, now).await?;
         summary.next_change_at = next_change(&hours, now)

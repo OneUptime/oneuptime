@@ -75,6 +75,7 @@ import CloudOffHoursPreviewModal from "../../../../App/FeatureSet/Dashboard/src/
 import { getSavingsRuleMatchText } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudSavingsAiRulesTable";
 import {
   getClockProblem,
+  getNotStartedCount,
   getWorkingDaysText,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Schedules";
 
@@ -685,6 +686,13 @@ describe("the words a savings rule and a schedule are read in", () => {
         ENGLISH,
       ),
     ).toBe("Mon, Wed, Fri");
+  });
+
+  test("a schedule says what could not be started yet, only while its working hours run", () => {
+    expect(getNotStartedCount({ runningNow: true, failed: 2 })).toBe(2);
+    expect(getNotStartedCount({ runningNow: true, failed: 0 })).toBe(0);
+    expect(getNotStartedCount({ runningNow: false, failed: 2 })).toBe(0);
+    expect(getNotStartedCount({})).toBe(0);
   });
 
   test("a schedule's hours are a 24-hour clock: anything else is said before it is saved", () => {

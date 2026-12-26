@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}} non hanno aiutato",
   "{{count}} did not run": "{{count}} non eseguiti",
   "{{count}} did not run_one": "{{count}} non eseguito",
+  "{{count}} did not start": "{{count}} non sono ripartite",
+  "{{count}} did not start_one": "{{count}} non è ripartita",
   "{{count}} different request": "{{count}} richiesta diversa",
   "{{count}} different requests": "{{count}} richieste diverse",
   "{{count}} different requests_one": "{{count}} richiesta diversa",
