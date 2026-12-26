@@ -42,7 +42,7 @@ use uuid::Uuid;
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
-const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+pub(crate) const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const MM_TEAM: &str = "mmteamaaaaaaaaaaaaaaaaaaaa";
 const DASHBOARD: &str = "https://ou.test/dashboard";
 
@@ -233,7 +233,7 @@ impl MailTransports for ToMailbox {
 pub(crate) struct World {
     _database: ou_testkit::TestPgDatabase,
     pub(crate) pool: PgPool,
-    service: Arc<PgService>,
+    pub(crate) service: Arc<PgService>,
     pub(crate) workspaces: Shared,
     mailbox: Arc<Mailbox>,
     base: String,

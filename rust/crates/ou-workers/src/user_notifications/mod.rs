@@ -61,7 +61,7 @@ use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{without_answering_links, MESSAGE_NOT_LOGGED};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::MicrosoftTeamsClient;
 pub use ou_notifications::telephony_config::count_sms_segments as sms_segment_count;
 use ou_notifications::voice_sms::{
     telephony_failure_reason, AlternativeTelephonyDispatcher, GatewayActionLinks, TelephonyError,
@@ -691,9 +691,6 @@ impl ChannelDispatcher {
             .get_non_empty("VAPID_SUBJECT")
             .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
         let webhook_ssrf_policy = webhook_ssrf_policy(env);
-        let teams_cloud =
-            MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-                .unwrap_or(MicrosoftTeamsCloud::Commercial);
         let records = records_service_of(&pool);
         let smpp_receipts = smpp_receipts_of(&pool, Arc::clone(&records));
         Self {
@@ -716,7 +713,7 @@ impl ChannelDispatcher {
             telegram_client: TelegramClient::default(),
             whatsapp_client: WhatsAppClient::default(),
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
-            teams_client: MicrosoftTeamsClient::new(teams_cloud, true),
+            teams_client: MicrosoftTeamsClient::of_setting(env.get("MICROSOFT_TEAMS_CLOUD")),
             twilio_base_url: None,
             webhook_ssrf_policy,
             host_resolver: Arc::new(SystemResolver),

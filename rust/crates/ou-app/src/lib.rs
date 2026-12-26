@@ -92,6 +92,7 @@ use ou_config::{AppConfig, DatastoreConfig, EnvSource};
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::webhook_allowlist_warning;
+use ou_notifications::teams::cloud_setting_warning;
 use ou_runtime::{build_runtime_router, RuntimeState};
 use sqlx::postgres::PgPoolOptions;
 
@@ -258,9 +259,10 @@ pub struct AppServer {
 /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`); and with which settings it sends,
 /// which what it learns of its email, SMS, calls and pushes is marked with
 /// (#17970). What is wrong with the core
-/// routes' own settings, and with the private servers webhooks may reach, is
-/// said here too, once, though each part of the server that needs them reads
-/// them ([`core_domain::setting_warnings`], [`webhook_allowlist_warning`]).
+/// routes' own settings, with the private servers webhooks may reach, and with
+/// the cloud Microsoft Teams is in, is said here too, once, though each part of
+/// the server that needs them reads them ([`core_domain::setting_warnings`],
+/// [`webhook_allowlist_warning`], [`cloud_setting_warning`]).
 pub fn apply_process_settings(env: &EnvSource) {
     let mut warnings = Vec::new();
     let default = ou_notifications::email::DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
@@ -278,6 +280,7 @@ pub fn apply_process_settings(env: &EnvSource) {
     ou_notifications::sending_settings::send_with_environment(env);
     warnings.extend(core_domain::setting_warnings(env));
     warnings.extend(webhook_allowlist_warning(env));
+    warnings.extend(cloud_setting_warning(env));
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }

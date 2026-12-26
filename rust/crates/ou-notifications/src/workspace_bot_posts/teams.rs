@@ -1,5 +1,4 @@
 use super::*;
-use crate::no_answer::not_reached;
 use crate::tries::WayOut;
 
 impl WorkspaceBotPosts {
@@ -124,6 +123,9 @@ impl WorkspaceBotPosts {
         project_id: Uuid,
         auth: &ProjectAuth,
     ) -> Result<String, String> {
+        self.teams
+            .check_cloud()
+            .map_err(|no_cloud| no_cloud.to_string())?;
         self.teams_tags()
             .access_token(&auth.teams_connection(&project_id.to_string()))
             .await
@@ -143,15 +145,13 @@ impl WorkspaceBotPosts {
     pub(crate) async fn graph_get(&self, url: &str, token: &str) -> Result<Value, TeamsError> {
         let response = self
             .teams
-            .tries(WayOut::ChatRequest)
-            .response(|| {
+            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
                 self.http
                     .get(url)
                     .bearer_auth(token)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
             })
-            .await
-            .map_err(|err| TeamsError::Transport(not_reached("Microsoft Graph", err)))?;
+            .await?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
