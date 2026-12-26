@@ -1,11 +1,13 @@
 //! The Runner's loops (`RunnerRuntime::run_until`) against a recording
 //! OneUptime stand-in: what it claims, runs and reports, how it stops, and
-//! what it removes of its steps' secrets when it starts and stops.
+//! what it removes of its steps' secrets when it starts and stops, and of the
+//! workspaces that code fixes left.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
+use chrono::{TimeDelta, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::testing::CalledServer;
 use ou_runbook::{
@@ -680,6 +682,62 @@ async fn a_runner_removes_nothing_but_what_is_in_its_own_step_directories() -> T
     assert!(held);
     assert!(!other.exists());
     assert_eq!(names_in(&elsewhere)?, ["keep"]);
+    Ok(())
+}
+
+/// Leaves in `temp` the workspace of a code fix that began `hours` ago, with its clone.
+fn plant_workspace(temp: &Path, hours: i64) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let made = (Utc::now() - TimeDelta::hours(hours)).timestamp_millis();
+    let id = Uuid::new_v4().simple();
+    let workspaces = temp.join("oneuptime-ai-agent");
+    std::fs::create_dir_all(&workspaces)?;
+    // Put there whole: a Runner may be looking.
+    let whole = temp.join(format!("whole-{id}"));
+    std::fs::create_dir_all(whole.join("acme__app").join(".git"))?;
+    let workspace = workspaces.join(format!("task-{made}-{id}"));
+    std::fs::rename(whole, &workspace)?;
+    Ok(workspace)
+}
+
+/// A Runner that is killed in the middle of a code fix leaves the clone of the repository. It goes
+/// when a Runner starts, or while one runs, and a fix that is at work keeps its own.
+#[tokio::test]
+async fn the_workspace_a_killed_code_fix_left_goes_at_the_start_and_while_the_runner_runs(
+) -> TestResult {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let (_calls, base) = stand_in(granting_nothing()).await?;
+    let (env, temp) = runner_env(&base, &[])?;
+    let at_work = plant_workspace(temp.path(), 23)?;
+    let no_workspace = temp.path().join("oneuptime-ai-agent").join("notes");
+    std::fs::create_dir(&no_workspace)?;
+    let taken_back = |times: usize| {
+        let says = "Reclaimed 1 abandoned code-fix workspace from a previous run.";
+        let lines = log.lines();
+        lines.iter().filter(|line| line.contains(says)).count() == times
+    };
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?
+        .with_workspace_sweep_interval(Duration::from_millis(50));
+    let (stop, stopped) = watch::channel(false);
+
+    let left_before = plant_workspace(temp.path(), 25)?;
+    let running = tokio::spawn(runtime.run_until(stopped));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !taken_back(1) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let left_meanwhile = plant_workspace(temp.path(), 25)?;
+    while !taken_back(2) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop")???;
+
+    assert!(taken_back(2), "{:?}", log.lines());
+    assert!(!left_before.exists() && !left_meanwhile.exists());
+    assert!(at_work.exists() && no_workspace.exists());
     Ok(())
 }
 
