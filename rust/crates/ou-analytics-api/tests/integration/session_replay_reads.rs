@@ -265,7 +265,7 @@ async fn the_newest_recordings_of_a_services_exception_are_found_among_all_its_s
         let mut asked = json!({
             "fingerprint": "fp-cart",
             "primaryEntityId": SERVICE,
-            "primaryEntityType": "Service",
+            "primaryEntityType": "OpenTelemetry",
         });
         if let (Some(asked), Some(more)) = (asked.as_object_mut(), more.as_object()) {
             asked.extend(more.clone());

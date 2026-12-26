@@ -2639,7 +2639,7 @@ async fn session_replay_for_exception_views_target_and_hashed_address_edge_branc
         json!({
             "fingerprint": "fp1",
             "primaryEntityId": SVC_1,
-            "primaryEntityType": "Service"
+            "primaryEntityType": "OpenTelemetry"
         }),
     ] {
         let (st, body) = send_json(
@@ -2665,7 +2665,7 @@ async fn session_replay_for_exception_views_target_and_hashed_address_edge_branc
         Some(json!({
             "fingerprint": "fp-none",
             "primaryEntityId": SVC_1,
-            "primaryEntityType": "Service"
+            "primaryEntityType": "OpenTelemetry"
         })),
     )
     .await?;
