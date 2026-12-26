@@ -1522,45 +1522,112 @@ async fn snmp_v3_auth_priv_live_poll_against_fake_agent() -> TestResult {
     Ok(())
 }
 
+/// What is due of a device's inventory at a poll, and the hardware that is kept.
+fn planned(
+    cache: &SnmpInventoryCache,
+    device: &str,
+    sys: &SnmpSystemInfo,
+    now: Instant,
+) -> (Vec<InventoryPart>, Option<Value>) {
+    let plan = cache.plan(Some(device), sys, now);
+    let parts = [
+        InventoryPart::Hardware,
+        InventoryPart::LldpNeighbors,
+        InventoryPart::CdpNeighbors,
+    ];
+    let due = parts.into_iter().filter(|part| plan.is_due(*part));
+    (due.collect(), plan.hardware)
+}
+
+/// Issues #12307 and #18719.
 #[test]
-fn snmp_inventory_cache_hits_and_invalidates_on_reboot_identity_change_and_ttl() {
-    let cache = SnmpInventoryCache::new(10, Duration::from_secs(60));
-    let t0 = Instant::now();
-    let sys = SnmpSystemInfo {
+fn an_inventory_is_read_once_an_hour_and_after_a_restart_or_another_identity() {
+    use InventoryPart::{CdpNeighbors, Hardware, LldpNeighbors};
+    let cache = SnmpInventoryCache::new(2);
+    let start = Instant::now();
+    let after = |minutes: u64| start + Duration::from_secs(60 * minutes);
+    let up_for = |seconds: Option<u64>| SnmpSystemInfo {
         sys_descr: Some("Cisco NX-OS 9.3".into()),
         sys_name: Some("core-sw-1".into()),
         sys_object_id: Some("1.3.6.1.4.1.9.12.3.1.3.1812".into()),
-        sys_up_time_seconds: Some(10_000),
+        sys_up_time_seconds: seconds,
         ..SnmpSystemInfo::default()
     };
-    let entity = Some(json!({ "manufacturer": "Cisco", "model": "N9K-C93180YC" }));
-    cache.record("dev-1", &sys, entity.clone(), t0);
+    let nexus = Some(json!({ "manufacturer": "Cisco", "model": "N9K-C93180YC" }));
+    let all = || vec![Hardware, LldpNeighbors, CdpNeighbors];
+    let read = |device: &str, sys: &SnmpSystemInfo, minutes: u64, parts: &[InventoryPart]| {
+        let mut plan = cache.plan(Some(device), sys, after(minutes));
+        for part in parts {
+            plan.has_read(*part);
+        }
+        if parts.contains(&Hardware) {
+            plan.hardware.clone_from(&nexus);
+        }
+        cache.record(Some(device), sys, plan);
+    };
 
-    // Same run, higher uptime, within TTL -> cache hit.
-    let mut sys_next = sys.clone();
-    sys_next.sys_up_time_seconds = Some(10_060);
-    let hit = cache.get_valid("dev-1", Some(&sys_next), t0 + Duration::from_secs(30));
-    assert!(hit.is_some());
-    assert_eq!(hit.and_then(|c| c.entity_info), entity);
+    // A device that is new. Its CDP neighbours cannot be read at the first poll.
+    let up = up_for(Some(10_000));
+    assert_eq!(planned(&cache, "one", &up, after(0)), (all(), None));
+    read("one", &up, 0, &[Hardware, LldpNeighbors]);
+    let kept = |due: Vec<InventoryPart>| (due, nexus.clone());
+    let up = up_for(Some(10_300));
+    assert_eq!(
+        planned(&cache, "one", &up, after(5)),
+        kept(vec![CdpNeighbors])
+    );
+    read("one", &up, 5, &[CdpNeighbors]);
+    let up = up_for(Some(13_500));
+    assert_eq!(planned(&cache, "one", &up, after(59)), kept(vec![]));
 
-    // Reboot (sysUpTime went backwards) -> cache invalidated.
-    let mut sys_rebooted = sys.clone();
-    sys_rebooted.sys_up_time_seconds = Some(120);
-    assert!(cache
-        .get_valid("dev-1", Some(&sys_rebooted), t0 + Duration::from_secs(40))
-        .is_none());
+    // Each part is read again when an hour has passed since it was read.
+    let due = vec![Hardware, LldpNeighbors];
+    assert_eq!(planned(&cache, "one", &up, after(60)), (due, None));
+    read("one", &up, 60, &[Hardware, LldpNeighbors]);
+    assert_eq!(
+        planned(&cache, "one", &up, after(65)),
+        kept(vec![CdpNeighbors])
+    );
+    read("one", &up, 65, &[CdpNeighbors]);
 
-    // Identity change (firmware upgrade changed sysDescr) -> cache invalidated.
-    let mut sys_upgraded = sys_next.clone();
-    sys_upgraded.sys_descr = Some("Cisco NX-OS 10.4".into());
-    assert!(cache
-        .get_valid("dev-1", Some(&sys_upgraded), t0 + Duration::from_secs(40))
-        .is_none());
+    // It was restarted, it was upgraded, or it does not say how long it has been up.
+    for sys in [
+        up_for(Some(13_499)),
+        SnmpSystemInfo {
+            sys_descr: Some("Cisco NX-OS 10.4".into()),
+            ..up_for(Some(13_600))
+        },
+        SnmpSystemInfo {
+            sys_name: Some("core-sw-2".into()),
+            ..up_for(Some(13_600))
+        },
+        SnmpSystemInfo {
+            sys_object_id: None,
+            ..up_for(Some(13_600))
+        },
+        up_for(None),
+    ] {
+        assert_eq!(planned(&cache, "one", &sys, after(66)), (all(), None));
+    }
+    // The poll after the restart keeps what it reads, and nothing of before.
+    let restarted = up_for(Some(20));
+    read("one", &restarted, 66, &[LldpNeighbors]);
+    let due = vec![Hardware, CdpNeighbors];
+    assert_eq!(planned(&cache, "one", &restarted, after(67)), (due, None));
 
-    // TTL expiry -> cache invalidated.
-    assert!(cache
-        .get_valid("dev-1", Some(&sys_next), t0 + Duration::from_secs(61))
-        .is_none());
+    // Of three devices, the one that was polled longest ago goes. What a poll that reads nothing
+    // was asked for counts as well.
+    read("two", &up, 70, &all());
+    read("one", &restarted, 71, &[]);
+    read("three", &up, 72, &all());
+    assert_eq!(planned(&cache, "two", &up, after(73)), (all(), None));
+    assert_eq!(planned(&cache, "one", &restarted, after(73)).0.len(), 2);
+    assert_eq!(planned(&cache, "three", &up, after(73)), kept(vec![]));
+
+    cache.forget("three");
+    assert_eq!(planned(&cache, "three", &up, after(74)), (all(), None));
+    read("three", &up_for(None), 75, &all());
+    assert_eq!(planned(&cache, "three", &up, after(76)), (all(), None));
 }
 
 #[test]

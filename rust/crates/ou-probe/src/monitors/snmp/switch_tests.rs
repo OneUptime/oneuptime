@@ -383,3 +383,62 @@ async fn what_is_connected_is_read_whole_or_not_sent() -> TestResult {
     }
     Ok(())
 }
+
+/// Issue #18719: every poll asked a device for its neighbours, which change when somebody moves a
+/// cable. The server keeps those it has when a poll sends none.
+#[tokio::test]
+async fn a_device_is_asked_for_its_neighbours_once_an_hour_and_not_at_every_poll() -> TestResult {
+    let (lldp, cdp) = ("1.0.8802.1.1.2.1.4", "1.3.6.1.4.1.9.9.23.1.2");
+    let mut holds = small_switch().ok_or("a switch")?;
+    let agent = SnmpAgent::holding(holds.clone()).await?;
+    let mut config = polled(&agent, "a switch that is polled again and again");
+    config.collect_endpoints = false;
+    // How many neighbours a poll sends. A table that it does not send was not asked for either.
+    let poll = async |config: &SnmpPollConfig| {
+        agent.asked();
+        let read = poll_snmp_monitor(config).await;
+        let asked = agent.asked();
+        let is_asked = |root: &str| asked.iter().any(|oid| oid_is_under(oid, root));
+        let count = |table: &str, count: Option<usize>| (count, is_asked(table));
+        (
+            count(lldp, read.lldp_neighbors.map(|table| table.len())),
+            count(cdp, read.cdp_neighbors.map(|table| table.len())),
+        )
+    };
+    let (read, not_asked) = ((Some(1), true), (None, false));
+    assert_eq!(poll(&config).await, (read, read));
+    assert_eq!(poll(&config).await, (not_asked, not_asked));
+
+    // It was restarted, and then it was given another name.
+    let mut up_time = holds.iter_mut();
+    let up_time = up_time.find(|held| held.oid == "1.3.6.1.2.1.1.3.0");
+    up_time.ok_or("its uptime")?.value = SnmpValue::TimeTicks(500);
+    agent.hold(holds.clone());
+    assert_eq!(poll(&config).await, (read, read));
+    assert_eq!(poll(&config).await, (not_asked, not_asked));
+    holds.push(SnmpVarbind {
+        oid: "1.3.6.1.2.1.1.5.0".to_string(),
+        value: SnmpValue::OctetString(b"access-02".to_vec()),
+    });
+    holds.sort_by(|a, b| compare_oid_str(&a.oid, &b.oid));
+    agent.hold(holds);
+
+    // What could not be read is asked for again at the next poll, and nothing else is.
+    agent.lose(cdp, usize::MAX);
+    assert_eq!(poll(&config).await, (read, (None, true)));
+    agent.lose(cdp, 0);
+    assert_eq!(poll(&config).await, (not_asked, read));
+    assert_eq!(poll(&config).await, (not_asked, not_asked));
+
+    // With what is connected to its ports the server needs the neighbours of the same poll, and
+    // of an SNMP monitor's check nothing is kept.
+    let mut with_endpoints = config.clone();
+    with_endpoints.collect_endpoints = true;
+    let mut of_a_monitor = config;
+    of_a_monitor.inventory_cache_key = None;
+    for config in [with_endpoints, of_a_monitor] {
+        assert_eq!(poll(&config).await, (read, read));
+        assert_eq!(poll(&config).await, (read, read));
+    }
+    Ok(())
+}
