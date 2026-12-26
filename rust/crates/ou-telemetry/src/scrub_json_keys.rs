@@ -4,9 +4,10 @@
 //! A Sensitive Attribute Keys rule hides every text under a key that looks secret: an attribute's
 //! own key, and a key inside a JSON text a value holds (#8993) - `http.request.body` =
 //! `{"password":"hunter2"}`, an AI call's messages, a Fluentd record's array field - or that a log
-//! body is (#6513). Every text under a key that names a secret is hidden; a key inside an OTLP
-//! `{key, value}` pair names its value; numbers, `true`, `false` and `null` stay as they are. A
-//! string that is itself the JSON text of a list or a map is read the same way,
+//! body is (#6513). Every text under a key that names a secret is hidden, and each number there
+//! that the rule says is sensitive under that key ([`HiddenNumbers`]); a key inside an OTLP
+//! `{key, value}` pair names its value; other numbers, `true`, `false` and `null` stay as they are.
+//! A string that is itself the JSON text of a list or a map is read the same way,
 //! [`MAX_JSON_TEXTS_INSIDE_STRINGS`] deep.
 //!
 //! A list or a map under a key that the rule names is hidden the same way, text by text
@@ -32,6 +33,7 @@
 use crate::otlp_codec::is_whole_number;
 use crate::unpacked::may_be_read_as_json;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// How many levels inside a JSON text a rule reads value by value (`SCRUB_MAX_VALUE_DEPTH`).
 pub const SCRUB_MAX_VALUE_DEPTH: usize = 32;
@@ -226,14 +228,39 @@ impl JsonTextStructure {
     }
 }
 
+/// Which numbers of the value of a secret key a rule hides.
+#[derive(Debug)]
+pub(crate) enum HiddenNumbers {
+    /// Every one.
+    All,
+    /// Those written as one of these.
+    Written(HashSet<String>),
+}
+
+impl HiddenNumbers {
+    pub(crate) fn none() -> Self {
+        Self::Written(HashSet::new())
+    }
+
+    fn hold(&self, digits: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Written(written) => written.contains(digits),
+        }
+    }
+}
+
+/// Gives which numbers under a secret key a rule hides, by the key and the JSON text of its value.
+type NumbersUnderKey<'r> = &'r mut dyn FnMut(&str, &str) -> HiddenNumbers;
+
 /// A Sensitive Attribute Keys rule as it reads one record's JSON texts (`ScrubJsonKeysRule`).
 pub struct JsonKeysRule<'r> {
     /// Whether a key names a secret: the rule's key pattern.
     is_sensitive_key: &'r dyn Fn(&str) -> bool,
     /// What the rule makes of a text under such a key: its scrub action.
     hide_text: &'r mut dyn FnMut(&str) -> String,
-    /// Which numbers under such a key it hides too, by their digits; none when left out.
-    hides_number: Option<&'r dyn Fn(&str) -> bool>,
+    /// Which numbers of such a key's value it hides too; none when left out.
+    numbers_under: Option<NumbersUnderKey<'r>>,
     /// Whether a text of digits in the value it reads is a whole number, which a row keeps so.
     digits_are_numbers: bool,
     /// What the rule has left of its record's allowance, counted down as it reads.
@@ -262,7 +289,7 @@ impl<'r> JsonKeysRule<'r> {
         Self {
             is_sensitive_key,
             hide_text,
-            hides_number: None,
+            numbers_under: None,
             digits_are_numbers: false,
             remaining: SCRUB_MAX_NESTED_VALUES_PER_RECORD,
             hidden: 0,
@@ -275,9 +302,10 @@ impl<'r> JsonKeysRule<'r> {
         self
     }
 
-    /// The rule hides each number under a secret key too that `hides_number` says yes to.
-    pub(crate) fn with_numbers(mut self, hides_number: &'r dyn Fn(&str) -> bool) -> Self {
-        self.hides_number = Some(hides_number);
+    /// The rule hides numbers too: those that `numbers_under` gives for a secret key and the JSON
+    /// text of its value.
+    pub(crate) fn with_numbers(mut self, numbers_under: NumbersUnderKey<'r>) -> Self {
+        self.numbers_under = Some(numbers_under);
         self
     }
 
@@ -291,8 +319,10 @@ impl<'r> JsonKeysRule<'r> {
         (self.hide_text)(text)
     }
 
-    fn hides_number(&self, digits: &str) -> bool {
-        self.hides_number.is_some_and(|hides| hides(digits))
+    fn numbers_under(&mut self, key: &str, json: &str) -> HiddenNumbers {
+        self.numbers_under
+            .as_mut()
+            .map_or_else(HiddenNumbers::none, |numbers| numbers(key, json))
     }
 
     /// Whether a JSON text read as one text - a part past the bounds - names a secret anywhere:
@@ -342,15 +372,15 @@ impl JsonKeysReading<'_, '_, '_> {
     }
 
     /// The value at `at`, `depth` levels inside the JSON text: read, and its end returned.
-    /// `under_secret`: it sits under a key that names a secret.
-    fn read_value(&mut self, at: usize, depth: usize, under_secret: bool) -> usize {
+    /// `secret`: it sits under a key that names a secret, and these are the numbers hidden there.
+    fn read_value(&mut self, at: usize, depth: usize, secret: Option<&HiddenNumbers>) -> usize {
         let bytes = self.text.as_bytes();
         match bytes.get(at) {
             Some(&QUOTE) => {
                 let end = string_end(bytes, at);
-                if under_secret {
+                if let Some(numbers) = secret {
                     let text = read_string(self.text, at, end);
-                    if !self.is_number(&text) || self.rule.hides_number(&text) {
+                    if !self.is_number(&text) || numbers.hold(&text) {
                         self.hide(at, end, &text);
                     }
                 } else {
@@ -358,15 +388,15 @@ impl JsonKeysReading<'_, '_, '_> {
                 }
                 end
             }
-            Some(&OPEN_MAP | &OPEN_LIST) => self.read_list_or_map(at, depth, under_secret),
+            Some(&OPEN_MAP | &OPEN_LIST) => self.read_list_or_map(at, depth, secret),
             // A number, true, false or null: kept under a secret key too, unless the rule hides
             // the number.
             first => {
                 let end = scalar_end(bytes, at);
-                if under_secret && first.is_some_and(|byte| *byte == b'-' || byte.is_ascii_digit())
-                {
+                let is_number = first.is_some_and(|byte| *byte == b'-' || byte.is_ascii_digit());
+                if let Some(numbers) = secret.filter(|_| is_number) {
                     let digits = self.text.get(at..end).unwrap_or_default();
-                    if self.rule.hides_number(digits) {
+                    if numbers.hold(digits) {
                         self.hide(at, end, digits);
                     }
                 }
@@ -394,7 +424,18 @@ impl JsonKeysReading<'_, '_, '_> {
         }
     }
 
-    fn read_list_or_map(&mut self, at: usize, depth: usize, under_secret: bool) -> usize {
+    /// Which numbers the rule hides of the value at `at`, which the secret key `key` names.
+    fn numbers_under(&mut self, key: &str, at: usize) -> HiddenNumbers {
+        let json = self.text.get(at..self.value_end(at)).unwrap_or_default();
+        self.rule.numbers_under(key, json)
+    }
+
+    fn read_list_or_map(
+        &mut self,
+        at: usize,
+        depth: usize,
+        secret: Option<&HiddenNumbers>,
+    ) -> usize {
         let bytes = self.text.as_bytes();
         let end = self.structure.end_of(at);
         let size = self.structure.size_of(at);
@@ -404,7 +445,7 @@ impl JsonKeysReading<'_, '_, '_> {
         if depth >= SCRUB_MAX_VALUE_DEPTH || size > self.rule.remaining {
             // Past the bounds: read as its JSON text, as it is written here.
             let written = self.text.get(at..end).unwrap_or_default();
-            if under_secret || self.rule.names_secret(written) {
+            if secret.is_some() || self.rule.names_secret(written) {
                 self.hide(at, end, written);
             }
             return end;
@@ -413,7 +454,7 @@ impl JsonKeysReading<'_, '_, '_> {
         if bytes.get(at) == Some(&OPEN_LIST) {
             let mut next = at + 1;
             for _ in 0..size {
-                next = self.read_value(skip_space(bytes, next), depth + 1, under_secret);
+                next = self.read_value(skip_space(bytes, next), depth + 1, secret);
                 // Past the comma, or the closing bracket after the last.
                 next = skip_space(bytes, next) + 1;
             }
@@ -430,33 +471,43 @@ impl JsonKeysReading<'_, '_, '_> {
             entries.push((read_string(self.text, key_start, key_end), value_start));
             next = skip_space(bytes, self.value_end(value_start)) + 1;
         }
-        let is_sensitive_pair = !under_secret && self.is_sensitive_pair(&entries);
+        if secret.is_some() {
+            // Whatever keys it has, it is the value of the secret key it sits under.
+            for (_, value_start) in entries {
+                self.read_value(value_start, depth + 1, secret);
+            }
+            return end;
+        }
+        let secret_of_pair = self.secret_of_pair(&entries);
         for (key, value_start) in entries {
-            let is_secret = under_secret
-                || (is_sensitive_pair && key == "value")
-                || (self.rule.is_sensitive_key)(&key);
-            self.read_value(value_start, depth + 1, is_secret);
+            let named = match &secret_of_pair {
+                Some(named) if key == "value" => Some(named),
+                _ => (self.rule.is_sensitive_key)(&key).then_some(&key),
+            };
+            let numbers = named.map(|named| self.numbers_under(named, value_start));
+            self.read_value(value_start, depth + 1, numbers.as_ref());
         }
         end
     }
 
-    /// A key-value pair as OTLP writes one - `{"key": "db.password", "value": {...}}` - whose `key`
-    /// names a secret: its `value` is the secret. A key written twice is read both times.
-    fn is_sensitive_pair(&self, entries: &[(String, usize)]) -> bool {
+    /// The key that a key-value pair names a secret with, as OTLP writes one -
+    /// `{"key": "db.password", "value": {...}}`: its `value` is the secret. A key written twice is
+    /// read both times.
+    fn secret_of_pair(&self, entries: &[(String, usize)]) -> Option<String> {
         let bytes = self.text.as_bytes();
         let mut has_value = false;
-        let mut key_names_secret = false;
+        let mut secret = None;
         for (key, value_start) in entries {
             if key == "value" {
                 has_value = true;
             } else if key == "key" && bytes.get(*value_start) == Some(&QUOTE) {
                 let named = read_string(self.text, *value_start, string_end(bytes, *value_start));
                 if (self.rule.is_sensitive_key)(&named) {
-                    key_names_secret = true;
+                    secret = Some(named);
                 }
             }
         }
-        has_value && key_names_secret
+        secret.filter(|_| has_value)
     }
 
     /// A string under no secret key, which may be a JSON text of its own: read as one, a level
@@ -510,7 +561,7 @@ fn hide_in_json_text(text: &str, rule: &mut JsonKeysRule<'_>, json_depth: usize)
         json_depth,
         replacements: Vec::new(),
     };
-    reading.read_value(first, 0, false);
+    reading.read_value(first, 0, None);
     reading.written()
 }
 
@@ -523,10 +574,14 @@ pub fn hide_under_sensitive_keys(text: &str, rule: &mut JsonKeysRule<'_>) -> Str
     hide_in_json_text(text, rule, 0)
 }
 
-/// The JSON text of a list or a map whose own key the rule names, with every text in it hidden and
-/// its shape kept. One that holds more values than a rule reads is hidden whole. None for a text
-/// that is no list and no map.
-pub(crate) fn hide_every_text(json: &str, rule: &mut JsonKeysRule<'_>) -> Option<String> {
+/// The JSON text of a list or a map whose own key, `key`, the rule names, with every text in it
+/// hidden and its shape kept. One that holds more values than a rule reads is hidden whole. None
+/// for a text that is no list and no map.
+pub(crate) fn hide_every_text(
+    key: &str,
+    json: &str,
+    rule: &mut JsonKeysRule<'_>,
+) -> Option<String> {
     if !is_json_list_or_map(json) {
         return None;
     }
@@ -535,6 +590,7 @@ pub(crate) fn hide_every_text(json: &str, rule: &mut JsonKeysRule<'_>) -> Option
     if structure.size_of(first) > rule.remaining {
         return Some(rule.hide(json));
     }
+    let numbers = rule.numbers_under(key, json);
     let mut reading = JsonKeysReading {
         text: json,
         structure,
@@ -542,7 +598,7 @@ pub(crate) fn hide_every_text(json: &str, rule: &mut JsonKeysRule<'_>) -> Option
         json_depth: 0,
         replacements: Vec::new(),
     };
-    reading.read_value(first, 0, true);
+    reading.read_value(first, 0, Some(&numbers));
     Some(reading.written())
 }
 
@@ -579,6 +635,62 @@ mod tests {
         assert_eq!(
             hidden(r#"{"secret":{"a":"x","b":[1,"y",true,null]}}"#).0,
             r#"{"secret":{"a":"[REDACTED]","b":[1,"[REDACTED]",true,null]}}"#
+        );
+    }
+
+    fn written(numbers: &[&str]) -> HiddenNumbers {
+        HiddenNumbers::Written(numbers.iter().map(|digits| (*digits).to_string()).collect())
+    }
+
+    #[test]
+    fn a_number_is_asked_about_with_the_secret_key_it_is_under() {
+        let read = |text: &str, digits_are_numbers| {
+            let mut asked = Vec::new();
+            let mut hide = |text: &str| format!("<{text}>");
+            let mut numbers = |key: &str, json: &str| {
+                asked.push(format!("{key}={json}"));
+                written(&["42"])
+            };
+            let mut rule = JsonKeysRule::new(&is_secret, &mut hide)
+                .with_digits_as_numbers(digits_are_numbers)
+                .with_numbers(&mut numbers);
+            let left = hide_under_sensitive_keys(text, &mut rule);
+            (left, asked)
+        };
+        // By each outermost secret key once, a pair's by the key it names; what is under none, or
+        // elsewhere in the text, is not asked about.
+        let (left, asked) = read(
+            r#"{"n":42,"token":42,"uses":[{"secret":[7, 42,{"token":42}],"n":42}],
+                "pair":{"key":"db.password","value":{"intValue":42}},
+                "log":"{\"token\":42,\"n\":42}","tokens":true}"#,
+            false,
+        );
+        assert_eq!(
+            left,
+            r#"{"n":42,"token":"<42>","uses":[{"secret":[7, "<42>",{"token":"<42>"}],"n":42}],
+                "pair":{"key":"db.password","value":{"intValue":"<42>"}},
+                "log":"{\"token\":\"<42>\",\"n\":42}","tokens":true}"#
+        );
+        assert_eq!(
+            asked,
+            [
+                "token=42",
+                r#"secret=[7, 42,{"token":42}]"#,
+                r#"db.password={"intValue":42}"#,
+                "token=42",
+                "tokens=true",
+            ]
+        );
+        // Digits that are whole numbers are asked about as numbers are, but for those of a JSON
+        // text inside: they are texts.
+        let digits = r#"[{"token":"42","n":"42"},{"token":"7"},"{\"token\":\"7\"}"]"#;
+        assert_eq!(
+            read(digits, true).0,
+            r#"[{"token":"<42>","n":"42"},{"token":"7"},"{\"token\":\"<7>\"}"]"#
+        );
+        assert_eq!(
+            read(digits, false).0,
+            r#"[{"token":"<42>","n":"42"},{"token":"<7>"},"{\"token\":\"<7>\"}"]"#
         );
     }
 
@@ -635,11 +747,11 @@ mod tests {
     fn a_list_or_a_map_whose_key_is_named_is_hidden_text_by_text() {
         let hidden = |json: &str, digits_are_numbers| {
             let mut hide = |text: &str| format!("<{text}>");
-            let hides_number = |digits: &str| digits == "42";
+            let mut numbers = |key: &str, _: &str| written(&[key]);
             let mut rule = JsonKeysRule::new(&is_secret, &mut hide)
                 .with_digits_as_numbers(digits_are_numbers)
-                .with_numbers(&hides_number);
-            let left = hide_every_text(json, &mut rule);
+                .with_numbers(&mut numbers);
+            let left = hide_every_text("42", json, &mut rule);
             (left, rule.hidden())
         };
         let list = r#"[ "a", {"b":"c", "d":[1.50,42,true,null,"7","42"]}, "{\"e\":1}" ]"#;

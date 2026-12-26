@@ -4,7 +4,7 @@ use super::room_for_rules::LONGEST_FOR_A_RECORD;
 use super::scrub_rules::compile_for_a_batch;
 use super::*;
 use crate::otlp_codec::{SentAs, SentAttributes};
-use crate::scrub_json_keys::hide_every_text;
+use crate::scrub_json_keys::{hide_every_text, HiddenNumbers};
 use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
@@ -517,8 +517,14 @@ impl LogScrubRuleService {
                 break;
             }
             if let Some(body) = log.body.as_mut() {
-                let (scrubbed, n) =
-                    hide_json_secrets(body, false, compiled, &log.project_id, encryption_secret);
+                let (scrubbed, n) = hide_json_secrets(
+                    body,
+                    false,
+                    compiled,
+                    &log.project_id,
+                    encryption_secret,
+                    &mut hidden.room,
+                );
                 if n > 0 {
                     *body = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
@@ -579,7 +585,15 @@ impl LogScrubRuleService {
                     }
                     let sent_as = log.sent.own.get(k).copied();
                     let changed_n = if is_key_targeted {
-                        hide_by_key(k, sent_as, v, compiled, &log.project_id, encryption_secret)
+                        hide_by_key(
+                            k,
+                            sent_as,
+                            v,
+                            compiled,
+                            &log.project_id,
+                            encryption_secret,
+                            &mut hidden.room,
+                        )
                     } else {
                         scrub_kv_value(
                             k,
@@ -765,7 +779,15 @@ impl TraceScrubRuleService {
                             &mut hidden,
                         )
                     } else {
-                        hide_by_key(k, sent_as, v, compiled, &span.project_id, encryption_secret)
+                        hide_by_key(
+                            k,
+                            sent_as,
+                            v,
+                            compiled,
+                            &span.project_id,
+                            encryption_secret,
+                            &mut hidden.room,
+                        )
                     };
                     if n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, n);
@@ -818,6 +840,7 @@ impl TraceScrubRuleService {
                             compiled,
                             &span.project_id,
                             encryption_secret,
+                            &mut hidden.room,
                         );
                         if n > 0 {
                             record_value_count(&mut counts, &compiled.rule.id, n);
@@ -968,42 +991,29 @@ fn hide_texts<'a>(
 }
 
 /// What a Sensitive Attribute Keys rule hides of a text no secret key names - an attribute's
-/// value, an event's text, a log body - and how many texts it hid: when the text is the JSON text
-/// of a list or a map, the texts under each key inside it that names a secret, a key inside an OTLP
-/// `{key, value}` pair naming its value, and the JSON texts its strings hold read the same way
-/// (`hideUnderSensitiveKeys`, #8993, #6513). Any other text is kept as it is.
+/// value, an event's text, a log body - and how many pieces it hid: when the text is the JSON text
+/// of a list or a map, the texts and the sensitive numbers ([`sensitive_numbers`]) under each key
+/// inside it that names a secret, a key inside an OTLP `{key, value}` pair naming its value, and
+/// the JSON texts its strings hold read the same way (`hideUnderSensitiveKeys`, #8993, #6513). Any
+/// other text is kept as it is.
 fn hide_json_secrets(
     text: &str,
     digits_are_numbers: bool,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    room: &mut RoomForRules,
 ) -> (String, u64) {
     let is_sensitive_key = |key: &str| names_key(compiled, key);
     let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
+    let mut numbers_under =
+        |key: &str, json: &str| sensitive_numbers(key, json, digits_are_numbers, room);
     let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text)
-        .with_digits_as_numbers(digits_are_numbers);
+        .with_digits_as_numbers(digits_are_numbers)
+        .with_numbers(&mut numbers_under);
     let scrubbed = hide_under_sensitive_keys(text, &mut rule);
     let hidden = rule.hidden();
     (scrubbed, hidden)
-}
-
-/// Which numbers of a list or a map under a key that a rule names it hides.
-#[derive(Debug)]
-enum HiddenNumbers {
-    /// Every one: a Named Attributes rule hides the whole value of what it names.
-    All,
-    /// Those written as one of these: what Data Security finds sensitive data in (#11565).
-    Written(HashSet<String>),
-}
-
-impl HiddenNumbers {
-    fn hold(&self, digits: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Written(written) => written.contains(digits),
-        }
-    }
 }
 
 /// The longest JSON text of a list or a map read for the numbers in it: what a scan reads of a
@@ -1031,14 +1041,33 @@ fn is_sensitive_number(key: &str, number: &FieldValue) -> bool {
     !classify_field(read_key, values, Scanner::built_in()).is_empty()
 }
 
-/// The numbers in the JSON text of a list or a map under a key that looks secret that a Sensitive
-/// Attribute Keys rule hides (`findSensitiveKeyNumbers`, #11565): those a finding of Data Security
-/// in that text is on, or every one of them under a key that names a type found by its name alone.
-fn sensitive_numbers(key: &str, json: &str, digits_are_numbers: bool) -> HiddenNumbers {
-    let mut written = HashSet::new();
+/// The numbers of the value of a key that looks secret that a Sensitive Attribute Keys rule hides,
+/// by the value's JSON text (`findSensitiveKeyNumbers`, #11565): a number when it is sensitive
+/// itself; in a list or a map those a finding of Data Security in its text is on, or every one of
+/// them under a key that names a type found by its name alone. Every number once the rules have no
+/// time left for the record.
+fn sensitive_numbers(
+    key: &str,
+    json: &str,
+    digits_are_numbers: bool,
+    room: &mut RoomForRules,
+) -> HiddenNumbers {
+    if json.starts_with('"') && !digits_are_numbers {
+        return HiddenNumbers::none();
+    }
     let numbers = numbers_of_json_text(json, digits_are_numbers);
-    if numbers.is_empty() {
-        return HiddenNumbers::Written(written);
+    let Some(&(start, end)) = numbers.first() else {
+        return HiddenNumbers::none();
+    };
+    if !room.has_time_for(json.len()) {
+        return HiddenNumbers::All;
+    }
+    if !json.starts_with(['[', '{']) {
+        return if is_sensitive_number(key, &FieldValue::from(&json[start..end])) {
+            HiddenNumbers::All
+        } else {
+            HiddenNumbers::none()
+        };
     }
     let read_key = JsString::from(first_utf16_units(key, MAX_FIELD_PATH_LENGTH));
     let hinted = hinted_data_type_ids(read_key.as_js(), &[]);
@@ -1058,6 +1087,7 @@ fn sensitive_numbers(key: &str, json: &str, digits_are_numbers: bool) -> HiddenN
             .into_iter()
             .map(|found| (found.start, found.end))
             .collect();
+    let mut written = HashSet::new();
     for (start, end) in utf16_ranges_to_bytes(text, &found) {
         for &(number_start, number_end) in &numbers {
             if start < number_end && number_start < end {
@@ -1089,11 +1119,18 @@ fn names_key(compiled: &CompiledScrubRule, key: &str) -> bool {
 /// Whether a Sensitive Attribute Keys rule keeps the value of a key that looks secret: a number in
 /// which Data Security finds nothing, true and false. A text that was written over a number since
 /// it was sent is a text.
-fn stays_under_a_secret_key(key: &str, sent_as: Option<SentAs>, value: &str) -> bool {
+fn stays_under_a_secret_key(
+    key: &str,
+    sent_as: Option<SentAs>,
+    value: &str,
+    room: &mut RoomForRules,
+) -> bool {
     match sent_as {
         Some(SentAs::Flag) => matches!(value, "true" | "false"),
         Some(SentAs::Number) => value.parse::<f64>().is_ok_and(|number| {
-            !number.is_finite() || !is_sensitive_number(key, &FieldValue::from(value))
+            !number.is_finite()
+                || (room.has_time_for(value.len())
+                    && !is_sensitive_number(key, &FieldValue::from(value)))
         }),
         Some(SentAs::Nested { .. }) | None => false,
     }
@@ -1113,6 +1150,7 @@ fn hide_by_key(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    room: &mut RoomForRules,
 ) -> u64 {
     let hides_all = compiled.rule.pattern_type == ScrubPatternType::NamedKeys;
     let digits_are_numbers = sent_as
@@ -1126,29 +1164,36 @@ fn hide_by_key(
         if hides_all {
             return 0;
         }
-        let (scrubbed, hidden) =
-            hide_json_secrets(value, digits_are_numbers, compiled, project_id, secret);
+        let (scrubbed, hidden) = hide_json_secrets(
+            value,
+            digits_are_numbers,
+            compiled,
+            project_id,
+            secret,
+            room,
+        );
         if hidden > 0 {
             *value = scrubbed;
         }
         return hidden;
     }
-    if !hides_all && stays_under_a_secret_key(key, sent_as, value) {
+    if !hides_all && stays_under_a_secret_key(key, sent_as, value, room) {
         return 0;
     }
     let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
     if let Some(SentAs::Nested { .. }) = sent_as {
-        let numbers = if hides_all {
-            HiddenNumbers::All
-        } else {
-            sensitive_numbers(key, value, digits_are_numbers)
+        let mut numbers_under = |key: &str, json: &str| {
+            if hides_all {
+                HiddenNumbers::All
+            } else {
+                sensitive_numbers(key, json, digits_are_numbers, room)
+            }
         };
-        let hides_number = |digits: &str| numbers.hold(digits);
         let is_sensitive_key = |_: &str| true;
         let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text)
             .with_digits_as_numbers(digits_are_numbers)
-            .with_numbers(&hides_number);
-        if let Some(scrubbed) = hide_every_text(value, &mut rule) {
+            .with_numbers(&mut numbers_under);
+        if let Some(scrubbed) = hide_every_text(key, value, &mut rule) {
             *value = scrubbed;
             return rule.hidden();
         }
@@ -1166,6 +1211,7 @@ fn hide_json_by_key(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    room: &mut RoomForRules,
 ) -> u64 {
     if compiled.rule.pattern_type == ScrubPatternType::NamedKeys && !names_key(compiled, key) {
         return 0;
@@ -1174,7 +1220,7 @@ fn hide_json_by_key(
         serde_json::Value::Null => return 0,
         serde_json::Value::String(text) => {
             let sent_as = digits_are_numbers.then_some(SentAs::Number);
-            return hide_by_key(key, sent_as, text, compiled, project_id, secret);
+            return hide_by_key(key, sent_as, text, compiled, project_id, secret, room);
         }
         serde_json::Value::Bool(_) => SentAs::Flag,
         serde_json::Value::Number(_) => SentAs::Number,
@@ -1183,7 +1229,15 @@ fn hide_json_by_key(
         }
     };
     let mut text = value.to_string();
-    let hidden = hide_by_key(key, Some(sent_as), &mut text, compiled, project_id, secret);
+    let hidden = hide_by_key(
+        key,
+        Some(sent_as),
+        &mut text,
+        compiled,
+        project_id,
+        secret,
+        room,
+    );
     if hidden > 0 {
         *value = match sent_as {
             SentAs::Nested { .. } => {
@@ -1397,6 +1451,26 @@ mod tests {
 
         assert!(is_sensitive_attribute_key("api_secret_key"));
         assert!(!is_sensitive_attribute_key("http.method"));
+    }
+
+    #[test]
+    fn a_number_under_a_secret_key_is_hidden_when_nobody_has_the_time_to_look_at_it() {
+        let hides = |json: &str, longest| {
+            let mut room = RoomForRules::for_up_to(longest, 0);
+            let numbers = sensitive_numbers("card_number", json, false, &mut room);
+            matches!(numbers, HiddenNumbers::All)
+        };
+        for (json, is_sensitive) in [
+            ("4539148803436467", true),
+            ("7", false),
+            ("true", false),
+            (r#""x""#, false),
+        ] {
+            assert_eq!(hides(json, LONGEST_FOR_A_RECORD), is_sensitive, "{json}");
+        }
+        assert!(hides("7", Duration::ZERO));
+        assert!(hides("[7]", Duration::ZERO));
+        assert!(!hides("true", Duration::ZERO));
     }
 
     #[test]

@@ -127,8 +127,8 @@ pub(crate) fn scrub_list_or_map(
     written.finished()
 }
 
-/// Where the numbers in the JSON text of a list or a map are, and with `digits_are_numbers` the
-/// texts of digits in it too.
+/// Where the numbers in a JSON text are, and with `digits_are_numbers` the texts of digits in it
+/// too.
 pub(crate) fn numbers_of_json_text(json: &str, digits_are_numbers: bool) -> Vec<TextRange> {
     let reading = JsonTextReading::new(json);
     reading
@@ -363,7 +363,7 @@ impl JsonValue {
     }
 }
 
-/// The JSON text of a list or a map as a pattern reads it, and where each of its values is.
+/// A JSON text as a pattern reads it, and where each of its values is.
 struct JsonTextReading<'t> {
     json: &'t str,
     /// The JSON text with each string's escapes read.
@@ -372,7 +372,7 @@ struct JsonTextReading<'t> {
 }
 
 impl<'t> JsonTextReading<'t> {
-    /// Only of a text that is the JSON text of a list or a map.
+    /// Only of a text that is JSON.
     fn new(json: &'t str) -> Self {
         let bytes = json.as_bytes();
         let mut values = Vec::new();

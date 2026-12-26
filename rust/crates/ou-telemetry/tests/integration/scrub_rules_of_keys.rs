@@ -1,7 +1,8 @@
 //! What a rule that reads keys leaves of an attribute that was sent as something else than a text.
 //!
 //! Under a key that looks secret a Sensitive Attribute Keys rule hides texts, and numbers in which
-//! Data Security finds sensitive data. An AI call's token counts, a count, true and false stay what
+//! Data Security finds sensitive data, wherever the key is: an attribute's own, or one inside a
+//! list, a JSON body or a JSON text. An AI call's token counts, a count, true and false stay what
 //! they are. A list or a map keeps its shape under it and under a Named Attributes rule (#18159).
 
 use super::key_resources::{as_protobuf, pin, post, rows, text};
@@ -190,6 +191,20 @@ async fn a_sensitive_keys_rule_keeps_counts_and_switches_and_the_shape_of_a_list
                 flag("valid", true)
             ]))])
         ),
+        // Under any other key the keys inside are read.
+        list(
+            "payments",
+            json!([map(json!([
+                whole("amount", "536221234"),
+                whole("card_number", "4539148803436467"),
+                text("password", "hunter2"),
+                whole("token_count", "7")
+            ]))])
+        ),
+        text(
+            "request.body",
+            r#"{"ssn":536221234,"password_age":30,"n":4539148803436467}"#
+        ),
         whole("attempt", "4539148803436467"),
         text("city", "Oslo"),
     ]);
@@ -229,6 +244,25 @@ async fn a_sensitive_keys_rule_keeps_counts_and_switches_and_the_shape_of_a_list
                     "tokens",
                     json!([{ "name": hidden("Bearer x"), "uses": 3, "valid": true }]).to_string(),
                     json!([{ "name": hidden("Bearer x"), "uses": "3", "valid": true }]),
+                ),
+                (
+                    "payments",
+                    json!([{
+                        "amount": 536_221_234, "card_number": hidden("4539148803436467"),
+                        "password": hidden("hunter2"), "token_count": 7
+                    }])
+                    .to_string(),
+                    json!([{
+                        "amount": "536221234", "card_number": hidden("4539148803436467"),
+                        "password": hidden("hunter2"), "token_count": "7"
+                    }]),
+                ),
+                same(
+                    "request.body",
+                    &format!(
+                        r#"{{"ssn":{},"password_age":30,"n":4539148803436467}}"#,
+                        json!(hidden("536221234"))
+                    ),
                 ),
                 // Under a key that does not look secret this rule reads no number.
                 same("attempt", "4539148803436467"),
@@ -293,6 +327,50 @@ async fn a_named_attributes_rule_hides_numbers_and_switches_and_keeps_the_shape_
         .await?;
     }
     Ok(())
+}
+
+/// A body that is JSON is read as an attribute is: a card number or an SSN sent as a number under a
+/// key that looks secret is hidden at every level, in a key-value pair and in a JSON text inside,
+/// and the rest of the body stays as it was written.
+#[test]
+fn a_card_number_under_a_secret_key_in_a_json_body_is_hidden() {
+    let rules = compile_scrub_rules(vec![rule(
+        ScrubPatternType::SensitiveKeys,
+        ScrubActionType::Redact,
+        &[],
+    )]);
+    for (body, left) in [
+        (
+            r#"{"card_number": 4539148803436467, "token_count": 1532, "at": 1798034576.50}"#,
+            r#"{"card_number": "[REDACTED]", "token_count": 1532, "at": 1798034576.50}"#,
+        ),
+        (
+            r#"{"user":{"ssn":536221234,"session_id":7},"cards":[{"card_number":[4539148803436467,7]}]}"#,
+            r#"{"user":{"ssn":"[REDACTED]","session_id":7},"cards":[{"card_number":["[REDACTED]",7]}]}"#,
+        ),
+        (
+            r#"[{"key":"customer.ssn","value":{"intValue":536221234}},{"key":"n","value":536221234}]"#,
+            r#"[{"key":"customer.ssn","value":{"intValue":"[REDACTED]"}},{"key":"n","value":536221234}]"#,
+        ),
+        (
+            r#"{"log":"{\"credit_card\":4539148803436467,\"token_count\":7}"}"#,
+            r#"{"log":"{\"credit_card\":\"[REDACTED]\",\"token_count\":7}"}"#,
+        ),
+        (
+            r#"{"order":4539148803436467,"ref":536221234}"#,
+            r#"{"order":4539148803436467,"ref":536221234}"#,
+        ),
+        // No JSON: a rule that reads keys reads no free text.
+        (
+            "card_number 4539148803436467",
+            "card_number 4539148803436467",
+        ),
+    ] {
+        let mut log = make_log(body, "INFO", 9, &[]);
+        let mut sidecars = ScrubSidecars::default();
+        LogScrubRuleService::scrub_log(&mut log, &rules, "secret", Utc::now(), &mut sidecars);
+        assert_eq!(log.body.as_deref(), Some(left));
+    }
 }
 
 /// What stands where a number, a switch or a list was sent, and is none any more, is a text: a
