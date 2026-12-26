@@ -748,6 +748,8 @@ pub struct TelemetryRule {
     pub llm_provider_id: Option<Uuid>,
     /// The code repositories its fixes may open in, as lower-case ids: none for every one.
     pub code_repository_ids: Vec<String>,
+    /// The external MCP servers its investigations may use: none for every one.
+    pub external_mcp_server_ids: HashSet<Uuid>,
     criteria: Option<Value>,
     service_ids: HashSet<Uuid>,
     service_label_ids: HashSet<Uuid>,
@@ -785,6 +787,8 @@ pub struct TelemetryWork {
     pub llm_provider_id: Option<Uuid>,
     /// What an investigation may read: the investigating rules' repositories.
     pub investigation_repositories: CodeRepositoryAllowance,
+    /// The external MCP servers an investigation may use: the investigating rules'.
+    pub mcp_servers: McpServerAllowance,
     /// Where a fix's pull request may open: the fixing rules' repositories.
     pub repositories: CodeRepositoryAllowance,
 }
@@ -802,13 +806,33 @@ fn repositories_named<'r>(
     get_code_repository_allowance(true, &named.iter().map(Some).collect::<Vec<_>>())
 }
 
+/// The external MCP servers that rules allow together, given what each of them names
+/// (`getExternalMcpServerAllowance`): every one of the project's where a rule names none, and
+/// none without a rule.
+fn mcp_servers_named<'r>(rules: impl IntoIterator<Item = &'r HashSet<Uuid>>) -> McpServerAllowance {
+    let mut named = HashSet::new();
+    for servers in rules {
+        if servers.is_empty() {
+            return McpServerAllowance::Every;
+        }
+        named.extend(servers.iter().copied());
+    }
+    McpServerAllowance::Only(named)
+}
+
+/// The external MCP servers that the rule `r` of a statement names, but for deleted ones.
+const NAMED_MCP_SERVERS: &str = r#"ARRAY(SELECT m."_id" FROM "AutoRemediationRuleExternalMcpServer" j
+                          JOIN "ExternalMcpServer" m ON m."_id" = j."externalMcpServerId"
+                         WHERE j."autoRemediationRuleId" = r."_id" AND m."deletedAt" IS NULL)
+                      AS "externalMcpServerIds""#;
+
 /// The project's enabled rules about `trigger`'s problems (`Exception`, `Log`, ...), by name.
 pub async fn telemetry_rules(
     pool: &PgPool,
     project_id: Uuid,
     trigger: &str,
 ) -> Result<Vec<TelemetryRule>, sqlx::Error> {
-    let rows = sqlx::query(
+    let sql = format!(
         r#"SELECT r."investigates", r."fixes", r."executionMode"::text AS "executionMode",
                   r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
                   r."serviceNamePattern",
@@ -819,16 +843,18 @@ pub async fn telemetry_rules(
                   ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
                           JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
                          WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
-                         ORDER BY c."_id") AS "codeRepositoryIds"
+                         ORDER BY c."_id") AS "codeRepositoryIds",
+                  {NAMED_MCP_SERVERS}
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
               AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
-            ORDER BY r."name" ASC, r."_id" ASC"#,
-    )
-    .bind(project_id)
-    .bind(trigger)
-    .fetch_all(pool)
-    .await?;
+            ORDER BY r."name" ASC, r."_id" ASC"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(trigger)
+        .fetch_all(pool)
+        .await?;
     rows.iter()
         .map(|row| {
             let ids = |column: &str| -> Result<HashSet<Uuid>, sqlx::Error> {
@@ -848,6 +874,7 @@ pub async fn telemetry_rules(
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
+                external_mcp_server_ids: ids("externalMcpServerIds")?,
                 criteria: row
                     .try_get::<Option<Value>, _>("criteria")?
                     .filter(|criteria| !criteria.is_null()),
@@ -864,8 +891,8 @@ pub async fn telemetry_rules(
 /// fixed without asking in any repository while the product's fix switch is on (`is_fix_on`).
 /// Otherwise the matching rules decide: one that investigates has them investigated, and -
 /// only while the switch is on - those that fix have them fixed, asking first when one of them
-/// asks. An investigation reads the repositories that the investigating rules name, and a fix
-/// opens in those that the fixing ones name.
+/// asks. An investigation reads the repositories and uses the MCP servers that the investigating
+/// rules name, and a fix opens in the repositories that the fixing ones name.
 pub fn telemetry_work(
     rules: &[TelemetryRule],
     service: &RuleService,
@@ -882,6 +909,7 @@ pub fn telemetry_work(
             wait_minutes: 0,
             llm_provider_id: None,
             investigation_repositories: EVERY_CODE_REPOSITORY,
+            mcp_servers: McpServerAllowance::Every,
             repositories: if is_fix_on {
                 EVERY_CODE_REPOSITORY
             } else {
@@ -902,14 +930,23 @@ pub fn telemetry_work(
     } else {
         RuleFix::WithoutAsking
     };
-    let investigating = matching.iter().filter(|rule| rule.investigates);
+    let investigating: Vec<&TelemetryRule> = matching
+        .iter()
+        .copied()
+        .filter(|rule| rule.investigates)
+        .collect();
     Some(TelemetryWork {
         wait_minutes: matching.iter().map(|rule| rule.wait_minutes).min()?,
-        investigate: matching.iter().any(|rule| rule.investigates),
+        investigate: !investigating.is_empty(),
         fix,
         llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
         investigation_repositories: repositories_named(
-            investigating.map(|rule| &rule.code_repository_ids),
+            investigating.iter().map(|rule| &rule.code_repository_ids),
+        ),
+        mcp_servers: mcp_servers_named(
+            investigating
+                .iter()
+                .map(|rule| &rule.external_mcp_server_ids),
         ),
         repositories: repositories_named(fixing.iter().map(|rule| &rule.code_repository_ids)),
     })
@@ -984,8 +1021,7 @@ pub async fn investigation_rules(
     let sql = format!(
         r#"SELECT r."_id", r."name", r."onlyIfOpenAfterMinutes", r."llmProviderId",
                   r."aiContext",
-                  ARRAY(SELECT "externalMcpServerId" FROM "AutoRemediationRuleExternalMcpServer"
-                         WHERE "autoRemediationRuleId" = r."_id") AS "externalMcpServerIds",
+                  {NAMED_MCP_SERVERS},
                   ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
                           JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
                          WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
@@ -1126,20 +1162,14 @@ pub async fn ai_context_rules(
 /// (`getIncidentMcpServerAllowance`): with no rule, no matching rule or a matching one that
 /// names none, all of the project's; else those the matching rules name.
 fn mcp_servers_of(rules: &[InvestigationRule], subject: &RuleSubject) -> McpServerAllowance {
-    let mut named = HashSet::new();
-    let mut matched = false;
-    for rule in rules.iter().filter(|rule| rule.conditions.matches(subject)) {
-        matched = true;
-        if rule.external_mcp_server_ids.is_empty() {
-            return McpServerAllowance::Every;
-        }
-        named.extend(rule.external_mcp_server_ids.iter().copied());
+    let mut matching = rules
+        .iter()
+        .filter(|rule| rule.conditions.matches(subject))
+        .peekable();
+    if matching.peek().is_none() {
+        return McpServerAllowance::Every;
     }
-    if matched {
-        McpServerAllowance::Only(named)
-    } else {
-        McpServerAllowance::Every
-    }
+    mcp_servers_named(matching.map(|rule| &rule.external_mcp_server_ids))
 }
 
 /// [`mcp_servers_of`] the project's rules, for an incident or alert. Rules that cannot be read
@@ -1160,6 +1190,25 @@ pub async fn mcp_server_allowance(
         Err(error) => {
             tracing::error!(%project_id, "AI: could not read which MCP servers the AI rules allow; the investigation uses none: {error}");
             McpServerAllowance::Only(HashSet::new())
+        }
+    }
+}
+
+/// What an investigation may use beside OneUptime's own data, as its AI rules allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InvestigationAllowance {
+    /// The code repositories it may read.
+    pub(crate) code_repositories: CodeRepositoryAllowance,
+    /// The project's external MCP servers it may use.
+    pub(crate) mcp_servers: McpServerAllowance,
+}
+
+impl InvestigationAllowance {
+    /// No code repository and no MCP server.
+    pub(crate) fn nothing() -> Self {
+        Self {
+            code_repositories: NO_CODE_REPOSITORY,
+            mcp_servers: McpServerAllowance::Only(HashSet::new()),
         }
     }
 }
@@ -1736,6 +1785,11 @@ mod tests {
                     fix,
                     wait_minutes: 0,
                     llm_provider_id: None,
+                    mcp_servers: if read == NO_CODE_REPOSITORY {
+                        McpServerAllowance::Only(HashSet::new())
+                    } else {
+                        McpServerAllowance::Every
+                    },
                     investigation_repositories: read,
                     repositories,
                 })
@@ -1804,6 +1858,41 @@ mod tests {
             ..rule(RuleFix::WithoutAsking, true, &[])
         };
         assert_eq!(telemetry_work(&[elsewhere], &service, true), None);
+    }
+
+    #[test]
+    fn a_products_problem_is_investigated_with_the_mcp_servers_its_rules_name() {
+        let service = RuleService {
+            id: Some(id(1)),
+            name: "checkout".to_string(),
+            label_ids: HashSet::new(),
+        };
+        let rule = |investigates: bool, servers: &[u128]| TelemetryRule {
+            investigates,
+            external_mcp_server_ids: servers.iter().map(|n| id(*n)).collect(),
+            ..TelemetryRule::default()
+        };
+        let allowed = |rules: &[TelemetryRule]| {
+            telemetry_work(rules, &service, true).map(|work| work.mcp_servers)
+        };
+        let every = Some(McpServerAllowance::Every);
+        let only = |servers: &[u128]| {
+            let servers = servers.iter().map(|n| id(*n)).collect();
+            Some(McpServerAllowance::Only(servers))
+        };
+        // No rule, or one that names none.
+        assert_eq!(allowed(&[]), every);
+        assert_eq!(allowed(&[rule(true, &[])]), every);
+        // Those of every rule that investigates it, and of no other.
+        assert_eq!(allowed(&[rule(true, &[81])]), only(&[81]));
+        assert_eq!(
+            allowed(&[rule(true, &[81]), rule(true, &[82]), rule(false, &[83])]),
+            only(&[81, 82])
+        );
+        assert_eq!(allowed(&[rule(true, &[81]), rule(true, &[])]), every);
+        // With only rules that fix it, nobody investigates it.
+        assert_eq!(allowed(&[rule(false, &[81])]), only(&[]));
+        assert_eq!(allowed(&[rule(false, &[])]), only(&[]));
     }
 }
 

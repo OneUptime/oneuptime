@@ -25,13 +25,15 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
-use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY, NO_CODE_REPOSITORY};
+use ou_code_host::allowance::EVERY_CODE_REPOSITORY;
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
+use crate::ai_rules::{
+    telemetry_rules, telemetry_work, InvestigationAllowance, RuleFix, RuleService, TelemetryRule,
+};
 use crate::code_task::present::utf16_prefix;
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
@@ -671,15 +673,16 @@ fn service_of(insight: &sqlx::postgres::PgRow) -> Result<RuleService, sqlx::Erro
     })
 }
 
-/// The code repositories the triage of an insight may read (`getTelemetryAiScope`). What a
-/// product's own AI works on is triaged with those that the matching rules of the product name,
-/// where they investigate it; what AI Insights works on, with every connected one. None when
-/// the insight or the rules cannot be read: a rule might have kept a repository out.
-pub(crate) async fn code_repositories_of_triage(
+/// What the triage of an insight may use (`getTelemetryAiScope`). What a product's own AI works
+/// on is triaged with the code repositories and the MCP servers that the matching rules of the
+/// product allow, where they investigate it. What AI Insights works on has no such rules: it is
+/// triaged with every connected repository, and no MCP server. Nothing when the insight or the
+/// rules cannot be read: a rule might have kept something out.
+pub(crate) async fn allowance_of_triage(
     pool: &PgPool,
     project_id: Uuid,
     insight_id: Uuid,
-) -> CodeRepositoryAllowance {
+) -> InvestigationAllowance {
     let read = async {
         let Some(insight) = sqlx::query(
             r#"SELECT i."insightType", s."_id" AS "serviceId", s.name AS "serviceName",
@@ -693,26 +696,34 @@ pub(crate) async fn code_repositories_of_triage(
         .fetch_optional(pool)
         .await?
         else {
-            return Ok(NO_CODE_REPOSITORY);
+            return Ok(InvestigationAllowance::nothing());
         };
         let Some(switches) = Switches::load(pool, project_id).await? else {
-            return Ok(NO_CODE_REPOSITORY);
+            return Ok(InvestigationAllowance::nothing());
         };
         let insight_type: String = insight.try_get("insightType")?;
         Ok::<_, sqlx::Error>(match switches.who_works_on(&insight_type)? {
             WorkedOnBy::Product(product) => {
                 let rules = telemetry_rules(pool, project_id, product.trigger).await?;
                 // What it fixes is no matter here: whether it does is asked when it does.
-                telemetry_work(&rules, &service_of(&insight)?, false)
-                    .map_or(NO_CODE_REPOSITORY, |work| work.investigation_repositories)
+                telemetry_work(&rules, &service_of(&insight)?, false).map_or_else(
+                    InvestigationAllowance::nothing,
+                    |work| InvestigationAllowance {
+                        code_repositories: work.investigation_repositories,
+                        mcp_servers: work.mcp_servers,
+                    },
+                )
             }
-            WorkedOnBy::AiInsights => EVERY_CODE_REPOSITORY,
-            WorkedOnBy::Nobody => NO_CODE_REPOSITORY,
+            WorkedOnBy::AiInsights => InvestigationAllowance {
+                code_repositories: EVERY_CODE_REPOSITORY,
+                ..InvestigationAllowance::nothing()
+            },
+            WorkedOnBy::Nobody => InvestigationAllowance::nothing(),
         })
     };
     read.await.unwrap_or_else(|error| {
-        tracing::error!(%project_id, %insight_id, "AI insights: could not read which code repositories the AI rules allow; triaging without code: {error}");
-        NO_CODE_REPOSITORY
+        tracing::error!(%project_id, %insight_id, "AI insights: could not read which code repositories and MCP servers the AI rules allow; triaging without them: {error}");
+        InvestigationAllowance::nothing()
     })
 }
 
