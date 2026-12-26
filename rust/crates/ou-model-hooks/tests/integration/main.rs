@@ -33,6 +33,7 @@ mod notification_rules;
 mod notification_settings;
 mod on_call_rules;
 mod oncall_schedule_layers;
+mod one_time_code_secrets;
 mod openstack_alert_links;
 mod owner_feeds;
 mod owner_picks;

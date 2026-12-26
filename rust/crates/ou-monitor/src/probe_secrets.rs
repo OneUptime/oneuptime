@@ -1,6 +1,6 @@
-//! Monitor secret resolution, caching, TOTP parameter parsing, and placeholder
+//! Monitor secret resolution, caching, and placeholder
 //! substitution (`MonitorSecretService.getSecretsForMonitors`, `Telemetry/Utils/Monitor.ts`,
-//! `MonitorSecretReferences.ts`, `MonitorRequestBody.ts`, `TotpSecret.ts`).
+//! `MonitorSecretReferences.ts`, `MonitorRequestBody.ts`).
 //!
 //! Resolves secrets from PostgreSQL `"MonitorSecret"` respecting `"monitorAccess"`:
 //! - `"All Monitors"` (every monitor in the project)
@@ -14,16 +14,17 @@
 //! `step.value.totpSecrets` for the probe to generate live codes at check time.
 
 use crate::monitor_keys::KeySecrets;
-use data_encoding::BASE32_NOPAD;
 use ou_config::{TextRoom, TextTooLong};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
-use url::Url;
 use uuid::Uuid;
+
+pub use ou_monitor_text::totp_secret::{
+    read_stored_totp_secret as read_totp_secret, TotpParameters,
+};
 
 /// Prefix for monitor secret references (`{{monitorSecrets.NAME}}`).
 pub const MONITOR_SECRETS_REFERENCE_PREFIX: &str = "monitorSecrets.";
@@ -78,124 +79,6 @@ impl DecryptedMonitorSecret {
     pub fn is_totp(&self) -> bool {
         self.secret_type.eq_ignore_ascii_case(secret_type::TOTP)
     }
-}
-
-/// Canonical TOTP parameters sent to probes (`TotpParameters`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TotpParameters {
-    pub secret: String,
-    pub algorithm: String,
-    pub digits: u32,
-    #[serde(rename = "periodInSeconds", alias = "period")]
-    pub period: u32,
-}
-
-impl std::fmt::Debug for TotpParameters {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TotpParameters")
-            .field("algorithm", &self.algorithm)
-            .field("digits", &self.digits)
-            .field("period", &self.period)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Parses a stored TOTP secret (either JSON `{secret, algorithm, digits, periodInSeconds}`,
-/// legacy `{..., period}`, an `otpauth://totp/...` URI, or a bare RFC 4648 base32 setup key)
-/// into canonical [`TotpParameters`] (`TotpSecret.readTotpSecret`).
-pub fn read_totp_secret(raw: &str) -> Option<TotpParameters> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 8192 {
-        return None;
-    }
-
-    // Stored canonical JSON form.
-    if trimmed.starts_with('{') {
-        if let Ok(parsed) = serde_json::from_str::<TotpParameters>(trimmed) {
-            let cleaned = normalize_base32(&parsed.secret)?;
-            return Some(TotpParameters {
-                secret: cleaned,
-                algorithm: normalize_totp_algorithm(&parsed.algorithm)?,
-                digits: normalize_totp_digits(parsed.digits)?,
-                period: normalize_totp_period(parsed.period)?,
-            });
-        }
-    }
-
-    // otpauth://totp/... URI form.
-    if trimmed
-        .get(..10)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("otpauth://"))
-    {
-        let parsed = Url::parse(trimmed).ok()?;
-        if !parsed
-            .host_str()
-            .unwrap_or_default()
-            .eq_ignore_ascii_case("totp")
-        {
-            return None;
-        }
-        let mut secret = None;
-        let mut algorithm = "SHA1".to_string();
-        let mut digits = 6u32;
-        let mut period = 30u32;
-        for (k, v) in parsed.query_pairs() {
-            match k.to_ascii_lowercase().as_str() {
-                "secret" => secret = Some(v.into_owned()),
-                "algorithm" => algorithm = normalize_totp_algorithm(&v)?,
-                "digits" => digits = normalize_totp_digits(v.parse::<u32>().ok()?)?,
-                "period" => period = normalize_totp_period(v.parse::<u32>().ok()?)?,
-                _ => {}
-            }
-        }
-        let cleaned = normalize_base32(&secret?)?;
-        return Some(TotpParameters {
-            secret: cleaned,
-            algorithm,
-            digits,
-            period,
-        });
-    }
-
-    // Bare base32 setup key.
-    let cleaned = normalize_base32(trimmed)?;
-    Some(TotpParameters {
-        secret: cleaned,
-        algorithm: "SHA1".to_string(),
-        digits: 6,
-        period: 30,
-    })
-}
-
-fn normalize_base32(input: &str) -> Option<String> {
-    let cleaned: String = input
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '-' | '='))
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if cleaned.len() < 8 || cleaned.len() > 512 {
-        return None;
-    }
-    BASE32_NOPAD.decode(cleaned.as_bytes()).ok()?;
-    Some(cleaned)
-}
-
-fn normalize_totp_algorithm(alg: &str) -> Option<String> {
-    match alg.trim().to_ascii_uppercase().as_str() {
-        "SHA1" | "SHA-1" => Some("SHA1".to_string()),
-        "SHA256" | "SHA-256" => Some("SHA256".to_string()),
-        "SHA512" | "SHA-512" => Some("SHA512".to_string()),
-        _ => None,
-    }
-}
-
-fn normalize_totp_digits(digits: u32) -> Option<u32> {
-    matches!(digits, 6 | 8).then_some(digits)
-}
-
-fn normalize_totp_period(period: u32) -> Option<u32> {
-    (1..=3600).contains(&period).then_some(period)
 }
 
 /// Short-TTL bounded in-process cache of resolved monitor secrets (`MonitorSecretService`).
