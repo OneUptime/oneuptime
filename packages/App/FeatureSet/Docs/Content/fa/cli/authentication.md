@@ -224,8 +224,8 @@ oneuptime whoami --check
 `Error: Request failed to https://...` یعنی CLI نتوانست در آن نشانی به OneUptime برسد. URL را با `oneuptime whoami` بررسی کنید: همان نشانی‌ای است که OneUptime را در آن باز می‌کنید، با `https://`، مانند `https://oneuptime.com`.
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details آدرس پاسخ داد، اما نه آن‌گونه که OneUptime پاسخ می‌دهد
+پیام `Error: https://... answered with a web page, not as OneUptime does.` یعنی چیز دیگری به دستور پاسخ داده است: وب‌سایتی دیگر، یا پراکسی‌ای جلوی OneUptime که اول ورود می‌خواهد. OneUptime هرگز دستور را ندید، پس چیزی ذخیره، تغییر یا حذف نشد و کد خروج `1` است. نشانی را با `oneuptime whoami` بررسی کنید. اگر پراکسی ورود می‌خواهد، بگذارید درخواست‌های CLI بدون آن عبور کنند: کلیدِ درون آن‌ها می‌گوید چه کسی فرستاده است.
 :::
 
 :::details گواهی سرور پذیرفته نشد

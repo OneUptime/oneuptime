@@ -224,8 +224,8 @@ En miljøvariabel eller et flagg erstatter kontekstens verdi. `env | grep ONEUPT
 `Error: Request failed to https://...` betyr at CLI-en ikke nådde OneUptime på den adressen. Sjekk URL-en med `oneuptime whoami`: det er adressen du åpner OneUptime på, med `https://`, for eksempel `https://oneuptime.com`.
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details Adressen svarte, men ikke slik OneUptime gjør
+`Error: https://... answered with a web page, not as OneUptime does.` betyr at noe annet svarte på kommandoen: et annet nettsted, eller en proxy foran OneUptime som krever innlogging først. OneUptime så aldri kommandoen, så ingenting ble lagret, endret eller slettet, og avslutningskoden er `1`. Sjekk URL-en med `oneuptime whoami`. Hvis en proxy krever innlogging, lar du CLI-ens forespørsler slippe gjennom uten: nøkkelen i dem sier hvem som sendte dem.
 :::
 
 :::details Serverens sertifikat ble ikke godtatt
