@@ -197,6 +197,7 @@ Varje minut matchas varje aktiverat flödes aktiva indikatorer mot händelserna 
 
 - Den första kontrollen täcker de senaste 15 minuterna. Efter ett avbrott tar nästa kontroll igen högst de senaste 24 timmarna.
 - Varje fönster kontrolleras en gång. Underrättelser som kommer in efter att deras fönster har kontrollerats gäller bara senare händelser.
+- En kontroll som misslyckas, för att dess händelser inte kan läsas eller för att ett ärende, ett larm eller en incident inte kan skrivas, görs om varje minut och öppnar inget två gånger. Det som avvisas tre gånger, eller fortfarande misslyckas efter en timme, ges upp, och flödets **Senaste matchningsfel** säger i ett dygn vad som saknas.
 - En händelse som kommer sent, med en tid från före den föregående kontrollen, märks fortfarande när den kommer in, men matchas inte.
 - Varje kontroll registrerar varje indikatorvärde som träffade som ett Detection Finding, upp till 10 000 per flöde. Larm, incidenter och ärenden öppnas för de 100 värden som förekommer i flest händelser; resten delar ett ärende om flödet, och flödets **Senaste matchningsfel** säger hur många som träffade.
 

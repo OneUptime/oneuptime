@@ -7,8 +7,10 @@
 //!
 //! One project's risk is written under one lock, by the sources and by the refresh every 15
 //! minutes alike, so two of them never add to one row at once. The cases are recorded once the lock
-//! is given back. Never fails: what was found is recorded already where it belongs, and risk that
-//! could not be written must not fail the run that found it.
+//! is given back, and an entity is marked as having raised its case only then: until it is, the
+//! refresh finds it due, and raises the case that could not be written. A source that judges the
+//! same events again when something could not be written is told so
+//! ([`EntityRisk::record_of_run`]); for any other, risk is what may be missing, and it goes on.
 
 use super::score::{
     add_observation, compute, criticality_weight, entity_risk_key, find_criticality_rule,
@@ -17,15 +19,18 @@ use super::score::{
     should_raise_risk_case, update_history, Contribution, CriticalityRule, Observation, Summary,
     ENTITY_RISK_HISTORY_IN_DAYS, ENTITY_RISK_WINDOW_IN_DAYS,
 };
-use crate::security_case_ingest::{record_detections, SecurityDetectionSignal};
+use crate::security_case_ingest::{
+    record_detections_of_run, SecurityDetectionSignal, LONGEST_WAIT_FOR_CASES,
+};
+use crate::security_kept_matches::{Failure, Unwritten, Written};
 use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
 use ou_markdown::FeedMarkdown;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -66,15 +71,18 @@ pub(crate) struct RiskSettings {
 }
 
 /// `getSettings`: whether the project opens cases from risk, and at what.
-pub(crate) async fn risk_settings(pool: &PgPool, project_id: Uuid) -> RiskSettings {
+///
+/// # Errors
+///
+/// When the project cannot be read.
+pub(crate) async fn risk_settings(pool: &PgPool, project_id: Uuid) -> Result<RiskSettings, String> {
     let row = sqlx::query(
         r#"SELECT "enableSecurityRiskCases", "securityRiskCaseThreshold" FROM "Project" WHERE "_id" = $1"#,
     )
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|error| format!("The project's risk settings could not be read: {error}"))?;
     let enabled = row.as_ref().and_then(|row| {
         row.try_get::<Option<bool>, _>("enableSecurityRiskCases")
             .ok()
@@ -85,10 +93,10 @@ pub(crate) async fn risk_settings(pool: &PgPool, project_id: Uuid) -> RiskSettin
             .ok()
             .flatten()
     });
-    RiskSettings {
+    Ok(RiskSettings {
         is_risk_case_enabled: enabled == Some(true),
         threshold: read_risk_case_threshold(threshold.map(|t| json!(t)).as_ref()),
-    }
+    })
 }
 
 /// What a call did (`SecurityEntityRiskRecordResult`).
@@ -98,6 +106,53 @@ pub struct RecordResult {
     pub entities_updated: u64,
     /// Risk cases raised.
     pub risk_cases_raised: u64,
+}
+
+/// What a source found about one entity.
+struct ObservedEntity {
+    key: String,
+    /// Its type and value.
+    entity: (String, String),
+    observations: Vec<Observation>,
+}
+
+/// The entities the findings name, at most [`ENTITIES_PER_CALL`], in the order named.
+fn observed_entities(findings: &[RiskFinding]) -> Vec<ObservedEntity> {
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut observed: Vec<ObservedEntity> = Vec::new();
+    for finding in findings {
+        for entity in risk_entities(&finding.entities) {
+            let key = entity_risk_key(&entity.1);
+            let place = match places.get(&key) {
+                Some(place) => *place,
+                None if observed.len() >= ENTITIES_PER_CALL => continue,
+                None => {
+                    places.insert(key.clone(), observed.len());
+                    observed.push(ObservedEntity {
+                        key,
+                        entity,
+                        observations: Vec::new(),
+                    });
+                    observed.len() - 1
+                }
+            };
+            if let Some(entity) = observed.get_mut(place) {
+                entity.observations.push(finding.observation.clone());
+            }
+        }
+    }
+    observed
+}
+
+/// A case an entity's risk raises, and what its row says once the case is there.
+struct RaisedCase {
+    signal: SecurityDetectionSignal,
+    entity_key: String,
+    /// When its risk raised the one before.
+    last_case_at: Option<DateTime<Utc>>,
+    raised_at: DateTime<Utc>,
+    /// When its next source stops counting.
+    expires_at: Option<DateTime<Utc>>,
 }
 
 /// A risk row, as the recorder reads it (`ROW_SELECT`).
@@ -234,14 +289,15 @@ fn risk_markdown(
     parts.join("\n\n")
 }
 
-/// `buildEntityRiskSignal`: the detection an entity's risk raises.
+/// `buildEntityRiskSignal`: the detection an entity's risk raises at `now`, its first since the
+/// one of `last_case_at`.
 fn risk_signal(
     project_id: Uuid,
     (entity_type, entity_value): (&str, &str),
     summary: &Summary,
     criticality: Option<&str>,
     threshold: i64,
-    now: DateTime<Utc>,
+    (last_case_at, now): (Option<DateTime<Utc>>, DateTime<Utc>),
 ) -> SecurityDetectionSignal {
     let level = risk_level(summary.score, threshold);
     SecurityDetectionSignal {
@@ -268,6 +324,12 @@ fn risk_signal(
         mitre_techniques: summary.mitre_techniques.clone(),
         rule_name: Some(ENTITY_RISK_DETECTION_NAME.to_string()),
         seen_at: now,
+        // Raised again until its row says that the case is there.
+        firing_key: Some(format!(
+            "risk:{}",
+            last_case_at.map_or(0, |at| at.timestamp_millis())
+        )),
+        is_brought_again: true,
         ..SecurityDetectionSignal::default()
     }
 }
@@ -292,7 +354,14 @@ impl EntityRisk {
     /// `SecurityEntityCriticalityService.getRules`: the project's list, as the score reads it - an
     /// entry for a kind that carries no risk names nobody. Of a list too long to be read whole,
     /// what somebody wrote comes first, before what OneUptime keeps in it.
-    pub async fn criticality_rules(&self, project_id: Uuid) -> Vec<CriticalityRule> {
+    ///
+    /// # Errors
+    ///
+    /// When the list cannot be read.
+    pub async fn criticality_rules(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<CriticalityRule>, String> {
         let rows = sqlx::query(
             r#"SELECT "value", "entityType", "criticality" FROM "SecurityEntityCriticality"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -302,8 +371,9 @@ impl EntityRisk {
         .bind(LIMIT_PER_PROJECT)
         .fetch_all(&self.deps.pool)
         .await
-        .unwrap_or_default();
-        rows.iter()
+        .map_err(|error| format!("The project's critical entities could not be read: {error}"))?;
+        Ok(rows
+            .iter()
             .filter_map(|row| {
                 let value: String = row.try_get::<Option<String>, _>("value").ok().flatten()?;
                 let entity_type: Option<String> = row.try_get("entityType").ok().flatten();
@@ -325,25 +395,25 @@ impl EntityRisk {
                     criticality,
                 })
             })
-            .collect()
+            .collect())
     }
 
-    /// The lock a project's risk is written under: waited for two minutes at most.
-    async fn lock_project(&self, project_id: Uuid) -> Option<ou_cache::redis_semaphore::HeldLock> {
+    /// The lock a project's risk is written under, waited for `wait` at most.
+    async fn lock_project(&self, project_id: Uuid, wait: StdDuration) -> Result<HeldLock, Failure> {
         let semaphore = Semaphore::from_backend(self.deps.valkey.as_deref());
         let mut request = LockRequest::new(LOCK_NAMESPACE, project_id.to_string());
         request.lock_timeout = Some(StdDuration::from_secs(120));
-        request.acquire_timeout = Some(StdDuration::from_secs(120));
-        match semaphore.lock(request).await {
-            Ok(held) => Some(held),
-            Err(error) => {
-                tracing::error!(%project_id, error = %error, "SecurityEntityRiskRecorder: the project's risk lock could not be taken");
-                None
+        request.acquire_timeout = Some(wait.max(StdDuration::from_secs(1)));
+        semaphore.lock(request).await.map_err(|error| {
+            let said = format!("The project's risk lock could not be taken: {error}");
+            match error {
+                SemaphoreError::Timeout { .. } => Failure::of_busy("risk", said),
+                _ => Failure::from(said),
             }
-        }
+        })
     }
 
-    async fn release(&self, held: &ou_cache::redis_semaphore::HeldLock) {
+    async fn release(&self, held: &HeldLock) {
         let semaphore = Semaphore::from_backend(self.deps.valkey.as_deref());
         if let Err(error) = semaphore.release(held).await {
             tracing::debug!(error = %error, "SecurityEntityRiskRecorder: the risk lock runs out on its own");
@@ -356,9 +426,6 @@ impl EntityRisk {
     pub async fn record(&self, findings: Vec<RiskFinding>) -> RecordResult {
         let mut by_project: BTreeMap<Uuid, Vec<RiskFinding>> = BTreeMap::new();
         for finding in findings {
-            if finding.observation.points <= 0 {
-                continue;
-            }
             by_project
                 .entry(finding.project_id)
                 .or_default()
@@ -366,139 +433,199 @@ impl EntityRisk {
         }
         let mut result = RecordResult::default();
         for (project_id, findings) in by_project {
-            let project = self.record_project(project_id, findings).await;
+            let (project, _) = self
+                .record_project(project_id, findings, LONGEST_WAIT_FOR_CASES)
+                .await;
             result.entities_updated += project.entities_updated;
             result.risk_cases_raised += project.risk_cases_raised;
         }
         result
     }
 
+    /// The risk of what a run found, all of one project's, for a source that judges the same
+    /// events again when something could not be written: what of it could not be. A case that risk
+    /// raises is none of it, as the refresh raises it again. `wait` is how long it waits for the
+    /// project's lock.
+    pub(crate) async fn record_of_run(
+        &self,
+        project_id: Uuid,
+        findings: Vec<RiskFinding>,
+        wait: StdDuration,
+    ) -> Unwritten {
+        self.record_project(project_id, findings, wait).await.1
+    }
+
     /// `recordProject`: one project's findings, under its lock; the cases raised once it is given
-    /// back.
-    async fn record_project(&self, project_id: Uuid, findings: Vec<RiskFinding>) -> RecordResult {
-        let Some(held) = self.lock_project(project_id).await else {
-            return RecordResult::default();
+    /// back. What was done, and what could not be written.
+    async fn record_project(
+        &self,
+        project_id: Uuid,
+        mut findings: Vec<RiskFinding>,
+        wait: StdDuration,
+    ) -> (RecordResult, Unwritten) {
+        findings.retain(|finding| finding.observation.points > 0);
+        let observed = observed_entities(&findings);
+        let mut result = RecordResult::default();
+        let mut unwritten = Unwritten::default();
+        if observed.is_empty() {
+            return (result, unwritten);
+        }
+        let held = match self.lock_project(project_id, wait).await {
+            Ok(held) => held,
+            Err(failure) => {
+                tracing::error!(%project_id, error = %failure, "SecurityEntityRiskRecorder: could not record the risk of the project's findings");
+                unwritten.add(Written::Risk, observed.len(), failure);
+                return (result, unwritten);
+            }
         };
-        let mut signals: Vec<SecurityDetectionSignal> = Vec::new();
-        let mut updated = 0;
-        let now = crate::security_data_hooks::common::now();
-        let settings = risk_settings(&self.deps.pool, project_id).await;
-        let rules = self.criticality_rules(project_id).await;
-        // Each entity's observations, at most ENTITIES_PER_CALL entities, in the order named.
-        let mut keys: Vec<String> = Vec::new();
-        let mut by_key: BTreeMap<String, ((String, String), Vec<Observation>)> = BTreeMap::new();
-        for finding in &findings {
-            // A finding from the future (a skewed clock) counts from now.
-            let mut observation = finding.observation.clone();
-            observation.seen_at = observation.seen_at.min(now);
-            for (entity_type, value) in risk_entities(&finding.entities) {
-                let key = entity_risk_key(&value);
-                if !by_key.contains_key(&key) {
-                    if by_key.len() >= ENTITIES_PER_CALL {
-                        continue;
-                    }
-                    keys.push(key.clone());
-                    by_key.insert(key.clone(), ((entity_type, value), Vec::new()));
-                }
-                if let Some((_, observations)) = by_key.get_mut(&key) {
-                    observations.push(observation.clone());
-                }
-            }
-        }
-        if !keys.is_empty() {
-            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT {ROW_COLUMNS} FROM "SecurityEntityRisk"
-                   WHERE "projectId" = $1 AND "entityKey" = ANY($2) AND "deletedAt" IS NULL LIMIT $3"#
-            )))
-            .bind(project_id)
-            .bind(&keys)
-            .bind(LIMIT_PER_PROJECT)
-            .fetch_all(&self.deps.pool)
-            .await;
-            match rows {
-                Ok(rows) => {
-                    let rows_by_key: BTreeMap<String, RiskRow> = rows
-                        .iter()
-                        .filter_map(read_row)
-                        .filter_map(|row| Some((row.entity_key.clone()?, row)))
-                        .collect();
-                    for key in &keys {
-                        let Some(((entity_type, value), observations)) = by_key.get(key) else {
-                            continue;
-                        };
-                        let row = rows_by_key.get(key);
-                        let counted =
-                            read_contributions(row.and_then(|row| row.contributions.as_ref()));
-                        let mut contributions = counted.clone();
-                        let mut is_changed = false;
-                        let mut ordered = observations.clone();
-                        ordered.sort_by_key(|observation| observation.seen_at);
-                        for observation in &ordered {
-                            if let Some(next) = add_observation(&contributions, observation, now) {
-                                contributions = next;
-                                is_changed = true;
-                            }
-                        }
-                        // Every finding a firing its sources counted already: the risk is as that
-                        // firing left it, so nothing is written.
-                        if row.is_some() && !is_changed {
-                            continue;
-                        }
-                        let entity = match row {
-                            Some(row) => (
-                                row.entity_type
-                                    .clone()
-                                    .unwrap_or_else(|| entity_type.clone()),
-                                row.entity_value.clone().unwrap_or_else(|| value.clone()),
-                            ),
-                            None => (entity_type.clone(), value.clone()),
-                        };
-                        match self
-                            .write_row(&RiskRowWrite {
-                                project_id,
-                                entity_key: key,
-                                entity: &entity,
-                                row,
-                                contributions: &contributions,
-                                rules: &rules,
-                                settings,
-                                now,
-                            })
-                            .await
-                        {
-                            Ok(signal) => {
-                                updated += 1;
-                                signals.extend(signal);
-                            }
-                            Err(error) => {
-                                tracing::error!(%project_id, error = %error, "SecurityEntityRiskRecorder: could not record the risk of an entity of the project");
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(%project_id, error = %error, "SecurityEntityRiskRecorder: could not record the risk of the project's findings");
-                }
-            }
-        }
+        let raised = self
+            .write_observed(project_id, &observed, &mut result, &mut unwritten)
+            .await
+            .unwrap_or_else(|failure| {
+                tracing::error!(%project_id, error = %failure, "SecurityEntityRiskRecorder: could not record the risk of the project's findings");
+                unwritten.add(Written::Risk, observed.len(), failure);
+                Vec::new()
+            });
         self.release(&held).await;
-        let raised = signals.len() as u64;
-        if !signals.is_empty() {
-            record_detections(&self.deps, signals).await;
+        result.risk_cases_raised = self.raise_cases(project_id, raised, wait).await;
+        (result, unwritten)
+    }
+
+    /// Adds what was found to each entity's row: the cases their risk raises.
+    async fn write_observed(
+        &self,
+        project_id: Uuid,
+        observed: &[ObservedEntity],
+        result: &mut RecordResult,
+        unwritten: &mut Unwritten,
+    ) -> Result<Vec<RaisedCase>, Failure> {
+        let now = crate::security_data_hooks::common::now();
+        let settings = risk_settings(&self.deps.pool, project_id).await?;
+        let rules = self.criticality_rules(project_id).await?;
+        let keys: Vec<&str> = observed.iter().map(|entity| entity.key.as_str()).collect();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {ROW_COLUMNS} FROM "SecurityEntityRisk"
+               WHERE "projectId" = $1 AND "entityKey" = ANY($2) AND "deletedAt" IS NULL LIMIT $3"#
+        )))
+        .bind(project_id)
+        .bind(&keys)
+        .bind(LIMIT_PER_PROJECT)
+        .fetch_all(&self.deps.pool)
+        .await
+        .map_err(|error| Failure::of_statement("The risk rows could not be read", &error))?;
+        let rows_by_key: BTreeMap<String, RiskRow> = rows
+            .iter()
+            .filter_map(read_row)
+            .filter_map(|row| Some((row.entity_key.clone()?, row)))
+            .collect();
+        let mut raised = Vec::new();
+        for entity in observed {
+            let row = rows_by_key.get(&entity.key);
+            let mut contributions =
+                read_contributions(row.and_then(|row| row.contributions.as_ref()));
+            let mut is_changed = false;
+            let mut ordered = entity.observations.clone();
+            for observation in &mut ordered {
+                // A finding from the future (a skewed clock) counts from now.
+                observation.seen_at = observation.seen_at.min(now);
+            }
+            ordered.sort_by_key(|observation| observation.seen_at);
+            for observation in &ordered {
+                if let Some(next) = add_observation(&contributions, observation, now) {
+                    contributions = next;
+                    is_changed = true;
+                }
+            }
+            // Every finding a firing its sources counted already: the risk is as that firing left
+            // it, so nothing is written.
+            if row.is_some() && !is_changed {
+                continue;
+            }
+            let (entity_type, value) = &entity.entity;
+            let named = match row {
+                Some(row) => (
+                    row.entity_type
+                        .clone()
+                        .unwrap_or_else(|| entity_type.clone()),
+                    row.entity_value.clone().unwrap_or_else(|| value.clone()),
+                ),
+                None => (entity_type.clone(), value.clone()),
+            };
+            let written = self
+                .write_row(&RiskRowWrite {
+                    project_id,
+                    entity_key: &entity.key,
+                    entity: &named,
+                    row,
+                    contributions: &contributions,
+                    rules: &rules,
+                    settings,
+                    now,
+                })
+                .await;
+            match written {
+                Ok(case) => {
+                    result.entities_updated += 1;
+                    raised.extend(case);
+                }
+                Err(failure) => {
+                    tracing::error!(%project_id, error = %failure, "SecurityEntityRiskRecorder: could not record the risk of an entity of the project");
+                    unwritten.add(Written::Risk, 1, failure);
+                }
+            }
         }
-        RecordResult {
-            entities_updated: updated,
-            risk_cases_raised: raised,
+        Ok(raised)
+    }
+
+    /// Records the cases that risk raises, and marks on the row of each entity that its case is
+    /// there: how many are. The others stay due, for the next refresh.
+    async fn raise_cases(
+        &self,
+        project_id: Uuid,
+        raised: Vec<RaisedCase>,
+        wait: StdDuration,
+    ) -> u64 {
+        if raised.is_empty() {
+            return 0;
         }
+        let signals: Vec<SecurityDetectionSignal> =
+            raised.iter().map(|case| case.signal.clone()).collect();
+        let ingested = record_detections_of_run(&self.deps, None, project_id, &signals, wait).await;
+        let missing: BTreeSet<String> = ingested
+            .not_recorded
+            .into_iter()
+            .map(|(fingerprint, _)| fingerprint)
+            .collect();
+        let mut there = 0;
+        for case in &raised {
+            if missing.contains(&case.signal.fingerprint) {
+                continue;
+            }
+            there += 1;
+            let marked = sqlx::query(
+                r#"UPDATE "SecurityEntityRisk"
+                   SET "riskCaseAt" = $3, "riskExpiresAt" = $4, "updatedAt" = now()
+                   WHERE "projectId" = $1 AND "entityKey" = $2 AND "deletedAt" IS NULL
+                     AND "riskCaseAt" IS NOT DISTINCT FROM $5"#,
+            )
+            .bind(project_id)
+            .bind(&case.entity_key)
+            .bind(case.raised_at)
+            .bind(case.expires_at)
+            .bind(case.last_case_at)
+            .execute(&self.deps.pool)
+            .await;
+            if let Err(error) = marked {
+                tracing::error!(%project_id, %error, "SecurityEntityRiskRecorder: an entity could not be marked as having raised its case; the next refresh does it");
+            }
+        }
+        there
     }
 
     /// `writeRow`: one entity's row once its sources are what they are now - its score and
-    /// criticality, its ATT&CK ids, when its next source stops counting, and its history. The
-    /// detection its risk raises, when it raises one, the row marked with when.
-    async fn write_row(
-        &self,
-        write: &RiskRowWrite<'_>,
-    ) -> Result<Option<SecurityDetectionSignal>, String> {
+    /// criticality, its ATT&CK ids, when its next source stops counting, and its history. The case
+    /// its risk raises, when it raises one: the entity is due a refresh until that is there.
+    async fn write_row(&self, write: &RiskRowWrite<'_>) -> Result<Option<RaisedCase>, Failure> {
         let RiskRowWrite {
             project_id,
             entity_key,
@@ -512,14 +639,20 @@ impl EntityRisk {
         let criticality = find_criticality_rule((entity_type, entity_value), rules)
             .map(|rule| rule.criticality.clone());
         let summary = compute(contributions, criticality.as_deref(), now);
+        let last_case_at = row.and_then(|row| row.risk_case_at);
         let since = risk_since_last_case(
             &summary.contributors,
-            row.and_then(|row| row.risk_case_at),
+            last_case_at,
             criticality.as_deref(),
             now,
         );
         let raises_case =
             should_raise_risk_case(settings.is_risk_case_enabled, settings.threshold, since);
+        let refresh_at = if raises_case {
+            Some(now)
+        } else {
+            summary.expires_at
+        };
         let history = update_history(
             row.and_then(|row| row.risk_history.as_ref()),
             summary.score,
@@ -532,32 +665,30 @@ impl EntityRisk {
         let contributors = json!(summary.contributors);
         match row {
             Some(row) => {
-                let mut sql = String::from(
+                sqlx::query(
                     r#"UPDATE "SecurityEntityRisk" SET "riskScore" = $2, "criticality" = $3,
                        "contributorCount" = $4, "contributions" = $5, "mitreTactics" = $6,
                        "mitreTechniques" = $7, "firstRiskAt" = $8, "lastRiskAt" = $9,
-                       "riskExpiresAt" = $10, "riskHistory" = $11, "updatedAt" = $12"#,
-                );
-                if raises_case {
-                    sql.push_str(r#", "riskCaseAt" = $12"#);
-                }
-                sql.push_str(r#" WHERE "_id" = $1"#);
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(row.id)
-                    .bind(i32::try_from(summary.score).unwrap_or(i32::MAX))
-                    .bind(criticality.as_deref())
-                    .bind(i32::try_from(summary.contributors.len()).unwrap_or(i32::MAX))
-                    .bind(&contributors)
-                    .bind(json!(summary.mitre_tactics))
-                    .bind(json!(summary.mitre_techniques))
-                    .bind(summary.first_risk_at)
-                    .bind(last_risk_at)
-                    .bind(summary.expires_at)
-                    .bind(&history)
-                    .bind(now)
-                    .execute(&self.deps.pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                       "riskExpiresAt" = $10, "riskHistory" = $11, "updatedAt" = $12
+                       WHERE "_id" = $1"#,
+                )
+                .bind(row.id)
+                .bind(i32::try_from(summary.score).unwrap_or(i32::MAX))
+                .bind(criticality.as_deref())
+                .bind(i32::try_from(summary.contributors.len()).unwrap_or(i32::MAX))
+                .bind(&contributors)
+                .bind(json!(summary.mitre_tactics))
+                .bind(json!(summary.mitre_techniques))
+                .bind(summary.first_risk_at)
+                .bind(last_risk_at)
+                .bind(refresh_at)
+                .bind(&history)
+                .bind(now)
+                .execute(&self.deps.pool)
+                .await
+                .map_err(|error| {
+                    Failure::of_statement("The risk row could not be written", &error)
+                })?;
             }
             None => {
                 let mut data = serde_json::Map::from_iter([
@@ -584,8 +715,7 @@ impl EntityRisk {
                 for (column, at) in [
                     ("firstRiskAt", summary.first_risk_at),
                     ("lastRiskAt", last_risk_at),
-                    ("riskExpiresAt", summary.expires_at),
-                    ("riskCaseAt", raises_case.then_some(now)),
+                    ("riskExpiresAt", refresh_at),
                 ] {
                     if let Some(at) = at {
                         data.insert(column.to_string(), json!(iso(at)));
@@ -595,24 +725,30 @@ impl EntityRisk {
                     .service
                     .create(
                         crate::security_data_hooks::common::table("SecurityEntityRisk")
-                            .map_err(|error| error.to_string())?,
+                            .map_err(|error| Failure::from(error.to_string()))?,
                         data,
                         &ou_db_pg::InteractionProps::root(),
                         Vec::new(),
                     )
                     .await
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        Failure::of_write("The risk row could not be created", &error)
+                    })?;
             }
         }
-        Ok(raises_case.then(|| {
-            risk_signal(
+        Ok(raises_case.then(|| RaisedCase {
+            signal: risk_signal(
                 project_id,
                 (entity_type, entity_value),
                 &summary,
                 criticality.as_deref(),
                 settings.threshold,
-                now,
-            )
+                (last_case_at, now),
+            ),
+            entity_key: entity_key.to_string(),
+            last_case_at,
+            raised_at: now,
+            expires_at: summary.expires_at,
         }))
     }
 }
@@ -623,12 +759,37 @@ impl EntityRisk {
     /// score that falls never opens a case, but one that rises - an entity newly marked as
     /// mattering more - can. How many rows it worked out again.
     pub async fn refresh_project(&self, project_id: Uuid, whole: bool) -> u64 {
-        let Some(held) = self.lock_project(project_id).await else {
-            return 0;
+        let wait = LONGEST_WAIT_FOR_CASES;
+        let held = match self.lock_project(project_id, wait).await {
+            Ok(held) => held,
+            Err(failure) => {
+                tracing::error!(%project_id, error = %failure, "SecurityEntityRiskRecorder: the project's entity risk waits for the next refresh");
+                return 0;
+            }
         };
+        let refreshed = self.write_refreshed(project_id, whole).await;
+        self.release(&held).await;
+        match refreshed {
+            Ok((refreshed, raised)) => {
+                self.raise_cases(project_id, raised, wait).await;
+                refreshed
+            }
+            Err(error) => {
+                tracing::error!(%project_id, error, "SecurityEntityRiskRecorder: the project's entity risk waits for the next refresh");
+                0
+            }
+        }
+    }
+
+    /// The rows of a refresh, written: how many, and the cases their risk raises.
+    async fn write_refreshed(
+        &self,
+        project_id: Uuid,
+        whole: bool,
+    ) -> Result<(u64, Vec<RaisedCase>), String> {
         let now = crate::security_data_hooks::common::now();
-        let settings = risk_settings(&self.deps.pool, project_id).await;
-        let rules = self.criticality_rules(project_id).await;
+        let settings = risk_settings(&self.deps.pool, project_id).await?;
+        let rules = self.criticality_rules(project_id).await?;
         let condition = if whole {
             ""
         } else {
@@ -643,54 +804,43 @@ impl EntityRisk {
         .bind(REFRESH_ROWS_PER_PROJECT)
         .bind(now)
         .fetch_all(&self.deps.pool)
-        .await;
+        .await
+        .map_err(|error| format!("The project's entity risk could not be read: {error}"))?;
         let mut refreshed = 0;
-        let mut signals: Vec<SecurityDetectionSignal> = Vec::new();
-        match rows {
-            Ok(rows) => {
-                for row in rows.iter().filter_map(read_row) {
-                    let (Some(key), Some(value)) =
-                        (row.entity_key.clone(), row.entity_value.clone())
-                    else {
-                        continue;
-                    };
-                    if key.is_empty() || value.is_empty() {
-                        continue;
-                    }
-                    let entity = (row.entity_type.clone().unwrap_or_default(), value);
-                    let contributions = read_contributions(row.contributions.as_ref());
-                    match self
-                        .write_row(&RiskRowWrite {
-                            project_id,
-                            entity_key: &key,
-                            entity: &entity,
-                            row: Some(&row),
-                            contributions: &contributions,
-                            rules: &rules,
-                            settings,
-                            now,
-                        })
-                        .await
-                    {
-                        Ok(signal) => {
-                            refreshed += 1;
-                            signals.extend(signal);
-                        }
-                        Err(error) => {
-                            tracing::error!(%project_id, error = %error, "SecurityEntityRiskRecorder: could not refresh an entity's risk in the project");
-                        }
-                    }
+        let mut raised = Vec::new();
+        for row in rows.iter().filter_map(read_row) {
+            let (Some(key), Some(value)) = (row.entity_key.clone(), row.entity_value.clone())
+            else {
+                continue;
+            };
+            if key.is_empty() || value.is_empty() {
+                continue;
+            }
+            let entity = (row.entity_type.clone().unwrap_or_default(), value);
+            let contributions = read_contributions(row.contributions.as_ref());
+            let written = self
+                .write_row(&RiskRowWrite {
+                    project_id,
+                    entity_key: &key,
+                    entity: &entity,
+                    row: Some(&row),
+                    contributions: &contributions,
+                    rules: &rules,
+                    settings,
+                    now,
+                })
+                .await;
+            match written {
+                Ok(case) => {
+                    refreshed += 1;
+                    raised.extend(case);
+                }
+                Err(failure) => {
+                    tracing::error!(%project_id, error = %failure, "SecurityEntityRiskRecorder: could not refresh an entity's risk in the project");
                 }
             }
-            Err(error) => {
-                tracing::error!(%project_id, error = %error, "SecurityEntityRiskRecorder: could not read the project's entity risk");
-            }
         }
-        self.release(&held).await;
-        if !signals.is_empty() {
-            record_detections(&self.deps, signals).await;
-        }
-        refreshed
+        Ok((refreshed, raised))
     }
 
     /// `refreshDue`: every project with an entity whose next source has stopped counting is

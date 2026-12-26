@@ -3,13 +3,13 @@
 use super::*;
 use crate::detection_reads::{
     detection_read_settings, read_date, read_number, read_rows, read_text, read_texts,
-    DetectionMatchGroup as MatchGroup,
+    read_written_findings, DetectionMatchGroup as MatchGroup,
 };
 use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, DetectionRuleException,
 };
 use crate::security_case_ingest::{
-    record_detections_with_ai, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
+    record_detections_of_run, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
 use crate::security_entity_links::EventConnectionWindow;
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
@@ -17,12 +17,13 @@ use crate::security_entity_risk::score::{
     risk_points_for_severity, Observation as RiskObservation,
 };
 use crate::security_event_alerting::{
-    open_deduped_records_with_links, resolve_severity_id, AlertableMatch, SecurityRecordKind,
+    open_deduped_records, resolve_severity_id, AlertableMatch, RecordsToOpen, SecurityRecordKind,
 };
 use crate::security_event_rows::{
     insert_security_event_rows, project_retention_days, retention_date,
     telemetry_service_from_name, time_ordered_id,
 };
+use crate::security_kept_matches::{Failure, Written};
 use crate::security_signals::entities::{
     entities_from_observables, infer_security_entity_type, merge_security_entities,
     security_entity_type_for_field, SecurityEntity,
@@ -43,7 +44,6 @@ use ou_markdown::FeedMarkdown;
 use ou_security::sigma::DetectionRuleHeader;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use uuid::Uuid;
 
 /// The groups a correlation matched in one read, and what the run says of it.
 pub(super) async fn find_correlation_matches(
@@ -52,7 +52,7 @@ pub(super) async fn find_correlation_matches(
     correlation: &Correlation<'_>,
     read: &RuleRead,
     filter: Option<&Statement>,
-) -> Result<(Vec<MatchGroup>, Option<String>), String> {
+) -> Result<(Vec<MatchGroup>, Option<String>), Failure> {
     let retention_in_days = project_retention_days(&context.deps.pool, rule.project_id).await?;
     let restrict_to = and_restrictions(read.restrict_to.as_ref(), filter);
     let matches = CorrelationRead {
@@ -87,7 +87,7 @@ pub(super) async fn find_matches(
     definition: &RuleDefinition,
     read: &RuleRead,
     filter: Option<&Statement>,
-) -> Result<Vec<MatchGroup>, String> {
+) -> Result<Vec<MatchGroup>, Failure> {
     let restricted = and_restrictions(Some(&definition.condition), read.restrict_to.as_ref());
     let condition = and_restrictions(restricted.as_ref(), filter)
         .unwrap_or_else(|| definition.condition.clone());
@@ -269,12 +269,12 @@ pub(super) fn firing_keys_of(
     firing: Option<&Firing>,
     group_value: &str,
 ) -> (Option<String>, Vec<String>) {
-    let Some(prefix) = firing.map(firing_key_prefix) else {
+    let Some(Firing { name, .. }) = firing else {
         return (None, Vec::new());
     };
     let project = rule.project_id.to_string();
     let current = format!(
-        "{prefix}{}",
+        "{name}{}",
         crate::security_signals::detection_fingerprint(
             &context.encryption_secret,
             &project,
@@ -283,7 +283,7 @@ pub(super) fn firing_keys_of(
         )
     );
     let legacy = format!(
-        "{prefix}{}",
+        "{name}{}",
         crate::security_signals::legacy_detection_fingerprint(
             DetectionFingerprintKind::DetectionRule,
             group_value
@@ -478,13 +478,27 @@ pub(super) struct JudgeRequest<'a> {
     pub(super) judged_until: DateTime<Utc>,
 }
 
+/// What a judgement found, as all it writes says it.
+struct Found<'a> {
+    rule_name: String,
+    severity: &'static str,
+    /// The groups it opens records for, those with the most matches.
+    opened: &'a [MatchGroup],
+    /// The others it records, and what the run says of them.
+    overflow: &'a [MatchGroup],
+    overflow_notice: Option<String>,
+    covered_from: DateTime<Utc>,
+    covered_until: DateTime<Utc>,
+}
+
 /// One judgement of a rule's read: its groups recorded, alerted, declared, written and handed to
-/// the cases as the rule's switches say (`judge`).
+/// the cases as the rule's switches say (`judge`). Each is tried, whatever became of the others:
+/// what could not be written is in the judgement.
 pub(super) async fn judge(
     context: &RunContext<'_>,
     req: &JudgeRequest<'_>,
     marked: &mut bool,
-) -> Result<Judgement, String> {
+) -> Result<Judgement, Failure> {
     let &JudgeRequest {
         rule,
         definition,
@@ -503,30 +517,11 @@ pub(super) async fn judge(
             None,
         ),
     };
-    let recorded: Vec<MatchGroup> = matched
-        .iter()
-        .take(DETECTION_MAX_FINDINGS_PER_EVALUATION)
-        .cloned()
-        .collect();
     let more_than_read = matched.len() > DETECTION_MAX_FINDINGS_PER_EVALUATION;
-    let opened: Vec<MatchGroup> = recorded
-        .iter()
-        .take(DETECTION_MAX_GROUPS_PER_EVALUATION)
-        .cloned()
-        .collect();
-    let overflow: Vec<MatchGroup> = recorded
-        .iter()
-        .skip(DETECTION_MAX_GROUPS_PER_EVALUATION)
-        .cloned()
-        .collect();
-    let mut covered_from = read.covered_from.unwrap_or(read.start);
-    for group in &recorded {
-        if let Some(first) = group.first_seen_at {
-            covered_from = covered_from.min(first);
-        }
-    }
+    let recorded = &matched[..matched.len().min(DETECTION_MAX_FINDINGS_PER_EVALUATION)];
+    let (opened, overflow) =
+        recorded.split_at(recorded.len().min(DETECTION_MAX_GROUPS_PER_EVALUATION));
     let setup_test = read.is_setup_test;
-    let covered_until = read.covered_until;
     let writes_findings = !setup_test && rule.should_write_detection_finding != Some(false);
     let overflow_notice = (!overflow.is_empty() || more_than_read).then(|| {
         describe_overflow(
@@ -550,195 +545,249 @@ pub(super) async fn judge(
         mark_scheduled_run(context, rule, range.arrived_after, judged_until).await?;
         *marked = true;
     }
-    let rule_name = if rule.name.is_empty() {
-        definition.header.title.clone()
-    } else {
-        rule.name.clone()
-    };
-    let level = definition.header.level.as_str();
-    let severity = sigma_level_severity(level);
-
-    if !setup_test
-        && (rule.should_create_alert != Some(false) || rule.should_create_incident == Some(true))
-    {
-        let matches: Vec<AlertableMatch> = opened
+    let found = Found {
+        rule_name: if rule.name.is_empty() {
+            definition.header.title.clone()
+        } else {
+            rule.name.clone()
+        },
+        severity: sigma_level_severity(definition.header.level.as_str()),
+        opened,
+        overflow,
+        overflow_notice,
+        covered_from: recorded
             .iter()
-            .map(|group| {
-                let fingerprints = fingerprints_of(context, rule, &group.group_value);
-                AlertableMatch {
-                    fingerprint: fingerprints.fingerprint,
-                    former_fingerprints: fingerprints.former_fingerprints,
-                    title: match_title(rule, group),
-                    description: match_description(
-                        rule,
-                        &definition.header,
-                        group,
-                        covered_from,
-                        covered_until,
-                    ),
-                    root_cause: root_cause(&rule.name),
-                    entities: group_entities(rule, group),
-                    ..AlertableMatch::default()
-                }
-            })
-            .collect();
-        let label = format!("DetectionRuleEvaluator: rule {}", rule.id);
-        for (kind, wanted, explicit) in [
-            (
-                SecurityRecordKind::Alert,
-                rule.should_create_alert != Some(false),
-                rule.alert_severity_id,
-            ),
-            (
-                SecurityRecordKind::Incident,
-                rule.should_create_incident == Some(true),
-                rule.incident_severity_id,
-            ),
-        ] {
-            if !wanted {
-                continue;
-            }
-            let severity_id = resolve_severity_id(
-                &context.deps.pool,
-                kind,
-                rule.project_id,
-                explicit,
-                level,
-                is_severe_sigma_level(level),
-            )
-            .await?;
-            let Some(severity_id) = severity_id else {
-                tracing::warn!(project_id = %rule.project_id, rule_id = %rule.id, ?kind, "DetectionRuleEvaluator: the project has no severities of this kind; none is opened");
-                continue;
-            };
-            let created = open_deduped_records_with_links(
-                &context.deps.service,
-                &context.deps.pool,
-                Some(context.clickhouse),
-                kind,
-                rule.project_id,
-                severity_id,
-                &matches,
-                Some(EventConnectionWindow {
-                    start: covered_from,
-                    end: covered_until,
-                }),
-                &label,
-            )
-            .await;
-            match kind {
-                SecurityRecordKind::Alert => judgement.alerts_created = created,
-                SecurityRecordKind::Incident => judgement.incidents_created = created,
+            .filter_map(|group| group.first_seen_at)
+            .fold(read.covered_from.unwrap_or(read.start), DateTime::min),
+        covered_until: read.covered_until,
+    };
+    if !setup_test {
+        open_records(context, req, &found, &mut judgement).await;
+    }
+    let mut finding_uids: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(firing) = read.firing.as_ref().filter(|_| writes_findings) {
+        let (uids, written) = write_findings(context, req, &found, recorded, firing).await;
+        finding_uids = uids;
+        match written {
+            Ok(written) => judgement.findings_written = written,
+            Err(failure) => {
+                tracing::error!(rule_id = %rule.id, error = %failure, "DetectionRuleEvaluator: the rule's findings could not be written");
+                judgement
+                    .unwritten
+                    .add(Written::Finding, recorded.len(), failure);
             }
         }
     }
-
-    let mut finding_uids: BTreeMap<String, String> = BTreeMap::new();
-    if writes_findings {
-        let (uids, written) = write_findings(
-            context,
-            rule,
-            definition,
-            &rule_name,
-            severity,
-            &recorded,
-            read.firing.as_ref(),
-        )
-        .await?;
-        finding_uids = uids;
-        judgement.findings_written = written;
-    }
-
     if setup_test || rule.should_create_case != Some(false) {
         let matched_events =
-            read_matched_events_of(context, rule, definition, read, filter.as_ref(), &opened).await;
-        let description = if rule.description.is_empty() {
-            definition.header.description.clone()
-        } else {
-            rule.description.clone()
-        };
-        let mut signals: Vec<SecurityDetectionSignal> = opened
-            .iter()
-            .map(|group| {
-                let fingerprints = fingerprints_of(context, rule, &group.group_value);
-                let (firing_key, former_firing_keys) = if setup_test {
-                    (None, Vec::new())
-                } else {
-                    firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value)
-                };
-                SecurityDetectionSignal {
-                    project_id: rule.project_id,
-                    source: SOURCE_DETECTION_RULE.to_string(),
-                    fingerprint: fingerprints.fingerprint,
-                    former_fingerprints: fingerprints.former_fingerprints,
-                    title: if group.group_value.is_empty() {
-                        rule_name.clone()
-                    } else {
-                        format!("{} — {}", rule.name, group.group_value)
-                    },
-                    description: Some(match_markdown(
-                        &rule_name,
-                        &description,
-                        group,
-                        rule.distinct_field()
-                            .map(|f| (f, rule.effective_threshold())),
-                        covered_from,
-                        covered_until,
-                    )),
-                    severity: severity.to_string(),
-                    event_count: u64::try_from(group.match_count).unwrap_or(0),
-                    group_value: (!group.group_value.is_empty()).then(|| group.group_value.clone()),
-                    entities: group_entities(rule, group),
-                    mitre_tactics: definition.header.mitre_tactics.clone(),
-                    mitre_techniques: definition.header.mitre_techniques.clone(),
-                    rule_name: Some(rule_name.clone()),
-                    detection_rule_id: Some(rule.id),
-                    sample_message: (!group.sample_message.is_empty())
-                        .then(|| group.sample_message.clone()),
-                    event_uid: finding_uids.get(&group.group_value).cloned(),
-                    matched_events: matched_events.get(&group.group_value).cloned(),
-                    seen_at: covered_until,
-                    firing_key,
-                    former_firing_keys,
-                    is_setup_test: setup_test,
-                    ..SecurityDetectionSignal::default()
-                }
-            })
-            .collect();
-        if let Some(notice) = &overflow_notice {
-            if !setup_test {
-                signals.push(overflow_signal(&OverflowSignalInput {
-                    rule,
-                    definition,
-                    rule_name: &rule_name,
-                    overflow: &overflow,
-                    summary: notice,
-                    start: covered_from,
-                    end: covered_until,
-                    firing: read.firing.as_ref(),
-                }));
-            }
-        }
-        let ingested = record_detections_with_ai(context.deps, context.project_llm, signals).await;
-        judgement.cases_opened = ingested.cases_opened;
-    }
-
-    if !setup_test {
-        record_risk(
-            context,
-            &RiskRecordInput {
-                rule,
-                rule_name: &rule_name,
-                severity,
-                definition,
-                opened: &opened,
-                read,
-                seen_at: covered_until,
-            },
+            read_matched_events_of(context, rule, definition, read, filter.as_ref(), opened).await;
+        let signals = case_signals(context, req, &found, &finding_uids, &matched_events);
+        let ingested = record_detections_of_run(
+            context.deps,
+            context.project_llm,
+            rule.project_id,
+            &signals,
+            context.longest_wait(),
         )
         .await;
+        judgement.cases_opened = ingested.result.cases_opened;
+        let failures = ingested
+            .not_recorded
+            .into_iter()
+            .map(|(_, failure)| failure);
+        judgement.unwritten.add_each(Written::Case, failures);
+    }
+    if !setup_test {
+        record_risk(context, req, &found, &mut judgement).await;
     }
     Ok(judgement)
+}
+
+/// Opens an alert and an incident for each group, as the rule asks for them.
+async fn open_records(
+    context: &RunContext<'_>,
+    req: &JudgeRequest<'_>,
+    found: &Found<'_>,
+    judgement: &mut Judgement,
+) {
+    let (rule, definition) = (req.rule, req.definition);
+    let asked_for = [
+        (
+            SecurityRecordKind::Alert,
+            rule.should_create_alert != Some(false),
+            rule.alert_severity_id,
+        ),
+        (
+            SecurityRecordKind::Incident,
+            rule.should_create_incident == Some(true),
+            rule.incident_severity_id,
+        ),
+    ];
+    if !asked_for.iter().any(|(_, is_wanted, _)| *is_wanted) {
+        return;
+    }
+    let level = definition.header.level.as_str();
+    let matches: Vec<AlertableMatch> = found
+        .opened
+        .iter()
+        .map(|group| {
+            let fingerprints = fingerprints_of(context, rule, &group.group_value);
+            AlertableMatch {
+                fingerprint: fingerprints.fingerprint,
+                former_fingerprints: fingerprints.former_fingerprints,
+                title: match_title(rule, group),
+                description: match_description(
+                    rule,
+                    &definition.header,
+                    group,
+                    found.covered_from,
+                    found.covered_until,
+                ),
+                root_cause: root_cause(&rule.name),
+                entities: group_entities(rule, group),
+                ..AlertableMatch::default()
+            }
+        })
+        .collect();
+    let label = format!("DetectionRuleEvaluator: rule {}", rule.id);
+    for (kind, is_wanted, explicit) in asked_for {
+        if !is_wanted {
+            continue;
+        }
+        let severity_id = resolve_severity_id(
+            &context.deps.pool,
+            kind,
+            rule.project_id,
+            explicit,
+            level,
+            is_severe_sigma_level(level),
+        )
+        .await;
+        let severity_id = match severity_id {
+            Ok(Some(severity_id)) => severity_id,
+            Ok(None) => {
+                tracing::warn!(project_id = %rule.project_id, rule_id = %rule.id, ?kind, "DetectionRuleEvaluator: the project has no severities of this kind; none is opened");
+                continue;
+            }
+            Err(error) => {
+                tracing::error!(project_id = %rule.project_id, rule_id = %rule.id, error, "DetectionRuleEvaluator: the project's severities could not be read");
+                judgement
+                    .unwritten
+                    .add(kind.into(), matches.len(), error.into());
+                continue;
+            }
+        };
+        let to_open = RecordsToOpen {
+            kind,
+            project_id: rule.project_id,
+            severity_id,
+            matches: &matches,
+            event_window: Some(EventConnectionWindow {
+                start: found.covered_from,
+                end: found.covered_until,
+            }),
+            first_judged_at: (req.read.firing.as_ref()).and_then(|firing| firing.first_judged_at),
+            log_label: &label,
+        };
+        let records = open_deduped_records(
+            &context.deps.service,
+            &context.deps.pool,
+            Some(context.clickhouse),
+            &to_open,
+        )
+        .await;
+        match kind {
+            SecurityRecordKind::Alert => judgement.alerts_created = records.opened(),
+            SecurityRecordKind::Incident => judgement.incidents_created = records.opened(),
+        }
+        judgement.unwritten.add_each(kind.into(), records.unwritten);
+    }
+}
+
+/// What the cases are told: each group the run opens, and one for those past them.
+fn case_signals(
+    context: &RunContext<'_>,
+    req: &JudgeRequest<'_>,
+    found: &Found<'_>,
+    finding_uids: &BTreeMap<String, String>,
+    matched_events: &BTreeMap<String, MatchedEvents>,
+) -> Vec<SecurityDetectionSignal> {
+    let &JudgeRequest {
+        rule,
+        definition,
+        read,
+        ..
+    } = req;
+    let firing = read.firing.as_ref();
+    let is_brought_again = firing.is_some_and(|firing| firing.first_judged_at.is_some());
+    let description = if rule.description.is_empty() {
+        &definition.header.description
+    } else {
+        &rule.description
+    };
+    let mut signals: Vec<SecurityDetectionSignal> = found
+        .opened
+        .iter()
+        .map(|group| {
+            let fingerprints = fingerprints_of(context, rule, &group.group_value);
+            let (firing_key, former_firing_keys) =
+                firing_keys_of(context, rule, firing, &group.group_value);
+            SecurityDetectionSignal {
+                project_id: rule.project_id,
+                source: SOURCE_DETECTION_RULE.to_string(),
+                fingerprint: fingerprints.fingerprint,
+                former_fingerprints: fingerprints.former_fingerprints,
+                title: if group.group_value.is_empty() {
+                    found.rule_name.clone()
+                } else {
+                    format!("{} — {}", rule.name, group.group_value)
+                },
+                description: Some(match_markdown(
+                    &found.rule_name,
+                    description,
+                    group,
+                    rule.distinct_field()
+                        .map(|f| (f, rule.effective_threshold())),
+                    found.covered_from,
+                    found.covered_until,
+                )),
+                severity: found.severity.to_string(),
+                event_count: u64::try_from(group.match_count).unwrap_or(0),
+                group_value: (!group.group_value.is_empty()).then(|| group.group_value.clone()),
+                entities: group_entities(rule, group),
+                mitre_tactics: definition.header.mitre_tactics.clone(),
+                mitre_techniques: definition.header.mitre_techniques.clone(),
+                rule_name: Some(found.rule_name.clone()),
+                detection_rule_id: Some(rule.id),
+                sample_message: (!group.sample_message.is_empty())
+                    .then(|| group.sample_message.clone()),
+                event_uid: finding_uids.get(&group.group_value).cloned(),
+                matched_events: matched_events.get(&group.group_value).cloned(),
+                seen_at: found.covered_until,
+                firing_key,
+                former_firing_keys,
+                is_brought_again,
+                is_setup_test: read.is_setup_test,
+                ..SecurityDetectionSignal::default()
+            }
+        })
+        .collect();
+    if let Some(notice) = (found.overflow_notice.as_deref()).filter(|_| !read.is_setup_test) {
+        signals.push(SecurityDetectionSignal {
+            is_brought_again,
+            ..overflow_signal(&OverflowSignalInput {
+                rule,
+                definition,
+                rule_name: &found.rule_name,
+                overflow: found.overflow,
+                summary: notice,
+                start: found.covered_from,
+                end: found.covered_until,
+                firing,
+            })
+        });
+    }
+    signals
 }
 
 struct OverflowSignalInput<'a> {
@@ -802,7 +851,7 @@ fn overflow_signal(input: &OverflowSignalInput<'_>) -> SecurityDetectionSignal {
         rule_name: Some(rule_name.to_string()),
         detection_rule_id: Some(rule.id),
         seen_at: end,
-        firing_key: firing.map(|firing| format!("{}overflow", firing_key_prefix(firing))),
+        firing_key: firing.map(|firing| format!("{}overflow", firing.name)),
         ..SecurityDetectionSignal::default()
     }
 }
@@ -867,35 +916,30 @@ pub(super) async fn read_matched_events_of(
     }
 }
 
-/// A Detection Finding for each group, written back into the events; a firing that may have been
-/// recorded already looks for its findings first and writes only those it does not find
-/// (`writeDetectionFindings`).
-pub(super) async fn write_findings(
+/// A Detection Finding for each group, written back into the events; a firing that is judged again
+/// looks for its findings first and writes only those it does not find
+/// (`writeDetectionFindings`). The findings' event ids, by group, and how many it wrote.
+async fn write_findings(
     context: &RunContext<'_>,
-    rule: &DetectionRule,
-    definition: &RuleDefinition,
-    rule_name: &str,
-    severity: &str,
+    req: &JudgeRequest<'_>,
+    found: &Found<'_>,
     groups: &[MatchGroup],
-    firing: Option<&Firing>,
-) -> Result<(BTreeMap<String, String>, u64), String> {
+    firing: &Firing,
+) -> (BTreeMap<String, String>, Result<u64, Failure>) {
+    let rule = req.rule;
     let mut uids: BTreeMap<String, String> = BTreeMap::new();
     let mut former_uids: BTreeMap<String, String> = BTreeMap::new();
     for group in groups {
         let fingerprints = fingerprints_of(context, rule, &group.group_value);
-        let (firing_key, former_keys) = firing_keys_of(context, rule, firing, &group.group_value);
-        // A firing with no other to tell it from is told by when it is.
-        let firing_key = firing_key.unwrap_or_else(|| {
-            let now = Utc::now();
-            now.timestamp_nanos_opt()
-                .unwrap_or_else(|| now.timestamp_millis())
-                .to_string()
-        });
+        let (firing_key, former_keys) =
+            firing_keys_of(context, rule, Some(firing), &group.group_value);
         uids.insert(
             group.group_value.clone(),
             format!(
-                "detection:{}:{}:{firing_key}",
-                rule.id, fingerprints.fingerprint
+                "detection:{}:{}:{}",
+                rule.id,
+                fingerprints.fingerprint,
+                firing_key.unwrap_or_default()
             ),
         );
         if let (Some(former_fingerprint), Some(former_key)) = (
@@ -908,13 +952,20 @@ pub(super) async fn write_findings(
             );
         }
     }
-    let repeated = firing.filter(|firing| firing.may_repeat);
-    let written: BTreeSet<String> = if let Some(firing) = repeated {
+    let mut written: BTreeSet<String> = BTreeSet::new();
+    if firing.first_judged_at.is_some() {
         let all: Vec<String> = uids.values().chain(former_uids.values()).cloned().collect();
-        read_written_findings(context, rule.project_id, &all, firing.stretch_start).await?
-    } else {
-        BTreeSet::new()
-    };
+        let there = read_written_findings(
+            context.clickhouse,
+            rule.project_id,
+            &all,
+            firing.events_after,
+        );
+        match there.await {
+            Ok(there) => written = there,
+            Err(failure) => return (uids, Err(failure)),
+        }
+    }
     for (group_value, former) in &former_uids {
         let current_written = uids
             .get(group_value)
@@ -931,9 +982,23 @@ pub(super) async fn write_findings(
                 .is_some_and(|uid| written.contains(uid))
         })
         .collect();
+    let written = insert_findings(context, req, found, &uids, &to_write).await;
+    (uids, written)
+}
+
+/// Writes the findings of the groups `to_write`: how many.
+async fn insert_findings(
+    context: &RunContext<'_>,
+    req: &JudgeRequest<'_>,
+    found: &Found<'_>,
+    uids: &BTreeMap<String, String>,
+    to_write: &[&MatchGroup],
+) -> Result<u64, Failure> {
     if to_write.is_empty() {
-        return Ok((uids, 0));
+        return Ok(0);
     }
+    let (rule, definition) = (req.rule, req.definition);
+    let (rule_name, severity) = (found.rule_name.as_str(), found.severity);
     let service =
         telemetry_service_from_name(&context.deps.pool, rule.project_id, DETECTIONS_SERVICE_NAME)
             .await?;
@@ -1080,76 +1145,30 @@ pub(super) async fn write_findings(
         })
         .collect();
     insert_security_event_rows(context.clickhouse, &rows).await?;
-    Ok((uids, u64::try_from(rows.len()).unwrap_or(u64::MAX)))
-}
-
-pub(super) async fn read_written_findings(
-    context: &RunContext<'_>,
-    project_id: Uuid,
-    uids: &[String],
-    written_after: DateTime<Utc>,
-) -> Result<BTreeSet<String>, String> {
-    if uids.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let mut stmt = Statement::from_sql("SELECT eventUid FROM ");
-    stmt.push_identifier(context.clickhouse.database());
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string());
-    stmt.push_sql(" AND has(");
-    stmt.push_param(ChParamType::ArrayString, ou_db_ch::to_array_text(uids));
-    stmt.push_sql(", eventUid) AND time >= ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(written_after),
-    );
-    stmt.push_sql(" LIMIT ");
-    stmt.push_param(ChParamType::Int64, uids.len().to_string());
-    let rows = read_rows(context.clickhouse, &stmt, "The findings already written").await?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            row.get("eventUid")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .filter(|uid| !uid.is_empty())
-        .collect())
-}
-
-struct RiskRecordInput<'a> {
-    rule: &'a DetectionRule,
-    rule_name: &'a str,
-    severity: &'a str,
-    definition: &'a RuleDefinition,
-    opened: &'a [MatchGroup],
-    read: &'a RuleRead,
-    seen_at: DateTime<Utc>,
+    Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX))
 }
 
 /// Each group the run opens adds to the risk of what it is about, after its case
 /// (`SecurityEntityRiskRecorder.record` of `riskFindingsForRuleMatches`).
-async fn record_risk(context: &RunContext<'_>, input: &RiskRecordInput<'_>) {
-    let &RiskRecordInput {
-        rule,
-        rule_name,
-        severity,
-        definition,
-        opened,
-        read,
-        seen_at,
-    } = input;
+async fn record_risk(
+    context: &RunContext<'_>,
+    req: &JudgeRequest<'_>,
+    found: &Found<'_>,
+    judgement: &mut Judgement,
+) {
+    let (rule, definition) = (req.rule, req.definition);
     let points = rule
         .risk_score
-        .unwrap_or_else(|| risk_points_for_severity(severity));
+        .unwrap_or_else(|| risk_points_for_severity(found.severity));
     if points <= 0 {
         return;
     }
-    let findings: Vec<RiskFinding> = opened
+    let findings: Vec<RiskFinding> = found
+        .opened
         .iter()
         .map(|group| {
             let (firing_key, former_firing_keys) =
-                firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
+                firing_keys_of(context, rule, req.read.firing.as_ref(), &group.group_value);
             RiskFinding {
                 project_id: rule.project_id,
                 entities: group_entities(rule, group)
@@ -1159,10 +1178,10 @@ async fn record_risk(context: &RunContext<'_>, input: &RiskRecordInput<'_>) {
                 observation: RiskObservation {
                     source_key: format!("rule:{}", rule.id),
                     source: SOURCE_DETECTION_RULE.to_string(),
-                    source_name: rule_name.to_string(),
-                    severity: severity.to_string(),
+                    source_name: found.rule_name.clone(),
+                    severity: found.severity.to_string(),
                     points,
-                    seen_at,
+                    seen_at: found.covered_until,
                     mitre_tactics: definition.header.mitre_tactics.clone(),
                     mitre_techniques: definition.header.mitre_techniques.clone(),
                     detection_rule_id: Some(rule.id.to_string()),
@@ -1174,5 +1193,8 @@ async fn record_risk(context: &RunContext<'_>, input: &RiskRecordInput<'_>) {
             }
         })
         .collect();
-    EntityRisk::new(context.deps.clone()).record(findings).await;
+    let unwritten = EntityRisk::new(context.deps.clone())
+        .record_of_run(rule.project_id, findings, context.longest_wait())
+        .await;
+    judgement.unwritten.append(unwritten);
 }

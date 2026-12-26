@@ -7,15 +7,16 @@ use async_trait::async_trait;
 use sqlx::PgConnection;
 use std::fmt;
 
-/// Other rows that change with each row an update writes ([`crate::hooks::UpdateBy::writes`]).
+/// Other rows that change with each row an update writes ([`crate::hooks::UpdateBy::writes`]), or
+/// that a create writes with its record ([`crate::hooks::CreateBy::writes`]).
 #[async_trait]
 pub trait WritesWithRecord: fmt::Debug + Send + Sync {
     /// The columns of the record they depend on.
     fn columns(&self) -> &'static [&'static str];
 
     /// Writes them on `connection`. The record was `before` and is `after` now, `columns` of it
-    /// as they are stored; nobody else changes it before the transaction ends. An error takes the
-    /// record's own change back.
+    /// as they are stored; a new record was nothing before, and is there whole. Nobody else
+    /// changes it before the transaction ends. An error takes the record's own change back.
     async fn write(
         &self,
         connection: &mut PgConnection,

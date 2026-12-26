@@ -3,12 +3,15 @@
 //! before, the settings every such read runs with, and the group of events a read answers.
 
 use crate::detection_rule_evaluator::DETECTION_LATE_EVENT_WINDOW_IN_MINUTES;
+use crate::security_kept_matches::Failure;
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime, parse_datetime_str, ChParamType, ClickHouseClient, ParamOptions,
-    QuerySettings, SettingValue, Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_str, to_array_text,
+    ChParamType, ClickHouseClient, ParamOptions, QuerySettings, SettingValue, Statement,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
+use uuid::Uuid;
 
 /// The most bytes of values one read may send, as its address carries them.
 const MAX_READ_PARAMETER_BYTES: usize = 900 * 1024;
@@ -206,12 +209,41 @@ pub async fn read_rows(
     clickhouse: &ClickHouseClient,
     stmt: &Statement,
     what: &str,
-) -> Result<Vec<Value>, String> {
-    check_read_fits(stmt)?;
+) -> Result<Vec<Value>, Failure> {
+    check_read_fits(stmt).map_err(Failure::of_what_is_wrong)?;
     clickhouse
         .query_statement_json_values(stmt, &detection_read_settings())
         .await
-        .map_err(|e| format!("{what} could not be read: {e}"))
+        .map_err(|error| Failure::of_read(&format!("{what} could not be read"), &error))
+}
+
+/// Which of the Detection Findings `uids` of the project are written already, `since` then.
+pub(crate) async fn read_written_findings(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    uids: &[String],
+    since: DateTime<Utc>,
+) -> Result<BTreeSet<String>, Failure> {
+    if uids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut stmt = Statement::from_sql("SELECT eventUid FROM ");
+    stmt.push_identifier(clickhouse.database());
+    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND has(");
+    stmt.push_param(ChParamType::ArrayString, to_array_text(uids));
+    stmt.push_sql(", eventUid) AND time >= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
+    stmt.push_sql(" LIMIT ");
+    stmt.push_param(ChParamType::Int64, uids.len().to_string());
+    let rows = read_rows(clickhouse, &stmt, "The findings already written").await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.get("eventUid").and_then(Value::as_str))
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// A whole number of a row, which ClickHouse writes as text when it is large.

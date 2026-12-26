@@ -8,7 +8,6 @@ use ou_domain_platform::data_security::access::AccessEntry;
 use ou_domain_platform::data_security::discovery::{
     discover_project, record_cloud_reads, CloudStoreRead, DiscoveryResult,
 };
-use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::data_security::kinds::kind;
 use ou_domain_platform::data_security::schedules::{discovery_projects, evaluation_projects};
 use ou_telemetry_jobs::liveness_sweeps::cleanup_stale_cloud_resources;
@@ -242,7 +241,7 @@ async fn bucket_of_an_account_that_cannot_be_read(h: &Harness) -> TestResult {
            FROM "DataStore""#,
     ])
     .await?;
-    evaluate_project(&h.deps, h.project, Utc::now()).await?;
+    h.evaluate(Utc::now()).await?;
     Ok(())
 }
 

@@ -9,7 +9,9 @@
 
 use crate::security_data_hooks::common::{id_of, table};
 use crate::security_entity_links::{read_match_affected_resources, EventConnectionWindow};
+use crate::security_kept_matches::Failure;
 use crate::security_signals::entities::SecurityEntity;
+use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
@@ -159,159 +161,135 @@ fn lookup_fingerprints(matches: &[AlertableMatch]) -> Vec<String> {
     keys
 }
 
-/// [`open_deduped_records_with_outcomes`], for a caller that only counts: how many it opened.
+/// The matches to open records of one kind for.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordsToOpen<'a> {
+    /// Which records.
+    pub kind: SecurityRecordKind,
+    /// The project.
+    pub project_id: Uuid,
+    /// The severity they open at.
+    pub severity_id: Uuid,
+    /// What matched.
+    pub matches: &'a [AlertableMatch],
+    /// When its events happened: whose log sources a new record is linked to.
+    pub event_window: Option<EventConnectionWindow>,
+    /// For matches that are judged again: when they were first. A record that was opened since is
+    /// theirs, also once somebody resolved or deleted it.
+    pub first_judged_at: Option<DateTime<Utc>>,
+    /// Who opens them, in the server's log.
+    pub log_label: &'a str,
+}
+
+/// What became of the matches of [`open_deduped_records`].
+#[derive(Debug, Default)]
+pub struct DedupedRecords {
+    /// The record of each match that has one now, newly opened or not. One that somebody deleted
+    /// is none, and none is opened in its place.
+    pub open: Vec<OpenRecord>,
+    /// Why each of the others has none.
+    pub unwritten: Vec<Failure>,
+}
+
+impl DedupedRecords {
+    /// How many it opened.
+    pub fn opened(&self) -> u64 {
+        self.open
+            .iter()
+            .map(|record| u64::from(record.is_new))
+            .sum()
+    }
+}
+
+/// The record each of the matches has already, by its fingerprint, and whether it is there still:
+/// the open one, or for matches that are judged again one that was opened since they first were.
+async fn read_records(
+    service: &PgService,
+    pool: &PgPool,
+    to_open: &RecordsToOpen<'_>,
+) -> Result<HashMap<String, (Uuid, bool)>, String> {
+    let kind = to_open.kind;
+    let unresolved: Vec<Uuid> = unresolved_state_ids(service, kind, to_open.project_id)
+        .await?
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    let sql = format!(
+        r#"SELECT DISTINCT ON ("seriesFingerprint") "seriesFingerprint", "_id", "isThere"
+           FROM (SELECT "seriesFingerprint", "_id", "createdAt", "deletedAt" IS NULL AS "isThere",
+                        "deletedAt" IS NULL AND "{state}" = ANY($3) AS "isOpen"
+                 FROM "{table}"
+                 WHERE "projectId" = $1 AND "seriesFingerprint" = ANY($2)) records
+           WHERE "isOpen" OR "createdAt" >= $4
+           ORDER BY "seriesFingerprint", "isOpen" DESC, "isThere" DESC, "createdAt" DESC"#,
+        table = kind.table_name(),
+        state = kind.state_column()
+    );
+    let records: Vec<(String, Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(to_open.project_id)
+        .bind(lookup_fingerprints(to_open.matches))
+        .bind(&unresolved)
+        .bind(to_open.first_judged_at)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("The open records could not be read: {error}"))?;
+    Ok(records
+        .into_iter()
+        .map(|(fingerprint, id, is_there)| (fingerprint, (id, is_there)))
+        .collect())
+}
+
+/// Opens a record of a kind for each match with none open, linked to the match's
+/// `affected_resources` and to every OneUptime resource its entities and the log sources of its
+/// events name; a match whose fingerprint has an open record opens nothing
+/// (`openDedupedAlertsWithOutcomes`, `openDedupedIncidentsWithOutcomes`). Each match is tried,
+/// whatever became of the others, and what failed is logged and returned.
 pub async fn open_deduped_records(
     service: &PgService,
     pool: &PgPool,
-    kind: SecurityRecordKind,
-    project_id: Uuid,
-    severity_id: Uuid,
-    matches: &[AlertableMatch],
-    log_label: &str,
-) -> u64 {
-    open_deduped_records_with_links(
-        service,
-        pool,
-        None,
-        kind,
-        project_id,
-        severity_id,
-        matches,
-        None,
-        log_label,
-    )
-    .await
-}
-
-/// [`open_deduped_records_with_outcomes_and_links`], for a caller that only counts: how many it
-/// opened, linking each new alert or incident to the exact records its entities and event log
-/// sources name in `event_window`.
-#[allow(clippy::too_many_arguments)]
-pub async fn open_deduped_records_with_links(
-    service: &PgService,
-    pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
-    kind: SecurityRecordKind,
-    project_id: Uuid,
-    severity_id: Uuid,
-    matches: &[AlertableMatch],
-    event_window: Option<EventConnectionWindow>,
-    log_label: &str,
-) -> u64 {
-    open_deduped_records_with_outcomes_and_links(
-        service,
-        pool,
-        clickhouse,
+    to_open: &RecordsToOpen<'_>,
+) -> DedupedRecords {
+    let &RecordsToOpen {
         kind,
         project_id,
         severity_id,
         matches,
         event_window,
         log_label,
-    )
-    .await
-    .iter()
-    .map(|record| u64::from(record.is_new))
-    .sum()
-}
-
-/// Opens a record of `kind` for each match with none open, at `severity_id`; a match whose
-/// fingerprint has an open record opens nothing (`openDedupedAlertsWithOutcomes`,
-/// `openDedupedIncidentsWithOutcomes`). A create that fails is logged and the rest go on.
-/// Returns the open record of each match that has one now, newly opened or not.
-pub async fn open_deduped_records_with_outcomes(
-    service: &PgService,
-    pool: &PgPool,
-    kind: SecurityRecordKind,
-    project_id: Uuid,
-    severity_id: Uuid,
-    matches: &[AlertableMatch],
-    log_label: &str,
-) -> Vec<OpenRecord> {
-    open_deduped_records_with_outcomes_and_links(
-        service,
-        pool,
-        None,
-        kind,
-        project_id,
-        severity_id,
-        matches,
-        None,
-        log_label,
-    )
-    .await
-}
-
-/// Opens deduped alerts or incidents and links each newly opened record to its match's
-/// `affected_resources` plus every exact OneUptime resource named by its `entities` and
-/// event log sources in `event_window`.
-#[allow(clippy::too_many_arguments)]
-pub async fn open_deduped_records_with_outcomes_and_links(
-    service: &PgService,
-    pool: &PgPool,
-    clickhouse: Option<&ClickHouseClient>,
-    kind: SecurityRecordKind,
-    project_id: Uuid,
-    severity_id: Uuid,
-    matches: &[AlertableMatch],
-    event_window: Option<EventConnectionWindow>,
-    log_label: &str,
-) -> Vec<OpenRecord> {
+        ..
+    } = to_open;
     if matches.is_empty() {
-        return Vec::new();
+        return DedupedRecords::default();
     }
-    let unresolved = match unresolved_state_ids(service, kind, project_id).await {
-        Ok(ids) => ids
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect::<Vec<Uuid>>(),
+    let read = async {
+        let record_table = table(kind.table_name()).map_err(|error| error.to_string())?;
+        let records = read_records(service, pool, to_open).await?;
+        Ok::<_, String>((records, record_table))
+    };
+    let (records, record_table) = match read.await {
+        Ok(read) => read,
         Err(error) => {
-            tracing::error!(%project_id, error = %error, "{log_label}: the open records could not be read; none is opened");
-            return Vec::new();
+            tracing::error!(%project_id, %error, "{log_label}: none of the {kind:?} records is opened");
+            return DedupedRecords {
+                open: Vec::new(),
+                unwritten: vec![Failure::from(error); matches.len()],
+            };
         }
     };
-    let sql = format!(
-        r#"SELECT "_id", "seriesFingerprint" FROM "{}"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND "seriesFingerprint" = ANY($2) AND "{}" = ANY($3)
-           LIMIT $4"#,
-        kind.table_name(),
-        kind.state_column()
-    );
-    let open: HashMap<String, Uuid> = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project_id)
-        .bind(lookup_fingerprints(matches))
-        .bind(&unresolved)
-        .bind(LIMIT_PER_PROJECT)
-        .fetch_all(pool)
-        .await
-    {
-        Ok(rows) => rows
-            .iter()
-            .filter_map(|row| {
-                let fingerprint: Option<String> = row.try_get("seriesFingerprint").ok()?;
-                Some((fingerprint?, row.try_get("_id").ok()?))
-            })
-            .collect(),
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "{log_label}: the open records could not be read; none is opened");
-            return Vec::new();
-        }
-    };
-    let Ok(record_table) = table(kind.table_name()) else {
-        return Vec::new();
-    };
-    let mut records = Vec::new();
+    let mut done = DedupedRecords::default();
     for m in matches {
-        let is_open = std::iter::once(&m.fingerprint)
+        let has_one = std::iter::once(&m.fingerprint)
             .chain(&m.former_fingerprints)
-            .find_map(|key| open.get(key));
-        if let Some(record_id) = is_open {
-            records.push(OpenRecord {
-                fingerprint: m.fingerprint.clone(),
-                record_id: *record_id,
-                is_new: false,
-            });
+            .find_map(|key| records.get(key));
+        if let Some(&(record_id, is_there)) = has_one {
+            if is_there {
+                done.open.push(OpenRecord {
+                    fingerprint: m.fingerprint.clone(),
+                    record_id,
+                    is_new: false,
+                });
+            }
             continue;
         }
         // Read only for a match that opens a record: an already-open record keeps its links.
@@ -341,7 +319,7 @@ pub async fn open_deduped_records_with_outcomes_and_links(
             Ok(created) => {
                 let record_id = id_of(&created.record, "_id");
                 if let Some(record_id) = record_id.and_then(|id| Uuid::parse_str(&id).ok()) {
-                    records.push(OpenRecord {
+                    done.open.push(OpenRecord {
                         fingerprint: m.fingerprint.clone(),
                         record_id,
                         is_new: true,
@@ -349,12 +327,17 @@ pub async fn open_deduped_records_with_outcomes_and_links(
                 }
             }
             Err(error) => {
-                let what = kind.table_name().to_lowercase();
-                tracing::error!(%project_id, error = %error, "{log_label}: failed creating {what}");
+                let what = format!(
+                    "The {} could not be opened",
+                    kind.table_name().to_lowercase()
+                );
+                let failure = Failure::of_write(&what, &error);
+                tracing::error!(%project_id, error = %failure, "{log_label}");
+                done.unwritten.push(failure);
             }
         }
     }
-    records
+    done
 }
 
 /// A project severity, as [`pick_severity_by_precedence`] weighs it.

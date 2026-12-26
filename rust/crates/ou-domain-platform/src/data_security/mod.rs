@@ -72,6 +72,7 @@ pub mod issue_resolutions;
 pub mod jobs;
 pub mod kinds;
 pub mod linked_fixes;
+pub mod opened_issues;
 pub mod overview;
 pub mod posture;
 pub mod reconciler;

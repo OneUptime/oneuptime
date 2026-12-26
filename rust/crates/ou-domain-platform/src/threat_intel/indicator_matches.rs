@@ -28,6 +28,7 @@ use super::range_sql::{
     RANGE_PREFIX_PARAMETER,
 };
 use crate::security_data_hooks::network_address_block::canonical_address;
+use crate::security_kept_matches::Failure;
 use crate::security_threat_intel_lookup::{
     active_by_own_values, chunk_lookup_values, IPV4_RANGE_MIN_PREFIX_LENGTH,
     IPV6_RANGE_MIN_PREFIX_LENGTH, LOOKUP_VALUES_MAX_BYTES,
@@ -216,7 +217,7 @@ async fn window_observables(
     ch: &ClickHouseClient,
     project_id: Uuid,
     window: (DateTime<Utc>, DateTime<Utc>),
-) -> Result<WindowObservables, String> {
+) -> Result<WindowObservables, Failure> {
     // One more than asked for tells a window that names more, and the count of all that were
     // there before the bytes were cut tells one that was.
     let mut statement = Statement::from_sql(format!(
@@ -238,7 +239,7 @@ async fn window_observables(
     let rows = ch
         .query_statement_json_values(&statement, &settings(JOIN_SECONDS))
         .await
-        .map_err(|error| format!("What the events name could not be read: {error}"))?;
+        .map_err(|error| Failure::of_read("What the events name could not be read", &error))?;
     let mut named = WindowObservables::default();
     let mut there_are: usize = 0;
     for row in &rows {
@@ -265,7 +266,7 @@ async fn own_value_matches(
     window: (DateTime<Utc>, DateTime<Utc>),
     values: Option<&[String]>,
     max_groups: usize,
-) -> Result<Vec<IndicatorMatchGroup>, String> {
+) -> Result<Vec<IndicatorMatchGroup>, Failure> {
     let mut statement = Statement::from_sql(
         "SELECT i.indicatorValue AS indicatorValue, any(i.stixId) AS stixId, \
          any(i.indicatorType) AS indicatorType, any(i.indicatorName) AS indicatorName, \
@@ -293,7 +294,7 @@ async fn own_value_matches(
     let rows = ch
         .query_statement_json_values(&statement, &settings(JOIN_SECONDS))
         .await
-        .map_err(|error| format!("The feed's indicators could not be matched: {error}"))?;
+        .map_err(|error| Failure::of_read("The feed's indicators could not be matched", &error))?;
     Ok(rows.iter().map(match_group_of).collect())
 }
 
@@ -306,7 +307,7 @@ async fn range_matches(
     lengths: &RangePrefixLengths,
     ranges: Option<&[String]>,
     max_groups: usize,
-) -> Result<Vec<IndicatorMatchGroup>, String> {
+) -> Result<Vec<IndicatorMatchGroup>, Failure> {
     // The code's own numbers, written into the text: (family, length) pairs.
     let pairs = lengths
         .v4
@@ -366,7 +367,7 @@ async fn range_matches(
     let rows = ch
         .query_statement_json_values(&statement, &settings(JOIN_SECONDS))
         .await
-        .map_err(|error| format!("The feed's ranges could not be matched: {error}"))?;
+        .map_err(|error| Failure::of_read("The feed's ranges could not be matched", &error))?;
     Ok(rows.iter().map(match_group_of).collect())
 }
 
@@ -458,7 +459,7 @@ pub async fn find_indicator_matches(
     ids: (Uuid, Uuid),
     window: (DateTime<Utc>, DateTime<Utc>),
     max_groups: usize,
-) -> Result<Vec<IndicatorMatchGroup>, String> {
+) -> Result<Vec<IndicatorMatchGroup>, Failure> {
     let (project_id, feed_id) = ids;
     let named = window_observables(ch, project_id, window).await?;
     if named.are_too_many {
@@ -519,7 +520,7 @@ pub async fn find_indicator_matches_across_feed(
     ids: (Uuid, Uuid),
     window: (DateTime<Utc>, DateTime<Utc>),
     max_groups: usize,
-) -> Result<Vec<IndicatorMatchGroup>, String> {
+) -> Result<Vec<IndicatorMatchGroup>, Failure> {
     let exact = own_value_matches(ch, ids, window, None, max_groups).await?;
     let lengths = range_lengths::installed()
         .of(ch, &ids.0.to_string(), Some(ids.1))

@@ -197,6 +197,7 @@ Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder
 
 - Det første tjek dækker de seneste 15 minutter. Efter et nedbrud indhenter det næste tjek højst de seneste 24 timer.
 - Hvert vindue tjekkes én gang. Intelligens, der ankommer, efter at dens vindue er tjekket, gælder kun for senere begivenheder.
+- Et tjek, der mislykkes, fordi dets begivenheder ikke kan læses, eller fordi en sag, en advarsel eller en hændelse ikke kan skrives, gøres igen hvert minut og åbner intet to gange. Det, der afvises tre gange eller stadig mislykkes efter en time, opgives, og feedets **Seneste matchfejl** siger i et døgn, hvad der mangler.
 - En begivenhed, der ankommer sent, med et tidspunkt fra før det forrige tjek, mærkes stadig ved ankomst, men matches ikke.
 - Hvert tjek registrerer hver matchet indikatorværdi som et Detection Finding, op til 10.000 pr. feed. Advarsler, hændelser og sager åbnes for de 100 værdier, der ses i flest begivenheder; resten deler én sag om feedet, og feedets **Seneste matchfejl** fortæller, hvor mange der matchede.
 

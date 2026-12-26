@@ -116,6 +116,7 @@ mod security_event_scope;
 pub mod security_event_store_once;
 pub mod security_hunts;
 pub mod security_incident_security;
+pub mod security_kept_matches;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_own_load_balancers;
@@ -781,6 +782,10 @@ pub fn register_executors_with_ai(
     for job_name in data_security::executor::JOBS {
         registry.register_job(job_name, Arc::clone(&data_security));
     }
+    for spec in &data_security::executor::JOBS_NODE_DID_NOT_HAVE {
+        registry.register_job(spec.name, Arc::clone(&data_security));
+    }
+    registry.register_extra_jobs(&data_security::executor::JOBS_NODE_DID_NOT_HAVE);
 
     registry.register_job(
         "Slo:EvaluateSlos",
