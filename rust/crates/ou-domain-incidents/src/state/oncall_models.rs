@@ -1,8 +1,9 @@
 //! Wave 4 data models (on-call duty policies, schedules, escalations, readiness, paging ladders).
 
 use crate::escalation::TestedKind;
+use crate::live_notifications::ExternalCalendarReadError;
 use crate::schedule_math::{HolidayDates, LayerConfig, RestrictionTimes, UserOverrideRecord};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -488,7 +489,7 @@ pub struct HolidayCalendarRecord {
     pub holidays: Vec<HolidayDates>,
     /// Last successful read timestamp.
     pub last_read_at: Option<DateTime<Utc>>,
-    /// Last read attempt timestamp (used for 30s cooldown).
+    /// When the last read of the link began: another can be asked for half a minute later.
     pub last_read_attempt_at: Option<DateTime<Utc>>,
     /// Last read error message.
     pub last_read_error: Option<String>,
@@ -496,6 +497,62 @@ pub struct HolidayCalendarRecord {
     pub last_read_http_status: Option<u16>,
     /// Scheduled next read timestamp.
     pub next_read_at: Option<DateTime<Utc>>,
+}
+
+/// How long a read of a holiday calendar's link has the calendar to itself: past it, a reader
+/// that died lets another read it.
+pub(crate) const HOLIDAY_CALENDAR_READ_LEASE: Duration = Duration::minutes(5);
+
+/// How long after a read of a holiday calendar began it can be asked for again.
+pub(crate) const HOLIDAY_CALENDAR_READ_COOLDOWN: Duration = Duration::seconds(30);
+
+/// What a read of a holiday calendar's link came to.
+#[derive(Debug, Clone)]
+pub struct HolidayCalendarRead {
+    /// When it ended.
+    pub at: DateTime<Utc>,
+    /// When the link is read again.
+    pub next_read_at: DateTime<Utc>,
+    /// The holidays the link gave or, where it could not be read, why, and its HTTP status.
+    pub outcome: Result<Vec<HolidayDates>, (ExternalCalendarReadError, Option<u16>)>,
+}
+
+impl HolidayCalendarRecord {
+    /// Claims the calendar for a read that begins `at`; `None` where one began a moment ago.
+    pub(super) fn claim(&mut self, at: DateTime<Utc>) -> Option<Self> {
+        let last = self.last_read_attempt_at;
+        if last.is_some_and(|last| at - last < HOLIDAY_CALENDAR_READ_COOLDOWN) {
+            return None;
+        }
+        self.last_read_attempt_at = Some(at);
+        self.next_read_at = Some(at + HOLIDAY_CALENDAR_READ_LEASE);
+        Some(self.clone())
+    }
+
+    /// Keeps what the read that claimed the calendar as `claimed` came to; `false` where the
+    /// calendar has another link by now, or another read claimed it since.
+    pub(super) fn keep_read(&mut self, claimed: &Self, read: HolidayCalendarRead) -> bool {
+        if self.calendar_url.is_none()
+            || self.calendar_url != claimed.calendar_url
+            || self.last_read_attempt_at != claimed.last_read_attempt_at
+        {
+            return false;
+        }
+        match read.outcome {
+            Ok(holidays) => {
+                self.holidays = holidays;
+                self.last_read_at = Some(read.at);
+                self.last_read_error = None;
+                self.last_read_http_status = None;
+            }
+            Err((error, http_status)) => {
+                self.last_read_error = Some(error.as_str().to_string());
+                self.last_read_http_status = http_status;
+            }
+        }
+        self.next_read_at = Some(read.next_read_at);
+        true
+    }
 }
 
 /// Fire drill history record.

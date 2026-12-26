@@ -777,10 +777,16 @@ impl ModelHooks for HolidayCalendarHooks {
         let _ = carried;
         if let Some(ref pool) = self.postgres {
             for &cal_id in updated_ids {
-                // Only clear calendar-link-imported holidays; NEVER touch hand-typed ones!
+                // What the old link gave goes, and never a holiday typed in. Once the new link was
+                // read, the holidays are its own already.
                 if let Err(err) = sqlx::query(
-                    r#"DELETE FROM "Holiday"
-                       WHERE "holidayCalendarId" = $1 AND "isFromCalendarLink" = TRUE"#,
+                    r#"WITH "unread" AS (
+                           SELECT "_id" FROM "HolidayCalendar"
+                           WHERE "_id" = $1 AND "lastReadAt" IS NULL
+                           FOR NO KEY UPDATE
+                       )
+                       DELETE FROM "Holiday" USING "unread"
+                       WHERE "holidayCalendarId" = "unread"."_id" AND "isFromCalendarLink" = TRUE"#,
                 )
                 .bind(cal_id)
                 .execute(pool)

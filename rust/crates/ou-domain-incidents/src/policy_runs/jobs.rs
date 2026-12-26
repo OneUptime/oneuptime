@@ -3,7 +3,8 @@
 //! ([`ExecutorDeps`]). The server puts them on its executors with [`register_executors`].
 
 use crate::escalation::EscalationEngine;
-use crate::live_notifications::{parse_calendar_read_error, LiveNotificationDispatcher};
+use crate::holiday_calendar_reads::read_due;
+use crate::live_notifications::LiveNotificationDispatcher;
 use crate::paging_feed::PagingFeed;
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
 use crate::policy_runs::ai_holds::{
@@ -35,16 +36,14 @@ use crate::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use crate::readiness::digest::{self, run_weekly_readiness_digest, WEEKLY_READINESS_DIGEST};
-use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore, SystemClock};
+use crate::state::{NotificationDispatcher, OnCallStore, SystemClock};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::Utc;
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMBER_JOINED_JOB};
 use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
 use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_crypto::decrypt_with_rotation;
-use ou_model_hooks::schedules_due::{leave_due, OFF_ON_CALENDARS};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{
@@ -56,39 +55,11 @@ use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use serde::Deserialize as _;
-use sha2::{Digest, Sha256};
-use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
-const HOLIDAY_CALENDAR_BATCH: i64 = 20;
-const HOLIDAY_CALENDAR_LEASE_MINUTES: i64 = 5;
-const HOLIDAY_CALENDAR_SUCCESS_HOURS: i64 = 24;
-const HOLIDAY_CALENDAR_RETRY_MINUTES: i64 = 60;
-
-/// A calendar holiday's name, as Node's `HolidayCalendarUtil.fromCalendarEvents` names it:
-/// its title, trimmed, at most 100 characters, or "Holiday".
-fn holiday_name(title: Option<&str>) -> String {
-    let name: String = title.unwrap_or_default().trim().chars().take(100).collect();
-    let name = name.trim();
-    if name.is_empty() {
-        "Holiday".to_owned()
-    } else {
-        name.to_owned()
-    }
-}
-
-/// What a read kept, as Node's `HolidayCalendarRefresher.getContentDigest` hashes it: each
-/// holiday's `startsOn|endsOn|name` on a line of its own, in order, SHA-256 in hex.
-fn holidays_digest(holidays: &[(String, String, String)]) -> String {
-    let mut hash = Sha256::new();
-    for (starts_on, ends_on, name) in holidays {
-        hash.update(format!("{starts_on}|{ends_on}|{name}\n").as_bytes());
-    }
-    hex::encode(hash.finalize())
-}
 
 /// Job name for refreshing on-call holiday calendars from linked ICS URLs (`#14089`).
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
@@ -530,12 +501,8 @@ impl DomainJobExecutor for ReviewAiFirstResponderHolds {
     }
 }
 
-/// Runs `OnCallDutySchedule:RefreshHolidayCalendars` (`#14089`): claims due
-/// `HolidayCalendar` rows with external ICS URLs, fetches and parses them via
-/// [`LiveNotificationDispatcher::refresh_holiday_calendar`] (SSRF pinned DNS +
-/// 2 MiB cap), short-circuits unchanged SHA-256 `contentDigest`s, transactionally replaces
-/// `Holiday` rows (`isFromCalendarLink = TRUE`), and tells the schedules whose layers are off
-/// on the calendar, as Node's `HolidayCalendarRefresher.readCalendar` does.
+/// Runs `OnCallDutySchedule:RefreshHolidayCalendars` (`#14089`): reads the links of the holiday
+/// calendars that are due ([`read_due`]).
 #[derive(Debug)]
 struct RefreshHolidayCalendars {
     deps: ExecutorDeps,
@@ -548,242 +515,18 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{REFRESH_HOLIDAY_CALENDARS}: deadline passed"),
-            });
-        }
-        let now = Utc::now();
-        let lease_until = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_LEASE_MINUTES);
-        let dispatcher = build_live_dispatcher(&self.deps);
-        let secret = self.deps.env.encryption_secret_or_default();
-        let previous = self.deps.env.previous_encryption_secret();
-
-        let claimed = sqlx::query(
-            r#"WITH due AS (
-                   SELECT "_id"
-                   FROM "HolidayCalendar"
-                   WHERE "deletedAt" IS NULL
-                     AND "calendarUrl" IS NOT NULL
-                     AND BTRIM("calendarUrl") <> ''
-                     AND ("nextReadAt" IS NULL OR "nextReadAt" <= $1)
-                   ORDER BY "_id" ASC
-                   LIMIT $2
-                   FOR UPDATE SKIP LOCKED
-               )
-               UPDATE "HolidayCalendar" AS cal
-               SET "lastReadAttemptAt" = $1,
-                   "nextReadAt" = $3,
-                   "updatedAt" = $1,
-                   "version" = cal."version" + 1
-               FROM due
-               WHERE cal."_id" = due."_id"
-               RETURNING cal."_id", cal."projectId", cal."name",
-                         cal."calendarUrl", cal."calendarHost", cal."contentDigest""#,
-        )
-        .bind(now)
-        .bind(HOLIDAY_CALENDAR_BATCH)
-        .bind(lease_until)
-        .fetch_all(&self.deps.pool)
-        .await
-        .map_err(failed)?;
-
-        let mut processed = 0u64;
-        for row in claimed {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let cal_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let raw_url: String = row.try_get("calendarUrl").unwrap_or_default();
-            let calendar_host: Option<String> = row.try_get("calendarHost").ok().flatten();
-            let prev_digest: Option<String> = row.try_get("contentDigest").ok().flatten();
-
-            let decrypted_url = if raw_url
-                .trim()
-                .starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX)
-            {
-                decrypt_with_rotation(raw_url.trim(), &secret, previous.as_deref())
-                    .unwrap_or_default()
-            } else {
-                raw_url.trim().to_string()
-            };
-
-            let record = HolidayCalendarRecord {
-                id: cal_id.to_string(),
-                project_id: project_id.to_string(),
-                name,
-                calendar_url: (!decrypted_url.is_empty()).then_some(decrypted_url),
-                calendar_host,
-                holidays: Vec::new(),
-                last_read_at: None,
-                last_read_attempt_at: Some(now),
-                last_read_error: None,
-                last_read_http_status: None,
-                next_read_at: Some(lease_until),
-            };
-
-            match dispatcher.refresh_holiday_calendar(&record).await {
-                Ok((holidays, _status)) => {
-                    // As Node's `HolidayCalendarRefresher.readCalendar` keeps a read.
-                    let holidays: Vec<(String, String, String)> = holidays
-                        .iter()
-                        .map(|holiday| {
-                            (
-                                holiday.starts_on.clone(),
-                                holiday.ends_on.clone(),
-                                holiday_name(holiday.name.as_deref()),
-                            )
-                        })
-                        .collect();
-                    let digest = holidays_digest(&holidays);
-                    let next_read = now + ChronoDuration::hours(HOLIDAY_CALENDAR_SUCCESS_HOURS);
-
-                    if prev_digest.as_deref() == Some(digest.as_str()) {
-                        // The same holidays as the last read: it worked, and nothing changes.
-                        sqlx::query(
-                            r#"UPDATE "HolidayCalendar"
-                               SET "lastReadAt" = $2,
-                                   "lastReadError" = NULL,
-                                   "lastReadHttpStatus" = NULL,
-                                   "nextReadAt" = $3,
-                                   "updatedAt" = NOW(),
-                                   "version" = "version" + 1
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(cal_id)
-                        .bind(now)
-                        .bind(next_read)
-                        .execute(&self.deps.pool)
-                        .await
-                        .map_err(failed)?;
-                    } else {
-                        let mut tx = self.deps.pool.begin().await.map_err(failed)?;
-                        // The link may have been replaced or removed while it was read: what
-                        // it gave is then not the calendar's any more.
-                        let current: Option<Option<String>> = sqlx::query_scalar(
-                            r#"SELECT "calendarUrl" FROM "HolidayCalendar"
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL
-                               FOR UPDATE"#,
-                        )
-                        .bind(cal_id)
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(failed)?;
-                        if current.flatten().as_deref() != Some(raw_url.as_str()) {
-                            tx.rollback().await.map_err(failed)?;
-                            continue;
-                        }
-                        sqlx::query(
-                            r#"DELETE FROM "Holiday"
-                               WHERE "holidayCalendarId" = $1
-                                 AND "isFromCalendarLink" = TRUE"#,
-                        )
-                        .bind(cal_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(failed)?;
-
-                        for (starts_on, ends_on, h_name) in &holidays {
-                            sqlx::query(
-                                r#"INSERT INTO "Holiday"
-                                   ("_id", "version", "projectId", "holidayCalendarId",
-                                    "name", "startsOn", "endsOn", "isFromCalendarLink",
-                                    "createdByActorType", "createdAt", "updatedAt")
-                                   VALUES ($1, 1, $2, $3, $4, $5, $6, TRUE, 'System', $7, $7)"#,
-                            )
-                            .bind(Uuid::new_v4())
-                            .bind(project_id)
-                            .bind(cal_id)
-                            .bind(h_name)
-                            .bind(starts_on)
-                            .bind(ends_on)
-                            .bind(now)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(failed)?;
-                        }
-
-                        sqlx::query(
-                            r#"UPDATE "HolidayCalendar"
-                               SET "lastReadAt" = $2,
-                                   "lastReadError" = NULL,
-                                   "lastReadHttpStatus" = NULL,
-                                   "contentDigest" = $3,
-                                   "nextReadAt" = $4,
-                                   "updatedAt" = NOW(),
-                                   "version" = "version" + 1
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(cal_id)
-                        .bind(now)
-                        .bind(&digest)
-                        .bind(next_read)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(failed)?;
-                        tx.commit().await.map_err(failed)?;
-                        // The schedules off on the calendar's holidays are told, as Node's
-                        // `HolidayService.tellCalendarsChanged` tells them.
-                        if let Err(err) = crate::pg::mark_schedules_off_on_holiday_calendars(
-                            &self.deps.pool,
-                            &[cal_id],
-                        )
-                        .await
-                        {
-                            tracing::error!(
-                                calendar_id = %cal_id,
-                                error = %err,
-                                "Failed marking schedule rosterRefreshDueAt after holiday sync"
-                            );
-                            leave_due(
-                                &self.deps.pool,
-                                None,
-                                OFF_ON_CALENDARS,
-                                &[cal_id],
-                                Utc::now(),
-                            )
-                            .await;
-                        }
-                    }
-                }
-                Err(err) => {
-                    let (code, http_status) = parse_calendar_read_error(&err);
-                    let next_read = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_RETRY_MINUTES);
-                    if let Err(db_err) = sqlx::query(
-                        r#"UPDATE "HolidayCalendar"
-                           SET "lastReadError" = $2,
-                               "lastReadHttpStatus" = $3,
-                               "nextReadAt" = $4,
-                               "updatedAt" = NOW(),
-                               "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(cal_id)
-                    .bind(code.as_str())
-                    .bind(http_status.map(i32::from))
-                    .bind(next_read)
-                    .execute(&self.deps.pool)
-                    .await
-                    {
-                        tracing::error!(
-                            calendar_id = %cal_id,
-                            error = %db_err,
-                            "Failed recording HolidayCalendar read error"
-                        );
-                    }
-                }
-            }
-            processed = processed.saturating_add(1);
-        }
-
+        let store = PgOnCallStore::new(
+            self.deps.pool.clone(),
+            self.deps.env.encryption_secret_or_default(),
+            self.deps.env.previous_encryption_secret(),
+        );
+        let links = build_live_dispatcher(&self.deps);
+        let read = read_due(&store, &links, &ctx.deadline)
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
-            records_processed: processed,
-            summary: format!(
-                "{REFRESH_HOLIDAY_CALENDARS}: refreshed {processed} holiday calendar(s)"
-            ),
+            records_processed: read,
+            summary: format!("{REFRESH_HOLIDAY_CALENDARS}: read {read} holiday calendar(s)"),
         })
     }
 }

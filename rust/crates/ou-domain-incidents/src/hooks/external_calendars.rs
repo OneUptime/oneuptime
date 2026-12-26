@@ -180,6 +180,15 @@ impl ExternalCalendarHooks {
             .await?;
             return Ok(());
         };
+        // The events go first: the new link can be read from the moment it is due, and what that
+        // read finds stays.
+        sqlx::query(
+            r#"DELETE FROM "ScheduledMaintenanceExternalCalendarEvent"
+               WHERE "scheduledMaintenanceExternalCalendarId" = $1"#,
+        )
+        .bind(calendar_id)
+        .execute(pool)
+        .await?;
         sqlx::query(
             r#"UPDATE "ScheduledMaintenanceExternalCalendar"
                SET "calendarHost" = $2, "nextReadAt" = now(), "lastReadAt" = NULL,
@@ -189,13 +198,6 @@ impl ExternalCalendarHooks {
         )
         .bind(calendar_id)
         .bind(host)
-        .execute(pool)
-        .await?;
-        sqlx::query(
-            r#"DELETE FROM "ScheduledMaintenanceExternalCalendarEvent"
-               WHERE "scheduledMaintenanceExternalCalendarId" = $1"#,
-        )
-        .bind(calendar_id)
         .execute(pool)
         .await?;
         Ok(())
