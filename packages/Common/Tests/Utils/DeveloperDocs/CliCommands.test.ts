@@ -9,7 +9,10 @@ import Models from "../../../Models/DatabaseModels/Index";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
-import { getTableColumns } from "../../../Types/Database/TableColumn";
+import {
+  getTableColumns,
+  TableColumnMetadata,
+} from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Permission from "../../../Types/Permission";
 import { CLIENT_RESOURCE_NAMES } from "../../../Utils/DeveloperDocs/ClientResourceNames";
@@ -674,6 +677,59 @@ describe("field flags", () => {
     expect(
       getCliFieldFlagHelp(flagFor(Incident, "title"), CliOperation.Update),
     ).toBe("Title of this incident.");
+  });
+
+  test("say of a secret whether anybody sees it again, in every model", () => {
+    const shown: Array<string> = [];
+    const neverShown: Array<string> = [];
+
+    for (const modelType of Models) {
+      const model: DatabaseBaseModel = new modelType();
+
+      for (const flag of getCliFieldFlags(modelType)) {
+        const name: string = `${model.tableName}.${flag.columnName}`;
+        const help: string = getCliFieldFlagHelp(flag, CliOperation.Create);
+
+        if (!flag.isSecret) {
+          expect([name, help.includes("Secret:")]).toEqual([name, false]);
+          continue;
+        }
+
+        const column: TableColumnMetadata = getTableColumns(model)[
+          flag.columnName
+        ] as TableColumnMetadata;
+        const isHash: boolean =
+          Boolean(column.hashed) ||
+          column.type === TableColumnType.HashedString ||
+          column.type === TableColumnType.Password;
+        const readers: Array<Permission> =
+          model.getColumnAccessControlForAllColumns()[flag.columnName]?.read ||
+          [];
+        const isShown: boolean =
+          !isHash &&
+          readers.some((permission: Permission): boolean => {
+            return (
+              permission !== Permission.Public &&
+              permission !== Permission.CurrentUser
+            );
+          });
+
+        expect([name, help.slice(help.lastIndexOf("Secret:"))]).toEqual([
+          name,
+          isShown
+            ? `Secret: whoever may read it sees it with \`--fields ${flag.columnName}\`.`
+            : "Secret: OneUptime never shows it again.",
+        ]);
+        (isShown ? shown : neverShown).push(name);
+      }
+    }
+
+    // Encrypted, and read by the project's members.
+    expect(shown).toContain("NetworkDevice.snmpCommunityString");
+    // Encrypted, and read by nobody.
+    expect(neverShown).toContain("MonitorSecret.secretValue");
+    // A password, of which OneUptime keeps the hash.
+    expect(neverShown).toContain("StatusPage.masterPassword");
   });
 });
 
