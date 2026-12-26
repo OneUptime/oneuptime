@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::common::{member_headers, send, user_headers, TestResult};
+use crate::common::{member_headers, refused_connection, send, user_headers, TestResult};
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::post;
@@ -896,6 +896,54 @@ async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult
         pressed.json()?["message"],
         "This Connect button has expired or was already used. Press the button in Slack again."
     );
+    Ok(())
+}
+
+/// A connection that Slack refuses leaves one line in the server's log, with Slack's own words
+/// (#18630).
+#[tokio::test]
+async fn a_refused_slack_connection_says_why_in_the_log() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let base = fake_slack(Arc::new(FakeSlackState::default())).await?;
+    let router = platform(&pool, &base);
+    let (project, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    let (project_id, admin_id) = (project.to_string(), admin.to_string());
+    let headers = user_headers(&admin_id, &project_id);
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    for (sent_back, code, why) in [
+        (
+            "code=refused-code",
+            "could-not-finish",
+            "Slack refused the token request: invalid_code.",
+        ),
+        (
+            "error=access_denied",
+            "cancelled",
+            "The provider answered with an error: access_denied",
+        ),
+        (
+            "error=invalid_scope&error_description=Invalid%20permissions%20requested",
+            "could-not-finish",
+            "The provider answered with an error: invalid_scope (Invalid permissions requested)",
+        ),
+    ] {
+        let (url, cookie) = start(&router, "/api/slack/install-url", &headers).await?;
+        let state = query_param(&url, "state").ok_or("no state")?;
+        let uri = format!("/api/slack/auth/{project_id}/{admin_id}?{sent_back}&state={state}");
+        // The address works once.
+        let used = "The connection state is unknown, expired, already used, issued for another flow, or brought back by another browser.";
+        for (code, why) in [(code, why), ("link-invalid", used)] {
+            let refused = refused_connection(&router, &log, (&uri, &cookie), code).await?;
+            assert_eq!(
+                refused,
+                format!(
+                    "INFO Connect callback refused: {why} error_code={code:?} provider=\"slack\""
+                )
+            );
+        }
+    }
     Ok(())
 }
 
