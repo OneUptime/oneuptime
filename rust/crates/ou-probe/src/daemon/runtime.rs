@@ -203,7 +203,7 @@ impl ProbeDaemon {
             runtime_state.clone(),
             ProbeControlState {
                 client: self.client.clone(),
-                network_device_poll: self.network_device_poll.clone(),
+                device_poll_places: Arc::clone(&self.device_poll_places),
             },
         );
         let control_addr = format!("{}:{}", self.config.bind_host, self.config.port);
@@ -591,29 +591,21 @@ impl ProbeDaemon {
             );
         }
 
-        // 5. Dedicated minute auxiliary task (network devices & discovery scans).
-        {
-            let daemon = self.clone();
-            let wake = Arc::clone(&wakeups.network_devices);
-            let stop_sig = shutdown.clone();
-            bg_tasks.spawn(
-                async move {
-                    let mut tick = tokio::time::interval(daemon.auxiliary_minute_interval);
-                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                    tick.tick().await;
-                    let mut stop = Box::pin(stop_sig.clone().wait());
-                    loop {
-                        tokio::select! {
-                            () = &mut stop => break,
-                            _ = tick.tick() => {}
-                            () = wake.notified() => {}
-                        }
-                        daemon.run_minute_auxiliary_tick(&stop_sig).await;
-                    }
-                }
+        // 5. The polls of network devices, and the look for discovery scans.
+        let daemon = self.clone();
+        let wake = Arc::clone(&wakeups.network_devices);
+        let stop_sig = shutdown.clone();
+        bg_tasks.spawn(
+            async move { daemon.keep_network_devices_polled(&wake, &stop_sig).await }
                 .with_current_subscriber(),
-            );
-        }
+        );
+        let daemon = self.clone();
+        let wake = Arc::clone(&wakeups.discovery_scans);
+        let stop_sig = shutdown.clone();
+        bg_tasks.spawn(
+            async move { daemon.keep_discovery_scans_running(&wake, &stop_sig).await }
+                .with_current_subscriber(),
+        );
 
         // 6. Dedicated slow auxiliary task (SNMP trap sync, capability reports, data monitors).
         {
