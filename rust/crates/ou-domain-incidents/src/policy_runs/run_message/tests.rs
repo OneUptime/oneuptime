@@ -4,6 +4,7 @@ use ou_db_pg::workspace_messaging::OnCallRunEnding;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde::Deserialize;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::uuid;
 
@@ -92,9 +93,7 @@ impl Case {
     }
 }
 
-#[test]
-fn a_run_is_told_as_node_told_it() -> TestResult {
-    let cases: Vec<Case> = serde_json::from_str(RUNS)?;
+fn are_told_as_node_told_them(cases: Vec<Case>) -> TestResult {
     assert!(cases.len() > 60, "{}", cases.len());
     for case in cases {
         let (name, run, node_says) = case.read();
@@ -102,6 +101,30 @@ fn a_run_is_told_as_node_told_it() -> TestResult {
         assert_eq!(says(run, None), node_says, "{name}");
     }
     Ok(())
+}
+
+#[test]
+fn a_run_is_told_as_node_told_it() -> TestResult {
+    are_told_as_node_told_them(serde_json::from_str(RUNS)?)
+}
+
+/// An older version of this server wrote place 0 for a run that had begun no level.
+#[test]
+fn a_run_at_place_0_has_begun_no_level() -> TestResult {
+    let mut cases: Vec<Value> = serde_json::from_str(RUNS)?;
+    let mut begun_none = 0;
+    for run in cases.iter_mut().filter_map(|case| case.get_mut("run")) {
+        let level = [
+            "lastExecutedEscalationRuleId",
+            "lastExecutedEscalationRuleOrder",
+        ];
+        if level.iter().all(|column| run[*column].is_null()) {
+            run["lastExecutedEscalationRuleOrder"] = json!(0);
+            begun_none += 1;
+        }
+    }
+    assert!(begun_none > 30, "{begun_none}");
+    are_told_as_node_told_them(serde_json::from_value(Value::Array(cases))?)
 }
 
 /// An installation that goes by a name of its own is named by it: as who paged, and where every
