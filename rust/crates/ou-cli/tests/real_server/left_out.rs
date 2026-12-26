@@ -4,8 +4,10 @@
 
 use crate::support::*;
 use ou_cli::CliExitCode;
+use ou_schema_ir::pg_tables;
 use reqwest::Method;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// A record that is created without a name.
 struct Unnamed {
@@ -19,6 +21,7 @@ struct Unnamed {
 }
 
 /// What some of the records belong to.
+#[derive(Default)]
 struct Parents {
     policy: Value,
     case: Value,
@@ -221,6 +224,25 @@ fn unnamed(round: u32, parents: &Parents) -> Vec<Unnamed> {
     ]
 }
 
+/// Nothing asks for a name that OneUptime gives, and a name that nothing asks for is on the list:
+/// the API reference, the Terraform provider, the MCP server, the workflow editor and the help of
+/// the CLI all read from the schema what a create has to be given.
+#[test]
+fn a_name_that_oneuptime_gives_is_asked_for_nowhere() {
+    let listed = unnamed(1, &Parents::default());
+    let listed = listed.iter().map(|record| format!("/{}", record.path));
+    let given = pg_tables().iter().filter(|table| {
+        table
+            .find_column("name")
+            .is_some_and(|name| name.required && name.default_on_create)
+    });
+    let given = given.filter_map(|table| table.crud_api_path.map(str::to_string));
+    assert_eq!(
+        given.collect::<BTreeSet<_>>(),
+        listed.collect::<BTreeSet<_>>()
+    );
+}
+
 /// Issue #18710.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_that_nobody_names_is_named_as_its_guide_says() -> TestResult {
@@ -257,6 +279,15 @@ async fn a_record_that_nobody_names_is_named_as_its_guide_says() -> TestResult {
         }
         let sent = server.bodies("POST", &format!("/api/{}", record.path));
         assert_eq!(sent, [json!({ "data": record.sent })], "{command}");
+    }
+
+    // With nothing to name it after, it is not the name that is missing.
+    for record in unnamed(6, &parents) {
+        let (_, answer) = create(&server, record.path, json!({})).await?;
+        let refusal = answer["error"].as_str().unwrap_or_default();
+        if refusal.starts_with("name is required") {
+            wrong.push(format!("{} {{}}: {answer}", record.path));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())

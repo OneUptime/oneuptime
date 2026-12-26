@@ -272,7 +272,7 @@ La scheda di ogni regola ha **Modifica regola** e un menu **⋯** con le altre a
 
 Le regole di escalation sono la risorsa `/api/on-call-duty-policy-escalation-rule`; le persone, i team e le pianificazioni che una regola avvisa sono le risorse `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
 
-- Una regola creata senza `name` prende il nome del suo livello, come nella dashboard: **Level 3** per una regola che diventa il terzo livello della sua policy. La risorsa Terraform delle regole di escalation richiede ancora un nome.
+- Una regola creata senza `name` prende il nome del suo livello, come nella dashboard: **Level 3** per una regola che diventa il terzo livello della sua policy.
 - `escalateAfterInMinutes` non ha un valore predefinito fuori dalla dashboard. Una regola creata senza di esso non attende: il livello successivo viene avvisato non appena questo è stato eseguito. Impostalo esplicitamente: 30 è il valore suggerito dalla dashboard.
 - Una regola creata con `onCallSchedules`, `teams` o `users` (elenchi di ID) nei suoi `miscDataProps` riceve quei destinatari; è così che li invia il selettore **Notifica** della dashboard. Una regola creata senza di essi non avvisa nessuno finché non aggiungi destinatari tramite le risorse indicate sopra.
 - Una regola creata con `nextInRotationSchedules` (un elenco di ID di pianificazioni) nei suoi `miscDataProps` avvisa la persona successiva nella rotazione di ognuna di quelle pianificazioni. Nella risorsa `-schedule`, una riga con `pageNextInRotation` impostato a `true` fa lo stesso; il valore viene impostato quando la riga viene creata.

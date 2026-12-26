@@ -32,12 +32,13 @@ describe("creating a NetworkDevice", () => {
 
   /*
    * The identity of a device, and nothing else. Adding to this list is a
-   * breaking API change and should be a deliberate edit to this test.
+   * breaking API change and should be a deliberate edit to this test. The
+   * name is not on it: a device without one is named after its hostname
+   * (#18710).
    */
-  test("asks the caller for exactly the four columns that identify a device", () => {
+  test("asks the caller for exactly the three columns that identify a device", () => {
     expect(callerSuppliedRequiredColumns().sort()).toEqual([
       "hostname",
-      "name",
       "projectId",
       "slug",
     ]);
@@ -75,15 +76,14 @@ describe("creating a NetworkDevice", () => {
 
   /*
    * ...and the exception really is an exception: the slug column is the one
-   * that is filled in for the caller, and it comes from a column the caller
-   * DOES supply. If slugification were ever removed, the test above would go
-   * quietly permissive rather than red.
+   * that is filled in for the caller, and it comes from the name, which every
+   * device has by then: the caller's, or its hostname. If slugification were
+   * ever removed, the test above would go quietly permissive rather than red.
    */
-  test("the slug is derived from a column the caller supplies", () => {
+  test("the slug is derived from the name, which no device is without", () => {
     expect(device.getSaveSlugToColumn()).toBe("slug");
-    expect(callerSuppliedRequiredColumns()).toContain(
-      device.getSlugifyColumn(),
-    );
+    expect(device.getSlugifyColumn()).toBe("name");
+    expect(device.getRequiredColumns().columns).toContain("name");
   });
 
   /*

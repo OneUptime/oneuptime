@@ -172,6 +172,7 @@ export default class RumApplication extends BaseModel {
   })
   @TableColumn({
     required: true,
+    isDefaultValueColumn: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
