@@ -49,6 +49,7 @@ mod not_ported;
 mod owner_channels;
 mod password_rotation;
 mod probe_collections;
+mod probe_disagreement;
 mod probes;
 mod process_settings;
 mod project_mail_server;

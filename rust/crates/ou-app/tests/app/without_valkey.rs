@@ -523,7 +523,11 @@ async fn everything_fails(server: &Composition) -> TestResult {
 }
 
 /// What Health answers once it finds each of `findings`, which are written as they happen.
-async fn health_that_finds(routes: &Router, cookie: &str, findings: &[&str]) -> TestResult<Value> {
+pub async fn health_that_finds(
+    routes: &Router,
+    cookie: &str,
+    findings: &[&str],
+) -> TestResult<Value> {
     let started = Instant::now();
     loop {
         let health = get(routes, "/api/admin/health", &[("cookie", cookie)]).await?;

@@ -14,8 +14,8 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::probe_valkey::{
-    PROBE_AGREEMENT_PREFIX, PROBE_DEVICE_POLLS_CLAIMED_PREFIX, PROBE_RECENT_PROBLEMS_PREFIX,
-    PROBE_REFUSAL_PREFIX, PROBE_REPLICA_DIAGNOSTICS_PREFIX, PROBE_SCHEDULING_METRICS_KEY,
+    PROBE_DEVICE_POLLS_CLAIMED_PREFIX, PROBE_RECENT_PROBLEMS_PREFIX, PROBE_REFUSAL_PREFIX,
+    PROBE_REPLICA_DIAGNOSTICS_PREFIX, PROBE_SCHEDULING_METRICS_KEY,
 };
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_testkit::or_skip;
@@ -224,7 +224,7 @@ async fn probe_routes_read_capacity_self_checks_refusal_and_problems_from_valkey
     }
 
     // Agreement hash: 50 checks, 45 failed across 12 monitors -> 90% disagreement!
-    let agree_key = format!("{PROBE_AGREEMENT_PREFIX}{project_probe_id}:{cur_min}");
+    let agree_key = format!("probe-agreement:{project_probe_id}:{cur_min}");
     keys_to_delete.push(agree_key.clone());
     hset(&valkey, &agree_key, "c", "50").await?;
     hset(&valkey, &agree_key, "f", "45").await?;

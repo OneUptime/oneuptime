@@ -80,6 +80,7 @@ pub mod owner_feeds;
 pub mod owner_picks;
 pub mod packet_capture;
 pub mod private_user_invitations;
+pub mod probe_disagreement;
 pub mod probe_flags;
 pub mod probe_pending_work;
 pub mod probe_status_monitors;
