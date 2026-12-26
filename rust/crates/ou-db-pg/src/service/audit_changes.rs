@@ -1,11 +1,13 @@
-//! What an update changed in a row, and what a deleted one held, as the audit log is told of them
-//! (Node's `recordUpdate` and `recordDelete`): each changed column as it was, and as it is now; and
-//! of a deleted row, every column. A list, and a reference named by its relation, are told as the
-//! records they name, by id and name, so that an entry reads "Production -> Staging" rather than
-//! as two ids.
+//! What a row was made with, what an update changed in it, and what a deleted one held, as the
+//! audit log is told of them (Node's `recordCreate`, `recordUpdate` and `recordDelete`): the lists
+//! of a new row, whose columns the log reads itself; each changed column as it was, and as it is
+//! now; and of a deleted row, every column. A list, and a reference named by its relation, are
+//! told as the records they name, by id and name, so that an entry reads "Production -> Staging"
+//! rather than as two ids.
 
 use super::events_and_diff::UpdateDiffSnapshot;
 use super::read::ReadRowsRequest;
+use super::round_writes::ids_of_list;
 use super::{
     id_in, ids_condition, page_size, unhooked_root, AuditEmitter, AuditEvent, AuditUpdate, PgRow,
     PgService,
@@ -186,6 +188,59 @@ impl PgService {
             .audit_emitter
             .as_deref()
             .filter(|_| table.enable_audit_log)
+    }
+
+    /// Tells the audit log of a record `props` made, and of the lists it was made with (Node's
+    /// `recordCreate`): `lists` as the create wrote them, or `None` of a record written round the
+    /// service, whose lists are read here.
+    pub(super) async fn emit_audit_of_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        (record_id, tenant_id): (Uuid, Option<String>),
+        props: &InteractionProps,
+        lists: Option<&PgRow>,
+    ) {
+        let Some(emitter) = self.audit_emitter_of(table) else {
+            return;
+        };
+        let lists = match lists {
+            Some(lists) => lists.clone(),
+            None => boxed(|| self.lists_held(table, record_id)).await,
+        };
+        let project = tenant_id.as_deref();
+        let project = project.and_then(|id| Uuid::parse_str(id).ok());
+        let mut lookups_left = MAX_RELATION_NAME_LOOKUPS;
+        let mut told = PgRow::new();
+        for (name, list) in lists {
+            let now = ids_of_list(&list);
+            let relation = find_relation(table, &name).filter(|it| !is_unreadable(it));
+            let Some(relation) = relation.filter(|_| !now.is_empty()) else {
+                continue;
+            };
+            let was = BTreeSet::new();
+            let made_with = ChangedReference { relation, was, now };
+            let names =
+                boxed(|| self.names_of_reference(&made_with, project, &mut lookups_left)).await;
+            told.insert(name, made_with.told(&made_with.now, &names));
+        }
+        let op = DatabaseRequestType::Create;
+        let event = AuditEvent::of_write(table, op, &record_id.to_string(), tenant_id, props);
+        emitter.record_create(event, told).await;
+    }
+
+    /// The lists the record `id` of `table` holds, each as the ids of its records, but for those
+    /// nobody may read. None where they could not be read: its create is in the log all the same.
+    async fn lists_held(&self, table: &'static PgTableDescriptor, id: Uuid) -> PgRow {
+        let relations = table.relations().iter();
+        let lists: Vec<&str> = relations
+            .filter(|relation| relation.join_table.is_some() && !is_unreadable(relation))
+            .map(|relation| relation.property_name)
+            .collect();
+        if lists.is_empty() {
+            return PgRow::new();
+        }
+        let row = self.row_for_audit_log(table, id, &lists).await;
+        row.unwrap_or_default()
     }
 
     /// Tells the audit log what an update by `props` changed in a row (Node's `recordUpdate`).
@@ -1183,6 +1238,93 @@ mod tests {
         assert_eq!(told.len(), MAX_RELATION_NAME_LOOKUPS + 1);
         let named = told.iter().filter(|label| label.get("name").is_some());
         assert_eq!(named.count(), MAX_RELATION_NAME_LOOKUPS);
+        Ok(())
+    }
+
+    /// A new record is told with the lists it was made with, each record by its id and its name. One
+    /// of another project keeps its id alone, and a list of nothing is not told.
+    #[tokio::test]
+    async fn a_new_record_is_recorded_with_the_lists_it_was_made_with() -> TestResult {
+        let h = Harness::new();
+        for (id, project, name) in [
+            (LABEL_A, PROJECT, "Payments"),
+            (LABEL_B, PROJECT, "EU"),
+            (LABEL_ELSEWHERE, OTHER_PROJECT, "Secret Project"),
+        ] {
+            let row = json!({ "_id": id, "projectId": project, "name": name });
+            h.seed("Label", row)?;
+        }
+        let mut row = row_of(monitor())?;
+        let labels = json!([{ "_id": LABEL_B }, LABEL_A, LABEL_ELSEWHERE]);
+        row.insert("labels".to_string(), labels);
+        row.insert("hosts".to_string(), json!([]));
+        // Made round the hooks, which refuse a record of another project.
+        let mut props = editor();
+        props.ignore_hooks = true;
+        h.service
+            .create(table_of("Monitor")?, row, &props, Vec::new())
+            .await?;
+
+        let creates = h.audit.creates();
+        let [(event, lists)] = creates.as_slice() else {
+            return Err(format!("expected one create, got {creates:?}").into());
+        };
+        assert_eq!(h.audit.events(), std::slice::from_ref(event));
+        assert_eq!(event.operation, "create");
+        assert_eq!(event.record_id, MONITOR);
+        assert_eq!(event.tenant_id.as_deref(), Some(PROJECT));
+        assert_eq!(event.user_id.as_deref(), Some(EDITOR));
+        assert_eq!(
+            Value::Object(lists.clone()),
+            json!({ "labels": [
+                { "_id": LABEL_A, "name": "Payments" },
+                { "_id": LABEL_B, "name": "EU" },
+                { "_id": LABEL_ELSEWHERE },
+            ] })
+        );
+        Ok(())
+    }
+
+    /// A record written round the service is told with the lists it was saved with, whether the
+    /// service announces it or its writer tells the log alone. Names that cannot be read leave the
+    /// ids, and lists that cannot be read the record alone.
+    #[tokio::test]
+    async fn a_record_written_round_the_service_is_recorded_with_its_lists() -> TestResult {
+        let h = Harness::new();
+        let monitors = table_of("Monitor")?;
+        let id: Uuid = MONITOR.parse()?;
+        h.seed("Monitor", monitor())?;
+        let label = json!({ "_id": LABEL_A, "projectId": PROJECT, "name": "Payments" });
+        h.seed("Label", label)?;
+        h.executor
+            .rows
+            .seed_m2m("MonitorLabel", id, LABEL_A.parse()?);
+        h.service.announce_insert("Monitor", &[id]).await;
+        for unread in [None, Some("Label"), Some("Monitor")] {
+            *h.executor.fails_finds_of.lock() = unread;
+            h.service
+                .record_create_in_audit_log(monitors, id, None, &editor())
+                .await;
+        }
+        let creates = h.audit.creates().into_iter();
+        let told: Vec<Value> = creates.map(|(_, lists)| Value::Object(lists)).collect();
+        let named = json!({ "labels": [{ "_id": LABEL_A, "name": "Payments" }] });
+        assert_eq!(
+            told,
+            [
+                named.clone(),
+                named,
+                json!({ "labels": [{ "_id": LABEL_A }] }),
+                json!({}),
+            ]
+        );
+
+        // Where no log is kept, nothing is read for one.
+        let h = Harness::with_audit_log(false);
+        h.service
+            .record_create_in_audit_log(monitors, id, None, &editor())
+            .await;
+        assert_eq!(h.executor.rows.recorded_sql().len(), 0);
         Ok(())
     }
 

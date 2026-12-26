@@ -675,7 +675,20 @@ impl PgAuditLogRecorder {
         before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        self.record_event_with_changes(event, before, None, now)
+        self.record_event_with_changes(event, before, Map::new(), None, now)
+            .await
+    }
+
+    /// Records a Create with the `lists` the record was made with (Node's
+    /// `AuditLogRecorder.recordCreate`), each as the records it names, beside the columns of its
+    /// row, which holds none of them.
+    pub async fn record_create_event(
+        &self,
+        event: &AuditEvent,
+        lists: Map<String, Value>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.record_event_with_changes(event, None, lists, None, now)
             .await
     }
 
@@ -707,19 +720,21 @@ impl PgAuditLogRecorder {
         if changes.is_empty() {
             return Ok(false);
         }
-        self.record_event_with_changes(&update.event, Some(&update.before), Some(changes), now)
+        let before = Some(&update.before);
+        self.record_event_with_changes(&update.event, before, Map::new(), Some(changes), now)
             .await
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now. Whoever tells of a change decides that it is recorded: the database's writes tell
-    /// of the tables that have an audit log, and a route of what it wants kept of another. An
-    /// update that comes without its earlier values is recorded as made, with no changes: which of
-    /// the record's values are new, nothing says.
+    /// it is now, with the `lists` that no column of it holds. Whoever tells of a change decides
+    /// that it is recorded: the database's writes tell of the tables that have an audit log, and a
+    /// route of what it wants kept of another. An update that comes without its earlier values is
+    /// recorded as made, with no changes: which of the record's values are new, nothing says.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
         before: Option<&Map<String, Value>>,
+        lists: Map<String, Value>,
         given_changes: Option<Vec<Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
@@ -731,10 +746,13 @@ impl PgAuditLogRecorder {
         let table = find_table(&event.table_name);
         // Nothing is left to read of a deleted record that came with what it held.
         let is_told = action == "Delete" && before.is_some();
-        let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
+        let mut current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
             (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
+        if let Some(row) = current_row.as_mut() {
+            row.extend(lists);
+        }
         // Told of a table without an audit log, for no record it has and with nothing that changed:
         // a person's paging ladder saved as a whole, told by the person's id.
         let is_of_nothing = given_changes.is_none() && before.is_none() && current_row.is_none();
@@ -1062,6 +1080,13 @@ impl AuditEmitter for PgAuditLogRecorder {
         let recorded = self.record_people_s_sign_in_failures(&events, Utc::now());
         if let Err(err) = recorded.await {
             tracing::warn!(%err, "AuditLog: failed to record failed sign-ins");
+        }
+    }
+
+    async fn record_create(&self, event: AuditEvent, lists: Map<String, Value>) {
+        let recorded = self.record_create_event(&event, lists, Utc::now());
+        if let Err(err) = recorded.await {
+            tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record create event");
         }
     }
 

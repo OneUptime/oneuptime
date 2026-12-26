@@ -3,7 +3,8 @@
 //! No secret is in one, and none leaves in an export (#17164): not what somebody typed into a step
 //! of a workflow, not what a step of a runbook signs in with (#17741) or printed, and not what an
 //! older server wrote into an entry in clear. An entry says where a large setting or a long text
-//! was changed (#17388), and is called by whom or what it is about (#17004).
+//! was changed (#17388), is called by whom or what it is about (#17004), and names the records a
+//! new one was made with (#18525).
 
 #[path = "support/audit_queue.rs"]
 mod audit_queue;
@@ -862,6 +863,102 @@ async fn an_entry_is_called_by_whom_it_is_about() -> TestResult {
             of_policy("Delete"),
         ]
     );
+    Ok(())
+}
+
+/// A new record's entry names the records it was made with (#18525): the labels a permission is
+/// limited to, and an incident's monitors, on-call policies and labels, each by its id and its
+/// name, as the entry of its delete does.
+#[tokio::test]
+async fn an_entry_of_a_new_record_names_what_it_was_made_with() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    let service = audited.service();
+    let project = audited.project_id;
+    let [team, label, status, monitor, policy] = [(); 5].map(|()| Uuid::new_v4());
+    let [state, severity] = [(); 2].map(|()| Uuid::new_v4());
+    let records = format!(
+        r##"
+        INSERT INTO "Team" (_id, version, "projectId", name, slug)
+        VALUES ('{team}', 1, '{project}', 'Night', 'night');
+        INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+        VALUES ('{label}', 1, '{project}', 'Payments', 'payments', '#0000ff');
+        INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
+        VALUES ('{status}', 1, '{project}', 'Operational', 'operational', '#00ff00', 1);
+        INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+        VALUES ('{monitor}', 1, '{project}', 'Checkout', 'checkout', 'API', '{status}');
+        INSERT INTO "OnCallDutyPolicy" (_id, version, "projectId", name, slug)
+        VALUES ('{policy}', 1, '{project}', 'Weekends', 'weekends');
+        INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "order")
+        VALUES ('{state}', 1, '{project}', 'Identified', 'identified', '#ff0000', 1);
+        INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order")
+        VALUES ('{severity}', 1, '{project}', 'Critical', 'critical', '#ff0000', 1);
+        "##
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(records))
+        .execute(&audited.pool)
+        .await?;
+
+    let permission = json!({
+        "projectId": project,
+        "teamId": team,
+        "permission": "ReadProjectIncident",
+        "labels": [{ "_id": label }],
+    });
+    let incident = json!({
+        "projectId": project,
+        "title": "Checkout is down",
+        "currentIncidentStateId": state,
+        "incidentSeverityId": severity,
+        "monitors": [{ "_id": monitor }],
+        "onCallDutyPolicies": [{ "_id": policy }],
+        "labels": [{ "_id": label }],
+        "hosts": [],
+    });
+    for (table, row) in [("TeamPermission", permission), ("Incident", incident)] {
+        let table = find_table(table).ok_or(table)?;
+        let row = serde_json::from_value(row)?;
+        let created = service.create(table, row, &audited.alice, vec![]).await?;
+        let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+        service
+            .delete_one_by_id(table, id, false, &audited.alice)
+            .await?;
+    }
+
+    let payments = ("labels", json!([{ "_id": label, "name": "Payments" }]));
+    let checkout = ("monitors", json!([{ "_id": monitor, "name": "Checkout" }]));
+    let weekends = (
+        "onCallDutyPolicies",
+        json!([{ "_id": policy, "name": "Weekends" }]),
+    );
+    for entries in [audited.stored().await?, audited.exported().await?] {
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        for (of, (field, records)) in [
+            (&entries[..2], &payments),
+            (&entries[2..], &payments),
+            (&entries[2..], &checkout),
+            (&entries[2..], &weekends),
+        ] {
+            let mut told: Vec<Value> = of.iter().map(|entry| only(field, entry)).collect();
+            // An export says of each change that no line explains it.
+            for told in &mut told {
+                let changes = told["changes"].as_array_mut().into_iter().flatten();
+                for change in changes.filter_map(Value::as_object_mut) {
+                    change.retain(|key, value| key != "summary" || !value.is_null());
+                }
+            }
+            assert_eq!(
+                told,
+                [
+                    json!({ "action": "Create", "changes": [{ "field": field, "newValue": records }] }),
+                    json!({ "action": "Delete", "changes": [{ "field": field, "oldValue": records }] }),
+                ]
+            );
+        }
+        // A list it was given empty names nothing.
+        assert_eq!(only("hosts", &entries[2])["changes"], json!([]));
+    }
     Ok(())
 }
 

@@ -122,21 +122,6 @@ impl PgService {
         }
     }
 
-    pub(super) async fn emit_audit(
-        &self,
-        table: &PgTableDescriptor,
-        op: DatabaseRequestType,
-        record_id: &str,
-        tenant_id: Option<String>,
-        props: &InteractionProps,
-    ) {
-        if let Some(emitter) = self.audit_emitter_of(table) {
-            emitter
-                .emit_audit(AuditEvent::of_write(table, op, record_id, tenant_id, props))
-                .await;
-        }
-    }
-
     pub(super) async fn emit_workflow(
         &self,
         table: &PgTableDescriptor,
