@@ -77,6 +77,7 @@ ou-agent.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-delivery-ledger.workspace = true
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-mcp = { workspace = true, features = ["testkit"] }

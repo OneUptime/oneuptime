@@ -28,11 +28,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
+use ou_admin::delivery_ledger::{self, DeliveryLedger};
 use ou_admin::process_registry;
 use ou_admin::{fleet_logs, fleet_processes, instance_changes};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
-use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
@@ -53,6 +53,7 @@ use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
 use crate::boot::BootStep;
+use crate::cache_copy::CacheCopy;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
@@ -175,6 +176,8 @@ struct BackgroundHandles {
     log_level_refresh: Option<JoinHandle<()>>,
     /// What is written to ClickHouse behind the requests and checks that made it.
     written_behind: Option<WrittenBehind>,
+    /// The copy of what a server without Valkey counts, written last.
+    cache_copy: Option<CacheCopy>,
 }
 
 impl Drop for BackgroundHandles {
@@ -230,6 +233,8 @@ pub struct Started {
     cache_generations_pubsub: OnceCell<()>,
     /// What this process keeps of incoming requests (`#14207`).
     incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
+    /// What the process before this one counted, taken back, and copied from then on.
+    cache_copy: OnceCell<()>,
 }
 
 impl Composition {
@@ -242,6 +247,10 @@ impl Composition {
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
         self.datastores.take_over_kept_values().await;
+        self.started
+            .cache_copy
+            .get_or_init(|| self.go_on_counting())
+            .await;
         self.started
             .custom_roles_synced
             .get_or_init(|| async {
@@ -588,8 +597,19 @@ impl Composition {
         drain_handles(&self.started.background, budget).await
     }
 
+    /// Without Valkey, goes on with what the process before this one counted, and copies what
+    /// this one counts (#17579).
+    async fn go_on_counting(&self) {
+        if let Some(copy) = self.datastores.cache_copy() {
+            copy.take_back().await;
+            self.started.background.lock().await.cache_copy = Some(copy.clone());
+            let gate = self.gate.clone();
+            tokio::spawn(copy.keep_up(async move { gate.wait_for_shutdown().await }));
+        }
+    }
+
     /// Says that this process runs, once its routes are mounted, as Node's
-    /// `packages/App/Index.ts` does: in Valkey, with its role, its host and
+    /// `packages/App/Index.ts` does: in the server's cache, with its role, its host and
     /// its release, every minute until it begins to shut down
     /// (`FleetProcessRegistry.start`), which OneUptime Health > Running
     /// processes lists; and in the change log, with the version it changed
@@ -604,55 +624,55 @@ impl Composition {
             git_sha: self.env.get_non_empty("GIT_SHA"),
             started_at: Some(chrono::Utc::now()),
         };
-        if let Some(valkey) = self.datastores.cache.clone() {
-            let gate = self.gate.clone();
-            tokio::spawn(fleet_processes::report_fleet_process(
-                Arc::clone(&valkey),
-                fleet_processes::FLEET_PROCESSES_KEY.to_string(),
-                report.clone(),
-                async move { gate.wait_for_shutdown().await },
-            ));
-            // And the ledger every message it sends is counted in, for
-            // OneUptime Health > Delivery (#14868): in a server process alone,
-            // as its record.
-            if process_registry::records_itself() {
-                ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
-                    Arc::clone(&valkey),
-                ));
-                // And its warnings and errors, for Diagnostic Logs to show every process's
-                // (`FleetLogStream.start`, #16999).
+        let cache = self.datastores.app_cache();
+        let gate = self.gate.clone();
+        tokio::spawn(fleet_processes::report_fleet_process(
+            Arc::clone(&cache),
+            fleet_processes::FLEET_PROCESSES_KEY.to_string(),
+            report.clone(),
+            async move { gate.wait_for_shutdown().await },
+        ));
+        // And the ledger every message it sends is counted in, for
+        // OneUptime Health > Delivery (#14868): in a server process alone,
+        // as its record.
+        if process_registry::records_itself() {
+            delivery_ledger::install(DeliveryLedger::new(Arc::clone(&cache)));
+            // And its warnings and errors, for Diagnostic Logs to show every process's
+            // (`FleetLogStream.start`, #16999). A server without Valkey is one process, which
+            // shows its own.
+            if let Some(valkey) = self.datastores.cache.clone() {
                 fleet_logs::start(fleet_logs::FleetLogSender::new(
-                    Arc::clone(&valkey),
+                    valkey,
                     ou_runtime::fleet_logs::this_process(),
                     &report.role,
                     &report.hostname,
                 ));
             }
-            // And the writes PostgreSQL refuses it for its full disk, for
-            // OneUptime Health to say on every process (#12766).
-            ou_db_pg::disk_full_writes::install(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
-            // And the inserts ClickHouse refuses it for a reason no retry gets
-            // past, by table and reason (#12765).
-            ou_admin::clickhouse_insert_refusals::install(Arc::clone(&valkey));
-            // And its own record, as Node's `ProcessRegistry.start` (#14998): its
-            // view every ten seconds, which Health > Processes lists, and how
-            // each of its boots ended.
-            let gate = self.gate.clone();
-            process_registry::start(
-                process_registry::ProcessRegistry::new(
-                    process_registry::ProcessIdentity::new(
-                        app_role,
-                        &app_version(&self.env),
-                        &self.env,
-                        ou_admin::own_work::process_started_at(),
-                    ),
-                    process_registry::process_config(&self.env),
-                    valkey,
-                    process_registry::ProcessRegistryKeys::default(),
-                ),
-                async move { gate.wait_for_shutdown().await },
-            );
         }
+        // And the writes PostgreSQL refuses it for its full disk, for
+        // OneUptime Health to say on every process (#12766).
+        ou_db_pg::disk_full_writes::install(self.datastores.cache_backend());
+        // And the inserts ClickHouse refuses it for a reason no retry gets
+        // past, by table and reason (#12765).
+        ou_admin::clickhouse_insert_refusals::install(Arc::clone(&cache));
+        // And its own record, as Node's `ProcessRegistry.start` (#14998): its
+        // view every ten seconds, which Health > Processes lists, and how
+        // each of its boots ended.
+        let gate = self.gate.clone();
+        process_registry::start(
+            process_registry::ProcessRegistry::new(
+                process_registry::ProcessIdentity::new(
+                    app_role,
+                    &app_version(&self.env),
+                    &self.env,
+                    ou_admin::own_work::process_started_at(),
+                ),
+                process_registry::process_config(&self.env),
+                cache,
+                process_registry::ProcessRegistryKeys::default(),
+            ),
+            async move { gate.wait_for_shutdown().await },
+        );
         let pool = self.datastores.postgres.clone();
         let role = app_role.to_string();
         let version = app_version(&self.env);
@@ -917,7 +937,7 @@ async fn drain_handles(
     budget: Duration,
 ) -> BackgroundDrainReport {
     let mut report = BackgroundDrainReport::default();
-    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind) = {
+    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind, cache_copy) = {
         let mut bg = background.lock().await;
         if let Some(refresh) = bg.log_level_refresh.take() {
             refresh.abort();
@@ -927,6 +947,7 @@ async fn drain_handles(
             bg.otlp_shutdown.take(),
             std::mem::take(&mut bg.otlp_tasks),
             bg.written_behind.take(),
+            bg.cache_copy.take(),
         )
     };
     // Handing on what ClickHouse does not take comes last, and needs its time even when the rest
@@ -1060,6 +1081,11 @@ async fn drain_handles(
                 "graceful shutdown: the drop filters' counts of what they dropped were not written within budget"
             );
         }
+    }
+
+    // Nothing is sent any more: what a server without Valkey counted of it is complete.
+    if let Some(copy) = cache_copy {
+        copy.write_the_last().await;
     }
 
     // Every SMPP session kept bound unbinds from its SMSC (`SmppConnectionPool.closeAll`, at

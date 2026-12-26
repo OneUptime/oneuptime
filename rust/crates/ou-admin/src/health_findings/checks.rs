@@ -859,17 +859,6 @@ impl PgInstallationHealthFindings {
             }
             Some(Ok(Err(err))) => checks.failed(NOTIFICATION_DELIVERY_CHECK, err),
             Some(Err(reason)) => checks.not_run(NOTIFICATION_DELIVERY_CHECK, reason),
-            None if self
-                .cache
-                .as_deref()
-                .and_then(|cache| cache.as_valkey())
-                .is_some() =>
-            {
-                checks.not_run(
-                    NOTIFICATION_DELIVERY_CHECK,
-                    UncheckedReason::DatastoreDown("valkey"),
-                );
-            }
             None => checks.not_made(
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
@@ -1154,14 +1143,6 @@ impl PgInstallationHealthFindings {
             }
             Some(Ok(Err(err))) => checks.failed(PROCESSES_CHECK, err),
             Some(Err(reason)) => checks.not_run(PROCESSES_CHECK, reason),
-            None if self
-                .cache
-                .as_deref()
-                .and_then(|cache| cache.as_valkey())
-                .is_some() =>
-            {
-                checks.not_run(PROCESSES_CHECK, UncheckedReason::DatastoreDown("valkey"));
-            }
             None => checks.not_made(PROCESSES_CHECK, "Valkey is not set up on this server"),
         }
     }

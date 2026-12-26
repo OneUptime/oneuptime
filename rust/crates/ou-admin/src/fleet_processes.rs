@@ -8,7 +8,7 @@
 //! What this release can know of them, and nothing else:
 //!
 //! - this process, as it says itself now;
-//! - what the processes said in Valkey's hash `fleet-processes`: every
+//! - what the processes said in the cache's hash `fleet-processes`: every
 //!   server process says there every minute that it runs
 //!   ([`report_fleet_process`], which `ou-app` starts as the routes are
 //!   mounted, as the Node release's `FleetProcessRegistry.start`), and the
@@ -21,11 +21,10 @@
 use ou_runtime::faults::caught;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheError, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheError, CacheStructures};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -459,37 +458,31 @@ pub fn running_processes_answer(reading: FleetReading, now: DateTime<Utc>) -> Va
     value
 }
 
-/// The entries of the hash at `key` (the processes' [`FLEET_PROCESSES_KEY`])
-/// and Valkey's release, or why the hash could not be read.
-pub async fn read_valkey(
-    cache: Option<&ValkeyCacheBackend>,
+/// The entries of the hash at `key` (the processes' [`FLEET_PROCESSES_KEY`]),
+/// or why it could not be read; and the release of the Valkey it is in, where
+/// it is in one.
+pub async fn read_processes(
+    cache: Option<&dyn CacheBackend>,
     key: &str,
 ) -> (Result<HashMap<String, String>, String>, Option<Value>) {
-    let Some(valkey) = cache else {
+    let Some(cache) = cache else {
         return (Err("Valkey is not connected.".to_string()), None);
     };
-    let (entries, info) = tokio::join!(
-        tokio::time::timeout(FLEET_PROCESS_READ_TIMEOUT, valkey.hash_entries(key)),
-        tokio::time::timeout(FLEET_PROCESS_READ_TIMEOUT, valkey.server_info()),
-    );
-    let entries = match entries {
-        Ok(Ok(entries)) => Ok(entries),
-        Ok(Err(err)) => Err(format!(
-            "Valkey could not be read ({err}), so the other OneUptime processes cannot be listed."
-        )),
-        Err(_) => Err(
-            "Valkey could not be read (Valkey did not answer in time), so the other OneUptime processes cannot be listed."
-                .to_string(),
-        ),
-    };
-    let valkey_release = match info {
-        Ok(Ok(info)) => server_release(&info),
-        _ => {
+    let release = async {
+        let info = within_time(cache.as_valkey()?.server_info()).await;
+        let release = info.ok().and_then(|info| server_release(&info));
+        if release.is_none() {
             tracing::debug!("OneUptime Health: could not read the release of Valkey");
-            None
         }
+        release
     };
-    (entries, valkey_release)
+    let (entries, release) = tokio::join!(within_time(cache.hash_entries(key)), release);
+    let entries = entries.map_err(|why| {
+        format!(
+            "Valkey could not be read ({why}), so the other OneUptime processes cannot be listed."
+        )
+    });
+    (entries, release)
 }
 
 /// The name of this machine, as Node's `os.hostname()` gives it: the
@@ -519,8 +512,8 @@ pub async fn collect_running_processes(state: &AdminState) -> Value {
         Some(now - running_for),
         now,
     );
-    let cache = state.cache_backend().and_then(|cache| cache.as_valkey());
-    let (entries, valkey) = read_valkey(cache, FLEET_PROCESSES_KEY).await;
+    let cache = state.cache_backend().map(|cache| cache.as_ref());
+    let (entries, valkey) = read_processes(cache, FLEET_PROCESSES_KEY).await;
     if let (Some(cache), Ok(entries)) = (cache, &entries) {
         let own_field = own.as_ref().map(FleetProcess::field);
         if let Err(err) = forget_invalid_fleet_processes(
@@ -596,7 +589,7 @@ impl FleetProcessReport {
     }
 }
 
-/// What a call to Valkey answered, or why it failed: it did not answer in
+/// What a call to the cache answered, or why it failed: it did not answer in
 /// [`FLEET_PROCESS_READ_TIMEOUT`] too.
 pub(crate) async fn within_time<T>(
     call: impl std::future::Future<Output = Result<T, CacheError>>,
@@ -611,7 +604,7 @@ pub(crate) async fn within_time<T>(
 /// Says in the hash at `key` that `report`'s process runs, seen `now`; the
 /// hash is kept a day and an hour from then (`FleetProcessRegistry.record`).
 pub async fn record_fleet_process(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     key: &str,
     report: &FleetProcessReport,
     now: DateTime<Utc>,
@@ -620,16 +613,16 @@ pub async fn record_fleet_process(
         return Ok(());
     };
     let value = serde_json::to_string(&process).map_err(|err| err.to_string())?;
-    within_time(valkey.hash_set_with_expiry(key, &process.field(), &value, FLEET_PROCESSES_KEY_TTL))
+    within_time(cache.hash_set_with_expiry(key, &process.field(), &value, FLEET_PROCESSES_KEY_TTL))
         .await
 }
 
 /// Takes `fields` out of the hash at `key` (`forget`): how many were there.
-async fn forget(valkey: &ValkeyCacheBackend, key: &str, fields: &[String]) -> Result<u64, String> {
+async fn forget(cache: &dyn CacheBackend, key: &str, fields: &[String]) -> Result<u64, String> {
     if fields.is_empty() {
         return Ok(0);
     }
-    within_time(valkey.hash_delete(key, fields)).await
+    within_time(cache.hash_delete(key, fields)).await
 }
 
 /// The fields of `entries` that hold no process seen in the last day, but
@@ -654,46 +647,46 @@ fn forgotten_fields(
 /// no process seen in the last day, but `own_field` (as
 /// `FleetProcessRegistry.read` does): how many it took out.
 pub async fn forget_invalid_fleet_processes(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     key: &str,
     entries: &HashMap<String, String>,
     own_field: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
-    forget(valkey, key, &forgotten_fields(entries, own_field, now)).await
+    forget(cache, key, &forgotten_fields(entries, own_field, now)).await
 }
 
 /// Takes out of the hash at `key` what is unseen for a day, or is not a
 /// process (`FleetProcessRegistry.prune`): how many it took out.
 pub async fn prune_fleet_processes(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     key: &str,
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
-    let entries = within_time(valkey.hash_entries(key)).await?;
-    forget_invalid_fleet_processes(valkey, key, &entries, None, now).await
+    let entries = within_time(cache.hash_entries(key)).await?;
+    forget_invalid_fleet_processes(cache, key, &entries, None, now).await
 }
 
 /// Takes `report`'s process out of the hash at `key`: it no longer runs
 /// (`FleetProcessRegistry.stop`).
 pub async fn forget_fleet_process(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     key: &str,
     report: &FleetProcessReport,
 ) -> Result<(), String> {
     let Some(process) = report.seen(Utc::now()) else {
         return Ok(());
     };
-    forget(valkey, key, &[process.field()]).await.map(|_| ())
+    forget(cache, key, &[process.field()]).await.map(|_| ())
 }
 
 /// Says in the hash at `key` that `report`'s process runs, at once and then
 /// every [`FLEET_PROCESS_REPORT_EVERY_MS`]; prunes the hash once an hour;
 /// and takes the process out once `stop` resolves
 /// (`FleetProcessRegistry.start` and `stop`). Nothing it does fails the
-/// process: what Valkey refuses is logged.
+/// process: what the cache refuses is logged.
 pub async fn report_fleet_process(
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: impl CacheBackend + 'static,
     key: String,
     report: FleetProcessReport,
     stop: impl std::future::Future<Output = ()>,
@@ -708,7 +701,7 @@ pub async fn report_fleet_process(
         tokio::select! {
             () = &mut stop => break,
             _ = every.tick() => {
-                let recording = record_fleet_process(&valkey, &key, &report, Utc::now());
+                let recording = record_fleet_process(&cache, &key, &report, Utc::now());
                 if let Ok(Err(err)) = caught(recording).await {
                     tracing::debug!(
                         "Could not say that {} process {} runs: {err}",
@@ -719,7 +712,7 @@ pub async fn report_fleet_process(
                 reports_since_prune += 1;
                 if reports_since_prune >= FLEET_PROCESS_PRUNE_EVERY_REPORTS {
                     reports_since_prune = 0;
-                    let pruning = prune_fleet_processes(&valkey, &key, Utc::now());
+                    let pruning = prune_fleet_processes(&cache, &key, Utc::now());
                     if let Ok(Err(err)) = caught(pruning).await {
                         tracing::debug!("Could not prune the running OneUptime processes: {err}");
                     }
@@ -727,7 +720,7 @@ pub async fn report_fleet_process(
             }
         }
     }
-    if let Err(err) = forget_fleet_process(&valkey, &key, &report).await {
+    if let Err(err) = forget_fleet_process(&cache, &key, &report).await {
         tracing::debug!(
             "Could not take this process out of the running OneUptime processes: {err}"
         );

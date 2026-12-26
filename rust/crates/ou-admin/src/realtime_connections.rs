@@ -13,7 +13,7 @@
 //! So each App server counts, in memory, every connection its realtime
 //! server refuses, by why, and every one it takes, by the transport it
 //! opened on and its upgrade to a WebSocket afterwards
-//! ([`RealtimeConnectionCounts`]). The counts go to Valkey at most every ten
+//! ([`RealtimeConnectionCounts`]). The counts go to the server's cache at most every ten
 //! seconds, under the Node release's keys, into the five-minute window (the
 //! refusals) or the hour (the transports) they fell in, which every App
 //! server adds to. OneUptime Health reads the last hour's refusals and the
@@ -26,15 +26,16 @@
 //!   connections, none of which had a WebSocket.
 //!
 //! A count that could not be written is kept for the next write; a read
-//! that cannot reach Valkey is an error, never "none".
+//! that cannot reach the cache is an error, never "none".
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheError, CacheStructures};
 use ou_config::setup::InstallKind;
 use parking_lot::Mutex;
 
@@ -61,7 +62,7 @@ pub const REALTIME_PATH: &str = "/realtime/";
 pub const REALTIME_CONNECTION_ERRORS_WARN_COUNT: u64 = 100;
 /// How far back the refusals are read, in minutes.
 pub const REALTIME_CONNECTION_ERRORS_WINDOW_MINUTES: i64 = 60;
-/// Each window of refusals, and how long Valkey keeps one: twice the hour read.
+/// Each window of refusals, and how long the cache keeps one: twice the hour read.
 const ERRORS_WINDOW_MS: i64 = 5 * 60 * 1000;
 const ERRORS_KEY_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How far back the transports are read, in hours (`REALTIME_TRANSPORTS_WINDOW_HOURS`).
@@ -76,7 +77,7 @@ const TRANSPORTS_KEY_TTL: Duration =
     Duration::from_secs((REALTIME_TRANSPORTS_WINDOW_HOURS as u64 + 2) * 60 * 60);
 /// When counting began: kept while counts keep coming, a week after the last.
 const SINCE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// How often the counts go to Valkey, while there are any.
+/// How often the counts go to the cache, while there are any.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(10);
 
 /// Why a live updates connection was refused (`RealtimeConnectionErrorKind`),
@@ -108,7 +109,7 @@ impl RealtimeConnectionErrorKind {
         Self::Other,
     ];
 
-    /// As Valkey counts it.
+    /// As the cache counts it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UpgradeNotForwarded => "upgrade-not-forwarded",
@@ -134,7 +135,7 @@ impl RealtimeTransport {
     /// Every transport, as Node lists them.
     pub const ALL: [Self; 3] = [Self::WebSocket, Self::Polling, Self::Upgraded];
 
-    /// As Valkey counts it.
+    /// As the cache counts it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WebSocket => "websocket",
@@ -217,11 +218,10 @@ impl Pending {
 }
 
 /// What this App server's realtime server refused and took, counted in
-/// memory, one add each, nothing logged, and added to Valkey at most every
+/// memory, one add each, nothing logged, and added to the cache at most every
 /// [`FLUSH_EVERY`] (Node's `RealtimeConnectionErrors` and `RealtimeTransports`).
-#[derive(Debug)]
 pub struct RealtimeConnectionCounts {
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: Arc<dyn CacheBackend>,
     keys: RealtimeConnectionsKeys,
     pending: Mutex<Pending>,
     is_flush_due: AtomicBool,
@@ -236,11 +236,20 @@ pub fn running() -> Option<Arc<RealtimeConnectionCounts>> {
     RUNNING.get().cloned()
 }
 
+impl fmt::Debug for RealtimeConnectionCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RealtimeConnectionCounts")
+            .field("keys", &self.keys)
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RealtimeConnectionCounts {
-    /// The counts kept in `valkey`.
-    pub fn new(valkey: Arc<ValkeyCacheBackend>) -> Self {
+    /// The counts kept in `cache`.
+    pub fn new(cache: impl CacheBackend + 'static) -> Self {
         Self {
-            valkey,
+            cache: Arc::new(cache),
             keys: RealtimeConnectionsKeys::default(),
             pending: Mutex::new(Pending::default()),
             is_flush_due: AtomicBool::new(false),
@@ -278,7 +287,7 @@ impl RealtimeConnectionCounts {
         self.schedule_flush();
     }
 
-    /// How many are counted here and not yet in Valkey.
+    /// How many are counted here and not yet in the cache.
     pub fn pending_count(&self) -> i64 {
         let pending = self.pending.lock();
         pending.refused.values().sum::<i64>() + pending.connected.values().sum::<i64>()
@@ -301,7 +310,7 @@ impl RealtimeConnectionCounts {
         });
     }
 
-    /// Adds this server's counts to their window and hour in Valkey, and
+    /// Adds this server's counts to their window and hour in the cache, and
     /// keeps when counting began. Never fails: counts that could not be
     /// written stay, for the next write.
     pub async fn flush(self: &Arc<Self>) {
@@ -314,14 +323,14 @@ impl RealtimeConnectionCounts {
         let written: Result<(), CacheError> = async {
             let window = self.keys.errors_window(at);
             for (kind, count) in &counts.refused {
-                self.valkey
+                self.cache
                     .hash_increment_with_expiry(&window, kind.as_str(), *count, ERRORS_KEY_TTL)
                     .await?;
             }
             if !counts.connected.is_empty() {
                 let hour = self.keys.transports_window(at);
                 for (transport, count) in &counts.connected {
-                    self.valkey
+                    self.cache
                         .hash_increment_with_expiry(
                             &hour,
                             transport.as_str(),
@@ -330,7 +339,7 @@ impl RealtimeConnectionCounts {
                         )
                         .await?;
                 }
-                self.valkey
+                self.cache
                     .keep_first_with_expiry(
                         &self.keys.since,
                         &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -409,7 +418,7 @@ pub struct RealtimeTransportCounts {
 }
 
 impl RealtimeTransportCounts {
-    /// Hourly counts, as Valkey holds them, added up (`add`).
+    /// Hourly counts, as the cache holds them, added up (`add`).
     pub fn add<'a>(
         windows: impl IntoIterator<Item = &'a std::collections::HashMap<String, String>>,
         counting_since: Option<&str>,
@@ -449,7 +458,7 @@ impl RealtimeTransportCounts {
     }
 }
 
-/// A count as Valkey holds it: a whole number from 0 (`readCount`).
+/// A count as the cache holds it: a whole number from 0 (`readCount`).
 fn read_count(value: &str) -> u64 {
     value
         .trim()
@@ -469,7 +478,7 @@ pub struct RealtimeConnections {
 /// The connections every App server refused in the last hour and took in
 /// the last day (`read`), after this process's counts are written.
 pub async fn read_realtime_connections(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     keys: &RealtimeConnectionsKeys,
     now: DateTime<Utc>,
 ) -> Result<RealtimeConnections, CacheError> {
@@ -482,16 +491,16 @@ pub async fn read_realtime_connections(
     let mut refused = Vec::new();
     for window in 0..windows {
         refused.push(
-            valkey
+            cache
                 .hash_entries(&keys.errors_window(at - window * ERRORS_WINDOW_MS))
                 .await?,
         );
     }
-    let since = valkey.get(&keys.since).await?;
+    let since = cache.get(&keys.since).await?;
     let mut hours = Vec::new();
     for hour in 0..REALTIME_TRANSPORTS_WINDOW_HOURS {
         hours.push(
-            valkey
+            cache
                 .hash_entries(&keys.transports_window(at - hour * TRANSPORTS_WINDOW_MS))
                 .await?,
         );

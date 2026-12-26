@@ -1,7 +1,6 @@
 //! Concurrent health check orchestration (`evaluate_detailed`) for `PgInstallationHealthFindings`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::Utc;
@@ -211,7 +210,7 @@ impl PgInstallationHealthFindings {
             checks.push(found);
         }
         // The last write PostgreSQL refused for its full disk, as a process
-        // kept it in Valkey (#12766): read while Valkey answers.
+        // kept it in the cache (#12766): read while the cache answers.
         let disk_full_write = match self.cache.as_deref() {
             Some(cache) if valkey.reachable => {
                 ou_db_pg::disk_full_writes::read(cache, &self.disk_full_write_key).await
@@ -395,16 +394,12 @@ impl PgInstallationHealthFindings {
                     .flatten()
             }),
             // The inserts ClickHouse refused, as the processes that made them
-            // keep them (#12765): read while Valkey answers, whether ClickHouse
+            // keep them (#12765): read while the cache answers, whether ClickHouse
             // does or not, and none when they cannot be read.
             Box::pin(async {
                 self.clickhouse.as_ref()?;
-                let backend = self
-                    .cache
-                    .as_deref()?
-                    .as_valkey()
-                    .filter(|_| ds.valkey.reachable)?;
-                read_insert_refusals(backend, &self.insert_refusals_key, Utc::now())
+                let cache = self.cache.as_deref().filter(|_| ds.valkey.reachable)?;
+                read_insert_refusals(cache, &self.insert_refusals_key, Utc::now())
                     .await
                     .ok()
             }),
@@ -445,12 +440,11 @@ impl PgInstallationHealthFindings {
             server_setup,
         ) = tokio::join!(
             Box::pin(async {
-                let backend = self.cache.as_deref()?.as_valkey()?;
+                let cache = self.cache.clone()?;
                 if !ds.valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
-                let ledger = DeliveryLedger::new(Arc::new(backend.clone()))
-                    .with_prefix(&self.delivery_ledger_prefix);
+                let ledger = DeliveryLedger::new(cache).with_prefix(&self.delivery_ledger_prefix);
                 let now = Utc::now();
                 let read = async {
                     ledger
@@ -506,7 +500,7 @@ impl PgInstallationHealthFindings {
                 if !ds.postgres.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
                 }
-                if cache.as_valkey().is_some() && !ds.valkey.reachable {
+                if !ds.valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
@@ -518,7 +512,7 @@ impl PgInstallationHealthFindings {
                 within_deadline(read_host_checks(&self.pool)).await
             }),
             Box::pin(async {
-                let backend = self.cache.as_deref()?.as_valkey()?;
+                let cache = self.cache.as_deref()?;
                 if !ds.valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
@@ -526,7 +520,7 @@ impl PgInstallationHealthFindings {
                 // This process's own view, live, as the Node release's read took it.
                 let own = crate::process_registry::running().map(|registry| registry.own_view(now));
                 let read = read_fleet(
-                    backend,
+                    cache,
                     &self.process_registry_keys,
                     own,
                     now,
@@ -535,11 +529,11 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                let backend = self.cache.as_deref()?.as_valkey()?;
+                let cache = self.cache.clone()?;
                 if !ds.valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
-                let fleet = TelemetryIngestRefusalsFleet::new(Arc::new(backend.clone()))
+                let fleet = TelemetryIngestRefusalsFleet::new(cache)
                     .with_keys(self.telemetry_refusals_keys.clone());
                 let read = async {
                     read_telemetry_ingest_refusals(
@@ -553,12 +547,12 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                let backend = self.cache.as_deref()?.as_valkey()?;
+                let cache = self.cache.as_deref()?;
                 if !ds.valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let read = async {
-                    read_realtime_connections(backend, &self.realtime_connections_keys, Utc::now())
+                    read_realtime_connections(cache, &self.realtime_connections_keys, Utc::now())
                         .await
                         .map_err(|err| err.to_string())
                 };
