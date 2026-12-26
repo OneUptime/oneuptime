@@ -82,7 +82,7 @@ impl Site {
             r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
                  "probeId", "serialNumber", "refreshRequestedAt", "lastPolledAt", "lastPollReceivedAt",
                  "monitoringMethod")
-               VALUES ($1, 1, $2, 'Core switch', $1::text, '10.20.0.1', $3, 'FOC1840X0AB', $4, $5, $5,
+               VALUES ($1, 1, $2, 'Core switch', $1::text, 'core-sw.example.com', $3, 'FOC1840X0AB', $4, $5, $5,
                  COALESCE($6, 'Probe'))"#,
         )
         .bind(id)
@@ -96,13 +96,26 @@ impl Site {
         Ok(id)
     }
 
-    /// A poll of the device that arrived at `at` and read `serial_number`.
-    async fn poll(&self, device: Uuid, serial_number: &str, at: DateTime<Utc>) -> TestResult {
+    /// A poll of the device that arrived at `at`, read `serial_number` and found the device's
+    /// name at `address`.
+    async fn poll(
+        &self,
+        device: Uuid,
+        (serial_number, address): (&str, &str),
+        at: DateTime<Utc>,
+    ) -> TestResult {
+        let port = |index: u32, mac: &str| {
+            json!({ "interfaceIndex": index, "name": format!("Gi1/0/{index}"), "interfaceType": 6,
+                    "macAddress": mac, "isAdministrativelyUp": true, "isOperationallyUp": true })
+        };
         let report = json!({
             "networkDeviceId": device.to_string(),
             "pollMode": "snmp",
             "isOnline": true,
+            "pingResponse": { "isReachable": true, "responseTimeInMs": 2,
+                              "resolvedHost": "core-sw.example.com", "resolvedAddress": address },
             "snmpResponse": {
+                "interfaces": [port(2, "00:18:0a:00:00:02"), port(1, "00:18:0a:00:00:01")],
                 "isOnline": true,
                 "systemInfo": { "sysName": "core-sw-01", "sysDescr": "Meraki MS225-48LP" },
                 "entityInfo": { "manufacturer": "Cisco Meraki", "modelName": "MS225-48LP",
@@ -145,20 +158,23 @@ async fn the_first_poll_since_a_refresh_copies_the_device_to_its_item() -> TestR
     };
     for polled_at in [asked.polled_at, None] {
         let device = site.device(Asked { polled_at, ..asked }).await?;
-        site.poll(device, "Q2SW-0002", now).await?;
+        site.poll(device, ("Q2SW-0002", "192.0.2.7"), now).await?;
         let item = site.item(device).await?.ok_or("the device has an item")?;
         assert_eq!(item["host.serial_number"], "Q2SW-0002");
         assert_eq!(item["device.model.name"], "MS225-48LP");
         assert_eq!(item["host.name"], "core-sw-01");
+        assert_eq!(item["host.ip"], "192.0.2.7");
+        assert_eq!(item["host.mac"], "00-18-0A-00-00-01");
         // The next poll answers nobody's question.
-        site.poll(device, "Q2SW-0003", now + Duration::minutes(1))
-            .await?;
+        let later = now + Duration::minutes(1);
+        site.poll(device, ("Q2SW-0003", "192.0.2.8"), later).await?;
         assert_eq!(
             site.serial_number(device).await?.as_deref(),
             Some("Q2SW-0003")
         );
         let item = site.item(device).await?.ok_or("the device has an item")?;
         assert_eq!(item["host.serial_number"], "Q2SW-0002");
+        assert_eq!(item["host.ip"], "192.0.2.7");
     }
     Ok(())
 }
@@ -204,7 +220,7 @@ async fn a_poll_that_answers_no_refresh_copies_nothing() -> TestResult {
         ),
     ] {
         let device = site.device(nobody_waits).await?;
-        site.poll(device, "Q2SW-0002", now).await?;
+        site.poll(device, ("Q2SW-0002", "192.0.2.7"), now).await?;
         assert_eq!(site.item(device).await?, None, "{why}");
     }
     Ok(())
@@ -225,7 +241,8 @@ async fn an_item_that_cannot_be_written_does_not_fail_the_poll() -> TestResult {
     sqlx::query(r#"ALTER TABLE "InventoryItem" RENAME TO "InventoryItemMoved""#)
         .execute(&site.pool)
         .await?;
-    site.poll(device, "Q2SW-0002", now + Duration::seconds(5))
+    let answered = now + Duration::seconds(5);
+    site.poll(device, ("Q2SW-0002", "192.0.2.7"), answered)
         .await?;
     assert_eq!(
         site.serial_number(device).await?.as_deref(),
