@@ -17,7 +17,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, ExternalMcpToolExecutor, ExternalReadOnlyMcpTool,
-    LlmCompletionBackend, ObservabilityToolExecutor, ToolCallInterruption, ToolExecutionOutcome,
+    LlmCompletionBackend, ObservabilityToolExecutor, RunEnd, ToolCallInterruption,
+    ToolExecutionOutcome,
 };
 use ou_ai::ai_context::AiContextActivity;
 use ou_ai::governance::{AIAgentRunLimits, AIRunLane};
@@ -812,6 +813,7 @@ pub async fn replay_investigation(
         INVESTIGATION_MAX_OUTPUT_TOKENS
     };
     request.run_lane = Some(AIRunLane::Incident);
+    request.run_end = RunEnd::WithAnswer;
     let mut limits = AIAgentRunLimits::default();
     if let Some(v) = inputs.run_limits.max_llm_calls {
         limits.max_llm_calls = Some(v);

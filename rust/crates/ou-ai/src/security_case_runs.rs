@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, ObservabilityToolExecutor,
+    RunEnd,
 };
 use crate::ai_context::AiContextActivity;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
@@ -284,6 +285,7 @@ impl SecurityCaseAttempt {
         step.allowed_toolbox_tool_names = Some(offered);
         step.inject_observability_instructions = false;
         step.protect_request_parameters = true;
+        step.run_end = RunEnd::WithAnswer;
         // A security case has no lane of its own: its runs keep to the project's limits.
         step.run_limits = Some(
             self.services

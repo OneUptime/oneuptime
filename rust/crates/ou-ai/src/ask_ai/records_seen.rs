@@ -2,7 +2,7 @@
 //! (`AIChatRecordSeen.ts`, `CodeFileSeen.ts`, `A4-T8-07`). What a workflow's parts are is
 //! [`crate::workflow_draft::seen`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use ou_db_pg::find_table;
@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::ask_ai::actions::is_action;
 use crate::setup_actions::SetupActionContext;
 
 /// Record kind tracked in `AIChatCitation.recordSeen` and `pausedState.recordsSeenBeforeTurn`.
@@ -60,6 +61,14 @@ pub struct RecordSeen {
     pub from_earlier_answer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_left_out_result: Option<bool>,
+}
+
+impl RecordSeen {
+    /// Whether the model still has the text it was kept from in front of it
+    /// (`isAIChatRecordInHand`): not one of an earlier answer, nor one left out of this one.
+    fn is_in_hand(&self) -> bool {
+        self.from_earlier_answer != Some(true) && self.from_left_out_result != Some(true)
+    }
 }
 
 /// SHA-256 hex digest helper (first 32 hex chars).
@@ -171,8 +180,34 @@ pub fn extract_records_seen_from_citations(citations: &[Value]) -> Vec<RecordSee
     out
 }
 
+/// The records a turn's `citations` kept (`getRecordsSeen`), those marked whose results the
+/// conversation has `left_out`: a long answer leaves out its oldest results, and the model no
+/// longer has their text. What an action of Ask AI wrote stays in hand: its call holds it.
+pub(crate) fn records_seen_in_turn(
+    citations: &[Value],
+    left_out: &HashSet<String>,
+) -> Vec<RecordSeen> {
+    let mut seen = Vec::new();
+    for citation in citations {
+        let text = |key: &str| {
+            citation
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let is_left_out = left_out.contains(text("id")) && !is_action(text("toolName"));
+        for mut record in extract_records_seen_from_citations(std::slice::from_ref(citation)) {
+            if is_left_out {
+                record.from_left_out_result = Some(true);
+            }
+            seen.push(record);
+        }
+    }
+    seen
+}
+
 /// What the records say of each record they are of, oldest first (`getLatestAIChatRecordsSeen`):
-/// of a file the last one, with the windows of it read in this turn joined; of a workflow the
+/// of a file the last one, with the windows of it the model has in hand joined; of a workflow the
 /// last one that showed the whole of it, and the changes the model saved itself since.
 pub fn latest_records_seen(records: Vec<RecordSeen>) -> Vec<RecordSeen> {
     let mut order: Vec<(RecordSeenType, String)> = Vec::new();
@@ -193,9 +228,10 @@ pub fn latest_records_seen(records: Vec<RecordSeen>) -> Vec<RecordSeen> {
             }
             continue;
         }
-        if let Some(prev) = kept.last_mut().filter(|prev| {
-            prev.from_earlier_answer != Some(true) && rec.from_earlier_answer != Some(true)
-        }) {
+        if let Some(prev) = kept
+            .last_mut()
+            .filter(|prev| prev.is_in_hand() && rec.is_in_hand())
+        {
             // Merge line ranges when reading multiple windows of the same file in one turn.
             if let (Some(prev_lines), Some(new_lines)) = (&mut prev.lines_shown, &rec.lines_shown) {
                 if prev_lines.line_count == new_lines.line_count {
@@ -276,6 +312,7 @@ pub fn check_code_files_unseen(
     let mut unseen_paths = Vec::new();
     let mut partial_paths = Vec::new();
     let mut earlier_turn_paths = Vec::new();
+    let mut left_out_paths = Vec::new();
 
     for raw_path in file_paths {
         let path = normalize_code_file_path(raw_path);
@@ -290,7 +327,7 @@ pub fn check_code_files_unseen(
         match seen {
             None => unseen_paths.push(path),
             Some(rec) if rec.from_earlier_answer == Some(true) => earlier_turn_paths.push(path),
-            Some(rec) if rec.from_left_out_result == Some(true) => earlier_turn_paths.push(path),
+            Some(rec) if rec.from_left_out_result == Some(true) => left_out_paths.push(path),
             Some(rec) => {
                 if let Some(lines) = &rec.lines_shown {
                     if !covers_all_lines(lines) {
@@ -311,6 +348,12 @@ pub fn check_code_files_unseen(
         return Some(format!(
             "Ask AI last read {} in an earlier answer and does not have the current contents in hand; review before approving.",
             earlier_turn_paths.join(", ")
+        ));
+    }
+    if !left_out_paths.is_empty() {
+        return Some(format!(
+            "Ask AI read {} earlier in this answer and no longer has its text; review before approving.",
+            left_out_paths.join(", ")
         ));
     }
     if !partial_paths.is_empty() {
@@ -617,6 +660,43 @@ mod tests {
             json!({ "id": "C3" }),
         ];
         assert_eq!(extract_records_seen_from_citations(&citations).len(), 2);
+        Ok(())
+    }
+
+    /// A long answer leaves out its oldest results. The model no longer has the text of a file it
+    /// read there, but it has what it wrote itself: its call holds that.
+    #[test]
+    fn a_read_whose_result_was_left_out_is_no_longer_in_hand() -> Result<(), String> {
+        let repo_id = Uuid::from_u128(3);
+        let window = |first, last| LinesShown {
+            line_count: 100,
+            ranges: vec![LineRange { first, last }],
+        };
+        let citation = |id: &str, tool: &str, shown: Option<LinesShown>| {
+            let seen = code_file_record_seen(repo_id, "main", "src/a.ts", "body", shown)
+                .ok_or_else(|| "a record of the file".to_string())?;
+            Ok::<Value, String>(json!({ "id": id, "toolName": tool, "recordSeen": seen }))
+        };
+        let asks_about = |citations: &[Value], left_out: &[&str]| {
+            let left_out: HashSet<String> = left_out.iter().map(|id| (*id).to_string()).collect();
+            let seen = latest_records_seen(records_seen_in_turn(citations, &left_out));
+            check_code_files_unseen(&seen, repo_id, "main", &["src/a.ts".to_string()])
+        };
+        let first = citation("C1", "read_code_file", Some(window(1, 50)))?;
+        let rest = citation("C2", "read_code_file", Some(window(51, 100)))?;
+        let read = [first.clone(), rest.clone()];
+        assert_eq!(asks_about(&read, &[]), None);
+        assert_eq!(asks_about(&read, &["C7"]), None);
+        // Of a file read in two windows, the one left has only its part.
+        assert!(asks_about(&read, &["C1"]).is_some_and(|why| why.contains("only part of src/a.ts")));
+        let gone = asks_about(&read, &["C1", "C2"]);
+        assert!(gone.is_some_and(|why| why.contains("no longer has its text")));
+        // Read again, it is in hand.
+        let again = [first, rest, citation("C3", "read_code_file", None)?];
+        assert_eq!(asks_about(&again, &["C1", "C2"]), None);
+
+        let wrote = [citation("C1", "commit_code_to_branch", None)?];
+        assert_eq!(asks_about(&wrote, &["C1"]), None);
         Ok(())
     }
 
