@@ -5,6 +5,7 @@
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use chrono::Utc;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
+use ou_notifications::custom_channel::{send_custom_channel, CustomChannelConfig};
 use ou_notifications::messaging_push::{
     MAX_WEBHOOK_BODY_LENGTH, WEBHOOK_MAX_RESPONSE_BYTES, WEBHOOK_USER_AGENT,
 };
@@ -88,6 +89,38 @@ async fn webhook_is_signed_json_from_oneuptime() -> TestResult {
         sign_oneuptime_webhook("wh-secret", payload.to_string().as_bytes())
     );
     assert_eq!(request.json()?, payload);
+    Ok(())
+}
+
+/// A firewall may let in the pages of the company's own app by that header, as Node's server
+/// sent it (#18191).
+#[tokio::test]
+async fn requests_to_a_custom_channel_say_that_they_are_for_one() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(200, "")]).await?;
+    let channel = CustomChannelConfig {
+        id: None,
+        name: "Pager".to_owned(),
+        transport: "http".to_owned(),
+        webhook_url: Some(server.base.clone()),
+        secret: None,
+        delivery_health: None,
+        mqtt: None,
+    };
+    let kinds = ["page", "notification", "test"];
+    for kind in kinds {
+        let sent = send_custom_channel(&local_policy(), &channel, kind, &json!({}), None).await;
+        assert!(sent.delivered, "{kind}: {sent:?}");
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), kinds.len());
+    for (request, kind) in requests.iter().zip(kinds) {
+        assert_eq!(request.header("x-oneuptime-event"), kind);
+        assert_eq!(
+            request.header("user-agent"),
+            "OneUptime-CustomChannel/1.0",
+            "{kind}"
+        );
+    }
     Ok(())
 }
 
