@@ -130,7 +130,7 @@ pub struct K8sLogsConfig {
     pub oneuptime_labels: BTreeMap<String, String>,
     /// Namespace glob include list (empty = all).
     pub namespace_include: Vec<String>,
-    /// Namespace glob exclude list (default: `["kube-system"]`).
+    /// Namespace glob exclude list (`["kube-system"]` without the variable, none when it is empty).
     pub namespace_exclude: Vec<String>,
     /// Lowercased `kubernetes.io/os` allowlist (empty = all).
     pub node_os_include: Vec<String>,
@@ -189,16 +189,9 @@ impl K8sLogsConfig {
             .get_non_empty("NAMESPACE_INCLUDE")
             .map(|s| parse_csv_list(&s))
             .unwrap_or_default();
-        // Blank or unset NAMESPACE_EXCLUDE falls back to ["kube-system"] (matching Node).
-        let namespace_exclude = match env.get_non_empty("NAMESPACE_EXCLUDE") {
-            Some(raw) => {
-                let list = parse_csv_list(&raw);
-                if list.is_empty() {
-                    vec!["kube-system".to_string()]
-                } else {
-                    list
-                }
-            }
+        // Set but empty is what the chart gives when no rule excludes a namespace.
+        let namespace_exclude = match env.get("NAMESPACE_EXCLUDE") {
+            Some(list) => parse_csv_list(list),
             None => vec!["kube-system".to_string()],
         };
         let node_os_include = env
