@@ -7,6 +7,9 @@
 //! it names, and what a scan that is tried again after it failed stores. Node's
 //! `SecurityLogScanner` is the reference.
 
+use crate::common::real_time::{
+    add_rule, close_queue, open_queue, stored, waiting, EVERY_EVENT, NOT_TOLD,
+};
 use crate::common::stored_jobs::{stop_as_it_opens_cases, StoredJobs};
 use crate::detection_rules_pg_ch::{save_rule, FAILED_SIGN_IN_SIGMA};
 // A security event row has more columns than `json!` expands by default.
@@ -33,6 +36,7 @@ use ou_domain_platform::security_threats_waiting::{CASES_PER_RUN, OPEN_WAITING_C
 use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
 use ou_domain_platform::security_user_erasure::erased_tokens::clear_cache as clear_erased_tokens_cache;
 use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
+use ou_jobs::PgJobQueue;
 use ou_security::log_parsers::SecurityLogFormat;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
@@ -1464,18 +1468,22 @@ async fn the_most_severe_threat_of_a_scan_opens_its_case_first_and_the_others_a_
     Ok(())
 }
 
-/// A project whose logs hold one threat that opens a case: where its next scan starts, and what
-/// that runs with.
-async fn one_threat(
+/// A threat that opens a case.
+const THREAT: &str =
+    "CEF:0|Snort|IDS|2.9|1000001|SQL injection attempt|9|src=198.51.100.23 dst=10.0.0.5";
+
+/// A project whose logs hold one line that is a security event: where its next scan starts, and
+/// what that runs with.
+async fn one_line(
     pool: &PgPool,
     ch: &ClickHouseClient,
+    line: &str,
 ) -> TestResult<(Uuid, String, ExecutorDeps)> {
     let project = seed_project(pool).await?;
     let now = Utc::now();
     let cursor = now - Duration::minutes(10);
     add_source(pool, project, cursor).await?;
     let at = now - Duration::minutes(8);
-    let line = "CEF:0|Snort|IDS|2.9|1000001|SQL injection attempt|9|src=198.51.100.23 dst=10.0.0.5";
     store(ch, "LogItemV3", &[log_row(project, line, at, at)]).await?;
     let deps = ExecutorDeps::new(
         pool.clone(),
@@ -1493,7 +1501,7 @@ async fn a_scan_that_cannot_put_a_threat_in_line_stores_nothing_and_the_next_ope
 ) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
-    let (project, cursor, deps) = one_threat(&pool, &ch).await?;
+    let (project, cursor, deps) = one_line(&pool, &ch, THREAT).await?;
     let scan = || scan_logs_for_security_events(&deps, StdDuration::from_secs(300));
 
     sqlx::query(
@@ -1531,7 +1539,7 @@ async fn a_scan_that_cannot_put_a_threat_in_line_stores_nothing_and_the_next_ope
 async fn a_threat_whose_event_cannot_be_stored_opens_its_case_once() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
-    let (project, _, deps) = one_threat(&pool, &ch).await?;
+    let (project, _, deps) = one_line(&pool, &ch, THREAT).await?;
     let events = format!("{}.SecurityEventItemV1", ch.database());
     ch.execute_on_server(&format!("RENAME TABLE {events} TO {events}Away"))
         .await?;
@@ -1556,7 +1564,7 @@ async fn a_threat_opens_its_case_after_the_server_stopped_in_the_middle_of_its_s
 {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
-    let (project, _, deps) = one_threat(&pool, &ch).await?;
+    let (project, _, deps) = one_line(&pool, &ch, THREAT).await?;
     let scanning = deps.clone();
     stop_as_it_opens_cases(&pool, project, async move {
         scan_logs_for_security_events(&scanning, StdDuration::from_secs(300)).await
@@ -1578,5 +1586,52 @@ async fn a_threat_opens_its_case_after_the_server_stopped_in_the_middle_of_its_s
         cases_of(&pool, project).await?,
         [json!([["Connected Product", 1]])]
     );
+    Ok(())
+}
+
+/// The project's rules that run in real time hear of an event before it is stored (#18824): of a
+/// line that only the logs bring, and of a record that a cloud connection may bring too.
+#[tokio::test]
+async fn a_line_the_rules_cannot_be_told_of_is_not_stored_and_read_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let called_at = Utc::now() - Duration::minutes(8);
+    let record = json!({
+        "eventID": "a-call",
+        "eventTime": called_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "eventSource": "iam.amazonaws.com",
+        "eventName": "CreateAccessKey",
+        "userIdentity": { "type": "IAMUser" },
+        "readOnly": false,
+    });
+    for line in [THREAT, &record.to_string()] {
+        let (project, cursor, deps) = one_line(&pool, &ch, line).await?;
+        add_rule(&pool, project, EVERY_EVENT, 1).await?;
+        close_queue(&pool).await?;
+        let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+        assert_eq!(summary.sources_failed, 1, "{line}");
+        let (stands_at, error): (String, String) = sqlx::query_as(
+            r#"SELECT "cursor", "lastError" FROM "SecurityLogSource" WHERE "projectId" = $1"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stands_at, cursor);
+        assert!(error.contains(NOT_TOLD), "{error}");
+        assert!(stored(&ch, project).await?.is_empty(), "{line}");
+
+        open_queue(&pool).await?;
+        for _ in 0..2 {
+            let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+            assert_eq!(summary.sources_failed, 0, "{line}");
+        }
+        let stored = stored(&ch, project).await?;
+        assert_eq!(stored.len(), 1, "{line}");
+        assert_eq!(waiting(&pool).await?, stored);
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&pool)
+            .await?;
+    }
     Ok(())
 }

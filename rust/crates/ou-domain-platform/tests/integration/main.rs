@@ -59,6 +59,7 @@ mod public_form_files_pg;
 mod public_metrics_are_the_teams_pg_ch;
 mod public_slo_chart_days_pg_ch;
 mod r2_t3_p0_security_matrix;
+mod real_time_rules_pg_ch;
 mod rule_run;
 mod scrub_rule_helpers;
 mod scrub_rule_readers;

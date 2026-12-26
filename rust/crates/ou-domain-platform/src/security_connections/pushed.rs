@@ -159,14 +159,15 @@ impl SecurityConnections {
     }
 
     /// Keeps `events`, sent through the connection `connection_id`, as a poll keeps a polled
-    /// product's (`PushedConnectionAlerts.receive`): each once, as the connection's, screened by the
+    /// product's (`PushedConnectionAlerts.receive`): each once, as the connection's, judged by the
     /// real-time rules, its product's detections opening its cases while it is enabled, and the
     /// time the last of them arrived noted on it.
     ///
     /// # Errors
     ///
-    /// When the connection cannot be read, or the events cannot be stored or put in line for their
-    /// cases: the sender sends them again. What is stored already is never undone by what follows.
+    /// When the connection cannot be read, or the events cannot be stored, put in line for their
+    /// cases or queued for the real-time rules: the sender sends them again. What is stored already
+    /// is never undone by what follows.
     pub async fn receive_pushed_alerts(
         &self,
         project_id: Uuid,
@@ -238,10 +239,9 @@ impl SecurityConnections {
             )
             .await?;
         }
-        insert_at_once(clickhouse, &rows).await?;
-
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
-        real_time::screen(&self.deps.pool, project_id, &rows).await;
+        real_time::screen(&self.deps.pool, project_id, &rows).await?;
+        insert_at_once(clickhouse, &rows).await?;
 
         if connection.is_enabled {
             cases::open_cases(self, &mut line, &connection, definition, &detections).await;

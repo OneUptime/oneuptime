@@ -11,10 +11,10 @@
 //!   `oneuptime.cloud.account_id`, the connection in `oneuptime.cloud.connection_id`, and
 //!   `oneuptime.security.log_source = "cloud-audit"`.
 //! - Marks OneUptime's own AWS sessions (`oneuptime_aws_sessions::mark_security_events`),
-//!   enriches with threat intel (`threat_intel::enricher::enrich_normalized_events`), stores
-//!   shared-product records once under the product lock (`security_event_store_once`), screens
-//!   against real-time detection rules (`ou_security_rules::real_time::screen`), and records the
-//!   read outcome (or failure) on `SecurityTelemetrySource`.
+//!   enriches with threat intel (`threat_intel::enricher::enrich_normalized_events`), queues them
+//!   for the detection rules that run in real time (`ou_security_rules::real_time::screen`),
+//!   stores shared-product records once under the product lock (`security_event_store_once`), and
+//!   records the read outcome (or failure) on `SecurityTelemetrySource`.
 
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
@@ -166,12 +166,13 @@ pub fn parse_records(
 
 /// Stores normalized cloud audit events under `"OneUptime Cloud Audit Logs"`, marking
 /// OneUptime's own AWS sessions, enriching with threat intel, deduplicating shared products
-/// under the product lock, and screening against real-time detection rules
+/// under the product lock, and queueing them for the detection rules that run in real time
 /// (`CloudAuditSecurityEvents.storeEvents`).
 ///
 /// # Errors
 ///
-/// When PostgreSQL cannot resolve the service or ClickHouse refuses dedupe/insert.
+/// When PostgreSQL cannot resolve the service, the events cannot be queued for the rules that run
+/// in real time, or ClickHouse refuses dedupe/insert.
 #[allow(clippy::too_many_arguments)]
 pub async fn store_events(
     pool: &PgPool,
@@ -198,7 +199,6 @@ pub async fn store_events(
 
     let SplitEvents { shared, rest } = split(events);
     let mut stored: Vec<NormalizedEvent> = Vec::new();
-    let mut rows: Vec<Value> = Vec::new();
 
     if !rest.is_empty() {
         let now = Utc::now();
@@ -206,43 +206,32 @@ pub async fn store_events(
             .iter()
             .map(|event| build_security_event_row(event, project_id, &service, now))
             .collect();
+        real_time::screen(pool, project_id, &rest_rows).await?;
         insert_security_event_rows(clickhouse, &rest_rows).await?;
-        rows.extend(rest_rows);
         stored.extend(rest);
     }
 
     for group in shared {
-        let mut group_rows_out: Vec<Value> = Vec::new();
-        let kept = store_new(clickhouse, cluster, valkey, project_id, group, |fresh| {
-            let service = service.clone();
-            let group_rows: Vec<Value> = {
+        let service = &service;
+        let kept = store_new(
+            clickhouse,
+            cluster,
+            valkey,
+            project_id,
+            group,
+            |fresh| async move {
                 let now = Utc::now();
-                fresh
+                let group_rows: Vec<Value> = fresh
                     .iter()
-                    .map(|event| build_security_event_row(event, project_id, &service, now))
-                    .collect()
-            };
-            group_rows_out = group_rows.clone();
-            async move {
+                    .map(|event| build_security_event_row(event, project_id, service, now))
+                    .collect();
+                real_time::screen(pool, project_id, &group_rows).await?;
                 // Seen by the next way to look, before the lock is released.
                 insert_security_event_rows_sync(clickhouse, &group_rows).await
-            }
-        })
+            },
+        )
         .await?;
-        if !kept.is_empty() {
-            rows.extend(group_rows_out);
-            stored.extend(kept);
-        }
-    }
-
-    if !rows.is_empty() {
-        let detections = real_time::screen(pool, project_id, &rows).await;
-        tracing::debug!(
-            %project_id,
-            row_count = rows.len(),
-            detections,
-            "CloudAuditSecurityEvents: screened stored events against real-time detection rules."
-        );
+        stored.extend(kept);
     }
 
     Ok(stored)

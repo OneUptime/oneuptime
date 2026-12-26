@@ -5,24 +5,27 @@
 //!
 //! A rule moved to real time is handed what arrived since its last scheduled run; one moved back
 //! to its schedule, or turned off, goes on from now, since its events were judged as they came.
+//! Both are written with the rule, so a server that stops right after it leaves no event out.
 
 use super::common::{date_of, id_of, select, text_of};
 use crate::detection_reads::check_read_fits;
 use crate::sigma_clickhouse::compile;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{
-    CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
-};
+use chrono::{Duration, Utc};
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
+use ou_jobs::PgJobQueue;
 use ou_security::sigma::watchlists::definition_references;
 use ou_security::sigma::{parse_definition, DetectionRuleDefinition};
 use ou_security_rules::reader::RuleReader;
 use ou_security_rules::real_time::{
-    enqueue_handover, handover_window, real_time_problem, TimeRange, MAX_REAL_TIME_RULES,
+    handover, handover_window, real_time_problem, MAX_REAL_TIME_RULES,
 };
 use serde_json::{json, Map, Value};
+use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The longest name a rule has.
@@ -46,35 +49,68 @@ fn one_row_id(query: &Map<String, Value>) -> Option<Uuid> {
 /// How far behind the clock a scheduled run judges.
 const EVALUATION_DELAY_IN_SECONDS: i64 = 120;
 
-/// A rule to hand over to real time once it is saved.
-#[derive(Debug, Clone, Copy)]
-struct Handover {
-    rule: Uuid,
-    project: Uuid,
-    window: TimeRange,
+/// Why a rule was not saved when what goes with its move could not be written.
+const NOT_MOVED: &str =
+    "The rule was not saved: its move to or from real time could not be written. Please try again.";
+
+/// Whether a rule's row says that it judges events as they come.
+fn runs_in_real_time(rule: &PgRow) -> bool {
+    is_on(rule.get("isRealTime")) && rule.get("isEnabled").is_none_or(|on| is_on(Some(on)))
 }
 
-/// What an update changes of the rules that run in real time (`RealTimeChanges`).
-#[derive(Debug, Clone, Default)]
-struct RealTimeChanges {
-    entering: Vec<Handover>,
-    /// Back to their schedule, or off.
-    leaving: Vec<Uuid>,
-}
+/// What is written with a rule that begins to run in real time, or ends to.
+#[derive(Debug)]
+struct RealTimeMove;
 
-async fn hand_over(ctx: &HookContext<'_>, handovers: &[Handover]) {
-    let Some(pool) = ctx.service.primary_pool() else {
-        return;
-    };
-    for Handover {
-        rule,
-        project,
-        window,
-    } in handovers
-    {
-        if let Err(error) = enqueue_handover(pool, *project, *rule, *window).await {
-            tracing::error!(rule_id = %rule, error = %error, "DetectionRuleService: the handover of a rule to real time could not be queued");
-        }
+#[async_trait]
+impl WritesWithRecord for RealTimeMove {
+    fn columns(&self) -> &'static [&'static str] {
+        &[
+            "_id",
+            "projectId",
+            "isRealTime",
+            "isEnabled",
+            "lastEvaluatedAt",
+            "evaluationIntervalInMinutes",
+        ]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let id = |column: &str| id_of(after, column).and_then(|id| Uuid::parse_str(&id).ok());
+        let Some((rule, project)) = id("_id").zip(id("projectId")) else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let written = match (runs_in_real_time(before), runs_in_real_time(after)) {
+            (false, true) => {
+                let last_evaluated_at = after.get("lastEvaluatedAt").and_then(date_of);
+                let interval = after.get("evaluationIntervalInMinutes");
+                let interval = interval.and_then(Value::as_i64);
+                let arrivals = handover_window(now, last_evaluated_at, interval);
+                PgJobQueue::enqueue_on(connection, &handover(project, rule, arrivals))
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            (true, false) => {
+                sqlx::query(r#"UPDATE "DetectionRule" SET "lastEvaluatedAt" = $2 WHERE "_id" = $1"#)
+                    .bind(rule)
+                    .bind(now - Duration::seconds(EVALUATION_DELAY_IN_SECONDS))
+                    .execute(connection)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+            _ => Ok(()),
+        };
+        written.map_err(|error| {
+            tracing::error!(%rule, %error, "a rule's move to or from real time could not be written");
+            DbError::ServiceUnavailable(NOT_MOVED.to_string())
+        })
     }
 }
 
@@ -137,13 +173,12 @@ fn may_end_real_time(yaml: Option<&Value>) -> bool {
     }
 }
 
-/// What an update changes of the rules that run in real time, each checked to be one that can
-/// (`checkRealTimeUpdate`).
+/// Checks that each rule an update leaves in real time is one that can run so, and has what goes
+/// with a move to or from it written with the rule (`checkRealTimeUpdate`).
 async fn check_real_time_update(
     ctx: &HookContext<'_>,
     update_by: &mut UpdateBy,
-) -> Result<RealTimeChanges, DbError> {
-    let mut changes = RealTimeChanges::default();
+) -> Result<(), DbError> {
     let (real_time, enabled, yaml) = {
         let data = &update_by.data;
         let switch = |column: &str| data.get(column).map(|value| is_on(Some(value)));
@@ -153,54 +188,27 @@ async fn check_real_time_update(
             data.get("sigmaRuleYaml").cloned(),
         )
     };
-    if real_time.is_none() && enabled.is_none() && !may_end_real_time(yaml.as_ref()) {
-        return Ok(changes);
+    if real_time.is_some() || enabled.is_some() {
+        update_by.writes.push(Arc::new(RealTimeMove));
+    } else if !may_end_real_time(yaml.as_ref()) {
+        return Ok(());
     }
     let rows = ctx
         .service
         .find_rows_and_hold_update_to_them(
             ctx.table,
             update_by,
-            &select(&[
-                "_id",
-                "projectId",
-                "isRealTime",
-                "isEnabled",
-                "sigmaRuleYaml",
-                "lastEvaluatedAt",
-                "evaluationIntervalInMinutes",
-            ]),
+            &select(&["_id", "projectId", "isRealTime", "sigmaRuleYaml"]),
         )
         .await?;
-    let now = Utc::now();
     for row in &rows {
         let id = |column: &str| id_of(row, column).and_then(|id| Uuid::parse_str(&id).ok());
         let (Some(rule), Some(project)) = (id("_id"), id("projectId")) else {
             continue;
         };
         let was_real_time = is_on(row.get("isRealTime"));
-        let was_enabled = row.get("isEnabled") != Some(&Value::Bool(false));
-        let is_enabled = enabled.unwrap_or(was_enabled);
         if !real_time.unwrap_or(was_real_time) {
-            if was_real_time && was_enabled {
-                changes.leaving.push(rule);
-            }
             continue;
-        }
-        if was_real_time && was_enabled && !is_enabled {
-            changes.leaving.push(rule);
-        }
-        if is_enabled && !(was_real_time && was_enabled) {
-            changes.entering.push(Handover {
-                rule,
-                project,
-                window: handover_window(
-                    now,
-                    row.get("lastEvaluatedAt").and_then(date_of),
-                    row.get("evaluationIntervalInMinutes")
-                        .and_then(Value::as_i64),
-                ),
-            });
         }
         let yaml = yaml.as_ref().or_else(|| row.get("sigmaRuleYaml"));
         let yaml = yaml.and_then(Value::as_str).unwrap_or("");
@@ -213,7 +221,7 @@ async fn check_real_time_update(
             check_real_time_room(ctx, project, Some(rule)).await?;
         }
     }
-    Ok(changes)
+    Ok(())
 }
 
 /// The rule's YAML, read whole for each project it is in (`validateSigmaRule`).
@@ -439,6 +447,7 @@ impl ModelHooks for DetectionRuleHooks {
             if let Some(project) = project {
                 check_real_time_room(&ctx, project, None).await?;
             }
+            create_by.writes.push(Arc::new(RealTimeMove));
         }
         if text_of(&create_by.data, "name").is_none_or(str::is_empty) {
             create_by.data.insert(
@@ -480,67 +489,8 @@ impl ModelHooks for DetectionRuleHooks {
         }
         check_numbers(&update_by.data)?;
         tidy(&mut update_by.data)?;
-        let changes = check_real_time_update(&ctx, &mut update_by).await?;
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(changes),
-        ))
-    }
-
-    async fn on_create_success(
-        &self,
-        ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        let id = |column: &str| id_of(&created, column).and_then(|id| Uuid::parse_str(&id).ok());
-        let runs = is_on(created.get("isRealTime"))
-            && created.get("isEnabled") != Some(&Value::Bool(false));
-        if let Some((rule, project)) = id("_id").zip(id("projectId")).filter(|_| runs) {
-            let interval = created
-                .get("evaluationIntervalInMinutes")
-                .and_then(Value::as_i64);
-            let window = handover_window(Utc::now(), None, interval);
-            let handover = Handover {
-                rule,
-                project,
-                window,
-            };
-            hand_over(&ctx, &[handover]).await;
-        }
-        Ok(created)
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let Some(mut changes) = on_update.carry_forward.take::<RealTimeChanges>() else {
-            return Ok(());
-        };
-        changes
-            .entering
-            .retain(|handover| updated_ids.contains(&handover.rule));
-        hand_over(&ctx, &changes.entering).await;
-        changes.leaving.retain(|rule| updated_ids.contains(rule));
-        let Some(pool) = ctx
-            .service
-            .primary_pool()
-            .filter(|_| !changes.leaving.is_empty())
-        else {
-            return Ok(());
-        };
-        let resume_from: DateTime<Utc> =
-            Utc::now() - Duration::seconds(EVALUATION_DELAY_IN_SECONDS);
-        sqlx::query(r#"UPDATE "DetectionRule" SET "lastEvaluatedAt" = $2 WHERE "_id" = ANY($1)"#)
-            .bind(&changes.leaving)
-            .bind(resume_from)
-            .execute(pool)
-            .await
-            .map_err(|error| DbError::Database(error.to_string()))?;
-        Ok(())
+        check_real_time_update(&ctx, &mut update_by).await?;
+        Ok(OnUpdate::new(update_by))
     }
 }
 

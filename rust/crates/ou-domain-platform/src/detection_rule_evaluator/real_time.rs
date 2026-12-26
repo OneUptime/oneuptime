@@ -4,11 +4,12 @@
 //! stored - a rule that fires on each match by the events themselves, one that counts by the
 //! windows of its interval they are in, as each stood with them.
 //!
-//! Events that cannot be read yet are looked for again, a little later each time. A job whose
-//! events could not be judged, or what they matched not be written, fails, and its queue tries it
-//! again: every rule of it judges the same events once more, and a firing that is written is known
-//! by its name. A rule just moved to real time is first handed what arrived since its last
-//! scheduled run.
+//! Events are queued before they are stored, so they may not be there yet: they are looked for
+//! again, a little later each time, for as long as one that OneUptime accepted may take to be
+//! stored. Those that never were are not found, and nothing comes of them. A job whose events
+//! could not be judged, or what they matched not be written, fails, and its queue tries it again:
+//! every rule of it judges the same events once more, and a firing that is written is known by its
+//! name. A rule just moved to real time is first handed what arrived since its last scheduled run.
 
 use super::{
     arrival_event_time_bounds, bind_definition, count_window, earliest_judgement, firing_name,
@@ -28,7 +29,7 @@ use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statemen
 use ou_security_rules::reader::RuleReader;
 use ou_security_rules::real_time::{
     counts_in_windows, enqueue, enqueue_handover, Candidate, JobRule, RealTimeJob, TimeRange,
-    MAX_ATTEMPTS,
+    MAX_ATTEMPTS, MAX_LOOKS,
 };
 use ou_workers::ExecutorDeps;
 use serde::Deserialize;
@@ -69,10 +70,15 @@ impl Try {
         self.number >= self.of
     }
 
+    /// Whether it is the last of a job that is tried again.
+    const fn is_last_of_many(self) -> bool {
+        self.of > 1 && self.is_last()
+    }
+
     /// What a rule says of events that could not be judged for `error`, and whether that is that
     /// it gave up on them.
     fn says(self, error: &str) -> (String, bool) {
-        if self.of > 1 && self.is_last() {
+        if self.is_last_of_many() {
             (Judge::Rule.gave_up("its events", self.number, error), true)
         } else {
             (error.to_string(), false)
@@ -174,6 +180,18 @@ fn events_condition(events: &[&Candidate], arrival: Option<TimeRange>) -> Statem
     stmt
 }
 
+/// Which look for the events of a write comes after look `attempt`, which found `readable` of
+/// the `events` it is for: none when they are judged now, or were never stored.
+fn next_look(attempt: u32, readable: usize, events: usize) -> Option<u32> {
+    match readable {
+        found if found >= events => None,
+        0 => (attempt < MAX_LOOKS).then_some(attempt + 1),
+        // They are being stored only now: the others are looked for as after any write.
+        _ if attempt > MAX_ATTEMPTS => Some(1),
+        _ => (attempt < MAX_ATTEMPTS).then_some(attempt + 1),
+    }
+}
+
 /// How many of the events can be read (`countReadable`).
 async fn count_readable(
     context: &RunContext<'_>,
@@ -182,7 +200,7 @@ async fn count_readable(
     arrival: Option<TimeRange>,
 ) -> Result<usize, String> {
     let (start, end) = times_of(events);
-    let mut stmt = Statement::from_sql("SELECT count() AS readable FROM ");
+    let mut stmt = Statement::from_sql("SELECT uniqExact(_id) AS readable FROM ");
     stmt.push_identifier(context.clickhouse.database());
     stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
@@ -683,10 +701,19 @@ async fn judge_job(
         (job.arrival).map_or_else(|| times_of(&to_judge).0, |arrival| arrival.start_time);
     let unqueued = |e: ou_jobs::JobError| format!("The events could not be queued again: {e}");
     if job.continued == 0 {
-        let readable = count_readable(&context, job.project_id, &to_judge, job.arrival).await?;
-        if readable < to_judge.len() && job.attempt < MAX_ATTEMPTS {
+        let looked = count_readable(&context, job.project_id, &to_judge, job.arrival).await;
+        let readable = match looked {
+            Ok(readable) => readable,
+            // What was accepted while ClickHouse does not answer is stored once it does.
+            Err(error) if this_try.is_last_of_many() && job.attempt < MAX_LOOKS => {
+                record_failure(deps, &ids, &error).await;
+                0
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(attempt) = next_look(job.attempt, readable, to_judge.len()) {
             let again = RealTimeJob {
-                attempt: job.attempt + 1,
+                attempt,
                 judged_before: is_judged_again,
                 ..job.clone()
             };
@@ -803,6 +830,22 @@ mod tests {
             events[0].time + TIME_PADDING
         );
         Ok(())
+    }
+
+    /// #18824
+    #[test]
+    fn events_are_looked_for_until_all_can_be_read_or_nobody_will_store_them() {
+        // Stored in time: judged at once, and without those that were taken out again.
+        assert_eq!(next_look(1, 3, 3), None);
+        assert_eq!(next_look(1, 2, 3), Some(2));
+        assert_eq!(next_look(MAX_ATTEMPTS, 2, 3), None);
+        // Not stored yet, or never.
+        assert_eq!(next_look(MAX_ATTEMPTS, 0, 3), Some(MAX_ATTEMPTS + 1));
+        assert_eq!(next_look(MAX_LOOKS, 0, 3), None);
+        // Stored late: the first of them say that the others come.
+        assert_eq!(next_look(MAX_ATTEMPTS + 1, 1, 3), Some(1));
+        assert_eq!(next_look(MAX_LOOKS, 1, 3), Some(1));
+        assert_eq!(next_look(MAX_LOOKS, 3, 3), None);
     }
 
     #[test]

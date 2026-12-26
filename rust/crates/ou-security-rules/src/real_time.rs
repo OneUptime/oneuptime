@@ -3,8 +3,10 @@
 //! that may match are queued for `DetectionRules:EvaluateRealTime`, which judges them a few
 //! seconds later, once they can be read.
 //!
-//! A write that queues nothing costs nothing but the reading, and one whose queue cannot be
-//! reached is stored all the same: the events are never lost for their rules.
+//! The events are queued before they are stored (#18824): none is stored that its rules do not
+//! hear of, whatever stops the server in between. A write whose events cannot be queued is not
+//! made: whoever brought them brings them again. A job whose events were not stored after all
+//! finds none, and ends. A write that queues nothing costs nothing but the reading.
 
 use crate::reader::{is_unread, RuleReader};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
@@ -32,10 +34,13 @@ pub const RULES_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_CACHED_PROJECTS: usize = 10_000;
 /// The events one job is for.
 pub const EVENTS_PER_JOB: usize = 500;
-/// The events of one write one rule is given.
-const MAX_CANDIDATES_PER_WRITE: usize = 5_000;
-/// How often events that cannot be read yet are looked for.
+/// How often the events of a write are looked for when only some of them can be read: the others
+/// were taken out again meanwhile.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// How often when none of them can, each wait twice as long as the one before: for a day. What
+/// OneUptime accepted is stored that late when ClickHouse takes no rows for a while, or when the
+/// server that has it on its disk is down.
+pub const MAX_LOOKS: u32 = 14;
 const FIRST_DELAY: Duration = Duration::from_secs(5);
 /// A rule that counts waits for the rest of its window's events a little longer.
 const WINDOWED_FIRST_DELAY: Duration = Duration::from_secs(10);
@@ -138,16 +143,12 @@ impl RealTimeJob {
         } else {
             FIRST_DELAY
         };
-        first * 2_u32.saturating_pow(self.attempt.clamp(1, 10) - 1)
+        first * 2_u32.saturating_pow(self.attempt.clamp(1, MAX_LOOKS) - 1)
     }
 }
 
-async fn queue(
-    pool: &PgPool,
-    job: &RealTimeJob,
-    delay: Duration,
-    key: String,
-) -> Result<(), JobError> {
+/// The job as its queue takes it.
+fn to_queue(job: &RealTimeJob, delay: Duration, key: String) -> EnqueueJob {
     let due = Utc::now() + TimeDelta::from_std(delay).unwrap_or_default();
     let mut queued = EnqueueJob::new(
         WORKER_QUEUE,
@@ -161,10 +162,17 @@ async fn queue(
     queued.max_attempts = TRIES;
     queued.delay = delay;
     queued.idempotency_key = Some(key);
-    PgJobQueue::new(pool.clone())
-        .enqueue(&queued)
-        .await
-        .map(|_| ())
+    queued
+}
+
+/// A job for the events of a write as its queue takes it.
+fn events_to_queue(job: &RealTimeJob) -> EnqueueJob {
+    let first = job.events.first().map_or("none", |event| event.id.as_str());
+    let key = format!(
+        "real-time-detection-{first}-{}-{}",
+        job.attempt, job.continued
+    );
+    to_queue(job, job.delay(), key)
 }
 
 /// Queues a job (`RealTimeJobs.enqueue`).
@@ -173,12 +181,8 @@ async fn queue(
 ///
 /// When the queue cannot be reached.
 pub async fn enqueue(pool: &PgPool, job: &RealTimeJob) -> Result<(), JobError> {
-    let first = job.events.first().map_or("none", |event| event.id.as_str());
-    let key = format!(
-        "real-time-detection-{first}-{}-{}",
-        job.attempt, job.continued
-    );
-    queue(pool, job, job.delay(), key).await
+    let queue = PgJobQueue::new(pool.clone());
+    queue.enqueue(&events_to_queue(job)).await.map(|_| ())
 }
 
 /// The arrivals a rule moved to real time now is handed (`getRealTimeHandoverWindow`): from its
@@ -200,18 +204,9 @@ pub fn handover_window(
     }
 }
 
-/// Queues the handover of a rule (`RealTimeJobs.enqueueHandover`), for once its window's events
-/// can be read.
-///
-/// # Errors
-///
-/// When the queue cannot be reached.
-pub async fn enqueue_handover(
-    pool: &PgPool,
-    project_id: Uuid,
-    rule_id: Uuid,
-    window: TimeRange,
-) -> Result<(), JobError> {
+/// The job that hands a rule the arrivals of `window` (`RealTimeJobs.enqueueHandover`), once its
+/// events can be read. It is queued with the write that moves the rule to real time.
+pub fn handover(project_id: Uuid, rule_id: Uuid, window: TimeRange) -> EnqueueJob {
     let until_end = (window.end_time - Utc::now()).to_std().unwrap_or_default();
     let job = RealTimeJob {
         rule_id: Some(rule_id),
@@ -225,7 +220,23 @@ pub async fn enqueue_handover(
         window.end_time.timestamp_millis()
     );
     let delay = until_end + Duration::from_secs(EVALUATION_DELAY_IN_SECONDS.unsigned_abs());
-    queue(pool, &job, delay, key).await
+    to_queue(&job, delay, key)
+}
+
+/// Queues a [`handover`] on its own.
+///
+/// # Errors
+///
+/// When the queue cannot be reached.
+pub async fn enqueue_handover(
+    pool: &PgPool,
+    project_id: Uuid,
+    rule_id: Uuid,
+    window: TimeRange,
+) -> Result<(), JobError> {
+    let queue = PgJobQueue::new(pool.clone());
+    let job = handover(project_id, rule_id, window);
+    queue.enqueue(&job).await.map(|_| ())
 }
 
 /// Why a rule cannot run in real time (`getRealTimeDetectionProblem`); `None` when it can.
@@ -370,9 +381,6 @@ fn jobs_of(project_id: Uuid, rows: &[Value], rules: &[ScreenedRule]) -> Vec<Real
     for rule in rules {
         let mut matched = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            if matched.len() >= MAX_CANDIDATES_PER_WRITE {
-                break;
-            }
             if rule
                 .rules
                 .iter()
@@ -425,33 +433,26 @@ fn jobs_of(project_id: Uuid, rows: &[Value], rules: &[ScreenedRule]) -> Vec<Real
         .collect()
 }
 
-/// Queues the events of a write for the project's real-time rules (`RealTimeDetections.screen`):
-/// how many jobs it made. The events are stored already: whatever goes wrong here is logged, and
-/// never fails the write.
-pub async fn screen(pool: &PgPool, project_id: Uuid, rows: &[Value]) -> usize {
+/// Queues the events of a write for the project's real-time rules (`RealTimeDetections.screen`),
+/// before they are stored: how many jobs it made. All of them are queued, or none is.
+///
+/// # Errors
+///
+/// When the rules cannot be read or the events not be queued. The write must not be made then:
+/// nothing would look at its events for these rules.
+pub async fn screen(pool: &PgPool, project_id: Uuid, rows: &[Value]) -> Result<u64, String> {
     if rows.is_empty() {
-        return 0;
+        return Ok(0);
     }
-    let rules = match rules_of(pool, project_id).await {
-        Ok(rules) => rules,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "RealTimeDetections: the events of a project could not be screened");
-            return 0;
-        }
+    let untold = |error: String| {
+        format!("The events were not stored, since the project's rules that run in real time could not be told of them: {error}")
     };
-    if rules.is_empty() {
-        return 0;
-    }
-    let mut queued = 0;
-    for job in jobs_of(project_id, rows, &rules) {
-        match enqueue(pool, &job).await {
-            Ok(()) => queued += 1,
-            Err(error) => {
-                tracing::error!(%project_id, error = %error, "RealTimeDetections: events could not be queued for the rules they may match");
-            }
-        }
-    }
-    queued
+    let rules = rules_of(pool, project_id).await.map_err(untold)?;
+    let jobs = jobs_of(project_id, rows, &rules);
+    let jobs: Vec<EnqueueJob> = jobs.iter().map(events_to_queue).collect();
+    let queue = PgJobQueue::new(pool.clone());
+    let queued = queue.enqueue_many(&jobs).await;
+    queued.map_err(|error| untold(error.to_string()))
 }
 
 #[cfg(test)]
@@ -502,6 +503,14 @@ mod tests {
         let stored = first.arrival.ok_or("when they were stored")?;
         assert_eq!(stored.start_time, stored.end_time);
 
+        // However many there are.
+        let many: Vec<Value> = (0..6_200).map(|index| row(index, "ana")).collect();
+        let jobs = jobs_of(Uuid::nil(), &many, &rules[..1]);
+        assert_eq!(
+            jobs.iter().map(|job| job.events.len()).sum::<usize>(),
+            6_200
+        );
+
         // A row that cannot be found again is no candidate.
         let nameless = [json!({ "principalUser": "ana", "time": "2026-12-17 10:00:00" })];
         assert!(jobs_of(Uuid::nil(), &nameless, &rules).is_empty());
@@ -521,6 +530,12 @@ mod tests {
         assert_eq!(job.delay(), Duration::from_secs(5));
         job.attempt = 3;
         assert_eq!(job.delay(), Duration::from_secs(20));
+        let looks = (1..=MAX_LOOKS).map(|attempt| {
+            job.attempt = attempt;
+            job.delay()
+        });
+        let looked_for = looks.sum::<Duration>();
+        assert_eq!(looked_for.as_secs() / 3600, 22, "for about a day");
         job.continued = 1;
         assert_eq!(job.delay(), Duration::from_secs(5));
         Ok(())

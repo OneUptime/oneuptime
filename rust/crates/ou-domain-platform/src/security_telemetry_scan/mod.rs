@@ -667,8 +667,9 @@ impl Store<'_> {
             .iter()
             .map(|event| build_security_event_row(event, self.project_id, service, now))
             .collect();
+        // The rules that run in real time judge them once they can be read.
+        real_time::screen(&self.deps.pool, self.project_id, &rows).await?;
         insert_security_event_rows(self.clickhouse, &rows).await?;
-        real_time::screen(&self.deps.pool, self.project_id, &rows).await;
         Ok(events)
     }
 }
