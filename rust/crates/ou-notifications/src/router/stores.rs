@@ -288,11 +288,16 @@ pub struct ClaimedTelegramRow {
     pub user_id: String,
 }
 
-/// Outcome of `record_email_delivery_event`.
+/// What a mail service says became of an email that it took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailDeliveryEventKind {
     Delivered,
+    /// The recipient's mail server refused it for good.
     Bounced,
+    /// The service did not send it: the address is on a list of those it no longer writes to.
+    HeldBack,
+    /// The service did not send it for another reason, or stopped trying to deliver it.
+    GivenUp,
     Spam,
 }
 
@@ -803,12 +808,12 @@ pub(crate) fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// What a page's notification says once the recipient's mail server refused its email for good,
-/// as a carrier's report of an SMS is kept (`EmailEventRecorder.getPageBounceMessage`): On-Call
-/// Readiness reads the code back, so the answer alone is cut to fit the column.
-pub(super) fn page_bounce_line(detail: Option<&str>, code: Option<&str>) -> String {
+/// What a page's notification says once its email did not arrive, as a carrier's report of an SMS
+/// is kept (`EmailEventRecorder.getPageBounceMessage`): how it ended (`status`), and what was said
+/// of it. On-Call Readiness reads the code back, so the answer alone is cut to fit the column.
+pub(super) fn page_failure_line(status: &str, detail: Option<&str>, code: Option<&str>) -> String {
     const MAX_LENGTH: usize = 500;
-    let mut line = "Delivery status: Bounced.".to_owned();
+    let mut line = format!("Delivery status: {status}.");
     let code = code.map(str::trim).unwrap_or_default();
     if !code.is_empty() && !code.contains(char::is_whitespace) {
         line.push_str(&format!(" Provider error code: {code}."));

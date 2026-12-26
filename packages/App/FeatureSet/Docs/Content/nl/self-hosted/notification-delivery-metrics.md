@@ -139,9 +139,9 @@ Een bericht naar de eigen webhook van een abonnee van een statuspagina telt éé
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tot de SIP Voice Gateway de status meldt |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Niet getimed: een ontvangstbewijs zegt of Apple of Google de push heeft aangenomen, niet wanneer |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tot Meta de status meldt |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tot de maildienst het meldt |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Tot de maildienst het meldt |
 
-Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via de eigen sms- en belprovider van een project.
+Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die de maildienst niet heeft verstuurd, of niet langer probeert af te leveren, is `failed`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via de eigen sms- en belprovider van een project.
 
 Statussen komen alleen binnen waar de provider ze kan melden:
 

@@ -142,14 +142,18 @@ impl PgNotificationDataStore {
     }
 
     /// Writes what `event` says into the logs of its email (`EmailEventRecorder.recordOnce`): an
-    /// email that went out arrived, and one of either bounced or was marked as spam. Never back:
-    /// a bounced email is not delivered again. An event of a copy, or of an address that the
-    /// recipient's mail server passed the email on to, is not the log's.
+    /// email that went out arrived, or its mail service did not deliver it, and one that went out
+    /// or arrived bounced or was marked as spam. Never back: a bounced email is not delivered
+    /// again. An event of a copy, or of an address that the recipient's mail server passed the
+    /// email on to, is not the log's.
     async fn move_email_logs(&self, event: &EmailEvent) -> Result<Vec<ReportedEmail>, DbError> {
         let db = |e: sqlx::Error| DbError::Database(e.to_string());
         let (next, from): (&str, &[&str]) = match event.kind {
             EmailDeliveryEventKind::Delivered => ("Delivered", &["Success"]),
             EmailDeliveryEventKind::Bounced => ("Bounced", &["Success", "Delivered"]),
+            EmailDeliveryEventKind::HeldBack | EmailDeliveryEventKind::GivenUp => {
+                ("Error", &["Success"])
+            }
             EmailDeliveryEventKind::Spam => ("Marked as Spam", &["Success", "Delivered"]),
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -188,7 +192,7 @@ impl PgNotificationDataStore {
             }
             emails.push(ReportedEmail {
                 has_moved,
-                has_bounced: status == "Bounced" || (has_moved && next == "Bounced"),
+                says_so: has_moved || status == next,
                 to: log.get("toEmail"),
                 project: log.get("projectId"),
                 page: log.get("userOnCallLogTimelineId"),
@@ -251,12 +255,19 @@ impl PgNotificationDataStore {
             self.note_email_health(event, event.recipient.as_deref())
                 .await;
         }
-        if event.kind == EmailDeliveryEventKind::Bounced {
+        let ended = match event.kind {
+            EmailDeliveryEventKind::Bounced => Some("Bounced"),
+            EmailDeliveryEventKind::HeldBack | EmailDeliveryEventKind::GivenUp => {
+                Some("Undelivered")
+            }
+            EmailDeliveryEventKind::Delivered | EmailDeliveryEventKind::Spam => None,
+        };
+        if let Some(ended) = ended {
             // Every one that says so, also from before: the event may come again because this
             // could not be written.
-            let line = page_bounce_line(event.answer.as_deref(), event.code.as_deref());
-            let bounced = emails.iter().filter(|email| email.has_bounced);
-            for page in bounced.filter_map(|email| email.page) {
+            let line = page_failure_line(ended, event.answer.as_deref(), event.code.as_deref());
+            let failed = emails.iter().filter(|email| email.says_so);
+            for page in failed.filter_map(|email| email.page) {
                 self.record_on_call_timeline_provider_report(&page.to_string(), "Error", &line)
                     .await?;
             }
@@ -269,7 +280,8 @@ impl PgNotificationDataStore {
 struct ReportedEmail {
     /// Whether the event was news.
     has_moved: bool,
-    has_bounced: bool,
+    /// Whether the log says now what the event does.
+    says_so: bool,
     to: Option<String>,
     project: Option<Uuid>,
     /// The notification of an on-call page that it was sent for.

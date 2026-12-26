@@ -483,7 +483,7 @@ impl DeliveryCounts {
             DeliveryOutcome::Failed => self.failed += count,
             DeliveryOutcome::NotSent => self.not_sent += count,
             DeliveryOutcome::Delivered => self.delivered += count,
-            DeliveryOutcome::Undelivered => self.undelivered += count,
+            DeliveryOutcome::Undelivered | DeliveryOutcome::GivenUp => self.undelivered += count,
             DeliveryOutcome::Answered => self.answered += count,
             DeliveryOutcome::NotAnswered => self.not_answered += count,
             DeliveryOutcome::NotStarted | DeliveryOutcome::Complained => {}
@@ -993,6 +993,8 @@ mod tests {
                 hour_count(email(DeliveryOutcome::Sent), 3, 60),
                 hour_count(email(DeliveryOutcome::Undelivered), 3, 6),
                 hour_count(email(DeliveryOutcome::Complained), 2, 1),
+                // What the mail service did not deliver itself is no bounce.
+                hour_count(email(DeliveryOutcome::GivenUp), 3, 30),
                 // Through a project's own mail server, and more than a day ago.
                 hour_count(of_project(email(DeliveryOutcome::Sent)), 2, 900),
                 hour_count(of_project(email(DeliveryOutcome::Undelivered)), 2, 90),

@@ -193,8 +193,12 @@ pub enum DeliveryOutcome {
     NotSent,
     /// The provider said later that it reached the phone.
     Delivered,
-    /// The provider said later that it never did, or could not send it.
+    /// The provider said later that it never did, or could not send it. An email that did not
+    /// arrive has this only when it bounced: the bounce rate is the share of these.
     Undelivered,
+    /// An email that its mail service took and then did not deliver, without a bounce: it did not
+    /// send it, or stopped trying to.
+    GivenUp,
     /// A call somebody, or their voicemail, picked up.
     Answered,
     /// A call that rang out, or was busy or declined.
@@ -206,12 +210,13 @@ pub enum DeliveryOutcome {
     Complained,
 }
 
-const OUTCOMES: [(DeliveryOutcome, &str); 9] = [
+const OUTCOMES: [(DeliveryOutcome, &str); 10] = [
     (DeliveryOutcome::Sent, "sent"),
     (DeliveryOutcome::Failed, "failed"),
     (DeliveryOutcome::NotSent, "not_sent"),
     (DeliveryOutcome::Delivered, "delivered"),
     (DeliveryOutcome::Undelivered, "undelivered"),
+    (DeliveryOutcome::GivenUp, "given_up"),
     (DeliveryOutcome::Answered, "answered"),
     (DeliveryOutcome::NotAnswered, "not_answered"),
     (DeliveryOutcome::NotStarted, "not_started"),
@@ -238,7 +243,7 @@ impl DeliveryOutcome {
     /// Failed, or never arrived: what a success rate takes off, and what a
     /// reason is kept for (`FAILURE_OUTCOMES`).
     pub fn is_failure(self) -> bool {
-        matches!(self, Self::Failed | Self::Undelivered)
+        matches!(self, Self::Failed | Self::Undelivered | Self::GivenUp)
     }
 }
 

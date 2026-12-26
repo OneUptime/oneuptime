@@ -556,7 +556,7 @@ function getEmailStatusWords(status: MailStatus): NotificationLogStatusWords {
         M.Done,
         translationKey("The mail server accepted the email."),
         translationKey(
-          "Where the server reads its mail service's events, it moves to Delivered, Bounced or Marked as Spam; otherwise this is its last status.",
+          "Where the server reads its mail service's events, it moves to Delivered, Bounced, Marked as Spam or Error; otherwise this is its last status.",
         ),
       );
     case MailStatus.Delivered:
@@ -589,7 +589,7 @@ function getEmailStatusWords(status: MailStatus): NotificationLogStatusWords {
         ERROR,
         M.NotSent,
         VIEW_STATUS_MESSAGE_SAYS_WHY,
-        translationKey("The email was not sent."),
+        translationKey("The email was not delivered."),
       );
   }
 }

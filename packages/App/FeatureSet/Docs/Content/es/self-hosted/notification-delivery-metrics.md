@@ -139,9 +139,9 @@ Un mensaje al webhook propio de un suscriptor de una página de estado cuenta un
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Hasta que el SIP Voice Gateway informa del estado |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | No se mide: un recibo dice si Apple o Google aceptó el push, no cuándo |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Hasta que Meta informa del estado |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Hasta que el servicio de correo informa del estado |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Hasta que el servicio de correo informa del estado |
 
-Una llamada que sonó sin respuesta, comunicaba o se rechazó es `not_answered`. Un push a una app que ya no está es `undelivered`, un mensaje de WhatsApp leído cuenta como entregado, y un correo que rebotó de forma definitiva es `undelivered`. Un correo marcado como spam solo cuenta para la tasa de quejas: llegó. `notification.provider.config` es `project` solo para los SMS y las llamadas del proveedor de SMS y llamadas propio de un proyecto.
+Una llamada que sonó sin respuesta, comunicaba o se rechazó es `not_answered`. Un push a una app que ya no está es `undelivered`, un mensaje de WhatsApp leído cuenta como entregado, y un correo que rebotó de forma definitiva es `undelivered`. Un correo que el servicio de correo no envió, o que dejó de intentar entregar, es `failed`. Un correo marcado como spam solo cuenta para la tasa de quejas: llegó. `notification.provider.config` es `project` solo para los SMS y las llamadas del proveedor de SMS y llamadas propio de un proyecto.
 
 Los estados solo llegan donde el proveedor puede informarlos:
 

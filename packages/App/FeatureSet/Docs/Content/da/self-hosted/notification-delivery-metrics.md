@@ -139,9 +139,9 @@ En besked til en statusside-abonnents egen webhook tælles én gang, uanset hvor
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Indtil SIP Voice Gateway melder status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering siger, om Apple eller Google tog imod pushen, ikke hvornår |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Indtil Meta melder status |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Indtil mailtjenesten melder det |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Indtil mailtjenesten melder det |
 
-Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald hos et projekts egen SMS- og opkaldsudbyder.
+Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, som mailtjenesten ikke sendte eller holdt op med at forsøge at levere, er `failed`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald hos et projekts egen SMS- og opkaldsudbyder.
 
 Statusser kommer kun, hvor udbyderen kan melde dem:
 
