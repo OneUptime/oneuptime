@@ -271,12 +271,13 @@ impl EscalationEngine {
         let claimed = self
             .oncall_store
             .claim_escalation_advance(&log.id, prev_at, claim_at)
-            .await?;
-        if !claimed {
+            .await;
+        if matches!(claimed, Ok(false)) {
             let latest = self.oncall_store.get_execution_log(&log.id).await?;
             return Ok(unclaimed(latest.unwrap_or(log)));
         }
-        // Kept by whoever won the claim alone: the marker is the run's, not the claim's.
+        // Kept by whoever won the claim alone: the marker is the run's, not the claim's. Or by
+        // one whom the database did not answer: the claim may stand, and the job gives it back.
         if let Some(c) = cache {
             let move_on_marker = MoveOnInFlight {
                 claimed_at: claim_at,
@@ -289,6 +290,7 @@ impl EscalationEngine {
             };
             keep_move_on_in_flight(c, &log.id, &move_on_marker).await;
         }
+        claimed?;
         let before_claim = log.clone();
         let res = self
             .advance_claimed(
