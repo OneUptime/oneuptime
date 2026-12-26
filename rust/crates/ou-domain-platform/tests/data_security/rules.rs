@@ -1,6 +1,6 @@
 //! Every rule against what Node's answers: `node_rules.json` holds the inputs and the answers
 //! of Node's `Types/DataSecurity` at `9d77202ce4e`, for each kind of store at its worst and for
-//! stores of every other shape.
+//! stores of every other shape. Only the evidence of `stale-sensitive-data` is worded as it is now.
 
 use crate::support::{at, TestResult};
 use ou_domain_platform::data_security::checks::{

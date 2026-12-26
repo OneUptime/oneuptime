@@ -656,7 +656,7 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Last Activity At",
     description:
-      "When the store was last read or written, when its metrics or traces say.",
+      "When a service was last seen using the store, as the project's traces say.",
   })
   public lastActivityAt?: Date = undefined;
 

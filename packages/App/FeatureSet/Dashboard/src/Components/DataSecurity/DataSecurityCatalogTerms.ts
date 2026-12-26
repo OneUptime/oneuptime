@@ -810,7 +810,7 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   ),
   translationKey("Sensitive data nobody has used in 90 days"),
   translationKey(
-    "The store holds sensitive data and has had no reads or writes for 90 days.",
+    "The store holds sensitive data, and no service has been seen using it for 90 days.",
   ),
   translationKey(
     "Data you no longer use is pure risk; GDPR's storage limitation principle says to delete it.",

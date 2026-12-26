@@ -129,12 +129,16 @@ pub async fn evaluate_project(
         list_sensitive_stores(deps, project_id).await;
         return Ok(EvaluationResult::default());
     }
-    // Flows and copies first: a copy of production data is a check's evidence.
-    if let Err(error) =
-        compute_project_flows(pool, deps.clickhouse.as_ref(), project_id, &stores, now).await
-    {
-        tracing::error!("DataSecurity: could not work out flows of project {project_id}: {error}");
-    }
+    // Flows and copies first: a copy of production data is a check's evidence, and so is when a
+    // service last used a store.
+    let calls = compute_project_flows(pool, deps.clickhouse.as_ref(), project_id, &stores, now)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                "DataSecurity: could not work out flows of project {project_id}: {error}"
+            );
+            None
+        });
     let mut facts: Facts = stores
         .iter()
         .map(|store| (store.id, StoreFacts::default()))
@@ -181,6 +185,10 @@ pub async fn evaluate_project(
         let evaluation = StoreEvaluation {
             project_id,
             store,
+            last_activity_at: match &calls {
+                Some(calls) => calls.last_use(store.id, store.last_activity_at, now),
+                None => store.last_activity_at,
+            },
             facts,
             checks: &checks,
             residency: &residency,
@@ -235,6 +243,8 @@ pub async fn evaluate_project(
 struct StoreEvaluation<'a> {
     project_id: Uuid,
     store: &'a Store,
+    /// When a service was last seen using it, by now.
+    last_activity_at: Option<DateTime<Utc>>,
     facts: &'a StoreFacts,
     checks: &'a CheckSettings,
     residency: &'a [ResidencyRule],
@@ -282,7 +292,7 @@ impl StoreEvaluation<'_> {
             posture: &posture,
             is_public_by_design: store.is_public_by_design,
             has_owner: facts.has_owner,
-            last_activity_at: store.last_activity_at,
+            last_activity_at: self.last_activity_at,
             reader_count: is_access_read.then_some(facts.readers.len()),
             is_every_reader_known: facts.is_every_reader_known,
             unused_reader_names: is_access_read.then(|| {
@@ -355,7 +365,8 @@ impl StoreEvaluation<'_> {
             r#"UPDATE "DataStore"
                SET "sensitivity" = $2, "dataTypeIds" = $3, "dataCategories" = $4,
                    "subjectCountries" = $5, "exposure" = $6, "findingCount" = $7,
-                   "openIssueCount" = $8, "highestIssueSeverity" = $9, "riskScore" = $10
+                   "openIssueCount" = $8, "highestIssueSeverity" = $9, "riskScore" = $10,
+                   "lastActivityAt" = $11
                WHERE "_id" = $1"#,
         )
         .bind(store.id)
@@ -368,6 +379,7 @@ impl StoreEvaluation<'_> {
         .bind(i32::try_from(output.open_issue_count).unwrap_or(i32::MAX))
         .bind(output.highest_severity.map(Severity::as_str))
         .bind(i32::try_from(output.highest_risk_score).unwrap_or(i32::MAX))
+        .bind(self.last_activity_at)
         .execute(&deps.pool)
         .await;
         opened_issues::start(&deps.pool, store.id, &output.opened).await;

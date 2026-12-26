@@ -40,7 +40,7 @@ Of een opslag binnen de reikwijdte valt, volgt uit de gegevens die erin zijn gev
 
 ```mermaid title="Hoe over één eis wordt beslist"
 flowchart TB
-    start["Een eis van<br/>het kader"] --> evaluated{"Is een opslag binnen de<br/>reikwijdte gelezen of gescand?"}
+    start["Een eis van<br/>het kader"] --> evaluated{"Kunnen haar controles een opslag<br/>binnen de reikwijdte beoordelen?"}
     evaluated -->|"Nee"| none["Niet beoordeeld"]
     evaluated -->|"Ja"| open{"Staat een openstaand probleem<br/>van zijn controles op een<br/>opslag binnen de reikwijdte?"}
     open -->|"Ja"| failing["Faalt"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Een eis slaagt** als geen openstaand probleem van de controles die eraan zijn gekoppeld op een opslag binnen de reikwijdte van het kader staat, en **faalt** als dat wel zo is.
-- **Ze wordt niet beoordeeld** zolang van geen enkele opslag binnen de reikwijdte de configuratie is uitgelezen of de inhoud is gescand.
+- **Ze wordt niet beoordeeld** zolang van geen enkele opslag binnen de reikwijdte de configuratie is uitgelezen of de inhoud is gescand, of zolang geen van haar controles iets kan bepalen voor de opslag waarvan dat wel zo is. Artikel 5(1)(e) van de AVG, opslagbeperking, wordt niet beoordeeld tot is gezien dat een van je services een opslag binnen de reikwijdte gebruikt.
 - **Aan twee eisen voldoet Gegevensbeveiliging zelf**: artikel 30 van de AVG, het register van verwerkingsactiviteiten, en ISO 27001 A.5.12, classificatie van informatie. Ze slagen zodra elke opslag binnen de reikwijdte is gelezen of gescand, en falen zolang dat voor een opslag niet zo is.
 - **Ze is uitgeschakeld** als elke opslag binnen de reikwijdte hoort bij een resource die de eis heeft uitgeschakeld (zie [Op de pagina van een resource](#op-de-pagina-van-een-resource)).
 - **De score** is het aandeel van de beoordeelde eisen van een kader dat slaagt, als geheel percentage: een uitgeschakelde eis telt niet voor en niet tegen. Een kader waarvan niets is beoordeeld, heeft geen score.

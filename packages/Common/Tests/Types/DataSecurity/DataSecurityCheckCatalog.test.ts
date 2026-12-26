@@ -464,7 +464,7 @@ describe("production-data-in-non-production", () => {
 });
 
 describe("stale-sensitive-data", () => {
-  test("fails after 90 days without activity, counted from the given now", () => {
+  test("fails after 90 days in which no service used it, counted from the given now", () => {
     const idle: (days: number) => DataStoreCheckInput = (
       days: number,
     ): DataStoreCheckInput => {
@@ -482,7 +482,7 @@ describe("stale-sensitive-data", () => {
       SecuritySeverity.Medium,
     ]);
     expect(evaluated(idle(400), "stale-sensitive-data")?.result.evidence).toBe(
-      "No activity for 400 days.",
+      "No service was seen using it for 400 days.",
     );
     expect(
       outcome(store({ lastActivityAt: undefined }), "stale-sensitive-data"),

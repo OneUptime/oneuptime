@@ -672,7 +672,6 @@ pub(super) fn new_store(
         unread_access: UnreadAccess::default(),
         size_in_bytes: None,
         object_count: None,
-        last_activity_at: None,
     }
 }
 

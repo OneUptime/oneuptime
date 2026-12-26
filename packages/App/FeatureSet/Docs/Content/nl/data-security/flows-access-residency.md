@@ -27,7 +27,7 @@ flowchart LR
 
 Een stroom draagt de gegevenstypen die zijn bron bevat, en hun gevoeligheid. Een stroom is bevestigd als een scan heeft bewezen dat de gegevens er zijn, niet alleen dat er een pad naartoe is: een kopie is dat altijd, en een stroom naar een AI-provider is dat als de AI-gesprekken van de service Vertrouwelijke of Beperkte gegevens bevatten. Een stroom die 30 dagen niet opnieuw is gezien, vervalt.
 
-Twee controles lezen de stromen. [Productiegegevens zijn gekopieerd naar een niet-productieopslag](/docs/data-security/checks-and-issues#gegevenshygiëne) faalt op de bestemming van een kopie. Een kopie loopt vanaf de productieopslag als maar een van de twee in productie is, en anders vanaf de opslag die OneUptime het eerst vond. [Gevoelige gegevens worden naar een AI-provider gestuurd](/docs/data-security/checks-and-issues#ai) faalt op de AI-gesprekken van een service als die gevoelige gegevens bevatten, en noemt de providers die ze bereikten.
+Drie controles lezen de stromen. [Productiegegevens zijn gekopieerd naar een niet-productieopslag](/docs/data-security/checks-and-issues#gegevenshygiëne) faalt op de bestemming van een kopie. Een kopie loopt vanaf de productieopslag als maar een van de twee in productie is, en anders vanaf de opslag die OneUptime het eerst vond. [Gevoelige gegevens worden naar een AI-provider gestuurd](/docs/data-security/checks-and-issues#ai) faalt op de AI-gesprekken van een service als die gevoelige gegevens bevatten, en noemt de providers die ze bereikten. [Gevoelige gegevens die 90 dagen niemand heeft gebruikt](/docs/data-security/checks-and-issues#gegevenshygiëne) faalt op een opslag met gevoelige gegevens waarvan in 90 dagen geen gebruik door een service is gezien.
 
 ### Hoe vingerafdrukken privé blijven
 

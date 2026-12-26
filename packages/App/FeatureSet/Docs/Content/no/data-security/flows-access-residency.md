@@ -27,7 +27,7 @@ flowchart LR
 
 En dataflyt bærer datatypene kilden inneholder, og sensitiviteten deres. En dataflyt er bekreftet når en skanning har bevist at dataene er der, ikke bare at det finnes en vei til dem: en kopi er det alltid, og en dataflyt til en AI-leverandør er det når tjenestens AI-samtaler inneholder data med sensitiviteten Konfidensiell eller Begrenset. En dataflyt som ikke er sett igjen på 30 dager, fjernes.
 
-To kontroller leser dataflytene. [Produksjonsdata ble kopiert til et datalager utenfor produksjon](/docs/data-security/checks-and-issues#datahygiene) feiler på målet for en kopi. En kopi går fra produksjonsdatalageret når bare ett av de to er i produksjon, og ellers fra datalageret OneUptime fant først. [Sensitive data sendes til en AI-leverandør](/docs/data-security/checks-and-issues#ai) feiler på AI-samtalene til en tjeneste når de inneholder sensitive data, og nevner leverandørene de nådde.
+Tre kontroller leser dataflytene. [Produksjonsdata ble kopiert til et datalager utenfor produksjon](/docs/data-security/checks-and-issues#datahygiene) feiler på målet for en kopi. En kopi går fra produksjonsdatalageret når bare ett av de to er i produksjon, og ellers fra datalageret OneUptime fant først. [Sensitive data sendes til en AI-leverandør](/docs/data-security/checks-and-issues#ai) feiler på AI-samtalene til en tjeneste når de inneholder sensitive data, og nevner leverandørene de nådde. [Sensitive data ingen har brukt på 90 dager](/docs/data-security/checks-and-issues#datahygiene) feiler på et datalager med sensitive data som ingen tjeneste er sett bruke på 90 dager.
 
 ### Slik holdes fingeravtrykk private
 
