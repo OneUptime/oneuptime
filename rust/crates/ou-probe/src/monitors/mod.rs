@@ -10,6 +10,7 @@ pub mod dns_domain;
 pub(crate) mod dns_monitor;
 pub(crate) mod icmp_capability;
 pub mod network;
+pub(crate) mod network_path;
 mod ntp_failures;
 pub(crate) mod online_check;
 pub(crate) mod ping;
@@ -44,9 +45,10 @@ use crate::monitors::dns_monitor::{
 };
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
-    check_port_with_resolver, query_ntp, sanitize_trace_route_hops, strip_ipv6_brackets,
-    AlsoAnswers, HostResolver, NetworkPathMonitor, PinnedHostResolver, SystemResolver,
+    check_port_with_resolver, query_ntp, strip_ipv6_brackets, AlsoAnswers, HostResolver,
+    PinnedHostResolver, SystemResolver,
 };
+use crate::monitors::network_path::{NetworkPathMonitor, RouteTo, MAX_HOPS_AFTER_A_FAILED_CHECK};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
@@ -489,21 +491,6 @@ impl MonitorExecutor {
         }
     }
 
-    /// Traces the network path to `host` with the executor's bounded [`NetworkPathMonitor`], as
-    /// long as the policy lets the probe reach it.
-    pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
-        match self
-            .validate_monitor_target_host(host, 80, timeout, 0)
-            .await
-        {
-            Ok(approved_ips) => {
-                self.trace_network_path_pinned(host, approved_ips.as_deref(), timeout)
-                    .await
-            }
-            Err(refusal) => path_trace_refused(host, refusal.failure_cause),
-        }
-    }
-
     /// Traces the network path to `destination`: to the first of the addresses it was approved
     /// with, or, for a name that did not resolve then, by looking it up again under the same
     /// policy. A probe OneUptime hosts leaves out the addresses of its own network on the way.
@@ -511,32 +498,25 @@ impl MonitorExecutor {
         &self,
         destination: &str,
         approved_ips: Option<&[IpAddr]>,
+        max_hops: u32,
         timeout: Duration,
     ) -> NetworkPathTrace {
-        let mut trace = match approved_ips.map(|ips| self.filter_approved_ips(ips)) {
-            Some(ips) if ips.is_empty() => {
-                return path_trace_refused(destination, OPAQUE_TARGET_FAILURE.to_string());
-            }
-            Some(ips) => {
-                self.path_monitor
-                    .diagnose_pinned(destination, &ips, true, timeout)
-                    .await
-            }
-            None => {
-                self.path_monitor
-                    .diagnose(
-                        self.target_resolver(None).as_ref(),
-                        destination,
-                        true,
-                        timeout,
-                    )
-                    .await
-            }
+        let route = RouteTo {
+            destination,
+            max_hops,
+            timeout,
+            policy: self.target_policy.as_ref(),
         };
-        if let (Some(trace_route), Some(policy)) = (&mut trace.trace_route, &self.target_policy) {
-            sanitize_trace_route_hops(trace_route, policy);
+        match approved_ips.map(|ips| self.filter_approved_ips(ips)) {
+            Some(ips) if ips.is_empty() => {
+                path_trace_refused(destination, OPAQUE_TARGET_FAILURE.to_string())
+            }
+            Some(ips) => self.path_monitor.diagnose_pinned(&ips, route).await,
+            None => {
+                let resolver = self.target_resolver(None);
+                self.path_monitor.diagnose(resolver.as_ref(), route).await
+            }
         }
-        trace
     }
 
     /// How an SSL Certificate check asks a certificate's issuer whether it has revoked it;
@@ -565,7 +545,12 @@ impl MonitorExecutor {
             return path_trace_skipped(destination);
         };
         // It explains a check that has failed, and never takes the place of its result.
-        let trace = self.trace_network_path_pinned(destination, approved_ips, left);
+        let trace = self.trace_network_path_pinned(
+            destination,
+            approved_ips,
+            MAX_HOPS_AFTER_A_FAILED_CHECK,
+            left,
+        );
         unreadable::part(trace)
             .await
             .unwrap_or_else(|| path_trace_refused(destination, PATH_NOT_READ.to_string()))
@@ -4967,9 +4952,9 @@ mod tests {
         let invoked_args = std::fs::read_to_string(&args_log)?;
         assert_eq!(invoked_args.lines().count(), 3);
         for line in invoked_args.lines() {
-            assert!(
-                line.ends_with("127.0.0.2"),
-                "traceroute must only be called with pinned IP, got: {line}"
+            assert_eq!(
+                line, "-n -m 20 -w 3 127.0.0.2",
+                "traceroute must only be called with pinned IP"
             );
             assert!(
                 !line.contains("169.254.169.254") && !line.contains("rebind-trace.invalid"),
