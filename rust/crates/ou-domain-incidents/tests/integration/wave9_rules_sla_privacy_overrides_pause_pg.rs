@@ -20,8 +20,8 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
-    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::domain_jobs::{auto_resolve_episodes, declare_incidents_when_wait_is_up};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
@@ -63,6 +63,14 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const SECRET: &str = "wave9-test-secret-0123456789abcdef";
 
 fn build_hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    build_service_telling(pool, Arc::default())
+}
+
+/// The same service, with the audit log it tells.
+fn build_service_telling(
+    pool: &PgPool,
+    audit: Arc<RecordingAuditEmitter>,
+) -> TestResult<Arc<PgService>> {
     let mut registry = PgHookRegistry::new();
     register_base_model_hooks(&mut registry, &ModelHookDeps::default())?;
     let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
@@ -72,6 +80,7 @@ fn build_hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
         PgServiceConfig {
             hooks: registry,
             encryption_secret: SECRET.to_string(),
+            audit_emitter: Some(audit),
             ..PgServiceConfig::default()
         },
     )))
@@ -342,7 +351,8 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let s = seed(&pool).await?;
-    let service = build_hooked_service(&pool)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = build_service_telling(&pool, audit.clone())?;
     let now = Utc::now();
 
     // 1. IncidentLabelRule (inheritLabelsFromMonitors=true + label_id) & IncidentPrivacyRule!
@@ -405,6 +415,20 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
     )
     .await?;
     assert!(added_labels >= 2);
+    // One entry, as OneUptime's own change, of the labels and nothing else.
+    let told = audit.updates();
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the labels added: {told:?}").into());
+    };
+    assert_eq!(told.event.table_name, "Incident");
+    assert_eq!(told.event.record_id, inc_id.to_string());
+    assert_eq!(told.event.tenant_id, Some(s.project_id.to_string()));
+    assert_eq!(told.event.actor_type, "System");
+    assert_eq!(json!(told.before), json!({ "labels": [] }));
+    assert_eq!(told.after.keys().collect::<Vec<_>>(), ["labels"]);
+    let labels = told.after["labels"].as_array().ok_or("no list")?;
+    assert_eq!(labels.len(), added_labels);
+    assert!(labels.iter().all(|label| label["name"].is_string()));
     let priv_res =
         apply_privacy_rules(&pool, RuleRecordKind::Incident, s.project_id, inc_id).await?;
     assert!(!priv_res.rule_names.is_empty());

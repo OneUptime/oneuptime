@@ -366,6 +366,18 @@ pub enum CalendarFeedKind {
     ScheduledMaintenanceProject,
 }
 
+impl CalendarFeedKind {
+    /// The table that keeps its link.
+    pub(crate) const fn table_name(self) -> &'static str {
+        match self {
+            Self::OnCallUser => "UserOnCallCalendarFeed",
+            Self::OnCallSchedule => "OnCallDutyPolicyScheduleCalendarFeed",
+            Self::OnCallProject => "ProjectOnCallCalendarFeed",
+            Self::ScheduledMaintenanceProject => "ScheduledMaintenanceCalendarFeed",
+        }
+    }
+}
+
 /// A schedule someone can hold a shift on, as `/my-shifts` reads it: the schedule and its
 /// project.
 #[derive(Debug, Clone, PartialEq, Eq)]

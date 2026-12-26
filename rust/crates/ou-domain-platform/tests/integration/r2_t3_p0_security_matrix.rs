@@ -10,7 +10,10 @@ use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_crypto::encrypt as encrypt_secret;
-use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_platform::calendar_feed_cache::CachedCalendarBody;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_dashboard::PROJECT_METRICS_DATA_SOURCE_ID;
@@ -60,6 +63,14 @@ fn pg_state_with_executor(
     ch: Option<ou_db_ch::ClickHouseClient>,
     executor: Arc<dyn DataSourceExecutor>,
 ) -> Arc<PlatformDomainState> {
+    Arc::new(pg_parts_with_executor(pool, ch, executor))
+}
+
+fn pg_parts_with_executor(
+    pool: sqlx::PgPool,
+    ch: Option<ou_db_ch::ClickHouseClient>,
+    executor: Arc<dyn DataSourceExecutor>,
+) -> PlatformDomainState {
     let config = PlatformConfig {
         is_billing_enabled: false,
         ..PlatformConfig::default()
@@ -68,13 +79,13 @@ fn pg_state_with_executor(
     if let Some(client) = ch {
         store = store.with_clickhouse(client);
     }
-    Arc::new(PlatformDomainState::with_components(
+    PlatformDomainState::with_components(
         config,
         Arc::new(store),
         executor,
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-    ))
+    )
 }
 
 fn issue_user_headers(
@@ -1804,15 +1815,23 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
     ensure_project(&pool, project_id).await?;
     let sched_id = insert_schedule(&pool, project_id, "Primary On-Call").await?;
 
-    let state = pg_state_with_executor(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryDataSourceExecutor::default()),
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let executor = Arc::new(InMemoryDataSourceExecutor::default());
+    let state = Arc::new(
+        pg_parts_with_executor(pool.clone(), None, executor).with_hooked_service(Arc::new(service)),
     );
     let resolver = Arc::new(InMemoryAuthResolver::default());
+    let owner_id = Uuid::new_v4();
     let (owner_auth, tenant) = issue_user_headers(
         &resolver,
-        Uuid::new_v4(),
+        owner_id,
         project_id,
         vec![UserPermission::allow("ProjectOwner")],
     )?;
@@ -1849,7 +1868,9 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
         ),
     ];
 
-    for (publish_path, rotate_path, count_sql, disable_sql, expected_404_msg) in &feed_routes {
+    for (told_already, (publish_path, rotate_path, count_sql, disable_sql, expected_404_msg)) in
+        feed_routes.iter().enumerate()
+    {
         // 1. Rotating before publishing MUST return 404 NotFound with Node's message and insert 0 rows!
         let rotate_unpublished =
             send_json(&router, Method::POST, rotate_path, &hdrs, &json!({})).await?;
@@ -1972,6 +1993,21 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
                 .is_none(),
             "/rotate must purge calendar_feed_cache"
         );
+
+        // 6. The audit log says who ended the old link, by its hint and never the link itself.
+        let told = audit.updates();
+        assert_eq!(told.len(), told_already + 1, "{rotate_path}: {told:?}");
+        let told = told.last().ok_or("no entry")?;
+        assert!(count_sql.contains(&format!("\"{}\"", told.event.table_name)));
+        assert_eq!(told.event.tenant_id, Some(project_id.to_string()));
+        assert_eq!(told.event.user_id, Some(owner_id.to_string()));
+        assert_eq!(
+            told.after.keys().collect::<Vec<_>>(),
+            ["rotatedAt", "tokenHint"]
+        );
+        assert_eq!(told.before["tokenHint"], json!(hint1));
+        assert_eq!(told.after["tokenHint"], rot_json["tokenHint"]);
+        assert_eq!(told.include_columns, ["tokenHint", "rotatedAt"]);
     }
 
     pool.close().await;

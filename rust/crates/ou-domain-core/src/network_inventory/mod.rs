@@ -27,10 +27,12 @@ mod rbac;
 mod reads;
 mod rule_runners;
 mod site_hierarchy;
+mod told_change;
 mod topology;
 
 use openstack_cloud::*;
 use openstack_links::*;
+use told_change::told_to_audit_log;
 
 use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};

@@ -25,7 +25,7 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
     let Some(platform) = Platform::start(None).await? else {
         return Ok(());
     };
-    let ada = platform.member("TelemetryAdmin").await?;
+    let (ada, ada_id) = platform.member_with(&[("TelemetryAdmin", &[][..])]).await?;
 
     // Connected with a connection string: a store Data Security lists as found here, its content
     // scans off, its collection queued.
@@ -214,6 +214,53 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
         .read(r#"SELECT 1 AS "one" FROM "DataStore" WHERE "projectId" = '{project}'"#)
         .await?
         .is_empty());
+
+    // The audit log says who did each, and what changed: whether it is watched, its name, and that
+    // it was removed. Connected again, the store is changed as OneUptime.
+    let told = platform.changes_told("DataStore");
+    let by_ada: Vec<Value> = told
+        .iter()
+        .filter(|update| update.event.user_id.as_deref() == Some(ada_id))
+        .map(|update| {
+            assert_eq!(update.event.record_id, store);
+            assert_eq!(update.event.tenant_id.as_deref(), Some(platform.project));
+            // Moments of the test's own.
+            let mut change = json!({ "from": update.before, "to": update.after });
+            for moment in ["nextTableHealthCollectionAt", "tableHealthRemovedAt"] {
+                for side in ["from", "to"] {
+                    if let Some(at) = change[side].get_mut(moment) {
+                        *at = json!(at.is_string());
+                    }
+                }
+            }
+            change
+        })
+        .collect();
+    assert_eq!(
+        by_ada,
+        [
+            json!({ "from": { "isTableHealthEnabled": true }, "to": { "isTableHealthEnabled": false } }),
+            json!({
+                "from": { "isTableHealthEnabled": false, "nextTableHealthCollectionAt": true },
+                "to": { "isTableHealthEnabled": true, "nextTableHealthCollectionAt": true },
+            }),
+            json!({ "from": { "name": "Orders" }, "to": { "name": "Orders, EU" } }),
+            json!({
+                "from": { "isTableHealthEnabled": true, "tableHealthRemovedAt": false },
+                "to": { "isTableHealthEnabled": false, "tableHealthRemovedAt": true },
+            }),
+        ]
+    );
+    let deleted = platform.audit.deletes();
+    let (event, held) = deleted
+        .iter()
+        .find(|(event, _)| event.user_id.as_deref() == Some(ada_id))
+        .ok_or("no entry of the delete")?;
+    assert_eq!(
+        (&event.table_name[..], &event.record_id),
+        ("DataStore", &store)
+    );
+    assert_eq!(held["name"], "Orders, EU");
     Ok(())
 }
 

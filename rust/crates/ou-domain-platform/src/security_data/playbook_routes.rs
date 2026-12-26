@@ -21,7 +21,10 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService, UpdateBy};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, RecordChange,
+    UpdateBy,
+};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::playbook_approval::{
     acts_on_entities, read_run_approval, undo_action_of, word_action_text, word_evidence_text,
@@ -1136,6 +1139,7 @@ async fn apply_pg_playbook_undo_cas(
             .ok()
             .flatten()
             .unwrap_or_else(|| json!([]));
+        let results_before = raw_val.clone();
         let now_iso = Utc::now().to_rfc3339();
         let steps_arr_opt = match &mut raw_val {
             Value::Array(arr) => Some(arr),
@@ -1190,8 +1194,17 @@ async fn apply_pg_playbook_undo_cas(
 
         if res.rows_affected() == 1 {
             if let Some(table) = find_table("SecurityPlaybookRun") {
+                let results = |results: &Value| {
+                    PgRow::from_iter([("stepResults".to_string(), results.clone())])
+                };
+                let undone = RecordChange::new(
+                    req.run_uuid,
+                    Some(req.project_uuid),
+                    Some(results(&results_before)),
+                    results(&raw_val),
+                );
                 req.service
-                    .record_update_in_audit_log(table, req.run_uuid, req.project_uuid, req.props)
+                    .record_update_in_audit_log(table, undone, req.props)
                     .await;
             }
             if let Some(messaging) = req.state.workspace_messaging.as_ref() {
