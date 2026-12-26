@@ -22,7 +22,6 @@ use crate::policy_runs::in_flight::level_in_flight;
 use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
-use ou_config::EnvSource;
 use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
@@ -395,10 +394,7 @@ impl LiveNotificationDispatcher {
         } else {
             "ON_CALL_PAGE"
         };
-        let env = self
-            .env
-            .clone()
-            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let env = self.server_env();
         let expo_client = if self.expo_push_client_overridden {
             self.expo_push_client.clone()
         } else {
@@ -935,10 +931,7 @@ impl LiveNotificationDispatcher {
             (event, payload)
         };
 
-        let env = self
-            .env
-            .clone()
-            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let env = self.server_env();
         let ssrf_policy = self.effective_webhook_ssrf_policy(&env);
         let mut delivery = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
             .via(DeliveryProvider::CustomChannel)

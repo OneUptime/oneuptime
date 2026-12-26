@@ -23,18 +23,20 @@ use ou_db_pg::{
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
     HolidayCalendarRecord, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, SystemClock,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
-use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, CalledServer, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -353,31 +355,66 @@ async fn a_calendars_new_holidays_are_kept_and_its_schedules_are_told() -> TestR
     Ok(())
 }
 
+/// What the server makes of a holiday calendar's link to `host`, this machine by a name of its own.
+async fn read_link(
+    host: &str,
+    link: String,
+) -> Result<Result<Vec<HolidayDates>, CalendarReadFailure>, sqlx::Error> {
+    let calendar = HolidayCalendarRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        name: "Holidays".to_string(),
+        calendar_url: Some(link),
+        calendar_host: Some(host.to_string()),
+        holidays: Vec::new(),
+        last_read_at: None,
+        last_read_attempt_at: None,
+        last_read_error: None,
+        last_read_http_status: None,
+        next_read_at: None,
+    };
+    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+    let accounts = Arc::new(InMemoryTwilioAccounts::new());
+    let reader = LiveNotificationDispatcher::new(pool, None, accounts, SECRET, None)
+        .with_env(EnvSource::from_pairs([("APP_VERSION", "19.0.0")]))
+        .with_calendar_ssrf_policy(SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost(host.to_string())],
+            ..SsrfPolicy::default()
+        });
+    Ok(reader.refresh_holiday_calendar(&calendar).await)
+}
+
+/// A firewall in front of a calendar may turn away requests that do not say what sends them.
+#[tokio::test]
+async fn a_calendars_server_is_told_who_reads_it() -> Result<(), TestError> {
+    let day = Utc::now().date_naive() + ChronoDuration::days(10);
+    let server = CalledServer::answering(&ics(&[("Founders' Day", day, 1)])).await?;
+    let link = format!("{}/holidays.ics", server.url());
+    let name = Some("Founders' Day".to_string());
+    assert_eq!(
+        read_link("127.0.0.1", link).await?,
+        Ok(vec![HolidayDates::new(
+            name,
+            day.to_string(),
+            day.to_string()
+        )])
+    );
+    assert_eq!(
+        server.callers(),
+        ["GET /holidays.ics OneUptime/19.0.0 (+https://oneuptime.com)"]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_calendar_is_read_through_a_proxy_named_by_its_host_name() -> Result<(), TestError> {
     if is_behind_a_proxy() {
-        let calendar = HolidayCalendarRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: Uuid::new_v4().to_string(),
-            name: "Holidays".to_string(),
-            calendar_url: Some("http://localhost:8095/holidays.ics".to_string()),
-            calendar_host: Some("localhost".to_string()),
-            holidays: Vec::new(),
-            last_read_at: None,
-            last_read_attempt_at: None,
-            last_read_error: None,
-            last_read_http_status: None,
-            next_read_at: None,
-        };
-        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
-        let accounts = Arc::new(InMemoryTwilioAccounts::new());
-        let reader = LiveNotificationDispatcher::new(pool, None, accounts, SECRET, None)
-            .with_calendar_ssrf_policy(SsrfPolicy {
-                allowlist: vec![AllowlistEntry::ExactHost("localhost".to_string())],
-                ..SsrfPolicy::default()
-            });
+        let link = "http://localhost:8095/holidays.ics".to_string();
         // The proxy's own answer, which is no calendar.
-        assert!(reader.refresh_holiday_calendar(&calendar).await.is_err());
+        assert_eq!(
+            read_link("localhost", link).await?,
+            Err(CalendarReadError::NotACalendar.into())
+        );
         return Ok(());
     }
     let asked = run_behind_a_proxy(

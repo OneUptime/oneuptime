@@ -67,6 +67,7 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::external_calendars::CalendarReadError;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1060,8 +1061,10 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     };
 
     // Default strict SSRF policy blocks loopback.
-    let blocked = strict_dispatcher.refresh_holiday_calendar(&cal).await;
-    assert!(blocked.is_err(), "strict SSRF policy must block loopback");
+    assert_eq!(
+        strict_dispatcher.refresh_holiday_calendar(&cal).await,
+        Err(CalendarReadError::NotAllowed.into())
+    );
 
     // With loopback allowlisted, fetch succeeds and parses RFC 5545 VEVENTs.
     let allow_loopback = SsrfPolicy {
@@ -1070,11 +1073,9 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
         ..SsrfPolicy::default()
     };
     let loopback_dispatcher = strict_dispatcher.with_calendar_ssrf_policy(allow_loopback);
-    let (holidays, status) = loopback_dispatcher.refresh_holiday_calendar(&cal).await?;
-    assert_eq!(status, 200);
     assert_eq!(
-        holidays,
-        vec![
+        loopback_dispatcher.refresh_holiday_calendar(&cal).await,
+        Ok(vec![
             HolidayDates::new(
                 Some("New Year's Day".to_string()),
                 d1.format("%Y-%m-%d").to_string(),
@@ -1090,7 +1091,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
                 d3_start.format("%Y-%m-%d").to_string(),
                 d3_last.format("%Y-%m-%d").to_string(),
             ),
-        ]
+        ])
     );
 
     server.abort();

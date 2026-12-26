@@ -72,6 +72,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1152,7 +1153,7 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
                 ..SsrfPolicy::default()
             });
 
-    // 1. Calendar 302 with missing Location header -> covers L1126-1141!
+    // 1. A calendar whose server redirects without saying where to.
     let cal_no_loc = HolidayCalendarRecord {
         id: Uuid::new_v4().to_string(),
         project_id: s.project_id.to_string(),
@@ -1166,10 +1167,13 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
         last_read_http_status: None,
         next_read_at: None,
     };
-    assert!(dispatcher
-        .refresh_holiday_calendar(&cal_no_loc)
-        .await
-        .is_err());
+    assert_eq!(
+        dispatcher.refresh_holiday_calendar(&cal_no_loc).await,
+        Err(CalendarReadFailure {
+            error: CalendarReadError::ServerError,
+            http_status: Some(302),
+        })
+    );
 
     // 2. TestPage dispatch via Email (covers SimpleMessage.hbs ACTION REQUIRED branch L290-305!)
     //    AND WebPush device (covers load_or_create_vapid_keys L603-632 & test-page push L540-545!)

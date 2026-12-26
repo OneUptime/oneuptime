@@ -86,6 +86,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::rules::{OnCallRuleClaimInFlight, ON_CALL_RULE_CLAIM_CACHE_NAMESPACE};
+use ou_workers::external_calendars::CalendarReadFailure;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use serde_json::json;
 use sqlx::PgPool;
@@ -167,8 +168,8 @@ impl NotificationDispatcher for FailingNotificationDispatcher {
     async fn refresh_holiday_calendar(
         &self,
         _calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
-        Ok((Vec::new(), 200))
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
+        Ok(Vec::new())
     }
 }
 

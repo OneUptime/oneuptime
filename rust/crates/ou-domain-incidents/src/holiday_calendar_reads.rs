@@ -5,9 +5,7 @@
 //! it. What a read gave is compared with the holidays the calendar has from its link then, whatever
 //! read it last, and kept only while the calendar still has the link that was read.
 
-use crate::live_notifications::parse_calendar_read_error;
 use crate::pg::PgOnCallStore;
-use crate::schedule_math::HolidayDates;
 use crate::state::{
     DomainClock, DomainError, HolidayCalendarRead, HolidayCalendarRecord, NotificationDispatcher,
     OnCallStore, SystemClock,
@@ -27,21 +25,6 @@ const TRIED_AGAIN_AFTER: Duration = Duration::minutes(60);
 /// run, a minute later.
 const RUN_BUDGET: StdDuration = StdDuration::from_secs(45);
 
-/// A holiday with its name as it is kept: trimmed, of at most 100 characters, "Holiday" for one
-/// without a name (Node's `HolidayCalendarUtil.fromCalendarEvents`).
-fn named(holiday: HolidayDates) -> HolidayDates {
-    let title = holiday.name.as_deref().unwrap_or_default().trim();
-    let name: String = title.chars().take(100).collect();
-    let name = match name.trim() {
-        "" => "Holiday",
-        name => name,
-    };
-    HolidayDates {
-        name: Some(name.to_owned()),
-        ..holiday
-    }
-}
-
 /// Reads the link of a calendar that was claimed for it, and keeps what it gave: its holidays, or
 /// why it could not be read. `false` where nothing is kept, as the calendar has another link by
 /// then, or another read claimed it since.
@@ -51,14 +34,11 @@ pub(crate) async fn read_claimed(
     clock: &dyn DomainClock,
     calendar: &HolidayCalendarRecord,
 ) -> Result<bool, DomainError> {
-    let answer = links.refresh_holiday_calendar(calendar).outside().await;
+    let outcome = links.refresh_holiday_calendar(calendar).outside().await;
     let at = clock.now();
-    let (outcome, again_after) = match answer {
-        Ok((holidays, _http_status)) => {
-            let holidays = holidays.into_iter().map(named).collect();
-            (Ok(holidays), READ_AGAIN_AFTER)
-        }
-        Err(error) => (Err(parse_calendar_read_error(&error)), TRIED_AGAIN_AFTER),
+    let again_after = match outcome {
+        Ok(_) => READ_AGAIN_AFTER,
+        Err(_) => TRIED_AGAIN_AFTER,
     };
     let read = HolidayCalendarRead {
         at,

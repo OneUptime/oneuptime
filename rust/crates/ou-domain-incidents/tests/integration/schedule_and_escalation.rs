@@ -970,14 +970,11 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         .await?;
     dispatcher.set_holiday_refresh(
         CAL_1,
-        Ok((
-            vec![HolidayDates::new(
-                Some("Juneteenth".to_string()),
-                "2026-06-19",
-                "2026-06-19",
-            )],
-            200,
-        )),
+        Ok(vec![HolidayDates::new(
+            Some("Juneteenth".to_string()),
+            "2026-06-19",
+            "2026-06-19",
+        )]),
     );
     inc_store
         .upsert_monitor(MonitorSummary {

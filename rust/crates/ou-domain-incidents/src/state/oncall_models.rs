@@ -1,9 +1,9 @@
 //! Wave 4 data models (on-call duty policies, schedules, escalations, readiness, paging ladders).
 
 use crate::escalation::TestedKind;
-use crate::live_notifications::ExternalCalendarReadError;
 use crate::schedule_math::{HolidayDates, LayerConfig, RestrictionTimes, UserOverrideRecord};
 use chrono::{DateTime, Duration, Utc};
+use ou_workers::external_calendars::CalendarReadFailure;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -513,8 +513,8 @@ pub struct HolidayCalendarRead {
     pub at: DateTime<Utc>,
     /// When the link is read again.
     pub next_read_at: DateTime<Utc>,
-    /// The holidays the link gave or, where it could not be read, why, and its HTTP status.
-    pub outcome: Result<Vec<HolidayDates>, (ExternalCalendarReadError, Option<u16>)>,
+    /// The holidays the link gave, or why it could not be read.
+    pub outcome: Result<Vec<HolidayDates>, CalendarReadFailure>,
 }
 
 impl HolidayCalendarRecord {
@@ -545,9 +545,9 @@ impl HolidayCalendarRecord {
                 self.last_read_error = None;
                 self.last_read_http_status = None;
             }
-            Err((error, http_status)) => {
-                self.last_read_error = Some(error.as_str().to_string());
-                self.last_read_http_status = http_status;
+            Err(failure) => {
+                self.last_read_error = Some(failure.error.as_str().to_string());
+                self.last_read_http_status = failure.http_status;
             }
         }
         self.next_read_at = Some(read.next_read_at);
