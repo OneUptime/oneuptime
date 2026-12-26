@@ -125,6 +125,16 @@ impl ItemName {
         }
     }
 
+    /// The same, where the `details` of the resource are not taken: a name among them neither.
+    pub(super) fn without(&self, details: &[String]) -> Self {
+        let mut name = self.clone();
+        let is_among = |key: &&str| details.iter().any(|detail| detail == key);
+        if name_keys(self.entity_type).iter().any(is_among) {
+            name.said = None;
+        }
+        name
+    }
+
     /// What it is called while nothing names it.
     fn unnamed(&self) -> Option<&String> {
         self.uid.as_ref().or(self.by_identity.first())

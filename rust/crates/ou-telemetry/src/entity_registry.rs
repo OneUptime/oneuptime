@@ -5,6 +5,7 @@
 //! (`source = 'discovered'`), each found by its entity key, and what runs on what among them as
 //! `"InventoryItemRelationship"` rows (`runs-on`, `hosted-on`, `member-of`, `part-of`).
 
+mod last_said;
 mod names;
 
 use crate::correlation::EntityType;
@@ -15,6 +16,8 @@ use crate::service_resolution::{
     SERVICE_ENTITY_TYPE,
 };
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use last_said::LastSaid;
+pub(crate) use last_said::{digest, Teller};
 use names::ItemName;
 use ou_config::js::{number_to_string, trim as js_trim};
 use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL, MANAGED_DEVICE};
@@ -115,6 +118,14 @@ pub(crate) struct ExtractedRegistryEntity {
 impl ExtractedRegistryEntity {
     fn entity_type(&self) -> EntityType {
         self.entity.entity_type
+    }
+
+    /// The same, without `details` that it says and that are not taken.
+    fn without(&self, details: &[String]) -> Self {
+        let mut taken = self.clone();
+        (taken.descriptive_attributes).retain(|detail, _| !details.contains(detail));
+        taken.name = self.name.without(details);
+        taken
     }
 
     /// `"resourceType"` and `"resourceId"`.
@@ -460,6 +471,25 @@ pub(crate) fn registry_signature(
     parts.join(",")
 }
 
+/// Which details a resource says of its entities: what tells one kind of its telemetry from
+/// another in the fence that lets each be heard once a window.
+pub(crate) fn details_said(entities: &[ExtractedRegistryEntity]) -> String {
+    let details = entities.iter().map(|entity| {
+        let details: Vec<&String> = entity.descriptive_attributes.keys().collect();
+        (&entity.entity_key, details)
+    });
+    format!("{:?}", details.collect::<Vec<_>>())
+}
+
+/// All that a resource says of its entities.
+pub(crate) fn all_said(entities: &[ExtractedRegistryEntity]) -> String {
+    let all = entities.iter().map(|entity| {
+        let details = &entity.descriptive_attributes;
+        (&entity.entity_key, &entity.name, &entity.resource, details)
+    });
+    format!("{:?}", all.collect::<Vec<_>>())
+}
+
 /// What runs on or belongs to what among the entities one resource names, each once.
 fn derive_cooccurrence_edges(entities: &[&ExtractedRegistryEntity]) -> Vec<CoOccurrenceEdge> {
     let mut edges = Vec::new();
@@ -754,8 +784,7 @@ async fn insert_item(
 }
 
 /// Keeps `entities` as items of the project's Inventory, and what runs on what among them
-/// (`EntityRegistry.reconcileEntityRegistryThrottled`). A write that fails is logged and made
-/// again in the next window: telemetry is not refused for it.
+/// (`EntityRegistry.reconcileEntityRegistryThrottled`).
 pub(crate) async fn reconcile_entities_in_pg(
     pool: &PgPool,
     project_id: &str,
@@ -763,18 +792,34 @@ pub(crate) async fn reconcile_entities_in_pg(
     raw_attributes: &[KeyValue],
     now: DateTime<Utc>,
 ) {
+    let linked = write_items(pool, project_id, entities, raw_attributes, None, now).await;
+    write_relationships(pool, project_id, &linked, now).await;
+}
+
+/// Keeps `entities` as items of the project's Inventory, as `teller` may tell of them. Those whose
+/// relationships are to be kept. A write that fails is logged and made again in the next window:
+/// telemetry is not refused for it.
+pub(crate) async fn write_items<'e>(
+    pool: &PgPool,
+    project_id: &str,
+    entities: &'e [ExtractedRegistryEntity],
+    raw_attributes: &[KeyValue],
+    teller: Option<Teller<'_>>,
+    now: DateTime<Utc>,
+) -> Vec<&'e ExtractedRegistryEntity> {
     if entities.is_empty() || Uuid::parse_str(project_id).is_err() {
-        return;
+        return Vec::new();
     }
     let held = match held_items(pool, project_id, entities).await {
         Ok(held) => held,
         Err(err) => {
             tracing::warn!(project_id, error = %err, "Inventory's items could not be read; nothing is written of this resource.");
-            return;
+            return Vec::new();
         }
     };
     let labels = extract_oneuptime_label_names(raw_attributes);
     let labels_json = (!labels.is_empty()).then(|| Value::from(labels.clone()));
+    let mut last_said = LastSaid::of(teller, project_id, entities, now).await;
 
     let mut linked: Vec<&ExtractedRegistryEntity> = Vec::new();
     for entity in entities {
@@ -785,6 +830,9 @@ pub(crate) async fn reconcile_entities_in_pg(
             continue;
         }
         linked.push(entity);
+        let held_details = item.and_then(|item| item.descriptive_attributes.as_ref());
+        let heard = last_said.hear(entity, held_details).await;
+        let entity = heard.as_ref();
         let written = match item {
             Some(item) => {
                 let was_just_seen = item
@@ -802,8 +850,17 @@ pub(crate) async fn reconcile_entities_in_pg(
             tracing::warn!(project_id, entity_type, error = %err, "An item of Inventory could not be written.");
         }
     }
+    linked
+}
 
-    for edge in derive_cooccurrence_edges(&linked) {
+/// Keeps what runs on what among the entities `linked` of one resource.
+pub(crate) async fn write_relationships(
+    pool: &PgPool,
+    project_id: &str,
+    linked: &[&ExtractedRegistryEntity],
+    now: DateTime<Utc>,
+) {
+    for edge in derive_cooccurrence_edges(linked) {
         let written = sqlx::query(
             r#"INSERT INTO "InventoryItemRelationship" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
