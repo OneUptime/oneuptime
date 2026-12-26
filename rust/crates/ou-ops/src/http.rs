@@ -89,7 +89,9 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
     // PKI's roots nor NODE_EXTRA_CA_CERTS's certificates. Without one, this
     // process's roots are.
     let mut client = match &request.ca {
-        Some(_) => reqwest::Client::builder().tls_built_in_root_certs(false),
+        Some(_) => ou_http_kit::through_the_outbound_proxy(
+            reqwest::Client::builder().tls_built_in_root_certs(false),
+        ),
         None => ou_http_kit::trusting_process_roots(reqwest::Client::builder()),
     }
     // As the kit's clients.

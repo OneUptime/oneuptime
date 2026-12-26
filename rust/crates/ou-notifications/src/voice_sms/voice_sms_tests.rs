@@ -400,3 +400,87 @@ fn telephony_configs_redact_secrets_in_debug() {
     assert!(twilio_dbg.contains("[REDACTED]"));
     assert!(!twilio_dbg.contains("twilio-auth-secret-777"));
 }
+
+mod behind_a_proxy {
+    use super::*;
+    use crate::credentials_checks::{check_twilio, CredentialsCheckTargets};
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy_set_as, THE_PROXY};
+
+    /// Whatever OneUptime asks of Twilio goes through the proxy `HTTP_PROXY` names where no other
+    /// setting names one: a text, a call, the check of the account and the search for phone numbers.
+    /// The proxy counts who asked it.
+    #[tokio::test]
+    async fn whatever_is_asked_of_twilio_takes_http_proxy() -> Result<(), TestError> {
+        if is_behind_a_proxy() {
+            let base_url = std::env::var(CHILD_BASE_URL)?;
+            let twilio = twilio_at(base_url.clone());
+            let text = twilio.send_sms("+15551230000", "hello", None).await;
+            let steps = [TwimlStep::Say {
+                message: "hello".to_owned(),
+            }];
+            let call = twilio.make_call("+15551230000", &steps, "en-US", None, None, None);
+            let call = call.await;
+            let search = AvailableNumberSearch {
+                country_code: "US",
+                area_code: None,
+                contains: None,
+                limit: 1,
+            };
+            let numbers = twilio.search_available_numbers(&search).await;
+            for error in [text.err(), call.err(), numbers.err()] {
+                let said = error.ok_or("Twilio answered")?.to_string();
+                assert!(
+                    !said.contains("ss:word") && !said.contains("localhost"),
+                    "{said}"
+                );
+            }
+            let targets = CredentialsCheckTargets {
+                twilio: base_url,
+                ..CredentialsCheckTargets::default()
+            };
+            check_twilio(&targets, concat!("AC", "test"), "token").await;
+            return Ok(());
+        }
+        const TWILIO: &str = "https://api.twilio.com";
+        // Nobody listens there, so no request leaves this machine where the proxy is passed by.
+        const NEARBY: &str = "https://127.0.0.1:9";
+        const NOBODY: &str = "http://127.0.0.1:9";
+        let test = "voice_sms::tests::behind_a_proxy::whatever_is_asked_of_twilio_takes_http_proxy";
+        for (base_url, settings, asked) in [
+            (
+                TWILIO,
+                &[("HTTP_PROXY", THE_PROXY)][..],
+                Some("CONNECT api.twilio.com:443"),
+            ),
+            (
+                TWILIO,
+                &[("HTTP_PROXY", NOBODY), ("HTTPS_PROXY", THE_PROXY)],
+                Some("CONNECT api.twilio.com:443"),
+            ),
+            (
+                TWILIO,
+                &[("HTTP_PROXY", NOBODY), ("ALL_PROXY", THE_PROXY)],
+                Some("CONNECT api.twilio.com:443"),
+            ),
+            // The proxy runs on this machine, so it is asked for what is here too.
+            (
+                NEARBY,
+                &[("HTTP_PROXY", THE_PROXY)],
+                Some("CONNECT 127.0.0.1:9"),
+            ),
+            (
+                NEARBY,
+                &[("HTTP_PROXY", THE_PROXY), ("NO_PROXY", "127.0.0.1")],
+                None,
+            ),
+            // Twilio's own client never read the small spelling.
+            (NEARBY, &[("http_proxy", THE_PROXY)], None),
+        ] {
+            let settings = [&[(CHILD_BASE_URL, base_url)], settings].concat();
+            let (heard, _) = run_behind_a_proxy_set_as(test, &settings).await?;
+            let expected: Vec<&str> = asked.into_iter().flat_map(|asked| [asked; 4]).collect();
+            assert_eq!(heard, expected, "{settings:?}");
+        }
+        Ok(())
+    }
+}

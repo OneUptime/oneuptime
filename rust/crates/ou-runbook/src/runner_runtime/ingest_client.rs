@@ -6,7 +6,10 @@ use crate::governance::{RunbookStepType, RunnerJobOrigin, RunnerJobResult};
 use crate::server_api::RunnerCapabilitySet;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use ou_http_kit::{node_tls_config_with, parse_retry_after, CertificateCheck, TrustRoots};
+use ou_http_kit::{
+    node_tls_config_with, parse_retry_after, through_the_outbound_proxy, CertificateCheck,
+    TrustRoots,
+};
 use ou_runtime::fleet_logs::CHECK_IN_LINES_FIELD;
 use ou_runtime::log_level::RaisedLogLevel;
 use ou_runtime::own_telemetry::{
@@ -330,11 +333,12 @@ impl RunnerOtlpExporter {
         let endpoint = config.otlp_endpoint.clone()?;
         let export_timeout = Duration::from_millis(config.otlp_metric_export_timeout_ms);
         let tls = node_tls_config_with(CertificateCheck::Required, roots).ok();
-        let http = tls
+        let builder = tls
             .into_iter()
             .fold(reqwest::Client::builder(), |builder, tls| {
                 builder.use_preconfigured_tls(tls)
-            })
+            });
+        let http = through_the_outbound_proxy(builder)
             .timeout(export_timeout)
             .build()
             .ok()?;
@@ -766,11 +770,12 @@ pub(super) fn build_runner_http_client(
     });
     // reqwest's own TLS if the Runner's could not be set up.
     let tls = roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
-    let http = tls
+    let builder = tls
         .into_iter()
         .fold(reqwest::Client::builder(), |builder, tls| {
             builder.use_preconfigured_tls(tls)
-        })
+        });
+    let http = through_the_outbound_proxy(builder)
         .redirect(redirect_policy)
         .timeout(Duration::from_secs(30))
         .build()

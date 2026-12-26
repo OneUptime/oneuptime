@@ -41,7 +41,9 @@ pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
 pub use outbound_target::OutboundTarget;
-pub use proxy::{ProxyConfig, ProxySettingError};
+pub use proxy::{
+    through_the_outbound_proxy, through_twilios_proxy, ProxyConfig, ProxySettingError,
+};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
     classify_ip, classify_ip_with_k8s_host, classify_ipv4, classify_ipv6, is_forbidden_hostname,
@@ -51,9 +53,9 @@ pub use ssrf::{
 pub use step_failure::{not_sent, StepCaVariable, StepCertificateCheck, StepFailure, StepRequest};
 pub use tls::{
     node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
-    node_tls_config_with_options, trusting_only, trusting_process_roots, CertificateCheck,
-    CertificateProblem, NameMismatch, PresentedCertificate, PresentedCertificates, TlsOptions,
-    TrustRoots,
+    node_tls_config_with_options, trusting_only, trusting_process_roots, with_process_roots,
+    CertificateCheck, CertificateProblem, NameMismatch, PresentedCertificate,
+    PresentedCertificates, TlsOptions, TrustRoots,
 };
 pub use uri::encode_uri_component;
 pub use user_agent::outbound_user_agent;

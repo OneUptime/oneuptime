@@ -6,7 +6,7 @@ use crate::voice_sms::provider_tries::{tried, NoAnswer};
 use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
-use ou_http_kit::{trusting_only, trusting_process_roots};
+use ou_http_kit::{through_twilios_proxy, trusting_only, trusting_process_roots};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
@@ -232,8 +232,9 @@ fn invalid_twilio_json(error: serde_json::Error) -> TelephonyError {
     TelephonyError::Transport(format!("Twilio answered with invalid JSON: {error}"))
 }
 
-/// The client Twilio's requests go out on, as Node's TwilioHttpClient makes it.
-/// Given `ca_bundle`, the file `TWILIO_CA_BUNDLE` names, a connection to Twilio,
+/// The client Twilio's requests go out on, as Node's TwilioHttpClient makes it:
+/// through the outbound proxy, and through `HTTP_PROXY`'s too when that is the
+/// only one set ([`through_twilios_proxy`]). Given `ca_bundle`, the file `TWILIO_CA_BUNDLE` names, a connection to Twilio,
 /// direct or inside a proxy's tunnel, trusts that file's certificates alone, in
 /// place of this process's roots; without it, this process's roots. When the
 /// file cannot be read, Node's words for why: every send fails with them, as
@@ -243,7 +244,7 @@ pub(super) fn twilio_http_client(ca_bundle: Option<&OsStr>) -> Result<Client, St
         Some(path) => trusting_only(Client::builder(), &ca_bundle_contents(path)?),
         None => trusting_process_roots(Client::builder()),
     };
-    builder
+    through_twilios_proxy(builder)
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
