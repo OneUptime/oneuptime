@@ -30,8 +30,10 @@ pub const CONTEXT_WINDOW_OVERFLOW_ERROR: &str =
 pub const RECOMMENDED_OLLAMA_NUM_CTX: i64 = 65_536;
 /// Official Anthropic API hostname checked before attaching non-Messages key hints.
 pub(super) const ANTHROPIC_OFFICIAL_HOST: &str = "api.anthropic.com";
-/// Maximum accepted length of a model identifier returned by `GET /models`.
-pub(super) const MAX_SERVED_MODEL_NAME_LENGTH: usize = 200;
+/// The longest model name taken from a server's `GET /models`, in characters
+/// (`LLMService.MAX_SERVED_MODEL_NAME_LENGTH`): vLLM and llama.cpp name a model that they loaded
+/// from disk by its path.
+pub(super) const MAX_SERVED_MODEL_NAME_LENGTH: usize = 512;
 /// How long the model an OpenAI-compatible server listed first stands in for a blank Model Name
 /// before the server is asked again (`SERVED_MODEL_CACHE_TTL_IN_MS`): a server restarted with
 /// another model is followed within minutes, and at once when a request to the old one fails.

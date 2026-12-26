@@ -22,7 +22,7 @@ use ou_runbook::code_agent_tools::{
     read_repository_instructions, read_tool_output, render_plan, repository_files,
     repository_instructions, requested_command_timeout_seconds, search_files, shorten_tool_output,
     CodeAgentRunLimits, PlanStep, PlanStepStatus, RepositoryInstructionsFile, RunStopReason,
-    SystemPromptOptions,
+    SavedOutputs, SystemPromptOptions,
 };
 use ou_runbook::code_fix_git::{
     add_paths, checkout_new_branch, clone_repository, commit_changes, git_changed_files,
@@ -65,7 +65,7 @@ use ou_runbook::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -274,8 +274,8 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         .join("\n");
     let shortened = shorten_tool_output("out-1", &long_output).ok_or("expected shortened")?;
     assert!(shortened.contains("read_tool_output"));
-    let mut outputs = HashMap::new();
-    outputs.insert("out-1".to_string(), long_output);
+    let mut outputs = SavedOutputs::default();
+    outputs.keep("run_command make".to_string(), long_output);
     assert!(read_tool_output(&outputs, &json!({ "output_id": "missing" })).is_err());
     assert!(read_tool_output(
         &outputs,

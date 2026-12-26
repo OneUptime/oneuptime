@@ -530,6 +530,23 @@ fn azure_anthropic_and_empty_model_name_hints_match_node() {
     );
 }
 
+/// #19364: vLLM and llama.cpp name a model that they loaded from disk by its path; one of more
+/// than 200 characters counted as none.
+#[test]
+fn a_served_model_is_taken_by_a_long_path_and_by_the_first_name_that_can_be_one() {
+    let path = |length: usize| format!("/{}", "é".repeat(length - 1));
+    for length in [201, 512] {
+        let listed = json!({ "data": [{ "id": path(length) }] });
+        assert_eq!(get_first_listed_model(&listed), Some(path(length)));
+    }
+    assert_eq!(get_first_listed_model(&json!([path(513)])), None);
+    let entry = json!({ "id": " ", "name": path(513), "model": "qwen3:8b" });
+    assert_eq!(
+        get_first_listed_model(&json!({ "models": [entry] })).as_deref(),
+        Some("qwen3:8b")
+    );
+}
+
 #[tokio::test]
 async fn live_http_client_emits_node_wordings_for_overflow_azure_oversized_and_models_list(
 ) -> TestResult {

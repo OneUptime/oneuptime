@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
+use ou_runbook::code_agent_tools::{read_tool_output, SavedOutputs};
 use ou_runbook::{
     code_agent_tool_definitions, run_command_tool_definition, workspace_tool_definitions,
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
@@ -893,6 +894,120 @@ async fn a_long_file_and_a_long_output_are_read_on_window_by_window() -> TestRes
             &wide[..30_000]
         )
     );
+    Ok(())
+}
+
+/// #19364: a search that had passed over a large file said "No matches.", also of a file that
+/// was named.
+#[tokio::test]
+async fn a_search_names_the_large_files_it_passed_over_and_searches_one_that_is_named() -> TestResult
+{
+    let dir = repository()?;
+    // 6 MB in lines of 1 KB.
+    let filler = format!("{}\n", "x".repeat(1_023)).repeat(6 * 1024);
+    fs::write(dir.path().join("data.txt"), format!("{filler}needle\n"))?;
+    // No text: it has nothing that a search could show.
+    let picture = [vec![0u8; 16], filler.clone().into_bytes()].concat();
+    fs::write(dir.path().join("picture.bin"), picture)?;
+    let mut rt = runtime(dir.path()).await?;
+
+    let passed_over =
+        "[Not searched, being larger than 4 MB: data.txt (6 MB). Name one as path to search it.]";
+    let nothing = json!({ "pattern": "needle" });
+    let (searched, err) = call(&mut rt, "search_files", nothing).await;
+    assert!(!err);
+    assert_eq!(searched, format!("No matches.\n{passed_over}"));
+    let something = json!({ "pattern": "TAX" });
+    let (searched, _) = call(&mut rt, "search_files", something).await;
+    assert_eq!(
+        searched,
+        format!("src/app.ts:2:const TAX = 2;\n{passed_over}")
+    );
+    // Where it was not looked for, nothing is said of it.
+    let elsewhere = json!({ "pattern": "needle", "path": "src" });
+    let (searched, _) = call(&mut rt, "search_files", elsewhere).await;
+    assert_eq!(searched, "No matches.");
+
+    let named = json!({ "pattern": "needle", "path": "data.txt" });
+    let (searched, _) = call(&mut rt, "search_files", named).await;
+    assert_eq!(searched, "data.txt:6145:needle");
+    Ok(())
+}
+
+/// #19364: such a file was taken into memory whole, and a pipe read until somebody wrote to it.
+#[tokio::test]
+async fn a_file_too_large_to_be_read_whole_and_a_pipe_are_refused_unread() -> TestResult {
+    let dir = repository()?;
+    // It has a size, and takes no room on the disk.
+    fs::File::create(dir.path().join("dump.sql"))?.set_len(45 * 1024 * 1024 + 1024 * 512)?;
+    let made = Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()?;
+    assert!(made.success());
+    let mut rt = runtime(dir.path()).await?;
+
+    let edit = json!({ "path": "dump.sql", "old_text": "a", "new_text": "b" });
+    let write = json!({ "path": "dump.sql", "content": "b" });
+    let search = json!({ "path": "dump.sql", "pattern": "a" });
+    for (tool, args) in [
+        ("read_file", json!({ "path": "dump.sql" })),
+        ("edit_file", edit),
+        ("write_file", write),
+        ("search_files", search),
+    ] {
+        let (said, err) = call(&mut rt, tool, args).await;
+        assert!(err, "{tool}: {said}");
+        assert!(
+            said.contains("dump.sql is 45.5 MB, too large to read here (32 MB at most)."),
+            "{tool}: {said}"
+        );
+        assert_eq!(rt.narration(), format!("{tool} dump.sql failed: too large"));
+    }
+    for (tool, args) in [
+        ("read_file", json!({ "path": "pipe" })),
+        ("write_file", json!({ "path": "pipe", "content": "b" })),
+    ] {
+        let (said, err) = call(&mut rt, tool, args).await;
+        assert!(
+            err && said.contains("pipe is not a regular file."),
+            "{said}"
+        );
+    }
+    // A folder and a file that is not there are said as before.
+    for path in ["src", "gone.txt"] {
+        let (said, err) = call(&mut rt, "read_file", json!({ "path": path })).await;
+        assert!(err && !said.contains("regular file"), "{said}");
+    }
+    Ok(())
+}
+
+/// #19364: all of a task's long outputs were kept until its end.
+#[test]
+fn the_oldest_long_outputs_are_let_go_and_asking_for_one_says_so() -> TestResult {
+    let mut outputs = SavedOutputs::default();
+    let read = |outputs: &SavedOutputs, id: &str| {
+        read_tool_output(outputs, &json!({ "output_id": id, "end_line": 1 }))
+    };
+    for number in 1..=3 {
+        assert_eq!(outputs.next_id(), format!("out-{number}"));
+        let text = format!("output {number}\n{}", "x".repeat(15_000_000));
+        outputs.keep(format!("run_command make {number}"), text);
+    }
+    let gone = read(&outputs, "out-1").err().ok_or("out-1 was let go")?;
+    assert!(gone.to_string().contains("run its tool again"), "{gone}");
+    assert_eq!(outputs.label("out-1"), None);
+    for number in 2..=3 {
+        let id = format!("out-{number}");
+        assert!(read(&outputs, &id)?
+            .text
+            .contains(&format!("output {number}\n")));
+        let label = format!("run_command make {number}");
+        assert_eq!(outputs.label(&id), Some(label.as_str()));
+    }
+    // The newest is kept however long it is, and no id is given twice.
+    outputs.keep("run_command make 4".to_string(), "y".repeat(41_000_000));
+    assert!(read(&outputs, "out-3").is_err() && read(&outputs, "out-4").is_ok());
+    assert_eq!(outputs.next_id(), "out-5");
     Ok(())
 }
 
