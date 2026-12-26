@@ -10,16 +10,16 @@
 //! registered as it started ([`register_auto_recharge_handler`]).
 //!
 //! `ChannelDispatcher` (`ou-workers`) holds every message the server sends itself to
-//! [`check_project_channel_gate_with_notice`] and pays with
-//! [`deduct_project_messaging_balance`]. [`ProjectSendChecks`] makes the same checks, and the
-//! same charge, for the senders outside it: the Notification service's internal send routes
-//! and a workflow's texts and calls.
+//! [`check_project_channel_gate_with_notice`] and pays with [`pay_for_message`], in the write
+//! that says in the message's log what became of it. [`ProjectSendChecks`] makes the same
+//! checks, and the same charge, for the senders outside it: the Notification service's internal
+//! send routes and a workflow's texts and calls.
 
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
-use sqlx::{PgPool, Row};
+use sqlx::{PgExecutor, PgPool, Row};
 use uuid::Uuid;
 
 pub use self::owners_notice::channels_switched;
@@ -447,17 +447,17 @@ pub async fn detects_voicemail(pool: &PgPool, project_id: Uuid) -> Result<bool, 
     Ok(is_on.flatten().unwrap_or(true))
 }
 
-/// Atomically deducts `cost_cents` from `"Project"."smsOrCallCurrentBalanceInUSDCents"`
-/// after a provider accepted a billed message. Never fails the send on DB error.
-pub async fn deduct_project_messaging_balance(
-    pool: &PgPool,
+/// Takes what a message cost off the balance of its project, once its provider took it. Answers
+/// the balance that this leaves, or `None` when there was nothing to pay.
+pub async fn pay_for_message(
+    database: impl PgExecutor<'_>,
     project_id: Uuid,
     cost_cents: i32,
-) -> Option<i32> {
+) -> Result<Option<i32>, sqlx::Error> {
     if cost_cents <= 0 {
-        return None;
+        return Ok(None);
     }
-    let res: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
+    sqlx::query_scalar(
         r#"UPDATE "Project"
            SET "smsOrCallCurrentBalanceInUSDCents" = "smsOrCallCurrentBalanceInUSDCents" - $2,
                "updatedAt" = NOW()
@@ -466,9 +466,18 @@ pub async fn deduct_project_messaging_balance(
     )
     .bind(project_id)
     .bind(cost_cents)
-    .fetch_optional(pool)
-    .await;
-    match res {
+    .fetch_optional(database)
+    .await
+}
+
+/// [`pay_for_message`], which never fails the message: a balance that could not be written is
+/// logged.
+pub async fn deduct_project_messaging_balance(
+    pool: &PgPool,
+    project_id: Uuid,
+    cost_cents: i32,
+) -> Option<i32> {
+    match pay_for_message(pool, project_id, cost_cents).await {
         Ok(balance) => balance,
         Err(err) => {
             tracing::warn!(
