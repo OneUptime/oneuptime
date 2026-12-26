@@ -1,5 +1,6 @@
 //! The columns Node reads through a type of its own (`DatabaseProperty`): an email address, a phone
-//! number, a link, a domain, a version, a color and a person's name.
+//! number, a link, a domain, a version, a color and a person's name. And whole numbers, which
+//! JavaScript reads as such however they are written.
 //!
 //! A write sends such a value as text or as `{"_type": "Email", "value": "..."}`. The typed form is
 //! read before anything looks at the write ([`read_typed_values`]), as the request that holds it
@@ -14,7 +15,7 @@ use crate::typed_values::{domain, email, phone, refused_value, url_from_string, 
 use ou_config::js;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use ou_wire::ObjectType;
+use ou_wire::{read_whole_numbers, ObjectType};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -170,15 +171,19 @@ fn text_of(value: &Value) -> String {
 /// Reads the values a write sends typed (Node's `JSONFunctions.deserialize`): each becomes what its
 /// column stores, or is refused. An address that is none, of a person or of a page, and a domain
 /// without a name stay as they were sent, for a hook that has its own words for one and for
-/// [`store_typed_values`].
+/// [`store_typed_values`]. A whole number written as a decimal one, `10.0`, becomes one.
 pub(crate) fn read_typed_values(
     table: &PgTableDescriptor,
     data: &mut Map<String, Value>,
 ) -> Result<(), DbError> {
     for (name, value) in data.iter_mut() {
-        let Some(kind) =
-            find_column(table, name).and_then(|column| kind_of(table.table_name, column))
-        else {
+        let Some(column) = find_column(table, name) else {
+            continue;
+        };
+        if matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint") {
+            read_whole_numbers(value);
+        }
+        let Some(kind) = kind_of(table.table_name, column) else {
             continue;
         };
         if kind == Kind::Text {
