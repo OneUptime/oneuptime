@@ -115,9 +115,8 @@ fn forbidden_word(query: &str) -> Option<&str> {
         .or_else(|| words().find(|word| is_one_of(&REMOTE_ACCESS_WORDS, word)))
         .or_else(|| {
             words().find(|word| {
-                word.len() > 3
-                    && (word[..3].eq_ignore_ascii_case("xp_")
-                        || word[..3].eq_ignore_ascii_case("sp_"))
+                let start = word.get(..3).filter(|start| start.len() < word.len());
+                start.is_some_and(|start| is_one_of(&["xp_", "sp_"], start))
             })
         })
 }

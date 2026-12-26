@@ -40,6 +40,7 @@ use chrono::{DateTime, Utc};
 use ou_config::js_json::{JsObject, JsValue};
 use ou_config::{each_once, TextRoom};
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
+use ou_runtime::faults::{caught, Panicked, ENDED_ON_OWN_FAULT};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -187,10 +188,12 @@ impl WorkflowEngine {
         )
         .await?;
 
-        let ran = match state.prepare().await {
-            Ok(run) => state.run_steps(&run).await,
-            Err(err) => Err(err),
-        };
+        let ran = caught(async {
+            let run = state.prepare().await?;
+            state.run_steps(&run).await
+        })
+        .await
+        .unwrap_or_else(|panicked| Err(own_fault(&state.log_id, &panicked)));
         if let Err(err) = ran {
             state.fail(&err);
         }
@@ -693,7 +696,9 @@ impl<'a> WorkflowRunState<'a> {
         })?;
 
         let mut entry = self.entry_of(step);
-        let ran = self.run_step(step, run, &mut entry).await;
+        let ran = caught(self.run_step(step, run, &mut entry))
+            .await
+            .unwrap_or_else(|panicked| Err(own_fault(&self.log_id, &panicked)));
         let left_by = entry.executed_port_title.clone();
         self.record(entry, ran.as_ref().err());
         let (outcome, returned) = ran?;
@@ -1161,6 +1166,15 @@ impl<'a> WorkflowRunState<'a> {
         self.engine.store.save_log(self.log_record.clone()).await?;
         Ok(self.log_record)
     }
+}
+
+/// What ends the run `log_id` when OneUptime's own code fails in it, or in a step of it.
+fn own_fault(log_id: &str, panicked: &Panicked) -> WorkflowError {
+    tracing::error!(
+        "The workflow run {log_id} failed: {}",
+        panicked.with_place()
+    );
+    WorkflowError::Internal(ENDED_ON_OWN_FAULT.to_string())
 }
 
 fn names(ids: &[String]) -> Vec<&str> {

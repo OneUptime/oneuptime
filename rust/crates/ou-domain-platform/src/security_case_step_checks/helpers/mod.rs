@@ -259,7 +259,7 @@ pub fn get_event_request_path(event: &Value) -> String {
 
 /// How requests are held against `route` (`getRouteMatch`).
 pub fn get_route_match(route: &str) -> RouteMatch {
-    let lowered = route.to_lowercase();
+    let lowered = route.to_ascii_lowercase();
     let mut attack_at: Option<usize> = None;
     for marker in PATH_ATTACK_MARKERS {
         if let Some(idx) = lowered.find(marker) {

@@ -225,6 +225,37 @@ fn computes_scope_relations_and_descriptions() {
     );
 }
 
+/// A resource group may be named in any script, and `İ` takes more bytes in lower case.
+#[test]
+fn a_store_and_what_a_role_reaches_in_it_are_named_as_azure_wrote_them() {
+    let group = "/subscriptions/sub-1/resourceGroups/İHRACAT-İŞLERİ/providers";
+    let server = format!("{group}/Microsoft.Sql/servers/Srv-1");
+    let rows = [
+        json!({
+            "id": server,
+            "type": SQL_SERVER_TYPE,
+            "name": "Srv-1",
+            "serverPublicNetworkAccess": "Disabled"
+        }),
+        json!({
+            "id": format!("{server}/databases/Satış"),
+            "type": SQL_DATABASE_TYPE,
+            "name": "Satış"
+        }),
+    ];
+    let drafts = build_drafts(&rows, "2026-12-20T00:00:00.000Z");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].read.name, "Srv-1/Satış");
+    assert!(drafts[0].server.is_some());
+
+    let account = format!("{group}/Microsoft.DocumentDB/databaseAccounts/Cosmos01");
+    let key = account.to_lowercase();
+    let scope = format!("{account}/dbs/Satış");
+    assert_eq!(below(&scope, &key), Some("dbs/Satış"));
+    assert_eq!(below(&account, &key), None);
+    assert_eq!(below(&format!("{account}2/dbs/Satış"), &key), None);
+}
+
 #[test]
 fn covers_all_azure_roles_parsers_postures_and_draft_builders() {
     // Every built-in Azure & Cosmos data role

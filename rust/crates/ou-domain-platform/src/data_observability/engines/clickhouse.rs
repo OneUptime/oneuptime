@@ -586,10 +586,10 @@ pub fn read_clickhouse_kind(engine: &str, name: &str) -> Option<&'static str> {
 
 fn unquote_clickhouse_name(part: &str) -> String {
     let trimmed = part.trim();
-    if (trimmed.starts_with('`') && trimmed.ends_with('`'))
-        || (trimmed.starts_with('"') && trimmed.ends_with('"'))
-    {
-        let inner = &trimmed[1..trimmed.len() - 1];
+    let quoted = ['`', '"']
+        .into_iter()
+        .find_map(|quote| trimmed.strip_prefix(quote)?.strip_suffix(quote));
+    if let Some(inner) = quoted {
         let mut out = String::with_capacity(inner.len());
         let mut chars = inner.chars();
         while let Some(c) = chars.next() {
@@ -1499,6 +1499,13 @@ mod tests {
             Some(("analytics".to_string(), "orders".to_string()))
         );
         assert_eq!(read_clickhouse_name("", ""), None);
+        // A quote that nothing closes is no quoted name.
+        for value in ["`", "\""] {
+            assert_eq!(
+                read_clickhouse_name(value, "analytics"),
+                Some(("analytics".into(), value.into()))
+            );
+        }
         assert_eq!(
             read_materialized_view_target(
                 "CREATE MATERIALIZED VIEW analytics.mv ON CLUSTER prod TO `analytics`.`rollup` AS SELECT 1",

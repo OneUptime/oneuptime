@@ -478,6 +478,10 @@ fn proxy_addresses_and_route_scope_match_node_rules() -> Result<(), &'static str
     assert_eq!(prefix.kind, RouteMatchKind::Prefix);
     assert!(is_path_on_route("/admin/panel/users", &prefix));
     assert!(!is_path_on_route("/public/panel", &prefix));
+    // A path keeps its place whatever its letters take in lower case.
+    let prefix = get_route_match("/İÇİNDEKİLER/../etc");
+    assert_eq!(prefix.kind, RouteMatchKind::Prefix);
+    assert!(is_path_on_route("/İÇİNDEKİLER/1", &prefix));
 
     let svc_id = Uuid::new_v4().to_string();
     let matches = SecurityCaseMatchesJson {

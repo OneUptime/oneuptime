@@ -821,6 +821,13 @@ fn aws_policy_wildcards_merging_and_account_change_edge_cases() -> Result<(), &'
         read_entra_key_identifier("KeyIdentifier=zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"),
         ""
     );
+    // A key without an identifier, whose name is in any script.
+    assert_eq!(
+        read_entra_key_identifier(
+            "[KeyIdentifier=,KeyType=Password,DisplayName=Geschäftsschlüssel]"
+        ),
+        ""
+    );
     assert_eq!(read_aws_policy_name("plain-policy"), "plain-policy");
     assert_eq!(
         read_aws_policy_name("arn:aws:iam::aws:policy/"),

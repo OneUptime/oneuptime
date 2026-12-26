@@ -235,10 +235,9 @@ pub fn is_any_oneuptime_cloud_armor_rule(description: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix("OneUptime blocklist ") else {
         return false;
     };
-    if rest.len() < 8 {
+    let Some(suffix) = rest.get(..8) else {
         return false;
-    }
-    let suffix = &rest[..8];
+    };
     is_hex8(suffix)
         && (read_cloud_armor_rule_index(trimmed, suffix).is_some()
             || is_cloud_armor_group_rule(trimmed, suffix))

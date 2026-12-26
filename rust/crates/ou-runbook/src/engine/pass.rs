@@ -5,6 +5,7 @@
 //! server stopped is taken up after the steps that are done.
 
 use super::*;
+use ou_runtime::faults::{caught, ENDED_ON_OWN_FAULT};
 use ou_runtime::job_places::WaitsOutside as _;
 
 /// How long an HTTP step is waited for past its own time limit, at which its request gives up.
@@ -185,7 +186,16 @@ impl Pass<'_> {
         }
 
         self.mark_running(index).await?;
-        let outcome = self.carry_out_step(index).await?;
+        // An error in OneUptime's own code fails the step, and the run goes on where it may.
+        let outcome = match caught(self.carry_out_step(index)).await {
+            Ok(outcome) => outcome?,
+            Err(panicked) => {
+                let (number, run) = (index + 1, self.run.id);
+                let what = panicked.with_place();
+                tracing::error!("Step {number} of the runbook run {run} failed: {what}");
+                StepOutcome::Done(failed_step_result(ENDED_ON_OWN_FAULT.to_string()))
+            }
+        };
         // The run may have ended while its step was carried out. What came of the step is then
         // not written, a job just sent for it is called back, and nothing more runs.
         if self.engine.has_run_ended(self.run.id).await? {

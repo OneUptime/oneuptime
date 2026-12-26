@@ -548,12 +548,11 @@ enum ByteRangeParse {
 }
 
 fn parse_single_byte_range(raw: &str, total: usize) -> ByteRangeParse {
-    let trimmed = raw.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+    let Some((unit, spec)) = raw.trim().split_at_checked("bytes=".len()) else {
         return ByteRangeParse::Ignore;
-    }
-    let spec = trimmed[6..].trim();
-    if spec.is_empty() || spec.contains(',') {
+    };
+    let spec = spec.trim();
+    if !unit.eq_ignore_ascii_case("bytes=") || spec.is_empty() || spec.contains(',') {
         return ByteRangeParse::Ignore;
     }
     let Some((start_str, end_str)) = spec.split_once('-') else {
