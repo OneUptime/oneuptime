@@ -26,10 +26,7 @@ use crate::escalation::{
     TriggeredRecordKind,
 };
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
-use crate::paging_feed::run_text::{
-    get_on_call_policy_run_started_early_reason, run_ended_while_waiting_message,
-    run_record_handled_message, run_record_resolved_message,
-};
+use crate::paging_feed::run_text::get_on_call_policy_run_started_early_reason;
 use crate::paging_feed::runs::{tell_run, tell_runs_created, tell_why_ai_does_not_hold};
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
@@ -42,7 +39,7 @@ use crate::policy_runs::ai_holds::{
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
-use crate::policy_runs::page_endings::{page_ended_message, ENDS_ONLY_BY_ANSWER_SQL};
+use crate::policy_runs::page_endings::ENDS_ONLY_BY_ANSWER_SQL;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::rule_entries::{tell_policies_paged, RuleOccasion, RulesThatRan};
@@ -65,6 +62,7 @@ use uuid::Uuid;
 
 mod changes;
 pub(crate) mod created_handled;
+mod ended;
 mod follow_up;
 mod incident_changes;
 mod owner_changes;
@@ -77,6 +75,8 @@ mod tests;
 
 use changes::one_run_of_rules_at_a_time;
 pub(crate) use changes::{queue_pages_of_new_texts, Changed, RecordChange};
+pub(crate) use ended::{end_paging_of_many, tell_runs_ended_before, MovedInto};
+use ended::{tell_runs_ended, Reached};
 pub use follow_up::FollowUpPaging;
 pub(crate) use owner_changes::{is_being_created, is_noted_in_create, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
@@ -993,12 +993,22 @@ pub async fn on_record_state_changed(
     if !is_resolved && !is_acknowledged {
         return clocks.map(|()| false);
     }
-    let runs = end_runs(pool, spec, &change, is_resolved).await;
-    if let Ok(ended) = &runs {
-        tell_runs_ended(feed, ended).await;
-    }
-    let pages = end_pages(pool, spec, &change, is_resolved, now).await;
-    clocks.and(runs.map(drop)).and(pages)?;
+    let record_ids = [record_id];
+    let reached = Reached {
+        spec,
+        project_id,
+        record_ids: &record_ids,
+        is_resolved,
+    };
+    let runs = reached.end_runs(pool).await;
+    let runs = runs.map_err(pg_err("record_on_call"));
+    let pages = reached.end_pages(pool, change.changed_by_user_id, now);
+    let pages = pages.await.map_err(pg_err("record_on_call"));
+    let told = match &runs {
+        Ok(ended) => tell_runs_ended(feed, ended, false).await,
+        Err(_) => Ok(()),
+    };
+    clocks.and(runs.map(drop)).and(pages).and(told)?;
     Ok(!is_resolved)
 }
 
@@ -1166,100 +1176,6 @@ async fn unanswered_runs_of(
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))
-}
-
-/// Ends the runs about the record that its new state ends, and answers them, each with whether it
-/// only waited: resolved it ends all of them, acknowledged those that do not go on until they are
-/// answered (`ExecutePendingExecutions`). A run that waited never paged. One that OneUptime AI
-/// holds is ended by whatever reviews the holds.
-async fn end_runs(
-    pool: &PgPool,
-    spec: RecordOnCallSpec,
-    change: &RecordStateChange,
-    is_resolved: bool,
-) -> Result<Vec<(Uuid, bool)>, DomainError> {
-    let noun = spec.pending_kind.noun();
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog" AS run
-           SET "status" = 'Execution Completed',
-               "statusMessage" = CASE
-                   WHEN run."status" = 'Waiting' THEN $3
-                   WHEN {ENDS_ONLY_BY_ANSWER_SQL} THEN $4
-                   ELSE $5
-               END,
-               "updatedAt" = NOW()
-           WHERE run."projectId" = $1
-             AND run."{col}" = $2
-             AND run."status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')
-             AND ($6 OR NOT {ENDS_ONLY_BY_ANSWER_SQL})
-             AND COALESCE(run."userNotificationEventType", '') <> 'Test Page'
-             AND COALESCE(run."aiHoldOutcome", '') <> 'Holding'
-             AND run."deletedAt" IS NULL
-           RETURNING run."_id", run."statusMessage" = $3"#,
-        col = spec.triggered_by_col
-    )))
-    .bind(change.project_id)
-    .bind(change.record_id)
-    .bind(run_ended_while_waiting_message(noun))
-    .bind(run_record_resolved_message(noun))
-    .bind(run_record_handled_message(noun))
-    .bind(is_resolved)
-    .fetch_all(pool)
-    .await
-    .map_err(pg_err("record_on_call"))
-}
-
-/// Ends the open pages of the people those runs paged: nobody is notified any more. Only the
-/// pages of whoever acknowledged the record are answered by it, those too whose notifications
-/// have all gone out; the others say why they are over
-/// (`UserOnCallLog:ExecutePendingExecutions`).
-async fn end_pages(
-    pool: &PgPool,
-    spec: RecordOnCallSpec,
-    change: &RecordStateChange,
-    is_resolved: bool,
-    now: DateTime<Utc>,
-) -> Result<(), DomainError> {
-    let handled = if is_resolved {
-        "resolved"
-    } else {
-        "acknowledged"
-    };
-    let why = format!("{} is {handled}", spec.pending_kind.noun());
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "UserOnCallLog" AS page
-           SET "status" = 'Completed',
-               "statusMessage" = CASE WHEN page."status" = 'Completed'
-                   THEN page."statusMessage" ELSE $3 END,
-               "acknowledgedAt" = CASE WHEN page."userId" = $4
-                   THEN COALESCE(page."acknowledgedAt", $5) ELSE page."acknowledgedAt" END,
-               "acknowledgedByUserId" = CASE WHEN page."userId" = $4
-                   THEN COALESCE(page."acknowledgedByUserId", $4)
-                   ELSE page."acknowledgedByUserId" END,
-               "updatedAt" = NOW()
-           WHERE page."projectId" = $1
-             AND page."{col}" = $2
-             AND (page."status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
-                 OR (page."status" = 'Completed' AND page."acknowledgedAt" IS NULL
-                     AND page."userId" = $4))
-             AND page."deletedAt" IS NULL
-             AND ($6 OR NOT EXISTS (
-                 SELECT 1 FROM "OnCallDutyPolicyExecutionLog" AS run
-                 WHERE run."_id" = page."onCallDutyPolicyExecutionLogId"
-                   AND {ENDS_ONLY_BY_ANSWER_SQL}
-             ))"#,
-        col = spec.triggered_by_col
-    )))
-    .bind(change.project_id)
-    .bind(change.record_id)
-    .bind(page_ended_message(&why))
-    .bind(change.changed_by_user_id.filter(|_| !is_resolved))
-    .bind(now)
-    .bind(is_resolved)
-    .execute(pool)
-    .await
-    .map_err(pg_err("record_on_call"))?;
-    Ok(())
 }
 
 /// Re-evaluates `Waiting` on-call runs when a record's severity, title, description, labels, or
@@ -1432,23 +1348,6 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
     }
 
     Ok(started)
-}
-
-/// Each of the runs `ended`, and whether it only waited, tells its record's feed how it ended
-/// (`addRunStatusToFeed`), and the workflows that wait for it: but for one that only waited,
-/// which ends unheard (`endWaitingRun`).
-async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[(Uuid, bool)]) {
-    let paged: Vec<Uuid> = (ended.iter())
-        .filter(|(_, only_waited)| !only_waited)
-        .map(|(run_id, _)| *run_id)
-        .collect();
-    let written = ["status", "statusMessage"];
-    ou_db_pg::announce_update("OnCallDutyPolicyExecutionLog", &paged, &written).await;
-    if let Some(feed) = feed {
-        for (run_id, _) in ended {
-            tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
-        }
-    }
 }
 
 /// What a record's on-call rules did when they ran again, because it changed.

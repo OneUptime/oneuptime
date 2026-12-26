@@ -1,6 +1,7 @@
 //! Jobs that gather, over a real PostgreSQL (`OU_TEST_PG_URL`; skipped without it unless
 //! `OU_TEST_REQUIRE_SERVICES=1`): while one waits, what comes for another of its name is added to
-//! it, and once it runs it takes all of that, nothing left out and nothing twice (#18554).
+//! it, and once it runs it takes all of that, nothing left out and nothing twice (#18554). And jobs
+//! that are told more as time goes on, which go on with what they were told last (#18561).
 
 use ou_db_pg::job_with_record::{take_gathered, JobWithRecord};
 use ou_db_pg::testing::fresh_pool;
@@ -30,6 +31,20 @@ async fn send(pool: &PgPool, letters: &[&str], held_for: Duration, most: i32) ->
     let mut tx = pool.begin().await?;
     job.gather_on(&mut tx, &["data", "letters"], most).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Queues a job for the letters `letters` to `to`, or tells the one that is there of them.
+async fn tell(pool: &PgPool, letters: &[&str], to: &str) -> TestResult {
+    let job = JobWithRecord {
+        queue: QUEUE,
+        idempotency_key: "letters".to_string(),
+        payload: json!({ "jobName": "Letters", "data": { "to": to, "letters": letters } }),
+        held_for: Duration::ZERO,
+    };
+    let mut conn = pool.acquire().await?;
+    job.queue_or_tell_on(&mut conn, &["data", "letters"])
+        .await?;
     Ok(())
 }
 
@@ -169,5 +184,39 @@ async fn a_job_that_does_not_gather_runs_with_what_it_was_given() -> TestResult 
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let payload = json!({ "jobName": "Letters", "data": { "to": "ana", "letters": ["a"] } });
     assert_eq!(take_gathered(&pool, QUEUE, &payload).await?, Some(payload));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_job_goes_on_with_what_it_was_told_last() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+
+    // The first is queued, and what it is told changes nothing else about it.
+    tell(&pool, &["a"], "ana").await?;
+    tell(&pool, &["a", "b"], "bob").await?;
+    let job = claim(&pool).await?;
+    let expected = json!({ "to": "ana", "letters": ["a", "b"] });
+    assert_eq!(job.payload["data"], expected);
+
+    // It is told while it runs, and has that when it is tried another time.
+    tell(&pool, &["b"], "bob").await?;
+    assert_eq!(jobs(&pool).await?, [(json!(["b"]), "running".to_string())]);
+    let failure = JobFailure::reason("The mail server does not answer.");
+    queue
+        .fail(job.id, WORKER, &failure, Duration::ZERO, Duration::ZERO)
+        .await?;
+    let again = claim(&pool).await?;
+    let expected = json!({ "to": "ana", "letters": ["b"] });
+    assert_eq!((again.id, &again.payload["data"]), (job.id, &expected));
+
+    // Once it is done, there is none to tell.
+    queue.ack(job.id, WORKER).await?;
+    tell(&pool, &["c"], "bob").await?;
+    let next = claim(&pool).await?;
+    let expected = json!({ "to": "bob", "letters": ["c"] });
+    assert_eq!(next.payload["data"], expected);
+    assert_ne!(next.id, job.id);
     Ok(())
 }
