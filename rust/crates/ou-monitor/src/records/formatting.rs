@@ -12,6 +12,22 @@ pub(super) struct RecordWords {
     pub(super) root_cause: String,
 }
 
+impl RecordWords {
+    /// These, with all that is known of why the record opens. One that stands for many series has
+    /// a reason of its own.
+    pub(super) fn explained(
+        self,
+        about: &About<'_>,
+        evidence: Option<&RecordEvidence<'_>>,
+    ) -> Self {
+        let whole = evidence.and_then(|evidence| evidence.root_cause.clone());
+        match (about, whole) {
+            (About::One(_), Some(root_cause)) => Self { root_cause, ..self },
+            _ => self,
+        }
+    }
+}
+
 /// What the `texts` of a template can place in a record: the check, and the series or the
 /// exceptions the record is about. The words that name the series come with it.
 fn placeable(

@@ -61,6 +61,7 @@ mod telemetry_query;
 mod workflow_email;
 
 pub use extra_monitors::*;
+pub(crate) use metric_queries::{rows_of_check, RowsOfCheck};
 pub use silent_servers::{
     register_server_monitor_executor, should_process_server_monitor,
     CheckServerOnlineStatusExecutor,

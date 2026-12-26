@@ -135,19 +135,45 @@ struct GroupedRead<'a> {
     judge_latest_reading: bool,
 }
 
-/// What the queries of one evaluation of a metric step are read with.
-struct MetricStepRead<'a> {
+/// Whose metrics a step reads, and in which window.
+#[derive(Clone, Copy)]
+struct StepWindow<'a> {
     project_id: Uuid,
     mtype: &'a str,
     cfg: Option<&'a Map<String, Value>>,
     start: DateTime<Utc>,
     now: DateTime<Utc>,
+    /// The keys every query is grouped by.
+    group_by: &'a [String],
+}
+
+/// The rows of `MetricItemV3` a query of a step reads.
+struct RowsOfQuery {
+    scope: ResolvedInfraScope,
+    /// The conditions besides the metric's name and the window.
+    narrowed_by: Vec<String>,
+    /// The pods whose rows do not count.
+    finished_pods: Option<FinishedPods>,
+    /// The attribute each key of the step has in these rows.
+    group_by: Vec<String>,
+}
+
+/// The rows behind what a check read, for its reasons to name their resources.
+pub(crate) struct RowsOfCheck {
+    /// What the monitor watches.
+    pub(crate) scope: ResolvedInfraScope,
+    pub(crate) conditions: Vec<String>,
+    /// The labels of its series, each with the attribute it is in these rows.
+    pub(crate) labels: Vec<(String, String)>,
+}
+
+/// What the queries of one evaluation of a metric step are read with.
+struct MetricStepRead<'a> {
+    window: StepWindow<'a>,
     /// The width of the time buckets, or `None` for one over the whole window.
     bucket_secs: Option<i64>,
     /// How long one data point stands for.
     data_point_ms: i64,
-    /// The keys every query is grouped by.
-    group_by: &'a [String],
     catalog: &'a MetricCatalog,
     baselines_asked: &'a BaselinesAsked,
     judges_freshness: bool,
@@ -597,14 +623,16 @@ impl TelemetryMonitorEvaluator {
         let catalog = load_metric_catalog(&self.pool, project_id, &names).await;
         let baselines_asked = BaselinesAsked::by_step(step, view_config);
         let step_read = MetricStepRead {
-            project_id,
-            mtype,
-            cfg,
-            start,
-            now,
+            window: StepWindow {
+                project_id,
+                mtype,
+                cfg,
+                start,
+                now,
+                group_by: &group_by,
+            },
             bucket_secs,
             data_point_ms: bucket_secs.unwrap_or(lookback).saturating_mul(1_000),
-            group_by: &group_by,
             catalog: &catalog,
             baselines_asked: &baselines_asked,
             judges_freshness: step_judges_freshness(step),
@@ -758,16 +786,20 @@ impl TelemetryMonitorEvaluator {
         spec: &MetricQuerySpec<'_>,
         baselines: &mut StepBaselines,
     ) -> Result<MetricQueryRead, EvaluationError> {
-        let metric_name = spec.metric_name.as_deref();
-        let scope = resolve_infra_scope(
-            &self.pool,
-            step.project_id,
-            step.mtype,
-            step.cfg,
-            metric_name,
-        )
-        .await;
-        let Some(name) = metric_name else {
+        let StepWindow {
+            project_id,
+            start,
+            now,
+            group_by: labels,
+            ..
+        } = step.window;
+        let RowsOfQuery {
+            scope,
+            narrowed_by,
+            finished_pods,
+            group_by,
+        } = rows_of_query(&self.pool, &step.window, spec).await?;
+        let Some(name) = spec.metric_name.as_deref() else {
             return Ok(MetricQueryRead {
                 scope,
                 points: Vec::new(),
@@ -776,34 +808,16 @@ impl TelemetryMonitorEvaluator {
             });
         };
 
-        // A network of Neutron's names itself by `id` and `name`, and its monitor by what other
-        // metrics name a network by.
-        let is_neutron_network = scope.is_openstack && name == "openstack_neutron_network";
-        let attribute_of = |label: &String| match label.as_str() {
-            "network_id" if is_neutron_network => "id".to_string(),
-            "network_name" if is_neutron_network => "name".to_string(),
-            other => other.to_string(),
-        };
-        let group_by: Vec<String> = step.group_by.iter().map(attribute_of).collect();
-
-        let mut narrowed_by = scope.sql_clauses.clone();
-        narrowed_by.extend(spec.own_clauses(&scope.applied_attributes)?);
-        let finished_pods = if step.mtype == monitor_type::KUBERNETES {
-            FinishedPods::not_counted_in(name, step.project_id, scope.primary_identifier.as_deref())
-        } else {
-            None
-        };
-
         let AggregatedMetricRead {
             mut points,
             where_clauses,
             complete_from_ms,
         } = self
             .query_metric_points_aggregated(&AggregatedMetricQuery {
-                project_id: step.project_id,
+                project_id,
                 metric_name: name,
-                start: step.start,
-                now: step.now,
+                start,
+                now,
                 bucket_secs: step.bucket_secs,
                 narrowed_by: &narrowed_by,
                 finished_pods: finished_pods.as_ref(),
@@ -811,7 +825,7 @@ impl TelemetryMonitorEvaluator {
                 // The one value of a whole window is made of all that was said in it.
                 reads_latest: step.judges_latest_reading && step.bucket_secs.is_some(),
                 group_by: &group_by,
-                labels: step.group_by,
+                labels,
             })
             .await?;
 
@@ -820,9 +834,9 @@ impl TelemetryMonitorEvaluator {
             self.read_query_arrivals(&ArrivalQuery {
                 where_clauses: &where_clauses,
                 group_by: &group_by,
-                labels: step.group_by,
+                labels,
                 points: &points,
-                window_end: step.now,
+                window_end: now,
                 data_point_ms: step.data_point_ms,
             })
             .await
@@ -839,7 +853,7 @@ impl TelemetryMonitorEvaluator {
         }
         let windows = step.baselines_asked.of_query(place);
         if !windows.is_empty() {
-            let is_grouped = !step.group_by.is_empty();
+            let is_grouped = !labels.is_empty();
             let hours = hours_of(&points, |point| {
                 if is_grouped {
                     compute_series_fingerprint(&labels_of(point))
@@ -853,18 +867,18 @@ impl TelemetryMonitorEvaluator {
             let judged = JudgedQuery {
                 place,
                 history: HistoryQuery {
-                    project_id: step.project_id,
+                    project_id,
                     metric_name: name,
                     entity_clauses: &entity_clauses,
                     scope_clauses: &scope_clauses,
                     finished_pods: finished_pods.as_ref(),
                     aggregation: spec.agg_type.as_deref(),
                     group_by: &group_by,
-                    labels: step.group_by,
+                    labels,
                     data_point_secs: step.data_point_ms / 1_000,
                     series: hours.values().flatten().collect::<HashSet<_>>().len(),
                     reads_only_own_rows: false,
-                    window: (step.now - step.start).to_std().unwrap_or_default(),
+                    window: (now - start).to_std().unwrap_or_default(),
                 },
                 hours,
                 native_unit,
@@ -902,13 +916,8 @@ impl TelemetryMonitorEvaluator {
             group_by,
             labels,
         } = *query;
-        let in_window = format!("time >= {} AND time < {}", ch_ts(start), ch_ts(now));
-        let of_pods = finished_pods.map(|pods| pods.left_out_of_window(&in_window));
-        let metric_in_window = [
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("name = {}", ch_quote(metric_name)),
-            in_window,
-        ];
+        let (metric_in_window, of_pods) =
+            rows_in_window((project_id, metric_name), (start, now), finished_pods);
         let clauses = [&metric_in_window, narrowed_by, of_pods.as_slice()].concat();
         let table = table_of_metric(project_id, metric_name);
         let rows_read = |has_value: &str| {
@@ -1012,6 +1021,103 @@ impl TelemetryMonitorEvaluator {
             .and_then(|r| json_u64(r.get(field)))
             .unwrap_or(0))
     }
+}
+
+/// The conditions on the rows of a metric in a window, and that on the pods that do not count.
+fn rows_in_window(
+    (project_id, metric_name): (Uuid, &str),
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    finished_pods: Option<&FinishedPods>,
+) -> ([String; 3], Option<String>) {
+    let in_window = format!("time >= {} AND time < {}", ch_ts(start), ch_ts(end));
+    let of_pods = finished_pods.map(|pods| pods.left_out_of_window(&in_window));
+    let metric_in_window = [
+        format!("projectId = {}", ch_quote(&project_id.to_string())),
+        format!("name = {}", ch_quote(metric_name)),
+        in_window,
+    ];
+    (metric_in_window, of_pods)
+}
+
+/// The rows a query reads: those of what the monitor watches that the query's own filters keep.
+async fn rows_of_query(
+    pool: &PgPool,
+    step: &StepWindow<'_>,
+    spec: &MetricQuerySpec<'_>,
+) -> Result<RowsOfQuery, NotJudged> {
+    let metric_name = spec.metric_name.as_deref();
+    let scope = resolve_infra_scope(pool, step.project_id, step.mtype, step.cfg, metric_name).await;
+    let Some(name) = metric_name else {
+        return Ok(RowsOfQuery {
+            scope,
+            narrowed_by: Vec::new(),
+            finished_pods: None,
+            group_by: Vec::new(),
+        });
+    };
+
+    // A network of Neutron's names itself by `id` and `name`, and its monitor by what other
+    // metrics name a network by.
+    let is_neutron_network = scope.is_openstack && name == "openstack_neutron_network";
+    let attribute_of = |label: &String| match label.as_str() {
+        "network_id" if is_neutron_network => "id".to_string(),
+        "network_name" if is_neutron_network => "name".to_string(),
+        other => other.to_string(),
+    };
+    let group_by: Vec<String> = step.group_by.iter().map(attribute_of).collect();
+
+    let mut narrowed_by = scope.sql_clauses.clone();
+    narrowed_by.extend(spec.own_clauses(&scope.applied_attributes)?);
+    let finished_pods = if step.mtype == monitor_type::KUBERNETES {
+        let cluster = scope.primary_identifier.as_deref();
+        FinishedPods::not_counted_in(name, step.project_id, cluster)
+    } else {
+        None
+    };
+    Ok(RowsOfQuery {
+        scope,
+        narrowed_by,
+        finished_pods,
+        group_by,
+    })
+}
+
+/// The rows that the query of a step at `place` read in a window. The conditions are worked out
+/// from the monitor again: what a check says may come from outside.
+pub(crate) async fn rows_of_check(
+    pool: &PgPool,
+    (project_id, mtype): (Uuid, &str),
+    step: &Map<String, Value>,
+    place: usize,
+    (start, now): (DateTime<Utc>, DateTime<Utc>),
+) -> Result<Option<RowsOfCheck>, NotJudged> {
+    let cfg = metric_config_for_step(step, mtype);
+    let view_config = cfg.and_then(|cfg| cfg.get("metricViewConfig"));
+    let view_config = view_config.or_else(|| step.get("metricViewConfig"));
+    let query_configs = view_config.and_then(|view| view.get("queryConfigs")?.as_array());
+    let StepQueries { specs, group_by } = queries_of_step(query_configs, cfg, mtype);
+    let spec = specs.get(place);
+    let Some((spec, name)) = spec.and_then(|spec| Some((spec, spec.metric_name.as_deref()?)))
+    else {
+        return Ok(None);
+    };
+    let window = StepWindow {
+        project_id,
+        mtype,
+        cfg,
+        start,
+        now,
+        group_by: &group_by,
+    };
+    let rows = rows_of_query(pool, &window, spec).await?;
+    let finished_pods = rows.finished_pods.as_ref();
+    let (in_window, of_pods) = rows_in_window((project_id, name), (start, now), finished_pods);
+    let narrowed_by = rows.narrowed_by.as_slice();
+    Ok(Some(RowsOfCheck {
+        scope: rows.scope,
+        conditions: [&in_window, narrowed_by, of_pods.as_slice()].concat(),
+        labels: group_by.into_iter().zip(rows.group_by).collect(),
+    }))
 }
 
 impl GroupedRead<'_> {

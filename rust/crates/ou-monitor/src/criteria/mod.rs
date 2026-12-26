@@ -148,6 +148,8 @@ pub struct PerSeriesMatch {
     pub attributes: Option<Map<String, Value>>,
     pub context: Option<Map<String, Value>>,
     pub root_cause: String,
+    /// Which conditions of the criteria it met, in their order.
+    pub(crate) conditions_met: Vec<bool>,
 }
 
 impl PerSeriesMatch {
@@ -1130,9 +1132,9 @@ fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Rich per-type root-cause context for Metrics/Infra, Network Device, Server,
-/// Database, SQL Query, DNS/DNSSEC/Domain, External Status Page, Probe Status,
-/// Incoming Request/Email, and Logs/Traces/Exceptions (`#14433` Finding 3).
+/// Rich per-type root-cause context for Network Device, Server, Database, SQL Query,
+/// DNS/DNSSEC/Domain, External Status Page, Probe Status, Incoming Request/Email, and
+/// Logs/Traces/Exceptions (`#14433` Finding 3).
 fn rich_non_request_context(
     monitor: JudgedMonitor<'_>,
     step: &Map<String, Value>,
@@ -1150,69 +1152,9 @@ fn rich_non_request_context(
         details.push(detail("- Probe: ", probe_name));
     }
 
+    // What is known of a metric is read and written once a record opens (`root_cause`).
     if is_metric_backed_monitor_type(mtype) {
-        let metric_name = response
-            .pointer("/metricViewConfig/queryConfigs/0/metricQueryData/filterData/metricName")
-            .or_else(|| {
-                step.get("metricMonitor").and_then(|v| {
-                    v.pointer(
-                        "/metricViewConfig/queryConfigs/0/metricQueryData/filterData/metricName",
-                    )
-                })
-            })
-            .or_else(|| response.get("metricName"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(name) = metric_name {
-            details.push(detail("- Metric: ", name));
-        }
-        let unit = response
-            .pointer("/metricViewConfig/queryConfigs/0/metricQueryData/filterData/unit")
-            .or_else(|| response.get("unit"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(u) = unit {
-            details.push(detail("- Unit: ", u));
-        }
-        if let Some(series_labels) = response
-            .get("seriesLabels")
-            .and_then(Value::as_object)
-            .filter(|m| !m.is_empty())
-        {
-            details.push(detail(
-                "- Series: ",
-                &format_series_label_summary(series_labels),
-            ));
-        }
-        if let Some(results) = response.get("metricResult").and_then(Value::as_array) {
-            let mut sample_count = 0usize;
-            let mut latest_val: Option<f64> = None;
-            for r in results {
-                if let Some(arr) = r.get("data").and_then(Value::as_array) {
-                    sample_count += arr.len();
-                    if let Some(v) = arr
-                        .last()
-                        .and_then(|pt| pt.get("value").or_else(|| pt.get("aggValue")))
-                        .and_then(Value::as_f64)
-                    {
-                        latest_val = Some(v);
-                    }
-                }
-            }
-            if sample_count > 0 {
-                details.push(detail("- Samples Evaluated: ", &sample_count.to_string()));
-            }
-            if let Some(val) = latest_val {
-                let formatted = match unit {
-                    Some(u) => format!("{val} {u}"),
-                    None => val.to_string(),
-                };
-                details.push(detail("- Latest Measured Value: ", &formatted));
-            }
-        }
-        return section("**Metric Evaluation Context**\n", &details);
+        return None;
     }
 
     match mtype {
@@ -1571,7 +1513,7 @@ mod async_eval;
 mod over_time;
 mod per_series;
 mod time_server;
-mod words;
+pub(crate) mod words;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
@@ -1671,7 +1613,7 @@ mod wave4_criteria_tests {
     }
 
     #[test]
-    fn rich_non_request_context_formats_metric_and_device_details(
+    fn a_check_says_nothing_of_a_metric_before_a_record_opens(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let now = Utc::now();
         let step_val = json!({
@@ -1690,19 +1632,15 @@ mod wave4_criteria_tests {
             "metricResult": [{ "alias": "a", "data": [{ "value": 92.5 }] }],
             "seriesLabels": { "resource.host.name": "web-01" }
         });
-        let ctx = request_context(
+        let context = request_context(
             JudgedMonitor {
                 monitor_type: monitor_type::METRICS,
                 now,
             },
             step,
             &resp,
-        )
-        .ok_or("expected metric context")?
-        .into_string();
-        assert!(ctx.contains("system.cpu.utilization"), "ctx={ctx}");
-        assert!(ctx.contains("92.5"), "ctx={ctx}");
-        assert!(ctx.contains("web-01"), "ctx={ctx}");
+        );
+        assert!(context.is_none());
         Ok(())
     }
 

@@ -672,6 +672,7 @@ struct Judged<'a> {
     /// The series that keep the status while no criteria sets one; `None` for a monitor that is
     /// judged as a whole.
     keeping_status: Option<&'a [SeriesOfCheck]>,
+    reasons: ReasonsOfCheck<'a>,
     /// Whether this is an SNMP trap and no poll: one that meets no criteria changes nothing, and
     /// none resolves what a criteria opened that looks at polls (#14428).
     is_event: bool,
@@ -1426,6 +1427,7 @@ mod helpers;
 mod kept_status;
 mod not_judged;
 mod opening;
+mod reasons;
 mod result_order;
 mod verdict;
 mod without_ping;
@@ -1434,6 +1436,7 @@ mod hashed_addresses;
 use hashed_addresses::HashingProjects;
 pub(crate) use hashed_addresses::{HashedAddresses, LookedFor};
 use helpers::*;
+use reasons::ReasonsOfCheck;
 use result_order::{ProbeResult, ProbeResultOrder};
 pub(crate) use without_ping::says_nothing;
 use without_ping::summary_of;

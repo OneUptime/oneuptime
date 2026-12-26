@@ -1294,7 +1294,7 @@ use snmp_table_rows::judge_snmp_table_filter;
 pub(crate) use snmp_table_rows::walked_table;
 use telemetry::*;
 pub(crate) use telemetry::{
-    compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,
+    compared, compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,
     judges_freshness, option_number, percentile_of, query_of_condition, waits_for_window,
     ComparedResult, NotReturned, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES, NOT_RETURNED,
 };
