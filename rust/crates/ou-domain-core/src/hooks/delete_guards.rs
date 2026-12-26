@@ -9,7 +9,8 @@ use std::time::Duration;
 
 const SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE: &str = "snmp-trap-receiver-users-generation";
 const SNMP_TRAP_EVERY_PROBE_KEY: &str = "every-probe";
-const SNMP_TRAP_GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a new generation is kept: longer than a server keeps what it read under the last one.
+const GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CACHE_OP_TIMEOUT: Duration = Duration::from_secs(2);
 const PROFILE_LABEL_COLUMNS: &[&str] = &["name", "description"];
 
@@ -73,15 +74,25 @@ fn normalize_snmp_profile_name(raw: Option<&Value>) -> Result<String, DbError> {
 
 /// Bumps `snmp-trap-receiver-users-generation` for `every-probe` (`SnmpTrapReceiverUsersGeneration.bumpEveryProbe`, `#16558`).
 async fn bump_snmp_trap_receiver_users_every_probe(cache: Option<&Arc<dyn CacheBackend>>) {
-    let token = Uuid::new_v4().to_string();
-    let full_key =
-        format!("{SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE}-{SNMP_TRAP_EVERY_PROBE_KEY}");
-    let payload = json!([
+    start_new_generation(
+        cache,
         SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE,
         SNMP_TRAP_EVERY_PROBE_KEY,
-        token
-    ])
-    .to_string();
+    )
+    .await;
+}
+
+/// Has every server read again what it keeps of `key` in `namespace` (`CacheGenerations.bump`):
+/// this one at once, the others as they hear of it. The change is written by then, so one that
+/// cannot be told is logged and no error.
+pub(super) async fn start_new_generation(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    namespace: &str,
+    key: &str,
+) {
+    let token = Uuid::new_v4().to_string();
+    let full_key = format!("{namespace}-{key}");
+    let payload = json!([namespace, key, token]).to_string();
     let _ = dispatch_bump_message(&payload);
 
     let Some(cache) = cache else {
@@ -89,7 +100,7 @@ async fn bump_snmp_trap_receiver_users_every_probe(cache: Option<&Arc<dyn CacheB
     };
     match tokio::time::timeout(
         CACHE_OP_TIMEOUT,
-        cache.set(&full_key, token, SNMP_TRAP_GENERATION_TTL),
+        cache.set(&full_key, token, GENERATION_TTL),
     )
     .await
     {
@@ -98,13 +109,13 @@ async fn bump_snmp_trap_receiver_users_every_probe(cache: Option<&Arc<dyn CacheB
             warn!(
                 key = %full_key,
                 error = %err,
-                "failed to bump snmp-trap-receiver-users-generation every-probe key"
+                "failed to start a new generation of what the servers keep"
             );
         }
         Err(_) => {
             warn!(
                 key = %full_key,
-                "timed out bumping snmp-trap-receiver-users-generation every-probe key"
+                "timed out starting a new generation of what the servers keep"
             );
         }
     }
@@ -120,13 +131,13 @@ async fn bump_snmp_trap_receiver_users_every_probe(cache: Option<&Arc<dyn CacheB
                 warn!(
                     key = %full_key,
                     error = %err,
-                    "failed to publish snmp-trap-receiver-users-generation every-probe bump"
+                    "failed to announce a new generation of what the servers keep"
                 );
             }
             Err(_) => {
                 warn!(
                     key = %full_key,
-                    "timed out publishing snmp-trap-receiver-users-generation every-probe bump"
+                    "timed out announcing a new generation of what the servers keep"
                 );
             }
         }
