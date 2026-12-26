@@ -464,16 +464,25 @@ pub async fn check_port(
     .await
 }
 
-/// [`check_port`] resolving `host` through `resolver`. With `smtp`, a server that does not answer
-/// counts as online when a block by the probe's provider can be the reason
-/// (`PortMonitor.ts:381-545`).
+/// What counts as an answer besides a connection that is taken.
+#[derive(Clone, Copy)]
+pub(crate) enum AlsoAnswers<'a> {
+    Nothing,
+    /// The silence of a mail server, when a block by the probe's provider can be the reason
+    /// (`PortMonitor.ts:381-545`).
+    BlockedMail(&'a SmtpEgress),
+    /// A refusal: the connection stands in for a ping, which is to say whether the host is there.
+    Refusal,
+}
+
+/// [`check_port`] resolving `host` through `resolver`.
 pub(crate) async fn check_port_with_resolver(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
-    smtp: Option<&SmtpEgress>,
+    also: AlsoAnswers<'_>,
 ) -> PortMonitorOutcome {
     run_port_check(
         resolver,
@@ -482,7 +491,7 @@ pub(crate) async fn check_port_with_resolver(
         timeout,
         retries,
         SLOW_CONNECT_RETRY_AFTER,
-        smtp,
+        also,
     )
     .await
 }
@@ -498,6 +507,8 @@ struct PortFailure {
     error_code: Option<String>,
     /// The host's addresses, when none of them answered.
     unanswered: Vec<IpAddr>,
+    /// Whether one of its addresses refused.
+    has_refused: bool,
 }
 
 impl From<Unreadable> for PortFailure {
@@ -510,6 +521,7 @@ impl From<Unreadable> for PortFailure {
             phase: RequestFailedPhase::Unknown,
             error_code: None,
             unanswered: Vec::new(),
+            has_refused: false,
         }
     }
 }
@@ -526,6 +538,7 @@ impl PortFailure {
             phase: RequestFailedPhase::RequestTimeout,
             error_code: Some("ETIMEDOUT".to_string()),
             unanswered: unanswered.clone(),
+            has_refused: false,
         };
         let dns_failure = |cause: String, raw: Option<String>, code: Option<String>| Self {
             cause,
@@ -535,6 +548,7 @@ impl PortFailure {
             phase: RequestFailedPhase::DnsResolution,
             error_code: code,
             unanswered: Vec::new(),
+            has_refused: false,
         };
         match error {
             HostConnectError::Lookup(e) => {
@@ -566,8 +580,13 @@ impl PortFailure {
                 // The first attempt's error stands for them all, as Node's AggregateError
                 // classification takes its first child's.
                 let first = errors.first().map(|attempt| &attempt.error);
+                let refusal = std::io::ErrorKind::ConnectionRefused;
+                let has_refused = errors.iter().any(|e| e.error.kind() == refusal);
                 if first.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
-                    return timed_out(raw.clone(), Some(raw));
+                    return Self {
+                        has_refused,
+                        ..timed_out(raw.clone(), Some(raw))
+                    };
                 }
                 let (cause, meaning) = probe_side_failure(host, &errors)
                     .unwrap_or_else(|| (raw.clone(), PORT_NOT_CONNECTED));
@@ -579,6 +598,7 @@ impl PortFailure {
                     phase: RequestFailedPhase::TcpConnection,
                     error_code: first.and_then(io_error_code),
                     unanswered: Vec::new(),
+                    has_refused,
                 }
             }
         }
@@ -602,7 +622,7 @@ async fn port_attempt(
     host: &str,
     port: u16,
     timeout: Duration,
-    smtp: Option<&SmtpEgress>,
+    also: AlsoAnswers<'_>,
 ) -> Result<PortMonitorTimings, PortFailure> {
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -614,7 +634,7 @@ async fn port_attempt(
         .await
         .map_err(|error| PortFailure::new(host, port, error))?;
     let connected = Instant::now();
-    if let (Some(smtp), Ok(address)) = (smtp, stream.peer_addr()) {
+    if let (AlsoAnswers::BlockedMail(smtp), Ok(address)) = (also, stream.peer_addr()) {
         smtp.note_connection(address.ip());
     }
     // The check only needed the handshake.
@@ -636,7 +656,8 @@ async fn check_port_with(
     retries: u32,
     slow_after: Duration,
 ) -> PortMonitorOutcome {
-    run_port_check(resolver, host, port, timeout, retries, slow_after, None).await
+    let also = AlsoAnswers::Nothing;
+    run_port_check(resolver, host, port, timeout, retries, slow_after, also).await
 }
 
 async fn run_port_check(
@@ -646,7 +667,7 @@ async fn run_port_check(
     timeout: Duration,
     retries: u32,
     slow_after: Duration,
-    smtp: Option<&SmtpEgress>,
+    also: AlsoAnswers<'_>,
 ) -> PortMonitorOutcome {
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
@@ -654,17 +675,20 @@ async fn run_port_check(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let attempt_timeout = cap_attempt_timeout(timeout, Duration::ZERO);
-        let attempt = port_attempt(resolver, host, port, attempt_timeout, smtp);
+        let attempt = port_attempt(resolver, host, port, attempt_timeout, also);
         let result = unreadable::attempt("The server", attempt).await;
         let elapsed = started.elapsed();
-        let may_be_blocked = match (&result, smtp) {
-            (Err(failure), Some(smtp)) if !failure.unanswered.is_empty() => {
-                smtp.may_be_blocked(&failure.unanswered).await
+        // How long the host took when it did not take the connection and is online all the same.
+        let online_after = match (&result, also) {
+            (Err(failure), AlsoAnswers::BlockedMail(smtp)) if !failure.unanswered.is_empty() => {
+                let may_be_blocked = smtp.may_be_blocked(&failure.unanswered).await;
+                may_be_blocked.then_some(attempt_timeout)
             }
-            _ => false,
+            (Err(failure), AlsoAnswers::Refusal) => failure.has_refused.then_some(elapsed),
+            _ => None,
         };
-        match result {
-            Ok(timings) => {
+        match (result, online_after) {
+            (Ok(timings), _) => {
                 attempts.push(ProbeAttempt {
                     attempt_number,
                     attempted_at,
@@ -690,13 +714,13 @@ async fn run_port_check(
                     total_attempts: attempt_number,
                 };
             }
-            Err(_) if may_be_blocked => {
-                let timeout_ms = whole_ms(attempt_timeout);
+            (Err(_), Some(took)) => {
+                let response_time_in_ms = Some(whole_ms(took));
                 attempts.push(ProbeAttempt {
                     attempt_number,
                     attempted_at,
                     response_received_at: Utc::now(),
-                    response_time_in_ms: Some(timeout_ms),
+                    response_time_in_ms,
                     response_code: None,
                     is_online: true,
                     failure_cause: None,
@@ -704,7 +728,7 @@ async fn run_port_check(
                 return PortMonitorOutcome {
                     is_online: true,
                     is_timeout: false,
-                    response_time_in_ms: Some(timeout_ms),
+                    response_time_in_ms,
                     port_timings: None,
                     failure_cause: String::new(),
                     request_failed_details: None,
@@ -712,7 +736,7 @@ async fn run_port_check(
                     total_attempts: attempt_number,
                 };
             }
-            Err(failure) => {
+            (Err(failure), None) => {
                 attempts.push(ProbeAttempt {
                     attempt_number,
                     attempted_at,
@@ -2082,6 +2106,36 @@ mod tests {
         Ok(())
     }
 
+    /// The connection stands in for a ping (#17751).
+    #[tokio::test]
+    async fn a_host_that_refuses_the_connection_answers_what_a_ping_asks() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let check = async |resolver: &FakeResolver, port: u16, also: AlsoAnswers<'_>| {
+            let timeout = Duration::from_secs(1);
+            check_port_with_resolver(resolver, "router.example.com", port, timeout, 1, also).await
+        };
+        let router = FakeResolver::answering(&[LOOPBACK]);
+        let answered = check(&router, closed.port(), AlsoAnswers::Refusal).await;
+        assert!(answered.is_online && !answered.is_timeout);
+        assert_eq!((answered.total_attempts, &*answered.failure_cause), (1, ""));
+        assert!(answered.response_time_in_ms.is_some());
+        assert!(answered.request_failed_details.is_none());
+        assert!(answered.probe_attempts[0].is_online);
+        let as_a_port = check(&router, closed.port(), AlsoAnswers::Nothing).await;
+        assert!(!as_a_port.is_online);
+
+        // Of its two addresses one is silent.
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let refuses = IpAddr::from([127, 0, 0, 2]);
+        let either = FakeResolver::answering(&[LOOPBACK, refuses]);
+        assert!(check(&either, port, AlsoAnswers::Refusal).await.is_online);
+        let silent = check(&router, port, AlsoAnswers::Refusal).await;
+        assert!(!silent.is_online && silent.is_timeout);
+        assert_eq!(silent.total_attempts, 2);
+        Ok(())
+    }
+
     /// What the check of the mail server that `resolver` finds says on a probe that knows `smtp`.
     async fn check_mail_server(
         resolver: FakeResolver,
@@ -2095,7 +2149,7 @@ mod tests {
             Duration::from_millis(60),
             0,
             SLOW_CONNECT_RETRY_AFTER,
-            Some(smtp),
+            AlsoAnswers::BlockedMail(smtp),
         )
         .await
     }

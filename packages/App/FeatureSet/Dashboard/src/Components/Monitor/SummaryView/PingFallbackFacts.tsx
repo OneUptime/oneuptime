@@ -15,9 +15,11 @@ import { SummaryFact, SummaryFacts } from "./SummaryFacts";
  *
  * A probe that cannot send ICMP pings checks Ping and IP monitors with a
  * TCP connection to port 80. A router or a database server answers pings
- * but has nothing on port 80, so it reads Offline - and nothing said why.
- * The probe marks such a result (ProbeMonitorResponse.pingFallback), and
- * the result says: checked with a TCP connection to port 80, not a ping,
+ * but may have nothing on port 80: refusing the connection is an answer
+ * too, and silence says nothing of a host that never answered there
+ * (#17751). The probe marks such a result
+ * (ProbeMonitorResponse.pingFallback), and the result says: checked with a
+ * TCP connection to port 80, not a ping, what its answer or silence means,
  * what the probe's ICMP self-check found, as the probe wrote it, and how to
  * give it back its pings - the words of OneUptime Health's finding for a
  * probe that cannot ping. Nothing for a real ping, or a result of a probe
@@ -41,7 +43,7 @@ export const PING_FALLBACK_COPY: {
 } = {
   title: translationKey("Checked With"),
   checkedWith: translationKey(
-    "A TCP connection to port {{port}}, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port {{port}} reads Offline.",
+    "A TCP connection to port {{port}}, not a ping: this probe cannot send ICMP pings. A host that accepts or refuses it is online. Silence counts as offline only for a host that answered there before.",
   ),
   fix: {
     [PingFallbackCause.NoIcmpOnProbe]: translationKey(

@@ -33,7 +33,7 @@ Welke u gebruikt:
 | [Ping](/docs/monitor/ping-monitor) | Een hostnaam of een IP-adres | U kent de host bij naam; de naam wordt bij elke controle opgezocht, zodat de monitor DNS-wijzigingen volgt. |
 
 > [!NOTE]
-> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, controleert in plaats daarvan TCP-poort `80` op het adres, zodat de monitor toch zegt of het bereikbaar is. Pakketverlies en jitter worden dan niet gemeten.
+> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, maakt in plaats daarvan verbinding met TCP-poort `80` op het adres. Een adres dat de verbinding accepteert of weigert, is online, en een adres dat daar niet meer antwoordt, is offline. Pakketverlies en jitter worden dan niet gemeten.
 
 Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw adres dus niet als offline markeren.
 
@@ -142,6 +142,10 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 
 :::details Het adres is bereikbaar, maar de monitor meldt offline
 Het adres, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op dat adres met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
+:::
+
+:::details Geen sonde kan deze monitor controleren
+Geen van de sondes kan pings versturen, en het adres antwoordt ook niet op TCP-poort `80`, dus niets zegt of het bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Een IPv6-adres mislukt altijd

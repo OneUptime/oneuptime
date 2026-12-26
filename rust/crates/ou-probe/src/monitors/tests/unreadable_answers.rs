@@ -24,7 +24,8 @@ async fn a_check_that_cannot_read_an_answer_is_tried_again_and_has_failed() -> T
     let resolver = &PanickingResolver;
 
     let server = "The server sent an answer that the probe could not read.";
-    let port = check_port_with_resolver(resolver, HOST, 443, TIMEOUT, 1, None).await;
+    let also = AlsoAnswers::Nothing;
+    let port = check_port_with_resolver(resolver, HOST, 443, TIMEOUT, 1, also).await;
     assert!(!port.is_online && !port.is_timeout);
     assert_eq!(port.failure_cause, server);
     assert_eq!(port.total_attempts, 2);

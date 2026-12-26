@@ -14,7 +14,7 @@ mod tests;
 
 pub use criteria_not_judged::{criteria_not_judged_job, CRITERIA_NOT_JUDGED_JOB_NAME};
 pub use no_probe_can_check::{
-    checked_again_job, no_probe_can_check_job, NO_PROBE_CAN_CHECK_JOB_NAME,
+    checked_again_job, no_probe_can_check_job, no_probe_can_ping_job, NO_PROBE_CAN_CHECK_JOB_NAME,
 };
 pub use probe_status::*;
 pub use template_change_requests::{

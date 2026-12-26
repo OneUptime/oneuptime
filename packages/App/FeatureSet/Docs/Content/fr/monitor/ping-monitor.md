@@ -26,7 +26,7 @@ flowchart TB
 Quand une vérification échoue, la sonde trace aussi la route vers l'hôte et recherche son nom, puis joint ce qu'elle a trouvé au résultat sous **Chemin réseau au moment de l'échec**, pour que vous voyiez où la route s'est interrompue.
 
 > [!NOTE]
-> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings vérifie à la place le port TCP `80` de l'hôte, pour que le moniteur dise quand même si l'hôte est joignable. La perte de paquets et la gigue ne sont alors pas mesurées.
+> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings se connecte à la place au port TCP `80` de l'hôte. Un hôte qui accepte ou refuse la connexion est en ligne, et celui qui cesse d'y répondre est hors ligne. La perte de paquets et la gigue ne sont alors pas mesurées.
 
 Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre hôte hors ligne.
 
@@ -140,7 +140,11 @@ Pour n'alerter que lorsque la latence reste élevée, activez **Évaluer ce crit
 :::details L'hôte fonctionne, mais le moniteur le dit hors ligne
 L'hôte, ou un pare-feu devant lui, ne répond pas aux requêtes d'écho ICMP de la sonde. Beaucoup de serveurs et de réseaux cloud ignorent le ping par défaut. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur l'hôte avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
 
-Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et a vérifié le port TCP `80` à la place : un hôte qui répond aux pings mais n'a rien sur le port `80`, comme un routeur, apparaît donc hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
+Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et s'est connectée au port TCP `80` à la place. Un hôte qui y répondait auparavant et se tait maintenant apparaît hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
+:::
+
+:::details Aucune sonde ne peut vérifier ce moniteur
+Aucune de ses sondes ne peut envoyer de pings, et l'hôte ne répond pas non plus sur le port TCP `80` : rien ne dit donc s'il est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details La vérification échoue avec « This probe could not resolve » pour l'hôte

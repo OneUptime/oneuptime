@@ -42,6 +42,13 @@ pub const PROBE_VERDICT_NAMESPACE: &str = "monitor-probe-verdict";
 /// monitor's probes agree on. It may never have one again: a probe without a browser takes no
 /// synthetic check, and one that cannot ping answers each time that it could not run the check.
 const LEFT_OUT_AFTER_MINUTES: u64 = 15;
+
+/// How long a result is overdue at least before its probe is left out. A result that stays the
+/// same is kept only once in `kept_every`.
+pub(crate) fn long_overdue(kept_every: Duration) -> Duration {
+    Duration::from_secs(LEFT_OUT_AFTER_MINUTES * 60).max(kept_every.saturating_mul(2))
+}
+
 /// 24-hour TTL matching Node's `MonitorProbeVerdictStore.TTL_SECONDS`.
 pub const PROBE_VERDICT_TTL_SECONDS: i64 = 24 * 60 * 60;
 
@@ -422,7 +429,7 @@ impl AssignedProbeRow {
     }
 
     /// What the probe last found for a step.
-    fn last_result(&self, step_id: &str) -> Option<&Value> {
+    pub(crate) fn last_result(&self, step_id: &str) -> Option<&Value> {
         let log = self.last_monitoring_log.as_ref()?;
         log.get(step_id).or_else(|| log.get("default"))
     }
@@ -450,6 +457,21 @@ impl AssignedProbeRow {
     }
 }
 
+/// When the result after the last one that an active probe had for a step was due; None when none
+/// of them had one.
+pub(crate) fn last_due(
+    probes: &[AssignedProbeRow],
+    step_id: &str,
+    interval: Option<&str>,
+) -> Option<DateTime<Utc>> {
+    let has_result =
+        |probe: &&AssignedProbeRow| probe.is_active() && probe.last_checked_at(step_id).is_some();
+    let probes = probes.iter().filter(has_result);
+    probes
+        .filter_map(|probe| probe.result_due_at(step_id, interval))
+        .max()
+}
+
 /// Takes the active probes out of `probes` whose results are long overdue, and answers them: the
 /// others agree without them. `probes` was read before the check of `reporting` was kept. When
 /// that probe was late itself, as every probe is after a pause of the monitor, none is taken
@@ -463,7 +485,7 @@ pub(crate) fn take_out_late(
     kept_every: Duration,
     now: DateTime<Utc>,
 ) -> Vec<AssignedProbeRow> {
-    let most = Duration::from_secs(LEFT_OUT_AFTER_MINUTES * 60).max(kept_every.saturating_mul(2));
+    let most = long_overdue(kept_every);
     let is_late = |probe: &AssignedProbeRow| {
         let overdue = probe.result_due_at(step_id, interval).map(|due| now - due);
         overdue.is_some_and(|overdue| overdue.to_std().is_ok_and(|overdue| overdue >= most))

@@ -118,7 +118,7 @@ export const PROBE_SELF_CHECKS_COPY: {
   icmpPassing: translationKey("Native"),
   icmpFailing: translationKey("Failing"),
   icmpFallback: translationKey(
-    "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but has nothing on port 80 reads Offline.",
+    "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but ignores port 80 cannot be checked.",
   ),
   icmpNoFallback: translationKey(
     "Ping and IP monitors cannot be checked on this probe.",

@@ -407,6 +407,8 @@ struct CheckedMonitor {
     refusal: Option<&'static str>,
     /// The structured pause reason corresponding to `refusal`, when paused.
     pause_reason: Option<PauseReason>,
+    /// Whether it says that no probe can check it (`noProbeCanCheckReason`).
+    says_nobody_checks: bool,
 }
 
 impl CheckedMonitor {
@@ -1187,14 +1189,20 @@ impl PgMonitorEvaluator {
     ) -> Result<Value, EvaluationError> {
         let mut monitor_steps = monitor_steps.clone();
         read_criteria_values(&mut monitor_steps);
-        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
-            return Ok(json!({
+        let judges_nothing = |summary: MonitorEvaluationSummary| {
+            json!({
                 "criteriaMetId": Value::Null,
                 "rootCause": Value::Null,
                 "monitorStatusId": Value::Null,
                 "perSeriesMode": false,
-                "evaluationSummary": MonitorEvaluationSummary::new(now).to_json_value(),
-            }));
+                "evaluationSummary": summary.to_json_value(),
+            })
+        };
+        if says_nothing(response) {
+            return Ok(judges_nothing(summary_of(response, now)));
+        }
+        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
+            return Ok(judges_nothing(MonitorEvaluationSummary::new(now)));
         };
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
@@ -1390,9 +1398,11 @@ mod not_judged;
 mod opening;
 mod result_order;
 mod verdict;
+mod without_ping;
 
 use helpers::*;
 use result_order::{ProbeResult, ProbeResultOrder};
+use without_ping::{says_nothing, summary_of};
 
 #[cfg(test)]
 mod silent_window_tests {
