@@ -12,7 +12,8 @@ use crate::hooks::{
 };
 use crate::id_values::refuse_values_that_are_no_id;
 use crate::metadata::{find_column, list_order_spec};
-use crate::project_references::{self};
+use crate::named_records::AskedOfUpdate;
+use crate::project_references::{self, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_delete, compile_update, compile_update_with_row_sql, single_pk_lookup_id,
@@ -302,40 +303,24 @@ impl PgService {
                 &update_by.props,
             )?;
             refuse_values_that_are_no_id(table, &update_by.data, &[])?;
-            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
-            // through its owners.
-            boxed(|| self.check_moved_private_parent(table, &update_by, &pre_query.branches))
-                .await?;
-            // And only to a parent its editor may read; and a change of the labels a record carries
-            // leaves it within its editor's permission to change it (UpdateScopePermission).
             let parents =
-                boxed(|| self.check_update_parents(table, &update_by, &pre_query.branches, &[]))
+                boxed(|| self.check_parents_of_update(ctx, hooks, &update_by, &pre_query.branches))
                     .await?;
+            // A change of the labels a record carries leaves it within its editor's permission to
+            // change it (UpdateScopePermission).
             let labels = boxed(|| {
                 self.check_update_label_scope(table, &update_by, &pre_query.branches, None)
             })
             .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
-            // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
-            // write, and for none when there are none.
-            if !writes_any_row(&update_by.props) {
-                let page = (update_by.skip, update_by.limit);
-                let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
-                let ids = boxed(|| self.read_ids(table, &branches, &update_by.props, page, false))
-                    .await?;
-                if ids.is_empty() {
-                    return Ok(None);
-                }
-                if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
-                    update_by.skip = 0;
-                    update_by.limit = page_size(ids.len());
-                }
+            // The hooks run for the rows the caller may write, and for none when there are none.
+            let branches = pre_query.branches;
+            let kept = boxed(|| self.keep_rows_caller_writes(table, &mut update_by, branches));
+            if !kept.await? {
+                return Ok(None);
             }
-            // Node's checkUpdateNamedRecords: the records it names that a row it writes does not
-            // name yet are ones its editor may read.
-            let named =
-                boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
+            let named = boxed(|| self.check_names_of_update(ctx, hooks, &update_by)).await?;
             normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
             boxed(|| project_references::check_update(ctx, hooks, &mut update_by)).await?;
@@ -383,17 +368,15 @@ impl PgService {
             refuse_values_that_are_no_id(table, &update_by.data, &[])?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &checked.branches))
                 .await?;
-            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
-            // through its owners.
-            boxed(|| self.check_moved_private_parent(table, &update_by, &checked.branches)).await?;
-            // And only to a parent its editor may read; and a change of the labels a record carries
-            // leaves it within its editor's permission to change it (UpdateScopePermission).
-            boxed(|| self.check_update_parents(table, &update_by, &checked.branches, &[])).await?;
+            boxed(|| self.check_parents_of_update(ctx, hooks, &update_by, &checked.branches))
+                .await?;
+            // A change of the labels a record carries leaves it within its editor's permission to
+            // change it (UpdateScopePermission).
             boxed(|| self.check_update_label_scope(table, &update_by, &checked.branches, None))
                 .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
-            boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
+            boxed(|| self.check_names_of_update(ctx, hooks, &update_by)).await?;
             boxed(|| self.check_parts_named_by_update(table, &update_by, &checked.branches))
                 .await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
@@ -1219,12 +1202,104 @@ impl PgService {
         Ok((whole, snapshots))
     }
 
+    /// Node's `UpdatePermission.checkParentPermission`, of an update of the rows `branches` reach,
+    /// before its hooks: a part moves to a private record only through its owners, and only to a
+    /// parent its editor may read. The parents it names. One that is refused for a parent is
+    /// refused for every record it names that is not in the project, what the checks after this
+    /// one would say of them too.
+    async fn check_parents_of_update(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+    ) -> Result<Vec<String>, DbError> {
+        let (table, mut refused) = (ctx.table, RefusedRecords::default());
+        let moved = boxed(|| self.check_moved_private_parent(table, update_by, branches));
+        let moved = refused.kept(moved.await)?;
+        let parents = boxed(|| self.check_update_parents(table, update_by, branches, &[]));
+        let parents = refused.kept(parents.await)?;
+        if let (Some(()), Some(parents)) = (moved, parents) {
+            return Ok(parents);
+        }
+        let mut update_by = update_by.clone();
+        let kept = boxed(|| self.keep_rows_caller_writes(table, &mut update_by, branches.to_vec()));
+        if kept.await? {
+            let named = boxed(|| self.check_records_named_by_update(table, &update_by, None));
+            refused.kept(named.await)?;
+            let references = boxed(|| self.check_references_of_update(ctx, hooks, &mut update_by));
+            refused.kept(references.await)?;
+        }
+        Err(refused.told(table, &update_by.data))
+    }
+
+    /// Node's `checkUpdateNamedRecords`: the records an update names that a row it writes does
+    /// not name yet are ones its editor may read. One that is refused for one of them is refused
+    /// for every record it names that is not in the project.
+    async fn check_names_of_update(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        update_by: &UpdateBy,
+    ) -> Result<Option<AskedOfUpdate>, DbError> {
+        let (table, mut refused) = (ctx.table, RefusedRecords::default());
+        let named = boxed(|| self.check_records_named_by_update(table, update_by, None));
+        if let Some(named) = refused.kept(named.await)? {
+            return Ok(named);
+        }
+        let mut update_by = update_by.clone();
+        let references = boxed(|| self.check_references_of_update(ctx, hooks, &mut update_by));
+        refused.kept(references.await)?;
+        Err(refused.told(table, &update_by.data))
+    }
+
+    /// The project's own check of the records an update names, which an update without hooks goes
+    /// without.
+    async fn check_references_of_update(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.props.ignore_hooks {
+            return Ok(());
+        }
+        project_references::check_references_of_update(ctx, hooks, update_by).await
+    }
+
+    /// Node's `keepRowsCallerMayWrite`: holds an update to those of its rows, which `branches`
+    /// reach, that its caller may write. Whether there is one.
+    async fn keep_rows_caller_writes(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        branches: Vec<ScopedQueryBranch>,
+    ) -> Result<bool, DbError> {
+        if writes_any_row(&update_by.props) {
+            return Ok(true);
+        }
+        let page = (update_by.skip, update_by.limit);
+        let branches = narrowed(branches, &update_by.narrowed_by);
+        let ids = self
+            .read_ids(table, &branches, &update_by.props, page, false)
+            .await?;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
+            update_by.skip = 0;
+            update_by.limit = page_size(ids.len());
+        }
+        Ok(true)
+    }
+
     /// Node's `getUnwrittenByIdError`: why a write of the record `id` changed nothing - answered
     /// as missing (`404`) when the caller may not read it, as one that does not exist, and
     /// refused (`422`) when they may read it but not change it, with why when the record, or the
     /// incident, alert or episode it is a part of, is private and their permission for the write
-    /// is not one of its owners' (`private_record_write_refusal`). A failure that is no answer
-    /// about the record - the database's - is answered as it is.
+    /// is not one of its owners' (`private_record_write_refusal`), and with the block when one of
+    /// their teams' blocks it for a label the record carries (`labelled_block_on_record`). A
+    /// failure that is no answer about the record - the database's - is answered as it is.
     pub async fn get_unwritten_by_id_error(
         &self,
         table: &'static PgTableDescriptor,
@@ -1259,13 +1334,21 @@ impl PgService {
         let refused = format!(
             "You do not have permission to {} this {}.",
             op.verb(),
-            table.singular_name.to_lowercase()
+            table.record_in_sentence()
         );
-        let reason = self
+        let private = self
             .private_record_write_refusal(table, id, props, op)
             .await?;
-        Ok(DbError::NotAuthorized(match reason {
-            Some(reason) => format!("{refused} {reason}"),
+        if let Some(reason) = private {
+            return Ok(DbError::NotAuthorized(format!("{refused} {reason}")));
+        }
+        let block = self.labelled_block_on_record(table, id, props, op).await?;
+        Ok(DbError::NotAuthorized(match block {
+            Some(block) => format!(
+                "You are not authorized to {} this {} because {block}.",
+                op.verb(),
+                table.singular_name
+            ),
             None => refused,
         }))
     }

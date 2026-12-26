@@ -382,6 +382,28 @@ impl PgTableDescriptor {
         &PG_COLUMNS[self.columns_start..self.columns_start + self.columns_len]
     }
 
+    /// One of its records as the middle of a sentence names it: "network device", and with the
+    /// capitals of a proper name or an abbreviation, which [`Self::records_in_sentence`] keeps
+    /// too, "SLO burn rate rule" and "Kubernetes cluster".
+    pub fn record_in_sentence(&self) -> String {
+        let keeps_its_capitals = |word: &str| {
+            self.records_in_sentence
+                .split(' ')
+                .any(|known| known.starts_with(word))
+        };
+        self.singular_name
+            .split(' ')
+            .map(|word| {
+                if keeps_its_capitals(word) {
+                    word.to_string()
+                } else {
+                    word.to_lowercase()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Looks up a column on this table by exact name in O(log N) time.
     pub fn find_column(&self, name: &str) -> Option<&'static PgColumnDescriptor> {
         let cols = self.columns();
@@ -1796,6 +1818,35 @@ mod tests {
         let is_global = probe.find_column("isGlobalProbe").ok_or("isGlobalProbe")?;
         assert!(is_global.has_declared_access_control());
         assert_eq!(is_global.declared_read_permissions(), Some(&[][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_record_in_a_sentence_keeps_the_capitals_of_names_and_abbreviations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (table, record) in [
+            ("NetworkDevice", "network device"),
+            ("OnCallDutyPolicy", "on-call policy"),
+            ("ServiceLevelObjectiveBurnRateRule", "SLO burn rate rule"),
+            ("IncidentSla", "incident SLA"),
+            ("ApiKey", "API key"),
+            (
+                "KubernetesClusterOwnerTeam",
+                "Kubernetes cluster team owner",
+            ),
+            ("VMwareVCenter", "vCenter"),
+        ] {
+            let table = find_pg_table(table).ok_or(table)?;
+            assert_eq!(table.record_in_sentence(), record);
+        }
+        for table in pg_tables() {
+            let record = table.record_in_sentence();
+            assert!(
+                record.eq_ignore_ascii_case(table.singular_name),
+                "{record}: {}",
+                table.singular_name
+            );
+        }
         Ok(())
     }
 

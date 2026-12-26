@@ -699,18 +699,24 @@ impl RbacEngine {
 
         let held = Self::held_permissions_for(props, tenant_id.as_deref());
 
-        // Node's `BasePermission.checkPermissions` order (#14173):
-        // 1. Table-level Allow check (`TablePermission.checkTableLevelPermissions`)
+        // 1. The table: a permission for `op`.
         self.check_table_allow_permission(table, props, op, &held)?;
 
-        // 2. UserPermission self-scope (CurrentUser)
+        // 2. UserPermission self-scope (CurrentUser). It comes before the read that a change
+        //    needs: an API key is told that only a person can, which no permission changes.
         self.apply_current_user_scope(table, props, op, &held, &mut query)?;
+
+        // 3. The table again: no block of a permission, and for a change or a delete a read of
+        //    the records too. It comes before the columns of the query: whoever a block keeps
+        //    from the records may not read their `projectId` either, and a refusal of that
+        //    column would not say which team's block it is.
+        self.check_table_block_permission(table, props, op, &held)?;
+        self.check_table_read_for_write(table, props, op, &held)?;
 
         let is_read_pinned_to_caller = is_held_to_caller(table, &query, props);
 
-        // 3. QueryPermission (a person's contact details only in their own rows; every queried
-        //    column/relation, including tenant `projectId`, must be readable and unblocked: a
-        //    blocked owner is refused here with `query on - projectId`)
+        // 4. QueryPermission (a person's contact details only in their own rows; every queried
+        //    column/relation, including tenant `projectId`, must be readable and unblocked)
         self.check_query_columns_permission_inner(
             table,
             &query,
@@ -718,10 +724,6 @@ impl RbacEngine {
             &held,
             is_read_pinned_to_caller,
         )?;
-
-        // 4. Table-level Block + Read-for-Write (`BasePermission.addRecordScopeToQuery`)
-        self.check_table_block_permission(table, props, op, &held)?;
-        self.check_table_read_for_write(table, props, op, &held)?;
 
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;

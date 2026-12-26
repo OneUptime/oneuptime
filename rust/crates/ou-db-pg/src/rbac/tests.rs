@@ -159,16 +159,20 @@ fn a_caller_here_only_as_themselves_keeps_to_their_own_rows(
             UserPermission::allow("ProjectMember"),
         ],
     );
-    let no_user = scoped(view, &key, update, json!({}))
-        .err()
-        .ok_or("refused")?;
-    assert_eq!(
-        (no_user.http_status(), no_user.to_string()),
-        (
-            422,
-            "A user session is required to update Table View.".to_string()
-        )
-    );
+    // Nor does it help the key to read the records: that is not what it is told to ask for.
+    let without_a_read = key_with_perms(P1, vec![UserPermission::allow("CurrentUser")]);
+    for key in [&key, &without_a_read] {
+        let no_user = scoped(view, key, update, json!({}))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            (no_user.http_status(), no_user.to_string()),
+            (
+                422,
+                "A user session is required to update Table View.".to_string()
+            )
+        );
+    }
     let unscoped = RbacEngine::current_user_scope(file, &member, update)
         .err()
         .ok_or("refused")?;
@@ -1424,13 +1428,11 @@ fn table_wide_block_overrides_allow_and_wildcards_work() -> Result<(), Box<dyn s
         .err()
         .ok_or("expected block")?;
     assert_eq!(err.http_status(), 422);
-    // On a tenant-scoped read, Node's QueryPermission runs before table block check and
-    // refuses pinned `projectId` in Node's exact query refusal words (#14173).
-    assert_eq!(
-        err.to_string(),
-        "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
-    );
-    // Direct table-level permission check names the PermissionHelper title and blocking team (#13941).
+    // The block is named before the columns of the query are looked at, whose `projectId` it takes
+    // away too: by the permission's title and the team (#13941, #18974).
+    let named = "You are not authorized to read Incident because Read Incident is in the \"Contractors\" team's permission block list.";
+    assert_eq!(err.to_string(), named);
+    // The table's own check says the same.
     let held_blocked = RbacEngine::held_permissions_for(&blocked_props, Some(P1));
     let tbl_err = rbac
         .check_table_permission(
@@ -1441,10 +1443,7 @@ fn table_wide_block_overrides_allow_and_wildcards_work() -> Result<(), Box<dyn s
         )
         .err()
         .ok_or("expected table block")?;
-    assert_eq!(
-        tbl_err.to_string(),
-        "You are not authorized to read Incident because Read Incident is in the \"Contractors\" team's permission block list."
-    );
+    assert_eq!(tbl_err.to_string(), named);
 
     // Operational wildcard ReadAllOperationalResources grants read on Incident
     let wc_props = user_with_perms(
@@ -2794,8 +2793,63 @@ fn billing_unknown_plan_refuses_non_free_gate_when_billing_enabled(
     Ok(())
 }
 
+/// Whoever changes or deletes a record without the permission to is told what takes it from them:
+/// the block of it, the block of reading the record, or the read they were not given.
 #[test]
-fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::Error>> {
+fn a_refused_write_names_the_block_or_the_missing_read() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let workflow = find_table("Workflow").ok_or("Workflow")?;
+    let blocked = |name: &str| UserPermission::block(name).with_team(T1, Some("Ops"));
+    let only = "You do not have permission to {verb} workflows: changing or deleting a record needs permission to read it too. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, ";
+    for (permissions, says) in [
+        (
+            vec![UserPermission::allow("WorkflowAdmin"), blocked("WorkflowAdmin")],
+            "You are not authorized to {verb} Workflow because Workflow Admin is in the \"Ops\" team's permission block list.",
+        ),
+        (
+            vec![UserPermission::allow("WorkflowAdmin"), blocked("ReadWorkflow")],
+            "You are not authorized to {verb} Workflow because you may not read it: Read Workflow is in the \"Ops\" team's permission block list.",
+        ),
+        (
+            vec![
+                UserPermission::allow("EditWorkflow"),
+                UserPermission::allow("DeleteWorkflow"),
+            ],
+            only,
+        ),
+    ] {
+        let caller = user_with_perms(P1, permissions);
+        let name = object(json!({ "name": "Renamed" }));
+        let changed = rbac
+            .check_update_permission(workflow, &Map::new(), &name, &caller)
+            .err()
+            .ok_or("changed")?;
+        let deleted = rbac
+            .check_query_permissions(
+                workflow,
+                &Map::new(),
+                None,
+                None,
+                &caller,
+                DatabaseRequestType::Delete,
+                None,
+            )
+            .err()
+            .ok_or("deleted")?;
+        for (verb, refusal) in [("update", changed), ("delete", deleted)] {
+            let says = says.replace("{verb}", verb);
+            assert!(
+                matches!(&refusal, DbError::NotAuthorized(said) if said.starts_with(&says)),
+                "{refusal:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rbac_refusals_of_a_read_say_what_is_missing_or_blocked() -> Result<(), Box<dyn std::error::Error>>
+{
     let rbac = RbacEngine::new();
     let service = find_table("Service").ok_or("Service")?;
 
@@ -2820,7 +2874,7 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
     );
 
-    // 2. Blocked owner on Service matches Node's `query on - projectId` sentence (#14173).
+    // 2. A blocked owner is told which team's block it is (#18974).
     let blocked_owner = user_with_perms(
         P1,
         vec![
@@ -2840,14 +2894,12 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
         .err()
         .ok_or("expected blocked owner refusal")?;
-    assert_eq!(
-        blocked_read,
-        DbError::NotAuthorized(
-            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.".to_string()
-        )
+    let named = DbError::NotAuthorized(
+        "You are not authorized to read Service because Project Owner is in the \"Ops\" team's permission block list.".to_string()
     );
+    assert_eq!(blocked_read, named);
 
-    // 3. Direct table block refusal names PermissionHelper title and team (#13941, #14173).
+    // 3. The table's own check says the same (#13941, #14173).
     let held_blocked = RbacEngine::held_permissions_for(&blocked_owner, Some(P1));
     let table_block = rbac
         .check_table_permission(
@@ -2858,12 +2910,7 @@ fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::E
         )
         .err()
         .ok_or("expected table block")?;
-    assert_eq!(
-        table_block,
-        DbError::NotAuthorized(
-            "You are not authorized to read Service because Project Owner is in the \"Ops\" team's permission block list.".to_string()
-        )
-    );
+    assert_eq!(table_block, named);
 
     // 4. Read-for-Write refusal matches Node's `getReadForWriteRefusal` (#14173).
     let edit_only = user_with_perms(P1, vec![UserPermission::allow("EditService")]);
@@ -2958,8 +3005,8 @@ fn multi_tenant_create_allows_project_and_refuses_tenant_scoped_tables(
             &props,
         )
         .err()
-        .ok_or("expected 422")?;
-    assert_eq!(admin_col.http_status(), 422);
+        .ok_or("expected 400")?;
+    assert_eq!(admin_col.http_status(), 400);
 
     // `TeamMember` delete does not grant `CurrentUser`, so tenantless multi-tenant delete
     // is still refused with 422 NotAuthorized (never widens past table permissions).

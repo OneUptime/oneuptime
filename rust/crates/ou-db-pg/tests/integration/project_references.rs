@@ -138,13 +138,18 @@ async fn seeded() -> Result<Option<(ou_testkit::TestPgDatabase, PgPool)>, Box<dy
 
 /// A caller holding `permission` in the project.
 fn member_with(permission: &str) -> InteractionProps {
+    holding(vec![UserPermission::allow(permission)])
+}
+
+/// A caller holding `permissions` in the project.
+fn holding(permissions: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(OWNER, Some(PROJECT));
     props.user_team_ids = vec![TEAM.to_string()];
     props.current_plan = Some(PlanType::Enterprise);
     props.user_tenant_access_permission.insert(
         PROJECT.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow(permission)],
+            permissions,
             is_sso_sign_in_awaited: false,
         },
     );
@@ -322,6 +327,54 @@ async fn an_owner_team_and_an_owner_user_are_the_projects() -> TestResult {
     let owners =
         format!("SELECT COUNT(*) FROM \"IncidentOwnerUser\" WHERE \"incidentId\" = '{INCIDENT}'");
     assert_eq!(count(&pool, &owners).await?, 2);
+    Ok(())
+}
+
+/// Whoever corrects a write hears of every record at once, whichever check it is that refuses
+/// it: that of its parent, of what its caller may read, or of the project. One they may not read
+/// reads like one of another project and one that is not there.
+#[tokio::test]
+async fn every_record_that_is_not_in_the_project_is_named_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    // Of the status pages and the monitors, those with the label: none of them has it.
+    let reads_labelled = |permission: &str| UserPermission::allow(permission).with_labels([LABEL]);
+
+    let resources = table("StatusPageResource")?;
+    let creator = holding(vec![
+        UserPermission::allow("CreateStatusPageResource"),
+        reads_labelled("ReadProjectStatusPage"),
+        reads_labelled("ReadProjectMonitor"),
+    ]);
+    let no_monitor = Uuid::new_v4().to_string();
+    for page in [STATUS_PAGE, THEIR_STATUS_PAGE, NO_RECORD] {
+        for monitor in [MONITOR, no_monitor.as_str()] {
+            let data = row(json!({
+                "statusPageId": page,
+                "monitorId": monitor,
+                "displayName": "API",
+            }));
+            let created = service.create(resources, data, &creator, vec![]).await;
+            let both = format!("Status Page \"{page}\", Monitor \"{monitor}\"");
+            assert_refused(created, &refused("status page resource", &both))?;
+        }
+    }
+
+    let incidents = table("Incident")?;
+    let editor = holding(vec![
+        UserPermission::allow("EditProjectIncident"),
+        UserPermission::allow("ReadProjectIncident"),
+        reads_labelled("ReadProjectMonitor"),
+    ]);
+    let incident = Uuid::parse_str(INCIDENT)?;
+    for monitor in [MONITOR, no_monitor.as_str()] {
+        let data = row(json!({"monitors": [monitor], "labels": [THEIR_LABEL]}));
+        let updated = service
+            .update_one_by_id(incidents, incident, data, None, &editor)
+            .await;
+        let both = format!("Monitors \"{monitor}\", Labels \"{THEIR_LABEL}\"");
+        assert_refused(updated, &refused("incident", &both))?;
+    }
     Ok(())
 }
 

@@ -1303,7 +1303,10 @@ async fn a_column_an_update_hook_writes_is_one_its_props_may_write() -> TestResu
     let refused = service
         .update_one_by_id(metric_type, id, Map::new(), None, &telemetry_member)
         .await;
-    assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.starts_with("User is not allowed to update on unit column of Metric Type. You need one of these permissions: ")),
+        "{refused:?}"
+    );
     assert_eq!(
         log.take(),
         vec![
@@ -2391,8 +2394,9 @@ async fn on_before_update_runs_before_column_update_permission_check() -> TestRe
         .ok_or("expected column update permission refusal")?;
     assert_eq!(
         col_err,
-        DbError::NotAuthorized(
-            "You do not have permission to update column 'baseUrl' on LLM Provider.".to_string()
+        DbError::BadData(
+            "User is not allowed to update on baseUrl column of LLM Provider. You need one of these permissions: Project Owner, Project Admin."
+                .to_string()
         )
     );
     assert_eq!(*hook.calls.lock(), before + 1);

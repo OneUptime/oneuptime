@@ -134,7 +134,7 @@ impl TeamOwnedRuleKind {
 
     /// What a refusal calls a rule of the kind.
     fn noun(&self) -> Result<String, DbError> {
-        Ok(self.rules()?.singular_name.to_lowercase())
+        Ok(self.rules()?.record_in_sentence())
     }
 
     /// The teams owning each of `rules`, the owned ones alone, read as OneUptime.
@@ -450,7 +450,7 @@ async fn reach_of_write(
         return Err(DbError::NotAuthorized(format!(
             "You do not have permission to {} this {}. {reason}",
             op.verb(),
-            ctx.table.singular_name.to_lowercase()
+            ctx.table.record_in_sentence()
         )));
     }
     Ok(Some(

@@ -22,6 +22,7 @@
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_base_api::AuthResolver;
 use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
+use ou_db_pg::table_permission::refused_column;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceType};
 use ou_db_pg::{
     find_table, is_reference_refusal, CreateBy, DatabaseRequestType, DbError, InteractionProps,
@@ -749,15 +750,19 @@ fn failed(error: &DbError, action: &str) -> ChatRefusal {
 /// more (Node's `MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE`).
 const PICK_IT_AGAIN: &str = "One of the values you picked (a monitor, label, on-call policy, severity or status) is not available in this project any more. Please pick it again.";
 
-/// What a refused write tells the person who asked for it.
+/// What a refused write tells the person who asked for it. A column they may not write is bad
+/// data to the API; to somebody who pressed a button it is a permission they lack.
 pub fn write_refusal(error: DbError, action: &str) -> ChatRefusal {
+    let is_column_refused = refused_column(&error).is_some();
+    let lacks_permission = |message: String| {
+        ChatRefusal::Said(format!("You do not have permission to {action}. {message}"))
+    };
     match error {
         DbError::BadData(message) if is_reference_refusal(&message) => {
             ChatRefusal::Said(format!("Could not {action}: {PICK_IT_AGAIN}"))
         }
-        DbError::NotAuthorized(message) | DbError::Forbidden(message) => {
-            ChatRefusal::Said(format!("You do not have permission to {action}. {message}"))
-        }
+        DbError::BadData(message) if is_column_refused => lacks_permission(message),
+        DbError::NotAuthorized(message) | DbError::Forbidden(message) => lacks_permission(message),
         DbError::PaymentRequired(message) => ChatRefusal::Said(message),
         DbError::BadData(message) | DbError::NotFound(message) | DbError::Conflict(message) => {
             ChatRefusal::Said(format!("Could not {action}: {message}"))
@@ -1051,6 +1056,17 @@ mod tests {
                 "Could not acknowledge this incident: The incident is in this state already."
                     .to_owned()
             )
+        );
+        // A column their role may not write is a permission they lack too.
+        let column = "User is not allowed to update on incidentSeverityId column of Incident. You need one of these permissions: Project Owner.";
+        assert_eq!(
+            write_refusal(
+                DbError::BadData(column.to_owned()),
+                "change the severity of this incident"
+            ),
+            ChatRefusal::Said(format!(
+                "You do not have permission to change the severity of this incident. {column}"
+            ))
         );
         // The API names the record by its id. Who picked it from a list never saw one.
         let gone = refusal_message(Some("incident"), &[r#"Monitors "6f1c3a8e""#.to_owned()]);

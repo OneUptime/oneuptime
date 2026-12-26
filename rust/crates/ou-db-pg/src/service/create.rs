@@ -12,7 +12,8 @@ use crate::id_values::refuse_values_that_are_no_id;
 use crate::metadata::{
     find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
 };
-use crate::project_references::{self, refusal_message};
+use crate::named_records::NamedIds;
+use crate::project_references::{self, refusal_message, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
 use crate::rbac::{effective_column_permissions, RbacEngine};
@@ -254,7 +255,7 @@ impl PgService {
         if on_create.steps_left.are_any() {
             return Err(DbError::Database(format!(
                 "Not every step of the create of this {} could be done.",
-                table.singular_name.to_lowercase()
+                table.record_in_sentence()
             )));
         }
         Ok(Some(created))
@@ -345,13 +346,9 @@ impl PgService {
             }
         }
         let checked = hooks.map(|_| create_by.data.clone());
-        // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
-        // private record only through its owners, and under a parent its creator may read.
-        let parent =
-            boxed(|| self.check_created_under_private_parent(table, &create_by, None)).await?;
-        let parents = boxed(|| self.check_create_parents(table, &create_by, None)).await?;
-        // Node's checkNamedLists: the records it names are ones its creator may read.
-        let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
+        // Before the hooks: what it goes under and names is what its creator may read.
+        let (parent, parents, named) =
+            boxed(|| self.check_records_of_create(ctx, hooks, &create_by)).await?;
         boxed(|| self.refuse_archived_picks_of_create(table, &picks, &create_by)).await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
@@ -864,17 +861,13 @@ impl PgService {
             caller_holds_follow_up: false,
             limits: Vec::new(),
         };
-        self.check_created_under_private_parent(table, &create_by, None)
-            .await?;
-        let parents = self.check_create_parents(table, &create_by, None).await?;
-        self.check_records_named_by_create(table, &create_by, None)
-            .await?;
-        self.check_named_private_records(table, &create_by.data, props)
-            .await?;
         let ctx = HookContext {
             service: self,
             table,
         };
+        let (_, parents, _) = self.check_records_of_create(ctx, None, &create_by).await?;
+        self.check_named_private_records(table, &create_by.data, props)
+            .await?;
         project_references::check_create(ctx, None, &mut create_by).await?;
         self.check_parts_named_by_create(table, &create_by, None)
             .await?;
@@ -883,6 +876,40 @@ impl PgService {
             .await?;
         self.check_create_scope_of(table, &create_by.data, props, None)
             .await
+    }
+
+    /// What a create goes under and names, asked before its hooks run: the private record it goes
+    /// under, its parents, and the records in its lists and fields. One that is refused for a
+    /// record that is not in the project is refused for every one it names, what the checks after
+    /// these would say of them too.
+    async fn check_records_of_create(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        create_by: &CreateBy,
+    ) -> Result<(Option<Uuid>, Vec<String>, NamedIds), DbError> {
+        let CreateBy { data, props, .. } = create_by;
+        let (table, mut refused) = (ctx.table, RefusedRecords::default());
+        // Node's CreatePermission.checkParentPermission: a part goes on a private record only
+        // through its owners, and under a parent its creator may read.
+        let private = boxed(|| self.check_created_under_private_parent(table, create_by, None));
+        let private = refused.kept(private.await)?;
+        let parents = boxed(|| self.check_create_parents(table, create_by, None));
+        let parents = refused.kept(parents.await)?;
+        // Node's checkNamedLists: the records it names are ones its creator may read.
+        let named = boxed(|| self.check_records_named_by_create(table, create_by, None));
+        let named = refused.kept(named.await)?;
+        if let (Some(private), Some(parents), Some(named)) = (private, parents, named) {
+            return Ok((private, parents, named));
+        }
+        let about = boxed(|| self.check_named_private_records(table, data, props));
+        refused.kept(about.await)?;
+        if !props.ignore_hooks {
+            let references =
+                boxed(|| project_references::check_references_of_create(ctx, hooks, create_by));
+            refused.kept(references.await)?;
+        }
+        Err(refused.told(table, data))
     }
 
     /// Node's `CreatePermission.checkParentIds`, for a parent that can be private: a part of a
@@ -934,7 +961,7 @@ impl PgService {
             .as_str()
             .map_or(id.to_string(), |text| text.trim().to_string());
         Err(DbError::BadData(refusal_message(
-            Some(&table.singular_name.to_lowercase()),
+            Some(&table.record_in_sentence()),
             &[format!("{} \"{named}\"", records.singular_name)],
         )))
     }

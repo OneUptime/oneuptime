@@ -208,7 +208,7 @@ enum OwnedCreateRefusal {
 }
 
 /// Node's `CreateScopePermission.describeLabels`: `the label "Payments"`, `the labels "A", "B"`.
-pub(crate) fn describe_labels(names: &[String]) -> String {
+fn describe_labels(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
     match quoted.as_slice() {
         [only] => format!("the label {only}"),
@@ -242,28 +242,13 @@ impl PgService {
             return Ok(());
         }
         let record_labels = self.record_label_ids(table, row, pending).await?;
-        for block in &scope.labelled_blocks {
-            let blocked: Vec<String> = block
-                .label_ids
-                .iter()
-                .map(|label| label.trim().to_lowercase())
-                .filter(|label| {
-                    record_labels
-                        .as_ref()
-                        .is_some_and(|labels| labels.contains(label))
-                })
-                .collect();
-            if blocked.is_empty() {
-                continue;
-            }
-            let names = self.label_names(&blocked, props).await?;
-            let title = permission_display_title(&block.permission);
-            let teams: Vec<&str> = block.team_name.as_deref().into_iter().collect();
+        let block = self
+            .labelled_block_clause(&scope.labelled_blocks, record_labels.as_ref(), props)
+            .await?;
+        if let Some(block) = block {
             return Err(DbError::NotAuthorized(format!(
-                "You are not authorized to create this {} because {} for {}.",
-                table.singular_name,
-                block_refusal_clause(title, &teams),
-                describe_labels(&names)
+                "You are not authorized to create this {} because {block}.",
+                table.singular_name
             )));
         }
         if scope.granted_label_ids.is_empty() {
@@ -344,6 +329,37 @@ impl PgService {
             .are_owned_parents(model, &named, props, (&team_ids, owned_parent_ids))
             .await?;
         Ok((!is_owned).then_some(OwnedCreateRefusal::NotOwned))
+    }
+
+    /// The first of a caller's blocks with labels (`CreateScope::labelled_blocks`) that holds for
+    /// a record carrying `labels`, for the refusal to name it: its permission, the team that
+    /// blocks it and the labels it is blocked for. `None` when none does.
+    pub(crate) async fn labelled_block_clause(
+        &self,
+        blocks: &[UserPermission],
+        labels: Option<&HashSet<String>>,
+        props: &InteractionProps,
+    ) -> Result<Option<String>, DbError> {
+        for block in blocks {
+            let blocked: Vec<String> = block
+                .label_ids
+                .iter()
+                .map(|label| label.trim().to_lowercase())
+                .filter(|label| labels.is_some_and(|labels| labels.contains(label)))
+                .collect();
+            if blocked.is_empty() {
+                continue;
+            }
+            let names = self.label_names(&blocked, props).await?;
+            let title = permission_display_title(&block.permission);
+            let teams: Vec<&str> = block.team_name.as_deref().into_iter().collect();
+            return Ok(Some(format!(
+                "{} for {}",
+                block_refusal_clause(title, &teams),
+                describe_labels(&names)
+            )));
+        }
+        Ok(None)
     }
 
     /// Node's `CreateScopePermission.getRecordLabelIds`: the labels the record carries, in lower

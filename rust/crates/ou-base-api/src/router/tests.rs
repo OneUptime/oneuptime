@@ -1794,6 +1794,29 @@ fn parse_sanitized_body_rejects_non_object_and_error_response_maps_all_db_errors
     }
 }
 
+/// A column the caller may not write is counted with the refusals, on a create and on an update,
+/// and answered as bad data.
+#[test]
+fn a_refused_column_is_counted_as_a_refusal() {
+    for operation in ["create", "update"] {
+        let refused = DbError::BadData(format!(
+            "User is not allowed to {operation} on name column of Monitor. You need one of these permissions: Project Owner."
+        ));
+        assert_eq!(
+            fault_of_db_error(&refused),
+            (FaultClass::ExpectedDenial, "ColumnWriteRefusedException")
+        );
+        assert_eq!(
+            error_response(&refused, None).status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        fault_of_db_error(&DbError::BadData("The name is too long.".to_string())),
+        (FaultClass::UserError, "BadDataException")
+    );
+}
+
 /// What a body holds is copied once while it is read.
 #[cfg(target_os = "linux")]
 #[test]

@@ -825,7 +825,7 @@ async fn failure_paths_and_hints_a_real_server_gives() -> TestResult {
         (found.exit_code, found.stderr.as_str()),
         (
             CliExitCode::GeneralError,
-            "API error (422): You do not have permission to update column 'userId' on Team Member.\nGive the API key one of the permissions the message names, in Project Settings → Advanced → API Keys."
+            "API error (400): User is not allowed to update on userId column of Team Member. No permission allows it: the column is changed by the server, not by a request.\n`oneuptime team-member fields` lists every field, and the flag that sets it."
         )
     );
     let twice = format!(r#"{{"userId":"{BOB_ID}","userEmail":"bob@example.com"}}"#);

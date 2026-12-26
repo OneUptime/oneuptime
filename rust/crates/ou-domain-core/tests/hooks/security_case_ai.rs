@@ -159,12 +159,25 @@ async fn on_its_own_sent_again_keeps_the_confirmation_or_is_one() -> TestResult 
 async fn only_the_authority_of_a_security_admin_lets_it_contain() -> TestResult {
     let api = or_skip!(started().await?);
     let project = api.project.to_string();
-    for permissions in [&["ProjectMember"][..], &["ReadProject", "EditProject"][..]] {
+    let not_the_project = "You do not have permission to update projects";
+    let not_the_setting = "User is not allowed to update on securityCaseAiEdgeMode column of Project. You need one of these permissions: Project Owner, Project Admin.";
+    for (permissions, refused, why) in [
+        (
+            &["ProjectMember"][..],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            not_the_project,
+        ),
+        (
+            &["ReadProject", "EditProject"][..],
+            StatusCode::BAD_REQUEST,
+            not_the_setting,
+        ),
+    ] {
         let key = api.api_key(permissions);
         let on = json!({ EDGE: "OnItsOwn" });
         let (status, body) = api.update_with_api_key(key, PATH, &project, on).await?;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_ne!(message_of(&body), "");
+        assert_eq!(status, refused, "{body}");
+        assert!(message_of(&body).starts_with(why), "{body}");
     }
     let saved = api.saved("Project", &project).await?;
     assert_eq!(

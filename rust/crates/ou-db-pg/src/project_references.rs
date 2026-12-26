@@ -237,14 +237,6 @@ pub fn resolve_reference_ids(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Node's `ProjectReferenceCheck.getSubject`: what a refusal calls a table's record.
-fn subject_of(table: &PgTableDescriptor) -> String {
-    Some(table.singular_name)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("record")
-        .to_lowercase()
-}
-
 /// Node's `describeReferences`: each refused record once, as `Model "id"` with the id as sent.
 pub fn describe_references<'a>(
     references: impl IntoIterator<Item = &'a ProjectScopedReference>,
@@ -279,6 +271,81 @@ pub fn refusal_message(subject: Option<&str>, described: &[String]) -> String {
         "This {subject} {NOT_IN_THIS_PROJECT}: {}. Please pick values from this project and try again.",
         described.join(", ")
     )
+}
+
+/// The records a [`refusal_message`] names: the id of each, and what the refusal calls it,
+/// `Monitor "id"`.
+fn records_named_in(refusal: &str) -> Vec<(String, String)> {
+    let Some((_, named)) = refusal.split_once(NOT_IN_THIS_PROJECT) else {
+        return Vec::new();
+    };
+    let mut parts = named.split('"');
+    let mut records = Vec::new();
+    while let (Some(model), Some(id)) = (parts.next(), parts.next()) {
+        let model = model.trim_start_matches([':', ',', ' ']).trim_end();
+        records.push((normalize_id(id), format!("{model} \"{id}\"")));
+    }
+    records
+}
+
+/// The records that the checks of one write - of the parent it goes under, of what its caller
+/// may read, of its project - refuse as ones that are not in the project. They are told at once:
+/// whoever corrects the write hears of all of them, and one they may not see reads like one that
+/// is not there, whichever check it is that refuses it.
+#[derive(Debug, Default)]
+pub(crate) struct RefusedRecords {
+    /// What each check said, a [`refusal_message`].
+    refusals: Vec<String>,
+}
+
+impl RefusedRecords {
+    /// What a check came to, or none when it refused records, which are kept to be told. Once
+    /// there are some, whatever else speaks against the write is told when they are corrected.
+    pub(crate) fn kept<T>(&mut self, check: Result<T, DbError>) -> Result<Option<T>, DbError> {
+        match check {
+            Ok(answer) => Ok(Some(answer)),
+            Err(DbError::BadData(refusal)) if is_reference_refusal(&refusal) => {
+                self.refusals.push(refusal);
+                Ok(None)
+            }
+            Err(other) if !self.refusals.is_empty() && other.http_status() < 500 => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The refusal of a write of `data` to `table` that names them all, each as the first check
+    /// that refused it does: as that check put them, or, when several refused some, in the order
+    /// of the table's columns.
+    pub(crate) fn told(&self, table: &PgTableDescriptor, data: &Map<String, Value>) -> DbError {
+        let mut records: Vec<(String, String)> = Vec::new();
+        let mut known = HashSet::new();
+        let mut checks = 0;
+        for refusal in &self.refusals {
+            let others: Vec<(String, String)> = records_named_in(refusal)
+                .into_iter()
+                .filter(|(id, _)| !known.contains(id))
+                .collect();
+            checks += usize::from(!others.is_empty());
+            known.extend(others.iter().map(|(id, _)| id.clone()));
+            records.extend(others);
+        }
+        if checks > 1 {
+            let written = ReferenceCheck::of(table)
+                .map(|check| check.written_references(&HashSet::new(), data))
+                .unwrap_or_default();
+            let mut places = HashMap::new();
+            for (place, named) in written.iter().enumerate() {
+                let id = normalize_id(&named.reference.id);
+                places.entry(id).or_insert(place);
+            }
+            records.sort_by_key(|(id, _)| places.get(id).copied());
+        }
+        let described: Vec<String> = records.into_iter().map(|(_, words)| words).collect();
+        DbError::BadData(refusal_message(
+            Some(&table.record_in_sentence()),
+            &described,
+        ))
+    }
 }
 
 /// Node's `validateReferencesBelongToProject`: refuses `references` when any is not usable in
@@ -740,16 +807,22 @@ pub(crate) async fn check_create(
     hooks: Option<&dyn ModelHooks>,
     create_by: &mut CreateBy,
 ) -> Result<(), DbError> {
-    let Some(check) = ReferenceCheck::of(ctx.table) else {
-        return Ok(());
-    };
-    if let Some(hooks) = hooks {
+    if let Some(hooks) = hooks.filter(|_| checks_references(ctx.table)) {
         hooks.check_create_before_references(ctx, create_by).await?;
     }
+    check_references_of_create(ctx, hooks, create_by).await
+}
+
+/// That every record a create names is one its project may use.
+pub(crate) async fn check_references_of_create(
+    ctx: HookContext<'_>,
+    hooks: Option<&dyn ModelHooks>,
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
     let props = &create_by.props;
-    if !check.checks(props) {
+    let Some(check) = ReferenceCheck::of(ctx.table).filter(|check| check.checks(props)) else {
         return Ok(());
-    }
+    };
     let write = ProjectReferenceWrite {
         kind: ReferenceWriteKind::Create,
         props,
@@ -769,7 +842,7 @@ pub(crate) async fn check_create(
         ctx.service,
         project_id.as_deref(),
         &references,
-        Some(&subject_of(ctx.table)),
+        Some(&ctx.table.record_in_sentence()),
     )
     .await
 }
@@ -783,15 +856,23 @@ pub(crate) async fn check_update(
     hooks: Option<&dyn ModelHooks>,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
-    let Some(check) = ReferenceCheck::of(ctx.table) else {
-        return Ok(());
-    };
-    if let Some(hooks) = hooks {
+    if let Some(hooks) = hooks.filter(|_| checks_references(ctx.table)) {
         hooks.check_update_before_references(ctx, update_by).await?;
     }
-    if !check.checks(&update_by.props) {
+    check_references_of_update(ctx, hooks, update_by).await
+}
+
+/// That every record an update names, but for one that the rows it writes name already, is one
+/// their project may use. The update is held to the rows read.
+pub(crate) async fn check_references_of_update(
+    ctx: HookContext<'_>,
+    hooks: Option<&dyn ModelHooks>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let props = &update_by.props;
+    let Some(check) = ReferenceCheck::of(ctx.table).filter(|check| check.checks(props)) else {
         return Ok(());
-    }
+    };
     let write = ProjectReferenceWrite {
         kind: ReferenceWriteKind::Update,
         props: &update_by.props,
@@ -801,7 +882,7 @@ pub(crate) async fn check_update(
     if references.is_empty() {
         return Ok(());
     }
-    let subject = subject_of(ctx.table);
+    let subject = ctx.table.record_in_sentence();
     let Some(project_id) = project_write_is_held_to(&update_by.props) else {
         let held = read_held_ids(ctx, check, update_by, &references).await?;
         for (project_id, held) in &held {
@@ -1092,6 +1173,62 @@ mod tests {
                 "This request references records that are not in this project: Labels \"a1\". Please pick values from this project and try again."
             );
         }
+    }
+
+    #[test]
+    fn a_write_is_refused_for_every_record_that_a_check_refuses() -> TestResult {
+        let resources = find_table("StatusPageResource").ok_or("StatusPageResource")?;
+        let data = json!({"statusPageId": "P1", "monitorId": "m1", "statusPageGroupId": "g1"});
+        let data = data.as_object().ok_or("no object")?;
+        let refusal = |records: &[(&str, &str)]| {
+            let described: Vec<String> = records
+                .iter()
+                .map(|(model, id)| format!("{model} \"{id}\""))
+                .collect();
+            DbError::BadData(refusal_message(Some("status page resource"), &described))
+        };
+        let told = |checks: &[&[(&str, &str)]]| {
+            let mut refused = RefusedRecords::default();
+            for records in checks {
+                assert_eq!(refused.kept::<()>(Err(refusal(records))), Ok(None));
+            }
+            refused.told(resources, data)
+        };
+        let page = ("Status Page", "P1");
+        let monitor = ("Monitor", "m1");
+        let group = ("Status Page Group", "g1");
+        // What one check says of them stays as it is.
+        assert_eq!(told(&[&[group, page]]), refusal(&[group, page]));
+        assert_eq!(told(&[&[page], &[("Status Page", "p1")]]), refusal(&[page]));
+        // What several say is told in the order of the columns. A page that its caller may not
+        // see, which the project's check does not refuse, reads like one that is not there.
+        let every_one = refusal(&[page, monitor, group]);
+        let is_hidden = [group, monitor];
+        let is_missing = [("Status Page", "p1"), monitor, group];
+        assert_eq!(told(&[&[page], &is_hidden]), every_one);
+        assert_eq!(told(&[&[page], &is_missing]), every_one);
+        Ok(())
+    }
+
+    #[test]
+    fn what_else_speaks_against_a_write_waits_for_its_records() {
+        let other = || Err::<(), _>(DbError::NotAuthorized("You may not.".to_string()));
+        let failure = || Err::<(), _>(DbError::Database("It is gone.".to_string()));
+        let mut refused = RefusedRecords::default();
+        assert_eq!(refused.kept(Ok(7)), Ok(Some(7)));
+        assert!(matches!(
+            refused.kept(other()),
+            Err(DbError::NotAuthorized(_))
+        ));
+        assert!(matches!(refused.kept(failure()), Err(DbError::Database(_))));
+
+        let incident = refusal_message(Some("incident feed"), &["Incident \"i1\"".to_string()]);
+        assert_eq!(
+            refused.kept::<()>(Err(DbError::BadData(incident))),
+            Ok(None)
+        );
+        assert_eq!(refused.kept(other()), Ok(None));
+        assert!(matches!(refused.kept(failure()), Err(DbError::Database(_))));
     }
 
     #[test]

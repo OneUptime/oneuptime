@@ -1431,7 +1431,8 @@ fn rbac_column_level_create_and_update_blocks_and_missing_permissions(
         Err(DbError::NotAuthorized(_))
     ));
 
-    // ApiKey: EditProjectApiKeyPermissions allows table update, NOT `name` column update!
+    // ApiKey: EditProjectApiKeyPermissions allows table update, NOT `name` column update! The
+    // refusal names who may, as a create's does.
     let api_key = find_table("ApiKey").ok_or("ApiKey")?;
     let perm_only = tenant_user(
         U1,
@@ -1449,7 +1450,9 @@ fn rbac_column_level_create_and_update_blocks_and_missing_permissions(
             patch.as_object().ok_or("o")?,
             &perm_only
         ),
-        Err(DbError::NotAuthorized(_))
+        Err(DbError::BadData(ref why)) if why.starts_with(
+            "User is not allowed to update on name column of API Key. You need one of these permissions: Project Owner, Project Admin, "
+        )
     ));
 
     // ApiKey update column-level block WITH and WITHOUT team name
@@ -2595,7 +2598,10 @@ fn rbac_owner_only_column_update_enforces_owning_user() -> Result<(), Box<dyn st
         patch.as_object().ok_or("o")?,
         &u1,
     );
-    assert!(matches!(err, Err(DbError::NotAuthorized(_))));
+    assert!(matches!(
+        err,
+        Err(DbError::BadData(ref why)) if why == "User is not allowed to update on email column of Email for Notifications. No permission allows it: the column is changed by the server, not by a request."
+    ));
     Ok(())
 }
 
@@ -3199,21 +3205,14 @@ fn rbac_table_wide_block_overrides_allow_and_names_team() -> Result<(), Box<dyn 
         DatabaseRequestType::Read,
         None,
     );
-    assert_eq!(
-        err.err(),
-        Some(DbError::NotAuthorized(
-            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident.".to_string()
-        ))
-    );
+    let named = "You are not authorized to read Incident because Read Incident is in the \"Compliance\" team's permission block list.";
+    assert_eq!(err.err(), Some(DbError::NotAuthorized(named.to_string())));
     let held = RbacEngine::held_permissions_for(&blocked, Some(P1));
     let tbl_err = rbac
         .check_table_permission(inc, &blocked, DatabaseRequestType::Read, &held)
         .err()
         .ok_or("expected table block")?;
-    assert_eq!(
-        tbl_err.to_string(),
-        "You are not authorized to read Incident because Read Incident is in the \"Compliance\" team's permission block list."
-    );
+    assert_eq!(tbl_err.to_string(), named);
     Ok(())
 }
 

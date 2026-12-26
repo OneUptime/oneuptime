@@ -43,7 +43,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::{product_off_message, ServerProducts};
-use ou_db_pg::table_permission::ModelPermissions;
+use ou_db_pg::table_permission::{refused_column, ModelPermissions};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, HeldPermissions, InteractionProps, PgService,
     RbacEngine,
@@ -238,7 +238,7 @@ pub struct ActionResult {
 pub enum ActionFailure {
     /// What it was asked with is not something it can make.
     BadData(String),
-    /// The person may not make it (`NotAuthorizedException`).
+    /// The person may not make it (`NotAuthorizedException`), or may not write one of its columns.
     NotAuthorized(String),
     /// The project's plan does not include it (`PaymentRequiredException`).
     PaymentRequired(String),
@@ -251,6 +251,9 @@ pub enum ActionFailure {
 impl From<DbError> for ActionFailure {
     fn from(error: DbError) -> Self {
         let message = error.to_string();
+        if refused_column(&error).is_some() {
+            return Self::NotAuthorized(message);
+        }
         match error {
             DbError::NotAuthorized(_) | DbError::NotAuthenticated(_) => {
                 Self::NotAuthorized(message)

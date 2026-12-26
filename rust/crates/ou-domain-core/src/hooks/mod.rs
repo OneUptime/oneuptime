@@ -131,9 +131,10 @@ pub const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user l
 pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reached the user limit for the free plan. To invite more people, change the plan to Growth in Project Settings > Billing and Invoices > Billing.";
 
 /// Refusal when inviting a user who is already on the same team
-/// (`Errors.TeamMemberService.ALREADY_INVITED`).
+/// (`Errors.TeamMemberService.ALREADY_INVITED`). An import knows a member of the team by it, and
+/// the Terraform provider by its words "already been invited".
 pub const TEAM_MEMBER_ALREADY_INVITED_MESSAGE: &str =
-    "This user has already been invited to this team.";
+    "This person has already been invited to this team, or is a member of it. If they have not joined yet, use Resend Invitation on their row to send their invitation email again.";
 
 /// Refusal when deleting a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_DELETE_MESSAGE`).
 pub const BUILT_IN_TEAM_DELETE_MESSAGE: &str =
