@@ -45,6 +45,10 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// The lock under which the automatic imports run, the sweep's and a person's: one at a time, as
+/// both would make the same devices.
+pub(crate) const AUTO_IMPORT_LOCK: &str = "network-auto-import";
+
 /// Devices one run makes, at most (`MAX_DEVICES_PER_AUTO_IMPORT_RUN`).
 pub const MAX_DEVICES_PER_RUN: usize = 500;
 /// Monitors one run makes, at most (`MAX_MONITORS_PER_AUTO_IMPORT_RUN`).

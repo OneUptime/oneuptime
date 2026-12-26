@@ -18,10 +18,10 @@ use ou_admin::instance_capacity::{
 };
 use ou_admin::instance_capacity_read::queue_jobs_run_by;
 use ou_admin::pgbouncer_pools::{
-    is_postgres_behind_pgbouncer, read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL,
-    PGBOUNCER_READ_TIMEOUT,
+    read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL, PGBOUNCER_READ_TIMEOUT,
 };
 use ou_admin::HealthSettings;
+use ou_config::is_postgres_behind_pgbouncer;
 use ou_i18n::ServerTranslator;
 use serde::Deserialize;
 use serde_json::json;

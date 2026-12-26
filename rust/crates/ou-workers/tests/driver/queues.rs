@@ -3,12 +3,13 @@
 //! trimmed, workers woken as jobs are queued, and errors said and lived with.
 
 use crate::support::{
-    backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
-    schedule, Probe, TestResult, WITHIN,
+    backend_on, booted, config, drive, eventually, queue_db, quick, runtime_hearing_on,
+    runtime_in_memory, runtime_on, schedule, Probe, TestResult, WITHIN,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::app_metrics::{prometheus_text, worker};
+use ou_testkit::{PreparedStatements, TransactionPooler};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
@@ -680,8 +681,8 @@ async fn finished_jobs_are_trimmed_in_memory_too() -> TestResult {
 #[tokio::test]
 async fn a_job_queued_in_memory_is_heard_of_at_once() -> TestResult {
     let backend = InMemoryQueueBackend::new();
-    drop(backend.job_wakeups().await?);
-    let mut wakeups = backend.job_wakeups().await?.ok_or("nobody would hear")?;
+    drop(backend.job_wakeups().await);
+    let mut wakeups = backend.job_wakeups().await.ok_or("nobody would hear")?;
     for queue in ["Worker", "Telemetry"] {
         let job = EnqueueJob::new(queue, json!({"jobName": "Test:Heard"}));
         backend.enqueue(&job).await?;
@@ -719,13 +720,46 @@ async fn queue_workers_hear_of_jobs_as_they_are_queued() -> TestResult {
     Ok(())
 }
 
+/// So is one behind a pooler that hands out its connections by transaction, where the server
+/// hears of new jobs on a connection of its own (#17260).
+#[tokio::test]
+async fn behind_a_pooler_queue_workers_hear_of_jobs_as_they_are_queued() -> TestResult {
+    let (db, direct) = ou_testkit::or_skip!(queue_db().await?);
+    let pooler = TransactionPooler::start(db.url(), PreparedStatements::Kept).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(pooler.url())
+        .await?;
+    let runtime = Arc::new(runtime_hearing_on(
+        &pool,
+        Some(direct),
+        config("worker-a", &[]),
+    ));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Heard", Some(30_000), probe.handler());
+    let driving = drive(&runtime, quick());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for queued in 1..=3 {
+        queue_job(&pool, "Test:Heard", 1).await?;
+        eventually("run at once", Duration::from_millis(1_500), || async {
+            Ok(probe.runs() == queued)
+        })
+        .await?;
+    }
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
+
 /// The listener that hears of queued jobs says so when it loses its
 /// database, and stops when no one listens to it any more.
 #[tokio::test]
 async fn the_listener_says_when_it_loses_its_database() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
     let backend = PgQueueBackend::new(pool.clone());
-    let heard = backend.job_wakeups().await?.ok_or("PostgreSQL listens")?;
+    let heard = backend.job_wakeups().await.ok_or("PostgreSQL listens")?;
     drop(pool.close());
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     drop(heard);

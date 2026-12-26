@@ -196,7 +196,7 @@ impl WorkerQueueBackend for SilentQueue {
         self.queue.trim_finished(queue, retention).await
     }
 
-    async fn job_wakeups(&self) -> Result<Option<mpsc::Receiver<String>>, WorkerError> {
+    async fn job_wakeups(&self) -> Option<mpsc::Receiver<String>> {
         self.queue.job_wakeups().await
     }
 }

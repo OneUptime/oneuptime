@@ -2,12 +2,12 @@
 //! defaults and rules of every create run, and each is made by whoever the import acts as.
 
 use super::devices::ListedDevice;
-use super::lock::{AdvisoryLock, LockSpace};
 use crate::device_monitors::{find_duplicate, monitors_of_device, DeviceMonitor, DeviceTemplate};
 use crate::network_alert_policy_engine::MonitorPlanCheck;
 use crate::network_naming::on_behalf_of;
 use ou_db_pg::metadata::is_server_owned_on_create;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_jobs::lock::SharedLock;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -203,10 +203,9 @@ impl Maker<'_> {
             return self.create_monitor(data, None, actor).await;
         }
         // Two templates, or two imports, may check the same at the address: one at a time.
-        let lock = AdvisoryLock::wait_for(
+        let lock = SharedLock::wait_for(
             self.pool,
-            LockSpace::DeviceMonitors,
-            &device.id.to_string(),
+            &format!("network-device-monitors:{}", device.id),
             DEVICE_LOCK_WAIT,
         )
         .await
