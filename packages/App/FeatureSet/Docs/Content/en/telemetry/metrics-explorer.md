@@ -121,7 +121,7 @@ The **Insights** tab counts the metrics in a time range: **Active metrics**, **R
 
 Every hour OneUptime looks through the metrics your services sent in the last hour for ones that record too many values, histograms whose buckets do not fit, and busy services that send no metrics for their requests. It files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
-OneUptime reads closely the 10 metrics your services sent the most data points for in the hour, each with at least 1,000 of them, and files four kinds of finding:
+Each hour OneUptime reads closely up to 10 of the metrics your services sent at least 1,000 data points for, and files four kinds of finding:
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime reads closely the 10 metrics your services sent the most data points f
 | **Wrong Histogram Buckets** | One of those metrics is a histogram that recorded 1,000 or more values, and 90% or more of them fell in its smallest bucket or above its largest one, or it has no buckets, so its percentiles cannot be told apart. | Gives the histogram buckets that fit its values, or fixes its unit. |
 | **Missing Metrics** | A service sent 1,000 or more spans in the hour and has never sent a metric. | Adds the request count, errors and duration of its busiest operations as metrics. |
 | **Missing Request Metrics** | A service sent 1,000 or more spans in the hour, and metrics, but has never sent a request metric for the HTTP requests, RPC calls or messages it handles, such as `http.server.request.duration`. | Adds those request metrics, with the OpenTelemetry instrumentation of its framework. |
+
+When more metrics have that many data points, the next hours go on with the ones read longest ago, and a metric that was not read yet comes first. Metrics whose names differ only in an ID are read as one. **Missing Metrics** and **Missing Request Metrics** are each filed for up to three services an hour, and the next hours go on with the others.
 
 A finding never stores an attribute's values: only the attribute's name, how many values it took and what they look like.
 

@@ -23,7 +23,7 @@ use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::insight_scan::turns::{PastGate, StillFound, Turns};
+use ou_ai::insight_scan::turns::{turn_of, PastGate, StillFound, Turns};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::telemetry_ai::lanes::TelemetryAiLane;
 use ou_ai::usage::AiUsage;
@@ -509,23 +509,14 @@ async fn a_problem_that_gets_no_pull_request_now_stands_in_front_of_no_other() -
     Ok(())
 }
 
-/// What was found five hours ago is taken for gone, but not where the looks since then left the
-/// service waiting for its turn.
-#[tokio::test]
-async fn a_problem_in_a_service_that_waits_for_its_turn_gets_its_pull_request() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
-    sqlx::query(r#"UPDATE "AIInsight" SET "lastSeenAt" = now() - interval '5 hours'"#)
-        .execute(&h.pool)
-        .await?;
-    let sweep = h.sweep().await?;
-    assert_eq!(sweep, FixSweep::default());
-
+/// What is still found after five hourly looks, of which only the first read what takes `turn`.
+async fn left_waiting(lane: TelemetryAiLane, turn: &str) -> Result<StillFound, Failure> {
     let gates = [PastGate {
-        services: vec![SERVICE.to_string(), "another".to_string()],
+        services: vec![turn.to_string(), "another".to_string()],
         reads: 1,
     }];
-    let mut turns = Turns::new(TelemetryAiLane::Trace);
-    let mut read = HashMap::from([(SERVICE.to_string(), true)]);
+    let mut turns = Turns::new(lane);
+    let mut read = HashMap::from([(turn.to_string(), true)]);
     for hours_ago in (1..=5).rev() {
         turns.note(
             Utc::now() - Duration::hours(hours_ago),
@@ -538,13 +529,65 @@ async fn a_problem_in_a_service_that_waits_for_its_turn_gets_its_pull_request() 
     let cache = LocalCacheBackend::new(10);
     let project = Uuid::parse_str(PROJ)?;
     turns.keep(&cache, project).await;
-    let still_found = StillFound::load(&cache, project).await;
+    Ok(StillFound::load(&cache, project).await)
+}
+
+/// What was found five hours ago is taken for gone, but not where the looks since then left the
+/// service waiting for its turn.
+#[tokio::test]
+async fn a_problem_in_a_service_that_waits_for_its_turn_gets_its_pull_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "AIInsight" SET "lastSeenAt" = now() - interval '5 hours'"#)
+        .execute(&h.pool)
+        .await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep, FixSweep::default());
+
+    let still_found = left_waiting(TelemetryAiLane::Trace, SERVICE).await?;
     // Of the traces' problems: the slow operation has its pull request, and the failing one
     // waits for its verdict.
     let sweep = h.sweep_after(&still_found, true).await?;
     assert_eq!(sweep.fixes_started, 1, "{sweep:?}");
     assert_eq!(sweep.waiting_for_verdict, 1, "{sweep:?}");
     assert!(h.fix_of(SLOW).await?.is_some_and(|fix| fix.linked));
+    Ok(())
+}
+
+/// Of a service's metrics each takes its own turn: what waits is the metric, whatever ID its name
+/// has now. The names of all metrics are read on every look: a finding about them waits for none.
+#[tokio::test]
+async fn a_problem_of_a_metric_that_waits_for_its_turn_gets_its_pull_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "AIInsight" SET "lastSeenAt" = now() - interval '5 hours'"#)
+        .execute(&h.pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto'
+            WHERE "triggerEntityType" = 'Metric'"#,
+    )
+    .execute(&h.pool)
+    .await?;
+    for (metric, waits, fixes) in [
+        (None, None, 0),
+        (Some("Shop.1041.duration"), None, 0),
+        (Some("Shop.1041.duration"), Some("shop.duration"), 0),
+        (Some("Shop.1041.duration"), Some("shop.2077.duration"), 1),
+    ] {
+        sqlx::query(r#"UPDATE "AIInsight" SET "metricName" = $2 WHERE "_id" = $1::uuid"#)
+            .bind(HIGH_CARDINALITY)
+            .bind(metric)
+            .execute(&h.pool)
+            .await?;
+        let turn = turn_of(SERVICE, waits);
+        let still_found = left_waiting(TelemetryAiLane::Metric, &turn).await?;
+        let sweep = h.sweep_after(&still_found, true).await?;
+        assert_eq!(
+            sweep.fixes_started, fixes,
+            "{metric:?} {waits:?}: {sweep:?}"
+        );
+    }
+    let fix = h.fix_of(HIGH_CARDINALITY).await?;
+    assert!(fix.is_some_and(|fix| fix.linked));
     Ok(())
 }
 

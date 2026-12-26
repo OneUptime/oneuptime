@@ -369,7 +369,7 @@ fn a_look_reads_the_project_s_own_busiest_metrics_and_exploded_names() {
             volume("orders.amount", SERVICE_B, 1000.0),
         ]
     );
-    // Ten at most, ties by name and then by service.
+    // All of them, as they take turns: ties by name and then by service.
     let mut readings: Vec<MetricVolumeReading> = (0..12)
         .rev()
         .map(|index| volume(&format!("metric.{index:02}"), SERVICE_A, 2000.0))
@@ -393,6 +393,9 @@ fn a_look_reads_the_project_s_own_busiest_metrics_and_exploded_names() {
             "metric.06 1",
             "metric.07 1",
             "metric.08 1",
+            "metric.09 1",
+            "metric.10 1",
+            "metric.11 1",
         ]
     );
 

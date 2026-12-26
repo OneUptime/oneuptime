@@ -10,7 +10,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt as _;
-use ou_ai::insight_scan::turns::{PastGate, StillFound, Turns};
+use ou_ai::insight_scan::turns::{turn_of, PastGate, StillFound, Turns};
 use ou_ai::insight_triage::start_waiting_triages;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::run_limits::PgAiRunLimitsReader;
@@ -369,6 +369,24 @@ impl Fixture {
         .bind(minutes_ago(found.last))
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// What is still found after five hourly looks: the first read both, and those since then
+    /// only what `comes`.
+    async fn still_found(&self, lane: TelemetryAiLane, waits: &str, comes: &str) -> StillFound {
+        let gates = [PastGate {
+            services: vec![waits.to_string(), comes.to_string()],
+            reads: 1,
+        }];
+        let mut turns = Turns::new(lane);
+        let mut read = HashMap::from([(waits.to_string(), true), (comes.to_string(), true)]);
+        for hours_ago in (1..=5).rev() {
+            turns.note(minutes_ago(60 * hours_ago), &gates, &read, false);
+            read.remove(waits);
+        }
+        let cache = LocalCacheBackend::new(10);
+        turns.keep(&cache, self.project).await;
+        StillFound::load(&cache, self.project).await
     }
 
     async fn service(&self, name: &str) -> Result<Uuid, Failure> {
@@ -831,24 +849,50 @@ async fn a_problem_in_a_service_that_waits_for_its_turn_is_still_investigated() 
         0
     );
 
-    // Both were read five hours ago, and since then only the one.
-    let gates = [PastGate {
-        services: vec![waits.to_string(), comes.to_string()],
-        reads: 1,
-    }];
-    let mut turns = Turns::new(TelemetryAiLane::Trace);
-    let mut read = HashMap::from([(waits.to_string(), true), (comes.to_string(), true)]);
-    for hours_ago in (1..=5).rev() {
-        turns.note(minutes_ago(60 * hours_ago), &gates, &read, false);
-        read.remove(&waits.to_string());
-    }
-    let cache = LocalCacheBackend::new(10);
-    turns.keep(&cache, f.project).await;
-    let still_found = StillFound::load(&cache, f.project).await;
+    let (waits, comes) = (waits.to_string(), comes.to_string());
+    let still_found = f.still_found(TelemetryAiLane::Trace, &waits, &comes).await;
     assert_eq!(
         start_waiting_triages(&f.starter(), f.project, &still_found).await?,
         1
     );
     assert_eq!(f.triaged().await?, vec![in_waiting]);
+    Ok(())
+}
+
+/// Of a service's metrics each takes its own turn: what waits is the metric.
+#[tokio::test]
+async fn a_problem_of_a_metric_that_waits_for_its_turn_is_still_investigated() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    sqlx::query(r#"UPDATE "Project" SET "enableMetricInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&f.pool)
+        .await?;
+    let checkout = f.service("checkout").await?;
+    let metrics = ["cart.items", "payment.amount"];
+    let mut insights = Vec::new();
+    for metric in metrics {
+        let insight = f
+            .found(Found {
+                insight_type: "MetricHighCardinality",
+                service: Some(checkout),
+                first: 300,
+                last: 300,
+                ..NEW_EXCEPTION
+            })
+            .await?;
+        sqlx::query(r#"UPDATE "AIInsight" SET "metricName" = $2 WHERE "_id" = $1"#)
+            .bind(insight)
+            .bind(metric)
+            .execute(&f.pool)
+            .await?;
+        insights.push(insight);
+    }
+    let [waits, comes] = metrics.map(|metric| turn_of(&checkout.to_string(), Some(metric)));
+    let still_found = f.still_found(TelemetryAiLane::Metric, &waits, &comes).await;
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &still_found).await?,
+        1
+    );
+    assert_eq!(f.triaged().await?, insights[..1]);
     Ok(())
 }

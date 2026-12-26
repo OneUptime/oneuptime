@@ -121,7 +121,7 @@ Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **
 
 Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
-OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter for i timen, hver med minst 1 000 av dem, og registrerer fire typer funn:
+Hver time leser OneUptime grundig opptil 10 av målingene som tjenestene dine sendte minst 1 000 datapunkter for, og registrerer fire typer funn:
 
 | Funn | Når OneUptime registrerer det | Pull-forespørselen |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter 
 | **Feil histogrambøtter** | En av disse målingene er et histogram som registrerte 1 000 eller flere verdier, og 90 % eller flere av dem havnet i den minste bøtten eller over den største, eller det har ingen bøtter, så persentilene ikke kan skilles fra hverandre. | Gir histogrammet bøtter som passer til verdiene, eller retter enheten. |
 | **Manglende målinger** | En tjeneste sendte 1 000 eller flere spans i timen og har aldri sendt en måling. | Legger til antall forespørsler, feilene og varigheten for de travleste operasjonene som målinger. |
 | **Manglende forespørselsmålinger** | En tjeneste sendte 1 000 eller flere spans i timen, og også målinger, men har aldri sendt en forespørselsmåling for HTTP-forespørslene, RPC-kallene eller meldingene den håndterer, for eksempel `http.server.request.duration`. | Legger til disse forespørselsmålingene med OpenTelemetry-instrumenteringen for rammeverket den bruker. |
+
+Har flere målinger så mange datapunkter, fortsetter de neste timene med dem det er lengst siden ble lest, og en måling som ennå ikke er lest, kommer først. Målinger med navn som bare skiller seg i en ID, leses som én. **Manglende målinger** og **Manglende forespørselsmålinger** registreres hver for opptil tre tjenester i timen, og de neste timene fortsetter med de andre.
 
 Et funn lagrer aldri verdiene til et attributt: bare attributtets navn, hvor mange verdier det fikk og hvordan de ser ut.
 

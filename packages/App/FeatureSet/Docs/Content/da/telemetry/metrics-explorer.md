@@ -121,7 +121,7 @@ Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**,
 
 Hver time gennemgår OneUptime de metrikker, dine tjenester har sendt i den seneste time, for dem, der registrerer for mange værdier, histogrammer, hvis buckets ikke passer, og travle tjenester, der ikke sender nogen metrikker for deres anmodninger. Det, den finder, gemmer den som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
-OneUptime læser nøje de 10 metrikker, dine tjenester sendte flest datapunkter for i den seneste time, hver med mindst 1.000 af dem, og opretter fire slags fund:
+Hver time læser OneUptime grundigt op til 10 af de metrikker, dine tjenester sendte mindst 1.000 datapunkter for, og opretter fire slags fund:
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime læser nøje de 10 metrikker, dine tjenester sendte flest datapunkter 
 | **Forkerte histogram-buckets** | En af disse metrikker er et histogram, der registrerede 1.000 eller flere værdier, og 90 % eller flere af dem faldt i dets mindste bucket eller over dets største, eller det har ingen buckets, så dets percentiler ikke kan skelnes fra hinanden. | Giver histogrammet buckets, der passer til dets værdier, eller retter dets enhed. |
 | **Manglende metrikker** | En tjeneste sendte 1.000 eller flere spans i timen og har aldrig sendt en metrik. | Tilføjer antallet af forespørgsler, fejlene og varigheden af dens travleste operationer som metrikker. |
 | **Manglende anmodningsmetrikker** | En tjeneste sendte 1.000 eller flere spans i timen, og også metrikker, men har aldrig sendt en anmodningsmetrik for de HTTP-anmodninger, RPC-kald eller beskeder, den håndterer, som `http.server.request.duration`. | Tilføjer disse anmodningsmetrikker med OpenTelemetry-instrumenteringen til dens framework. |
+
+Har flere metrikker så mange datapunkter, fortsætter de næste timer med dem, der er læst for længst siden, og en metrik, der endnu ikke er læst, kommer først. Metrikker, hvis navne kun adskiller sig ved et id, læses som én. **Manglende metrikker** og **Manglende anmodningsmetrikker** oprettes hver for op til tre tjenester i timen, og de næste timer fortsætter med de andre.
 
 Et fund gemmer aldrig en attributs værdier: kun attributtens navn, hvor mange værdier den fik, og hvordan de ser ud.
 

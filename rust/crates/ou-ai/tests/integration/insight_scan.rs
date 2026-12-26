@@ -1900,6 +1900,20 @@ async fn seed_metric_type(
     Ok(())
 }
 
+/// The start of the hour that a look at the metrics reads: the clock hour before the scan's. The
+/// seed and the scans stay in one hour.
+async fn hour_of_metrics() -> Result<DateTime<Utc>, &'static str> {
+    let into_hour = Utc::now().timestamp().rem_euclid(3600);
+    if into_hour >= 3540 {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            u64::try_from(3601 - into_hour).unwrap_or(61),
+        ))
+        .await;
+    }
+    let hour = Utc::now().timestamp().div_euclid(3600) * 3600 - 3600;
+    DateTime::<Utc>::from_timestamp(hour, 0).ok_or("no hour")
+}
+
 /// The Metrics lane reads the hour that ended last from the metrics' hourly rollup and the
 /// metric table in ClickHouse, the spans of the services that send none, and the metric catalog
 /// in Postgres, and files a high-cardinality metric, metric names with ids in them, a histogram
@@ -1909,16 +1923,7 @@ async fn seed_metric_type(
 async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
-    // The look reads the clock hour before the scan's: the seed and the scan stay in one hour.
-    let into_hour = Utc::now().timestamp().rem_euclid(3600);
-    if into_hour >= 3540 {
-        tokio::time::sleep(std::time::Duration::from_secs(
-            u64::try_from(3601 - into_hour).unwrap_or(61),
-        ))
-        .await;
-    }
-    let hour = Utc::now().timestamp().div_euclid(3600) * 3600 - 3600;
-    let hour_start = DateTime::<Utc>::from_timestamp(hour, 0).ok_or("no hour")?;
+    let hour_start = hour_of_metrics().await?;
 
     let project_id = seed_lane_project(&pool, false, false).await?;
     sqlx::query(r#"UPDATE "Project" SET "enableMetricInsights" = TRUE WHERE "_id" = $1"#)
