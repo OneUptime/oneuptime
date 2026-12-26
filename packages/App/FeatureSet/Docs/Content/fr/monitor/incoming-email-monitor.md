@@ -202,7 +202,7 @@ Un moniteur qui n'a jamais reçu d'e-mail compte son heure de création comme le
 | --------------------- | ------------------------------------- |
 | **S'évalue à vrai** | L'expression renvoie une valeur vraie |
 
-L'expression s'exécute dans un bac à sable auquel aucun champ de l'e-mail n'est lié : elle ne peut donc lire ni l'objet, ni l'expéditeur, ni le corps, ni le destinataire du message qui a déclenché la vérification. Utilisez les types de filtre **Objet de l'e-mail**, **Adresse e-mail de l'expéditeur**, **Corps de l'e-mail** et **Adresse e-mail du destinataire** pour vérifier le contenu de l'e-mail.
+L'expression peut lire l'e-mail qui a déclenché la vérification : `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` et `{{emailHeaders}}` sont remplis. Pour ne vérifier que l'un d'eux, les types de filtre **Objet de l'e-mail**, **Adresse e-mail de l'expéditeur**, **Corps de l'e-mail** et **Adresse e-mail du destinataire** n'ont pas besoin d'expression.
 
 ## Exemples de configuration
 

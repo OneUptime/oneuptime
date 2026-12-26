@@ -155,7 +155,7 @@ Un monitor de excepciones creado en Crear monitor empieza con la regla de lo que
 | **Vuelve una excepción resuelta** | **Excepciones que volvieron**: **Más de** `0` en **Últimos 10 minutos** | Crea una alerta, que se resuelve sola |
 | **Pico de excepciones** | **Inusualmente alto** en **Últimos 15 minutos** | Crea una alerta, que se resuelve sola |
 
-Un monitor de excepciones creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de excepciones creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |

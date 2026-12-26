@@ -89,7 +89,7 @@ Envie requisições **GET** ou **POST** para essa URL. HEAD é aceito e tratado 
 
 ### Enviar um corpo de requisição
 
-Se você quiser acessar campos dentro do corpo (`{{requestBody.status}}` em um título de incidente, um caminho JSON no agrupamento de incidentes ou um critério de expressão JavaScript), envie `Content-Type: application/json`. É o formato que esta documentação pressupõe o tempo todo. O corpo precisa ser um objeto ou um array JSON: um JSON malformado, ou um valor solto como `"error"`, é recusado com um `500`.
+Se você quiser acessar campos dentro do corpo (`{{requestBody.status}}` em um título de incidente, um caminho JSON no agrupamento de incidentes ou um critério de expressão JavaScript), envie `Content-Type: application/json`. É o formato que esta documentação pressupõe o tempo todo. O corpo precisa ser um objeto ou um array JSON: um JSON malformado, ou um valor solto como `"error"`, é recusado com um `400`.
 
 | Tipo de conteúdo | O que critérios e modelos veem |
 | --- | --- |
@@ -558,7 +558,7 @@ Nomes e valores de cabeçalhos são comparados inteiros. Informe o valor complet
 Clique em **Confirmar assinatura** no cartão **Resumo do monitor** na **Visão geral** do monitor. Se chegaram requisições mais novas, abra **Registros de monitoramento** e clique em **Ver resumo** na linha da confirmação. Com **Manter o conteúdo da solicitação** desligado, o monitor não guarda nenhum corpo e, portanto, nenhum link: ligue-o nas **Configurações** do monitor, e a última requisição volta a ser mostrada com o link dela.
 :::
 
-:::details O remetente recebe 500
+:::details O remetente recebe 400
 A requisição diz `Content-Type: application/json`, mas o corpo dela não é um objeto nem um array JSON. Envie um JSON válido, ou um tipo de conteúdo diferente.
 :::
 

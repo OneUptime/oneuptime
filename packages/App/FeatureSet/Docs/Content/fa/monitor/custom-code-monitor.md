@@ -223,7 +223,7 @@ return {
 
 | نام | چیست |
 | --- | --- |
-| `axios` | یک کلاینت HTTP مبتنی بر Promise: ‏`axios(...)` را فرا بخوانید، یا `axios.get`، `post`، `put`، `patch`، `delete`، `head`، `options`، `request` و `create` را. اندازه درخواست‌ها و پاسخ‌ها محدود است (هرکدام ۱۰ MB)، تغییر مسیرها دنبال نمی‌شوند، و از پراکسی پراب استفاده نمی‌شود. |
+| `axios` | یک کلاینت HTTP مبتنی بر Promise: ‏`axios(...)` را فرا بخوانید، یا `axios.get`، `post`، `put`، `patch`، `delete`، `head`، `options`، `request` و `create` را. همهٔ درخواست‌های یک اجرا روی هم به ۱۰ MB محدودند و همهٔ پاسخ‌های آن هم به همین اندازه، تغییر مسیرها دنبال نمی‌شوند، و از پراکسی پراب استفاده نمی‌شود. |
 | `crypto` | ‏`createHash` و `createHmac` (`update()` را برای هر بخش فرا بخوانید، سپس `digest()` را)، `randomBytes`، `randomInt` و `randomUUID`. این ماژول `crypto` در Node.js نیست: رمزنگاری یا امضا ندارد. |
 | `http`، `https` | فقط کلاس `Agent` آن‌ها، برای دادن به `axios` — برای نمونه `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. ‏`request` یا `get` وجود ندارد. |
 | `console.log` | داده را برای اشکال‌زدایی لاگ می‌کند. فقط `console.log` وجود دارد؛ ‏`console.error` و بقیه نه. |

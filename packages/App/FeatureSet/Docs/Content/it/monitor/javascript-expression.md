@@ -22,7 +22,7 @@ flowchart TB
     result -->|"No, o un errore"| nomatch["Il filtro non corrisponde"]
 ```
 
-Poiché i segnaposto vengono sostituiti come testo, `{{responseBody.item}}` diventa il valore grezzo. Una stringa deve stare tra virgolette per essere una stringa JavaScript; un numero o un booleano no — vedete [Regole sulle virgolette](#regole-sulle-virgolette). Le espressioni vengono eseguite sul server OneUptime, in una sandbox isolata.
+Un segnaposto sta per il suo valore. Tra virgolette diventa parte della stringa; senza virgolette è il valore stesso, come un numero o un booleano — vedete [Regole sulle virgolette](#regole-sulle-virgolette). Le espressioni vengono eseguite sul server OneUptime, in una sandbox isolata.
 
 ## Aggiungere un filtro Espressione JavaScript
 
@@ -82,7 +82,7 @@ Le espressioni JavaScript sono offerte per i monitor di tipo Sito web, API, Rich
 
 ### Monitor delle email in arrivo
 
-Il filtro è offerto, ma nessun campo email gli è collegato: un'espressione non può leggere l'oggetto, il mittente, il corpo o il destinatario. Usate invece i tipi di filtro per le email — vedete [Monitor email in arrivo](/docs/monitor/incoming-email-monitor#tipi-di-filtro-disponibili).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` ed `emailHeaders` contengono l'email. La maggior parte dei controlli non ha bisogno di un'espressione: usate i tipi di filtro per le email — vedete [Monitor email in arrivo](/docs/monitor/incoming-email-monitor#tipi-di-filtro-disponibili).
 
 ## Esempi
 
@@ -131,7 +131,7 @@ Per un monitor dello stato dei database, leggete una metrica scrivendo il nome d
 
 ## Regole sulle virgolette
 
-`{{var}}` viene sostituito con il valore, come testo. Per confrontare una stringa, mettetela tra virgolette, come in `"{{responseBody.item}}" === "hello"`; per confrontare un numero, lasciatelo senza, come in `{{responseStatusCode}} === 200`.
+`{{var}}` viene sostituito con il valore. Per confrontare una stringa, mettetela tra virgolette, come in `"{{responseBody.item}}" === "hello"`; per confrontare un numero, lasciatelo senza, come in `{{responseStatusCode}} === 200`.
 
 | Tipo di valore | Come scriverlo | Esempio |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Per un monitor dello stato dei database, leggete una metrica scrivendo il nome d
 Tre cose a cui fare attenzione:
 
 - **Un segnaposto da solo tra virgolette è sempre vero.** `"{{responseBody.healthy}}"` è la stringa non vuota `"false"` quando il campo è `false`. Confrontatelo: `"{{responseBody.healthy}}" === "true"`, oppure lasciatelo senza virgolette: `{{responseBody.healthy}} === true`.
-- **I valori non vengono sottoposti a escape.** Un valore che contiene una virgoletta doppia o un a capo termina la stringa troppo presto, e l'espressione fallisce. Per cercare testo in una pagina HTML, usate invece il filtro **Corpo della Risposta**.
+- **I valori vengono sottoposti a escape.** Una virgoletta doppia o un a capo in un valore non termina la stringa troppo presto, quindi `"{{responseBody}}".includes("Sign in")` trova testo in un'intera pagina HTML. Senza un'espressione, il filtro **Corpo della Risposta** fa lo stesso.
 - **Un percorso mancante resta com'è scritto.** Se il controllo non ha quel campo, `{{responseBody.item}}` resta così com'è nell'espressione, il che di solito è un errore di sintassi — quindi il filtro non corrisponde.
 
 ## Limiti
@@ -153,7 +153,7 @@ Un'espressione ha 5 secondi per essere eseguita. Una che impiega di più, o che 
 ## Risoluzione dei problemi
 
 :::details L'espressione non corrisponde mai
-Controllate prima le virgolette: un segnaposto di stringa senza virgolette diventa una parola isolata, il che è un errore di sintassi, e un errore non corrisponde mai. Poi controllate che il percorso esista nel risultato del controllo — un segnaposto per un percorso che non c'è non viene compilato.
+Controllate prima il percorso: un segnaposto per un percorso che non c'è nel risultato del controllo non viene compilato, il che di solito è un errore di sintassi, e un errore non corrisponde mai. Poi controllate le virgolette: tra virgolette un numero è una stringa, quindi `"{{responseStatusCode}}" === 200` non corrisponde mai.
 :::
 
 :::details L'espressione corrisponde sempre

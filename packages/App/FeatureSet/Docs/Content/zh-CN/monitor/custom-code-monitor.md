@@ -223,7 +223,7 @@ return {
 
 | 名称 | 说明 |
 | --- | --- |
-| `axios` | 基于 Promise 的 HTTP 客户端：可以调用 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。请求和响应的大小有限制（各 10 MB），不跟随重定向，也不使用探测器的代理。 |
+| `axios` | 基于 Promise 的 HTTP 客户端：可以调用 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。一次运行的所有请求合计不超过 10 MB，所有响应合计也不超过 10 MB，不跟随重定向，也不使用探测器的代理。 |
 | `crypto` | `createHash` 和 `createHmac`（每段数据调用一次 `update()`，再调用 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模块：没有加密算法和签名。 |
 | `http`、`https` | 只有它们的 `Agent` 类，用于传给 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。没有 `request` 或 `get`。 |
 | `console.log` | 记录用于调试的数据。只有 `console.log`，没有 `console.error` 等其他方法。 |

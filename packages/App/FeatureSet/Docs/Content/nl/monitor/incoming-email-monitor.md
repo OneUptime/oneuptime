@@ -202,7 +202,7 @@ Een monitor die nog nooit een e-mail heeft ontvangen, telt zijn aanmaaktijd als 
 | --------------------- | ------------------------------------- |
 | **Resulteert in waar** | De expressie levert een waarheidsgetrouwe waarde op |
 
-De expressie draait in een sandbox waaraan geen e-mailvelden zijn gebonden, dus ze kan het onderwerp, de afzender, de tekst of de ontvanger van het bericht dat de controle uitlokte, niet lezen. Gebruik de filtertypen **E-mailonderwerp**, **Afzenderadres van e-mail**, **E-mailtekst** en **Ontvangeradres van e-mail** om op de inhoud van de e-mail te toetsen.
+De expressie kan de e-mail lezen die de controle uitlokte: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` en `{{emailHeaders}}` worden ingevuld. Om op slechts één daarvan te toetsen, hebben de filtertypen **E-mailonderwerp**, **Afzenderadres van e-mail**, **E-mailtekst** en **Ontvangeradres van e-mail** geen expressie nodig.
 
 ## Voorbeeldconfiguraties
 

@@ -119,7 +119,7 @@ En log-monitors kriterier har én **Filtertype**: **Antal logs**, antallet af lo
 | **Unormalt lav** | under det interval |
 | **Unormal** | uden for det interval, i begge retninger |
 
-Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen dækker kun monitorens tjenester og alvorligheder: dens tekst- og attributfiltre indgår ikke. Minutter uden logs tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt logs, og kun med mindst 20, 10 eller 5 logs ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få linjer udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
+Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen tæller med alle monitorens filtre, også dens tekst- og attributfiltre. En monitor med et af dem har brug for mere end to ugers gemte logs: gemmes de kortere, bliver kriteriet ved med at lære og udløses aldrig. Minutter uden logs tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt logs, og kun med mindst 20, 10 eller 5 logs ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få linjer udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
 
 En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
@@ -129,7 +129,7 @@ En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du 
 | **En besked dukker op** | **Mere end** `0` i **Seneste 5 minutter** | Opretter en advarsel, som løser sig selv |
 | **Logs udebliver** | **Præcis** `0` i **Seneste 10 minutter** | Erklærer en hændelse, som løser sig selv |
 
-En log-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med disse kriterier:
+En log-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier, du giver den. Uden kriterier bliver den aldrig vurderet og forbliver i den status, den startede i. Disse to er en begyndelse:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ Kriterierne tjekkes fra top til bund, og det første match afgør det. Et bredt 
 :::
 
 :::details Et anomalikriterium udløses aldrig
-Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik. På en monitor med **Gruppér efter attributter** matcher anomalibetingelser aldrig; brug en tærskel der.
+Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik, eller monitoren filtrerer på tekst eller attribut, og dens logs gemmes ikke i mere end to uger. På en monitor med **Gruppér efter attributter** matcher anomalibetingelser aldrig; brug en tærskel der.
 :::
 
 :::details Gruppeadvarsler kommer uden gruppeværdi

@@ -342,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **프로파일링은 기본적으로 꺼져 있습니다.** 노드당 CPU와 메모리 비용이 eBPF 계측보다 크기 때문입니다. `--set profiling.enabled=true` 로 켜세요.
 
-eBPF 계측도 켜져 있으면(기본값), 각 샘플이 속한 트레이스를 함께 담으므로 스팬마다 자체 플레임 그래프가 생깁니다. 이를 위해 차트는 OBI가 실행 중인 트레이스 컨텍스트를 사용할 수 있게 유지하도록 요청하며(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), 이 때문에 계측된 앱은 비동기 컨텍스트 전환마다 약간의 비용을 치릅니다. 스팬과 연결되지 않은 플레임 그래프를 원하면 `profiling.obiProcessContext=false` 를 설정하세요.
+eBPF 계측도 켜져 있으면(기본적으로 꺼져 있음), 각 샘플이 속한 트레이스를 함께 담으므로 스팬마다 자체 플레임 그래프가 생깁니다. 이를 위해 차트는 OBI가 실행 중인 트레이스 컨텍스트를 사용할 수 있게 유지하도록 요청하며(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), 이 때문에 계측된 앱은 비동기 컨텍스트 전환마다 약간의 비용을 치릅니다. 스팬과 연결되지 않은 플레임 그래프를 원하면 `profiling.obiProcessContext=false` 를 설정하세요.
 
 프로파일링에는 **Linux 5.10** 이상과, 노드의 프로세스 ID를 가진 특권 파드가 필요합니다. 그래서 GKE Autopilot이나 EKS Fargate에서는 실행할 수 없고, 각 프리셋은 이를 꺼 둡니다. kind나 k3d처럼 노드 자체가 컨테이너인 환경에서는 프로세스를 구분하지 못해, 스팬에 연결되는 샘플이 거의 없습니다.
 

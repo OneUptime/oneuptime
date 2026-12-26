@@ -90,7 +90,7 @@ De to første står på listen under **Opprett varsel**; for det tredje åpner d
 
 ### Traps
 
-Hver Sophos-melding er den samme trapen, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), med hendelsen som tekst i `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). For å varsle om én type hendelse kombinerer du **SNMP-trap mottatt (trap-OID)** Lik `1.3.6.1.4.1.2604.5.1.8.1.1` med **Varbind-verdi i SNMP-trap** på den varbinden, Inneholder `IPSec` for eksempel. Sett brannmurens trapdestinasjon til SNMP v2c: sondens trapmottaker tar imot v1- og v2c-traps.
+Hver Sophos-melding er den samme trapen, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), med hendelsen som tekst i `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). For å varsle om én type hendelse kombinerer du **SNMP-trap mottatt (trap-OID)** Lik `1.3.6.1.4.1.2604.5.1.8.1.1` med **Varbind-verdi i SNMP-trap** på den varbinden, Inneholder `IPSec` for eksempel. Sett brannmurens trapdestinasjon til SNMP v2c, eller til SNMPv3 med brukeren OneUptime spør brannmuren med: sondens trapmottaker tar imot v1-, v2c- og v3-traps.
 
 ## Extreme Networks (EXOS / Switch Engine og Fabric Engine / VOSS)
 
