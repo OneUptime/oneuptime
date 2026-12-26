@@ -18,6 +18,7 @@ import {
   parseRecordingHealthStatus,
 } from "Common/Utils/SessionReplay/SessionReplayHealth";
 import { readDtoStringArray } from "Common/Types/Rum/SessionReplayApi";
+import { isProjectOnFreePlan } from "../../Utils/PayAsYouGo";
 import {
   describeHealthError,
   SessionReplayHealthError,
@@ -159,7 +160,11 @@ export function classifyHealthError(err: unknown): SessionReplayHealthError {
 
   if (statusCode === 401 || statusCode === 403) {
     kind = "permission";
-  } else if (statusCode === 402) {
+  } else if (statusCode === 402 && isProjectOnFreePlan()) {
+    /*
+     * A 402 on a paid plan is about its unpaid subscription, which goes on
+     * recording: the server's own words say that.
+     */
     kind = "plan";
   }
 

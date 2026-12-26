@@ -7,6 +7,7 @@
 use crate::logged::Logged;
 use async_trait::async_trait;
 use fred::prelude::{Builder, Expiration, KeysInterface};
+use ou_billing::SubscriptionPlans;
 use ou_cache::generations::dispatch_bump_message;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::{
@@ -15,12 +16,13 @@ use ou_db_pg::{
 };
 use ou_ingest::replay_liveness::{ApplicationLiveness, ReplayMark, RumApplicationLiveness};
 use ou_ingest::replay_policy::{
-    new_application_view, PgSessionReplayPolicySource, PolicyReadError, RumApplicationRow,
-    SessionReplayGate, SessionReplayPolicyRefusal, SessionReplayPolicyResolution,
-    SessionReplayPolicySource,
+    new_application_view, PgSessionReplayPolicySource, PolicyReadError, ProjectReplay,
+    RumApplicationRow, SessionReplayGate, SessionReplayPolicyRefusal,
+    SessionReplayPolicyResolution, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
 use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_testkit::TestPgDatabase;
@@ -133,6 +135,7 @@ fn refused(refusal: SessionReplayPolicyRefusal) -> SessionReplayPolicyResolution
     SessionReplayPolicyResolution {
         policy: None,
         refusal: Some(refusal),
+        unrecorded: None,
     }
 }
 
@@ -473,14 +476,99 @@ async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> 
     Ok(())
 }
 
+/// Whether a project's sessions are recorded follows the plan it is on (#20436), from one minute
+/// to the next. One whose plan opens no recording, or cannot be told, is not recorded, and what
+/// is counted of its events goes on by the application's settings. A server without billing knows
+/// no plans.
+#[tokio::test]
+async fn recording_begins_and_stops_with_the_plan() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let Some((backend, valkey)) = valkey().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&db.pool, db.project_id.as_str());
+    let plans = SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_m,price_scale_y,99,990,3,14",
+        ),
+    ]);
+    let source = PgSessionReplayPolicySource::new(pool.clone());
+    let billed = source.clone().on_plans(ReplayPlans::sold(plans));
+    let clock = ManualClock::new();
+    let gate = SessionReplayGate::new(Arc::new(billed), Some(valkey), clock.clone());
+    let shop = insert_app(pool, project, "shop").await?;
+    let move_to = |plan: Option<&'static str>| {
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = $1 WHERE "_id" = $2::uuid"#)
+            .bind(plan)
+            .bind(project)
+            .execute(pool)
+    };
+    let events_of = |resolution: &SessionReplayPolicyResolution| {
+        let policy = resolution.events_policy();
+        policy.map(|policy| policy.rum_application_id.clone())
+    };
+    for (plan, is_recorded) in [
+        (Some("price_free_m"), false),
+        (Some("price_growth_m"), true),
+        (Some("price_free_y"), false),
+        (Some("price_growth_y"), true),
+        (Some("price_no_longer_sold"), false),
+        (Some("price_scale_y"), true),
+        (Some(""), false),
+        (Some("price_scale_m"), true),
+        (None, false),
+    ] {
+        move_to(plan).await?;
+        clock.advance(Duration::from_millis(60_001));
+        let resolution = gate.resolve_policy(project, "shop").await?;
+        let refusal = (!is_recorded).then_some(SessionReplayPolicyRefusal::PlanNotIncluded);
+        assert_eq!(resolution.refusal, refusal, "{plan:?}");
+        let recorded = is_recorded.then(|| shop.clone());
+        assert_eq!(policy_id(&resolution), recorded, "{plan:?}");
+        assert_eq!(events_of(&resolution), Some(shop.clone()), "{plan:?}");
+        let without_billing = SessionReplayGate::new(Arc::new(source.clone()), None, clock.clone());
+        let resolution = without_billing.resolve_policy(project, "shop").await?;
+        assert_eq!(policy_id(&resolution), Some(shop.clone()), "{plan:?}");
+    }
+
+    // The project's kill key ends its events too, on every plan.
+    let key = kill_key(project);
+    let _: Option<String> = backend
+        .client()
+        .set(&key, "1", Some(Expiration::EX(300)), None, false)
+        .await?;
+    clock.advance(Duration::from_millis(5_001));
+    let killed = gate.resolve_policy(project, "shop").await?;
+    let _: u64 = backend.client().del(&key).await?;
+    assert_eq!(killed, refused(SessionReplayPolicyRefusal::ProjectKilled));
+    Ok(())
+}
+
+/// A project that lets its applications record.
+const ALLOWED: ProjectReplay = ProjectReplay {
+    is_allowed: true,
+    is_in_plan: true,
+};
+
 /// A server that hears of no change goes on with the settings it has.
 #[derive(Debug)]
 struct OldSettings(Option<RumApplicationRow>);
 
 #[async_trait]
 impl SessionReplayPolicySource for OldSettings {
-    async fn project_allows_replay(&self, _: &str) -> Result<Option<bool>, PolicyReadError> {
-        Ok(Some(true))
+    async fn project_replay(&self, _: &str) -> Result<Option<ProjectReplay>, PolicyReadError> {
+        Ok(Some(ALLOWED))
     }
 
     async fn find_application(
@@ -558,8 +646,8 @@ async fn a_policy_read_while_it_changed_is_not_kept() -> TestResult {
 
     #[async_trait]
     impl SessionReplayPolicySource for Changing {
-        async fn project_allows_replay(&self, _: &str) -> Result<Option<bool>, PolicyReadError> {
-            Ok(Some(true))
+        async fn project_replay(&self, _: &str) -> Result<Option<ProjectReplay>, PolicyReadError> {
+            Ok(Some(ALLOWED))
         }
 
         async fn find_application(

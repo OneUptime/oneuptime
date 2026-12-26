@@ -38,6 +38,7 @@ Um weniger zu speichern, wirken zwei Einstellungen der Richtlinie der Anwendung 
 
 - Eine RUM-Anwendung. Legen Sie eine unter **Produkte → Ressourcen → Real User Monitoring** an, oder lassen Sie sie von Ihrer Telemetrie anlegen: siehe [Anwendungen verwalten](/docs/rum/applications).
 - Einen **Browser**-Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. Ein Browser-Schlüssel funktioniert nur von den Ursprüngen aus, die Sie darauf eintragen: siehe [Legen Sie Ihre zulässigen Ursprünge in Produktion fest](#legen-sie-ihre-zulässigen-ursprünge-in-produktion-fest). Eine React-Native-App sendet stattdessen mit dem **Mobil**-Schlüssel, den sie schon mitbringt.
+- **Den Growth-Tarif, auf OneUptime Cloud.** In einem niedrigeren Tarif wird nichts aufgezeichnet und nichts für die Sitzungswiedergabe berechnet. Die Aufzeichnung beginnt von selbst, sobald das Projekt in diesem Tarif ist, und endet, wenn es ihn verlässt: Bis dahin gemachte Aufzeichnungen bleiben für ihre Aufbewahrungsdauer erhalten und lassen sich in einem Tarif, der sie enthält, wieder öffnen. Ein selbst gehosteter Server braucht keinen Tarif.
 
 Die Sitzungswiedergabe ist auf OneUptime Cloud standardmäßig eingeschaltet. Ein selbst gehosteter Server bietet sie an, sobald sein Betreiber sie einschaltet: siehe [Hinweise zum Selbsthosting](#hinweise-zum-selbsthosting). Ihre Einstellungen liegen an drei Stellen:
 

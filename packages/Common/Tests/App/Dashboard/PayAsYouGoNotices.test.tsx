@@ -104,11 +104,10 @@ describe("Pay as you go notices", () => {
       );
     });
 
-    it("also quotes the session replay rate, which rides on the same key at 20x", () => {
+    it("says which plan session replay needs, what it costs there, and that it costs nothing before", () => {
       /*
-       * Session replay is metered at $2.00/GB through the same ingestion key.
-       * A card that quotes only $0.10 invites a user to plan around a bill
-       * twenty times smaller than the one they will get.
+       * The server neither records nor bills session replay below the Growth
+       * plan (issue #20436), and there it is $2 per GB through the same key.
        */
       render(<TelemetryPayAsYouGoCard />);
 
@@ -116,8 +115,9 @@ describe("Pay as you go notices", () => {
         "telemetry-pay-as-you-go-card",
       );
 
-      expect(card).toHaveTextContent("Session replay recordings are billed at");
-      expect(card).toHaveTextContent("$2 per GB, with 15 day retention");
+      expect(card).toHaveTextContent(
+        "Session replay needs the Growth plan, where recordings are billed at $2 per GB, with 15 day retention. Until then nothing is recorded, and nothing is billed for it.",
+      );
       expect(card).toHaveTextContent("Starting at");
     });
 
@@ -442,49 +442,51 @@ describe("Pay as you go notices", () => {
       expect(within(notice).getAllByText(/Free plan/)).toHaveLength(1);
     });
 
-    it.each([
-      {
+    it("associates the telemetry rate and unit with its own data types", () => {
+      const notice: HTMLElement = renderModalNotice();
+      const rate: HTMLElement = within(notice).getByRole("group", {
         name: "Telemetry",
-        description: "Logs, traces, metrics, profiles and security events",
-        price: TELEMETRY_PRICE_PER_GB_TEXT,
-        unit: "per GB ingested",
-        otherPrice: SESSION_REPLAY_PRICE_PER_GB_TEXT,
-      },
-      {
-        name: "Session replay",
-        description: "Session replay recordings",
-        price: SESSION_REPLAY_PRICE_PER_GB_TEXT,
-        unit: "per GB",
-        otherPrice: TELEMETRY_PRICE_PER_GB_TEXT,
-      },
-    ])(
-      "associates the $name rate and unit with its own data types",
-      ({
-        name,
-        description,
-        price,
-        unit,
-        otherPrice,
-      }: {
-        name: string;
-        description: string;
-        price: string;
-        unit: string;
-        otherPrice: string;
-      }) => {
-        const notice: HTMLElement = renderModalNotice();
-        const rate: HTMLElement = within(notice).getByRole("group", { name });
+      });
 
-        expect(
-          within(rate).getByRole("heading", { name, level: 4 }),
-        ).toBeInTheDocument();
-        expect(within(rate).getByText(description)).toBeInTheDocument();
-        expect(within(rate).getByText(price)).toBeInTheDocument();
-        expect(within(rate).getByText(unit)).toBeInTheDocument();
-        expect(within(rate).queryByText(otherPrice)).not.toBeInTheDocument();
-        expect(within(notice).getAllByText(price)).toHaveLength(1);
-      },
-    );
+      expect(
+        within(rate).getByRole("heading", { name: "Telemetry", level: 4 }),
+      ).toBeInTheDocument();
+      expect(
+        within(rate).getByText(
+          "Logs, traces, metrics, profiles and security events",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(rate).getByText(TELEMETRY_PRICE_PER_GB_TEXT),
+      ).toBeInTheDocument();
+      expect(within(rate).getByText("per GB ingested")).toBeInTheDocument();
+      expect(rate).not.toHaveTextContent(SESSION_REPLAY_PRICE_PER_GB_TEXT);
+      expect(
+        within(notice).getAllByText(TELEMETRY_PRICE_PER_GB_TEXT),
+      ).toHaveLength(1);
+    });
+
+    it("sets no session replay rate beside what the Free plan is billed, and says which plan has it", () => {
+      const notice: HTMLElement = renderModalNotice();
+      const replay: HTMLElement = within(notice).getByRole("group", {
+        name: "Session replay",
+      });
+
+      expect(
+        within(replay).getByRole("heading", {
+          name: "Session replay",
+          level: 4,
+        }),
+      ).toBeInTheDocument();
+      expect(
+        within(replay).getByText(
+          "Needs the Growth plan, where recordings are billed at $2 per GB. Until then nothing is recorded, and nothing is billed for it.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(notice).queryByText(SESSION_REPLAY_PRICE_PER_GB_TEXT),
+      ).not.toBeInTheDocument();
+    });
 
     it("makes the shared 15-day retention explicit once", () => {
       const notice: HTMLElement = renderModalNotice();

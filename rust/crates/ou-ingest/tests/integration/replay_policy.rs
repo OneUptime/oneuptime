@@ -18,8 +18,8 @@ use ou_ingest::replay_liveness::{with_jitter, LAST_SEEN_THROTTLE_SECONDS};
 use ou_ingest::replay_policy::{
     application_retention_in_days, frustration_signals_config, is_origin_allowed, is_sampled,
     load_policy, new_application_view, normalize_frustration_settings, policy_of,
-    read_nullable_number, read_number, read_page_rules, PolicyReadError, RumApplicationRow,
-    SessionReplayPolicyRefusal, SessionReplayPolicySource,
+    read_nullable_number, read_number, read_page_rules, PolicyReadError, ProjectReplay,
+    RumApplicationRow, SessionReplayPolicyRefusal, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
@@ -340,6 +340,10 @@ fn keys_and_refusals_are_named_as_node_names_them() -> TestResult {
         ),
         (SessionReplayPolicyRefusal::ProjectKilled, "project-killed"),
         (
+            SessionReplayPolicyRefusal::PlanNotIncluded,
+            "plan-not-included",
+        ),
+        (
             SessionReplayPolicyRefusal::IdentifierMissing,
             "app-identifier-missing",
         ),
@@ -360,8 +364,11 @@ struct MadeButNotFound;
 
 #[async_trait]
 impl SessionReplayPolicySource for MadeButNotFound {
-    async fn project_allows_replay(&self, _: &str) -> Result<Option<bool>, PolicyReadError> {
-        Ok(Some(true))
+    async fn project_replay(&self, _: &str) -> Result<Option<ProjectReplay>, PolicyReadError> {
+        Ok(Some(ProjectReplay {
+            is_allowed: true,
+            is_in_plan: true,
+        }))
     }
 
     async fn find_application(

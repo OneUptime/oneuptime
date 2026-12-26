@@ -25,6 +25,7 @@ import {
   SessionReplayConfigResponse,
   SessionReplayConsentState,
   SessionReplayDirective,
+  SessionReplayDisabledReason,
   SessionReplayFidelityNotice,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
@@ -1244,21 +1245,38 @@ export default class Recorder {
       this.config.captureTrigger === SessionReplayCaptureTrigger.Always &&
       !isSampled
     ) {
-      /*
-       * The hardest no-op in the package to diagnose from outside: no
-       * listener is installed, no chunk is built, no request is made, and it
-       * looks exactly like a broken script tag. Sampling is deterministic in
-       * the session id, so this is not bad luck the customer can reload
-       * their way out of - the same session will never be sampled.
-       */
-      debugWarn(
-        "not-sampled",
-        "Not selected by the sample percentage. Nothing is recorded.",
-        {
-          samplePercentage: this.config.samplePercentage,
-          sessionId: this.identity.sessionId,
-        },
-      );
+      const disabledDetail: string | null =
+        this.extendedConfig.sessionReplayDisabledDetail;
+
+      if (disabledDetail) {
+        /* No draw: the server lets no session of this application be recorded. */
+        debugWarn(
+          "config-disabled",
+          "The server says replay is off here. Only product analytics events are sent.",
+          {
+            disabledReason:
+              SessionReplayDisabledReason.NotEnabledForApplication,
+            disabledDetail: disabledDetail,
+          },
+        );
+      } else {
+        /*
+         * The hardest no-op in the package to diagnose from outside: no
+         * listener is installed, no chunk is built, no request is made, and
+         * it looks exactly like a broken script tag. Sampling is
+         * deterministic in the session id, so this is not bad luck the
+         * customer can reload their way out of - the same session will never
+         * be sampled.
+         */
+        debugWarn(
+          "not-sampled",
+          "Not selected by the sample percentage. Nothing is recorded.",
+          {
+            samplePercentage: this.config.samplePercentage,
+            sessionId: this.identity.sessionId,
+          },
+        );
+      }
 
       this.startDecision = "not-sampled";
       this.stopped = true;

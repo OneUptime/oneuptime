@@ -755,7 +755,7 @@ async fn claim_batch(
 
 /// Whether the batch is taken (`gateBatch`): replay's policy, plus the
 /// application's product analytics switch, and its project's allowance of
-/// events and metric points a minute.
+/// events and metric points a minute. A plan without recordings takes them too.
 async fn decide_batch(
     state: &SessionReplayState,
     valkey: &dyn ReplayValkey,
@@ -777,7 +777,7 @@ async fn decide_batch(
             tracing::error!(%error, "could not read a RUM application's product analytics policy");
             Refusal::unavailable("policy-unavailable")
         })?;
-    let Some(policy) = resolution.policy else {
+    let Some(policy) = resolution.events_policy().cloned() else {
         return stop(
             resolution
                 .refusal

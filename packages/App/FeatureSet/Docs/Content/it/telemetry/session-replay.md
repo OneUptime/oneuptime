@@ -38,6 +38,7 @@ Per archiviare meno, due impostazioni della policy dell'applicazione lavorano in
 
 - Un'applicazione RUM. Creane una in **Prodotti → Risorse → Monitoraggio degli utenti reali**, oppure lascia che sia la tua telemetria a crearla: vedi [Gestire le applicazioni](/docs/rum/applications).
 - Una chiave di acquisizione **Browser**, da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. Una chiave Browser funziona solo dalle origini che vi elenchi: vedi [Impostare le origini consentite in produzione](#impostare-le-origini-consentite-in-produzione). Un'app React Native invia invece con la chiave **Mobile** che distribuisce già.
+- **Il piano Growth, su OneUptime Cloud.** Con un piano inferiore non viene registrato nulla e non viene fatturato nulla per la riproduzione delle sessioni. La registrazione inizia da sola non appena il progetto ha quel piano e si ferma quando lo lascia: le registrazioni fatte fino ad allora restano per la loro conservazione e si possono riaprire con un piano che le include. Un server self-hosted non ha bisogno di alcun piano.
 
 La riproduzione delle sessioni è attiva per impostazione predefinita su OneUptime Cloud. Un server self-hosted la offre una volta che il suo operatore la attiva: vedi [Note per l'installazione self-hosted](#note-per-linstallazione-self-hosted). Le sue impostazioni si trovano in tre posti:
 

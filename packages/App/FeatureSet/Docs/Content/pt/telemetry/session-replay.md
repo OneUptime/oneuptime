@@ -38,6 +38,7 @@ Para armazenar menos, duas configurações da política da aplicação trabalham
 
 - Uma aplicação RUM. Crie uma em **Produtos → Recursos → Monitoramento de Usuários Reais**, ou deixe a sua telemetria criá-la: consulte [Gerenciar aplicações](/docs/rum/applications).
 - Uma chave de ingestão **Navegador**, em **Configurações do projeto → Telemetria e APM → Chaves de ingestão**. Uma chave Browser só funciona a partir das origens que você lista nela: consulte [Defina as suas origens permitidas em produção](#defina-as-suas-origens-permitidas-em-produção). Um aplicativo React Native envia, em vez disso, com a chave **Celular** que já leva.
+- **O plano Growth, no OneUptime Cloud.** Em um plano inferior, nada é gravado e nada é cobrado pela reprodução de sessões. A gravação começa sozinha assim que o projeto estiver nesse plano e para quando ele o deixa: as gravações feitas até então são mantidas durante a retenção delas e podem ser abertas de novo em um plano que as inclua. Um servidor auto-hospedado não precisa de plano.
 
 No OneUptime Cloud, a reprodução de sessões vem ativada por padrão. Um servidor auto-hospedado a oferece depois que o operador dele a ativa: veja [Notas para instalações auto-hospedadas](#notas-para-instalações-auto-hospedadas). As configurações dela ficam em três lugares:
 

@@ -38,6 +38,7 @@ Para almacenar menos, dos ajustes de la política de la aplicación funcionan ju
 
 - Una aplicación RUM. Crea una en **Productos → Recursos → Monitoreo de usuarios reales**, o deja que tu telemetría la cree: consulta [Gestionar aplicaciones](/docs/rum/applications).
 - Una clave de ingesta **Navegador**, de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. Una clave Navegador solo funciona desde los orígenes que indiques en ella: consulta [Define tus orígenes permitidos en producción](#define-tus-orígenes-permitidos-en-producción). Una aplicación React Native envía en cambio con la clave **Móvil** que ya lleva.
+- **El plan Growth, en OneUptime Cloud.** Con un plan inferior no se graba nada ni se factura nada por la reproducción de sesiones. La grabación empieza por sí sola en cuanto el proyecto tiene ese plan y se detiene cuando lo deja: las grabaciones hechas hasta entonces se conservan durante su retención y se pueden volver a abrir con un plan que las incluya. Un servidor autoalojado no necesita ningún plan.
 
 La reproducción de sesiones está activada por defecto en OneUptime Cloud. Un servidor autoalojado la ofrece en cuanto su operador la activa: consulta [Notas para instalaciones autoalojadas](#notas-para-instalaciones-autoalojadas). Sus ajustes están en tres sitios:
 

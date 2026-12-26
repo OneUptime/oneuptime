@@ -11,6 +11,11 @@ A análise de produto conta as pessoas que usam uma aplicação RUM, como correm
 - [Retenção de usuários](#retenção-de-usuários): Quem voltou, coorte por coorte.
 :::
 
+## Antes de começar
+
+- Uma aplicação RUM com a [Reprodução de sessões](/docs/telemetry/session-replay): o gravador dela grava as sessões que estas páginas contam e envia os eventos.
+- **O plano Growth, no OneUptime Cloud.** Em um plano inferior, estas páginas não abrem e nenhuma sessão é gravada. Os eventos que o seu app envia continuam sendo aceitos e estão aqui assim que o projeto estiver nesse plano. Um servidor auto-hospedado não precisa de plano.
+
 ## Como as pessoas são contadas
 
 O menu lateral de uma aplicação tem uma seção **Análise de produto**: **Usuários**, **Sessões**, **Eventos**, **Funis**, **Retenção de usuários**, **Fluxos de usuários** e **Configurações de análise**. **Usuários** e **Sessões** contam as sessões que a Reprodução de sessões grava, por isso começam quando o gravador da aplicação começa, e uma sessão que a política de reprodução deixa sem gravar não é contada. Numa instalação atualizada a partir de uma versão sem Análise de produto, a atualização copia as sessões que a Reprodução de sessões ainda mantinha, então elas começam pela gravação mais antiga mantida. Cada sessão conta para uma pessoa, ou para ninguém:

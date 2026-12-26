@@ -83,6 +83,7 @@ use ou_ingest::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_monitor::incoming_request_stores::{
     incoming_request_ingest_coalesce_enabled, pending_request_limits_from_env,
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
@@ -1428,8 +1429,14 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         }),
     };
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+    let plans = if crate::billing_enabled(context.env) {
+        let vars = crate::env_vars(context.env, context.env_names);
+        ReplayPlans::sold(SubscriptionPlans::from_env(vars))
+    } else {
+        ReplayPlans::default()
+    };
     let gate = SessionReplayGate::new(
-        Arc::new(PgSessionReplayPolicySource::new(pool.clone())),
+        Arc::new(PgSessionReplayPolicySource::new(pool.clone()).on_plans(plans)),
         Some(Arc::clone(&replay_valkey)),
         Arc::clone(&clock),
     );

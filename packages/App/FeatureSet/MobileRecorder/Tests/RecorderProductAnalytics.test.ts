@@ -13,6 +13,7 @@ import {
   CUSTOM_EVENT_TAG,
   RrwebEvent,
   RrwebEventType,
+  SESSION_REPLAY_FLUSH_INTERVAL_MS,
   SESSION_REPLAY_IDLE_ROLLOVER_MS,
 } from "../src/Contract";
 import MobileReplayRecorder, {
@@ -510,6 +511,128 @@ describe("MobileReplayRecorder product analytics", () => {
       expect(test.analytics[test.analytics.length - 1]?.batch.userRef).toBe(
         "user-9",
       );
+    });
+  });
+
+  /*
+   * A project on a plan without Session Replay (issue #20436): none of the
+   * app's sessions is recorded, its events go on, and the recorder says
+   * which switch it is - whether it hears so as the app starts, as its
+   * policy is read again, or from the answer to a chunk.
+   */
+  describe("a plan without Session Replay", () => {
+    const UNRECORDED: Record<string, unknown> = {
+      captureTrigger: "Always",
+      samplePercentage: 0,
+      sessionReplayDisabledDetail: "plan-not-included",
+    };
+
+    function detailsOf(test: Harness, code: string): unknown {
+      return test.recorder
+        .getDiagnostics()
+        .events.find((event: MobileReplayDiagnosticEvent): boolean => {
+          return event.code === code;
+        })?.details;
+    }
+
+    test("records nothing from the start, and sends the events", async () => {
+      const test: Harness = harness(UNRECORDED);
+      expect(await test.recorder.start(options(test))).toBe(false);
+      expect(detailsOf(test, "config-disabled")).toEqual({
+        reason: "not-enabled-for-application",
+        detail: "plan-not-included",
+      });
+      expect(diagnosticCodes(test)).not.toContain("not-sampled");
+
+      test.recorder.track("Opened");
+      await nextAnalyticsFlush();
+
+      expect(test.chunks).toHaveLength(0);
+      expect(named(analyticsEvents(test))).toEqual([
+        "session:",
+        "custom:Opened",
+      ]);
+    });
+
+    test("says so without the events too", async () => {
+      const test: Harness = harness({
+        enabled: false,
+        directive: "stop",
+        disabledReason: "not-enabled-for-application",
+        disabledDetail: "plan-not-included",
+      });
+      expect(await test.recorder.start(options(test))).toBe(false);
+      expect(detailsOf(test, "config-disabled")).toEqual({
+        reason: "not-enabled-for-application",
+        detail: "plan-not-included",
+      });
+    });
+
+    test("ends a recording when its policy is read again, and goes on with the events", async () => {
+      const test: Harness = harness();
+      expect(await test.recorder.start(options(test))).toBe(true);
+      test.recorder.track("Recorded");
+      await nextAnalyticsFlush();
+
+      Object.assign(test.config, UNRECORDED);
+      test.appState.emit("background");
+      await flush();
+      test.appState.emit("active");
+      await flush();
+      expect(detailsOf(test, "config-disabled-after-refresh")).toEqual({
+        reason: "not-enabled-for-application",
+        detail: "plan-not-included",
+      });
+
+      const uploaded: number = test.chunks.length;
+      test.recorder.track("Not recorded");
+      await nextAnalyticsFlush();
+      expect(test.chunks).toHaveLength(uploaded);
+      expect(named(analyticsEvents(test))).toEqual([
+        "session:",
+        "custom:Recorded",
+        "custom:Not recorded",
+      ]);
+    });
+
+    test("ends a recording whose chunk is not taken, and goes on with the events", async () => {
+      const test: Harness = harness();
+      const answer: ReplayFetch =
+        test.fetch.getMockImplementation() as ReplayFetch;
+      let refused: number = 0;
+      test.fetch.mockImplementation(
+        async (url: string, init?: ReplayFetchInit) => {
+          if (!url.endsWith("/chunk")) {
+            return await answer(url, init);
+          }
+          refused += 1;
+          return response(
+            204,
+            {},
+            {
+              "x-oneuptime-replay-directive": "stop",
+              "x-oneuptime-replay-reason": "plan-not-included",
+            },
+          );
+        },
+      );
+      expect(await test.recorder.start(options(test))).toBe(true);
+      test.recorder.track("Recorded");
+      /* Until the first chunk is sent. */
+      await elapse(SESSION_REPLAY_FLUSH_INTERVAL_MS + CAPTURE_INTERVAL_MS);
+      expect(detailsOf(test, "server-stopped")).toEqual({
+        reason: "plan-not-included",
+      });
+      expect(refused).toBe(1);
+
+      test.recorder.track("Not recorded");
+      await nextAnalyticsFlush();
+      expect(refused).toBe(1);
+      expect(named(analyticsEvents(test))).toEqual([
+        "session:",
+        "custom:Recorded",
+        "custom:Not recorded",
+      ]);
     });
   });
 

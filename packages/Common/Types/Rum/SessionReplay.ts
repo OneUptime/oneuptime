@@ -886,8 +886,8 @@ export enum SessionReplayDisabledReason {
 
   /*
    * No policy for this project/application pair: the application is
-   * switched off, the project is not allowed replay, the identifier does
-   * not match one, or a kill key is set.
+   * switched off, the project is not allowed replay or is on a plan
+   * without it, the identifier does not match one, or a kill key is set.
    */
   NotEnabledForApplication = "not-enabled-for-application",
 
@@ -1063,13 +1063,25 @@ export interface SessionReplayConfigResponse {
    * Narrows disabledReason so the customer's console and the Dashboard's
    * installation test can name the exact switch or budget: for
    * NotEnabledForApplication one of project-not-allowed,
-   * application-not-enabled, application-unknown, project-killed; for
+   * application-not-enabled, application-unknown, project-killed,
+   * plan-not-included (on OneUptime Cloud, where nobody in a project below
+   * the Growth plan could open a recording: issue #20436); for
    * BudgetExhausted one of project-daily-budget-exhausted,
    * app-monthly-budget-exhausted. Free-form on purpose - the vocabulary
    * belongs to the server's gate cache, and an older recorder just logs
    * whatever string it receives.
    */
   disabledDetail?: string;
+
+  /*
+   * Set only alongside enabled:true, in disabledDetail's words: why no
+   * session is recorded while the recorder runs for the application's
+   * product analytics events alone (plan-not-included). The captureTrigger
+   * and samplePercentage sent beside it record nothing by themselves, so a
+   * recorder from before this field does the same, and only says that the
+   * sample left the session out.
+   */
+  sessionReplayDisabledDetail?: string;
 
   /*
    * ISO timestamp of when a spent budget clears, set only alongside

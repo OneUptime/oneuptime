@@ -11,6 +11,11 @@ L'analisi del prodotto conta le persone che usano un'applicazione RUM, come vann
 - [Fidelizzazione degli utenti](#fidelizzazione-degli-utenti): Chi è tornato, coorte per coorte.
 :::
 
+## Prima di iniziare
+
+- Un'applicazione RUM con la [Riproduzione delle sessioni](/docs/telemetry/session-replay): il suo registratore registra le sessioni che queste pagine contano e invia gli eventi.
+- **Il piano Growth, su OneUptime Cloud.** Con un piano inferiore queste pagine non si aprono e non viene registrata nessuna sessione. Gli eventi che la tua app invia vengono comunque accettati, e sono qui non appena il progetto ha quel piano. Un server self-hosted non ha bisogno di alcun piano.
+
 ## Come si contano le persone
 
 Il menu laterale di un'applicazione ha una sezione **Analisi del prodotto**: **Utenti**, **Sessioni**, **Eventi**, **Funnel**, **Fidelizzazione degli utenti**, **Flussi utente** e **Impostazioni di analisi**. **Utenti** e **Sessioni** contano le sessioni che la Riproduzione delle sessioni registra, quindi iniziano quando inizia il registratore dell'applicazione, e una sessione che la policy di riproduzione non registra non viene contata. Su un'installazione aggiornata da una versione senza Analisi del prodotto, l'aggiornamento vi copia le sessioni che la Riproduzione delle sessioni conservava ancora, quindi partono dalla registrazione più vecchia conservata. Ogni sessione conta per una persona, o per nessuno:

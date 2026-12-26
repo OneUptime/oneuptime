@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Planen | En pris pr. bruger pr. måned, faktureret månedligt eller årligt. Hver person i projektet er en plads. |
 | Telemetri | $0.10 pr. indtaget GB, med 15 dages opbevaring. Længere opbevaring koster mere, og opbevaring under 7 dage faktureres som 7 dage: se [Hvad opbevaring koster](/docs/telemetry/data-retention#hvad-opbevaring-koster). |
-| Session replays | $2 pr. GB, med 15 dages opbevaring. |
+| Session replays | $2 pr. GB, med 15 dages opbevaring. Kun på Growth-planen og højere planer: på en lavere plan optages intet, og intet faktureres. |
 | Aktive monitorer | $1 pr. monitor pr. måned. Enhver monitor undtagen en manuel er aktiv, også mens den er slået fra. |
 | SMS, opkald, WhatsApp og Telegram | Betales fra projektets saldo, efterhånden som hver besked sendes. |
 | OneUptime AI | Betales fra projektets AI-kreditter, medmindre den kører på din egen LLM-udbyder. |
@@ -172,6 +172,8 @@ I OneUptime Cloud kræver disse administrationsindstillinger en plan. En side, h
 | SSO, OIDC og SCIM | Scale |
 | Tilsidesættelser af opbevaring | Scale |
 | Auditlogs | Enterprise |
+
+[Sessionsafspilning](/docs/telemetry/session-replay) og [Produktanalyse](/docs/rum/product-analytics) kræver også Growth-planen.
 
 ## Opsig planen
 

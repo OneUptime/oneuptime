@@ -9,6 +9,7 @@ use crate::server::or_logged;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use ou_cache::CacheBackend;
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_telemetry::forget_billing_answer;
 use std::fmt;
 use std::sync::Arc;
@@ -113,6 +114,21 @@ impl PgPayAsYouGoService {
             }
         }
         ids
+    }
+
+    /// Whether the plan the project is on now comes with Session Replay: on a lower one nobody in
+    /// it may open a recording.
+    pub(crate) async fn is_replay_in_plan(&self, project_id: Uuid) -> Result<bool, String> {
+        let plan_id: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "paymentProviderPlanId" FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(billing_err_str)?;
+        let plans = ReplayPlans::sold(self.plans.clone());
+        Ok(plans.include_replay(plan_id.flatten().as_deref()))
     }
 
     /// Node's GlobalCache key for a project's generation (`billing-admission-<projectId>-generation`).

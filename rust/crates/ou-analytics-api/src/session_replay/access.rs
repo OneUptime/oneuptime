@@ -10,7 +10,8 @@ use super::*;
 use crate::read_scope::{PgResourceScopeStore, ReadGrants, ResourceKinds};
 use crate::telemetry_api::{refused_as_nodes_guard, AUTHENTICATION_REQUIRED_MESSAGE};
 use ou_cache::CacheStructures;
-use ou_db_pg::{HeldPermissions, PlanType};
+use ou_db_pg::HeldPermissions;
+use ou_model_hooks::rum_application::replay_plan::{includes_replay, REPLAY_PLAN};
 use ou_wire::ExceptionCode;
 
 /// Who may list an application's sessions and read its product analytics
@@ -528,10 +529,13 @@ fn assert_session_replay_plan(
         ));
     }
     match caller.effective_current_plan() {
-        Some(plan) if plan.satisfies(PlanType::Growth) => Ok(()),
+        plan if includes_replay(plan) => Ok(()),
         Some(_) => Err(AnalyticsApiError::Refused(
             ExceptionCode::PaymentRequiredException,
-            "Please upgrade your plan to Growth to access session replay.".to_string(),
+            format!(
+                "Please upgrade your plan to {} to access session replay.",
+                REPLAY_PLAN.as_str()
+            ),
         )),
         None => Err(AnalyticsApiError::NotAuthorized(
             "Unable to verify your project's billing plan.".to_string(),

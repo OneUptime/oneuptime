@@ -2,14 +2,19 @@
 //! a real PostgreSQL: a new one sends product analytics events (#17171), its session replay and
 //! product analytics settings are checked on every write and stored as the recorders read them
 //! (#17172, #17862), and a recording that is switched off stops on every server at once (#17173).
+//! The plan that opens a recording is the plan that makes one (#20436).
 
 use crate::support::{refusal, TestResult, World};
 use chrono::{Duration, Utc};
+use ou_base_api::auth::AuthResolver;
+use ou_base_api::{PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_billing::SubscriptionPlans;
 use ou_cache::generations::{register_listener, GenerationBumpListener};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::InteractionProps;
 use ou_model_hooks::cache_generations::CACHE_GENERATIONS_PUBSUB_CHANNEL;
 use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_plan::{includes_replay, ReplayPlans};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
@@ -430,5 +435,75 @@ async fn switching_session_replay_off_is_felt_by_every_server_and_on_again_too()
         tokio::time::timeout(limit, first).await?,
         project_id.as_str()
     );
+    Ok(())
+}
+
+/// Whose sessions are recorded, and billed, is told by the price of their project's plan; who may
+/// open the recordings by the plan each request is held to. Both say the same of every price.
+#[tokio::test]
+async fn a_project_records_on_the_plans_that_open_its_recordings() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let env = [
+        (
+            "SUBSCRIPTION_PLAN_1",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_2",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_3",
+            "Scale,price_scale_m,price_scale_y,99,990,3,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_4",
+            "Enterprise,price_ent_m,price_ent_y,-1,-1,4,14",
+        ),
+    ]
+    .map(|(name, value)| (name.to_string(), value.to_string()));
+    let recorded = ReplayPlans::sold(SubscriptionPlans::from_env(env.clone()));
+    let requests = PgAuthResolver::with_signing_key(
+        world.pool.clone(),
+        PgAuthSettings {
+            encryption_secret: None,
+            previous_encryption_secret: None,
+            billing_enabled: true,
+            subscription_plans: SubscriptionPlan::from_env(env),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        String::new(),
+    );
+    let project = world.project.to_string();
+    for (price, opens) in [
+        (Some("price_free_m"), false),
+        (Some("price_free_y"), false),
+        (Some("price_growth_m"), true),
+        (Some("price_growth_y"), true),
+        (Some("price_scale_m"), true),
+        (Some("price_scale_y"), true),
+        (Some("price_ent_m"), true),
+        (Some("price_ent_y"), true),
+        (Some("price_no_longer_sold"), false),
+        (Some(""), false),
+        (None, false),
+    ] {
+        sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = $1 WHERE _id = $2"#)
+            .bind(price)
+            .bind(world.project)
+            .execute(&world.pool)
+            .await?;
+        requests.forget_current_plan(&project).await;
+        // A request is refused when the plan cannot be told.
+        let plan = requests.get_current_plan(&project).await.ok().flatten();
+        assert_eq!(
+            includes_replay(plan.map(|plan| plan.plan)),
+            opens,
+            "{price:?}"
+        );
+        assert_eq!(recorded.include_replay(price), opens, "{price:?}");
+        assert!(ReplayPlans::default().include_replay(price));
+    }
     Ok(())
 }
