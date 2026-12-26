@@ -23,7 +23,8 @@ pub struct SpokenCall {
     /// For a gateway: the same for somebody who reads another language than English. It alone
     /// knows which languages it has a voice for, so it is told both.
     pub in_language: Option<GatewayInLanguage>,
-    /// How it is said when Twilio refuses to say it so: by another voice, in words for that one.
+    /// How it is said when it cannot be said so: by another voice, in words for that one. Twilio
+    /// refuses some, and OneUptime's own gateway may have none for a language.
     pub otherwise: Option<Box<SpokenCall>>,
 }
 
@@ -131,6 +132,13 @@ impl CallWords<'_> {
                 }),
                 ..self.in_english()
             },
+            Sender::Other(other) if other.kind == TelephonyProviderKind::SipVoiceGateway => {
+                let is_english = language == DEFAULT_LANGUAGE;
+                SpokenCall {
+                    otherwise: (!is_english).then(|| Box::new(self.in_english())),
+                    ..self.written(language, None)
+                }
+            }
             Sender::Other(other) if other.has_voice_for(language) => self.written(language, None),
             Sender::Other(_) => self.in_english(),
         }
@@ -239,6 +247,19 @@ mod tests {
             assert!(said.starts_with(spoken.language), "{language}");
             assert!(said.ends_with(spoken.voice.unwrap_or("none")), "{language}");
             assert_eq!(spoken.in_language, None, "{language}");
+        }
+        // OneUptime's own gateway says it in English when it has no voice for their language.
+        for (language, english) in [
+            ("de", Some("en by none")),
+            ("fa", Some("en by none")),
+            ("en", None),
+        ] {
+            let write = &write;
+            let spoken =
+                CallWords { language, write }.through(&another(Kind::SipVoiceGateway, None)?);
+            assert_eq!(spoken.plain, format!("{language} by none"));
+            let otherwise = spoken.otherwise.map(|call| call.plain);
+            assert_eq!(otherwise.as_deref(), english);
         }
         // A gateway may have a voice for any language, so it is told the words in both.
         for language in ["de", "fa"] {

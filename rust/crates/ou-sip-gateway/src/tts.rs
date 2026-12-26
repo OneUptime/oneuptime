@@ -2,19 +2,22 @@
 //!
 //! In order of preference:
 //!   1. Piper's ONNX neural voices, a model and its `.onnx.json` in `PIPER_VOICES_DIR`;
-//!   2. eSpeak-NG, built into the image (many languages, small);
-//!   3. a synthetic tone (tests, or an image with neither).
+//!   2. eSpeak-NG, built into the image (many languages, small).
+//!
+//! Each reads only words of a language it knows. When neither can, whoever wants to speak is told
+//! why. The tests have a tone instead of a voice (`TTS_ENGINE=synthetic`).
 //!
 //! The binaries are started directly, never through a shell, so an alert's
 //! text cannot become a command.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::g711::{generate_sine_tone_pcm16, parse_wav_to_pcm16_mono8k};
 use crate::GatewayError;
@@ -69,10 +72,28 @@ pub struct TtsEngineConfig {
     pub espeak_binary: Option<String>,
 }
 
+/// What somebody is to hear.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Speech<'a> {
+    pub text: &'a str,
+    /// The language of the text ("de", "de-DE").
+    pub language: Option<&'a str>,
+    /// The same in English, for a language no engine here reads.
+    pub english: Option<&'a str>,
+}
+
+/// Languages eSpeak-NG has a voice for, but does not read as people write them: of Japanese it
+/// knows no Kanji, and Arabic is written without the vowels it needs.
+const ESPEAK_DOES_NOT_READ: [&str; 2] = ["ja", "ar"];
+
+/// How much is told of what an engine said when it failed.
+const TOLD_OF_A_FAILURE: usize = 500;
+
 /// What `/voices` and `/healthz` say of the speech backends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TtsVoicesInfo {
-    pub active_engine: TtsBackendKind,
+    /// None when there is no engine to speak with.
+    pub active_engine: Option<TtsBackendKind>,
     pub piper_binary_available: bool,
     pub piper_voices: Vec<String>,
     pub orphaned_piper_voices: Vec<String>,
@@ -168,9 +189,41 @@ fn remove_quietly(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-fn read_wav(path: &Path) -> Result<Vec<i16>, GatewayError> {
+/// What `engine` has written to `path`. A voice it cannot use may give a file without any sound.
+fn read_spoken(engine: &str, path: &Path) -> Result<Vec<i16>, GatewayError> {
+    if !path.exists() {
+        return Err(GatewayError::Message(format!(
+            "{engine} produced no WAV file."
+        )));
+    }
     let wav = std::fs::read(path)?;
-    parse_wav_to_pcm16_mono8k(&wav)
+    let samples = parse_wav_to_pcm16_mono8k(&wav)?;
+    if samples.is_empty() {
+        return Err(GatewayError::Message(format!("{engine} said nothing.")));
+    }
+    Ok(samples)
+}
+
+/// The first part of a language: "de" of "de-DE".
+fn primary_language(language: &str) -> String {
+    let primary = language.split(['-', '_']).next().unwrap_or_default();
+    primary.to_lowercase()
+}
+
+/// A voice that is asked to say something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Voice {
+    /// A model of Piper's, by its path.
+    Piper(String),
+    /// eSpeak-NG's of a language.
+    Espeak(Option<String>),
+}
+
+/// Why each engine did not speak when it was last asked to.
+#[derive(Debug, Default)]
+struct Failures {
+    piper: Option<String>,
+    espeak: Option<String>,
 }
 
 /// The offline speech synthesizer (`TtsEngine`).
@@ -181,6 +234,7 @@ pub struct TtsEngine {
     piper_voices_dir: String,
     espeak_binary: String,
     command_timeout: Duration,
+    failures: Arc<Mutex<Failures>>,
 }
 
 impl Default for TtsEngine {
@@ -202,6 +256,7 @@ impl TtsEngine {
             piper_voices_dir: or(config.piper_voices_dir, "/voices"),
             espeak_binary: or(config.espeak_binary, "espeak-ng"),
             command_timeout: Duration::from_secs(15),
+            failures: Arc::default(),
         }
     }
 
@@ -216,46 +271,28 @@ impl TtsEngine {
         let has_piper = !valid_models.is_empty() && piper_binary_available;
         let has_espeak = is_binary_available(&self.espeak_binary);
 
+        let piper = has_piper.then_some(TtsBackendKind::Piper);
+        let espeak = has_espeak.then_some(TtsBackendKind::EspeakNg);
         let active_engine = match self.engine_preference {
-            TtsPreference::Only(TtsBackendKind::Synthetic) => TtsBackendKind::Synthetic,
-            TtsPreference::Only(TtsBackendKind::Piper) => {
-                if has_piper {
-                    TtsBackendKind::Piper
-                } else if has_espeak {
-                    TtsBackendKind::EspeakNg
-                } else {
-                    TtsBackendKind::Synthetic
-                }
-            }
-            TtsPreference::Only(TtsBackendKind::EspeakNg) => {
-                if has_espeak {
-                    TtsBackendKind::EspeakNg
-                } else {
-                    TtsBackendKind::Synthetic
-                }
-            }
-            TtsPreference::Auto => {
-                if has_piper {
-                    TtsBackendKind::Piper
-                } else if has_espeak {
-                    TtsBackendKind::EspeakNg
-                } else {
-                    TtsBackendKind::Synthetic
-                }
-            }
+            TtsPreference::Only(TtsBackendKind::Synthetic) => Some(TtsBackendKind::Synthetic),
+            TtsPreference::Only(TtsBackendKind::EspeakNg) => espeak,
+            TtsPreference::Only(TtsBackendKind::Piper) | TtsPreference::Auto => piper.or(espeak),
         };
 
         let mut warnings = Vec::new();
-        let active = active_engine.as_str();
+        let instead = active_engine.map_or_else(
+            || "nothing else can speak".to_string(),
+            |engine| format!("falling back to {}", engine.as_str()),
+        );
         if self.engine_preference == TtsPreference::Only(TtsBackendKind::Piper) && !has_piper {
             if !piper_binary_available {
                 warnings.push(format!(
-                    "TTS_ENGINE=piper requested, but the \"{}\" binary is unavailable; falling back to {active}.",
+                    "TTS_ENGINE=piper requested, but the \"{}\" binary is unavailable; {instead}.",
                     self.piper_binary
                 ));
             } else if valid_models.is_empty() {
                 warnings.push(format!(
-                    "TTS_ENGINE=piper requested, but no valid .onnx + .onnx.json voice pair was found in {}; falling back to {active}.",
+                    "TTS_ENGINE=piper requested, but no valid .onnx + .onnx.json voice pair was found in {}; {instead}.",
                     self.piper_voices_dir
                 ));
             }
@@ -264,7 +301,7 @@ impl TtsEngine {
             && !piper_binary_available
         {
             warnings.push(format!(
-                "Found {} Piper model(s) in {}, but the \"{}\" binary is not available on PATH; falling back to {active}.",
+                "Found {} Piper model(s) in {}, but the \"{}\" binary is not available on PATH; {instead}.",
                 valid_models.len(),
                 self.piper_voices_dir,
                 self.piper_binary
@@ -277,6 +314,17 @@ impl TtsEngine {
                 orphaned_models.join(", ")
             ));
         }
+        if active_engine.is_none() {
+            warnings.push(self.nothing_speaks());
+        }
+        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        for (engine, why) in [("Piper", &failures.piper), ("eSpeak-NG", &failures.espeak)] {
+            warnings.extend((why.as_ref()).map(|why| {
+                let why = why.trim_end_matches('.');
+                format!("{engine} failed when it was last asked: {why}.")
+            }));
+        }
+        drop(failures);
 
         TtsVoicesInfo {
             active_engine,
@@ -292,13 +340,17 @@ impl TtsEngine {
         }
     }
 
+    fn nothing_speaks(&self) -> String {
+        format!(
+            "The gateway has no voice: there is none of Piper's in {}, and no eSpeak-NG. Every call fails until there is one.",
+            self.piper_voices_dir
+        )
+    }
+
     /// The Piper model that would speak `language` (`resolvePiperModel`).
     pub fn resolve_piper_model(&self, language: Option<&str>) -> Option<String> {
         let (valid_models, _) = scan_piper_onnx_models(&self.piper_voices_dir);
-        if valid_models.is_empty() {
-            return None;
-        }
-        Some(self.pick_piper_model(language, &valid_models))
+        self.pick_piper_model(language, &valid_models)
     }
 
     /// The language of the Piper voice that speaks when none is asked for
@@ -311,20 +363,14 @@ impl TtsEngine {
     }
 
     /// The model for `language`: one whose name starts with the language as
-    /// asked (`fr_FR`), else with its primary part (`fr_`), else the first.
-    fn pick_piper_model(&self, language: Option<&str>, models: &[String]) -> String {
-        let lowered = language
-            .filter(|language| !language.is_empty())
-            .unwrap_or("en")
-            .to_lowercase();
+    /// asked (`fr_FR`), else with its primary part (`fr_`). A text in no
+    /// language that is known is for the first there is, if none is English.
+    fn pick_piper_model(&self, language: Option<&str>, models: &[String]) -> Option<String> {
+        let language = language.filter(|language| !language.is_empty());
+        let lowered = language.unwrap_or("en").to_lowercase();
         // `.replace("-", "_")` replaces the first only.
         let lang_prefix = lowered.replacen('-', "_", 1);
-        let primary = lang_prefix
-            .split('_')
-            .next()
-            .filter(|primary| !primary.is_empty())
-            .unwrap_or("en")
-            .to_string();
+        let primary = primary_language(&lang_prefix);
 
         let chosen = models
             .iter()
@@ -334,59 +380,100 @@ impl TtsEngine {
                     .iter()
                     .find(|model| model.to_lowercase().starts_with(&format!("{primary}_")))
             })
-            .or_else(|| models.first())
-            .cloned()
-            .unwrap_or_default();
-        Path::new(&self.piper_voices_dir)
-            .join(chosen)
-            .to_string_lossy()
-            .into_owned()
+            .or_else(|| models.first().filter(|_| language.is_none()))?;
+        let path = Path::new(&self.piper_voices_dir).join(chosen);
+        Some(path.to_string_lossy().into_owned())
     }
 
-    /// Speaks `text` as 8 kHz mono samples (`synthesizeToPcm16Mono8k`): with
-    /// Piper when it is the backend, else eSpeak-NG when it is there, else a
-    /// tone of up to 1.2 s.
-    pub async fn synthesize_to_pcm16_mono8k(&self, text: &str, language: Option<&str>) -> Vec<i16> {
-        let source = if text.is_empty() {
-            "OneUptime alert notification."
-        } else {
-            text
+    /// The words and the voice to say it in, the best first: in its own language with Piper, then
+    /// with eSpeak-NG, then in English. Whoever sends no English words for a language that nothing
+    /// reads still has it said by some voice.
+    fn ways<'a>(&self, speech: &Speech<'a>, info: &TtsVoicesInfo) -> Vec<(&'a str, Voice)> {
+        let has_piper = info.active_engine == Some(TtsBackendKind::Piper);
+        let spoken_in = |language: Option<&str>| {
+            let model = self.pick_piper_model(language, &info.piper_voices);
+            let model = model.filter(|_| has_piper).map(Voice::Piper);
+            let is_read = !language.is_some_and(|language| {
+                ESPEAK_DOES_NOT_READ.contains(&primary_language(language).as_str())
+            });
+            let espeak = (info.espeak_available && is_read)
+                .then(|| Voice::Espeak(language.map(str::to_string)));
+            model.into_iter().chain(espeak)
         };
-        let clean_text =
-            ou_config::js::substring(ou_config::js::trim(&source.replace('\0', " ")), 4096);
-        let info = self.inspect();
+        let of = |text: &'a str| move |voice: Voice| (text, voice);
 
-        if info.active_engine == TtsBackendKind::Piper {
-            if let Ok(pcm) = self
-                .run_piper(&clean_text, language, &info.piper_voices)
-                .await
-            {
-                return pcm;
-            }
+        let mut ways: Vec<_> = spoken_in(speech.language).map(of(speech.text)).collect();
+        let is_english = speech
+            .language
+            .is_none_or(|language| primary_language(language) == "en");
+        if let Some(english) = speech.english.filter(|_| !is_english) {
+            ways.extend(spoken_in(Some("en")).map(of(english)));
         }
-
-        if (info.active_engine == TtsBackendKind::EspeakNg || info.espeak_available)
-            && self.engine_preference != TtsPreference::Only(TtsBackendKind::Synthetic)
-        {
-            if let Ok(pcm) = self.run_espeak(&clean_text, language).await {
-                return pcm;
-            }
+        if ways.is_empty() {
+            let any = if info.espeak_available {
+                Some(Voice::Espeak(speech.language.map(str::to_string)))
+            } else {
+                let model = self.pick_piper_model(None, &info.piper_voices);
+                model.filter(|_| has_piper).map(Voice::Piper)
+            };
+            ways.extend(any.map(of(speech.english.unwrap_or(speech.text))));
         }
-
-        let length = ou_config::js::utf16_len(&clean_text) as f64;
-        let duration_ms = (length * 10.0).clamp(200.0, 1200.0);
-        generate_sine_tone_pcm16(duration_ms, 440.0, 8000.0, 9000.0)
+        ways
     }
 
-    async fn run_piper(
-        &self,
-        text: &str,
-        language: Option<&str>,
-        models: &[String],
-    ) -> Result<Vec<i16>, GatewayError> {
-        let model_path = self.pick_piper_model(language, models);
+    /// Speaks as 8 kHz mono samples (`synthesizeToPcm16Mono8k`), or says why nothing here can.
+    pub async fn speak(&self, speech: &Speech<'_>) -> Result<Vec<i16>, GatewayError> {
+        let cleaned = |text: &str| {
+            let text = if text.is_empty() {
+                "OneUptime alert notification."
+            } else {
+                text
+            };
+            ou_config::js::substring(ou_config::js::trim(&text.replace('\0', " ")), 4096)
+        };
+        if self.engine_preference == TtsPreference::Only(TtsBackendKind::Synthetic) {
+            let length = ou_config::js::utf16_len(&cleaned(speech.text)) as f64;
+            let duration_ms = (length * 10.0).clamp(200.0, 1200.0);
+            return Ok(generate_sine_tone_pcm16(duration_ms, 440.0, 8000.0, 9000.0));
+        }
+
+        let info = self.inspect();
+        let mut failed = Vec::new();
+        for (text, voice) in self.ways(speech, &info) {
+            let text = cleaned(text);
+            let spoken = match &voice {
+                Voice::Piper(model) => self.run_piper(&text, model).await,
+                Voice::Espeak(language) => self.run_espeak(&text, language.as_deref()).await,
+            };
+            let why = spoken.as_ref().err().map(ToString::to_string);
+            self.remember(&voice, why.as_ref());
+            let Some(why) = why else { return spoken };
+            tracing::error!("A text could not be spoken with {voice:?}: {why}");
+            if !failed.contains(&why) {
+                failed.push(why);
+            }
+        }
+        let why = if failed.is_empty() {
+            self.nothing_speaks()
+        } else {
+            format!("The gateway could not speak: {}", failed.join("; "))
+        };
+        Err(GatewayError::Message(why))
+    }
+
+    /// Keeps why an engine did not speak until it does.
+    fn remember(&self, voice: &Voice, why_not: Option<&String>) {
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_the_engine = match voice {
+            Voice::Piper(_) => &mut failures.piper,
+            Voice::Espeak(_) => &mut failures.espeak,
+        };
+        *of_the_engine = why_not.cloned();
+    }
+
+    async fn run_piper(&self, text: &str, model_path: &str) -> Result<Vec<i16>, GatewayError> {
         let tmp_file = temporary_wav("piper");
-        let result = self.piper_to(&model_path, &tmp_file, text).await;
+        let result = self.piper_to(model_path, &tmp_file, text).await;
         remove_quietly(&tmp_file);
         result
     }
@@ -406,51 +493,53 @@ impl TtsEngine {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()?;
-
-        const PIPER_STDERR_MAX_BYTES: u64 = 64 * 1024;
-        let timeout = self.command_timeout;
-
-        let mut stderr_pipe = child.stderr.take();
-        let stderr_reader = tokio::spawn(async move {
-            let mut stderr = Vec::new();
-            if let Some(pipe) = stderr_pipe.take() {
-                let _ = pipe
-                    .take(PIPER_STDERR_MAX_BYTES)
-                    .read_to_end(&mut stderr)
-                    .await;
-            }
-            String::from_utf8_lossy(&stderr).into_owned()
-        });
-
-        if let Some(mut stdin) = child.stdin.take() {
-            // Piper may exit before reading it all; its exit code says how it went.
-            let _ = stdin.write_all(format!("{text}\n").as_bytes()).await;
-            drop(stdin);
-        }
-
-        let status = match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(status) => status?,
-            Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                stderr_reader.abort();
-                return Err(GatewayError::Message(format!(
-                    "Piper timed out after {}ms.",
-                    timeout.as_millis()
-                )));
+            .spawn()
+            .map_err(|error| not_started("Piper", &error))?;
+        let input = child.stdin.take();
+        let give = async {
+            if let Some(mut stdin) = input {
+                // Piper may exit before reading it all; its exit code says how it went.
+                let _ = stdin.write_all(format!("{text}\n").as_bytes()).await;
             }
         };
-        let stderr = stderr_reader.await.unwrap_or_default();
-        if !status.success() || !tmp_file.exists() {
-            let code = status
-                .code()
-                .map_or_else(|| "null".to_string(), |code| code.to_string());
+        let (done, ()) = tokio::join!(self.done("Piper", child), give);
+        done?;
+        read_spoken("Piper", tmp_file)
+    }
+
+    /// Waits until `engine` is done, and says what it said when it failed.
+    async fn done(&self, engine: &str, mut child: Child) -> Result<(), GatewayError> {
+        const STDERR_MAX_BYTES: u64 = 64 * 1024;
+        let mut pipe = child.stderr.take();
+        let mut said = Vec::new();
+        let ended = tokio::time::timeout(self.command_timeout, async {
+            if let Some(pipe) = pipe.as_mut() {
+                let _ = pipe.take(STDERR_MAX_BYTES).read_to_end(&mut said).await;
+            }
+            drop(pipe);
+            child.wait().await
+        });
+        let Ok(status) = ended.await else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
             return Err(GatewayError::Message(format!(
-                "Piper exited with code {code}: {stderr}"
+                "{engine} timed out after {}ms.",
+                self.command_timeout.as_millis()
             )));
+        };
+        let status = status?;
+        if status.success() {
+            return Ok(());
         }
-        read_wav(tmp_file)
+        let code = status
+            .code()
+            .map_or_else(|| "null".to_string(), |code| code.to_string());
+        let said = String::from_utf8_lossy(&said);
+        let said = ou_config::js::substring(ou_config::js::trim(&said), TOLD_OF_A_FAILURE);
+        let said = if said.is_empty() { "nothing" } else { &said };
+        Err(GatewayError::Message(format!(
+            "{engine} exited with code {code} and said: {said}"
+        )))
     }
 
     async fn run_espeak(
@@ -482,7 +571,7 @@ impl TtsEngine {
         tmp_file: &Path,
         text: &str,
     ) -> Result<Vec<i16>, GatewayError> {
-        let mut child = Command::new(&self.espeak_binary)
+        let child = Command::new(&self.espeak_binary)
             .arg("-v")
             .arg(lang)
             .arg("-s")
@@ -493,34 +582,17 @@ impl TtsEngine {
             .arg(text)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()?;
-        let timeout = self.command_timeout;
-        let status = match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(status) => status?,
-            Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return Err(GatewayError::Message(format!(
-                    "eSpeak-NG timed out after {}ms.",
-                    timeout.as_millis()
-                )));
-            }
-        };
-        if !status.success() {
-            return Err(GatewayError::Message(format!(
-                "Command failed: {} exited with {status}",
-                self.espeak_binary
-            )));
-        }
-        if !tmp_file.exists() {
-            return Err(GatewayError::Message(
-                "eSpeak-NG produced no WAV file.".to_string(),
-            ));
-        }
-        read_wav(tmp_file)
+            .spawn()
+            .map_err(|error| not_started("eSpeak-NG", &error))?;
+        self.done("eSpeak-NG", child).await?;
+        read_spoken("eSpeak-NG", tmp_file)
     }
+}
+
+fn not_started(engine: &str, error: &std::io::Error) -> GatewayError {
+    GatewayError::Message(format!("{engine} could not be started: {error}"))
 }
 
 #[cfg(test)]
@@ -633,7 +705,7 @@ mod tests {
         );
         assert_eq!(engine_no_models.resolve_piper_model(Some("en")), None);
         let info = engine_no_models.inspect();
-        assert_eq!(info.active_engine, TtsBackendKind::EspeakNg);
+        assert_eq!(info.active_engine, Some(TtsBackendKind::EspeakNg));
         assert!(
             info.warning
                 .as_deref()
@@ -641,17 +713,23 @@ mod tests {
             "{info:?}"
         );
 
-        // Inspect with Only(EspeakNg) when binary is missing -> Synthetic.
+        // Inspect with Only(EspeakNg) when binary is missing -> nothing speaks.
         let missing_espeak = TtsEngine::new(TtsEngineConfig {
             engine_preference: TtsPreference::Only(TtsBackendKind::EspeakNg),
             piper_binary: Some("/nonexistent/piper-xyz".to_string()),
             piper_voices_dir: Some(empty_dir.path().to_string_lossy().into_owned()),
             espeak_binary: Some("/nonexistent/espeak-xyz".to_string()),
         });
-        assert_eq!(
-            missing_espeak.inspect().active_engine,
-            TtsBackendKind::Synthetic
-        );
+        let info = missing_espeak.inspect();
+        assert_eq!(info.active_engine, None);
+        assert_eq!(info.warning, Some(missing_espeak.nothing_speaks()));
+        let hello = Speech {
+            text: "hello",
+            ..Speech::default()
+        };
+        let silent = missing_espeak.speak(&hello).await;
+        let why = silent.err().ok_or("nothing can speak")?;
+        assert_eq!(why.to_string(), missing_espeak.nothing_speaks());
 
         // Inspect with Auto + valid eSpeak and empty piper voices -> EspeakNg.
         let auto_espeak = TtsEngine::new(TtsEngineConfig {
@@ -662,17 +740,19 @@ mod tests {
         });
         assert_eq!(
             auto_espeak.inspect().active_engine,
-            TtsBackendKind::EspeakNg
+            Some(TtsBackendKind::EspeakNg)
         );
 
         // Successful eSpeak synthesis with safe language tag ("de-DE") and empty text fallback.
-        let samples = auto_espeak
-            .synthesize_to_pcm16_mono8k("", Some("de-DE"))
-            .await;
+        let german = Speech {
+            language: Some("de-DE"),
+            ..Speech::default()
+        };
+        let samples = auto_espeak.speak(&german).await?;
         assert_eq!(samples.len(), 100);
         assert_eq!(samples[0], 1234);
 
-        // Failing eSpeak -> falls back cleanly to synthetic tone.
+        // Failing eSpeak: no speech, and why.
         let mut failing_espeak = TtsEngine::new(TtsEngineConfig {
             engine_preference: TtsPreference::Only(TtsBackendKind::EspeakNg),
             piper_binary: Some("/nonexistent/piper-xyz".to_string()),
@@ -684,11 +764,11 @@ mod tests {
             .await
             .err()
             .ok_or("expected fail_espeak error")?;
-        assert!(err.to_string().contains("Command failed"), "{err}");
-        let fallback_pcm = failing_espeak
-            .synthesize_to_pcm16_mono8k("hello", None)
-            .await;
-        assert!(!fallback_pcm.is_empty());
+        assert_eq!(
+            err.to_string(),
+            "eSpeak-NG exited with code 2 and said: nothing"
+        );
+        assert!(failing_espeak.speak(&hello).await.is_err());
 
         // eSpeak exiting 0 without writing WAV.
         failing_espeak.espeak_binary = empty_espeak.to_string_lossy().into_owned();

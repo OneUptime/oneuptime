@@ -36,7 +36,7 @@ use crate::registrar::{SipRegistrar, SipRegistrationStatus};
 use crate::sip_message::contains_sip_ctl;
 use crate::srtp::{scrub_sdp_crypto_keys, SipSrtpMode};
 use crate::transport::{SipEndpointConfig, SipTransportKind};
-use crate::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
+use crate::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference, TtsVoicesInfo};
 use crate::GatewayError;
 
 /// The largest request body read: 1 MiB.
@@ -51,6 +51,9 @@ pub struct GatewayServerConfig {
     pub default_sip: Option<SipEndpointConfig>,
     pub tts_engine: TtsPreference,
     pub piper_voices_dir: Option<String>,
+    /// The programs that speak, when they are not the ones on the PATH.
+    pub piper_binary: Option<String>,
+    pub espeak_binary: Option<String>,
     pub inbound_sip_enabled: bool,
     pub inbound_sip_listen_port: Option<u16>,
     pub registrar: Option<SipRegistrar>,
@@ -85,7 +88,7 @@ struct HealthBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     degraded: Option<bool>,
     service: &'static str,
-    tts_engine: TtsBackendKind,
+    tts_engine: &'static str,
     piper_binary_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     tts_warning: Option<String>,
@@ -100,7 +103,7 @@ struct HealthBody {
 #[serde(rename_all = "camelCase")]
 struct VoicesBody {
     ok: bool,
-    active_engine: TtsBackendKind,
+    active_engine: &'static str,
     piper_binary_available: bool,
     piper_voices: Vec<String>,
     orphaned_piper_voices: Vec<String>,
@@ -288,7 +291,8 @@ impl SipVoiceGatewayServer {
                 .clone()
                 .filter(|dir| !dir.is_empty())
                 .or_else(|| Some("/voices".to_string())),
-            ..TtsEngineConfig::default()
+            piper_binary: config.piper_binary.clone(),
+            espeak_binary: config.espeak_binary.clone(),
         }));
         Self {
             state: Arc::new(ServerState {
@@ -396,7 +400,12 @@ fn registration_of(state: &ServerState) -> SipRegistrationStatus {
         .map_or_else(SipRegistrationStatus::disabled, SipRegistrar::status)
 }
 
-async fn inspect(state: &ServerState) -> Result<crate::tts::TtsVoicesInfo, GatewayError> {
+/// The engine that speaks, or "none".
+fn engine_name(info: &TtsVoicesInfo) -> &'static str {
+    info.active_engine.map_or("none", TtsBackendKind::as_str)
+}
+
+async fn inspect(state: &ServerState) -> Result<TtsVoicesInfo, GatewayError> {
     let tts = Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || tts.inspect())
         .await
@@ -429,7 +438,7 @@ async fn route(
             ok: !degraded,
             degraded: degraded.then_some(true),
             service: "oneuptime-sip-voice-gateway",
-            tts_engine: info.active_engine,
+            tts_engine: engine_name(&info),
             piper_binary_available: info.piper_binary_available,
             tts_warning: info.warning,
             inbound_sip_enabled: config.inbound_sip_enabled,
@@ -451,7 +460,7 @@ async fn route(
             200,
             &VoicesBody {
                 ok: true,
-                active_engine: info.active_engine,
+                active_engine: engine_name(&info),
                 piper_binary_available: info.piper_binary_available,
                 piper_voices: info.piper_voices,
                 orphaned_piper_voices: info.orphaned_piper_voices,
@@ -607,6 +616,7 @@ async fn route(
             from,
             message,
             language: js::text_of(fields.get("language")),
+            english: truthy_string(fields.get("english").and_then(|call| call.get("message"))),
             repeat_count: js::number_field(fields.get("repeatCount")),
             dtmf_timeout_ms: js::number_field(fields.get("dtmfTimeoutMs")),
             ring_timeout_ms: js::number_field(fields.get("ringTimeoutMs")),

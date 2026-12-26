@@ -63,7 +63,7 @@ flowchart TB
 - **媒体：** RFC 3550 8 kHz G.711 PCMU（`PT 0`）和 PCMA（`PT 8`）RTP 媒体流。网关只支持 G.711，因此您的 PBX 必须提供这两种格式之一。两种都没有的呼叫会被拒绝，网关日志会列出对方提供的格式。
 - **响铃时间：** 被呼叫的人的电话会响铃 30 秒。如果这段时间内无人接听，网关会停止响铃，并告知 OneUptime 无人应答。
 - **交互式 DTMF：** 同时捕获 RFC 4733 `telephone-event` 数据包与带内 Goertzel 音频按键音，并支持即时播放打断（`1` 确认、`2` 升级、`3` 解决）。
-- **离线语音合成：** 当 `/voices` 挂载了本地 Piper ONNX 神经语音模型时优先使用该模型，否则自动回退至内置的 eSpeak-NG 多语言语音合成。
+- **离线语音合成：** 对于 `/voices` 中挂载的本地 Piper ONNX 神经语音模型所支持的语言，使用这些模型；其他语言使用内置的 eSpeak-NG。如果两者都无法朗读对方的语言，则通话使用英语。
 - **身份验证：** 所有 `/call`、`/test`、操作链接和通话状态 webhook 请求均使用 HMAC-SHA256（`X-OneUptime-Signature`）签名。
 
 ### 部署 SIP 语音网关
@@ -156,6 +156,16 @@ sipVoiceGateway:
 ```
 
 3. 确认网关容器上的 `GET /voices` 返回 `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、`piperVoices` 中的模型列表以及空的 `orphanedPiperVoices` 列表且没有 `warning`。OneUptime 会自动将每次通话的语言（如 `fr-FR`、`de-DE` 或 `en-US`）路由到匹配的语音文件。
+
+### 通话的语言
+
+OneUptime 会用被呼叫者的语言告诉网关要说的内容，同时也附上英语。网关绝不会用一种语言的语音朗读另一种语言。各引擎支持的 OneUptime 语言如下：
+
+- **Piper** 在您为某种语言安装语音后即可说该语言。提供语音的语言有：Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`)。
+- **eSpeak-NG** 不需要语音文件。它支持 OneUptime 的所有语言，日本語除外，因为它不会读其中的汉字。
+- 对于**日本語**，通话使用英语。Piper 有日语语音，但需要比镜像中更新的 Piper。
+
+如果两个引擎都无法说话，例如语音文件损坏或磁盘已满，网关就不会拨打电话。呼叫日志会说明原因，值班策略会继续执行。在语音恢复之前，`GET /voices` 在 `warning` 中给出原因，`GET /healthz` 在 `ttsWarning` 中给出原因。
 
 ### SIP REGISTER 中继注册
 
