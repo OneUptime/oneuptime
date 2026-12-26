@@ -7,6 +7,7 @@
 //! Node's `RumApplication` rows (`replay_policy`), and the recorder is the
 //! BrowserRecorder build the image carries (`replay_artifacts`).
 
+mod events;
 mod routes;
 mod scrub;
 mod session_memory;

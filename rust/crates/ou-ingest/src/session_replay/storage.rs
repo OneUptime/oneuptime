@@ -1,5 +1,6 @@
 //! Blob offload and ClickHouse persistence for session replay chunks.
 
+use super::events::read_events;
 use super::session_memory::{
     form_fields_key, session_carry_key, session_start_key, Recalled, SessionHeaderCarry,
     SessionMemory,
@@ -311,9 +312,10 @@ impl SessionReplayChunkStorage {
     /// application, `rules` ([`replay_scrub_rules`]), run over the recording before anything of
     /// it is kept (`SessionReplayScrubService`): every text a person may have written, a value
     /// under a key that looks secret, and the session's tags. A chunk the rules could not read
-    /// whole - past the walk's depth or node ceiling, or no event array at all - is dropped
-    /// rather than stored with part of it never read. So is one of a session whose retention is
-    /// over already, as it can be when a recording is sent days after it was made.
+    /// whole - past the walk's depth or node ceiling - is dropped rather than stored with part of
+    /// it never read. So is one that is no list of events, with rules or without, and one of a
+    /// session whose retention is over already, as it can be when a recording is sent days after
+    /// it was made.
     pub async fn store_frame_scrubbed(
         &self,
         project_id: &str,
@@ -398,44 +400,32 @@ impl SessionReplayChunkStorage {
             Cow::Borrowed(frame.payload.as_slice())
         };
 
-        let scrubbed_payload_text: String = match js_json::from_slice::<Value>(&raw_bytes) {
-            Ok(Value::Array(mut events)) => {
-                let masking = Masking::new(masking_mode, env.has_hidden_texts);
-                scrub_rrweb_events(&mut events, masking, &mut form_fields);
-                self.memory
-                    .add(page, |known: &mut ReplayFormFields| {
-                        known.merge(form_fields.clone());
-                    })
-                    .await;
-                if !rules.is_empty()
-                    && !scrub_with_rules(&mut events, rules, scrub, form_fields).await
-                {
-                    tracing::warn!(
-                        project_id,
-                        session = %env.session_id,
-                        chunk_index = env.chunk_index,
-                        "Dropped a session replay chunk: the project's scrub rules could not read all of it."
-                    );
-                    return Ok(FrameOutcome::Dropped("scrub-incomplete"));
-                }
-                serde_json::to_string(&events)
-                    .map_err(|e| format!("chunk payload serialization failed: {e}"))?
-            }
-            // A chunk that is no event array cannot be read by the rules, so it is dropped
-            // rather than stored as it came (`payload-undecodable`, `payload-not-an-event-array`).
-            Ok(_) | Err(_) if !rules.is_empty() => {
-                tracing::warn!(
-                    project_id,
-                    session = %env.session_id,
-                    chunk_index = env.chunk_index,
-                    "Dropped a session replay chunk that is no event array the project's scrub rules can read."
-                );
-                return Ok(FrameOutcome::Dropped("scrub-incomplete"));
-            }
-            Ok(other) => other.to_string(),
-            Err(_) => String::from_utf8(raw_bytes.as_ref().to_vec())
-                .unwrap_or_else(|_| BASE64_STD.encode(raw_bytes.as_ref())),
+        let dropped = |reason: &'static str| {
+            tracing::warn!(
+                project_id,
+                session = %env.session_id,
+                chunk_index = env.chunk_index,
+                reason,
+                "Dropped a session replay chunk that could not be masked as a whole."
+            );
+            Ok(FrameOutcome::Dropped(reason))
         };
+        let mut events = match read_events(env, &raw_bytes) {
+            Ok(events) => events,
+            Err(reason) => return dropped(reason),
+        };
+        let masking = Masking::new(masking_mode, env.has_hidden_texts);
+        scrub_rrweb_events(&mut events, masking, &mut form_fields);
+        self.memory
+            .add(page, |known: &mut ReplayFormFields| {
+                known.merge(form_fields.clone());
+            })
+            .await;
+        if !rules.is_empty() && !scrub_with_rules(&mut events, rules, scrub, form_fields).await {
+            return dropped("scrub-incomplete");
+        }
+        let scrubbed_payload_text = serde_json::to_string(&events)
+            .map_err(|e| format!("chunk payload serialization failed: {e}"))?;
 
         // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: ALWAYS
         // write ONLY scrubbed/masked bytes (`scrubbed_payload_text`), even when custom

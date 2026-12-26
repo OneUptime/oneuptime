@@ -1225,8 +1225,14 @@ const SESSION_REPLAY_REFUSAL_REASONS: &[&str] = &[
 
 /// Drop reasons queried on zero-Valkey single-node `LocalCacheBackend` installs
 /// (Valkey installs read every field dynamically via `HGETALL`).
-const SESSION_REPLAY_KNOWN_DROP_REASONS: &[&str] =
-    &["session-erased", "scrub-incomplete", "past-retention"];
+const SESSION_REPLAY_KNOWN_DROP_REASONS: &[&str] = &[
+    "session-erased",
+    "scrub-incomplete",
+    "past-retention",
+    "payload-undecodable",
+    "payload-not-an-event-array",
+    "snapshot-fragment-unsupported",
+];
 
 async fn read_replay_byte_counter(cache: &dyn ou_cache::CacheBackend, key: &str) -> Option<i64> {
     match cache.get(key).await {

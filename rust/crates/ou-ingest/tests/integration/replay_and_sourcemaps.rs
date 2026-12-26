@@ -310,7 +310,7 @@ async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> Test
     let _ = format!("{storage:?}");
 
     // A large chunk (> 1024 B) goes to ou-blob at session-replay/{projectId}/{sessionId}/{chunkIndex}.
-    let big_payload = vec![b'X'; 2048];
+    let big_payload = json!(["X".repeat(2048)]).to_string().into_bytes();
     let frame_body = make_replay_frame(
         json!({
             "v": 1, "appIdentifier": "shop", "sessionId": "sess-99", "tabId": "t1",
@@ -343,7 +343,7 @@ async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> Test
 
     // A small chunk is kept inline, and read from ClickHouse's base64 when
     // its blob is gone.
-    let small_payload = b"small-inline-chunk";
+    let small_payload = br#"["small-inline-chunk"]"#;
     let small_frame = make_replay_frame(
         json!({
             "v": 1, "appIdentifier": "shop", "sessionId": "sess-99", "tabId": "t1",
@@ -1174,9 +1174,9 @@ async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does(
     let frame = make_replay_frame(
         json!({
             "v": 1, "appIdentifier": "app-t", "sessionId": "s", "tabId": "t", "chunkIndex": 0,
-            "payloadEncoding": "identity", "payloadBytes": 1, "consentState": "Granted"
+            "payloadEncoding": "identity", "payloadBytes": 2, "consentState": "Granted"
         }),
-        b"a",
+        b"[]",
     );
     let req = Request::builder()
         .method(Method::POST)
@@ -2556,7 +2556,7 @@ async fn session_replay_routes_cover_budget_seal_hints_erasure_valkey_errors_and
     assert!(buf_erased.rows_for_table("RumSessionChunkV1").is_empty());
 
     // 4. `count_signals` Valkey add_members error logs warning without failing chunk storage;
-    //    non-array JSON object and invalid UTF-8 binary payloads hit storage fallbacks cleanly.
+    //    of a chunk that is no list of events nothing is kept.
     let (app_sig_err, buf_sig) = build_app(Arc::new(ScriptedReplayValkey {
         charge_idx: None,
         charge_err: false,
@@ -2564,22 +2564,19 @@ async fn session_replay_routes_cover_budget_seal_hints_erasure_valkey_errors_and
         erased_result: Ok(false),
         fail_add_members: true,
     }))?;
-    assert_eq!(
-        send(&app_sig_err, make_req("sess-obj", br#"{"not":"array"}"#)?)
-            .await?
-            .0,
-        StatusCode::ACCEPTED
-    );
-    assert_eq!(
-        send(
-            &app_sig_err,
-            make_req("sess-bin", &[0xff, 0xfe, 0x00, 0x80])?
-        )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    assert_eq!(buf_sig.rows_for_table("RumSessionChunkV1").len(), 2);
+    for (session, payload) in [
+        ("sess-events", &b"[]"[..]),
+        ("sess-obj", &br#"{"not":"array"}"#[..]),
+        ("sess-bin", &[0xff, 0xfe, 0x00, 0x80][..]),
+    ] {
+        assert_eq!(
+            send(&app_sig_err, make_req(session, payload)?).await?.0,
+            StatusCode::ACCEPTED,
+            "{session}"
+        );
+        let kept = buf_sig.rows_for_table("RumSessionChunkV1");
+        assert_eq!(kept.len(), 1, "{session}");
+    }
 
     Ok(())
 }
