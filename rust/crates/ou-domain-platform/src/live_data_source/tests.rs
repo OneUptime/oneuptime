@@ -1619,4 +1619,9 @@ fn live_data_source_executor_blocks_private_addresses_when_billing_enabled_even_
             "self-hosted LiveDataSourceExecutor must allow RFC1918 {ip} when both flags are false"
         );
     }
+    // The machine that runs the containers, by its name there, is one of them (#17558).
+    for (exec, is_asked) in [(&cloud_exec, false), (&self_hosted_exec, true)] {
+        let checked = exec.ssrf_policy.validate_hostname("host.docker.internal");
+        assert_eq!(checked.is_ok(), is_asked);
+    }
 }

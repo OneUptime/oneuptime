@@ -98,26 +98,12 @@ pub trait OidcHttpFetcher: Send + Sync + std::fmt::Debug {
 }
 
 /// Production `OidcHttpFetcher` backed by `ou-http-kit` SSRF policy + DNS pinning.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SsrfGuardedOidcHttpFetcher {
     /// SSRF validation policy (loopback/link-local/IMDS always blocked; private allowed only if configured).
     pub policy: SsrfPolicy,
     /// Retry / timeout / max response size config.
     pub retry: RetryConfig,
-}
-
-impl Default for SsrfGuardedOidcHttpFetcher {
-    fn default() -> Self {
-        Self {
-            policy: SsrfPolicy {
-                allowed_protocols: vec!["https".to_string(), "http".to_string()],
-                allow_private_networks: false,
-                allowlist: Vec::new(),
-                opaque_errors: false,
-            },
-            retry: RetryConfig::default(),
-        }
-    }
 }
 
 impl SsrfGuardedOidcHttpFetcher {
@@ -135,15 +121,7 @@ impl SsrfGuardedOidcHttpFetcher {
         );
         let blocks_private = billing_enabled || block_private;
         Self {
-            policy: SsrfPolicy {
-                allowed_protocols: vec!["https".to_string(), "http".to_string()],
-                allow_private_networks: !blocks_private,
-                allowlist: Vec::new(),
-                // Where private addresses are refused, a host that does not resolve, resolves to
-                // no address or to one refused is answered alike (Node's `EgressGuard`), so the
-                // answer says nothing of the names and addresses of the server's own network.
-                opaque_errors: blocks_private,
-            },
+            policy: SsrfPolicy::egress(blocks_private),
             retry: RetryConfig::default(),
         }
     }

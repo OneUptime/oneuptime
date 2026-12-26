@@ -160,9 +160,7 @@ impl HttpOperatorSlackSender {
             inner_owner_mailer,
             ssrf_policy: SsrfPolicy {
                 allowed_protocols: vec!["https".to_string()],
-                allow_private_networks: false,
-                allowlist: Vec::new(),
-                opaque_errors: false,
+                ..SsrfPolicy::default()
             },
         }
     }

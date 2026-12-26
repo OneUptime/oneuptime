@@ -275,13 +275,12 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
     });
 
     let loopback_policy = SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: true,
         allowlist: ["127.0.0.1", "localhost", "::1"]
             .into_iter()
             .filter_map(AllowlistEntry::parse)
             .collect(),
-        opaque_errors: false,
+        ..SsrfPolicy::default()
     };
     let sender = HttpOperatorSlackSender::new(None).with_ssrf_policy(loopback_policy);
 
