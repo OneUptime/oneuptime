@@ -124,6 +124,15 @@ impl ResourceScopeStore for NoResources {
         Err(NO_DATABASE.to_string())
     }
 
+    async fn blocked_ids(
+        &self,
+        _kind: &LabelledTable,
+        _project_id: &str,
+        _label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        Err(NO_DATABASE.to_string())
+    }
+
     async fn restricted_ai_services(&self, _project_id: &str) -> Result<Vec<String>, String> {
         Err(NO_DATABASE.to_string())
     }

@@ -18,6 +18,7 @@ pub mod creator_owner;
 mod criteria_switch;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod deleted_resource_limits;
 pub mod disk_full_writes;
 mod empty_values;
 pub mod encrypted_json;
