@@ -3,7 +3,7 @@
 A prontidão responde a uma pergunta antes que um incidente a responda: se algo disparasse agora, cada pessoa que suas políticas de plantão acionam seria mesmo contatada? Ela lista cada destinatário do projeto, diz quem está pronto e quem não está, e permite lembrar as pessoas de terminar a configuração. O relatório **Tempo de plantão do usuário** mostra depois quanto tempo cada pessoa ficou de plantão.
 
 :::cards
-- [Como um status é definido](#como-um-status-é-definido): Pronto, Needs setup ou Unreachable, e por quê.
+- [Como um status é definido](#como-um-status-é-definido): Pronto, Precisa de configuração ou Inacessível, e por quê.
 - [A página Prontidão](#a-página-prontidão): Cada destinatário do projeto, em uma lista.
 - [Lembrar as pessoas de terminar a configuração](#lembrar-as-pessoas-de-terminar-a-configuração): Um e-mail que diz o que está faltando.
 - [Aplicar a sequência padrão](#aplicar-a-sequência-padrão): A sequência padrão do projeto, para as pessoas que você escolher.
@@ -15,14 +15,14 @@ A prontidão responde a uma pergunta antes que um incidente a responda: se algo 
 ```mermaid title="Como o status de um destinatário é definido"
 flowchart TB
     who["Alguém que uma política<br/>pode acionar"] --> member{"Membro do<br/>projeto?"}
-    member -->|"Não"| unreachable["Unreachable"]
+    member -->|"Não"| unreachable["Inacessível"]
     member -->|"Sim"| usable{"Um método verificado<br/>em um canal ativo?"}
     usable -->|"Não"| unreachable
     usable -->|"Sim"| delivered{"Os últimos acionamentos<br/>foram entregues?"}
     delivered -->|"Em nenhum método"| unreachable
     delivered -->|"Não em um dos métodos"| setup
     delivered -->|"Sim"| rules{"Uma regra que funcione<br/>para cada gravidade?"}
-    rules -->|"Não"| setup["Needs setup"]
+    rules -->|"Não"| setup["Precisa de configuração"]
     rules -->|"Sim"| ready["Pronto"]
 ```
 

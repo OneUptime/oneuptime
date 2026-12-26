@@ -33,7 +33,7 @@ Ein Team besitzt einen Plan, wenn es auf der Seite **Eigentümer** des Plans ein
 | Ein blasser Balken | Eine Schicht in der Vergangenheit. |
 | Ein mit **⇄** markierter Balken | Eine Vertretung: Jemand übernimmt eine Schicht. Die schmale Spur darunter nennt die Person, deren Schicht übernommen wird, durchgestrichen. |
 | Ein schmaler Balken mit dem Namen einer Richtlinie | Mehrere Bereitschaftsrichtlinien nutzen diesen Plan, und diese Richtlinie hat eine eigene Vertretung: Sie alarmiert diese Person, die anderen alarmieren, wer in der Zeile Bereitschaft hat. |
-| Ein schraffierter gelber Block | Eine Abdeckungslücke: Niemand hat Bereitschaft. Eine Warnung, der an diesen Plan eskaliert, erreicht dann niemanden. Ein Plan, der nur die aktiven Stunden seiner Ebenen abdeckt, hat Lücken nur innerhalb dieser Stunden. |
+| Ein schraffierter gelber Block | Eine Abdeckungslücke: Niemand hat Bereitschaft. Eine Warnung, die an diesen Plan eskaliert, erreicht dann niemanden. Ein Plan, der nur die aktiven Stunden seiner Ebenen abdeckt, hat Lücken nur innerhalb dieser Stunden. |
 | Die rote Linie | Jetzt. |
 | Die Zeile unter dem Namen eines Plans | Wer gerade Bereitschaft hat, oder **Gerade niemand in Bereitschaft**. Ein Plan außerhalb seiner [Bereitschaftszeiten](/docs/on-call/schedules#bereitschaftszeiten) zeigt **Bereitschaftsfrei**. |
 
