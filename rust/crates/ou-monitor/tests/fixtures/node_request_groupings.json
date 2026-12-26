@@ -281,7 +281,7 @@
         "no name at all": {"opensForAll":"**Grouping**: The request had no value at `requestBody.alerts[*].tags[last]`, so it counts for the whole monitor rather than for one value."},
         "no name, resolved": {"opens":[],"resolvesForAll":true},
         "an empty name": {"opensForAll":"**Grouping**: The request had no value at `requestBody.alerts[*].tags[last]`, so it counts for the whole monitor rather than for one value."},
-        "a name that is no text": {"opens":[["558752146ef6dfb2",{"tags":"5"},"Incoming request matched grouping key `5`."],["a5d1c707e4ce56d2",{"tags":"true"},"Incoming request matched grouping key `true`."]],"resolves":["468c81a273b43d4b"]},
+        "a name that is no text": {"opens":[["558752146ef6dfb2",{"tags":"5"},"Incoming request matched grouping key `5`."],["a5d1c707e4ce56d2",{"tags":"true"},"Incoming request matched grouping key `true`."],["fe8e840c4e5a939d",{"tags":"0"},"Incoming request matched grouping key `0`."]],"resolves":["468c81a273b43d4b"]},
         "alerts that are no objects": {"opensForAll":"**Grouping**: The request had no value at `requestBody.alerts[*].tags[last]`, so it counts for the whole monitor rather than for one value."},
         "no alerts": {"opensForAll":"**Grouping**: The request had no value at `requestBody.alerts[*].tags[last]`, so it counts for the whole monitor rather than for one value."},
         "alerts that are no list": {"opensForAll":"**Grouping**: The request had no value at `requestBody.alerts[*].tags[last]`, so it counts for the whole monitor rather than for one value."},
