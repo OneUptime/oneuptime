@@ -789,7 +789,11 @@ mod tests {
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
         }
-        tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
+        tables.extend(
+            resource_rules::RULED_RESOURCES
+                .iter()
+                .map(|kind| kind.table),
+        );
         tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
         tables.extend(["DatabaseServer", "DatabaseServerEndpoint", "MessageQueue"]);
         tables.push("RumSessionErasureRequest");

@@ -49,7 +49,9 @@ use ou_databases::resolver::{shown_name, FALLBACK_NAME as DATABASE_FALLBACK_NAME
 use ou_databases::system::normalize as normalize_engine;
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
 use ou_model_hooks::resource_feeds::write_discovered_line;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
 use rand::Rng;
