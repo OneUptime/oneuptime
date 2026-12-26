@@ -25,6 +25,7 @@ mod tests;
 
 pub use helpers::*;
 
+use super::PROBE_REPORT_TIMEOUT_MS;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
@@ -141,13 +142,11 @@ pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 14] = [
 /// `runtime` under parent queue [`QueueName::MonitorIngest`].
 pub fn register_probe_ingest_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     let dict = runtime.dictionary();
-    let timeout_ms =
-        u64::try_from(QueueName::MonitorIngest.policy().lock_duration.as_millis()).ok();
     for kind in ALL_KINDS {
         let queue_name = kind.queue_name();
         let handler: Arc<dyn WorkerJobHandler> =
             Arc::new(ProbeIngestQueueConsumer::new(deps.clone(), kind));
-        dict.register_handler(queue_name, timeout_ms, handler);
+        dict.register_handler(queue_name, Some(PROBE_REPORT_TIMEOUT_MS), handler);
         runtime.also_work_raw_queue(queue_name, QueueName::MonitorIngest, queue_name);
     }
 }
