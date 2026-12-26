@@ -32,9 +32,9 @@ pub(super) use crate::reauthentication::{
 };
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
-    CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    StoredFileRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
-    VerificationChannelKind,
+    AccountChange, BackupCodeSet, CoreDomainState, CustomNotificationChannelRecord,
+    NotificationChannelRecord, PushDeviceRecord, StoredFileRecord, TelegramChannelRecord,
+    TestableChannelRecord, UserRecord, VerificationChannelKind,
 };
 pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
