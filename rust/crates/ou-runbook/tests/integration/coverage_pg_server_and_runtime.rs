@@ -465,7 +465,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         version: Some("1.0.0".to_string()),
     };
     store
-        .upsert_kubernetes_ai_agent(&k8s_agent, "k8s-plain-key")
+        .upsert_kubernetes_ai_agent(&k8s_agent, "k8s-plain-key", None)
         .await?;
     assert!(store.get_kubernetes_ai_agent(k8s_agent_id).await?.is_some());
     assert!(store
@@ -498,7 +498,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         version: Some("1.0.0".to_string()),
     };
     store
-        .upsert_resource_ai_agent(&db_agent, "res-plain-key", None)
+        .upsert_resource_ai_agent(&db_agent, "res-plain-key", None, None)
         .await?;
     assert!(store.get_resource_ai_agent(db_agent_id).await?.is_some());
     assert!(store
@@ -612,6 +612,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
                 version: None,
             },
             "stale-key",
+            None,
             None,
         )
         .await?;
