@@ -4,6 +4,7 @@ use super::*;
 use crate::auto_remediation::cloud_targets::{check_change, ChangeCheck, NAME_IT_AS_LISTED};
 use crate::command_switches;
 use crate::judged_command::JudgedCommand;
+use crate::run_shared::{CommandTime, MIN_TIMEOUT_MS};
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -12,7 +13,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::net::IpAddr;
 use std::time::Duration;
 use uuid::Uuid;
@@ -296,24 +297,21 @@ pub struct ResourceAiAccessTestResult {
     pub message: String,
 }
 
+/// Where a command an investigation reads with comes from (`RunnerJobOrigin.AiInvestigation`).
+pub(crate) const INVESTIGATION_ORIGIN: &str = "AiInvestigation";
+/// What a job of a cluster's agent runs (`RunbookStepType.Kubectl`).
+const KUBECTL_STEP: &str = "Kubectl";
+/// What a job of a resource's agent runs (`RunbookStepType.ResourceCommand`).
+const RESOURCE_COMMAND_STEP: &str = "ResourceCommand";
+
 /// Why an AI command was not queued: Enable AI is off for its project (Node's
 /// `AI_COMMANDS_OFF_ENQUEUE_MESSAGE`, AiCommandKillSwitch.ts).
 pub const AI_COMMANDS_OFF_ENQUEUE_MESSAGE: &str = "OneUptime AI is turned off for this project (Enable AI, under Project Settings \u{2192} AI \u{2192} AI Features), so this command was not sent to its agent. Turn Enable AI on to let OneUptime AI run commands again.";
 
-pub(super) async fn assert_project_ai_enabled_and_quota(
+/// Refuses a command while Enable AI is off for its project.
+pub(super) async fn assert_project_ai_enabled(
     pool: &PgPool,
     project_id: Uuid,
-    ai_run_id: Option<Uuid>,
-) -> Result<(), String> {
-    assert_project_ai_enabled_and_quota_counting(pool, project_id, ai_run_id, 0).await
-}
-
-/// The same, with `also` commands of the run that left no job (its live cloud reads).
-pub(super) async fn assert_project_ai_enabled_and_quota_counting(
-    pool: &PgPool,
-    project_id: Uuid,
-    ai_run_id: Option<Uuid>,
-    also: i64,
 ) -> Result<(), String> {
     let enabled: Option<bool> = sqlx::query_scalar(
         r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -325,30 +323,157 @@ pub(super) async fn assert_project_ai_enabled_and_quota_counting(
     if enabled != Some(true) {
         return Err(AI_COMMANDS_OFF_ENQUEUE_MESSAGE.to_string());
     }
-    if let Some(run_id) = ai_run_id {
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "RunnerJob" WHERE "aiRunId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("failed to check AI command quota: {e}"))?;
-        if count + also >= 25 {
-            return Err("AI run command quota exceeded (max 25 commands per run).".to_string());
-        }
-    }
     Ok(())
 }
 
+/// The most commands a project's investigations queue in an hour on its clusters, and as many on
+/// its other resources (`MAX_AI_INVESTIGATION_COMMANDS_PER_HOUR`).
+const MAX_INVESTIGATION_COMMANDS_PER_HOUR: i64 = 240;
+
+/// Refuses a command of `lane` - `Kubectl` or `ResourceCommand` - once the project's
+/// investigations have queued as many in the last hour as they may. `connection`'s transaction
+/// holds the lane until the command is queued: of two runs at once, one waits for the other's.
+///
+/// What a fix asks for itself has limits of its own, and a connection test belongs to no run:
+/// neither is counted here.
+async fn hold_to_the_hour(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    lane: &str,
+) -> Result<(), String> {
+    let read = |e: sqlx::Error| format!("failed to count the AI commands of the last hour: {e}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("ai-investigation-commands:{lane}:{project_id}"))
+        .execute(&mut *connection)
+        .await
+        .map_err(read)?;
+    let in_the_last_hour: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RunnerJob"
+           WHERE "projectId" = $1 AND "origin" = $2 AND "stepType" = $3 AND "createdAt" > $4
+             AND "aiRunId" IS NOT NULL AND "autoRemediationSuggestionId" IS NULL
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(INVESTIGATION_ORIGIN)
+    .bind(lane)
+    .bind(Utc::now() - ChronoDuration::hours(1))
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(read)?;
+    if in_the_last_hour < MAX_INVESTIGATION_COMMANDS_PER_HOUR {
+        return Ok(());
+    }
+    let (on, further) = match lane {
+        KUBECTL_STEP => ("", "cluster"),
+        _ => (" on its infrastructure", "infrastructure"),
+    };
+    Err(format!(
+        "This project has run {in_the_last_hour} AI investigation commands{on} in the last hour, which is its limit ({MAX_INVESTIGATION_COMMANDS_PER_HOUR}). No further {further} commands can run this hour."
+    ))
+}
+
+/// How long a command that asks for `asked_ms` may run, in milliseconds.
+pub(crate) fn command_timeout_ms(asked_ms: Option<i64>) -> i64 {
+    asked_ms
+        .unwrap_or(DEFAULT_AI_COMMAND_TIMEOUT_MS)
+        .clamp(MIN_TIMEOUT_MS, MAX_AI_COMMAND_TIMEOUT_MS)
+}
+
+/// The job of a command its policy lets run, for the agent that runs it.
+struct NewJob<'a> {
+    project_id: Uuid,
+    origin: &'a str,
+    command: &'a str,
+    payload: Value,
+    ai_run_id: Option<Uuid>,
+    suggestion_id: Option<Uuid>,
+    /// The kind of the resource it runs on; none for a cluster.
+    resource_type: Option<&'a str>,
+    /// The cluster or resource it runs on.
+    place: Uuid,
+    agent: Uuid,
+    time: CommandTime,
+}
+
+impl NewJob<'_> {
+    /// Queues it, held to the limit of an hour when an investigation asks for it.
+    async fn queue(self, pool: &PgPool) -> Result<EnqueuedAgentJob, String> {
+        let insert = |e: sqlx::Error| format!("failed to queue the command: {e}");
+        let on_a_cluster = self.resource_type.is_none();
+        let (lane, step) = if on_a_cluster {
+            (KUBECTL_STEP, "kubectl")
+        } else {
+            (RESOURCE_COMMAND_STEP, "resource")
+        };
+        let mut transaction = pool.begin().await.map_err(insert)?;
+        let is_an_investigations = self.origin == INVESTIGATION_ORIGIN
+            && self.ai_run_id.is_some()
+            && self.suggestion_id.is_none();
+        if is_an_investigations {
+            hold_to_the_hour(&mut transaction, self.project_id, lane).await?;
+        }
+        let job_id = Uuid::new_v4();
+        let now = Utc::now();
+        let claim_deadline_at = now + ChronoDuration::milliseconds(self.time.claim_window_ms);
+        sqlx::query(
+            r#"INSERT INTO "RunnerJob" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "stepId",
+                   "runsOnGlobalRunner", "status", "stepType", "origin", "script", "payload",
+                   "timeoutInMs", "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
+                   "kubernetesClusterId", "targetKubernetesAiAgentId",
+                   "resourceType", "resourceId", "targetResourceAiAgentId"
+               )
+               VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Pending', $5, $6, $7, $8, $9, $10, $11, $12,
+                       $13, $14, $15, $16, $17)"#,
+        )
+        .bind(job_id)
+        .bind(now)
+        .bind(self.project_id)
+        .bind(format!("ai-{step}-{job_id}"))
+        .bind(lane)
+        .bind(self.origin)
+        .bind(self.command)
+        .bind(&self.payload)
+        .bind(i32::try_from(self.time.timeout_ms).unwrap_or(60_000))
+        .bind(claim_deadline_at)
+        .bind(self.ai_run_id)
+        .bind(self.suggestion_id)
+        .bind(on_a_cluster.then_some(self.place))
+        .bind(on_a_cluster.then_some(self.agent))
+        .bind(self.resource_type)
+        .bind((!on_a_cluster).then_some(self.place))
+        .bind((!on_a_cluster).then_some(self.agent))
+        .execute(&mut *transaction)
+        .await
+        .map_err(insert)?;
+        transaction.commit().await.map_err(insert)?;
+        Ok(EnqueuedAgentJob {
+            job_id,
+            target_agent_id: self.agent,
+            claim_deadline_at,
+        })
+    }
+}
+
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"KubernetesAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, kubectl read/write policy, the
-/// cluster's own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463`
-/// Finding 3).
+/// enforcing the project AI kill switch, the kubectl read/write policy, the cluster's own AI
+/// settings (`command_switches`) and an investigation's limit of an hour, with a minute for the
+/// agent to take it (`#14463` Finding 3).
 pub async fn enqueue_kubectl_job(
     pool: &PgPool,
     req: EnqueueKubectlJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
-    assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
+    let time = CommandTime::whole(command_timeout_ms(req.timeout_in_ms));
+    enqueue_kubectl_job_for(pool, req, time).await
+}
+
+/// The same, with the `time` its agent has to take and to run it.
+pub(crate) async fn enqueue_kubectl_job_for(
+    pool: &PgPool,
+    req: EnqueueKubectlJobRequest,
+    time: CommandTime,
+) -> Result<EnqueuedAgentJob, String> {
+    assert_project_ai_enabled(pool, req.project_id).await?;
     let judged = JudgedCommand::of_kubectl_typed_for_a_shell(&req.command)
         .map_err(|reason| format!("Refused by the kubectl policy: {reason}. Nothing was run."))?;
     let judged = if req.allow_writes {
@@ -358,8 +483,6 @@ pub async fn enqueue_kubectl_job(
     };
     let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
     command_switches::check_cluster(pool, req.project_id, req.cluster_id, switch).await?;
-    let now = Utc::now();
-    let alive_cutoff = now - ChronoDuration::minutes(5);
 
     let agent_row = sqlx::query(
         r#"SELECT a."_id", c."clusterIdentifier"
@@ -376,7 +499,7 @@ pub async fn enqueue_kubectl_job(
     )
     .bind(req.project_id)
     .bind(req.cluster_id)
-    .bind(alive_cutoff)
+    .bind(Utc::now() - ChronoDuration::minutes(5))
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("failed to look up Kubernetes AI agent: {e}"))?;
@@ -386,78 +509,49 @@ pub async fn enqueue_kubectl_job(
             "No connected Kubernetes AI Agent is currently online for this cluster.".to_string(),
         );
     };
-    let agent_id: Uuid = agent_row
+    let agent: Uuid = agent_row
         .try_get("_id")
         .map_err(|e| format!("failed to read KubernetesAiAgent._id: {e}"))?;
     let cluster_identifier: String = agent_row
         .try_get("clusterIdentifier")
         .map_err(|e| format!("failed to read clusterIdentifier: {e}"))?;
-
-    let job_id = Uuid::new_v4();
-    let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
-    let timeout_ms = req
-        .timeout_in_ms
-        .unwrap_or(DEFAULT_AI_COMMAND_TIMEOUT_MS)
-        .clamp(1_000, MAX_AI_COMMAND_TIMEOUT_MS);
-    let payload = judged.into_payload(json!({
-        "clusterId": req.cluster_id.to_string(),
-        "clusterIdentifier": cluster_identifier,
-    }));
-
-    let step_id = format!("ai-kubectl-{job_id}");
-    sqlx::query(
-        r#"INSERT INTO "RunnerJob" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "stepId", "runsOnGlobalRunner",
-               "status", "stepType", "origin", "script", "payload",
-               "timeoutInMs", "claimDeadlineAt",
-               "aiRunId", "autoRemediationSuggestionId",
-               "kubernetesClusterId", "targetKubernetesAiAgentId"
-           )
-           VALUES (
-               $1, $2, $2, 1, $3,
-               $13, FALSE,
-               'Pending', 'Kubectl', $4, $5, $6,
-               $7, $8,
-               $9, $10,
-               $11, $12
-           )"#,
-    )
-    .bind(job_id)
-    .bind(now)
-    .bind(req.project_id)
-    .bind(&req.origin)
-    .bind(&req.command)
-    .bind(&payload)
-    .bind(i32::try_from(timeout_ms).unwrap_or(60_000))
-    .bind(claim_deadline_at)
-    .bind(req.ai_run_id)
-    .bind(req.suggestion_id)
-    .bind(req.cluster_id)
-    .bind(agent_id)
-    .bind(&step_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to insert Kubernetes RunnerJob: {e}"))?;
-
-    Ok(EnqueuedAgentJob {
-        job_id,
-        target_agent_id: agent_id,
-        claim_deadline_at,
-    })
+    let job = NewJob {
+        project_id: req.project_id,
+        origin: &req.origin,
+        command: &req.command,
+        payload: judged.into_payload(json!({
+            "clusterId": req.cluster_id.to_string(),
+            "clusterIdentifier": cluster_identifier,
+        })),
+        ai_run_id: req.ai_run_id,
+        suggestion_id: req.suggestion_id,
+        resource_type: None,
+        place: req.cluster_id,
+        agent,
+        time,
+    };
+    job.queue(pool).await
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, the resource's command policy, its
-/// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
+/// enforcing the project AI kill switch, the resource's command policy, its own AI settings
+/// (`command_switches`) and an investigation's limit of an hour, with a minute for the agent to
+/// take it (`#14463` Finding 3).
 pub async fn enqueue_resource_command_job(
     pool: &PgPool,
     req: EnqueueResourceCommandJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
-    assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
-    let now = Utc::now();
-    let alive_cutoff = now - ChronoDuration::minutes(5);
+    let time = CommandTime::whole(command_timeout_ms(req.timeout_in_ms));
+    enqueue_resource_command_job_for(pool, req, time).await
+}
 
+/// The same, with the `time` its agent has to take and to run it.
+pub(crate) async fn enqueue_resource_command_job_for(
+    pool: &PgPool,
+    req: EnqueueResourceCommandJobRequest,
+    time: CommandTime,
+) -> Result<EnqueuedAgentJob, String> {
+    assert_project_ai_enabled(pool, req.project_id).await?;
     let agent_row = sqlx::query(
         r#"SELECT "_id", "resourceType", "resourceIdentifier"
            FROM "ResourceAiAgent"
@@ -473,7 +567,7 @@ pub async fn enqueue_resource_command_job(
     .bind(req.project_id)
     .bind(req.resource_id)
     .bind(&req.resource_type)
-    .bind(alive_cutoff)
+    .bind(Utc::now() - ChronoDuration::minutes(5))
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("failed to look up Resource AI agent: {e}"))?;
@@ -483,7 +577,7 @@ pub async fn enqueue_resource_command_job(
             "No connected Resource AI Agent is currently online for this resource.".to_string(),
         );
     };
-    let agent_id: Uuid = agent_row
+    let agent: Uuid = agent_row
         .try_get("_id")
         .map_err(|e| format!("failed to read ResourceAiAgent._id: {e}"))?;
     let resolved_type: String = agent_row
@@ -523,61 +617,23 @@ pub async fn enqueue_resource_command_job(
         }
         Err(error) => return Err(format!("failed to read the {noun}'s inventory: {error}")),
     }
-
-    let job_id = Uuid::new_v4();
-    let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
-    let timeout_ms = req
-        .timeout_in_ms
-        .unwrap_or(DEFAULT_AI_COMMAND_TIMEOUT_MS)
-        .clamp(1_000, MAX_AI_COMMAND_TIMEOUT_MS);
-    let payload = judged.into_payload(json!({
-        "resourceType": resolved_type,
-        "resourceId": req.resource_id.to_string(),
-        "resourceIdentifier": resource_identifier.unwrap_or_default(),
-    }));
-
-    let step_id = format!("ai-resource-{job_id}");
-    sqlx::query(
-        r#"INSERT INTO "RunnerJob" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "stepId", "runsOnGlobalRunner",
-               "status", "stepType", "origin", "script", "payload",
-               "timeoutInMs", "claimDeadlineAt",
-               "aiRunId", "autoRemediationSuggestionId",
-               "resourceType", "resourceId", "targetResourceAiAgentId"
-           )
-           VALUES (
-               $1, $2, $2, 1, $3,
-               $14, FALSE,
-               'Pending', 'ResourceCommand', $4, $5, $6,
-               $7, $8,
-               $9, $10,
-               $11, $12, $13
-           )"#,
-    )
-    .bind(job_id)
-    .bind(now)
-    .bind(req.project_id)
-    .bind(&req.origin)
-    .bind(&req.command)
-    .bind(&payload)
-    .bind(i32::try_from(timeout_ms).unwrap_or(60_000))
-    .bind(claim_deadline_at)
-    .bind(req.ai_run_id)
-    .bind(req.suggestion_id)
-    .bind(&resolved_type)
-    .bind(req.resource_id)
-    .bind(agent_id)
-    .bind(&step_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to insert Resource RunnerJob: {e}"))?;
-
-    Ok(EnqueuedAgentJob {
-        job_id,
-        target_agent_id: agent_id,
-        claim_deadline_at,
-    })
+    let job = NewJob {
+        project_id: req.project_id,
+        origin: &req.origin,
+        command: &req.command,
+        payload: judged.into_payload(json!({
+            "resourceType": resolved_type,
+            "resourceId": req.resource_id.to_string(),
+            "resourceIdentifier": resource_identifier.unwrap_or_default(),
+        })),
+        ai_run_id: req.ai_run_id,
+        suggestion_id: req.suggestion_id,
+        resource_type: Some(&resolved_type),
+        place: req.resource_id,
+        agent,
+        time,
+    };
+    job.queue(pool).await
 }
 
 /// Tests whether a Kubernetes cluster or infrastructure resource has a live connected AI agent

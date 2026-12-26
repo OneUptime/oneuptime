@@ -1028,7 +1028,7 @@ async fn a_kubectl_command_is_answered_with_what_it_printed() -> TestResult {
         .map(|message| message.content.clone())
         .unwrap_or_default();
     assert!(
-        shown.contains("$ kubectl get pods\ncheckout-1   0/1   CrashLoopBackOff"),
+        shown.contains("kubectl get pods\nSUCCEEDED (exit code: 0).\n<tool_result source=\"untrusted_cluster_output\">\ncheckout-1   0/1   CrashLoopBackOff"),
         "{shown}"
     );
     assert!(f.posted().await?[0].contains("1 kubectl command run on your Kubernetes clusters"));
