@@ -121,13 +121,20 @@ async fn team_member_create_enforces_per_project_and_global_invitation_limits() 
         .create_with(tm_table, invite(proj_a, teams_a[1], "ada+tag@example.com"))
         .await?;
 
-    // 2. Duplicate invite to the same team fails as BadData and does NOT consume the cap.
+    // 2. Duplicate invite to the same team fails as BadData, says how to send the first one again,
+    //    and does NOT consume the cap.
     let dup_err = service
         .create_with(tm_table, invite(proj_a, teams_a[0], "ada@example.com"))
         .await
         .err()
         .ok_or("expected duplicate error")?;
-    assert!(matches!(dup_err, DbError::BadData(_)), "{dup_err:?}");
+    assert_eq!(
+        dup_err,
+        DbError::BadData(
+            "This person has already been invited to this team, or is a member of it. If they have not joined yet, use Resend Invitation on their row to send their invitation email again."
+                .to_string()
+        )
+    );
 
     // 3. Third pending invite to ada@example.com in Project A hits the per-project cap (429).
     let per_proj_err = service

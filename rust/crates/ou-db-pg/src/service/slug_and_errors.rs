@@ -649,7 +649,7 @@ pub(super) fn move_of_held_list(
     spec: ListOrderSpec,
     (row, place_of): (Uuid, Uuid),
 ) -> Result<Vec<MovedRow>, DbError> {
-    let name = table.singular_name.to_lowercase();
+    let name = table.record_in_sentence();
     let in_list = |id: Uuid| {
         let id = id.to_string();
         places.iter().any(|place| place.0.eq_ignore_ascii_case(&id))

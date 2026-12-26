@@ -477,7 +477,7 @@ impl PgService {
                 .and_then(|relation| relation.title)
                 .unwrap_or(records.singular_name);
             return Err(DbError::BadData(refusal_message(
-                Some(&table.singular_name.to_lowercase()),
+                Some(&table.record_in_sentence()),
                 &[format!("{title} \"{id}\"")],
             )));
         }
@@ -628,7 +628,7 @@ impl PgService {
             return Ok(());
         }
         Err(DbError::BadData(refusal_message(
-            Some(&table.singular_name.to_lowercase()),
+            Some(&table.record_in_sentence()),
             &refused,
         )))
     }

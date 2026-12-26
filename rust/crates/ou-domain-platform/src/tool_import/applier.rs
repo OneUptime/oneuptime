@@ -36,6 +36,7 @@ use ou_db_pg::hooks::CreateBy;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_domain_core::hooks::TEAM_MEMBER_ALREADY_INVITED_MESSAGE;
 use ou_model_hooks::record_follow_up;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -43,9 +44,6 @@ use std::collections::{HashMap, HashSet};
 use unfinished::{ids_there, is_of, rules_of_levels, ExistingRule, ListInOrder, ListRow};
 use uuid::Uuid;
 
-/// What the TeamMember create says of someone invited already
-/// (`Errors.TeamMemberService.ALREADY_INVITED`).
-pub const ALREADY_INVITED_MESSAGE: &str = "This user has already been invited to this team.";
 const MAX_ERROR_LENGTH: usize = 500;
 const FREE_NAME_ATTEMPTS: usize = 10;
 
@@ -1118,7 +1116,8 @@ impl ApplyRun<'_> {
         misc.insert("name".into(), json!(person.name));
         let user_id = match self.create_member(data, misc).await {
             Ok(user_id) => user_id,
-            Err(error) if error.to_string() == ALREADY_INVITED_MESSAGE => {
+            // They are on the team already.
+            Err(error) if error.to_string() == TEAM_MEMBER_ALREADY_INVITED_MESSAGE => {
                 let members =
                     super::state::read_members_by_email(self.input.pool, &self.input.project_id)
                         .await?;
@@ -1320,7 +1319,9 @@ mod tests {
                 .filter(|s| !s.is_empty())
             {
                 if email == "already@acme.test" || email == "missing-already@acme.test" {
-                    return Err(DbError::BadData(ALREADY_INVITED_MESSAGE.to_string()));
+                    return Err(DbError::BadData(
+                        TEAM_MEMBER_ALREADY_INVITED_MESSAGE.to_string(),
+                    ));
                 }
                 let uid = Uuid::new_v4();
                 sqlx::query(

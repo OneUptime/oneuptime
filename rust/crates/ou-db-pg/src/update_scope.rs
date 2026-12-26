@@ -22,7 +22,7 @@
 //! A link between two records is held to its owners here too (`check_an_end_stays_owned`): what it
 //! belongs to once written is one end the update names and one it may leave as it is.
 
-use crate::create_scope::{describe_labels, write_scope, CreateScope};
+use crate::create_scope::{write_scope, CreateScope};
 use crate::hooks::UpdateBy;
 use crate::labelled_references::labelled_references;
 use crate::metadata::{find_table, parent_list_rule};
@@ -33,9 +33,8 @@ use crate::owned_scope::{
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::ScopedQueryBranch;
-use crate::service::{PgRow, PgService};
-use crate::table_permission::block_refusal_clause;
-use ou_schema_ir::{permission_display_title, PgTableDescriptor};
+use crate::service::{unhooked_root, PgRow, PgService};
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
@@ -230,27 +229,16 @@ impl PgService {
         labels: Option<&HashSet<String>>,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
-        let carried = |label: &String| labels.is_some_and(|labels| labels.contains(label));
-        for block in &scope.labelled_blocks {
-            let blocked: Vec<String> = block
-                .label_ids
-                .iter()
-                .map(|label| label.trim().to_lowercase())
-                .filter(carried)
-                .collect();
-            if blocked.is_empty() {
-                continue;
-            }
-            let names = self.label_names(&blocked, props).await?;
-            let title = permission_display_title(&block.permission);
-            let teams: Vec<&str> = block.team_name.as_deref().into_iter().collect();
+        let block = self
+            .labelled_block_clause(&scope.labelled_blocks, labels, props)
+            .await?;
+        if let Some(block) = block {
             return Err(DbError::NotAuthorized(format!(
-                "You are not authorized to change this {} because {} for {}.",
-                table.singular_name,
-                block_refusal_clause(title, &teams),
-                describe_labels(&names)
+                "You are not authorized to change this {} because {block}.",
+                table.singular_name
             )));
         }
+        let carried = |label: &String| labels.is_some_and(|labels| labels.contains(label));
         let is_labelled = table.access_control_column.is_some();
         let is_about_no_labelled_record = !is_labelled && labels.is_none();
         if scope.granted_label_ids.is_empty()
@@ -286,6 +274,33 @@ impl PgService {
                 ),
             },
         ))
+    }
+
+    /// The block with labels that keeps `op` by `props` from the record `id` of `table`, which
+    /// they may read, in the words of [`Self::labelled_block_clause`]. `None` when no block of
+    /// theirs does.
+    pub(crate) async fn labelled_block_on_record(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<Option<String>, DbError> {
+        let blocks = write_scope(table, props, op).labelled_blocks;
+        if blocks.is_empty() {
+            return Ok(None);
+        }
+        let mut select = LabelColumns::of(table).select(table);
+        select.insert("_id".to_string(), Value::Bool(true));
+        let record = self
+            .find_one_by_id(table, id, Some(&select), &unhooked_root())
+            .await?;
+        let labels = match &record {
+            Some(record) => self.record_label_ids(table, record, None).await?,
+            None => None,
+        };
+        self.labelled_block_clause(&blocks, labels.as_ref(), props)
+            .await
     }
 
     /// Whether `row` is one the caller, or a team of their permissions to update scoped to Owned,

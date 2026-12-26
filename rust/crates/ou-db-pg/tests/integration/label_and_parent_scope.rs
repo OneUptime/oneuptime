@@ -17,6 +17,8 @@
 //! - A block with labels on a part's own permission is weighed by the labels of the record it is
 //!   read through (Node's `ReadPermission.addLabelBlockToQuery`), on a read, a count, a change
 //!   and a delete.
+//! - A change or a delete that a block of one of the caller's teams takes away is refused with
+//!   that block, whether it takes every record away or the ones carrying a label.
 //! - A change of a part keeps to the records whose parent the caller may change: the parent's
 //!   update grants limited to labels or to owned records, and blocks with labels on updating it
 //!   (Node's `BasePermission.addParentAccessToQuery`). A delete weighs no grant of the parent's.
@@ -28,11 +30,11 @@
 
 use ou_db_pg::create_scope::PendingRecord;
 use ou_db_pg::{
-    DbError, InMemoryPgExecutor, InteractionProps, ListChange, ListChanges, PermissionScope,
-    PgExecutor, PgRow, PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    DatabaseRequestType, DbError, InMemoryPgExecutor, InteractionProps, ListChange, ListChanges,
+    PermissionScope, PgExecutor, PgRow, PgService, PgServiceConfig, PlanType,
+    RecordingAuditEmitter, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
-use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_schema_ir::{find_pg_table, permission_display_title, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -348,6 +350,7 @@ async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestRes
     a_record_not_saved_yet_carries_the_labels_it_is_created_with(service).await?;
     parts_are_created_under_parents_their_creator_reads(service).await?;
     a_block_with_labels_on_a_parts_permission_follows_its_record(service).await?;
+    a_refused_write_names_the_block_of_it(service).await?;
     a_parts_change_keeps_to_the_records_whose_parent_the_caller_may_change(service).await?;
     seed_parts_of_other_records(service).await?;
     an_update_gives_a_record_only_parents_its_editor_reads(service).await?;
@@ -562,6 +565,106 @@ async fn a_block_with_labels_on_a_parts_permission_follows_its_record(
     Ok(())
 }
 
+/// Whoever may read a record, and not change or delete it for a block of their team's, is told
+/// the block: of the permission itself, of reading the record, and of a label it carries - its
+/// own, or that of the incident a note is on.
+async fn a_refused_write_names_the_block_of_it(service: &PgService) -> TestResult {
+    let (edit, delete) = (DatabaseRequestType::Update, DatabaseRequestType::Delete);
+    let everything = [
+        "ReadProjectIncident",
+        "EditProjectIncident",
+        "DeleteProjectIncident",
+        "ReadIncidentInternalNote",
+        "EditIncidentInternalNote",
+        "DeleteIncidentInternalNote",
+    ];
+    let but_for = |block: UserPermission| {
+        let mut held: Vec<UserPermission> = everything.into_iter().map(grant).collect();
+        held.push(block);
+        reader(held)
+    };
+    let block = |permission: &str| UserPermission::block(permission).with_team(TEAM, Some("SRE"));
+    let (incident, note) = (
+        ("Incident", ON_PAYMENTS, json!({ "title": "Renamed" })),
+        (
+            "IncidentInternalNote",
+            NOTE_ON_PAYMENTS,
+            json!({ "note": "Rewritten" }),
+        ),
+    );
+    for ((name, id, change), op, permission, read) in [
+        (
+            &incident,
+            edit,
+            "EditProjectIncident",
+            "ReadProjectIncident",
+        ),
+        (
+            &incident,
+            delete,
+            "DeleteProjectIncident",
+            "ReadProjectIncident",
+        ),
+        (
+            &note,
+            edit,
+            "EditIncidentInternalNote",
+            "ReadIncidentInternalNote",
+        ),
+        (
+            &note,
+            delete,
+            "DeleteIncidentInternalNote",
+            "ReadIncidentInternalNote",
+        ),
+    ] {
+        let (model, id) = (table(name)?, uuid(id)?);
+        let write = |props: InteractionProps| async move {
+            match op {
+                DatabaseRequestType::Delete => {
+                    service.delete_one_by_id(model, id, false, &props).await
+                }
+                _ => {
+                    let change = row(change.clone());
+                    service
+                        .update_one_by_id(model, id, change, None, &props)
+                        .await
+                }
+            }
+        };
+        let (verb, singular) = (op.verb(), model.singular_name);
+        let title = permission_display_title(permission);
+        let list = "is in the \"SRE\" team's permission block list";
+        let refused = |why: String| Err(DbError::NotAuthorized(why));
+        assert_eq!(
+            write(but_for(block(permission))).await,
+            refused(format!(
+                "You are not authorized to {verb} {singular} because {title} {list}."
+            ))
+        );
+        let reading = permission_display_title(read);
+        assert_eq!(
+            write(but_for(block(read))).await,
+            refused(format!(
+                "You are not authorized to {verb} {singular} because you may not read it: {reading} {list}."
+            ))
+        );
+        // A block for a label leaves the record out of what is written, and is told of it when
+        // the record is asked about by its id.
+        let on_the_label = but_for(blocked_on_payments(permission));
+        assert_eq!(write(on_the_label.clone()).await, Ok(0));
+        assert_eq!(
+            service
+                .get_unwritten_by_id_error(model, id, &on_the_label, op)
+                .await,
+            DbError::NotAuthorized(format!(
+                "You are not authorized to {verb} this {singular} because {title} {list} for the label \"Payments\"."
+            ))
+        );
+    }
+    Ok(())
+}
+
 async fn a_parts_change_keeps_to_the_records_whose_parent_the_caller_may_change(
     service: &PgService,
 ) -> TestResult {
@@ -655,6 +758,15 @@ async fn an_update_gives_a_record_only_parents_its_editor_reads(service: &PgServ
     );
     let data = json!({ "statusPages": [PAGE, SEARCH_PAGE, OTHER_SEARCH_PAGE] });
     assert_eq!(change(data).await, Err(refused.clone()));
+    // And it is named with what else of the update is not in the project, whether its editor may
+    // not read it or it is not there.
+    let (no_page, no_monitor) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    for page in [OTHER_SEARCH_PAGE, no_page.as_str()] {
+        let data = json!({ "statusPages": [PAGE, page], "monitors": [no_monitor] });
+        let both = format!("Status Pages \"{page}\", Monitors \"{no_monitor}\"");
+        let refused = format!("This status page announcement references records that are not in this project: {both}. Please pick values from this project and try again.");
+        assert_eq!(change(data).await, Err(DbError::BadData(refused)));
+    }
     let by_entry = |add: &[&str], remove: &[&str]| {
         let ids = |ids: &[&str]| ids.iter().map(|id| uuid(id)).collect::<Result<Vec<_>, _>>();
         let change = ListChange {
