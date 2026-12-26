@@ -1449,8 +1449,9 @@ fn criteria_types_server_email_network_device_and_probe_status_exhaustive() {
                         "temperature": { "readings": [{ "value": 72.5 }] }
                     },
                     "rxPowerHistory": [
-                        { "avgDbm": -5.0 },
-                        { "averageDbm": -4.0 }
+                        { "date": "2026-12-01", "avgDbm": -5.0 },
+                        { "date": "2026-12-02", "averageDbm": -4.0 },
+                        { "date": "2026-12-03", "avgDbm": -13.0 }
                     ]
                 }
             ]
