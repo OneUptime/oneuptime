@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import {
+  CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR,
   CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES,
   CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH,
   CLOUD_TAG_NEIGHBOURS_MIN_AGREEING,
@@ -226,28 +227,61 @@ describe("a value a tag allows", () => {
     expect(isCloudTagValueAllowed("paymentsx", allowed)).toBe(false);
   });
 
-  test("allowed values typed as a person types them: commas or lines, trimmed, once each, cut", () => {
+  test("allowed values typed as a person types them: commas or lines, trimmed, once each", () => {
     expect(
       parseCloudTagAllowedValues("payments, search,\nplatform-*\n\n, Payments"),
     ).toEqual(["payments", "search", "platform-*"]);
-    expect(parseCloudTagAllowedValues(["a", " b ", 3, "A"])).toEqual([
+    expect(parseCloudTagAllowedValues(["a", " b ", "A"])).toEqual([
       "a",
       "b",
     ]);
     expect(parseCloudTagAllowedValues(undefined)).toEqual([]);
+    expect(parseCloudTagAllowedValues(null)).toEqual([]);
 
-    const many: string = Array.from(
-      { length: 250 },
+    const hundred: string = Array.from(
+      { length: CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES },
       (_v: unknown, i: number) => {
         return `v${i}`;
       },
     ).join(",");
-    expect(parseCloudTagAllowedValues(many)).toHaveLength(
+    expect(parseCloudTagAllowedValues(hundred)).toHaveLength(
       CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES,
     );
-    expect(parseCloudTagAllowedValues("x".repeat(1000))[0]).toHaveLength(
-      CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH,
-    );
+    expect(
+      parseCloudTagAllowedValues(
+        "x".repeat(CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH),
+      )[0],
+    ).toHaveLength(CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH);
+  });
+
+  test("allowed values that cannot all be kept are refused, not cut or dropped", () => {
+    const many: string = Array.from(
+      { length: 101 },
+      (_v: unknown, i: number) => {
+        return `v${i}`;
+      },
+    ).join(",");
+    // More values than a rule keeps: the rest are not dropped in silence.
+    expect(() => {
+      return parseCloudTagAllowedValues(many);
+    }).toThrow(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+    // A value longer than one may be is not cut to a value that matches nothing.
+    expect(() => {
+      return parseCloudTagAllowedValues(
+        "x".repeat(CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH + 1),
+      );
+    }).toThrow(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+    // A number is not dropped: a list of them must not become "any value".
+    expect(() => {
+      return parseCloudTagAllowedValues([4711]);
+    }).toThrow(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+    expect(() => {
+      return parseCloudTagAllowedValues(["a", 3]);
+    }).toThrow(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+    // Nor is a value that is neither a list nor text.
+    expect(() => {
+      return parseCloudTagAllowedValues(4711);
+    }).toThrow(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
   });
 });
 
