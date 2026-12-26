@@ -3,7 +3,10 @@
 //! translators wrote for it with the clock at [`now`]; the rows both are stored as are compared.
 
 use crate::otlp_bridge::materialize_otlp_logs_to_json;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_config::js_json;
 use ou_telemetry::otlp_codec::{decode_logs_json, OtlpLogsRequest};
 use serde_json::Value;
 
@@ -14,9 +17,17 @@ pub(crate) fn now() -> DateTime<Utc> {
     DateTime::from_timestamp_nanos(1_766_500_000_123_000_000)
 }
 
-/// The cases of a fixture.
+/// The cases of a fixture, in which half of an emoji is a text, as it is to Node.
 pub(crate) fn cases(fixture: &str) -> Result<Vec<Value>, serde_json::Error> {
-    serde_json::from_str(fixture)
+    js_json::from_str(fixture)
+}
+
+/// The body of a case's request.
+pub(crate) fn body_of(case: &Value) -> Result<Vec<u8>, base64::DecodeError> {
+    match case["base64"].as_str() {
+        Some(encoded) => BASE64_STD.decode(encoded),
+        None => Ok(case["text"].as_str().unwrap_or("").as_bytes().to_vec()),
+    }
 }
 
 /// That both sets of rows are the same but for the ids made for them, each in the order of the
@@ -53,6 +64,7 @@ pub(crate) fn assert_same_logs(case: &Value, node: &Value, ours: &OtlpLogsReques
     };
     let service = named_service(case);
     let rows = |request| materialize_otlp_logs_to_json("project", request, None, service, now());
-    assert_same_rows(case, &["body", "timeUnixNano"], rows(ours), rows(&node));
+    let by = ["body", "timeUnixNano", "attributes"];
+    assert_same_rows(case, &by, rows(ours), rows(&node));
     Ok(())
 }
