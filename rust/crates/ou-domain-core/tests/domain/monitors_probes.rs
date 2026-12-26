@@ -2221,6 +2221,7 @@ async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult
 #[tokio::test]
 async fn a_template_change_is_stopped_and_retried() -> TestResult {
     let fx = Fixture::new()?;
+    seed_monitors(&fx);
     seed_template_changes(&fx).await?;
     // Stopping a Running change sets isStopRequested without force-ending it.
     let stop_running = format!("/api/monitor-template-change/change/{CHANGE}/stop");

@@ -461,13 +461,14 @@ const CloudRemoveMetricModal: FunctionComponent<ComponentProps> = (
     );
   }
 
+  // One without a name is not the person's to open: it is counted among the others.
   const keptNames: Array<string | ReactElement> = (keepFor?.resources || [])
-    .slice(0, MAX_METRIC_READERS_SHOWN)
     .map((resource: { id: string; name: string }): string => {
-      return resource.name || resource.id;
-    });
-  const moreKept: number =
-    (keepFor?.resources.length || 0) - MAX_METRIC_READERS_SHOWN;
+      return resource.name;
+    })
+    .filter(Boolean)
+    .slice(0, MAX_METRIC_READERS_SHOWN);
+  const moreKept: number = (keepFor?.resources.length || 0) - keptNames.length;
 
   if (moreKept > 0) {
     keptNames.push(

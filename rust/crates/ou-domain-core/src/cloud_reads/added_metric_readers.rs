@@ -107,7 +107,8 @@ pub enum CloudAddedMetricKeepBlock {
     ConnectionFull,
 }
 
-/// A resource that a type-wide addition can be kept for (`CloudAddedMetricKeepFor.resources[]`).
+/// A resource that a type-wide addition can be kept for (`CloudAddedMetricKeepFor.resources[]`):
+/// one that the asker may not open carries no name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAddedMetricKeepForResource {
@@ -342,6 +343,36 @@ pub fn apply_connection_cap_block(
     }
 }
 
+/// Leaves out the names of the resources that the asker may not open. They stay in the list, after
+/// the others, so that the metric is kept for them too.
+async fn name_the_resources_the_asker_reads(
+    service: &PgService,
+    keep_for: &mut CloudAddedMetricKeepFor,
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
+    let table = find_table("CloudResource")
+        .ok_or_else(|| DomainError::Internal("Unknown table: CloudResource".to_string()))?;
+    let ids: Vec<Uuid> = keep_for
+        .resources
+        .iter()
+        .filter_map(|resource| Uuid::parse_str(&resource.id).ok())
+        .collect();
+    let readable = service.ids_read_among(table, &ids, props).await?;
+    let readable: HashSet<String> = readable.iter().map(Uuid::to_string).collect();
+    for resource in &mut keep_for.resources {
+        if !readable.contains(&resource.id) {
+            resource.name.clear();
+        } else if resource.name.is_empty() {
+            resource.name.clone_from(&resource.id);
+        }
+    }
+    // Those without a name come by their ids: their order tells nothing of what they are called.
+    keep_for
+        .resources
+        .sort_by_cached_key(|resource| resource.name.is_empty().then(|| resource.id.clone()));
+    Ok(())
+}
+
 /// PostgreSQL implementation of `CloudResourceMetrics.readersOf`: loads the resource under caller
 /// RBAC, verifies its connection and added metric, loads sibling resources for type-wide additions,
 /// queries all four metric-reader tables scoped to the caller, and applies `keepFor` rules.
@@ -535,6 +566,9 @@ pub async fn readers_of_pg(
     let mut answer =
         build_cloud_added_metric_readers(&found, is_type_wide.then_some(of_type.as_slice()));
     apply_connection_cap_block(&mut answer, existing.len());
+    if let Some(keep_for) = &mut answer.keep_for {
+        name_the_resources_the_asker_reads(service, keep_for, &enriched).await?;
+    }
     Ok(answer)
 }
 
