@@ -1114,7 +1114,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
                "_id", "version", "projectId", "name", "provider", "accountId",
                "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled"
            )
-           VALUES ($1, 1, $2, 'Prod AWS', 'AWS', '123456789012', 'Production', 'Suggest', TRUE, TRUE)"#,
+           VALUES ($1, 1, $2, 'Prod AWS', 'aws', '123456789012', 'Production', 'Suggest', TRUE, TRUE)"#,
     )
     .bind(cloud_account_id)
     .bind(project_id)

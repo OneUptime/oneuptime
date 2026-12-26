@@ -2,6 +2,8 @@
 //! `Types/ResourceAiAgent/AiResourceType.ts`). Kubernetes clusters are not here: they keep their
 //! own Kubernetes AI agent.
 
+use ou_resource_policy::cloud_catalog::CloudProvider;
+
 stored_names! {
     /// A kind of resource, as rows and job payloads name it.
     pub enum AiResourceType {
@@ -155,14 +157,10 @@ impl AiResourceType {
         )
     }
 
-    /// Cloud provider name stored in `"CloudAccount"."provider"`, if this is a cloud account.
-    pub const fn cloud_provider(self) -> Option<&'static str> {
-        match self {
-            Self::AwsAccount => Some("AWS"),
-            Self::AzureSubscription => Some("Azure"),
-            Self::GoogleCloudProject => Some("GCP"),
-            _ => None,
-        }
+    /// The cloud it is an account of, if it is one. Its key is how `"CloudAccount"."provider"`
+    /// and `"CloudResource"."cloudProvider"` spell it.
+    pub const fn cloud(self) -> Option<CloudProvider> {
+        CloudProvider::of(self.to_policy_type())
     }
 
     /// Whether the underlying resource table has an `"isArchived"` column.

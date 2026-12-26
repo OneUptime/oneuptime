@@ -13,13 +13,13 @@ fn every_ai_resource_type_covers_policy_roundtrip_nouns_tables_and_joins() {
         assert!(!kind.is_read_only());
 
         if kind.is_cloud() {
-            assert!(kind.cloud_provider().is_some());
+            assert!(kind.cloud().is_some());
             assert!(!kind.has_archive());
             assert_eq!(kind.table(), "CloudAccount");
             assert!(kind.incident_join().is_none());
             assert!(kind.alert_join().is_none());
         } else {
-            assert!(kind.cloud_provider().is_none());
+            assert!(kind.cloud().is_none());
             assert!(kind.has_archive());
             assert_eq!(kind.table(), kind.as_str());
             let (inc_tbl, inc_col) = kind.incident_join().unwrap_or(("", ""));
@@ -31,13 +31,11 @@ fn every_ai_resource_type_covers_policy_roundtrip_nouns_tables_and_joins() {
         }
     }
     assert_eq!(AiResourceType::from_value("UnknownResource"), None);
-    assert_eq!(AiResourceType::AwsAccount.cloud_provider(), Some("AWS"));
-    assert_eq!(
-        AiResourceType::AzureSubscription.cloud_provider(),
-        Some("Azure")
-    );
-    assert_eq!(
-        AiResourceType::GoogleCloudProject.cloud_provider(),
-        Some("GCP")
-    );
+    for (kind, stored) in [
+        (AiResourceType::AwsAccount, "aws"),
+        (AiResourceType::AzureSubscription, "azure"),
+        (AiResourceType::GoogleCloudProject, "gcp"),
+    ] {
+        assert_eq!(kind.cloud().map(CloudProvider::key), Some(stored));
+    }
 }

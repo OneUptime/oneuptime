@@ -10,8 +10,9 @@ use ou_ai::auto_remediation::chat_message::refresh_kept_messages;
 use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::suggestion::Subject;
 use ou_ai::auto_remediation::target_access::{
-    detect_managed_as_code, get_clusters_for_subject, get_project_gates, get_resources_for_subject,
-    get_status_for_cluster, get_status_for_resource, ProjectAiGates, TargetRemediationMode,
+    detect_managed_as_code, get_clusters_for_subject, get_project_gates,
+    get_resource_statuses_for_subject, get_resources_for_subject, get_status_for_cluster,
+    get_status_for_resource, ProjectAiGates, TargetRemediationMode,
 };
 use ou_db_pg::testing::RecordedChannels;
 use serde_json::json;
@@ -306,7 +307,7 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     .await?;
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-           VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '111222333444', 'Production', 'Automatic', TRUE, TRUE)"#,
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', '111222333444', 'Production', 'Automatic', TRUE, TRUE)"#,
     )
     .bind(aws_id)
     .bind(project_id)
@@ -314,7 +315,7 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     .await?;
     sqlx::query(
         r#"INSERT INTO "CloudResource" ("_id", version, "projectId", name, slug, "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType", "cloudTags")
-           VALUES ($1, 1, $2, 'orders-ecs', 'orders-ecs', 'arn:aws:ecs:us-east-1:111222333444:service/prod/orders', 'arn:aws:ecs:us-east-1:111222333444:service/prod/orders', 'resource', 'AWS', '111222333444', 'us-east-1', 'ecs-service', '{"aws:cloudformation:stack-name":"orders-stack"}'::jsonb)"#,
+           VALUES ($1, 1, $2, 'orders-ecs', 'orders-ecs', 'arn:aws:ecs:us-east-1:111222333444:service/prod/orders', 'arn:aws:ecs:us-east-1:111222333444:service/prod/orders', 'resource', 'aws', '111222333444', 'us-east-1', 'ecs-service', '{"aws:cloudformation:stack-name":"orders-stack"}'::jsonb)"#,
     )
     .bind(cr_id)
     .bind(project_id)
@@ -510,6 +511,72 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
         automatic_alert_remediation: true,
     };
 
+    Ok(())
+}
+
+/// The account of a cloud resource that an incident or an alert is linked to is what OneUptime AI
+/// reads and fixes. Its row names its cloud the way a connection's reads store it.
+#[tokio::test]
+async fn the_account_of_a_linked_resource_is_found_on_every_cloud() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clouds', 'clouds') RETURNING "_id""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
+    let mut accounts = Vec::new();
+    for (kind, stored, account) in [
+        (AiResourceType::AwsAccount, "aws", "123456789012"),
+        (
+            AiResourceType::AzureSubscription,
+            "azure",
+            "00000000-0000-0000-0000-000000000000",
+        ),
+        (AiResourceType::GoogleCloudProject, "gcp", "shop-prod"),
+    ] {
+        let row: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId")
+               VALUES (1, $1, $2, $2, $3) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .bind(stored)
+        .bind(account)
+        .fetch_one(&pool)
+        .await?;
+        let resource: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (version, "projectId", name, slug, "resourceIdentifier",
+                   "cloudResourceKind", "cloudProvider", "cloudAccountId")
+               VALUES (1, $1, 'web', $2, $2, 'resource', $2, $3) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .bind(stored)
+        .bind(account)
+        .fetch_one(&pool)
+        .await?;
+        for (table, column, id) in [
+            ("IncidentCloudResource", "incidentId", incident_id),
+            ("AlertCloudResource", "alertId", alert_id),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("{column}", "cloudResourceId") VALUES ($1, $2)"#
+            )))
+            .bind(id)
+            .bind(resource)
+            .execute(&pool)
+            .await?;
+        }
+        accounts.push((kind, row));
+    }
+
+    for subject in [Subject::Incident(incident_id), Subject::Alert(alert_id)] {
+        let statuses = get_resource_statuses_for_subject(&pool, project_id, subject, None).await?;
+        let found: Vec<_> = statuses
+            .iter()
+            .map(|status| (status.resource_type, status.resource_id))
+            .collect();
+        assert_eq!(found, accounts, "{subject:?}");
+    }
     Ok(())
 }
 

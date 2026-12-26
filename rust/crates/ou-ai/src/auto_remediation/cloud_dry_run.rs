@@ -27,7 +27,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::js;
 use ou_resource_policy::cloud_catalog::{
     is_cloud_change_operation, parse_cloud_command, read_cloud_dry_run_verdict,
-    read_cloud_replaced_value, without_cloud_dry_run_verdict, CloudDryRunVerdict, CloudProvider,
+    read_cloud_replaced_value, without_cloud_dry_run_verdict, CloudDryRunVerdict,
     CLOUD_DRY_RUN_OPERATION_NAME, CLOUD_PROGRAM,
 };
 use serde_json::{json, Value};
@@ -102,21 +102,11 @@ pub enum Start {
     Busy,
 }
 
-/// The cloud a kind of resource is, if it is one (`getCloudCatalogProvider`).
-fn cloud_of(kind: AiResourceType) -> Option<CloudProvider> {
-    match kind {
-        AiResourceType::AwsAccount => Some(CloudProvider::Aws),
-        AiResourceType::AzureSubscription => Some(CloudProvider::Azure),
-        AiResourceType::GoogleCloudProject => Some(CloudProvider::Gcp),
-        _ => None,
-    }
-}
-
 /// The dry run of a cloud change - `cloud dry-run <change>`, the change's canonical argv after
 /// "dry-run" - or none when `command` is no change of this cloud the catalog reads: a read,
 /// whoami, a dry run already, or not a cloud command at all (`getCloudDryRunCommandText`).
 pub fn dry_run_command_text(kind: AiResourceType, command: &str) -> Option<String> {
-    let cloud = cloud_of(kind)?;
+    let cloud = kind.cloud()?;
     let argv = ou_resource_policy::tokenize_resource_command(command).ok()?;
     let parsed = parse_cloud_command(cloud, &argv).ok()?;
     if parsed.dry_run_of.is_some() || !is_cloud_change_operation(parsed.operation) {
@@ -132,7 +122,7 @@ pub fn dry_run_command_text(kind: AiResourceType, command: &str) -> Option<Strin
 
 /// Whether `command` is a dry run of one change of the cloud `kind` is (`readCloudDryRunChange`).
 fn is_dry_run_of_a_change(kind: AiResourceType, command: &str) -> bool {
-    let Some(cloud) = cloud_of(kind) else {
+    let Some(cloud) = kind.cloud() else {
         return false;
     };
     ou_resource_policy::tokenize_resource_command(command)
@@ -154,9 +144,7 @@ pub fn changes_to_dry_run(plan: &CommandPlan) -> Vec<&PlanCommand> {
         .iter()
         .filter(|command| {
             command.step_type == CommandStepType::ResourceCommand
-                && command
-                    .resource_type
-                    .is_some_and(|kind| cloud_of(kind).is_some())
+                && command.resource_type.is_some_and(AiResourceType::is_cloud)
                 && command.resource_id.as_deref().is_some_and(is_uuid)
                 && command.resource_command_tier != Some(CommandTier::Read)
                 && command.execution.is_none()
