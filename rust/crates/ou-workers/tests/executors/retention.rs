@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::rows_kept::ROWS_KEPT;
 use ou_db_pg::{
     find_column, find_table, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PgHookRegistry,
     PgService, PgServiceConfig, SqlxPgExecutor,
@@ -16,7 +17,7 @@ use ou_db_pg::{
 use ou_workers::execution::{CronRunReport, JobDeadline};
 use ou_workers::executors::retention::{
     purge_soft_deleted_rows, window_of, ServerLogRetentionLengths, Window, WindowSettings,
-    LOG_TABLES, OWN_WINDOWS, PURGE_TIME_BUDGET, ROWS_KEPT, SERVICE_TABLES,
+    LOG_TABLES, OWN_WINDOWS, PURGE_TIME_BUDGET, SERVICE_TABLES,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
