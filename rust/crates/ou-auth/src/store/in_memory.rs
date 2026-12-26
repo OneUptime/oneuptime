@@ -61,6 +61,7 @@ pub(super) struct MemState {
     pub(super) is_backup_code_store_down: bool,
     pub(super) is_signup_profile_store_down: bool,
     pub(super) is_invitation_accept_down: bool,
+    pub(super) is_server_email_config_down: bool,
 }
 
 /// Saves `user` as a new account, with the visitor attribution its sign-up
@@ -82,6 +83,50 @@ pub(super) fn insert_account(
             .insert(user.id.clone(), attr.clone());
     }
     Ok(user)
+}
+
+/// Writes what `changed` changes of the account `read`, and nothing else.
+pub(super) fn write_account(
+    state: &mut MemState,
+    read: &UserRecord,
+    changed: &UserRecord,
+) -> Result<(), AuthError> {
+    if state.is_account_store_down {
+        let refusal = "The account could not be saved.".to_string();
+        return Err(AuthError::ServiceUnavailable(refusal));
+    }
+    if let Some(kept) = state.users.get_mut(&read.id) {
+        macro_rules! write_changed {
+            ($($field:ident),+ $(,)?) => {$(
+                if read.$field != changed.$field {
+                    kept.$field = changed.$field.clone();
+                }
+            )+};
+        }
+        write_changed!(
+            email,
+            name,
+            timezone,
+            clock_format,
+            language,
+            profile_pic_id,
+            password_hash,
+            password_salt,
+            is_password_generated,
+            is_email_verified,
+            is_blocked,
+            is_master_admin,
+            enable_two_factor_auth,
+            reset_password_token,
+            reset_password_expires_at,
+            magic_link_token,
+            magic_link_expires_at,
+        );
+    }
+    if read.password_hash != changed.password_hash {
+        state.pending_email_changes.remove(&read.id);
+    }
+    Ok(())
 }
 
 /// Thread-safe in-memory `IdentityStore` test implementation (production servers use
@@ -368,6 +413,11 @@ impl InMemoryIdentityStore {
     /// Makes accepting pending project invitations fail until turned off again.
     pub fn simulate_invitation_accept_outage(&self, is_down: bool) {
         self.inner.write().is_invitation_accept_down = is_down;
+    }
+
+    /// Makes reading the server's email settings fail until turned off again.
+    pub fn simulate_server_email_config_outage(&self, is_down: bool) {
+        self.inner.write().is_server_email_config_down = is_down;
     }
 
     /// Removes an account and nothing else that names it (for tests of

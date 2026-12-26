@@ -445,19 +445,6 @@ pub async fn find_live_registration_token(
     }))
 }
 
-/// Verifies `token` is live for `email` and atomically deletes it so concurrent
-/// callers cannot both spend it (`UserRegistrationToken.consumeRegistrationToken`, #13904).
-pub async fn consume_registration_token(
-    store: &dyn IdentityStore,
-    token: &str,
-    email: &str,
-) -> Result<bool, AuthError> {
-    let Some(live) = find_live_registration_token(store, token, email).await? else {
-        return Ok(false);
-    };
-    store.delete_email_verification_token(&live.token).await
-}
-
 /// Takes a sign-up page's registration token as the mailbox's confirmation of
 /// `project_id`'s single sign-on on OneUptime Cloud (`SignUpInvitationUtil.confirmSsoSignIn`, #13904).
 /// Never fails: every request is answered alike and non-confirmed outcomes are

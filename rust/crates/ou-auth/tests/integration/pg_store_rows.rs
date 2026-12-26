@@ -92,6 +92,115 @@ fn tokens_are_hashed_as_node_hashes_them() -> TestResult {
     Ok(())
 }
 
+/// A new password is kept only with the sessions of the old one ended, and the link that sets
+/// it is spent only then, once.
+#[tokio::test]
+async fn a_new_password_is_kept_only_with_the_sessions_ended() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    let store = store(&pool);
+    store.create_session(ADA, true, None, None).await?;
+    store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: VERIFICATION_TOKEN.to_string(),
+            user_id: ADA.to_string(),
+            email: "ada@example.com".to_string(),
+            expires_at: Utc::now() + Duration::days(7),
+            created_at: Utc::now(),
+        })
+        .await?;
+    let ada = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+    let with_password = |password_hash: &str| UserRecord {
+        password_hash: password_hash.to_string(),
+        ..ada.clone()
+    };
+    let kept = || async {
+        let account = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+        let link = store
+            .find_email_verification_token(VERIFICATION_TOKEN)
+            .await?;
+        let sessions = store.list_user_sessions(ADA).await?.len();
+        Ok::<_, Box<dyn std::error::Error>>((account.password_hash, link.is_some(), sessions))
+    };
+    let link = Some(VERIFICATION_TOKEN);
+    let second = with_password("the-second");
+    let third = with_password("the-third");
+
+    let no_session_can_end = r#"
+        CREATE FUNCTION no_session_ends() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'No session can end.'; END $$;
+        CREATE TRIGGER no_session_ends BEFORE UPDATE ON "UserSession"
+            FOR EACH ROW EXECUTE FUNCTION no_session_ends();"#;
+    sqlx::raw_sql(no_session_can_end).execute(&pool).await?;
+    let failed = store.set_password_and_end_sessions(&ada, &second, link);
+    assert!(matches!(
+        failed.await,
+        Err(AuthError::ServiceUnavailable(_))
+    ));
+    assert_eq!(kept().await?, (ada.password_hash.clone(), true, 1));
+
+    sqlx::raw_sql(r#"DROP TRIGGER no_session_ends ON "UserSession""#)
+        .execute(&pool)
+        .await?;
+    let done = store.set_password_and_end_sessions(&ada, &second, link);
+    assert!(done.await?);
+    assert_eq!(kept().await?, ("the-second".to_string(), false, 0));
+    let again = store.set_password_and_end_sessions(&second, &third, link);
+    assert!(!again.await?);
+    assert_eq!(kept().await?, ("the-second".to_string(), false, 0));
+    Ok(())
+}
+
+/// Email that is set up but for a secret nobody can decrypt is not email that was never set up:
+/// whether an address can be proved by it is not known. What a provider that is not used any
+/// more left behind does not matter.
+#[tokio::test]
+async fn a_secret_nobody_can_decrypt_is_not_a_server_without_email() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    assert!(!store.can_send_email_publicly().await?);
+    let set_up = |provider: &'static str, key: String| {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "emailServerType", "sendgridApiKey",
+               "sendgridFromEmail", "sendgridFromName", "smtpHost", "smtpPort", "smtpFromEmail",
+               "smtpFromName", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'noreply@example.com', 'OneUptime', 'smtp.example.com', 587,
+               'noreply@example.com', 'OneUptime', 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "emailServerType" = EXCLUDED."emailServerType",
+               "sendgridApiKey" = EXCLUDED."sendgridApiKey",
+               "sendgridFromEmail" = EXCLUDED."sendgridFromEmail",
+               "sendgridFromName" = EXCLUDED."sendgridFromName",
+               "smtpHost" = EXCLUDED."smtpHost", "smtpPort" = EXCLUDED."smtpPort",
+               "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+        )
+        .bind(Uuid::nil())
+        .bind(provider)
+        .bind(key)
+        .execute(&pool)
+    };
+    let encrypted = |secret| ou_crypto::encrypt_with_salt("a-key", secret, b"12345678");
+    set_up("Sendgrid", encrypted(SECRET)).await?;
+    assert!(store.can_send_email_publicly().await?);
+
+    set_up("Sendgrid", encrypted("another-secret")).await?;
+    let answer = store.can_send_email_publicly().await;
+    assert!(
+        matches!(answer, Err(AuthError::ServiceUnavailable(_))),
+        "{answer:?}"
+    );
+    // No email can be sent, which a page that would send one still says.
+    assert!(store.is_email_known_not_set_up().await?);
+
+    set_up("Custom SMTP", encrypted("another-secret")).await?;
+    assert!(store.can_send_email_publicly().await?);
+    Ok(())
+}
+
 /// Once a new address is confirmed, nothing of its waiting is left on the account, and no link
 /// that was sent to the old address.
 #[tokio::test]
@@ -413,7 +522,12 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
 
     // A reset password ends every session, kept with its reason.
     let other = store.create_session(ADA, true, None, None).await?;
-    assert_eq!(store.revoke_all_sessions(ADA).await?, 1);
+    let ada = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+    assert!(
+        store
+            .set_password_and_end_sessions(&ada, &ada, None)
+            .await?
+    );
     let reason: String =
         sqlx::query_scalar(r#"SELECT "revokedReason" FROM "UserSession" WHERE "_id" = $1"#)
             .bind(Uuid::parse_str(&other.id)?)
@@ -517,9 +631,11 @@ async fn the_sessions_a_write_ends_are_announced_as_node_announces_them() -> Tes
     assert_eq!(store.revoke_other_sessions(ADA, newest).await?, 3);
     assert_eq!(announced.take(), [ended(&[fourth, second, third])]);
 
-    assert_eq!(store.revoke_all_sessions(ADA).await?, 1);
+    let ada = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+    let reset = || store.set_password_and_end_sessions(&ada, &ada, None);
+    assert!(reset().await?);
     assert_eq!(announced.take(), [ended(&[newest])]);
-    assert_eq!(store.revoke_all_sessions(ADA).await?, 0);
+    assert!(reset().await?);
     assert_eq!(announced.take(), Vec::<AccessChange>::new());
 
     store

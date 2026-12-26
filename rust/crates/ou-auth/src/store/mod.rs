@@ -9,7 +9,7 @@ mod trait_def;
 pub use in_memory::InMemoryIdentityStore;
 pub use trait_def::{IdentityStore, SessionRenewal};
 
-use in_memory::{insert_account, InMemoryInvitationMeta};
+use in_memory::{insert_account, write_account, InMemoryInvitationMeta};
 
 use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
