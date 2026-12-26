@@ -123,6 +123,46 @@ async fn a_confirmed_address_waits_no_more() -> TestResult {
     Ok(())
 }
 
+/// A new password, a change that is cancelled and one to another address each end the change that
+/// waits, also in the moment in which its link is opened.
+#[tokio::test]
+async fn an_address_that_waits_no_more_is_not_confirmed() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    let store = store(&pool);
+    let waiting = |address: &str| {
+        sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "User" SET "newUnverifiedTemporaryEmail" = {address},
+               "newUnverifiedTemporaryEmailExpires" = now() + interval '1 day'"#
+        ))
+    };
+    for ended_by in ["NULL", "'ada@other.example.com'"] {
+        let asked_for = waiting("'ada@new.example.com'");
+        sqlx::query(asked_for).execute(&pool).await?;
+        let mut ends = pool.begin().await?;
+        sqlx::query(waiting(ended_by)).execute(&mut *ends).await?;
+        let opened = store.confirm_user_email_change(ADA, "ada@new.example.com");
+        let ended = async {
+            until_somebody_waits(&mut ends).await?;
+            ends.commit().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (opened, ended) = tokio::join!(opened, ended);
+        ended?;
+        assert!(opened?.is_none(), "{ended_by}");
+        let kept: (String, Option<String>) = sqlx::query_as(
+            r#"SELECT "email", quote_literal("newUnverifiedTemporaryEmail") FROM "User""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let still_waits = (ended_by != "NULL").then(|| ended_by.to_string());
+        assert_eq!(kept, ("ada@example.com".to_string(), still_waits));
+    }
+    Ok(())
+}
+
 /// An account, its session and its emailed tokens, as Node writes them, are
 /// read by the Rust store: the account signs in with its password, its reset
 /// link is found by the hash Node kept, its session renews with the token
