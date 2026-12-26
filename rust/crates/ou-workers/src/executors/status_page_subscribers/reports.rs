@@ -20,6 +20,7 @@ use chrono::{
 };
 use futures::stream::{self, StreamExt};
 use ou_config::js::number_to_string;
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::DbError;
 use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
@@ -691,9 +692,11 @@ async fn prepare_report(
     let page = pages
         .into_iter()
         .find(|page| page.shows_event && page.send_subscriber_notifications);
-    let Some(page) = page else {
+    let Some(mut page) = page else {
         return Ok(None);
     };
+    let address = deps.page_addresses().of_status_page(pool, page_id).await;
+    page.url = address.map_err(database)?;
     let interval: Option<Value> = row.try_get("reportRecurringInterval").map_err(read)?;
     let data_in_days: Option<i32> = row.try_get("reportDataInDays").map_err(read)?;
     let period_type: Option<String> = row.try_get("reportPeriodType").map_err(read)?;
@@ -987,18 +990,22 @@ pub struct TestStatusPageReport {
 pub async fn build_test_status_page_report(
     pool: &PgPool,
     mail: &MailService,
-    base_url: &str,
+    addresses: &PageAddresses,
     project_id: Uuid,
     page_id: Uuid,
     to_email: &str,
     now: DateTime<Utc>,
 ) -> Result<Result<TestStatusPageReport, TestReportRefusal>, DbError> {
     let ids = [page_id];
-    let pages = load_status_pages(pool, base_url, project_id, &ids, "isReportEnabled").await?;
-    let Some(page) = pages.first() else {
+    let base_url = addresses.installation();
+    let mut pages = load_status_pages(pool, base_url, project_id, &ids, "isReportEnabled").await?;
+    let Some(page) = pages.first_mut() else {
         let refusal = test_report_refusal(pool, page_id).await;
         return refusal.map(Err).map_err(database);
     };
+    let address = addresses.of_status_page(pool, page_id).await;
+    page.url = address.map_err(database)?;
+    let page = &*page;
     let settings = sqlx::query(
         r#"SELECT "reportRecurringInterval", "reportDataInDays", "reportPeriodType",
                   "reportTimezone"

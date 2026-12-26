@@ -3,6 +3,7 @@
 use super::*;
 use crate::data_observability::js::js_trim;
 use crate::state::{PlatformDomainState, StatusPageSubscriberFull, StatusPageSubscriberPolicy};
+use crate::status_pages_forms::status_page_url;
 use crate::PlatformError;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -666,35 +667,13 @@ pub(super) fn read_opt_str(body: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// Resolves an absolute status page base URL (`https://{customDomain}` or
-/// `{http_protocol}://{host}/status-page/{statusPageId}`).
+/// Where its subscribers read the status page. The links they are sent begin with it.
 pub(super) fn resolve_status_page_base_url(
     state: &PlatformDomainState,
     policy: &StatusPageSubscriberPolicy,
     status_page_id: &str,
 ) -> String {
-    let raw = policy.status_page_url.trim().trim_end_matches('/');
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return raw.to_string();
-    }
-    let scheme = state
-        .config
-        .http_protocol
-        .trim()
-        .trim_end_matches("://")
-        .trim_end_matches(':');
-    let scheme = if scheme.is_empty() { "https" } else { scheme };
-    let host = state.config.host.trim().trim_end_matches('/');
-    let host = if host.is_empty() {
-        "oneuptime.com"
-    } else {
-        host
-    };
-    if raw.starts_with('/') {
-        format!("{scheme}://{host}{raw}")
-    } else {
-        format!("{scheme}://{host}/status-page/{status_page_id}")
-    }
+    status_page_url(&state.config, status_page_id, &policy.domains)
 }
 
 /// Resolves an absolute logo URL for status page subscriber emails.

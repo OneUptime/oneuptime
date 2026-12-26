@@ -209,15 +209,6 @@ async fn may_switch_reports_on(
     }
 }
 
-/// This server's address, as the subscriber jobs write it (`HTTP_PROTOCOL`, `HOST`).
-fn base_url(state: &PlatformDomainState) -> String {
-    let scheme = state.config.http_protocol.trim().trim_end_matches("://");
-    let scheme = if scheme.is_empty() { "http" } else { scheme };
-    let host = state.config.host.trim().trim_end_matches('/');
-    let host = if host.is_empty() { "localhost" } else { host };
-    format!("{scheme}://{host}")
-}
-
 fn failed(err: sqlx::Error) -> DbError {
     DbError::Database(err.to_string())
 }
@@ -315,7 +306,7 @@ pub async fn post_status_page_test_email_report(
     let report = match build_test_status_page_report(
         pool,
         &mail,
-        &base_url(&state),
+        &state.config.page_addresses(),
         project_uuid,
         page_id,
         &email,

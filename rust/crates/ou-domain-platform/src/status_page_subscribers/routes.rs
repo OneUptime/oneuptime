@@ -82,7 +82,7 @@ pub(crate) async fn subscribe(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| page.name.clone()),
-            status_page_url: String::new(),
+            domains: page.domains.clone(),
             is_archived: page.is_archived,
             is_project_blocked: page.is_project_blocked,
             is_public_status_page: page.is_public,
@@ -706,7 +706,7 @@ pub(crate) async fn manage_subscription(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| page.name.clone()),
-            status_page_url: String::new(),
+            domains: page.domains.clone(),
             is_archived: page.is_archived,
             is_project_blocked: page.is_project_blocked,
             is_public_status_page: page.is_public,

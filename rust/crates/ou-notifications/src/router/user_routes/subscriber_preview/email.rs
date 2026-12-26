@@ -8,6 +8,7 @@
 //! A subscriber gets it in their own language. A preview has no subscriber, so it is in the
 //! page's, and its link to unsubscribe names nobody.
 
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::DbError;
 use ou_i18n::ServerTranslator;
 use serde::Serialize;
@@ -75,8 +76,8 @@ pub(super) struct PageEmail {
 pub(super) struct Writer<'a> {
     pub(super) pool: &'a PgPool,
     pub(super) mail: &'a MailService,
-    /// This installation's address.
-    pub(super) base_url: &'a str,
+    /// Where the pages are read.
+    pub(super) addresses: &'a PageAddresses,
     pub(super) project_id: Uuid,
     pub(super) incident: &'a Incident,
     /// The names of the pages told, as `{{affectedStatusPages}}` says them.
@@ -298,7 +299,9 @@ struct Links {
 
 impl Links {
     async fn of(writer: &Writer<'_>, page: &StatusPage) -> Result<Self, DbError> {
-        let url = page.url(writer.pool, writer.base_url).await?;
+        let addresses = writer.addresses;
+        let url = addresses.of_status_page(writer.pool, page.id).await;
+        let url = url.map_err(database)?;
         Ok(Self {
             // An incident that is not declared yet has no page of its own.
             details: match writer.incident.id {
@@ -309,8 +312,8 @@ impl Links {
             // page answers it as one that is out of date.
             unsubscribe: format!("{url}/unsubscribe/preview"),
             logo: if page.has_logo {
-                let base_url = writer.base_url.trim_end_matches('/');
-                format!("{base_url}/status-page-api/logo/{}", page.id)
+                let installation = addresses.installation();
+                format!("{installation}/status-page-api/logo/{}", page.id)
             } else {
                 String::new()
             },

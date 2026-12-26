@@ -179,12 +179,7 @@ pub fn frontend_environment_script(environment_json: &str) -> String {
 /// Whether this server orders custom domains' certificates itself
 /// (`issuesFreeCustomDomainCertificates`).
 pub fn issues_free_custom_domain_certificates(env: &EnvSource) -> bool {
-    env.get("LETS_ENCRYPT_ACCOUNT_KEY")
-        .is_some_and(|key| !key.trim().is_empty())
-        || env.get("PROVISION_SSL") == Some("true")
-        || env
-            .get("CUSTOM_DOMAIN_CERTIFICATES")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("letsencrypt"))
+    env.issues_free_custom_domain_certificates()
 }
 
 /// Whether the Enterprise Edition was asked for (`isEnterpriseEditionRequested`).

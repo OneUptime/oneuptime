@@ -23,6 +23,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_crypto::sign_hs256_jwt;
 use ou_database_agent::rows::js_date_parse;
+use ou_db_pg::page_addresses::CustomDomain;
 use ou_db_pg::typed_values::stored_url;
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
@@ -968,58 +969,15 @@ pub(crate) fn insert_no_cache_headers(headers: &mut HeaderMap) {
     headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
 }
 
-/// The domain a status page or a form is linked by, if any (`UsableCustomDomain.pick`):
-/// one whose certificate is in, else one with its own certificate whose name
-/// points here, else - where this server orders no certificates itself -
-/// one whose name points here.
-pub fn usable_custom_domain(
-    domains: &[StatusPageDomainRecord],
-    issues_free_certificates: bool,
-) -> Option<&StatusPageDomainRecord> {
-    let named: Vec<&StatusPageDomainRecord> = domains
-        .iter()
-        .filter(|domain| !domain.full_domain.is_empty())
-        .collect();
-    named
-        .iter()
-        .find(|domain| domain.is_ssl_provisioned)
-        .or_else(|| {
-            named
-                .iter()
-                .find(|domain| domain.is_custom_certificate && domain.is_cname_verified)
-        })
-        .or_else(|| {
-            (!issues_free_certificates)
-                .then(|| named.iter().find(|domain| domain.is_cname_verified))
-                .flatten()
-        })
-        .copied()
-}
-
 /// The address a status page or a form is reached at (`UsableCustomDomain.getAddress`):
-/// its usable custom domain - over HTTPS when it has a certificate, else as
-/// the installation is served - or `path` on the installation's own.
+/// that of a custom domain which is live, or `path` on the installation's own.
 pub(super) fn public_address(
     config: &PlatformConfig,
     domains: &[StatusPageDomainRecord],
     path: &str,
 ) -> String {
-    let protocol = if config.http_protocol.eq_ignore_ascii_case("https") {
-        "https://"
-    } else {
-        "http://"
-    };
-    match usable_custom_domain(domains, config.issues_free_custom_domain_certificates) {
-        Some(domain) => {
-            let protocol = if domain.is_ssl_provisioned || domain.is_custom_certificate {
-                "https://"
-            } else {
-                protocol
-            };
-            format!("{protocol}{}", domain.full_domain)
-        }
-        None => format!("{protocol}{}{path}", config.host),
-    }
+    let domains: Vec<CustomDomain> = domains.iter().map(CustomDomain::from).collect();
+    config.page_addresses().address_of(&domains, path)
 }
 
 /// The address a status page is reached at (`StatusPageService.getStatusPageURL`).
