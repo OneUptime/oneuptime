@@ -59,6 +59,7 @@ pub(super) use ou_db_pg::milestones::{
     ProjectMilestonesRelay,
 };
 pub(super) use ou_db_pg::{announce_update, announce_upsert, AccessChangeRelay, Slug};
+use ou_notifications::project_telephony::own_telephony;
 pub(super) use ou_tz::Tz;
 pub(super) use parking_lot::RwLock;
 pub(super) use serde::Deserialize;
@@ -1128,31 +1129,17 @@ impl OnCallStore for PgOnCallStore {
             .await
     }
 
-    async fn get_project_own_twilio_defaults(
-        &self,
-        project_id: &str,
-        encryption_secret: &str,
-    ) -> Result<(bool, bool), DomainError> {
-        let Some(pid) = uuid_of(project_id) else {
+    async fn has_own_telephony(&self, project_id: &str) -> Result<(bool, bool), DomainError> {
+        let Some(project) = uuid_of(project_id) else {
             return Ok((false, false));
         };
-        let has_sms = crate::pg::has_project_default_twilio_account(
-            &self.pool,
-            pid,
-            false,
-            encryption_secret,
-            None,
-        )
-        .await?;
-        let has_call = crate::pg::has_project_default_twilio_account(
-            &self.pool,
-            pid,
-            true,
-            encryption_secret,
-            None,
-        )
-        .await?;
-        Ok((has_sms, has_call))
+        let has_own = |is_call: bool| async move {
+            let secret = &self.encryption_secret;
+            let previous = self.previous_encryption_secret.as_deref();
+            let own = own_telephony(&self.pool, project, is_call, secret, previous).await;
+            own.map(|own| own.is_some()).map_err(failed)
+        };
+        Ok((has_own(false).await?, has_own(true).await?))
     }
 
     fn custom_channels_are_active(&self) -> bool {

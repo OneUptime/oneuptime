@@ -311,62 +311,6 @@ impl TwilioAccountSource for PgTwilioAccounts {
     }
 }
 
-/// Whether a project sends SMS - or, with `is_call`, makes calls - through a Twilio account of
-/// its own (`ProjectCallSMSConfigService.getProjectDefaultTwilioConfig`): its first config, by
-/// when it was made, that is the default for the kind (`isProjectDefaultForSms`,
-/// `isProjectDefaultForCalls`) - else the first that is the default for anything
-/// (`isProjectDefault`) - when that config is Twilio's and holds a whole account
-/// (`toTwilioConfig`). A default that is another provider's, or holds no whole account, is
-/// passed over for the server's own account, and the project has none of its own.
-pub async fn has_project_default_twilio_account(
-    pool: &PgPool,
-    project_id: uuid::Uuid,
-    is_call: bool,
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
-) -> Result<bool, DomainError> {
-    let kind_column = if is_call {
-        "isProjectDefaultForCalls"
-    } else {
-        "isProjectDefaultForSms"
-    };
-    let mut found: Option<(Option<String>, AccountRow)> = None;
-    for column in [kind_column, "isProjectDefault"] {
-        let row = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
-            sqlx::AssertSqlSafe(format!(
-                r#"SELECT "providerType", "usedFor", "twilioAccountSID", "twilioAuthToken",
-                       "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers"
-                   FROM "ProjectCallSMSConfig"
-                   WHERE "projectId" = $1 AND "{column}" = true AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" ASC, "_id" ASC LIMIT 1"#
-            )),
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(failed)?;
-        if let Some((provider, used_for, sid, token, primary, secondary, sms)) = row {
-            found = Some((provider, (used_for, sid, token, primary, secondary, sms)));
-            break;
-        }
-    }
-    let Some((provider, row)) = found else {
-        return Ok(false);
-    };
-    if !is_twilio(provider.as_deref()) {
-        return Ok(false);
-    }
-    let columns = AccountColumns {
-        used_for: row.0,
-        account_sid: row.1,
-        auth_token: decrypted(row.2, encryption_secret, previous_encryption_secret),
-        primary_phone_number: row.3,
-        secondary_phone_numbers: row.4,
-        sms_phone_numbers: row.5,
-    };
-    Ok(columns.account().is_some())
-}
-
 /// Whether a config is Twilio's (`CallAndSmsProviderTypes.toProviderType`): one that names
 /// no provider OneUptime knows is.
 fn is_twilio(provider: Option<&str>) -> bool {

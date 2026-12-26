@@ -1,0 +1,127 @@
+//! The accounts a project saved to text and call through (`ProjectCallSMSConfig`), with any
+//! provider. What sends reads them here, and so does all that says what goes out through one,
+//! and who pays for it.
+
+use serde_json::Value;
+use sqlx::{AssertSqlSafe, PgPool, Row};
+use uuid::Uuid;
+
+use crate::project_sending::{cannot_send, ProjectMessage};
+use crate::router::stores::ProjectCallSmsConfigRecord;
+
+/// One of these accounts, and how the messages through it went.
+#[derive(Debug, Clone)]
+pub struct ProjectTelephony {
+    pub config: ProjectCallSmsConfigRecord,
+    sending_health: Option<Value>,
+}
+
+impl ProjectTelephony {
+    /// Whether texts, or calls, go out through it. One that is not used for them, or that lacks
+    /// something, is passed over for the server's.
+    fn sends(&self, is_call: bool) -> bool {
+        matches!(self.config.sender("", is_call), Ok(Some(_)))
+    }
+
+    /// Whether the last texts, or calls, through it failed.
+    pub fn is_failing(&self, is_call: bool) -> bool {
+        let message = if is_call {
+            ProjectMessage::Call
+        } else {
+            ProjectMessage::Sms
+        };
+        cannot_send(self.sending_health.as_ref(), message)
+    }
+}
+
+/// The account `named`, or the project's default for calls, or for texts, whatever it is used
+/// for: the default of that channel, else the one of both. Its credentials are read with either
+/// secret.
+pub async fn read_project_telephony(
+    pool: &PgPool,
+    project_id: Uuid,
+    named: Option<Uuid>,
+    is_call: bool,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> Result<Option<ProjectTelephony>, sqlx::Error> {
+    let of_channel = if is_call {
+        "isProjectDefaultForCalls"
+    } else {
+        "isProjectDefaultForSms"
+    };
+    let sql = format!(
+        r#"SELECT "_id", "projectId", "providerType", "usedFor", "twilioAccountSID",
+                  "twilioAuthToken", "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers",
+                  "twilioSmsPhoneNumbers", "twilioCallVoice", "providerConfig",
+                  "providerSecrets", "sendingHealth"
+           FROM "ProjectCallSMSConfig"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND CASE WHEN $2::uuid IS NULL
+                      THEN "{of_channel}" IS TRUE OR "isProjectDefault" IS TRUE
+                      ELSE "_id" = $2 END
+           ORDER BY COALESCE("{of_channel}", FALSE) DESC, "createdAt" ASC
+           LIMIT 1"#
+    );
+    let row = sqlx::query(AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(named)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let id: Uuid = row.try_get("_id")?;
+    let project_id: Uuid = row.try_get("projectId")?;
+    let text = |column: &str| row.try_get::<Option<String>, _>(column);
+    let secret = |column: &str| {
+        let stored = text(column)?;
+        let read = stored.and_then(|stored| {
+            ou_crypto::read_stored_value(
+                stored.trim(),
+                encryption_secret,
+                previous_encryption_secret,
+            )
+        });
+        Ok::<_, sqlx::Error>(read.filter(|read| !read.trim().is_empty()))
+    };
+    let config = ProjectCallSmsConfigRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        provider_type: text("providerType")?,
+        used_for: text("usedFor")?,
+        twilio_account_sid: secret("twilioAccountSID")?,
+        twilio_auth_token: secret("twilioAuthToken")?,
+        twilio_primary_phone_number: text("twilioPrimaryPhoneNumber")?,
+        twilio_secondary_phone_numbers: text("twilioSecondaryPhoneNumbers")?,
+        twilio_sms_phone_numbers: text("twilioSmsPhoneNumbers")?,
+        twilio_call_voice: text("twilioCallVoice")?,
+        provider_config: row.try_get("providerConfig")?,
+        provider_secrets: secret("providerSecrets")?,
+    };
+    Ok(Some(ProjectTelephony {
+        config,
+        sending_health: row.try_get("sendingHealth")?,
+    }))
+}
+
+/// The account of its own that the project's texts, or its calls, go out through, and that it
+/// pays itself. None when they go out through the server's.
+pub async fn own_telephony(
+    pool: &PgPool,
+    project_id: Uuid,
+    is_call: bool,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> Result<Option<ProjectTelephony>, sqlx::Error> {
+    let default = read_project_telephony(
+        pool,
+        project_id,
+        None,
+        is_call,
+        encryption_secret,
+        previous_encryption_secret,
+    )
+    .await?;
+    Ok(default.filter(|account| account.sends(is_call)))
+}

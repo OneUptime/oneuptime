@@ -20,7 +20,7 @@ pub(crate) use oncall::{
     get_schedule_ids_off_on_holiday_calendars, mark_schedules_for_roster_refresh,
     mark_schedules_off_on_holiday_calendars, mask_identifier, rotation_of, MaskedIdentifierKind,
 };
-pub use twilio::{has_project_default_twilio_account, PgTwilioAccounts, ServerTwilioEnvironment};
+pub use twilio::{PgTwilioAccounts, ServerTwilioEnvironment};
 
 use crate::state::DomainError;
 use ou_wire::read_stored_row;

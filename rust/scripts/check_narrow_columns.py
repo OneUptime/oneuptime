@@ -119,14 +119,14 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "Workflow.incomingEmailSecretKey",
         ),
         "rust/crates/ou-monitor/src/probe_store.rs": ("Probe.key",),
+        "rust/crates/ou-notifications/src/project_telephony.rs": (
+            "ProjectCallSMSConfig.twilioAuthToken",
+        ),
         "rust/crates/ou-notifications/src/video_calls/hooks.rs": ("VideoCallConnection.*",),
         "rust/crates/ou-notifications/src/video_calls/token_store.rs": ("VideoCallConnection.*",),
         "rust/crates/ou-runbook/src/pg_store/in_cluster_runners.rs": ("Runner.key",),
         "rust/crates/ou-setup/src/global_runner.rs": ("Runner.key",),
         "rust/crates/ou-setup/src/llm_provider.rs": ("LlmProvider.apiKey",),
-        "rust/crates/ou-workers/src/user_notifications/mod.rs": (
-            "ProjectCallSMSConfig.twilioAuthToken",
-        ),
     },
     "the Runner, the AI agent or the probe that does the work is handed it": {
         "rust/crates/ou-ai/src/agent_command.rs": ("RunnerJob.output",),
@@ -162,8 +162,6 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-domain-core/src/cloud_reads/ai_change_attribution.rs": (
             "RunnerJob.payload",
         ),
-        "rust/crates/ou-domain-core/src/pg_store/projects/helpers.rs": ("ProjectCallSMSConfig.*",),
-        "rust/crates/ou-domain-core/src/projects/companion.rs": ("ProjectCallSMSConfig.*",),
         "rust/crates/ou-domain-incidents/src/live_ai.rs": ("CodeRepository.*",),
         "rust/crates/ou-domain-incidents/src/pg/oncall/execution_logs.rs": (
             "OnCallDutyPolicyExecutionLogTimeline.overridedByUserId",
@@ -182,6 +180,9 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-ingest/src/dsym.rs": ("TelemetryDsym.symbols",),
         "rust/crates/ou-ingest/src/source_maps.rs": ("TelemetrySourceMap.*",),
         "rust/crates/ou-monitor/src/network_device_walk.rs": ("NetworkDevice.lastWalkLog",),
+        "rust/crates/ou-notifications/src/project_telephony.rs": (
+            "ProjectCallSMSConfig.sendingHealth",
+        ),
         "rust/crates/ou-setup/src/migrations_pre17/postgres_keys_and_links.rs": (
             "NetworkDevice.snmpV3Auth",
         ),

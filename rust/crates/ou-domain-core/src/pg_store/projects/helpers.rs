@@ -216,58 +216,12 @@ impl PgCoreStore {
                 providers[slot].entry(project).or_default().push(provider);
             }
         }
-        let twilio_rows = sqlx::query(
-            r#"SELECT "projectId", "usedFor", "isProjectDefault", "isProjectDefaultForSms",
-               "isProjectDefaultForCalls", "twilioAccountSID", "twilioAuthToken",
-               "providerType", "providerConfig"
-               FROM "ProjectCallSMSConfig"
-               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let mut twilio_caps: HashMap<Uuid, (bool, bool)> = HashMap::new();
-        for row in &twilio_rows {
-            let pid: Uuid = row.try_get("projectId").map_err(failed)?;
-            let is_default = flag(row, "isProjectDefault").map_err(failed)?;
-            let default_sms = flag(row, "isProjectDefaultForSms").map_err(failed)?;
-            let default_calls = flag(row, "isProjectDefaultForCalls").map_err(failed)?;
-            let sid = text(row, "twilioAccountSID").map_err(failed)?;
-            let token = text(row, "twilioAuthToken").map_err(failed)?;
-            let provider_type = text(row, "providerType").map_err(failed)?;
-            let provider_cfg: Option<Value> = row.try_get("providerConfig").map_err(failed)?;
-            let configured =
-                if provider_type.eq_ignore_ascii_case("Twilio") || provider_type.is_empty() {
-                    !sid.trim().is_empty() && !token.trim().is_empty()
-                } else {
-                    provider_cfg.is_some()
-                };
-            if !configured {
-                continue;
-            }
-            // One that fails is tried all the same: the next message that goes out ends that.
-            let used_for = text(row, "usedFor").map_err(failed)?;
-            let for_sms = matches!(used_for.as_str(), "" | "Calls and SMS" | "SMS only");
-            let for_calls = matches!(used_for.as_str(), "" | "Calls and SMS" | "Calls only");
-            let entry = twilio_caps.entry(pid).or_insert((false, false));
-            if for_sms && (default_sms || is_default) {
-                entry.0 = true;
-            }
-            if for_calls && (default_calls || is_default) {
-                entry.1 = true;
-            }
-        }
         Ok(projects
             .into_iter()
             .map(|(id, mut project)| {
                 project.user_pinned_products = pinned.remove(&id).unwrap_or_default();
                 project.sso_providers = providers[0].remove(&id).unwrap_or_default();
                 project.oidc_providers = providers[1].remove(&id).unwrap_or_default();
-                if let Some((can_sms, can_call)) = twilio_caps.remove(&id) {
-                    project.project_twilio_can_send_sms = can_sms;
-                    project.project_twilio_can_send_call = can_call;
-                }
                 project
             })
             .collect())

@@ -26,7 +26,7 @@ use test_sends::*;
 pub use two_factor_notifications::*;
 
 pub(super) use crate::files_settings::build_file_response;
-pub(super) use crate::projects::remove_user_memberships_in_project;
+pub(super) use crate::projects::{own_telephony_of, remove_user_memberships_in_project};
 pub(super) use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
 };
@@ -942,28 +942,31 @@ pub(crate) async fn compute_cannot_send_reason(
     let global = state.store.get_global_config().await?;
     let billing_enabled = state.config.billing_enabled;
 
-    // A project with an account of its own pays for its texts and calls itself.
-    let (paid, is_on, has_own_account, can_server_send) = match channel.kind {
+    let (paid, is_on, can_server_send) = match channel.kind {
         VerificationChannelKind::Email => return Ok(None),
         VerificationChannelKind::Sms | VerificationChannelKind::IncomingCallNumber => (
             PaidMessagingChannel::Sms,
             project.enable_sms_notifications,
-            project.project_twilio_can_send_sms,
             global.twilio_configured && global.sms_set_up_problem.is_none(),
         ),
         VerificationChannelKind::Call => (
             PaidMessagingChannel::Call,
             project.enable_call_notifications,
-            project.project_twilio_can_send_call,
             global.twilio_configured && global.call_set_up_problem.is_none(),
         ),
         VerificationChannelKind::WhatsApp => (
             PaidMessagingChannel::WhatsApp,
             project.enable_whatsapp_notifications,
-            false,
             true,
         ),
     };
+    // A project with an account of its own pays for its texts and calls itself. One that fails
+    // is tried all the same: the next message that goes out ends that.
+    let is_call = paid == PaidMessagingChannel::Call;
+    let has_own_account = (is_call || paid == PaidMessagingChannel::Sms)
+        && own_telephony_of(state, &project.id, is_call)
+            .await?
+            .is_some();
     let reason = if !is_on {
         CannotSend::ChannelOff
     } else if !has_own_account && billing_enabled && project.sms_or_call_balance_cents <= 100 {
@@ -1120,8 +1123,6 @@ mod coverage_push_tests {
         proj.enable_call_notifications = false;
         proj.enable_whatsapp_notifications = false;
         proj.sms_or_call_balance_cents = 50;
-        proj.project_twilio_can_send_sms = false;
-        proj.project_twilio_can_send_call = false;
         store.upsert_project(proj.clone()).await?;
         for kind in [
             VerificationChannelKind::Sms,
