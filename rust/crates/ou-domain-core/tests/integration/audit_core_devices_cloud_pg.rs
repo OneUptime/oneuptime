@@ -1116,11 +1116,19 @@ async fn cloud_budgets_notices_and_resume_lifecycle_enforces_rbac_attempts_and_d
     assert!(combined.contains(&blocked_id));
     assert!(combined.contains(&outsider_id));
 
-    assert!(can_read_budgets(&pool, project_id, reader_id).await);
-    assert!(!can_read_budgets(&pool, project_id, blocked_id).await);
-    assert!(!can_read_budgets(&pool, project_id, outsider_id).await);
-    let readers = who_can_read(&pool, project_id, &[reader_id, blocked_id, outsider_id]).await;
+    assert!(can_read_budgets(&pool, project_id, reader_id).await?);
+    assert!(!can_read_budgets(&pool, project_id, blocked_id).await?);
+    assert!(!can_read_budgets(&pool, project_id, outsider_id).await?);
+    let readers = who_can_read(&pool, project_id, &[reader_id, blocked_id, outsider_id]).await?;
     assert_eq!(readers, vec![reader_id]);
+    // What cannot be read is no answer: nobody is left out for it, and the budget is checked again.
+    sqlx::query(r#"ALTER TABLE "TeamPermission" RENAME TO "TeamPermissionAway""#)
+        .execute(&pool)
+        .await?;
+    assert!(who_can_read(&pool, project_id, &[reader_id]).await.is_err());
+    sqlx::query(r#"ALTER TABLE "TeamPermissionAway" RENAME TO "TeamPermission""#)
+        .execute(&pool)
+        .await?;
 
     // 2. ensure_notice_setting seeds default email setting once
     ensure_notice_setting(&pool, project_id, reader_id).await?;

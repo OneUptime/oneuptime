@@ -623,7 +623,7 @@ async fn try_read_azure(
         .admission
         .is_admitted(project_id)
         .await
-        .map_err(|error| Failure::Other(error, EventHubsProblem::Unreachable))?;
+        .map_err(Failure::Delivery)?;
     if !admitted {
         note_refusal(deps.pool, connection_id, "not-allowed", now).await;
         return Ok(CloudStreamReadOutcome::of(
@@ -1068,16 +1068,16 @@ mod tests {
             StreamReadStatus::Skipped
         );
 
-        // Admission error -> Failed
+        // What the project may have could not be read: nothing is said on the connection, and the
+        // events are read next minute.
         let adm_err = StubAdmission(Err("down".into()));
         let deps_err = StreamReadDeps {
             admission: &adm_err,
             ..deps
         };
-        assert_eq!(
-            read_azure(&deps_err, conn_az, now).await.status,
-            StreamReadStatus::Failed
-        );
+        let not_known = read_azure(&deps_err, conn_az, now).await;
+        assert_eq!(not_known.status, StreamReadStatus::Failed);
+        assert_eq!(not_known.reason, Some("queue"));
 
         // Missing Azure creds -> Failed (note_refusal)
         assert_eq!(

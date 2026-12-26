@@ -18,6 +18,10 @@ pub(super) struct CloudReadConnection<'a> {
 pub const READ_NOT_IN_PLAN_MESSAGE: &str =
     "Cloud connections are not part of this project's plan, or telemetry ingestion is turned off.";
 
+/// What a connection says while OneUptime cannot tell whether the project's plan has telemetry.
+pub const OWN_DATABASE_NOT_READ_MESSAGE: &str =
+    "OneUptime could not read its own database, so it read nothing from the cloud this time. The next read goes on where the last one stopped.";
+
 /// What a read says when it found more resources than one read adds.
 pub const MORE_RESOURCES_WARNING: &str =
     "More resources were found than one read adds: the next read adds the rest.";
@@ -26,44 +30,6 @@ pub const MORE_RESOURCES_WARNING: &str =
 pub(super) const CONTINUE_AFTER_MINUTES: i64 = 1;
 /// A plan or installation without telemetry is asked again this much later.
 pub(super) const RETRY_AFTER_PLAN_HOURS: i64 = 24;
-
-/// Whether the project may have telemetry read for it (`LlmConnectionPullRunner.isTelemetryAllowed`):
-/// not while the server ingests none (`DISABLE_TELEMETRY_INGESTION`), nor for a project of a
-/// reseller whose plans have no telemetry features.
-pub(super) async fn telemetry_allowed(
-    pool: &PgPool,
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-) -> bool {
-    let disabled = deps
-        .env
-        .get_non_empty("DISABLE_TELEMETRY_INGESTION")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
-    if disabled {
-        return false;
-    }
-    let row = sqlx::query(
-        r#"SELECT p."resellerId" IS NOT NULL AS "hasReseller",
-                  COALESCE(r."enableTelemetryFeatures", FALSE) AS "telemetryFeatures"
-           FROM "Project" p
-           LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
-           WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await;
-    match row {
-        Ok(Some(row)) => {
-            !row.try_get::<bool, _>("hasReseller").unwrap_or(false)
-                || row.try_get::<bool, _>("telemetryFeatures").unwrap_or(false)
-        }
-        Ok(None) => false,
-        Err(error) => {
-            tracing::error!("Cloud connection read: the project's plan could not be read: {error}");
-            false
-        }
-    }
-}
 
 /// When a connection that just read is read next (`CloudConnectionPullRunner.nextPullAt`): a
 /// read that stopped part way carries on within a minute; one that failed waits at least 15
@@ -364,7 +330,25 @@ pub(super) async fn read_resources_connection(
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
-    if !telemetry_allowed(pool, &reading.deps, connection.project_id).await {
+    let allowed = is_telemetry_allowed(pool, &reading.deps.env, connection.project_id).await;
+    let is_allowed = match allowed {
+        Ok(is_allowed) => is_allowed,
+        // No answer, so not the plan's: the cloud was asked nothing and is asked an interval on.
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection {}: whether its project's plan has telemetry could not be read: {error}",
+                connection.connection_id
+            );
+            let next = now + ChronoDuration::minutes(connection.interval_min.max(1));
+            let failure = (
+                OWN_DATABASE_NOT_READ_MESSAGE,
+                failure_kind_word(FailureKind::Other),
+            );
+            record_failed_read_until(pool, connection, failure, next, started, now).await?;
+            return Ok(());
+        }
+    };
+    if !is_allowed {
         sqlx::query(
             r#"UPDATE "CloudConnection"
                SET "lastPulledAt" = $2, "lastError" = $3, "nextPullAt" = $4, "updatedAt" = $2
@@ -644,13 +628,27 @@ pub(super) async fn keep_read_accounts(
     }
 }
 
-/// A read that failed: what the connection held before stays on its list, the status says it
-/// failed, and its read state is left as it was.
+/// A read that failed, and is tried again when a failure of its kind is.
 pub(super) async fn record_failed_read(
     pool: &PgPool,
     connection: CloudReadConnection<'_>,
     message: &str,
     failure_kind: &str,
+    started: Instant,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let next = next_pull_at(now, connection.interval_min, "failed", Some(failure_kind));
+    let failure = (message, failure_kind);
+    record_failed_read_until(pool, connection, failure, next, started, now).await
+}
+
+/// A read that failed, by its message and kind, and is tried again at `next`: what the connection
+/// held before stays on its list, the status says it failed, and its read state is left as it was.
+async fn record_failed_read_until(
+    pool: &PgPool,
+    connection: CloudReadConnection<'_>,
+    (message, failure_kind): (&str, &str),
+    next: DateTime<Utc>,
     started: Instant,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
@@ -689,12 +687,7 @@ pub(super) async fn record_failed_read(
     .bind(now)
     .bind(message)
     .bind(summary)
-    .bind(next_pull_at(
-        now,
-        connection.interval_min,
-        "failed",
-        Some(failure_kind),
-    ))
+    .bind(next)
     .execute(pool)
     .await?;
     Ok(())
@@ -834,7 +827,12 @@ pub(super) struct EventHubsAdmission<'a> {
 #[async_trait]
 impl StreamAdmission for EventHubsAdmission<'_> {
     async fn is_admitted(&self, project_id: Uuid) -> Result<bool, String> {
-        if !telemetry_allowed(self.pool, self.deps, project_id).await {
+        let is_allowed = is_telemetry_allowed(self.pool, &self.deps.env, project_id)
+            .await
+            .map_err(|error| {
+                format!("Whether the project's plan has telemetry could not be read: {error}")
+            })?;
+        if !is_allowed {
             return Ok(false);
         }
         self.importer.admit(project_id).await
@@ -1212,14 +1210,14 @@ mod coverage_push_tests {
         let local_cache: Arc<dyn ou_cache::CacheBackend> =
             Arc::new(ou_cache::LocalCacheBackend::new(1000));
 
-        // Disabled telemetry ingestion env -> telemetry_allowed returns false
+        // Telemetry ingestion turned off: no plan has telemetry.
         let mut deps_disabled =
             ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
         deps_disabled.env = Arc::new(ou_config::EnvSource::from_pairs([(
             "DISABLE_TELEMETRY_INGESTION",
             "true",
         )]));
-        assert!(!telemetry_allowed(&pool, &deps_disabled, sample_id).await);
+        assert!(!is_telemetry_allowed(&pool, &deps_disabled.env, sample_id).await?);
 
         let mut deps =
             ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
@@ -1236,8 +1234,8 @@ mod coverage_push_tests {
         .bind(format!("cr-{}", pid.simple()))
         .execute(&pool)
         .await?;
-        assert!(telemetry_allowed(&pool, &deps, pid).await);
-        assert!(!telemetry_allowed(&pool, &deps, Uuid::new_v4()).await);
+        assert!(is_telemetry_allowed(&pool, &deps.env, pid).await?);
+        assert!(!is_telemetry_allowed(&pool, &deps.env, Uuid::new_v4()).await?);
 
         // Seed due CloudConnection (invalid provider config -> records failure cleanly), NetworkControllerConnection, DeviceManagementConnection
         let cloud_cid = Uuid::new_v4();
@@ -1259,8 +1257,8 @@ mod coverage_push_tests {
         struct NoopAudit;
         #[async_trait::async_trait]
         impl CloudAuditSink for NoopAudit {
-            async fn find_enabled_source(&self, _project_id: Uuid) -> Option<Uuid> {
-                None
+            async fn find_enabled_source(&self, _project_id: Uuid) -> Result<Option<Uuid>, String> {
+                Ok(None)
             }
             async fn store(
                 &self,

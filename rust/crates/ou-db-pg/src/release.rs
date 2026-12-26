@@ -180,6 +180,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_430_000,
+            name: "ReadCloudConnectionsPutOffForTheirPlan".to_string(),
+            sql: include_str!(
+                "../migrations/1809358430000-ReadCloudConnectionsPutOffForTheirPlan.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 
