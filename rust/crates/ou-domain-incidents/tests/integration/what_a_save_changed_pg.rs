@@ -287,6 +287,82 @@ async fn a_moved_start_moves_the_first_reminder_of_a_rule_that_waits_for_it() ->
     Ok(())
 }
 
+/// When subscribers are reminded of each event next.
+async fn subscribers_reminded(
+    w: &World,
+    events: [Uuid; 3],
+) -> TestResult<Vec<Option<DateTime<Utc>>>> {
+    let sql = r#"SELECT "nextSubscriberNotificationBeforeTheEventAt" FROM "ScheduledMaintenance"
+                 WHERE "_id" = ANY($1) ORDER BY array_position($1, "_id")"#;
+    let reminded = sqlx::query_scalar(sql).bind(&events[..]);
+    Ok(reminded.fetch_all(&w.pool).await?)
+}
+
+/// Reminders of an event so many hours before it starts.
+fn hours_before(hours: &[i64]) -> Value {
+    let each = hours.iter().map(|hours| {
+        json!({ "_type": "Recurring", "value": {
+            "intervalType": "Hour",
+            "intervalCount": { "_type": "PositiveNumber", "value": hours },
+        } })
+    });
+    Value::Array(each.collect())
+}
+
+#[test]
+fn a_write_to_several_maintenance_events_gives_each_its_own_subscriber_reminder_pg() -> TestResult {
+    on_a_deep_stack(a_write_to_several_maintenance_events_gives_each_its_own_subscriber_reminder)
+}
+
+/// Three events, of which the first has no reminder and the others have different ones (#17654).
+async fn a_write_to_several_maintenance_events_gives_each_its_own_subscriber_reminder() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = World::new(pool).await?;
+    let list = "sendSubscriberNotificationsOnBeforeTheEvent";
+    let mut events = Vec::new();
+    for reminders in [vec![], vec![1], vec![24, 2]] {
+        let mut event = a_record(&w, EVENT);
+        event["startsAt"] = json!(whole_seconds(Duration::hours(30)));
+        event["endsAt"] = json!(whole_seconds(Duration::hours(200)));
+        event[list] = hours_before(&reminders);
+        events.push(w.create(EVENT, event, json!({})).await?);
+    }
+    let events: [Uuid; 3] = events.try_into().map_err(|_| "not three events")?;
+    let write_to_all = async |data: Value| -> TestResult {
+        let query = obj(json!({ "_id": { "_type": "Includes", "value": events } }));
+        let props = owner_props(w.p.user_a, w.p.project_id);
+        let update = UpdateBy::new(query, obj(data), props);
+        assert_eq!(w.service.update_by(table(EVENT)?, update).await?, 3);
+        Ok(())
+    };
+
+    // One write moves the start of all: each is reminded of by its own list.
+    let start = whole_seconds(Duration::hours(72));
+    write_to_all(json!({ "startsAt": start })).await?;
+    let hours_before_start = |hours| Some(start - Duration::hours(hours));
+    assert_eq!(
+        subscribers_reminded(&w, events).await?,
+        [None, hours_before_start(1), hours_before_start(24)]
+    );
+
+    // One write gives all the same list: each is reminded of by its own start.
+    let mut expected = Vec::new();
+    for (event, starts_in) in events.into_iter().zip([40, 50, 60]) {
+        let start = whole_seconds(Duration::hours(starts_in));
+        w.update(EVENT, event, json!({ "startsAt": start })).await?;
+        expected.push(Some(start - Duration::hours(3)));
+    }
+    write_to_all(json!({ list: hours_before(&[3]) })).await?;
+    assert_eq!(subscribers_reminded(&w, events).await?, expected);
+
+    // And one that takes the list away leaves none.
+    write_to_all(json!({ list: [] })).await?;
+    let reminded = subscribers_reminded(&w, events).await?;
+    assert!(reminded.iter().all(Option::is_none), "{reminded:?}");
+    Ok(())
+}
+
 /// What an event's feed says of its saves since it was last read.
 async fn saves_told(w: &World, event: Uuid) -> TestResult<Vec<String>> {
     let told: Vec<(String, Option<Uuid>)> = sqlx::query_as(

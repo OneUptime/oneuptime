@@ -815,12 +815,13 @@ pub(crate) fn compute_next_subscriber_reminder_for_maintenance(
     )
 }
 
-/// Checks if an update payload passed `sendSubscriberNotificationsOnBeforeTheEvent` or `startsAt`
-/// that needs `nextSubscriberNotificationBeforeTheEventAt` recomputed.
+/// Has the time at which subscribers are reminded of an event next follow an update of its start
+/// or of its reminders. Each event has its own, which follows from its own start and its own
+/// reminders where the update does not write them.
 ///
 /// Pins the update to the matched rows (`find_rows_and_hold_update_to_them`, `A4-T2-09`) and
-/// writes the derived `serverOwned: Always` column via `update_by.server_set_columns` instead of
-/// `update_by.data` (`A4-T2-01`) so non-root edits pass RBAC column checks.
+/// writes the derived `serverOwned: Always` column apart from `update_by.data` (`A4-T2-01`) so
+/// non-root edits pass RBAC column checks.
 pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
@@ -837,23 +838,38 @@ pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
         "startsAt",
         "sendSubscriberNotificationsOnBeforeTheEvent",
     ]);
-    let rows = ctx
+    let events = ctx
         .service
         .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
         .await?;
-    let Some(existing) = rows.first() else {
+    let now = Utc::now();
+    let reminders: Vec<(String, Option<DateTime<Utc>>)> = events
+        .into_iter()
+        .map(|mut event| {
+            let id = id_of(&event, "_id");
+            event.extend(update_by.data.clone());
+            let next = compute_next_subscriber_reminder_for_maintenance(&event, now);
+            (id, next)
+        })
+        .collect();
+    let Some((_, first)) = reminders.first() else {
         return Ok(());
     };
-    let mut merged = existing.clone();
-    for (k, v) in &update_by.data {
-        merged.insert(k.clone(), v.clone());
+    let column = "nextSubscriberNotificationBeforeTheEventAt".to_string();
+    if reminders.iter().all(|(_, next)| next == first) {
+        let next = first.map_or(Value::Null, |at| json!(at.to_rfc3339()));
+        update_by.server_set_columns.insert(column, next);
+        return Ok(());
     }
-    let next = compute_next_subscriber_reminder_for_maintenance(&merged, Utc::now());
-    update_by.server_set_columns.insert(
-        "nextSubscriberNotificationBeforeTheEventAt".to_string(),
-        next.map(|dt| json!(dt.to_rfc3339())).unwrap_or(Value::Null),
-    );
-    // Keep unused helper import cleanly utilized.
-    let _ = is_set(&merged, "startsAt");
+    // Several events, each with a time of its own, or with none.
+    let each: String = reminders
+        .iter()
+        .filter_map(|(id, next)| {
+            let (id, next) = (Uuid::parse_str(id).ok()?, (*next)?.to_rfc3339());
+            Some(format!(" WHEN '{id}'::uuid THEN '{next}'::timestamptz"))
+        })
+        .collect();
+    let next = format!(r#"CASE "_id"{each} END"#);
+    update_by.row_write_sql.insert(column, next);
     Ok(())
 }
