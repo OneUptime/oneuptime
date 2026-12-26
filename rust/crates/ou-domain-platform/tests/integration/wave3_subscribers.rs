@@ -27,7 +27,9 @@ use ou_domain_platform::status_page_subscribers::{
     NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
     UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
-use ou_model_hooks::{register_model_hooks, ModelHookDeps, StatusPageSubscriberMessagesRelay};
+use ou_model_hooks::{
+    register_model_hooks, ModelHookDeps, StatusPageSubscriberMessagesRelay, TEAMS_WEBHOOK_DOMAINS,
+};
 use ou_security::{
     ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, ManualClock, RateLimitStore,
     RateLimitStoreError,
@@ -75,6 +77,54 @@ fn unsubscribe_token_matches_enforces_lowercase_64_hex_in_constant_time() {
         Some("not-hex-stored"),
         "not-hex-stored"
     ));
+}
+
+/// The Subscribe page shows `https://outlook.office.com/webhook/...` as an example (#18575).
+#[tokio::test]
+async fn a_visitor_subscribes_with_a_teams_webhook_at_any_domain_the_guide_names() -> TestResult {
+    let (platform, store) = common::platform_parts();
+    let router = common::router(Arc::new(platform));
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Acme Cloud".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id,
+        enable_microsoft_teams_subscribers: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let path = format!("/api/status-page/subscribe/{page_id}");
+    for domain in TEAMS_WEBHOOK_DOMAINS {
+        for (host, is_taken) in [
+            (domain.to_string(), true),
+            (format!("outlook.{domain}"), true),
+            (format!("not{domain}"), false),
+            (format!("{domain}.example.com"), false),
+        ] {
+            let body = json!({
+                "microsoftTeamsIncomingWebhookUrl": format!("https://{host}/webhook/1"),
+                "microsoftTeamsWorkspaceName": "Acme",
+            });
+            let answer = send_json(&router, Method::POST, &path, &[], &body).await?;
+            if is_taken {
+                assert_eq!(answer.status, StatusCode::OK, "{host}: {}", answer.text()?);
+            } else {
+                assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{host}");
+                assert_eq!(
+                    answer.json()?["message"],
+                    "Invalid Microsoft Teams Incoming Webhook URL.",
+                    "{host}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
