@@ -312,18 +312,28 @@ async fn pg_calendar_feed_evaluates_real_project_plan_and_subscription_status() 
         .ok_or("missing oncall feed")?;
     assert!(oc_growth.plan_enabled);
 
-    // Unpaid subscription on Growth: On-Call feed drops back to plan_enabled == false.
-    sqlx::query(
-        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'past_due' WHERE "_id" = $1"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    let (oc_unpaid, _) = store
-        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallProject, "h-oncall")
-        .await?
-        .ok_or("missing oncall feed")?;
-    assert!(!oc_unpaid.plan_enabled);
+    // The calendar goes on while a failed payment is tried again, and ends with the
+    // subscription, the plan's or the metered one.
+    for (column, status, is_on) in [
+        ("paymentProviderSubscriptionStatus", "past_due", true),
+        ("paymentProviderSubscriptionStatus", "unpaid", false),
+        ("paymentProviderSubscriptionStatus", "active", true),
+        ("paymentProviderMeteredSubscriptionStatus", "past_due", true),
+        ("paymentProviderMeteredSubscriptionStatus", "paused", false),
+        ("paymentProviderMeteredSubscriptionStatus", "expired", false),
+    ] {
+        let set = format!(r#"UPDATE "Project" SET "{column}" = $2 WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(set))
+            .bind(project_id)
+            .bind(status)
+            .execute(&pool)
+            .await?;
+        let (feed, _) = store
+            .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallProject, "h-oncall")
+            .await?
+            .ok_or("missing oncall feed")?;
+        assert_eq!(feed.plan_enabled, is_on, "{column} {status}");
+    }
 
     Ok(())
 }

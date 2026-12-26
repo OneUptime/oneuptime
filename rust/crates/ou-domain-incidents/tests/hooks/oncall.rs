@@ -8,6 +8,8 @@ use ou_domain_incidents::hooks::{
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 use serde_json::json;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 /// `UserOnCallShiftReminderService`: a reminder is the session user's unless the client names
@@ -174,6 +176,15 @@ async fn a_shift_reminder_has_an_owner_a_project_and_one_lead_time_in_bounds() -
 
 const POLICY: &str = "b1b1b1b1-1111-4111-8111-111111111111";
 
+async fn add_policy(pool: &sqlx::PgPool) -> TestResult {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version") VALUES ('{POLICY}', '{PROJECT}', 'Primary', 'primary', 1)"#
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The rules of the policy, in order: their names and places.
 async fn rules_of(pool: &sqlx::PgPool) -> Result<Vec<(String, i32)>, sqlx::Error> {
     sqlx::query_as(
@@ -191,11 +202,7 @@ async fn rules_of(pool: &sqlx::PgPool) -> Result<Vec<(String, i32)>, sqlx::Error
 #[tokio::test]
 async fn an_escalation_rule_is_the_policy_s_next_level_unless_placed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version") VALUES ('{POLICY}', '{PROJECT}', 'Primary', 'primary', 1)"#
-    )))
-    .execute(&pool)
-    .await?;
+    add_policy(&pool).await?;
     let service = service(&pool)?;
     let rules = find_table("OnCallDutyPolicyEscalationRule").ok_or("no table")?;
     let refused = |message: &str| Err::<(), _>(DbError::BadData(message.to_string()));
@@ -268,6 +275,34 @@ async fn an_escalation_rule_is_the_policy_s_next_level_unless_placed() -> TestRe
             .map(drop),
         refused("You can only create one escalation rule in free plan.")
     );
+    Ok(())
+}
+
+/// Rules sent to a policy at the same moment do not pass the Free plan's one.
+#[tokio::test]
+async fn rules_sent_together_leave_a_free_plans_policy_with_one() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    add_policy(&pool).await?;
+    let service = Arc::new(service_with(&pool, &IncidentsHookDeps::new(true))?);
+    let rules = find_table("OnCallDutyPolicyEscalationRule").ok_or("no table")?;
+    let mut free = member(USER_A);
+    free.current_plan = Some(PlanType::Free);
+    let mut sent = JoinSet::new();
+    for _ in 0..20 {
+        let (service, free) = (Arc::clone(&service), free.clone());
+        let rule = row(json!({"onCallDutyPolicyId": POLICY}));
+        sent.spawn(async move { service.create(rules, rule, &free, vec![]).await.map(drop) });
+    }
+    let only_one = "You can only create one escalation rule in free plan.";
+    let mut taken = 0;
+    while let Some(answer) = sent.join_next().await {
+        match answer? {
+            Ok(()) => taken += 1,
+            Err(refusal) => assert_eq!(refusal, DbError::BadData(only_one.to_string())),
+        }
+    }
+    assert_eq!(taken, 1);
+    assert_eq!(rules_of(&pool).await?, [("Level 1".to_string(), 1)]);
     Ok(())
 }
 
