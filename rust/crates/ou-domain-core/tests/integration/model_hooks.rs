@@ -1026,6 +1026,77 @@ async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() 
     Ok(())
 }
 
+/// Whoever may change the project but not its billing is refused Auto Recharge, for SMS and calls
+/// and for AI credits, and the project's card is not charged for the refused save. Whoever manages
+/// its billing saves it, and a low balance is recharged at once.
+#[tokio::test]
+async fn nobody_is_charged_for_an_auto_recharge_that_may_not_be_saved() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let (recharges, balance_recharges) = RecordedRecharges::relayed();
+    let mut hooks = PgHookRegistry::new();
+    let billed = ProjectHooks::with_billing_config(ProjectBillingConfig {
+        billing_enabled: true,
+        balance_recharges,
+        ..ProjectBillingConfig::default()
+    });
+    hooks.register("Project", Arc::new(billed))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let mut key_of_an_admin = api_key();
+    key_of_an_admin.user_tenant_access_permission =
+        person(ADA, &["ProjectAdmin"]).user_tenant_access_permission;
+    let sms_and_calls = json!({
+        "enableAutoRechargeSmsOrCallBalance": true,
+        "autoRechargeSmsOrCallByBalanceInUSD": 75,
+    });
+    let ai_credits = json!({
+        "enableAutoRechargeAiBalance": true,
+        "autoAiRechargeByBalanceInUSD": 75,
+    });
+
+    for columns in [&sms_and_calls, &ai_credits] {
+        for caller in [
+            person(ADA, &["ProjectAdmin"]),
+            person(ADA, &["ReadProject", "EditProject"]),
+            person(ADA, &["BillingMember"]),
+            person(ADA, &["SecurityAdmin"]),
+            key_of_an_admin.clone(),
+        ] {
+            let saved = update(&service, "Project", PROJECT, columns.clone(), &caller).await?;
+            assert!(
+                matches!(saved, Err(DbError::NotAuthorized(_))),
+                "{columns}: {saved:?}"
+            );
+        }
+    }
+    assert_eq!(recharges.take(), []);
+
+    let manages_billing = person(ADA, &["ReadProject", "ManageProjectBilling"]);
+    let saved = update(
+        &service,
+        "Project",
+        PROJECT,
+        sms_and_calls,
+        &manages_billing,
+    )
+    .await?;
+    assert_eq!(saved, Ok(1));
+    let by_75 = AutoRechargeChange {
+        recharge_by_in_usd: Some(75),
+        when_balance_falls_to_in_usd: None,
+    };
+    assert_eq!(
+        recharges.take(),
+        [Asked::SmsOrCallAsSaved(Uuid::parse_str(PROJECT)?, by_75)]
+    );
+    Ok(())
+}
+
 /// Deleting a `MonitorStatusTimeline` row through `PgService` (BaseAPI CRUD)
 /// enforces Node's `MonitorStatusTimelineService` rules (#14073):
 /// - deleting a middle row re-chains predecessor's `endsAt` to the next event's `startsAt`;
