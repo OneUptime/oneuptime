@@ -29,9 +29,18 @@ fn tries_of(method: &Method, path: &str) -> Tries {
     }
 }
 
-/// What a project's own Mattermost or Matrix server answered: its JSON, or null where the answer
-/// is none. One that broke off is none either, unless it is what was asked for (`is_read`): a
-/// message whose status says that it was taken was sent.
+/// The JSON in what a Mattermost or Matrix server answered: null in an empty answer, and none in
+/// one that is something else, such as a web page.
+pub fn json_answer(body: &[u8]) -> Option<Value> {
+    if body.trim_ascii().is_empty() {
+        return Some(Value::Null);
+    }
+    serde_json::from_slice(body).ok()
+}
+
+/// What a project's own Mattermost or Matrix server answered, as [`json_answer`] reads it. An
+/// answer that broke off is an empty one, unless it is what was asked for (`is_read`): a message
+/// whose status says that it was taken was sent.
 ///
 /// # Errors
 ///
@@ -40,12 +49,12 @@ async fn chat_server_answer(
     workspace_type: WorkspaceType,
     is_read: bool,
     response: reqwest::Response,
-) -> Result<Value, NotDone<ServerError>> {
+) -> Result<Option<Value>, NotDone<ServerError>> {
     let server = workspace_display_name(workspace_type);
     let is_missed = is_read && response.status().is_success();
     let read = read_answer(response, MAX_ANSWER_MB * 1024 * 1024);
     let (failure, message) = match read.outside().await {
-        Ok(body) => return Ok(serde_json::from_slice(&body).unwrap_or_default()),
+        Ok(body) => return Ok(json_answer(&body)),
         Err(PinnedRequestError::TooLarge { .. }) => (None, format!(
             "{server}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
         )),
@@ -56,7 +65,7 @@ async fn chat_server_answer(
             Some(Failure::Unanswered),
             format!("The {server} server's answer broke off."),
         ),
-        Err(_) => return Ok(Value::Null),
+        Err(_) => return Ok(Some(Value::Null)),
     };
     Err(NotDone::after(failure, ServerError::unanswered(message)))
 }
@@ -121,7 +130,7 @@ pub(super) async fn call_pinned_server(
     let answer = chat_server_answer(workspace_type, *method == Method::GET, response).await?;
     let asked = asked.or_else(|| {
         // An older Matrix server says it in the body alone.
-        let milliseconds = answer.get("retry_after_ms")?.as_u64()?;
+        let milliseconds = answer.as_ref()?.get("retry_after_ms")?.as_u64()?;
         Some(Duration::from_millis(milliseconds))
     });
     answer_or_refusal(workspace_type, status, answer, token).map_err(|error| NotDone {
@@ -131,21 +140,26 @@ pub(super) async fn call_pinned_server(
     })
 }
 
-/// What a Mattermost or Matrix server answered with `status`, or its refusal in words for whoever
-/// asked it: without the bot's `token`, whatever the server says back.
+/// What a Mattermost or Matrix server answered with `status`, as [`json_answer`] reads it, or its
+/// refusal in words for whoever asked it: without the bot's `token`, whatever the server says back.
 ///
 /// # Errors
 ///
-/// That refusal, for every status but a 2xx.
+/// That refusal, for every status but a 2xx. For a 2xx whose answer is no JSON, that it is not the
+/// server that answered.
 pub fn answer_or_refusal(
     workspace_type: WorkspaceType,
     status: StatusCode,
-    answer: Value,
+    answer: Option<Value>,
     token: &str,
 ) -> Result<Value, ServerError> {
     if status.is_success() {
-        return Ok(answer);
+        return answer.ok_or_else(|| {
+            let name = workspace_display_name(workspace_type);
+            ServerError::unanswered(format!("OneUptime could not read what the {name} server answered. Something else may be at its address now, such as a sign-in page. Check the address in Project Settings > Workspace > {name}."))
+        });
     }
+    let answer = answer.unwrap_or_default();
     let text = |key: &str| {
         answer
             .get(key)

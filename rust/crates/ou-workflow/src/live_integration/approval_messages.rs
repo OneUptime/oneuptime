@@ -16,7 +16,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::workflow_approval::people_of;
 use ou_notifications::workspace_bot_posts::{
-    answer_or_refusal, MattermostBot, MattermostChannel, ServerError,
+    answer_or_refusal, json_answer, MattermostBot, MattermostChannel, ServerError,
 };
 use ou_notifications::workspace_refusal::{channel_not_found_reason, describe_slack_error};
 use serde_json::{json, Map, Value};
@@ -479,7 +479,7 @@ impl MattermostBot for ConnectedMattermost<'_> {
             .call_mattermost_server(method, &url, &self.access_token, body)
             .await
             .map_err(|error| ServerError::unanswered(error.to_string()))?;
-        let said = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let said = json_answer(&answer.body);
         let server = WorkspaceType::Mattermost;
         answer_or_refusal(server, answer.status, said, &self.access_token)
     }

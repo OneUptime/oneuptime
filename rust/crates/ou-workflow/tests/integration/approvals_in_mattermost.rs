@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
+use axum::response::Html;
 use axum::{Json, Router};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_workflow::{LiveIntegrationBackend, WorkflowStatus};
@@ -92,6 +93,11 @@ async fn ask_in(channels: &str) -> TestResult<(Vec<String>, Arc<Mutex<Mattermost
     let app = Router::new()
         .fallback(answer)
         .with_state(Arc::clone(&server));
+    Ok((ask_at(app, channels).await?, server))
+}
+
+/// The same with `app` at the address of the Mattermost server: what the step wrote.
+async fn ask_at(app: Router, channels: &str) -> TestResult<Vec<String>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(axum::serve(listener, app).into_future());
@@ -121,8 +127,7 @@ async fn ask_in(channels: &str) -> TestResult<(Vec<String>, Arc<Mutex<Mattermost
     );
     let run = engine.execute(request("release")).await?;
     assert_eq!(run.workflow_status, WorkflowStatus::Waiting, "{}", run.logs);
-    let written = wrote(&run, "ask").into_iter().map(str::to_owned).collect();
-    Ok((written, server))
+    Ok(wrote(&run, "ask").into_iter().map(str::to_owned).collect())
 }
 
 /// By its handle, with and without the sign that a chat tool puts before one, and by the name
@@ -191,5 +196,18 @@ async fn a_channel_that_does_not_exist_is_named_in_the_runs_log() -> TestResult 
     assert_eq!(server.lock().posted_in, Vec::<Value>::new());
     let said = "Approval notifications: 0 delivered, 1 failed (mattermost:~nowhere: The Mattermost channel ~nowhere was not found. If it is a private channel, add OneUptime's bot to it in Mattermost.).";
     assert!(log.iter().any(|line| line == said), "{log:?}");
+    Ok(())
+}
+
+/// The server moved, and a sign-in page answers at its address: nobody was asked, and the channel
+/// is not what is wrong.
+#[tokio::test]
+async fn a_web_page_in_the_place_of_mattermost_asked_nobody() -> TestResult {
+    for channel in [CHANNEL, "~release-approvals"] {
+        let page = Router::new().fallback(|| async { Html("<h1>Sign in</h1>") });
+        let log = ask_at(page, &format!("mattermost:{channel}")).await?;
+        let said = format!("Approval notifications: 0 delivered, 1 failed (mattermost:{channel}: OneUptime could not read what the Mattermost server answered. Something else may be at its address now, such as a sign-in page. Check the address in Project Settings > Workspace > Mattermost.).");
+        assert!(log.contains(&said), "{log:?}");
+    }
     Ok(())
 }

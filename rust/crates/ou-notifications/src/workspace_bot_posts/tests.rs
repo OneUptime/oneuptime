@@ -1,8 +1,8 @@
 use super::*;
 use axum::extract::Path;
 use axum::http::StatusCode;
-use axum::response::Redirect;
-use axum::routing::{get, post};
+use axum::response::{Html, Redirect};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::AllowlistEntry;
@@ -374,6 +374,50 @@ async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestEr
             Err(not_done) => Err(not_done.error.message.as_str()),
         };
         assert_eq!(read, expected);
+    }
+    server.abort();
+    Ok(())
+}
+
+/// The server moved, and a website stands at the address it had. An answer that holds nothing is
+/// the server's own: a status says enough.
+#[tokio::test]
+async fn a_web_page_at_a_chat_servers_address_is_no_answer_of_the_server() -> Result<(), TestError>
+{
+    let app = Router::new()
+        .route("/page", any(|| async { Html("<h1>Sign in</h1>") }))
+        .route("/nothing", any(|| async { StatusCode::NO_CONTENT }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+    for (workspace_type, name) in [
+        (WorkspaceType::Mattermost, "Mattermost"),
+        (WorkspaceType::Matrix, "Matrix"),
+    ] {
+        for method in [Method::GET, Method::POST] {
+            let call = |path| PinnedServerCall {
+                workspace_type,
+                method: method.clone(),
+                server_url: &server_url,
+                path,
+                token: "bot-token",
+                body: None,
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            };
+            let page = call_pinned_server(&policy, &call("/page")).await;
+            let refusal = page
+                .err()
+                .map(|not_done| (not_done.failure, not_done.error.message));
+            let told = format!("OneUptime could not read what the {name} server answered. Something else may be at its address now, such as a sign-in page. Check the address in Project Settings > Workspace > {name}.");
+            assert_eq!(refusal, Some((None, told)), "{method}");
+            let nothing = call_pinned_server(&policy, &call("/nothing")).await;
+            assert_eq!(nothing.ok(), Some(Value::Null), "{method}");
+        }
     }
     server.abort();
     Ok(())
