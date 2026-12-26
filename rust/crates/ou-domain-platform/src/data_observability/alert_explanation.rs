@@ -913,14 +913,16 @@ struct WriterUsage {
     last_seen_at: Option<DateTime<Utc>>,
 }
 
-fn change_events_statement(
+/// The newest deploys and other changes of some services in a time.
+pub(super) fn change_events_statement(
     project_id: Uuid,
     service_ids: &[Uuid],
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
+    limit: usize,
 ) -> Statement {
     let mut statement = Statement::from_sql(
-        "SELECT title, primaryEntityId, time FROM ChangeEventV1 WHERE projectId = ",
+        "SELECT eventType, title, primaryEntityId, time FROM ChangeEventV1 WHERE projectId = ",
     );
     statement.push_param(ChParamType::String, project_id.to_string());
     statement.push_sql(" AND time >= ");
@@ -940,9 +942,7 @@ fn change_events_statement(
         }
         statement.push_param(ChParamType::String, service_id.to_string());
     }
-    statement.push_sql(&format!(
-        ") ORDER BY time DESC LIMIT {MAX_CAUSES_OF_A_KIND}"
-    ));
+    statement.push_sql(&format!(") ORDER BY time DESC LIMIT {limit}"));
     statement
 }
 
@@ -1087,7 +1087,13 @@ async fn read_writers(
     }
 
     if let Some(ch) = clickhouse.filter(|_| !service_ids.is_empty()) {
-        let statement = change_events_statement(project_id, &service_ids, window_start, window_end);
+        let statement = change_events_statement(
+            project_id,
+            &service_ids,
+            window_start,
+            window_end,
+            MAX_CAUSES_OF_A_KIND,
+        );
         match ch
             .query_statement_json_values(&statement, &QuerySettings::interactive())
             .await

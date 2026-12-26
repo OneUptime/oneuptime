@@ -38,6 +38,7 @@ pub mod record_monitor;
 
 pub mod alert_explanation;
 pub mod alert_feedback;
+pub mod alert_investigation;
 pub mod asset_facts;
 pub mod attention;
 pub mod bi;

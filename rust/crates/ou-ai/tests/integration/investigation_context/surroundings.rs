@@ -1,7 +1,7 @@
 //! What an investigation is told of its record's surroundings (#17985): the open security cases
 //! that name what an incident affects, what its OpenStack cloud says of the part it is about, and
 //! the commits that changed the lines that fail since a deploy. And what was changed in the clouds
-//! of its resources a moment ago (#18100).
+//! of its resources a moment ago (#18100), and what is next to the data of an alert (#18162).
 
 use std::sync::Arc;
 
@@ -50,12 +50,15 @@ fn change(at: DateTime<Utc>, title: &str, service: Option<Uuid>, attributes: Val
 
 const NAMING: &str = "## Open security cases naming what this incident affects";
 const HELD: &str = "\nWhat this part takes with it: 3 instances in 1 project.\n";
+const OF_DATA: &str = "## Data Observability: this is a data alert";
 
 /// Stands in for the server's readers.
 #[derive(Debug)]
 struct Surroundings {
     /// The cases, or why they cannot be read.
     cases: Mutex<Result<Value, String>>,
+    /// The section about an alert's data, or why it cannot be read.
+    data: Mutex<Result<String, String>>,
     /// What each run asked.
     asked: Mutex<Vec<String>>,
 }
@@ -91,6 +94,12 @@ impl InvestigationFacts for Surroundings {
 
     async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
         self.asked.lock().push(format!("{clouds:?}"));
+    }
+
+    async fn data_alert(&self, alert_id: Uuid, audience: &ReadAudience) -> Result<String, String> {
+        let asked = format!("data of {alert_id} in {}", audience.project_id);
+        self.asked.lock().push(asked);
+        self.data.lock().clone()
     }
 }
 
@@ -145,6 +154,9 @@ async fn a_record_on_a_cloud_is_told_of_its_part_and_of_the_cases_that_name_what
     ]);
     let surroundings = Arc::new(Surroundings {
         cases: Mutex::new(Ok(cases)),
+        data: Mutex::new(Ok(format!(
+            "\n\n{OF_DATA}\n- FAIL, error: no answer to password=Kf83hSjw92Lq"
+        ))),
         asked: Mutex::default(),
     });
     let here = Arc::clone(&surroundings) as Arc<dyn InvestigationFacts>;
@@ -208,7 +220,8 @@ async fn a_record_on_a_cloud_is_told_of_its_part_and_of_the_cases_that_name_what
     assert!(!question.contains(NAMING), "{question}");
     assert_says(&question, &[HELD, "- SUSPECT: "]);
 
-    // An alert is told of its cloud; the cases are an incident's.
+    // An alert is told of its cloud and of its data, without what a failed run signed in with;
+    // the cases are an incident's.
     surroundings.asked.lock().clear();
     let alert = shop.alert(1, "Compute is down", false, about).await?;
     shop.link("AlertOpenStackCloud", ("alertId", alert), to_cloud)
@@ -217,7 +230,27 @@ async fn a_record_on_a_cloud_is_told_of_its_part_and_of_the_cases_that_name_what
     shop.investigate("triggeredByAlertId", alert, &llm).await?;
     let (_, question) = first_request(&llm, AI_ALERT_INVESTIGATION_FEATURE)?;
     assert_says(&question, &[HELD, "- SUSPECT: "]);
-    assert_eq!(surroundings.asked.lock().len(), 1);
+    let data = section(&question, OF_DATA);
+    assert_says(
+        data,
+        &["- FAIL, error: no answer to password", "[redacted]"],
+    );
+    assert!(!question.contains("Kf83hSjw92Lq"), "{question}");
+    assert_eq!(
+        std::mem::take(&mut *surroundings.asked.lock()),
+        [
+            format!("OpenStack cloud \"prod-eu\" for {labels} of 1 monitor"),
+            format!("data of {alert} in {}", shop.project),
+        ]
+    );
+
+    // Without its data the investigation goes on.
+    *surroundings.data.lock() = Err("the database is away".to_string());
+    let llm = ScriptedProjectLlm::judging(&pool, vec![Reply::Report], "INCONCLUSIVE");
+    shop.investigate("triggeredByAlertId", alert, &llm).await?;
+    let (_, question) = first_request(&llm, AI_ALERT_INVESTIGATION_FEATURE)?;
+    assert!(!question.contains(OF_DATA), "{question}");
+    assert_says(&question, &[HELD, "- SUSPECT: "]);
     Ok(())
 }
 
@@ -447,6 +480,10 @@ impl InvestigationFacts for ReadAsAsked {
             clouds.cloud_resource_ids.to_vec(),
             [clouds.since, clouds.until],
         ));
+    }
+
+    async fn data_alert(&self, _alert: Uuid, _audience: &ReadAudience) -> Result<String, String> {
+        Ok(String::new())
     }
 }
 
