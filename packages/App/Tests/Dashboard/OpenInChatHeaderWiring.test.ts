@@ -321,15 +321,18 @@ describe("the client asks where the server answers", () => {
   });
 
   test("the Rust server records workspace notification channels in WorkspaceNotificationLog", () => {
-    const rustIncidentsPg: string = readRustModuleSource(
-      path.join(REPO_ROOT, "rust/crates/ou-domain-incidents/src/pg/incidents"),
+    const rustWhoWasTold: string = readRustModuleSource(
+      path.join(
+        REPO_ROOT,
+        "rust/crates/ou-domain-incidents/src/incidents_api/who_was_told/read.rs",
+      ),
     );
     const rustPrivacy: string = fs.readFileSync(
       path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/record_privacy.rs"),
       "utf8",
     );
 
-    expect(rustIncidentsPg).toContain('"WorkspaceNotificationLog"');
+    expect(rustWhoWasTold).toContain('"WorkspaceNotificationLog"');
     expect(rustPrivacy).toContain('"WorkspaceNotificationLog"');
   });
 });

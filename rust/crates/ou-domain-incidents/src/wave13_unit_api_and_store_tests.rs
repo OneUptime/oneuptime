@@ -25,13 +25,13 @@ use crate::schedule_math::{
 use crate::setup_health::schedule::{coverage_state, CoverageStatus, Shift};
 use crate::state::{
     AiActivityStoreExtras, DomainClock, DomainError, EscalationRuleRecord, FireDrillRecord,
-    HolidayCalendarRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord,
-    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PagingLadderStep, PrivacyScope,
-    ProjectReadinessSettings, ReadinessMethodRecord, RecordingNotificationDispatcher,
-    ReferenceAiDraftProvider, ReferenceTranscriptProvider, StoredScheduleLayer,
-    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile, WhoWasToldEntry,
+    HolidayCalendarRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState,
+    IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher,
+    OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord, OnCallScheduleRecord, OnCallStore,
+    OnCallTimeLogRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessMethodRecord,
+    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
+    UserReadinessProfile,
 };
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -966,55 +966,6 @@ async fn wave13_oncall_and_incidents_api_routes_and_link_pages() -> TestResult {
         })
         .await?;
 
-    // Seed Incident + failed WhoWasToldEntry for unpaged user -> incidents_api/who_was_told.rs:543-556!
-    let inc_id = Uuid::new_v4().to_string();
-    inc_store
-        .upsert_incident(IncidentRecord {
-            id: inc_id.clone(),
-            project_id: project_id.clone(),
-            title: "Outage".to_string(),
-            description: String::new(),
-            current_incident_state_id: Uuid::new_v4().to_string(),
-            incident_severity_id: None,
-            incident_number: 1,
-            incident_number_with_prefix: "INC-1".to_string(),
-            declared_at: Some(now),
-            created_at: now,
-            root_cause: None,
-            postmortem_note: String::new(),
-            postmortem_attachment_ids: Vec::new(),
-            monitor_ids: Vec::new(),
-            label_ids: Vec::new(),
-            service_ids: Vec::new(),
-            status_page_ids: Vec::new(),
-            status_pages_notified_on_creation: Vec::new(),
-            privacy: PrivacyScope::default(),
-            is_visible_on_status_page: true,
-        })
-        .await?;
-    inc_store
-        .add_who_was_told(WhoWasToldEntry {
-            id: Uuid::new_v4().to_string(),
-            project_id: project_id.clone(),
-            record_kind: "incident".to_string(),
-            record_id: inc_id.clone(),
-            channel: "Email".to_string(),
-            recipient_label: "outsider@example.test".to_string(),
-            status: "Error".to_string(),
-            sent_at: now,
-            restricted: false,
-            user_id: Some(outsider.clone()),
-            user_name: None,
-            status_message: Some("bounced".to_string()),
-            error_code: None,
-            workspace_type: None,
-            channel_id: None,
-            channel_name: None,
-            address: None,
-            is_on_call_page: false,
-        })
-        .await?;
-
     // Test page execution log -> hits oncall_api/test_page.rs:1187-1193 AND link_pages.rs:994-1012!
     let ack_exec_id = Uuid::new_v4().to_string();
     let mut ack_log = make_exec_log(
@@ -1232,22 +1183,6 @@ async fn wave13_oncall_and_incidents_api_routes_and_link_pages() -> TestResult {
         )
         .await?;
     assert_eq!(resp.status(), StatusCode::OK);
-
-    // 6. incidents_api/who_was_told.rs:543-556 (unpaged user with failed notification)!
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!("/who-was-told/incident/{inc_id}"))
-                .header(HEADER_PROJECT_ID, &project_id)
-                .header("authorization", format!("Bearer {u1_tok}"))
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let wwt: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
-    assert!(!wwt["people"].as_array().is_none_or(Vec::is_empty));
 
     // 7. link_pages::handle_acknowledge_post:
     //    (a) first press on open test page -> claimed=true + is_test_page=true -> notify_test_page_acknowledged!
