@@ -20,7 +20,8 @@ pub use ou_telemetry::security_event_rows::{
 };
 
 /// The project's service named `name`, made when there is none, with its retention for
-/// security events (`telemetryServiceFromName`).
+/// security events (`telemetryServiceFromName`). Asked for when it has events to be written, so
+/// it is seen now, and in the project's inventory.
 ///
 /// # Errors
 ///
@@ -31,7 +32,7 @@ pub async fn telemetry_service_from_name(
     name: &str,
 ) -> Result<TelemetryServiceMetadata, String> {
     let service = PgTelemetryServiceStore::new(pool.clone())
-        .find_or_create_service(&project_id.to_string(), name)
+        .service_seen_by_name(&project_id.to_string(), name)
         .await
         .map_err(|e| format!("The service {name} could not be found or made: {e}"))?;
     Ok(TelemetryServiceMetadata {
