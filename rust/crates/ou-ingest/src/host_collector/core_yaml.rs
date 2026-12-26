@@ -14,8 +14,8 @@
 //!   longer than 1024 characters. What js-yaml refuses and yaml-rust2 reads is refused: a `%YAML`
 //!   directive for another major version or given twice, and a block map entry with no key.
 
+use ou_config::js::number_to_string as js_number_text;
 use std::collections::{HashMap, HashSet};
-use std::num::FpCategory;
 use std::ops::Range;
 use std::rc::Rc;
 use yaml_rust2::parser::{Event, Parser, Tag};
@@ -266,52 +266,6 @@ fn is_exponent(rest: &[u8]) -> bool {
         .or_else(|| power.strip_prefix(b"+"))
         .unwrap_or(power);
     !power.is_empty() && power.iter().all(u8::is_ascii_digit)
-}
-
-/// `String(value)` for a JavaScript number (ECMAScript's `Number::toString`): the shortest
-/// digits that read back as the number, written plainly from 1e-6 up to 1e21 and with an
-/// exponent outside.
-fn js_number_text(value: f64) -> String {
-    match value.classify() {
-        FpCategory::Nan => return "NaN".to_string(),
-        FpCategory::Zero => return "0".to_string(),
-        FpCategory::Infinite if value > 0.0 => return "Infinity".to_string(),
-        FpCategory::Infinite => return "-Infinity".to_string(),
-        FpCategory::Normal | FpCategory::Subnormal => {}
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    // Rust's shortest round-trip digits, as `d.ddde±x`.
-    let scientific = format!("{:e}", value.abs());
-    let Some((mantissa, exponent)) = scientific.split_once('e') else {
-        return format!("{sign}{scientific}");
-    };
-    let Ok(exponent) = exponent.parse::<i64>() else {
-        return format!("{sign}{scientific}");
-    };
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    // The number is 0.digits × 10^n, with k digits.
-    let k = digits.len() as i64;
-    let n = exponent + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
-    } else {
-        let power = n - 1;
-        let power = if power < 0 {
-            power.to_string()
-        } else {
-            format!("+{power}")
-        };
-        match digits.split_at(1) {
-            (first, "") => format!("{first}e{power}"),
-            (first, rest) => format!("{first}.{rest}e{power}"),
-        }
-    };
-    format!("{sign}{body}")
 }
 
 /// A scalar as the core schema resolves it.

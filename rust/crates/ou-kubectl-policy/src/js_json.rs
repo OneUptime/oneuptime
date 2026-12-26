@@ -7,6 +7,7 @@
 //! checked and its contents dropped, so no input nests the reader's own
 //! stack or its drop.
 
+pub use ou_config::js::number_to_string as js_number_text;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -398,44 +399,6 @@ pub fn write_json_string(text: &str, out: &mut String) {
         }
     }
     out.push('"');
-}
-
-/// `Number.prototype.toString()` of a number JSON can spell (never NaN).
-pub fn js_number_text(number: f64) -> String {
-    if number == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if number < 0.0 { "-" } else { "" };
-    if number.is_infinite() {
-        return format!("{sign}Infinity");
-    }
-    // The shortest digits that read back as the number, and where the
-    // decimal point goes: the number is 0.DIGITS × 10^point.
-    let scientific = format!("{:e}", number.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let count = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let point = exponent.parse::<i64>().unwrap_or_default() + 1;
-    let zeros = |n: i64| "0".repeat(usize::try_from(n).unwrap_or_default());
-    let body = if count <= point && point <= 21 {
-        format!("{digits}{}", zeros(point - count))
-    } else if 0 < point && point <= 21 {
-        let (whole, fraction) = digits.split_at(usize::try_from(point).unwrap_or_default());
-        format!("{whole}.{fraction}")
-    } else if -6 < point && point <= 0 {
-        format!("0.{}{digits}", zeros(-point))
-    } else {
-        let power = point - 1;
-        let power_sign = if power < 0 { "-" } else { "+" };
-        let (first, rest) = digits.split_at(1);
-        let fraction = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        format!("{first}{fraction}e{power_sign}{}", power.abs())
-    };
-    format!("{sign}{body}")
 }
 
 /// `encodeURIComponent`.
