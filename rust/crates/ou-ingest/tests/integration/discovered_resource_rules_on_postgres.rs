@@ -77,6 +77,15 @@ async fn a_service_a_source_map_adds_takes_its_projects_rules() -> TestResult {
         .resolve_or_create_service(PROJECT, "web-frontend")
         .await?;
     assert_eq!(ruled(&pool, "Service", &service).await?, took(&rules));
+    // It is in the project's inventory before it sends anything else (#20515).
+    let items: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "entityType", "resourceId"::text FROM "InventoryItem"
+           WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(items, [("service".to_string(), Some(service.clone()))]);
     // The workflows that wait for a new service start on it.
     assert_eq!(told.created("Service"), [service]);
     Ok(())

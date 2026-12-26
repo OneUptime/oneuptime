@@ -26,9 +26,7 @@ use ou_model_hooks::telemetry_source_map::{
 };
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
-use ou_telemetry::service_resolution::{
-    PgTelemetryServiceStore, ServiceResolutionError, TelemetryServiceStore,
-};
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -407,14 +405,10 @@ impl SourceMapsStore for PgSourceMapsStore {
         project_id: &str,
         service_name: &str,
     ) -> Result<String, SourceMapStoreError> {
-        let services = PgTelemetryServiceStore::new(self.pool.clone());
-        let service = services
-            .find_or_create_service(project_id, service_name)
-            .await?;
         // Seen, as an upload marks its service in `telemetryServiceFromName`.
-        services
-            .touch_service_maintenance(project_id, &service.service_id, &[], &[])
-            .await;
+        let service = PgTelemetryServiceStore::new(self.pool.clone())
+            .service_seen_by_name(project_id, service_name)
+            .await?;
         Ok(service.service_id)
     }
 
