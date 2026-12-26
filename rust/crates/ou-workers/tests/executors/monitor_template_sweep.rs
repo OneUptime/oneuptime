@@ -1,15 +1,20 @@
 //! `MonitorTemplate:SweepTemplateChanges`: a change of monitors' template that has gone
 //! quiet is picked up where it stopped, up to three times, and one that cannot go on fails
-//! saying what was kept, as Node's `MonitorTemplateChangeRunner.sweep` does.
+//! saying what was kept, as Node's `MonitorTemplateChangeRunner.sweep` does. And
+//! `MonitorTemplate:RunTemplateChanges`, which runs a project's changes one after another.
 
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_workers::catalog::find_job_spec;
-use ou_workers::cron::WorkerJobContext;
+use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::monitors::stop_template_change;
 use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use std::future::Future;
+use std::time::Duration;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 const JOB: &str = "MonitorTemplate:SweepTemplateChanges";
@@ -343,6 +348,239 @@ async fn concurrent_template_change_runs_claim_and_execute_only_once() -> TestRe
     assert_eq!(duplicate_count, 0);
     assert_eq!(read(&pool, active_running_id).await?.status, "Running");
 
+    Ok(())
+}
+
+/// A project with two templates, two monitors, and a person who may change them.
+struct Shop {
+    pool: PgPool,
+    project: Uuid,
+    person: Uuid,
+    templates: [Uuid; 2],
+    monitors: [Uuid; 2],
+}
+
+impl Shop {
+    async fn open(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        let project = project(pool).await?;
+        let person = insert_owner_user(pool, project).await?;
+        let (first, checkout) = insert_template_and_monitor(pool, project).await?;
+        let (second, search) = insert_template_and_monitor(pool, project).await?;
+        Ok(Self {
+            pool: pool.clone(),
+            project,
+            person,
+            templates: [first, second],
+            monitors: [checkout, search],
+        })
+    }
+
+    /// The person asks, `ago` minutes ago, for `monitors` to be linked to `template`.
+    async fn asks(&self, ago: i32, monitors: &[Uuid], template: Uuid) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO "MonitorTemplateChange"
+                 (version, "projectId", "monitorTemplateId", "createdByUserId", status, settings,
+                  "monitorIds", results, progress, "resumeCount", "createdAt")
+               VALUES (1, $1, $2, $3, 'Queued', '{"kind": "link"}', $4, '{"lines": []}', '{}', 0,
+                       now() - make_interval(mins => $5))
+               RETURNING _id"#,
+        )
+        .bind(self.project)
+        .bind(template)
+        .bind(self.person)
+        .bind(json!(monitors))
+        .bind(ago)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// The worker that ran `change` ended `ago` minutes ago.
+    async fn left_behind(&self, change: Uuid, ago: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "MonitorTemplateChange"
+               SET status = 'Running', "updatedAt" = now() - make_interval(mins => $2)
+               WHERE _id = $1"#,
+        )
+        .bind(change)
+        .bind(ago)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Holds the row of a monitor: a job stops there until this is given back.
+    async fn hold(&self, monitor: Uuid) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        let mut held = self.pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "Monitor" WHERE "_id" = $1 FOR UPDATE"#)
+            .bind(monitor)
+            .fetch_one(&mut *held)
+            .await?;
+        Ok(held)
+    }
+
+    /// Lets `job` go on until `change` has `status` and the job stops at a row that is held.
+    async fn until_stopped(
+        &self,
+        job: impl Future<Output = Result<u64, HandlerError>>,
+        change: Uuid,
+        status: &str,
+    ) -> TestResult {
+        let stopped = async {
+            loop {
+                let is_stopped: bool = sqlx::query_scalar(
+                    r#"SELECT EXISTS (SELECT 1 FROM "MonitorTemplateChange"
+                                      WHERE _id = $1 AND status = $2)
+                          AND EXISTS (SELECT 1 FROM pg_stat_activity
+                                      WHERE datname = current_database()
+                                        AND wait_event_type = 'Lock')"#,
+                )
+                .bind(change)
+                .bind(status)
+                .fetch_one(&self.pool)
+                .await?;
+                if is_stopped {
+                    return Ok::<(), sqlx::Error>(());
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        };
+        tokio::select! {
+            ended = job => return Err(format!("the job was not stopped: {ended:?}").into()),
+            stopped = stopped => stopped?,
+        }
+        Ok(())
+    }
+
+    async fn statuses<const N: usize>(
+        &self,
+        changes: [Uuid; N],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let mut statuses = Vec::new();
+        for change in changes {
+            statuses.push(read(&self.pool, change).await?.status);
+        }
+        Ok(statuses)
+    }
+
+    /// The templates that the two monitors are linked to.
+    async fn linked_to(&self) -> Result<Vec<Option<Uuid>>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT "monitorTemplateId" FROM "Monitor" WHERE "_id" = ANY($1)
+               ORDER BY array_position($1, "_id")"#,
+        )
+        .bind(&self.monitors[..])
+        .fetch_all(&self.pool)
+        .await
+    }
+}
+
+/// While a change is under way, one of its monitors is given another template, and a third change
+/// is called off. Those two wait, so that each monitor ends up with what was asked for last. The
+/// changes of another project do not wait for them (#20020).
+#[tokio::test]
+async fn a_change_waits_until_the_one_before_it_is_done() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let shop = Shop::open(&pool).await?;
+    let ([first, second], [checkout, search]) = (shop.templates, shop.monitors);
+    let of_both = shop.asks(3, &[checkout, search], first).await?;
+    let held = shop.hold(checkout).await?;
+    let mut running = Box::pin(run_template_change_job(&deps, shop.project, of_both));
+    shop.until_stopped(&mut running, of_both, "Running").await?;
+
+    let called_off = shop.asks(2, &[checkout, search], second).await?;
+    let of_one = shop.asks(1, &[search], second).await?;
+    for change in [called_off, of_one] {
+        let ran = run_template_change_job(&deps, shop.project, change).await?;
+        assert_eq!(ran, 0);
+    }
+    stop_template_change(&pool, called_off).await?;
+    let changes = [of_both, called_off, of_one];
+    assert_eq!(
+        shop.statuses(changes).await?,
+        ["Running", "Stopped", "Queued"]
+    );
+    let other = Shop::open(&pool).await?;
+    let elsewhere = other.asks(0, &other.monitors, other.templates[0]);
+    let elsewhere = elsewhere.await?;
+    let ran = run_template_change_job(&deps, other.project, elsewhere).await?;
+    assert_eq!(ran, 1);
+    assert_eq!(other.statuses([elsewhere]).await?, ["Completed"]);
+
+    held.commit().await?;
+    assert_eq!(running.await?, 2);
+    assert_eq!(
+        shop.statuses(changes).await?,
+        ["Completed", "Stopped", "Completed"]
+    );
+    assert_eq!(shop.linked_to().await?, [Some(first), Some(second)]);
+    Ok(())
+}
+
+/// The worker of a change ended. The change asked for after it waits until the sweep takes the
+/// first one up again, and comes after it. One that was to stop holds up nobody (#20020).
+#[tokio::test]
+async fn a_change_does_not_overtake_one_whose_worker_ended() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let shop = Shop::open(&pool).await?;
+    let ([first, second], monitors) = (shop.templates, shop.monitors);
+    let older = shop.asks(20, &monitors, first).await?;
+    shop.left_behind(older, 1).await?;
+    let newer = shop.asks(5, &monitors, second).await?;
+    let ran = run_template_change_job(&deps, shop.project, newer).await?;
+    assert_eq!(ran, 0);
+    let changes = [older, newer];
+    assert_eq!(shop.statuses(changes).await?, ["Running", "Queued"]);
+
+    shop.left_behind(older, 10).await?;
+    run_job(&deps, JOB, JobDeadline::none()).await?;
+    assert!(queued_run(&pool, older).await?.is_some());
+    let ran = run_template_change_job(&deps, shop.project, older).await?;
+    assert_eq!(ran, 2);
+    assert_eq!(shop.statuses(changes).await?, ["Completed"; 2]);
+    assert_eq!(shop.linked_to().await?, [Some(second); 2]);
+
+    let to_stop = shop.asks(4, &monitors, second).await?;
+    shop.left_behind(to_stop, 1).await?;
+    stop_template_change(&pool, to_stop).await?;
+    let last = shop.asks(3, &monitors, first).await?;
+    let ran = run_template_change_job(&deps, shop.project, last).await?;
+    assert_eq!(ran, 2);
+    let changes = [to_stop, last];
+    assert_eq!(shop.statuses(changes).await?, ["Stopped", "Completed"]);
+    assert_eq!(shop.linked_to().await?, [Some(first); 2]);
+    Ok(())
+}
+
+/// A change is asked for when a job is done with the last one and about to give back its turn. The
+/// change's own job found the turn taken and ended, so the first job does it too (#20020).
+#[tokio::test]
+async fn a_change_asked_for_as_a_job_ends_is_not_left_waiting() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let shop = Shop::open(&pool).await?;
+    let ([first, second], monitors) = (shop.templates, shop.monitors);
+    let older = shop.asks(1, &monitors, first).await?;
+    let held = shop.hold(monitors[0]).await?;
+    let mut running = Box::pin(run_template_change_job(&deps, shop.project, older));
+    shop.until_stopped(&mut running, older, "Running").await?;
+    let mut turn = pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "ou_cron_leases" WHERE "job_name" = $1 FOR UPDATE"#)
+        .bind(format!("lock:monitor-template-changes:{}", shop.project))
+        .fetch_one(&mut *turn)
+        .await?;
+    held.commit().await?;
+    shop.until_stopped(&mut running, older, "Completed").await?;
+
+    let newer = shop.asks(0, &monitors, second).await?;
+    turn.commit().await?;
+    assert_eq!(running.await?, 2);
+    assert_eq!(shop.statuses([older, newer]).await?, ["Completed"; 2]);
+    assert_eq!(shop.linked_to().await?, [Some(second); 2]);
     Ok(())
 }
 
