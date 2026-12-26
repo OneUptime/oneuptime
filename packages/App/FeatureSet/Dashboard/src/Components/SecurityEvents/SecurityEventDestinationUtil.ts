@@ -331,7 +331,7 @@ export const SECURITY_EVENT_DESTINATION_HEALTH_TEXTS: Record<
 
 /*
  * lastError says two things: why the last send failed, and which events the
- * SIEM did not get while it took others. The last result tells them apart.
+ * SIEM did not get although it worked. The last result tells them apart.
  */
 export function getSecurityEventDestinationHealth(
   destination: Pick<
@@ -348,9 +348,7 @@ export function getSecurityEventDestinationHealth(
   }
 
   if (destination.lastError) {
-    const result: JSONObject = destination.lastSendResult || {};
-
-    return result["failure"] === "" && Number(result["notSent"]) > 0
+    return destination.lastSendResult?.["failure"] === ""
       ? SecurityEventDestinationHealth.Partial
       : SecurityEventDestinationHealth.Failing;
   }
