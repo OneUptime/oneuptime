@@ -1575,8 +1575,9 @@ async fn what_is_measured_while_a_region_is_far_behind_is_left_to_the_reads() ->
         .await?;
     let measured = |at: chrono::DateTime<chrono::Utc>, value: f64| -> &'static str {
         let at = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let event = METRIC_EVENT.replace("2026-12-18T10:00:00.0000000Z", &at);
-        event.replace("42.5", &value.to_string()).leak()
+        // The value first: a time can hold "42.5" as well, half a second past the 42nd.
+        let event = METRIC_EVENT.replace("42.5", &value.to_string());
+        event.replace("2026-12-18T10:00:00.0000000Z", &at).leak()
     };
     let time_of = |said: &Value| {
         let at = said.as_str().unwrap_or_default();
