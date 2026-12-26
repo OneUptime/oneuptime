@@ -15,7 +15,7 @@
 //! - `waiting`: what OneUptime does not take now is kept and goes when it does;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
 //!   [`bind_tcp`]);
-//! - `open_port`: ports below 1024, which the probe may not open itself;
+//! - `open_port`: opens a port;
 //! - `closed_ports`: ports that do not open are tried again, and the probe's page names them.
 
 pub mod closed_ports;
@@ -381,7 +381,6 @@ pub async fn bind_udp(
     bind(Transport::Udp, addresses, |socket| {
         UdpSocket::from_std(socket.into())
     })
-    .await
 }
 
 /// The TCP listeners for `addresses`, as [`bind_udp`] opens its sockets.
@@ -391,19 +390,18 @@ pub async fn bind_tcp(
     bind(Transport::Tcp, addresses, |socket| {
         TcpListener::from_std(socket.into())
     })
-    .await
 }
 
-async fn bind<S>(
+fn bind<S>(
     transport: Transport,
     addresses: ListenAddresses,
     of: impl Fn(Socket) -> io::Result<S>,
 ) -> io::Result<(Vec<S>, Option<io::Error>)> {
-    let primary = of(open_port(transport, addresses.primary, false).await?)?;
+    let primary = of(open_port(transport, addresses.primary, false)?)?;
     let Some(ipv6) = addresses.ipv6 else {
         return Ok((vec![primary], None));
     };
-    Ok(match open_port(transport, ipv6, true).await.and_then(of) {
+    Ok(match open_port(transport, ipv6, true).and_then(of) {
         Ok(ipv6) => (vec![primary, ipv6], None),
         Err(error) => (vec![primary], Some(error)),
     })
@@ -970,7 +968,7 @@ mod tests {
         // Something else holds the IPv6 port (IPv6 only, as ours would): the IPv4 socket opens
         // all the same.
         let ipv6_port = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
-        let Ok(_taken) = open_port(Transport::Udp, ipv6_port, true).await else {
+        let Ok(_taken) = open_port(Transport::Udp, ipv6_port, true) else {
             eprintln!("skipped: this host has no IPv6");
             return Ok(());
         };

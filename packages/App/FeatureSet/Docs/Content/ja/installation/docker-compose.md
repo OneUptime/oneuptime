@@ -93,7 +93,7 @@ Docker は OneUptime のデータベースをデータルート `/var/lib/docker
 | 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1` が合成チェックを渡す場所。`127.0.0.1` だけで待ち受けます。ほかのプログラムがこのポートを使っている場合は `npm start` がそう伝えるので、空いているポートを設定してください。 |
 | 5140、UDP と TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | ネットワークデバイスからの syslog。[ネットワークイベント](/docs/monitor/network-events) を参照してください。 |
 | 2055、4739、6343、UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | ネットワークデバイスからの NetFlow、IPFIX、sFlow。[ネットワークトラフィック](/docs/monitor/network-traffic) を参照してください。 |
-| 162、UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP トラップ。プローブには 1024 未満のポートを使う権限がないため、ほとんどのサーバーではこのポートを開けません: `1162` など 1024 より大きいポートを設定し、デバイスのトラップをそこに送ってください。[ネットワークデバイス モニター](/docs/monitor/network-device-monitor) を参照してください。 |
+| 162、UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP トラップ。サーバー上の別のプログラムがこのポートを使っている場合は、`1162` など 1024 より大きいポートを設定し、デバイスのトラップをそこに送ってください。[ネットワークデバイス モニター](/docs/monitor/network-device-monitor) を参照してください。 |
 
 `probe-1` はホストのネットワークを使うため、サーバーのすべてのアドレスで syslog、フローレコード、SNMP トラップを待ち受けます。ファイアウォールで、これらのポートにはネットワークデバイスだけが届くようにしてください。レシーバーを閉じるには、その設定を `config.env` で `false` にして `npm start` を実行します: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (フローの三つのポートすべて)、`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED` です。フローのポートを `0` にすると、そのポートだけが閉じます。低 RAM オーバーレイ `docker-compose.low-ram.yml` では、syslog のレシーバーとフローのコレクターはオフのままです。
 
