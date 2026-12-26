@@ -1,7 +1,6 @@
 //! What a public dashboard's list and SLO widgets list (#15351): Node's
-//! `PublicDashboardResourceListPolicy`, the sort registry it reads
-//! (`DashboardWidgetSorts`), and the reads `DashboardAPI.servePublicResourceList` made for
-//! `POST /api/dashboard/resource-list/:dashboardId/:resourceType`.
+//! `PublicDashboardResourceListPolicy`, and the reads `DashboardAPI.servePublicResourceList` made
+//! for `POST /api/dashboard/resource-list/:dashboardId/:resourceType`.
 //!
 //! The route answers people nobody signed in, so nothing a visitor sends picks the records,
 //! the columns or the order. The whole read is built here from the one stored widget the page
@@ -187,9 +186,6 @@ pub(super) const MAX_VARIABLE_ID_LENGTH: usize = 256;
 pub(super) const MAX_VARIABLE_VALUE_LENGTH: usize = 1024;
 pub(super) const MAX_SLO_NAME_LENGTH: usize = 1024;
 
-/// `DASHBOARD_WIDGET_SORT_MAX_LENGTH`.
-pub(super) const DASHBOARD_WIDGET_SORT_MAX_LENGTH: usize = 256;
-
 /// `DASHBOARD_WIDGET_SORT_REQUEST_FIELD`: where a public list request names the viewer's own
 /// pick of a sortable column (`"status:desc"`), never a database order.
 pub const DASHBOARD_WIDGET_SORT_REQUEST_FIELD: &str = "widgetSort";
@@ -241,13 +237,6 @@ pub(super) fn js_len(text: &str) -> usize {
 pub(super) fn includes<S: AsRef<str>>(values: &[S]) -> Value {
     json!({
         "_type": "Includes",
-        "value": values.iter().map(|v| v.as_ref().to_string()).collect::<Vec<_>>(),
-    })
-}
-
-pub(super) fn includes_none<S: AsRef<str>>(values: &[S]) -> Value {
-    json!({
-        "_type": "IncludesNone",
         "value": values.iter().map(|v| v.as_ref().to_string()).collect::<Vec<_>>(),
     })
 }

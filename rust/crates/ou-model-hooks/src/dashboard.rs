@@ -1,7 +1,8 @@
 //! Hooks for `Dashboard` (Node's `DashboardService`).
 //!
 //! - On create & update (before project reference checks): validates `theme` (`Light`, `Dark`,
-//!   `System`) and unwrapped `dashboardViewConfig` settings (`timeRange` and `refreshInterval`).
+//!   `System`) and unwrapped `dashboardViewConfig` settings (`timeRange`, `refreshInterval` and
+//!   the order of each widget).
 //! - On create:
 //!   - enforces the Free-plan 1-dashboard limit when billing is enabled and `props.current_plan`
 //!     is `Free`;
@@ -14,6 +15,7 @@
 //!     template's widgets;
 //!   - defaults `theme` to `"System"` when absent or null.
 
+use crate::dashboard_widget_sorts::widget_sorts_problem;
 use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::hooks::create_limit::ProjectCountLimit;
@@ -377,8 +379,8 @@ pub fn count_dashboard_components(value: &Value) -> usize {
         .count()
 }
 
-/// Validates `theme` and `dashboardViewConfig` (`timeRange`, `refreshInterval`) on a create or
-/// update payload (`assertDashboardWriteValues`).
+/// Validates `theme` and `dashboardViewConfig` (`timeRange`, `refreshInterval`, the order of each
+/// widget) on a create or update payload (`assertDashboardWriteValues`).
 pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
     if let Some(theme) = data.get("theme") {
         if !theme.is_null() {
@@ -415,6 +417,10 @@ pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
                         return Err(DbError::BadData(DASHBOARD_AUTO_REFRESH_PROBLEM.to_string()));
                     }
                 }
+            }
+
+            if let Some(problem) = widget_sorts_problem(&stored) {
+                return Err(DbError::BadData(problem));
             }
         }
     }

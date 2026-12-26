@@ -38,6 +38,7 @@ pub mod custom_fields;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
+pub mod dashboard_widget_sorts;
 pub mod data_alert;
 pub mod data_alert_cause;
 pub mod deps;
