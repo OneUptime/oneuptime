@@ -242,17 +242,17 @@ At en e-posttjeneste tar imot en e-post, betyr ikke at e-posten kommer frem: En 
 - Når e-posten for en vakttilkalling blir returnert, skrives tilkallingen som ikke levert: vaktpolicyen kan da varsle neste nivå med en gang, og en adresse der de siste tilkallingene ble returnert, regnes ikke lenger som en vei til personen. Se [Slik varsler nivåene folk](/docs/on-call/escalation-rules#slik-varsler-nivåene-folk).
 - Kortet **Returnerte e-poster og spamklager** på **Innstillinger > Varslinger > E-poster** viser andelen returnerte e-poster og spamklager de siste 24 timene. OneUptime-tilstand advarer når klageandelen passerer 0,1 % eller returandelen når 5 % (minst fem returnerte), andelene Amazon SES vurderer en konto ved, og sier at det må rettes ved 0,5 % og 10 %, der SES kan sette kontoen på pause og hver e-post feiler.
 
-Bare serverens egen e-posttjeneste leses. En e-post som ble sendt gjennom et prosjekts egen e-postserver, gjennom Microsoft Graph, eller før dette ble satt opp, beholder **Suksess**. En midlertidig retur, for eksempel en full postboks, leses ikke: E-posttjenesten prøver igjen.
+Bare serverens egen e-posttjeneste leses. En e-post som ble sendt gjennom et prosjekts egen e-postserver, gjennom Microsoft Graph, eller før dette ble satt opp, beholder **Suksess**. En e-post som e-posttjenesten ikke sendte, eller sluttet å prøve å levere (en full postboks, en adresse på tjenestens sperreliste), går til **Feil**, med tjenestens begrunnelse. Den telles som ikke levert og ikke som returnert, og vakttilkallingen den ble sendt for, skrives også som ikke levert. Så lenge e-posttjenesten fortsatt prøver, endres ingenting.
 
 For å sette det opp kopierer du adressen til e-posttjenesten fra **URL-er for hendelser** på kortet, for eksempel `https://oneuptime.example.com/api/notification/email/events/sendgrid`, og deretter:
 
 | E-posttjeneste | I e-posttjenesten | Lagre under **Rediger e-posthendelser** |
 | --- | --- | --- |
-| Amazon SES | Opprett et SNS-emne, og send identitetens eller konfigurasjonssettets varsler om returer, klager og leveringer til det. Lagre ARN-en til emnet her først, og abonner deretter adressen på emnet over HTTPS: OneUptime bekrefter abonnementet. | Emnets ARN, i **ARN-er for Amazon SNS-emner**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced og Spam Reports, og **Signed Event Webhook Requests** slått på. | **Verification Key** som SendGrid viser. |
+| Amazon SES | Opprett et SNS-emne, og send identitetens eller konfigurasjonssettets varsler om returer, klager og leveringer til det. Velg også **Rejects** i et konfigurasjonssett. Lagre ARN-en til emnet her først, og abonner deretter adressen på emnet over HTTPS: OneUptime bekrefter abonnementet. | Emnets ARN, i **ARN-er for Amazon SNS-emner**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced, Dropped og Spam Reports, og **Signed Event Webhook Requests** slått på. | **Verification Key** som SendGrid viser. |
 | Mailgun | **Sending > Webhooks**: adressen for Delivered Messages, Permanent Failure og Spam Complaints. | **HTTP webhook signing key**. |
 | Postmark | Serverens **Webhooks**: adressen med et eget brukernavn og passord i seg, for eksempel `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce og Spam Complaint. | Det samme brukernavnet og passordet. |
-| Resend | **Webhooks**: adressen, for `email.delivered`, `email.bounced` og `email.complained`. | Webhookens **Signing Secret**, som begynner med `whsec_`. |
+| Resend | **Webhooks**: adressen, for `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` og `email.complained`. | Webhookens **Signing Secret**, som begynner med `whsec_`. |
 
 En hendelse som ikke er signert med det du lagret, avvises, og det samme gjør hver hendelse fra en e-posttjeneste uten noe lagret: Serverens logg sier hvorfor, én gang i minuttet. Signeringsnøkkelen til Mailgun, signeringshemmeligheten til Resend og passordet til Postmark lagres kryptert. Verifiseringsnøkkelen til SendGrid er en offentlig nøkkel, og ARN-en til et emne er ingen hemmelighet.
 

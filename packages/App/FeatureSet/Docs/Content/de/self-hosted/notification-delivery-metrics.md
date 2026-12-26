@@ -139,9 +139,9 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Bis das SIP Voice Gateway den Status meldet |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Nicht gemessen: Eine Quittung sagt, ob Apple oder Google den Push angenommen hat, nicht wann |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Bis Meta den Status meldet |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Bis der Maildienst es meldet |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Bis der Maildienst es meldet |
 
-Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über den eigenen SMS- und Anrufanbieter eines Projekts.
+Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine E-Mail, die der Maildienst nicht gesendet hat oder nicht länger zuzustellen versucht, ist `failed`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über den eigenen SMS- und Anrufanbieter eines Projekts.
 
 Status kommen nur dort an, wo der Anbieter sie melden kann:
 

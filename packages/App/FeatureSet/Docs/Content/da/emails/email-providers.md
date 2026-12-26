@@ -242,17 +242,17 @@ At en mailtjeneste tager imod en e-mail, er ikke det samme som, at e-mailen når
 - Når en e-mail, der blev sendt for et vagttilkald, bliver afvist, skrives tilkaldet som ikke leveret: vagtpolitikken kan så tilkalde sit næste niveau med det samme, og en adresse, hvis seneste tilkald blev afvist, tæller ikke længere som en måde at nå personen på. Se [Sådan tilkalder niveauerne folk](/docs/on-call/escalation-rules#sådan-tilkalder-niveauerne-folk).
 - Kortet **Afviste e-mails og spamklager** under **Indstillinger > Notifikationer > E-mails** viser de seneste 24 timers andel af afvisninger og klager. OneUptime-tilstand advarer, når andelen af klager kommer over 0,1 %, eller andelen af afvisninger når 5 % (mindst fem afvisninger), de andele, Amazon SES gennemgår en konto ved, og siger, at det skal rettes ved 0,5 % og 10 %, hvor SES kan sætte kontoen på pause, så alle e-mails fejler.
 
-Kun serverens egen mailtjeneste læses. En e-mail, der er sendt gennem et projekts egen mailserver, gennem Microsoft Graph eller før dette blev sat op, beholder **Succes**. En midlertidig afvisning, f.eks. en fuld postkasse, læses ikke: mailtjenesten prøver igen.
+Kun serverens egen mailtjeneste læses. En e-mail, der er sendt gennem et projekts egen mailserver, gennem Microsoft Graph eller før dette blev sat op, beholder **Succes**. En e-mail, som mailtjenesten ikke sendte eller holdt op med at forsøge at levere (en fuld postkasse, en adresse på dens spærreliste), skifter til **Fejl** med tjenestens begrundelse. Den tæller som ikke leveret og ikke som en afvisning, og også dens vagttilkald skrives som ikke leveret. Så længe mailtjenesten stadig prøver, ændres intet.
 
 For at sætte det op skal du kopiere mailtjenestens adresse fra **Begivenheds-URL'er** på kortet, f.eks. `https://oneuptime.example.com/api/notification/email/events/sendgrid`, og derefter:
 
 | Mailtjeneste | I mailtjenesten | Gem under **Rediger e-mail-begivenheder** |
 | --- | --- | --- |
-| Amazon SES | Opret et SNS-emne, og send identitetens eller konfigurationssættets notifikationer om afvisninger, klager og leveringer til det. Gem først dets ARN her, og abonner derefter adressen på emnet over HTTPS: OneUptime bekræfter abonnementet. | Emnets ARN under **ARN'er for Amazon SNS-emner**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced og Spam Reports, og **Signed Event Webhook Requests** slået til. | Den **Verification Key**, SendGrid viser. |
+| Amazon SES | Opret et SNS-emne, og send identitetens eller konfigurationssættets notifikationer om afvisninger, klager og leveringer til det. Vælg også **Rejects** i et konfigurationssæt. Gem først dets ARN her, og abonner derefter adressen på emnet over HTTPS: OneUptime bekræfter abonnementet. | Emnets ARN under **ARN'er for Amazon SNS-emner**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced, Dropped og Spam Reports, og **Signed Event Webhook Requests** slået til. | Den **Verification Key**, SendGrid viser. |
 | Mailgun | **Sending > Webhooks**: adressen til Delivered Messages, Permanent Failure og Spam Complaints. | **HTTP webhook signing key**. |
 | Postmark | Serverens **Webhooks**: adressen med et brugernavn og en adgangskode, du selv vælger, i den, f.eks. `https://name:password@oneuptime.example.com/...`, til Delivery, Bounce og Spam Complaint. | Det samme brugernavn og den samme adgangskode. |
-| Resend | **Webhooks**: adressen til `email.delivered`, `email.bounced` og `email.complained`. | Webhookens **Signing Secret**, der starter med `whsec_`. |
+| Resend | **Webhooks**: adressen til `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` og `email.complained`. | Webhookens **Signing Secret**, der starter med `whsec_`. |
 
 En hændelse, der ikke er signeret med det, du har gemt, afvises, og det samme gør alle hændelser fra en mailtjeneste, som der intet er gemt for: serverens log siger hvorfor, én gang i minuttet. Mailguns signeringsnøgle, Resends signeringshemmelighed og Postmark-adgangskoden gemmes krypteret. SendGrids verifikationsnøgle er en offentlig nøgle, og et emnes ARN er ikke en hemmelighed.
 

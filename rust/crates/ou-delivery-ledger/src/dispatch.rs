@@ -460,10 +460,19 @@ pub fn count_delivery(report: DeliveryReport) {
         report.channel,
         report.config,
         report.is_on_call_page,
-        report.status.outcome(),
+        outcome_of(&report),
         report.failure_reason.filter(|code| reason::is_kept(code)),
         report.project_id,
     );
+}
+
+/// What a final status counts as. A failed email is one that its mail service did not deliver, and
+/// no bounce: mail services hold an account to the share of its bounces.
+fn outcome_of(report: &DeliveryReport) -> DeliveryOutcome {
+    match (report.channel, report.status) {
+        (DeliveryChannel::Email, DeliveryStatus::Failed) => DeliveryOutcome::GivenUp,
+        (_, status) => status.outcome(),
+    }
 }
 
 /// An email its recipient marked as spam, as the mail service said later
