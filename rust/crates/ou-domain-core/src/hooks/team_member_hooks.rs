@@ -9,7 +9,7 @@ use super::required_team_member::KeptTeamMember;
 use super::*;
 use crate::project_defaults::WhoLeft;
 use crate::set_up_with_record::MembershipSetUp;
-use ou_auth::joined_and_left::{tell_who_left, Leaver};
+use ou_auth::joined_and_left::TeamsLeft;
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_model_hooks::state_changes::in_background;
 
@@ -841,6 +841,10 @@ impl ModelHooks for TeamMemberHooks {
             people.filter_map(DeletedTeamMemberSnapshot::person_and_project),
         ));
         delete_by.reads.push(who_left.clone());
+        // Whoever stays in the project hears which on-call policies no longer page them.
+        let memberships = snapshots.iter();
+        let memberships = memberships.filter_map(|it| Uuid::parse_str(it.id.trim()).ok());
+        delete_by.reads.push(Arc::new(TeamsLeft::with(memberships)));
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(TeamMemberDeleteCarry(snapshots, who_left)),
@@ -908,12 +912,6 @@ impl ModelHooks for TeamMemberHooks {
         who_left
             .clean_up(ctx.service, &self.schedule_roster_refresher)
             .await;
-        // Whoever stays in the project hears which on-call policies no longer page them.
-        if let Some(pool) = ctx.service.primary_pool() {
-            for (project, leavers) in leavers_of_teams(&removed) {
-                tell_who_left(pool, project, leavers).await;
-            }
-        }
         Ok(())
     }
 
@@ -971,31 +969,6 @@ pub(super) async fn check_acceptance_change(
         ));
     }
     Ok(())
-}
-
-/// Who left which teams of each project, of the memberships a delete `removed`: an invitation
-/// that was taken back paged nobody.
-fn leavers_of_teams(removed: &[DeletedTeamMemberSnapshot]) -> BTreeMap<Uuid, Vec<Leaver>> {
-    let mut projects: BTreeMap<Uuid, Vec<Leaver>> = BTreeMap::new();
-    for member in removed.iter().filter(|it| it.has_accepted_invitation) {
-        let id = |text: &str| Uuid::parse_str(text.trim()).ok();
-        let (Some(project), Some(user_id), Some(team)) = (
-            id(&member.project_id),
-            id(&member.user_id),
-            member.team_id.as_deref().and_then(id),
-        ) else {
-            continue;
-        };
-        let leavers = projects.entry(project).or_default();
-        match leavers.iter_mut().find(|leaver| leaver.user_id == user_id) {
-            Some(leaver) => leaver.team_ids.push(team),
-            None => leavers.push(Leaver {
-                user_id,
-                team_ids: vec![team],
-            }),
-        }
-    }
-    projects
 }
 
 /// Accepts every remaining pending `TeamMember` invitation for `(user_id, project_id)`

@@ -1,11 +1,13 @@
 //! What follows from who belongs to a project's teams (`TeamMemberService`): the public notes
 //! waiting for a step that names a team ask its members as they are now; what somebody may do is
 //! built again, or else dropped, before anything else is done about them; nobody but the identity
-//! provider changes teams it manages, for as long as it can; and there are as many people as the
-//! project's plan has room for.
+//! provider changes teams it manages, for as long as it can; there are as many people as the
+//! project's plan has room for; and whoever leaves a team hears which on-call policies no longer
+//! page them.
 
 use super::leaving_a_project_pg::Covering;
 use async_trait::async_trait;
+use ou_auth::joined_and_left::MEMBERS_LEFT_JOB;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::saml::SsoTeamMembershipOutcome;
 use ou_auth::store::IdentityStore;
@@ -554,4 +556,91 @@ async fn people(pool: &PgPool, project: Uuid) -> TestResult<i64> {
     .bind(project)
     .fetch_one(pool)
     .await?)
+}
+
+/// Has an escalation rule of an on-call policy page `team`: the policy and the rule.
+async fn page_team(pool: &PgPool, (project, team): (Uuid, Uuid)) -> TestResult<(Uuid, Uuid)> {
+    let (policy, rule) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"WITH "policy" AS (
+               INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($2, 1, $1, 'Checkout', 'checkout')),
+             "rule" AS (
+               INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId",
+                   "onCallDutyPolicyId", "name", "order")
+               VALUES ($3, 1, $1, $2, 'First', 1))
+           INSERT INTO "OnCallDutyPolicyEscalationRuleTeam" ("version", "projectId",
+               "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "teamId")
+           VALUES (1, $1, $2, $3, $4)"#,
+    )
+    .bind(project)
+    .bind(policy)
+    .bind(rule)
+    .bind(team)
+    .execute(pool)
+    .await?;
+    Ok((policy, rule))
+}
+
+/// Whoever leaves a team that an on-call policy pages hears of it through a job, which is queued
+/// with the delete of their membership: where it cannot be queued, nobody leaves. Whoever was only
+/// invited was paged by nothing.
+#[tokio::test]
+async fn whoever_leaves_a_team_is_told_by_a_job_that_goes_with_the_delete() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool, CoreHookDeps::default(), Vec::new())?;
+    let ours = project_and_team(&pool).await?;
+    let paged = (ours.0, Uuid::new_v4());
+    add_team(&pool, ours.0, paged.1).await?;
+    let (policy, rule) = page_team(&pool, paged).await?;
+    let (ada, bo) = (user(&pool).await?, user(&pool).await?);
+    for team in [ours, paged] {
+        add(&service, team, ada, true).await?;
+    }
+    add(&service, paged, bo, false).await?;
+    let leave =
+        |team: Uuid| DeleteBy::new(object(json!({ "teamId": team })), InteractionProps::root());
+    let told = || {
+        sqlx::query_scalar(
+            r#"SELECT "payload" -> 'data' FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1"#,
+        )
+        .bind(MEMBERS_LEFT_JOB)
+        .fetch_all(&pool)
+    };
+
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION no_job() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'no job now'; END $$;
+           CREATE TRIGGER no_job BEFORE INSERT ON "ou_jobs" FOR EACH ROW
+           WHEN (NEW."payload" ->> 'jobName' = 'OnCallDutyPolicy:TellWhoLeft')
+           EXECUTE FUNCTION no_job()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let refused = service.delete_by(memberships()?, leave(paged.1)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(people(&pool, ours.0).await?, 2);
+
+    sqlx::raw_sql(r#"DROP TRIGGER no_job ON "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    let left = service.delete_by(memberships()?, leave(paged.1)).await?;
+    assert_eq!(left, 2);
+    let expected = json!({
+        "projectId": ours.0,
+        "leavers": [{ "userId": ada, "teamIds": [paged.1] }],
+        "rules": [{
+            "teamId": paged.1, "teamName": "Responders", "policyId": policy,
+            "policyName": "Checkout", "ruleId": rule, "ruleName": "First", "ruleOrder": 1,
+        }],
+    });
+    let queued: Vec<Value> = told().await?;
+    assert_eq!(queued, [expected]);
+
+    // No policy pages the other team.
+    service.delete_by(memberships()?, leave(ours.1)).await?;
+    assert_eq!(people(&pool, ours.0).await?, 0);
+    let queued: Vec<Value> = told().await?;
+    assert_eq!(queued.len(), 1);
+    Ok(())
 }
