@@ -281,6 +281,11 @@ impl ModelHooks for EpisodeTimelineHooks {
             )
             .await
         };
+        if self.episode == EpisodeRecord::Alert && !is_count_awaited {
+            let episode = &change.record;
+            feeds::tell_end_of_flapping(ctx, &self.feeds, on_create, episode, &created, &steps)
+                .await;
+        }
         let by = TakenAlongBy {
             record: change.record,
             posted_as,

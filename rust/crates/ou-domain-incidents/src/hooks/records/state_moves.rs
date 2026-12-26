@@ -146,8 +146,8 @@ fn end_of(
     Ok((table(spec.timeline_table)?, end))
 }
 
-/// The state of `line` on its record, written for `by`, who changed it, and on an episode since
-/// when it is resolved.
+/// The state of `line` on its record, written for `by`, who changed it, and what an episode is
+/// once it is resolved, or open again.
 async fn state_of(
     ctx: HookContext<'_>,
     spec: TimelineDeleteSpec,
@@ -159,16 +159,43 @@ async fn state_of(
     let states = spec.state_table.filter(|_| spec.updates_resolved_at);
     if let Some((states, project_id)) = states.zip(project_of(line, by.tenant_id.as_deref())) {
         let states = project_states_for_table(ctx, states, &project_id).await?;
-        let resolved_at = if is_resolved_among(&states, &state_id) {
-            line.get("startsAt").filter(|at| !at.is_null()).cloned()
+        if is_resolved_among(&states, &state_id) {
+            state.extend(what_resolving_writes(ctx, spec, line).await?);
         } else {
-            Some(Value::Null)
-        };
-        let resolved_at = resolved_at.unwrap_or_else(|| json!(now_text()));
-        state.insert("resolvedAt".to_string(), resolved_at);
+            state.insert("resolvedAt".to_string(), Value::Null);
+        }
     }
     let state = one_row(&id_of(line, spec.record_column), state, by.on_behalf_of());
     Ok((table(spec.parent_table)?, state))
+}
+
+/// What `line` writes on the episode it resolves, beside its state: since when it is resolved,
+/// which stays as it is while the episode moves on from one resolved state to another, and that an
+/// alert episode has stopped to flap.
+async fn what_resolving_writes(
+    ctx: HookContext<'_>,
+    spec: TimelineDeleteSpec,
+    line: &PgRow,
+) -> Result<PgRow, DbError> {
+    let read: &[&str] = if spec.parent_table == "AlertEpisode" {
+        &["resolvedAt", "isFlapping"]
+    } else {
+        &["resolvedAt"]
+    };
+    let episode = object([("_id", json!(id_of(line, spec.record_column)))]);
+    let episode = find_rows(ctx, spec.parent_table, episode, columns(read), None, 1).await?;
+    let has = |column: &str| episode.first().is_some_and(|row| is_set(row, column));
+    let since = line.get("startsAt").filter(|at| !at.is_null()).cloned();
+    let since = since.unwrap_or_else(|| json!(now_text()));
+    let mut written = PgRow::new();
+    if has("isFlapping") {
+        written.insert("isFlapping".to_string(), json!(false));
+        written.insert("flappingResolvedAt".to_string(), since.clone());
+    }
+    if !has("resolvedAt") {
+        written.insert("resolvedAt".to_string(), since);
+    }
+    Ok(written)
 }
 
 fn one_row(id: &str, data: PgRow, props: InteractionProps) -> UpdateBy {

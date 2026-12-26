@@ -265,6 +265,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
                 record_id,
                 rule,
                 now,
+                is_reopened: false,
             },
             candidate,
         )
@@ -313,6 +314,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
                 record_id,
                 rule,
                 now,
+                is_reopened: true,
             },
             candidate,
         )
@@ -521,8 +523,8 @@ async fn finish_grouping(
         .take_more(episode_membership_lock(meta.ep_table, ep_id))
         .await;
     let is_flapping = match meta.kind {
-        EpisodeKind::Incident => "FALSE",
-        EpisodeKind::Alert => r#"COALESCE("isFlapping", FALSE)"#,
+        EpisodeKind::Incident => "FALSE".to_string(),
+        EpisodeKind::Alert => flaps_since("$2"),
     };
     let (state_id, member_count, is_opened_with_it, was_resolved_before, is_flapping): (
         Option<Uuid>,
@@ -601,6 +603,8 @@ struct CandidateMemberAttach<'a> {
     record_id: Uuid,
     rule: &'a PgGroupingRule,
     now: DateTime<Utc>,
+    /// The episode is resolved, and the record opens it again.
+    is_reopened: bool,
 }
 
 async fn attach_candidate_and_eval_flapping_in_tx(
@@ -630,7 +634,8 @@ async fn attach_candidate_and_eval_flapping_in_tx(
     // An alert episode that flaps, or starts to with this alert, is reopened without telling
     // its owners again (`shouldDampenReopenNotification`).
     let flapping = if input.kind == EpisodeKind::Alert && input.rule.enable_flapping_detection {
-        evaluate_pg_alert_flapping_in_tx(tx, ep_id, input.rule, input.now).await?
+        evaluate_pg_alert_flapping_in_tx(tx, ep_id, input.rule, input.now, input.is_reopened)
+            .await?
     } else {
         EpisodeFlapping::default()
     };
