@@ -411,6 +411,14 @@ fn access_log_format_topology_retention_table_columns_ladder_and_call_template_r
         json!("$".repeat(MAX_ACCESS_LOG_FORMAT_LENGTH + 1)),
     );
     assert!(apply_security_access_log_format_rules(&mut lf).is_err());
+    // As long as the parser reads one (#18799), its characters counted as JavaScript does.
+    let named = "$remote_addr ";
+    let longest = format!(
+        "{named}{}",
+        "\u{00e9}".repeat(MAX_ACCESS_LOG_FORMAT_LENGTH - named.len())
+    );
+    lf.insert("securityAccessLogFormat".to_string(), json!(longest));
+    assert!(apply_security_access_log_format_rules(&mut lf).is_ok());
     lf.insert(
         "securityAccessLogFormat".to_string(),
         json!("option httplog %ci %ST"),

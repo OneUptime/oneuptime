@@ -11,6 +11,7 @@
 
 use crate::caller::RequestHeaders;
 use crate::caller_guard::{first_refusal, Check, Envelope};
+use crate::security_data_hooks::security_watchlist::SECURITY_WATCHLISTS_PER_PROJECT_MAX;
 use crate::sigma_clickhouse::compile;
 use crate::state::PlatformDomainState;
 use crate::PlatformError;
@@ -49,9 +50,6 @@ const DRAFT_MAX_OUTPUT_TOKENS: u32 = 2000;
 /// Maximum attempts: once, and once more to fix a validation error
 /// (`DETECTION_RULE_DRAFT_MAX_ATTEMPTS`).
 pub const DETECTION_RULE_DRAFT_MAX_ATTEMPTS: usize = 2;
-
-/// Maximum watchlists read for a project (`SECURITY_WATCHLISTS_PER_PROJECT_MAX`).
-const SECURITY_WATCHLISTS_PER_PROJECT_MAX: i64 = 100;
 
 /// Maximum characters of a watchlist description sent in the prompt
 /// (`DRAFT_WATCHLIST_DESCRIPTION_MAX_LENGTH`).
@@ -377,7 +375,7 @@ async fn read_draft_watchlists(
            LIMIT $2"#,
     )
     .bind(project_id)
-    .bind(SECURITY_WATCHLISTS_PER_PROJECT_MAX)
+    .bind(i64::from(SECURITY_WATCHLISTS_PER_PROJECT_MAX))
     .fetch_all(pool)
     .await;
 

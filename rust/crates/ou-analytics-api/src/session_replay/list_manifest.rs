@@ -7,6 +7,7 @@ use super::access::{
 use super::body::{read_limit, read_object_id, read_optional_object_id, read_session_id};
 use super::view_log::record_view;
 use super::*;
+use ou_model_hooks::js;
 
 /// `POST /telemetry/rum/session-replay/list`: one application's sessions, for a reader who may
 /// list them.
@@ -191,7 +192,7 @@ fn parse_list_search_query(
         return Ok(None);
     };
     let trimmed = raw_search.trim();
-    if trimmed.len() > SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH {
+    if js::length(trimmed) > SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH {
         return Err(AnalyticsApiError::BadData(format!(
             "search must be at most {SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH} characters."
         )));
@@ -1242,4 +1243,27 @@ fn build_manifest_header_json(
         );
     }
     Value::Object(hm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #18799: the search box of the page takes 200 characters of any script, counted as
+    /// JavaScript counts them.
+    #[test]
+    fn a_search_is_as_long_as_its_box_lets_it_be() {
+        let now = Utc::now();
+        let search = |text: &str| {
+            let filters = Map::from_iter([("search".to_string(), json!(text))]);
+            parse_list_search_query(&filters, now - ChronoDuration::days(1), now)
+        };
+        for character in ["a", "\u{0436}", "\u{3042}"] {
+            let longest = character.repeat(200);
+            assert_eq!(search(&longest).ok().flatten(), Some(longest));
+            assert!(search(&character.repeat(201)).is_err());
+        }
+        assert!(search(&"\u{1f600}".repeat(100)).is_ok());
+        assert!(search(&"\u{1f600}".repeat(101)).is_err());
+    }
 }
