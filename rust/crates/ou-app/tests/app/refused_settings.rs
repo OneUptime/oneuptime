@@ -15,14 +15,15 @@ use ou_app::database::{register_model_hooks, workflow_hook_deps};
 use ou_config::EnvSource;
 use ou_db_pg::metadata::{find_column, find_relation, find_table};
 use ou_db_pg::{
-    DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    BillingPlanGateRegistry, DbError, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::ModelHookDeps;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::support::TestResult;
 
@@ -456,5 +457,61 @@ async fn no_budget_inside_a_project_is_more_than_the_projects() -> TestResult {
     let answer = world.create("TelemetryIngestionKey", of_a_key).await?;
     let refusal = "This key's daily logs budget (2,000 GB) is more than the project's (1,000 GB).";
     assert!(answer.starts_with(refusal), "{answer}");
+    Ok(())
+}
+
+/// A project is billed for the days its retention overrides set. Whatever plan it is on, it can
+/// take away each one it still has; setting another, also a shorter one, needs the plan (#17989).
+#[tokio::test]
+async fn a_project_below_the_plan_can_take_its_retention_overrides_away() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let plans = BillingPlanGateRegistry::default();
+    let root = InteractionProps::root_no_hooks();
+    let mut owner = world.owner();
+    owner.current_plan = Some(PlanType::Growth);
+    let for_errors = |days: u32| json!({ "logs": { "bySeverity": { "Error": days } } });
+    let overrides = [
+        ("retainTelemetryDataForDays", json!(90), json!(30)),
+        ("telemetryRetentionConfig", for_errors(90), for_errors(30)),
+    ];
+    let mut found = 0;
+    let mut wrong = Vec::new();
+    for record in world.ids.keys() {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        let id: Uuid = world.id(record).parse()?;
+        for (field, set, fewer) in &overrides {
+            if plans.get_column(record, field).is_none() {
+                continue;
+            }
+            found += 1;
+            let select = object(json!({ (*field): true }));
+            world.give(record, object(json!({ (*field): set }))).await?;
+            for (written, answered, left) in [
+                (
+                    fewer,
+                    "PaymentRequired(\"This feature needs the Scale plan",
+                    set,
+                ),
+                (&Value::Null, "saved", &Value::Null),
+            ] {
+                let query = object(json!({ "_id": world.id(record) }));
+                let data = object(json!({ (*field): written }));
+                let update = UpdateBy::new(query, data, owner.clone());
+                let said = answer(world.svc.update_by(table, update).await);
+                let stored = world
+                    .svc
+                    .find_one_by_id(table, id, Some(&select), &root)
+                    .await?;
+                let stored = stored.and_then(|row| row.get(*field).cloned());
+                if !said.starts_with(answered) || stored.as_ref() != Some(left) {
+                    wrong.push(format!(
+                        "{record} {field} = {written}: {said}; has {stored:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(found >= 35, "only {found} overrides");
     Ok(())
 }
