@@ -54,6 +54,7 @@ mod executor;
 mod in_memory;
 mod list_entries;
 mod media_and_files;
+mod owed_entries;
 mod read;
 mod round_writes;
 mod slug_and_errors;
@@ -68,7 +69,7 @@ pub use aggregate::{AggregateBy, NamedSql};
 pub use emitters::{
     can_emit_workflow_for_record, AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters,
     NoopPgHooks, PgHooks, PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, SignInSettingsClearedAudit, WorkflowTriggerEmitter,
+    RealtimeWriteDecision, SignInSettingsClearedAudit, ToldChange, WorkflowTriggerEmitter,
     WorkflowTriggerEvent,
 };
 #[cfg(any(test, feature = "testkit"))]

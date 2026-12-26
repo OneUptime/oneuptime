@@ -2,7 +2,7 @@
 //! one statement, a schedule's layers saved in one transaction, a page's own change of a record
 //! (Node's `AuditLogService.recordCreate`, `recordUpdate` and `recordDelete`, which such a write
 //! calls itself). The rows are read before the write, and told once it is saved, by whoever made
-//! it. Like every entry, one that cannot be written never fails what it records.
+//! it. An entry told here that cannot be written never fails what it records.
 
 use super::audit_changes::{AuditedChange, ChangedRow};
 use super::events_and_diff::{is_column_value_changed, UpdateDiffSnapshot};
@@ -177,7 +177,7 @@ impl PgService {
         props: &InteractionProps,
     ) {
         let project = Self::project_told(project_id, props);
-        self.emit_audit_of_create(table, (record_id, project), props, None)
+        self.emit_audit_of_create(table, (record_id, project), props, None, None)
             .await;
     }
 
@@ -210,8 +210,8 @@ impl PgService {
             table,
             (&change.record_id.to_string(), project),
             props,
-            told,
-            included.collect(),
+            (told, included.collect()),
+            None,
         )
         .await;
     }
@@ -269,8 +269,9 @@ impl PgService {
         rows: HashMap<Uuid, PgRow>,
         props: &InteractionProps,
     ) {
-        self.record_each_delete(table, ids, props, &HashMap::new(), rows)
-            .await;
+        let deleted = Self::told_deletes(table, ids, props, &HashMap::new(), rows);
+        let deleted = deleted.into_iter().map(|change| (change, None)).collect();
+        self.record_each_delete(table, deleted).await;
     }
 
     /// Writes `data` into the row `id` of `table` round its hooks

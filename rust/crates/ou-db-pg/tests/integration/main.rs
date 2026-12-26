@@ -5,6 +5,7 @@ mod ai_tool_services;
 mod archived_picks;
 mod audit_changes_live;
 mod audit_coverage_pg;
+mod audit_entries_with_changes;
 mod base_hooks;
 mod bridge_migrations_pg;
 mod bridge_migrations_pg_edge;

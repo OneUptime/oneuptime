@@ -229,9 +229,9 @@ pub use service::{
     M2mWrite, ModelEventEmitters, MoveInListResult, MovedRow, NamedSql, NoopPgHooks, OneRowOfWrite,
     PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
     PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
-    WORKFLOWS_OF_CHANGE_JOB,
+    RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, ToldChange,
+    UpdateExecRequest, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    SLUG_SUFFIX_LENGTH, WORKFLOWS_OF_CHANGE_JOB,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use service::{
