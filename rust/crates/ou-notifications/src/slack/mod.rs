@@ -8,7 +8,7 @@ pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
     is_slack_inline_image_supported, neutralize_chat_control_sequences, split_slack_section_text,
-    ChatInlineImages, ChatMarkdownPiece, CodeFence, InlineImageDataUri,
+    with_addresses_in_place, ChatInlineImages, ChatMarkdownPiece, CodeFence, InlineImageDataUri,
     SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
     SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
     SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, SLACK_SECTION_TEXT_MAX_LENGTH,
@@ -474,7 +474,7 @@ fn without_underline_tags(line: &str) -> Cow<'_, str> {
 /// (`SlackUtil.convertMarkdownToSlackRichText`): an image with a `data:` address is its alt text,
 /// as a webhook uploads none, and what no message holds is cut off, which the text then says.
 pub fn markdown_to_webhook_text(markdown: &str) -> String {
-    let markdown = ChatInlineImages::to_text(markdown);
+    let markdown = ChatInlineImages::to_text(&with_addresses_in_place(markdown));
     let cut = cut_to_length(&markdown, SLACK_MARKDOWN_MAX_LENGTH);
     let is_cut_short = cut.len() < markdown.len();
     let text = markdown_to_slack_mrkdwn(&convert_markdown_tables_for_slack(cut));
@@ -956,7 +956,7 @@ fn slack_blocks(
                 }));
             }
             SlackBlockInput::Markdown(raw_md) => {
-                for piece in ChatInlineImages::split(raw_md).pieces {
+                for piece in ChatInlineImages::split(&with_addresses_in_place(raw_md)).pieces {
                     match piece {
                         ChatMarkdownPiece::Markdown(md_chunk) => {
                             pending.push(PendingBlock::Markdown(md_chunk, Some(index)));

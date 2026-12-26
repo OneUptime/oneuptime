@@ -9,6 +9,7 @@ pub mod escape;
 pub mod feed_lead;
 pub mod fit;
 pub mod guards;
+mod named_links;
 pub mod plain;
 pub mod series_labels;
 mod unicode;
@@ -75,5 +76,6 @@ pub use guards::{
     SLACK_SLOW_MARKDOWN_LIMITS, SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH,
     SLOW_MARKDOWN_MIN_LENGTH, VIDEO_FILE_EXTENSIONS, VIEWER_SLOW_MARKDOWN_LIMITS,
 };
+pub use named_links::with_addresses_in_place;
 pub use plain::{convert_to_plain_text, first_paragraphs, links_as_labels};
 pub use visitors::{description_for_visitors, FIRST_COMMANDS_HEADING, OPENSTACK_REACH_HEADING};
