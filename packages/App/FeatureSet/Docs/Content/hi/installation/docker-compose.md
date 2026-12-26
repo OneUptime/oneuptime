@@ -164,7 +164,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-यह जाँचता है कि PostgreSQL, Valkey और ClickHouse जवाब देते हैं और ऐप तैयार है, OneUptime से पूछता है कि उसे अपने बारे में क्या दिखता है, जैसे `npm run doctor` पूछता है, और जो गलत है उसे सूचीबद्ध करता है, सबसे गंभीर पहले, हर एक उसके समाधान के साथ, फिर वह जो जानने लायक है पर कोई ख़राबी नहीं, • से चिह्नित, जैसे कौन-से प्रोडक्ट बंद हैं। जब ✗ से चिह्नित किसी चीज़ को ठीक करना हो तो यह `1` के साथ बाहर निकलता है, और `--json` और `--quiet` वैसे ही लेता है जैसे `npm run doctor` लेता है। यह कंटेनर को ख़ुद नहीं देखता, और उनके लिए `docker compose -f compose.quickstart.yml ps` चलाने को कहता है, जब तक आप उस रन के लिए उसे Docker सॉकेट, केवल पढ़ने के लिए, न दें:
+यह जाँचता है कि PostgreSQL और ClickHouse जवाब देते हैं (और Valkey भी, जब `.env` में उसका पता हो) और ऐप तैयार है, OneUptime से पूछता है कि उसे अपने बारे में क्या दिखता है, जैसे `npm run doctor` पूछता है, और जो गलत है उसे सूचीबद्ध करता है, सबसे गंभीर पहले, हर एक उसके समाधान के साथ, फिर वह जो जानने लायक है पर कोई ख़राबी नहीं, • से चिह्नित, जैसे कौन-से प्रोडक्ट बंद हैं। जब ✗ से चिह्नित किसी चीज़ को ठीक करना हो तो यह `1` के साथ बाहर निकलता है, और `--json` और `--quiet` वैसे ही लेता है जैसे `npm run doctor` लेता है। यह कंटेनर को ख़ुद नहीं देखता, और उनके लिए `docker compose -f compose.quickstart.yml ps` चलाने को कहता है, जब तक आप उस रन के लिए उसे Docker सॉकेट, केवल पढ़ने के लिए, न दें:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
