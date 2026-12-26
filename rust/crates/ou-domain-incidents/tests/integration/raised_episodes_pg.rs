@@ -370,6 +370,66 @@ async fn records_added_at_the_same_moment_are_all_counted_pg() -> TestResult {
     Ok(())
 }
 
+/// A person adds a record to an episode just as a rule adds another: both are counted, and the
+/// title says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_counts_the_record_that_a_person_adds_at_the_same_moment_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    for (kind, count) in [
+        (Kind::Incident, "incidentCount"),
+        (Kind::Alert, "alertCount"),
+    ] {
+        let by_hand = w.open(kind, Severity::Low, &[]).await?;
+        let title = format!("{{{{{count}}}}} at once");
+        grouping_rule(&w, kind, json!({ "episodeTitleTemplate": title })).await?;
+        let episode = one_more(&w, kind, Severity::Low).await?;
+        let (members, record_column) = kind.membership();
+        let (_, episode_column, _) = kind.episode().state_timeline();
+        let table = kind.episode().table();
+
+        // The person's record is in, and counted, and that is not done yet.
+        let mut adding = w.pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{members}"
+                   ("version", "projectId", "{episode_column}", "{record_column}")
+               VALUES (1, '{PROJECT}', '{episode}', '{by_hand}')"#
+        )))
+        .execute(&mut *adding)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}" SET "{count}" = 2 WHERE "_id" = '{episode}'"#
+        )))
+        .execute(&mut *adding)
+        .await?;
+        let by_rule = one_more(&w, kind, Severity::Low);
+        let done = async {
+            for _ in 0..800 {
+                if does_one_wait_for_the_episode(&w).await? {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                does_one_wait_for_the_episode(&w).await?,
+                "{kind:?}: the rule does not wait"
+            );
+            adding.commit().await?;
+            TestResult::Ok(())
+        };
+        let (joined, ()) = tokio::try_join!(by_rule, done)?;
+
+        assert_eq!(joined, episode, "{kind:?}");
+        let counted: (i32, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{count}", "title" FROM "{table}" WHERE "_id" = $1"#
+        )))
+        .bind(episode)
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(counted, (3, "3 at once".to_string()), "{kind:?}");
+    }
+    Ok(())
+}
+
 /// Adds the records to the episode, each by itself or all at once.
 pub(crate) async fn add(
     w: &OnCallWorld,
