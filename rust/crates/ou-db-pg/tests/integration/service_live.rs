@@ -1642,7 +1642,7 @@ async fn a_list_is_compared_with_a_column_of_any_type() -> TestResult {
         (
             "cpuCores",
             json!([4, "many"]),
-            "Invalid integer value for column 'cpuCores'.",
+            "cpuCores must be a whole number.",
         ),
         (
             "latestCpuPercent",

@@ -1,6 +1,7 @@
 //! Full 56-variant OneUptime wire protocol codec matching
 //! `packages/Common/Types/JSONFunctions.ts`.
 
+use crate::numbers::whole_number;
 use crate::object_type::ObjectType;
 use crate::sanitize::is_wire_key_kept;
 use serde_json::{json, Map, Value};
@@ -361,13 +362,13 @@ fn decode_tagged(obj_type: ObjectType, map: &Map<String, Value>) -> Result<WireV
                 reason: "missing 'value'".to_string(),
             })?;
             let n = match raw {
-                Value::Number(num) => num.as_i64(),
+                Value::Number(num) => whole_number(num),
                 Value::String(s) => s.parse::<i64>().ok(),
                 _ => None,
             }
             .ok_or_else(|| WireError::InvalidPayload {
                 object_type: obj_type.as_str(),
-                reason: "expected numeric 'value'".to_string(),
+                reason: "expected a whole number in 'value'".to_string(),
             })?;
             if obj_type == ObjectType::Port && !(0..=65535).contains(&n) {
                 return Err(WireError::InvalidPayload {
