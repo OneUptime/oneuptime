@@ -1,4 +1,5 @@
-//! What is reported of a kubectl that was ended before it had finished.
+//! What is reported of a kubectl: one that was ended before it had finished, and one that printed
+//! credentials.
 
 use super::*;
 
@@ -57,6 +58,27 @@ async fn a_kubectl_that_a_signal_ended_is_told_as_one_that_started() -> TestResu
     assert_eq!(
         result.error_message.as_deref(),
         Some("Killed (by a signal): kubectl did not come to its end.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_kubectl_printed_is_masked_before_it_is_reported() -> TestResult {
+    let result = run(
+        "echo 'GET /reset?token=a1b2&page=2'; echo 'error: unknown DB_PASSWORD=a1b2' >&2; exit 1",
+        60_000,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        JobReport {
+            success: false,
+            output: "[stdout]\nGET /reset?token=[redacted]&page=2\n\n[stderr]\nerror: unknown DB_PASSWORD=[redacted]\n".to_string(),
+            exit_code: Some(1),
+            error_message: Some(
+                "Exit code 1: error: unknown DB_PASSWORD=[redacted]".to_string()
+            ),
+        }
     );
     Ok(())
 }

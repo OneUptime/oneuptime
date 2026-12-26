@@ -10,15 +10,25 @@
 //! 3. Any `key: value` or `key=value` whose key looks credential-like, wherever it appears; a
 //!    masked block scalar drops its whole block.
 //! 4. A credential flag whose value is the next argv element, and a tool's short password flag
-//!    (`mysql -pX`, `redis-cli -a X`) where the command names that tool.
+//!    (`mysql -pX`, `redis-cli -a X`) where the command names that tool ([`crate::tool_flags`]).
 //! 5. The `kubectl.kubernetes.io/last-applied-configuration` annotation, wholesale.
-//! 6. Inline material regardless of structure: `scheme://user:password@`, Bearer and Basic
-//!    tokens, JWTs, PEM private keys, one-line JSON `"data":{…}` objects and env pairs, base64
-//!    runs that are padded or long.
+//! 6. Inline material regardless of structure: `scheme://user:password@` and a token in place of
+//!    the user ([`crate::url_credentials`]), Bearer and Basic tokens, JWTs, PEM private keys,
+//!    one-line JSON `"data":{…}` objects and env pairs, base64 runs that are padded or long.
+//!
+//! A pair is found in an address's query, in a connection string and inside another pair's value
+//! too ([`crate::inline_pairs`], #18592), and a list under a credential's name is masked item by
+//! item, on one line ([`crate::lists`]) and over several.
 //!
 //! Over-masking is accepted; under-masking is not.
 
+use crate::inline_pairs::mask_inline_pairs;
 use crate::js::{self, group, replace_all, Unreadable};
+use crate::lists::{
+    goes_on_below, is_credential_list_name, mask_quoted_names, name_of_opened_list,
+};
+use crate::tool_flags::{flag_of_element, mask_tool_password_flags, PasswordFlag};
+use crate::url_credentials::mask_url_credentials;
 use fancy_regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -56,8 +66,9 @@ static CREDENTIAL_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 /// Keys that match the pattern above but only ever refer to a credential, compared lowercase
 /// with leading dashes stripped.
-const REFERENCE_ONLY_KEYS: [&str; 21] = [
+const REFERENCE_ONLY_KEYS: [&str; 28] = [
     "secretname",
+    "sharedaccesskeyname",
     "secretnamespace",
     "secretproviderclass",
     "secretkeyref",
@@ -78,6 +89,13 @@ const REFERENCE_ONLY_KEYS: [&str; 21] = [
     "tls-cipher-suites",
     "cert-manager.io/cluster-issuer",
     "cert-manager.io/issuer",
+    // Lists that clouds and kubeadm print.
+    "oauthscopes",
+    "authorizationscopes",
+    "authorizedipranges",
+    "explicitauthflows",
+    "certsans",
+    "sslcertificates",
 ];
 
 /// Values that carry no material and read better untouched.
@@ -194,9 +212,10 @@ static JSON_CREDENTIAL_PAIRS: LazyLock<[JsonCredentialPairRule; 2]> = LazyLock::
 static FLAG_TOKEN: LazyLock<Option<Regex>> =
     LazyLock::new(|| js::regex(r"^-{1,2}[A-Za-z][A-Za-z0-9_.-]*$", ""));
 
-const INLINE_FLAG_VALUE_SOURCE: &str =
-    r#"("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'[\-,;&|`\])}][^\s"',;&|`\])}]*)"#;
-const INLINE_FLAG_BOUNDARY_SOURCE: &str = r#"(^|[\s"'[(,;&|`])"#;
+/// The value of a flag inside a line: in quotes, in escaped ones (a command line inside a JSON
+/// string), or a bare word, which may be a list (`a,b`).
+pub(crate) const INLINE_FLAG_VALUE_SOURCE: &str = r#"(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'[\-,;&|`\])}][^\s"',;&|`\])}]*(?:,[^\s"'\-,;&|`\])}][^\s"',;&|`\])}]*)*)"#;
+pub(crate) const INLINE_FLAG_BOUNDARY_SOURCE: &str = r#"(^|[\s"'[(,;&|`=])"#;
 
 /// `--requirepass value` / `-password value` in one line.
 static INLINE_SPLIT_FLAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -222,94 +241,6 @@ static QUOTED_FLAG_PAIRS: LazyLock<[Option<Regex>; 3]> = LazyLock::new(|| {
         build_quoted_flag_pair_regex("'", "[^']*"),
     ]
 });
-
-/// Tools whose single-letter flag carries a password, judged only where the command names one.
-const SHORT_PASSWORD_FLAG_BY_TOOL: [(&str, &str); 25] = [
-    ("mysql", "p"),
-    ("mysqladmin", "p"),
-    ("mysqldump", "p"),
-    ("mysqlcheck", "p"),
-    ("mysqlimport", "p"),
-    ("mysqlshow", "p"),
-    ("mysqlpump", "p"),
-    ("mysqlsh", "p"),
-    ("mariadb", "p"),
-    ("mariadb-admin", "p"),
-    ("mariadb-dump", "p"),
-    ("mariadb-check", "p"),
-    ("mariadb-import", "p"),
-    ("mongo", "p"),
-    ("mongosh", "p"),
-    ("mongodump", "p"),
-    ("mongorestore", "p"),
-    ("mongoexport", "p"),
-    ("mongoimport", "p"),
-    ("mongostat", "p"),
-    ("mongotop", "p"),
-    ("sshpass", "p"),
-    ("redis-cli", "a"),
-    ("keydb-cli", "a"),
-    ("valkey-cli", "a"),
-];
-
-fn short_password_flag(tool: &str) -> Option<&'static str> {
-    SHORT_PASSWORD_FLAG_BY_TOOL
-        .iter()
-        .find(|(name, _)| *name == tool)
-        .map(|(_, letter)| *letter)
-}
-
-/// One of those tools named inside a line, a path in front of it allowed.
-static TOOL_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    let names: Vec<&str> = SHORT_PASSWORD_FLAG_BY_TOOL
-        .iter()
-        .map(|(name, _)| *name)
-        .collect();
-    js::regex(
-        &format!(
-            r#"(^|[\s/"'[(,;&|=`])({})(?=$|[\s"'\]),;&|`\\])"#,
-            names.join("|")
-        ),
-        "",
-    )
-});
-
-const SHORT_PASSWORD_ATTACHED_VALUE_SOURCE: &str = r#"([^\s"'[\-,;&|`\])}][^\s"',;&|`\])}]*)"#;
-const SHORT_PASSWORD_SEPARATOR_SOURCE: &str = r#"([ \t]+|"\s*,\s*"|\\"\s*,\s*\\"|'\s*,\s*')"#;
-
-struct ShortPasswordFlagRegexes {
-    attached: Option<Regex>,
-    separated: Option<Regex>,
-}
-
-fn build_short_password_flag_regexes(letter: &str) -> ShortPasswordFlagRegexes {
-    ShortPasswordFlagRegexes {
-        attached: js::regex(
-            &format!(
-                "{INLINE_FLAG_BOUNDARY_SOURCE}(-{letter}){SHORT_PASSWORD_ATTACHED_VALUE_SOURCE}"
-            ),
-            "",
-        ),
-        separated: js::regex(
-            &format!(
-                "{INLINE_FLAG_BOUNDARY_SOURCE}(-{letter}){SHORT_PASSWORD_SEPARATOR_SOURCE}{INLINE_FLAG_VALUE_SOURCE}"
-            ),
-            "",
-        ),
-    }
-}
-
-static SHORT_PASSWORD_FLAGS: LazyLock<HashMap<&'static str, ShortPasswordFlagRegexes>> =
-    LazyLock::new(|| {
-        let letters: HashSet<&'static str> = SHORT_PASSWORD_FLAG_BY_TOOL
-            .iter()
-            .map(|(_, letter)| *letter)
-            .collect();
-        letters
-            .into_iter()
-            .map(|letter| (letter, build_short_password_flag_regexes(letter)))
-            .collect()
-    });
 
 const DESCRIBE_DATA_ENTRY_RULE: &str = "----";
 const DESCRIBE_BINARY_DATA_HEADING: &str = "BinaryData";
@@ -352,13 +283,24 @@ struct RedactedLines {
 struct LineMasks {
     env_value_lines: HashSet<usize>,
     argv_value_lines: HashMap<usize, String>,
+    /// An item's text, and the line after the item.
+    list_items: HashMap<usize, (String, usize)>,
 }
 
 struct ArgvList {
     indent: usize,
     is_list_item: bool,
-    short_password_flag: Option<&'static str>,
-    expects_value: bool,
+    /// The password flag of the tool that an element of the list names.
+    tool_flag: Option<&'static PasswordFlag>,
+    /// The flag whose value the next element is.
+    expects: Option<ExpectedBy>,
+}
+
+#[derive(Clone, Copy)]
+enum ExpectedBy {
+    /// A flag whose name is a credential's: `--db-password`.
+    CredentialName,
+    ToolFlag(&'static PasswordFlag),
 }
 
 /// A piece of text and how many values were masked in it.
@@ -501,13 +443,8 @@ fn is_argv_value(element: &str) -> bool {
     !element.starts_with('-') && !is_exempt_value(element)
 }
 
-fn short_password_flag_of_tool(element: &str) -> Option<&'static str> {
-    let name = element.rsplit('/').next().unwrap_or(element);
-    short_password_flag(name)
-}
-
-/// A scalar replaced by the marker, keeping its quotes, a JSON trailing comma and `kept_prefix`.
-pub(crate) fn mask_scalar(value: &str, kept_prefix: &str) -> String {
+/// A scalar replaced by `inner`, keeping its quotes and a JSON trailing comma.
+fn replace_scalar(value: &str, inner: &str) -> String {
     let trimmed_end = js::trim_end(value);
     let trailing_comma = if trimmed_end.ends_with(',') { "," } else { "" };
     let body = if trailing_comma.is_empty() {
@@ -516,24 +453,34 @@ pub(crate) fn mask_scalar(value: &str, kept_prefix: &str) -> String {
         js::trim_end(trimmed_end.get(..trimmed_end.len() - 1).unwrap_or_default())
     };
     if body.starts_with('"') {
-        return format!("\"{kept_prefix}{REDACTED_MARKER}\"{trailing_comma}");
+        return format!("\"{inner}\"{trailing_comma}");
     }
     if body.starts_with('\'') {
-        return format!("'{kept_prefix}{REDACTED_MARKER}'{trailing_comma}");
+        return format!("'{inner}'{trailing_comma}");
     }
-    format!("{kept_prefix}{REDACTED_MARKER}{trailing_comma}")
+    format!("{inner}{trailing_comma}")
 }
 
-/// A bare value found inside a line, replaced by the marker; a backslash that belongs to an
-/// escaped closing quote stays.
-fn mask_inline_value(value: &str) -> String {
-    if value.starts_with('"') || value.starts_with('\'') {
-        return mask_scalar(value, "");
+const ESCAPED_QUOTE: &str = r#"\""#;
+
+/// What a value found inside a line says, without its quotes, escaped ones too.
+pub(crate) fn inline_value_text(value: &str) -> &str {
+    value
+        .strip_prefix(ESCAPED_QUOTE)
+        .and_then(|inner| inner.strip_suffix(ESCAPED_QUOTE))
+        .unwrap_or_else(|| unquote(value))
+}
+
+/// A value found inside a line replaced by `inner`, its quotes kept, and so is a backslash that
+/// belongs to an escaped closing quote behind a bare one.
+pub(crate) fn replace_inline_value(value: &str, inner: &str) -> String {
+    if value.starts_with(ESCAPED_QUOTE) {
+        return format!("{ESCAPED_QUOTE}{inner}{ESCAPED_QUOTE}");
     }
-    format!(
-        "{REDACTED_MARKER}{}",
-        if value.ends_with('\\') { "\\" } else { "" }
-    )
+    if value.starts_with(['"', '\'']) {
+        return replace_scalar(value, inner);
+    }
+    format!("{inner}{}", if value.ends_with('\\') { "\\" } else { "" })
 }
 
 /// The part of a `key: value` line before its value.
@@ -564,7 +511,8 @@ fn mask_value_in_place(line: &ParsedLine<'_>) -> Masked {
         return Ok((format!("{}{REDACTED_MARKER}", " ".repeat(line.indent)), 1));
     };
     let (prefix, count) = redact_key_prefix(line)?;
-    Ok((format!("{prefix}{}", mask_scalar(value, "")), count + 1))
+    let masked = replace_scalar(value, REDACTED_MARKER);
+    Ok((format!("{prefix}{masked}"), count + 1))
 }
 
 fn skip_deeper_lines(parsed: &[ParsedLine<'_>], from: usize, indent: usize) -> usize {
@@ -591,23 +539,28 @@ fn is_lowercase_word(text: &str) -> bool {
 }
 
 /// The character at byte `index` and the byte index after it.
-fn char_at(text: &str, index: usize) -> Option<char> {
+pub(crate) fn char_at(text: &str, index: usize) -> Option<char> {
     text.get(index..).and_then(|rest| rest.chars().next())
 }
 
 /// The character before byte `index`.
-fn char_before(text: &str, index: usize) -> Option<char> {
+pub(crate) fn char_before(text: &str, index: usize) -> Option<char> {
     text.get(..index).and_then(|head| head.chars().next_back())
 }
 
 /// The end of the run of characters `accept` takes from byte `start`.
-fn run_end(text: &str, start: usize, accept: impl Fn(char) -> bool) -> usize {
+pub(crate) fn run_end(text: &str, start: usize, accept: impl Fn(char) -> bool) -> usize {
     let rest = text.get(start..).unwrap_or_default();
     start
         + rest
             .char_indices()
             .find(|(_, c)| !accept(*c))
             .map_or(rest.len(), |(at, _)| at)
+}
+
+/// A space or a tab.
+pub(crate) fn is_blank(c: char) -> bool {
+    c == ' ' || c == '\t'
 }
 
 fn is_bearer_token_char(c: char) -> bool {
@@ -646,7 +599,7 @@ fn is_readable_path(text: &str, start: usize, end: usize) -> bool {
 /// (`providers`), a capital and lowercase (`Microsoft`), or an acronym of at most five capitals
 /// (`AKS`) - then any capitalized words of three letters or more (`resourceGroups`,
 /// `AKSCluster`), then any digits (`rg01`).
-fn is_path_word(segment: &str) -> bool {
+pub(crate) fn is_path_word(segment: &str) -> bool {
     let letters = segment
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .as_bytes();
@@ -935,7 +888,7 @@ fn mask_inline_split_flags(text: &str) -> Masked {
     let result = replace_all(&INLINE_SPLIT_FLAG, text, |c| {
         let flag = group(c, 2);
         let value = group(c, 4);
-        if !is_credential_key(flag) || !is_argv_value(unquote(value)) {
+        if !is_credential_key(flag) || !is_argv_value(inline_value_text(value)) {
             return None;
         }
         count += 1;
@@ -943,84 +896,9 @@ fn mask_inline_split_flags(text: &str) -> Masked {
             "{}{flag}{}{}",
             group(c, 1),
             group(c, 3),
-            mask_inline_value(value)
+            replace_inline_value(value, REDACTED_MARKER)
         ))
     })?;
-    Ok((result, count))
-}
-
-/// A tool's short password flag within the stretch of a line that is its command.
-fn mask_short_password_flag(text: &str, letter: &str) -> Masked {
-    let Some(regexes) = SHORT_PASSWORD_FLAGS.get(letter) else {
-        return Ok((text.to_string(), 0));
-    };
-    let mut count = 0;
-    let result = replace_all(&regexes.separated, text, |c| {
-        let value = group(c, 4);
-        if !is_argv_value(unquote(value)) {
-            return None;
-        }
-        count += 1;
-        Some(format!(
-            "{}{}{}{}",
-            group(c, 1),
-            group(c, 2),
-            group(c, 3),
-            mask_inline_value(value)
-        ))
-    })?;
-    let result = replace_all(&regexes.attached, &result, |c| {
-        count += 1;
-        Some(format!(
-            "{}{}{}",
-            group(c, 1),
-            group(c, 2),
-            mask_inline_value(group(c, 3))
-        ))
-    })?;
-    Ok((result, count))
-}
-
-/// `mysql -pS3cret`, `mongosh -p S3cret`, `redis-cli -a S3cret`: judged only from the tool's
-/// name to the next tool or the end of its command.
-fn mask_tool_password_flags(text: &str) -> Masked {
-    let Some(tool_name) = TOOL_NAME.as_ref() else {
-        return Err(Unreadable);
-    };
-    let mut tools: Vec<(usize, usize, &'static str)> = Vec::new();
-    for captures in tool_name.captures_iter(text) {
-        let captures = captures.map_err(|_| Unreadable)?;
-        let Some(name) = captures.get(2) else {
-            continue;
-        };
-        tools.push((
-            name.start(),
-            name.end(),
-            short_password_flag(name.as_str()).unwrap_or_default(),
-        ));
-    }
-    if tools.is_empty() {
-        return Ok((text.to_string(), 0));
-    }
-    let mut result = String::with_capacity(text.len());
-    let mut count = 0;
-    let mut cursor = 0;
-    for (tool_index, (_, end, letter)) in tools.iter().enumerate() {
-        let stretch_end = tools
-            .get(tool_index + 1)
-            .map_or(text.len(), |(start, _, _)| *start);
-        let stretch = text.get(*end..stretch_end).unwrap_or_default();
-        let command_end = stretch
-            .find([']', ';', '|', '&', ')', '`'])
-            .unwrap_or(stretch.len());
-        let command = stretch.get(..command_end).unwrap_or_default();
-        result.push_str(text.get(cursor..*end).unwrap_or_default());
-        let (masked, masked_count) = mask_short_password_flag(command, letter)?;
-        result.push_str(&masked);
-        count += masked_count;
-        cursor = end + command.len();
-    }
-    result.push_str(text.get(cursor..).unwrap_or_default());
     Ok((result, count))
 }
 
@@ -1077,205 +955,10 @@ fn mask_inline_json_data_objects(text: &str) -> Masked {
     Ok((result, count))
 }
 
-fn is_url_user_char(c: char) -> bool {
-    !(js::is_space(c) || matches!(c, '/' | ':' | '@' | '"' | '\''))
-}
-
-fn is_url_password_char(c: char) -> bool {
-    !(js::is_space(c) || matches!(c, '/' | '@' | '"' | '\''))
-}
-
-/// Whether the text before byte `at` ends with `\b[a-z][a-z0-9+.-]*` (case-insensitive): a URL
-/// scheme.
-fn ends_with_scheme(text: &str, at: usize) -> bool {
-    let head = text.get(..at).unwrap_or_default();
-    let mut chars = head.char_indices().rev().peekable();
-    while let Some((position, c)) = chars.next() {
-        if !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')) {
-            return false;
-        }
-        if c.is_ascii_alphabetic() {
-            let before = head.get(..position).and_then(|h| h.chars().next_back());
-            if before.is_none_or(|b| !js::is_word(b)) {
-                return true;
-            }
-        }
-        if chars.peek().is_none() {
-            return false;
-        }
-    }
-    false
-}
-
-/// `scheme://user:password@host` (`URL_CREDENTIAL_REGEX`): the password only.
-pub(crate) fn mask_url_credentials(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0;
-    let mut last = 0;
-    let mut search = 0;
-    while let Some(found) = text.get(search..).and_then(|rest| rest.find("://")) {
-        let start = search + found;
-        search = start + 1;
-        if !ends_with_scheme(text, start) {
-            continue;
-        }
-        let user_start = start + 3;
-        let user_end = run_end(text, user_start, is_url_user_char);
-        if char_at(text, user_end) != Some(':') {
-            continue;
-        }
-        let password_start = user_end + 1;
-        let password_end = run_end(text, password_start, is_url_password_char);
-        if password_end == password_start || char_at(text, password_end) != Some('@') {
-            continue;
-        }
-        out.push_str(text.get(last..start).unwrap_or_default());
-        out.push_str(&format!(
-            "://{}:{REDACTED_MARKER}@",
-            text.get(user_start..user_end).unwrap_or_default()
-        ));
-        count += 1;
-        last = password_end + 1;
-        search = last;
-    }
-    out.push_str(text.get(last..).unwrap_or_default());
-    (out, count)
-}
-
-fn is_inline_pair_boundary(c: char) -> bool {
-    js::is_space(c) || matches!(c, '[' | ',' | '{' | '(' | '"' | '\'')
-}
-
-fn is_inline_pair_key_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-')
-}
-
-fn is_bare_inline_value_char(c: char) -> bool {
-    !(js::is_space(c) || matches!(c, ',' | ';' | '&' | ']' | '}' | ')' | '"' | '\'' | '\\'))
-}
-
-fn is_js_line_terminator(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// The end of the value of an inline pair from byte `start`: a double-quoted string, a
-/// single-quoted one, or a bare run in which a backslash counts unless it starts `\n`, `\r` or
-/// `\t`.
-fn inline_value_end(text: &str, start: usize) -> Option<usize> {
-    match char_at(text, start)? {
-        '"' => {
-            let mut index = start + 1;
-            loop {
-                let c = char_at(text, index)?;
-                match c {
-                    '"' => return Some(index + 1),
-                    '\\' => {
-                        let next = char_at(text, index + 1)?;
-                        if is_js_line_terminator(next) {
-                            return None;
-                        }
-                        index += 1 + next.len_utf8();
-                    }
-                    _ => index += c.len_utf8(),
-                }
-            }
-        }
-        '\'' => {
-            let close = text.get(start + 1..)?.find('\'')?;
-            Some(start + 1 + close + 1)
-        }
-        _ => {
-            let mut index = start;
-            while let Some(c) = char_at(text, index) {
-                if is_bare_inline_value_char(c) {
-                    index += c.len_utf8();
-                } else if c == '\\'
-                    && !matches!(char_at(text, index + 1), Some('n') | Some('r') | Some('t'))
-                {
-                    index += 1;
-                } else {
-                    break;
-                }
-            }
-            (index > start).then_some(index)
-        }
-    }
-}
-
-/// One inline pair at byte `start` with the boundary ending at `key_start`: the key, the
-/// separator and the value's ends.
-fn inline_pair_at(text: &str, key_start: usize) -> Option<(usize, usize, usize)> {
-    let key_end = run_end(text, key_start, is_inline_pair_key_char);
-    if key_end == key_start {
-        return None;
-    }
-    let colon = run_end(text, key_end, |c| c == ' ' || c == '\t');
-    if !matches!(char_at(text, colon), Some(':') | Some('=')) {
-        return None;
-    }
-    let value_start = run_end(text, colon + 1, |c| c == ' ' || c == '\t');
-    let value_end = inline_value_end(text, value_start)?;
-    Some((key_end, value_start, value_end))
-}
-
-/// `key=value` / `key: value` / `key:value` anywhere in a line (`INLINE_PAIR_REGEX`), the key
-/// judged by `is_credential_key`; an escaped line break separates pairs like a real one.
-fn mask_inline_pairs(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0;
-    let mut last = 0;
-    let mut position = 0;
-    while position <= text.len() {
-        let mut boundaries: Vec<usize> = Vec::with_capacity(3);
-        if position == 0 {
-            boundaries.push(0);
-        }
-        if let Some(c) = char_at(text, position) {
-            if is_inline_pair_boundary(c) {
-                boundaries.push(c.len_utf8());
-            } else if c == '\\'
-                && matches!(
-                    char_at(text, position + 1),
-                    Some('n') | Some('r') | Some('t')
-                )
-            {
-                boundaries.push(2);
-            }
-        }
-        let found = boundaries.iter().find_map(|boundary| {
-            inline_pair_at(text, position + boundary).map(|ends| (*boundary, ends))
-        });
-        let Some((boundary, (key_end, value_start, value_end))) = found else {
-            match char_at(text, position) {
-                Some(c) => position += c.len_utf8(),
-                None => break,
-            }
-            continue;
-        };
-        let key_start = position + boundary;
-        let key = text.get(key_start..key_end).unwrap_or_default();
-        let separator = text.get(key_end..value_start).unwrap_or_default();
-        let value = text.get(value_start..value_end).unwrap_or_default();
-        let image_reference = key.contains('/') && separator == ":";
-        if !image_reference && is_credential_key(key) && !is_exempt_value(value) {
-            out.push_str(text.get(last..position).unwrap_or_default());
-            out.push_str(text.get(position..value_start).unwrap_or_default());
-            out.push_str(REDACTED_MARKER);
-            if value.ends_with('\\') {
-                out.push('\\');
-            }
-            count += 1;
-            last = value_end;
-        }
-        position = value_end;
-    }
-    out.push_str(text.get(last..).unwrap_or_default());
-    (out, count)
-}
-
 /// `(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{min,})` followed by padding (`={1,2}` when `padded`, none
 /// otherwise) and `(?![A-Za-z0-9+/=])`: base64 runs, masked unless they read as words, or as a
-/// path of words ([`is_readable_path`]), which Node masked too (#15701).
+/// path of words ([`is_readable_path`]), which Node masked too (#15701), or are the name of a
+/// pair whose value is masked (`Password=[redacted]`).
 fn mask_base64(text: &str, padded: bool) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0;
@@ -1306,7 +989,9 @@ fn mask_base64(text: &str, padded: bool) -> (String, usize) {
             (run.len() >= 32 && padding == 0, run_stop)
         };
         let readable = if padded {
-            !has_upper_and_lower(run) && !has_digit(run)
+            let rest = text.get(padding_end..).unwrap_or_default();
+            let is_name = padding == 1 && rest.starts_with(REDACTED_PREFIX);
+            is_name || (!has_upper_and_lower(run) && !has_digit(run))
         } else {
             !has_upper_and_lower(run) || !has_digit(run) || is_readable_path(text, index, run_stop)
         };
@@ -1350,6 +1035,9 @@ pub(crate) fn apply_inline_rules(text: &str) -> Masked {
         result = next;
         count += masked;
     }
+    let (next, masked) = mask_quoted_names(&result);
+    result = next;
+    count += masked;
     for regex in QUOTED_FLAG_PAIRS.iter() {
         let (next, masked) = mask_quoted_flag_pairs(&result, regex)?;
         result = next;
@@ -1410,7 +1098,8 @@ pub(crate) fn redact(output: &str) -> Result<(String, usize), Unreadable> {
         .collect::<Result<_, _>>()?;
     let masks = LineMasks {
         env_value_lines: find_credential_env_value_lines(&parsed),
-        argv_value_lines: find_argv_value_lines(&parsed),
+        argv_value_lines: find_argv_value_lines(&parsed)?,
+        list_items: find_credential_list_items(&parsed),
     };
     let mut out: Vec<String> = Vec::with_capacity(parsed.len());
     let mut count = 0;
@@ -1464,9 +1153,71 @@ fn find_credential_env_value_lines(parsed: &[ParsedLine<'_>]) -> HashSet<usize> 
     value_lines
 }
 
+/// The lines that begin an item of a list under a credential's name, written over several lines
+/// as YAML and JSON are. An item that is an object is judged by its own names.
+fn find_credential_list_items(parsed: &[ParsedLine<'_>]) -> HashMap<usize, (String, usize)> {
+    let mut masked = HashMap::new();
+    for (index, line) in parsed.iter().enumerate() {
+        let is_yaml = line.value == Some("");
+        let name = if is_yaml {
+            line.key.as_deref()
+        } else {
+            name_of_opened_list(line.raw)
+        };
+        if !name.is_some_and(is_credential_list_name) {
+            continue;
+        }
+        let mut next = index + 1;
+        while let Some(item) = parsed.get(next) {
+            if item.is_blank {
+                next += 1;
+                continue;
+            }
+            if let Some(comment) = js::trim(item.raw).strip_prefix('#').filter(|_| is_yaml) {
+                // An item that is switched off.
+                if comment
+                    .trim_start_matches(['#', ' ', '\t'])
+                    .starts_with("- ")
+                {
+                    let indent = item.raw.get(..item.indent).unwrap_or_default();
+                    masked.insert(next, (format!("{indent}# {REDACTED_MARKER}"), next + 1));
+                }
+                next += 1;
+                continue;
+            }
+            let is_in_list = if is_yaml {
+                item.is_list_item && item.indent >= line.content_indent
+            } else {
+                item.indent > line.indent
+            };
+            if !is_in_list {
+                break;
+            }
+            let content = js::trim(item.raw.get(item.content_indent..).unwrap_or_default());
+            if !is_yaml
+                && content
+                    .chars()
+                    .all(|c| matches!(c, '[' | ']' | '}' | ')' | ','))
+            {
+                // A list in the list begins or ends.
+                next += 1;
+                continue;
+            }
+            let after = skip_deeper_lines(parsed, next + 1, item.indent);
+            if item.key.is_none() && !content.starts_with('{') && !is_exempt_value(content) {
+                let prefix = item.raw.get(..item.content_indent).unwrap_or_default();
+                let marker = replace_scalar(content, REDACTED_MARKER);
+                masked.insert(next, (format!("{prefix}{marker}"), after));
+            }
+            next = after;
+        }
+    }
+    masked
+}
+
 /// Argv printed one element per line, and the elements that are the value of a credential flag
 /// before them, each with its masked text.
-fn find_argv_value_lines(parsed: &[ParsedLine<'_>]) -> HashMap<usize, String> {
+fn find_argv_value_lines(parsed: &[ParsedLine<'_>]) -> Result<HashMap<usize, String>, Unreadable> {
     let mut masked = HashMap::new();
     let mut list: Option<ArgvList> = None;
     for (index, line) in parsed.iter().enumerate() {
@@ -1486,18 +1237,25 @@ fn find_argv_value_lines(parsed: &[ParsedLine<'_>]) -> HashMap<usize, String> {
             _ => ArgvList {
                 indent: line.indent,
                 is_list_item: line.is_list_item,
-                short_password_flag: None,
-                expects_value: false,
+                tool_flag: None,
+                expects: None,
             },
         };
         let mut current = current;
         let indent_text = line.raw.get(..line.content_indent).unwrap_or_default();
         let content = line.raw.get(line.content_indent..).unwrap_or_default();
         let element = unquote(content);
-        if current.expects_value {
-            current.expects_value = false;
-            if is_argv_value(element) {
-                masked.insert(index, format!("{indent_text}{}", mask_scalar(content, "")));
+        if let Some(expected_by) = current.expects.take() {
+            let value = match expected_by {
+                ExpectedBy::CredentialName if is_argv_value(element) => {
+                    Some(REDACTED_MARKER.to_string())
+                }
+                ExpectedBy::ToolFlag(flag) if !element.starts_with('-') => flag.mask(element),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let value = replace_scalar(content, &value);
+                masked.insert(index, format!("{indent_text}{value}"));
                 list = Some(current);
                 continue;
             }
@@ -1506,32 +1264,31 @@ fn find_argv_value_lines(parsed: &[ParsedLine<'_>]) -> HashMap<usize, String> {
             list = None;
             continue;
         }
-        if let Some(letter) = current.short_password_flag {
-            let short_flag = format!("-{letter}");
-            if let Some(attached) = element.strip_prefix(short_flag.as_str()) {
+        if let Some(flag) = current.tool_flag {
+            if let Some((flag_text, attached)) = flag.split(element)? {
                 if attached.is_empty() {
-                    current.expects_value = true;
-                } else if is_argv_value(attached) {
-                    masked.insert(
-                        index,
-                        format!("{indent_text}{}", mask_scalar(content, &short_flag)),
-                    );
+                    current.expects = Some(ExpectedBy::ToolFlag(flag));
+                } else if !attached.starts_with('-') {
+                    if let Some(value) = flag.mask(attached) {
+                        let value = replace_scalar(content, &format!("{flag_text}{value}"));
+                        masked.insert(index, format!("{indent_text}{value}"));
+                    }
                 }
                 list = Some(current);
                 continue;
             }
         }
         if js::test(&FLAG_TOKEN, element) && is_credential_key(element) {
-            current.expects_value = true;
+            current.expects = Some(ExpectedBy::CredentialName);
             list = Some(current);
             continue;
         }
-        if let Some(flag) = short_password_flag_of_tool(element) {
-            current.short_password_flag = Some(flag);
+        if let Some(flag) = flag_of_element(element) {
+            current.tool_flag = Some(flag);
         }
         list = Some(current);
     }
-    masked
+    Ok(masked)
 }
 
 /// The `value:` sibling of a `name:` line inside the same list entry or object.
@@ -1755,28 +1512,23 @@ fn redact_data_block(
             break;
         }
         let entry = *entry_indent.get_or_insert(line.indent);
-        if line.indent > entry {
-            if mask_every_value || entry_masked {
-                index += 1;
-                continue;
-            }
-            let nested = redact_standalone_line(parsed, index, masks)?;
-            lines.extend(nested.lines);
-            count += nested.count;
-            index = nested.next;
+        let is_nested = line.indent > entry;
+        if is_nested && (mask_every_value || entry_masked) {
+            index += 1;
+            continue;
+        }
+        if is_nested || (line.key.is_none() && !mask_every_value) {
+            let step = redact_standalone_line(parsed, index, masks)?;
+            lines.extend(step.lines);
+            count += step.count;
+            entry_masked = false;
+            index = step.next;
             continue;
         }
         let Some(key) = line.key.as_deref() else {
-            if mask_every_value {
-                lines.push(format!("{}{REDACTED_MARKER}", " ".repeat(line.indent)));
-                count += 1;
-                entry_masked = true;
-            } else {
-                let (inline, inline_count) = apply_inline_rules(line.raw)?;
-                lines.push(inline);
-                count += inline_count;
-                entry_masked = false;
-            }
+            lines.push(format!("{}{REDACTED_MARKER}", " ".repeat(line.indent)));
+            count += 1;
+            entry_masked = true;
             index += 1;
             continue;
         };
@@ -1843,11 +1595,21 @@ fn redact_standalone_line(
             }
         }
     }
+    if let Some((item, next)) = masks.list_items.get(&index) {
+        return Ok(RedactedLines {
+            lines: vec![item.clone()],
+            next: *next,
+            count: 1,
+        });
+    }
     if let Some(argv_value) = masks.argv_value_lines.get(&index) {
         return Ok(single(argv_value.clone(), 1));
     }
     if let (Some(key), Some(value)) = (line.key.as_deref(), line.value) {
-        if key == LAST_APPLIED_CONFIGURATION_ANNOTATION || is_credential_key(key) {
+        let is_credential = key == LAST_APPLIED_CONFIGURATION_ANNOTATION
+            || is_credential_key(key)
+            || (value.starts_with('[') && is_credential_list_name(key));
+        if is_credential {
             if is_block_scalar(value) {
                 let (masked, masked_count) = mask_value_in_place(line)?;
                 return Ok(RedactedLines {
@@ -1858,7 +1620,16 @@ fn redact_standalone_line(
             }
             if !is_exempt_value(value) {
                 let (masked, masked_count) = mask_value_in_place(line)?;
-                return Ok(single(masked, masked_count));
+                let next = if goes_on_below(value) {
+                    skip_deeper_lines(parsed, index + 1, line.indent)
+                } else {
+                    index + 1
+                };
+                return Ok(RedactedLines {
+                    lines: vec![masked],
+                    next,
+                    count: masked_count,
+                });
             }
             let (prefix, prefix_count) = redact_key_prefix(line)?;
             return Ok(single(
@@ -1888,7 +1659,6 @@ mod tests {
             ("inline json data", &*INLINE_JSON_DATA_OBJECT),
             ("flag token", &*FLAG_TOKEN),
             ("inline split flag", &*INLINE_SPLIT_FLAG),
-            ("tool name", &*TOOL_NAME),
             ("private key", &*PRIVATE_KEY_BLOCK),
         ] {
             assert!(regex.is_some(), "{name}");
@@ -1901,9 +1671,6 @@ mod tests {
         }
         for regex in QUOTED_FLAG_PAIRS.iter() {
             assert!(regex.is_some());
-        }
-        for regexes in SHORT_PASSWORD_FLAGS.values() {
-            assert!(regexes.attached.is_some() && regexes.separated.is_some());
         }
     }
 
@@ -1974,6 +1741,63 @@ mod tests {
             "publicIPAddresses",
         ] {
             assert!(!is_path_word(not_word), "{not_word}");
+        }
+    }
+
+    #[test]
+    fn a_list_over_several_lines_loses_every_item() {
+        for (text, masked, count) in [
+            (
+                "passwords:\n- a1\n- \"b2\"\nuser: bob",
+                "passwords:\n- [redacted]\n- \"[redacted]\"\nuser: bob",
+                2,
+            ),
+            // An item over several lines, one that is switched off, and one that is a list.
+            (
+                "- apiKeys:\n  - |\n    a1\n    b2\n\n  # the old one\n  # - c3\n  - [d4, e5]\n  name: x",
+                "- apiKeys:\n  - [redacted]\n  # the old one\n  # [redacted]\n  - [redacted]\n  name: x",
+                3,
+            ),
+            (
+                "passwords: [a1,\n  b2]\nuser: bob",
+                "passwords: [redacted],\nuser: bob",
+                1,
+            ),
+            (
+                "{\n  \"tokens\": [\n    \"a1\",\n    [\n      \"b2\"\n    ]\n  ],\n  \"user\": \"bob\"\n}",
+                "{\n  \"tokens\": [\n    \"[redacted]\",\n    [\n      \"[redacted]\"\n    ]\n  ],\n  \"user\": \"bob\"\n}",
+                2,
+            ),
+            (
+                "api_keys = [\n  \"a1\",\n]\nport = 80",
+                "api_keys = [\n  \"[redacted]\",\n]\nport = 80",
+                1,
+            ),
+            (
+                "kind: ConfigMap\ndata:\n  passwords:\n  - a1\n  user: bob",
+                "kind: ConfigMap\ndata:\n  passwords:\n  - [redacted]\n  user: bob",
+                1,
+            ),
+        ] {
+            let redacted = redact_kubectl_output(text);
+            assert_eq!(redacted.text, masked);
+            assert_eq!(redacted.redaction_count, count, "{masked}");
+            assert_eq!(redact_kubectl_output(masked).text, masked);
+        }
+    }
+
+    /// An object in such a list stays readable, and so does a list whose name only sounds like it.
+    #[test]
+    fn a_list_that_holds_no_credential_stays_as_it_is() {
+        for text in [
+            "secrets:\n- name: default-token-x\nimagePullSecrets:\n- name: regcred",
+            "{\n  \"credentials\": [\n    {\n      \"name\": \"db\",\n      \"scopes\": [\n        \"read\"\n      ]\n    }\n  ]\n}",
+            "{\n  \"oauthScopes\": [\n    \"https://www.googleapis.com/auth/logging.write\"\n  ]\n}",
+            "passwords: []\nTokens: default-token-x\nresources: [secrets, pods]",
+        ] {
+            let redacted = redact_kubectl_output(text);
+            assert_eq!(redacted.text, text);
+            assert_eq!(redacted.redaction_count, 0, "{text}");
         }
     }
 
