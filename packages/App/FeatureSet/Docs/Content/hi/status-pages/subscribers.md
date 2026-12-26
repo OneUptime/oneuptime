@@ -131,7 +131,7 @@ Docker Compose पर, इन्हें `config.env` में सेट क�
 
 **मॉनिटर समूह अपने हर मॉनिटर का प्रतिनिधित्व करता है।** पृष्ठ पर कोई संसाधन या तो मॉनिटर होता है या मॉनिटर समूह, और जो सब्सक्राइबर किसी मॉनिटर समूह को चुनता है, उसे समूह के किसी भी मॉनिटर की घटनाओं, रखरखाव इवेंट (उनके नोट सहित) और घोषणाओं की सूचना ठीक वैसे ही मिलती है जैसे उसने वह मॉनिटर चुना हो, और स्थिति पृष्ठ भी उन्हें इसी तरह दिखाता है। जिसने केवल दूसरे संसाधन चुने हैं उसे नहीं बताया जाता, और जिसने कोई मॉनिटर और उसे रखने वाला समूह दोनों चुने हैं उसे दो नहीं, एक सूचना मिलती है।
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**जिसने किसी समूह के सभी संसाधन चुने, उसे वह भी मिलता है जो आप समूह में जोड़ते हैं।** सदस्यता फ़ॉर्म पेज के संसाधन समूह के अनुसार दिखाता है। जिस सदस्य के पास किसी समूह के सभी संसाधन हैं, उसे उसकी भी सूचना मिलती है जिसे आप बाद में उसमें जोड़ते या ले जाते हैं, और उसे कुछ अपडेट नहीं करना पड़ता। जिस सदस्य ने उनमें से कुछ छोड़ दिए, उसके पास ठीक वही रहता है जो उसने चुना, और बिना समूह वाला संसाधन किसी की पसंद में नहीं जोड़ा जाता।
 
 ये चुनाव सब्सक्राइबर रिकॉर्ड पर **Is Subscribed to All Resources** (`isSubscribedToAllResources`, डिफ़ॉल्ट true), **Is Subscribed to All Event Types** (`isSubscribedToAllEventTypes`, डिफ़ॉल्ट true), **Subscribed to Resources** और **Subscribed to Event Types** के रूप में दर्ज होते हैं।
 

@@ -131,7 +131,7 @@ Os tipos de evento são `Incident`, `Announcement` e `Scheduled Event`.
 
 **Um grupo de monitores representa todos os monitores que contém.** Um recurso da página é um monitor ou um grupo de monitores, e um assinante que escolhe um grupo de monitores é avisado sobre incidentes, eventos de manutenção (incluindo as notas deles) e anúncios de qualquer monitor do grupo, exatamente como se tivesse escolhido aquele monitor, que é também como a página de status os mostra. Quem escolheu apenas outros recursos não é avisado, e quem escolheu um monitor e o grupo que o contém recebe uma notificação, não duas.
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**Quem escolheu todos os recursos de um grupo recebe o que você adicionar ao grupo.** O formulário de inscrição lista os recursos da página grupo a grupo. Um inscrito que tem todos os recursos de um grupo também é avisado sobre um que você adicionar ou mover para o grupo mais tarde, e não precisa atualizar nada. Um inscrito que deixou alguns de fora mantém exatamente o que escolheu, e um recurso sem grupo não é adicionado à escolha de ninguém.
 
 As escolhas ficam no registro do assinante como **Is Subscribed to All Resources** (`isSubscribedToAllResources`, verdadeiro por padrão), **Is Subscribed to All Event Types** (`isSubscribedToAllEventTypes`, verdadeiro por padrão), **Subscribed to Resources** e **Subscribed to Event Types**.
 
