@@ -60,6 +60,7 @@ import {
 import SecurityEventConnectionRunDetails, {
   ConnectionTime,
 } from "./SecurityEventConnectionRunDetails";
+import ThreatsWaitingLine from "./ThreatsWaiting/ThreatsWaitingLine";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
   TemplateValue,
@@ -573,6 +574,12 @@ const SecurityEventConnectionDiagnostics: FunctionComponent<ComponentProps> = (
               </div>
             )}
           </dl>
+          {connection.isEnabled && (
+            <ThreatsWaitingLine
+              result={connection.lastPollResult}
+              className="mt-3"
+            />
+          )}
           <p className="mt-3 text-xs text-gray-500">
             {translator.translateText(
               "Enabled controls the schedule. Poll outcomes include Run now; review scheduled runs in history to confirm recurring polling.",

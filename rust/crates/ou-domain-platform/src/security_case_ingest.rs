@@ -44,6 +44,7 @@ use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::FeedMarkdown;
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,7 +76,8 @@ const BLUE_500: &str = "#3b82f6";
 
 /// One signal a detection source raised: a rule's match for one group, a threat-intel hit on one
 /// indicator, an alert a connected product raised (`SecurityDetectionSignal`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SecurityDetectionSignal {
     /// The project.
     pub project_id: Uuid,
@@ -201,14 +203,41 @@ pub async fn record_detections_with_ai(
     }
     let mut result = SecurityCaseIngestResult::default();
     for (project_id, project_signals) in by_project {
-        let project =
-            record_project_detections(deps, project_llm, project_id, project_signals).await;
+        let project = match record_project_detections(
+            deps,
+            project_llm,
+            project_id,
+            project_signals,
+        )
+        .await
+        {
+            Ok((project, _)) => project,
+            Err(error) => {
+                tracing::error!(%project_id, "SecurityCaseIngest: the project's signals were not recorded: {error}");
+                continue;
+            }
+        };
         result.cases_opened += project.cases_opened;
         result.detections_added += project.detections_added;
         result.detections_repeated += project.detections_repeated;
         result.detections_already_taken += project.detections_already_taken;
     }
     result
+}
+
+/// Records `signals`, all of one project's, for a source that keeps each until it is recorded:
+/// what was done, and the fingerprints of those that could not be.
+///
+/// # Errors
+///
+/// When nothing was recorded, since the project's lock was not to be had or its cases could not
+/// be read.
+pub(crate) async fn record_kept_detections(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    signals: Vec<SecurityDetectionSignal>,
+) -> Result<(SecurityCaseIngestResult, Vec<String>), String> {
+    record_project_detections(deps, None, project_id, signals).await
 }
 
 /// A playbook launch (and optional AI triage) to run once the project's lock is given back.
@@ -227,22 +256,15 @@ async fn record_project_detections(
     project_llm: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     signals: Vec<SecurityDetectionSignal>,
-) -> SecurityCaseIngestResult {
+) -> Result<(SecurityCaseIngestResult, Vec<String>), String> {
     let semaphore = Semaphore::from_backend(deps.valkey.as_deref());
     let mut request = LockRequest::new("SecurityCaseIngest", project_id.to_string());
     request.lock_timeout = Some(Duration::from_millis(120_000));
     request.acquire_timeout = Some(Duration::from_millis(120_000));
-    let held = match semaphore.lock(request).await {
-        Ok(held) => held,
-        Err(error) => {
-            tracing::error!(
-                %project_id,
-                error = %error,
-                "SecurityCaseIngest: the project's lock could not be taken; its signals wait for the next run"
-            );
-            return SecurityCaseIngestResult::default();
-        }
-    };
+    let held = semaphore
+        .lock(request)
+        .await
+        .map_err(|error| format!("The project's lock could not be taken: {error}"))?;
     let mut launches: Vec<Launch> = Vec::new();
     let mut recorded: Vec<RecordedDetection> = Vec::new();
     let result = record_under_lock(deps, project_id, &signals, &mut launches, &mut recorded).await;
@@ -435,8 +457,9 @@ async fn record_under_lock(
     signals: &[SecurityDetectionSignal],
     launches: &mut Vec<Launch>,
     recorded: &mut Vec<RecordedDetection>,
-) -> SecurityCaseIngestResult {
+) -> Result<(SecurityCaseIngestResult, Vec<String>), String> {
     let mut result = SecurityCaseIngestResult::default();
+    let mut not_recorded: Vec<String> = Vec::new();
     let prepared = async {
         let values = CaseValues::read(&deps.pool, project_id).await?;
         let open_status_ids = values.open_status_ids();
@@ -465,13 +488,9 @@ async fn record_under_lock(
         Ok::<_, String>((detections, values, open_cases))
     }
     .await;
-    let (mut detections, values, mut open_cases) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "SecurityCaseIngest: the project's detections and cases could not be read");
-            return result;
-        }
-    };
+    let (mut detections, values, mut open_cases) = prepared.map_err(|error| {
+        format!("The project's detections and cases could not be read: {error}")
+    })?;
 
     for signal in signals {
         let outcome = record_signal(
@@ -491,9 +510,10 @@ async fn record_under_lock(
                 error = %error,
                 "SecurityCaseIngest: could not record the detection"
             );
+            not_recorded.push(signal.fingerprint.clone());
         }
     }
-    result
+    Ok((result, not_recorded))
 }
 
 async fn record_signal(
@@ -786,7 +806,9 @@ async fn add_detection(
 
     sqlx::query(
         r#"UPDATE "SecurityCase"
-           SET "detectionCount" = COALESCE("detectionCount", 0) + 1, "lastDetectedAt" = $2
+           SET "detectionCount" = COALESCE("detectionCount", 0) + 1,
+               "firstDetectedAt" = LEAST("firstDetectedAt", $2),
+               "lastDetectedAt" = GREATEST("lastDetectedAt", $2)
            WHERE "_id" = $1"#,
     )
     .bind(case_id)
@@ -921,7 +943,7 @@ async fn record_repeat(
         r#"UPDATE "SecurityDetection"
            SET "eventCount" = COALESCE("eventCount", 0) + $2,
                "fireCount" = COALESCE("fireCount", 0) + 1,
-               "lastSeenAt" = $3,
+               "lastSeenAt" = GREATEST("lastSeenAt", $3),
                "severity" = $4,
                "entities" = $5,
                "eventUid" = COALESCE($6, "eventUid"),
@@ -955,12 +977,15 @@ async fn record_repeat(
             known.recent_firing_keys = json!(keys);
         }
     }
-    sqlx::query(r#"UPDATE "SecurityCase" SET "lastDetectedAt" = $2 WHERE "_id" = $1"#)
-        .bind(case_id)
-        .bind(signal.seen_at)
-        .execute(&deps.pool)
-        .await
-        .map_err(|e| format!("The case's last detection could not be written: {e}"))?;
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "lastDetectedAt" = GREATEST("lastDetectedAt", $2)
+           WHERE "_id" = $1"#,
+    )
+    .bind(case_id)
+    .bind(signal.seen_at)
+    .execute(&deps.pool)
+    .await
+    .map_err(|e| format!("The case's last detection could not be written: {e}"))?;
     widen_case(deps, case_id, signal, values, open_cases).await
 }
 
