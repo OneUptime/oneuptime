@@ -20,27 +20,33 @@
 //! OneUptime was receiving for the same reason. While both Runbooks and Code are switched off on
 //! the server, no Runner work runs, and nobody is told.
 //!
-//! Each move is a compare-and-set on what was read, so of two runs at once only one tells. As a
-//! probe's status change is, a notice is sent once at most: a worker stopped between the mark and
-//! the sends leaves those owners not told of that change.
+//! Each move is a compare-and-set on what was read, so of two runs at once only one makes it. What
+//! its owners are owed is written down with it, and has a job of its own ([`crate::owed_notices`]):
+//! whoever could not be told is told later, as long as it is still so, and nobody twice.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::owed_notices::{change_owing, OwedNotice};
 use ou_db_pg::server_products::ServerProducts;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::catalog::{DomainExecutorRegistry, JobDomain};
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::monitors::can_mark_disconnected_in_cache;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::owed_notices::{self, Notice, Telling};
 use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -49,6 +55,9 @@ use crate::user_notifications::{
 
 /// The job's name.
 pub const RUNNER_LIVE_STATUS_JOB_NAME: &str = "Runner:UpdateLiveStatus";
+
+/// The job that tells a Runner's owners what they are owed.
+pub const RUNNER_CONNECTION_NOTICE_JOB_NAME: &str = "Runner:TellOwnersItWentOfflineOrIsBack";
 
 /// A Runner silent for this long of the time OneUptime was receiving is offline (Node's
 /// `RUNNER_ALIVE_WINDOW_IN_MINUTES`): it heartbeats every minute.
@@ -139,12 +148,15 @@ pub fn decide(runner: &RunnerRead, look: &RunnerLook) -> Option<RunnerOfflineEpi
         return (look.can_mark_offline && last_alive > marked_offline_at)
             .then_some(RunnerOfflineEpisodeAction::StillOffline);
     }
-    let is_heartbeating = last_alive
-        > look.now - ChronoDuration::minutes(RUNNER_BACK_ONLINE_HEARTBEAT_WITHIN_IN_MINUTES);
     let was_marked_long_enough_ago = marked_offline_at
         <= look.now - ChronoDuration::minutes(RUNNER_BACK_ONLINE_AFTER_IN_MINUTES);
-    (is_heartbeating && was_marked_long_enough_ago)
+    (is_heartbeating(last_alive, look.now) && was_marked_long_enough_ago)
         .then_some(RunnerOfflineEpisodeAction::BackOnline)
+}
+
+/// Whether a Runner last heard from at `last_alive` runs at `now`.
+fn is_heartbeating(last_alive: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    last_alive > now - ChronoDuration::minutes(RUNNER_BACK_ONLINE_HEARTBEAT_WITHIN_IN_MINUTES)
 }
 
 /// What one run did.
@@ -162,8 +174,6 @@ pub struct RunnerLiveStatusRun {
     pub still_offline: u64,
     /// Runners back online.
     pub back_online: u64,
-    /// Owners told of a change.
-    pub told: u64,
 }
 
 impl RunnerLiveStatusRun {
@@ -177,13 +187,22 @@ impl RunnerLiveStatusRun {
 }
 
 /// Whether a Runner went offline or is back, for its owners' notice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RunnerConnectionChange {
     /// It went offline.
     WentOffline,
     /// It is back online.
     BackOnline,
 }
+
+/// The Runners, each with what a [`RunnerRow`] is read from.
+const RUNNERS: &str = r#"SELECT r."_id", r."name", r."description", r."projectId", p."name" AS "projectName",
+                  COALESCE(r."isGlobalRunner", FALSE) AS "isGlobalRunner",
+                  r."lastAlive", r."markedOfflineAt"
+           FROM "Runner" r
+           LEFT JOIN "Project" p ON p."_id" = r."projectId"
+           WHERE r."deletedAt" IS NULL"#;
 
 /// A Runner as a pass reads it: where it stands, and what its notice names.
 #[derive(Debug, Clone)]
@@ -199,6 +218,19 @@ struct RunnerRow {
 }
 
 impl RunnerRow {
+    fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            description: row.try_get("description")?,
+            project_id: row.try_get("projectId")?,
+            project_name: row.try_get("projectName")?,
+            is_global_runner: row.try_get("isGlobalRunner")?,
+            last_alive: row.try_get("lastAlive")?,
+            marked_offline_at: row.try_get("markedOfflineAt")?,
+        })
+    }
+
     fn read(&self) -> RunnerRead {
         RunnerRead {
             is_global_runner: self.is_global_runner,
@@ -260,12 +292,7 @@ async fn read_page(
     now: DateTime<Utc>,
 ) -> Result<Vec<RunnerRow>, sqlx::Error> {
     let sql = format!(
-        r#"SELECT r."_id", r."name", r."description", r."projectId", p."name" AS "projectName",
-                  COALESCE(r."isGlobalRunner", FALSE) AS "isGlobalRunner",
-                  r."lastAlive", r."markedOfflineAt"
-           FROM "Runner" r
-           LEFT JOIN "Project" p ON p."_id" = r."projectId"
-           WHERE r."deletedAt" IS NULL
+        r#"{RUNNERS}
              AND ($1::uuid IS NULL OR r."_id" > $1)
              AND {}
            ORDER BY r."_id" ASC
@@ -277,21 +304,15 @@ async fn read_page(
         query = query.bind(moment);
     }
     let rows = query.fetch_all(pool).await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            Some(RunnerRow {
-                id: row.try_get("_id").ok()?,
-                name: row.try_get("name").ok().flatten(),
-                description: row.try_get("description").ok().flatten(),
-                project_id: row.try_get("projectId").ok().flatten(),
-                project_name: row.try_get("projectName").ok().flatten(),
-                is_global_runner: row.try_get("isGlobalRunner").unwrap_or(false),
-                last_alive: row.try_get("lastAlive").ok().flatten(),
-                marked_offline_at: row.try_get("markedOfflineAt").ok().flatten(),
-            })
-        })
-        .collect())
+    rows.iter().map(RunnerRow::of).collect()
+}
+
+/// The Runner `id`, unless it is gone.
+async fn read_runner(pool: &PgPool, id: Uuid) -> Result<Option<RunnerRow>, sqlx::Error> {
+    let sql = format!(r#"{RUNNERS} AND r."_id" = $1"#);
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+    let row = row.fetch_optional(pool).await?;
+    row.as_ref().map(RunnerRow::of).transpose()
 }
 
 /// Writes `disconnected` on a Runner still marked `connected`, only if it is still what was
@@ -308,36 +329,39 @@ async fn mark_disconnected(pool: &PgPool, runner: &RunnerRow) -> Result<bool, sq
     Ok(done.rows_affected() > 0)
 }
 
-/// Marks the Runner offline now, only if it still stands as it was read.
+/// Marks the Runner offline now, only if it still stands as it was read, with what is `owed` for
+/// it.
 async fn mark_offline(
     pool: &PgPool,
     runner: &RunnerRow,
     now: DateTime<Utc>,
+    owed: Option<&OwedNotice>,
 ) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query(
+    let mark = sqlx::query(
         r#"UPDATE "Runner" SET "markedOfflineAt" = $2
            WHERE "_id" = $1 AND "markedOfflineAt" IS NOT DISTINCT FROM $3 AND "lastAlive" = $4"#,
     )
     .bind(runner.id)
     .bind(now)
     .bind(runner.marked_offline_at)
-    .bind(runner.last_alive)
-    .execute(pool)
-    .await?;
-    Ok(done.rows_affected() > 0)
+    .bind(runner.last_alive);
+    change_owing(pool, mark, owed).await
 }
 
-/// Takes the mark away: the Runner is back. Only if it is still the mark read.
-async fn clear_offline(pool: &PgPool, runner: &RunnerRow) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query(
+/// Takes the mark away, with what is `owed` for it: the Runner is back. Only if it is still the
+/// mark read.
+async fn clear_offline(
+    pool: &PgPool,
+    runner: &RunnerRow,
+    owed: Option<&OwedNotice>,
+) -> Result<bool, sqlx::Error> {
+    let clear = sqlx::query(
         r#"UPDATE "Runner" SET "markedOfflineAt" = NULL
            WHERE "_id" = $1 AND "markedOfflineAt" = $2"#,
     )
     .bind(runner.id)
-    .bind(runner.marked_offline_at)
-    .execute(pool)
-    .await?;
-    Ok(done.rows_affected() > 0)
+    .bind(runner.marked_offline_at);
+    change_owing(pool, clear, owed).await
 }
 
 /// The Runner's owners: its owner users, and the members of its owner teams, each once.
@@ -363,28 +387,6 @@ async fn runner_owners(pool: &PgPool, runner_id: Uuid) -> Result<Vec<Uuid>, sqlx
     .await
 }
 
-/// What one run reads once: each project's owners. A failed read is not kept: the next Runner
-/// of the project reads again.
-#[derive(Debug, Default)]
-struct RunReads {
-    project_owners: HashMap<Uuid, Vec<Uuid>>,
-}
-
-impl RunReads {
-    async fn project_owners(
-        &mut self,
-        pool: &PgPool,
-        project_id: Uuid,
-    ) -> Result<Vec<Uuid>, sqlx::Error> {
-        if let Some(owners) = self.project_owners.get(&project_id) {
-            return Ok(owners.clone());
-        }
-        let owners = resolve_project_owner_user_ids(pool, project_id).await?;
-        self.project_owners.insert(project_id, owners.clone());
-        Ok(owners)
-    }
-}
-
 /// What a Runner's owners are told of a change (Node's `RunnerConnectionNotification`): the
 /// title, the email's subject, and the sentence every channel opens with.
 pub fn notice_words(change: RunnerConnectionChange, runner_name: &str) -> (String, String, String) {
@@ -406,29 +408,98 @@ pub fn notice_words(change: RunnerConnectionChange, runner_name: &str) -> (Strin
     }
 }
 
-/// Tells a project Runner's owners - or the project's, when it has none - that it went offline
-/// or is back, each on every channel their "Runner status changed" setting has on: seeded first
-/// for one who joined before the setting existed. One whose notice fails is logged; the rest are
-/// told all the same. How many were told.
-async fn tell_runner_owners(
+/// What a Runner's owners are owed: that it went offline, or that it is back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunnerConnectionNotice {
+    runner_id: Uuid,
+    change: RunnerConnectionChange,
+}
+
+impl RunnerConnectionNotice {
+    /// What is owed for the `change` of `runner` at `at`: nothing for a global one, which nobody
+    /// owns. While one of a Runner waits, another of the same change is not written.
+    fn owed_for(
+        runner: &RunnerRow,
+        change: RunnerConnectionChange,
+        at: DateTime<Utc>,
+    ) -> Option<OwedNotice> {
+        if runner.is_global_runner || runner.project_id.is_none() {
+            return None;
+        }
+        let what = match change {
+            RunnerConnectionChange::WentOffline => "offline",
+            RunnerConnectionChange::BackOnline => "online",
+        };
+        let key = format!("runner-{what}:{}", runner.id);
+        let notice = Self {
+            runner_id: runner.id,
+            change,
+        };
+        let owed = notice.owed(format!("{key}:{}", at.timestamp_millis()));
+        Some(owed.unless_owed(key))
+    }
+
+    /// Whether it is still so of `runner`: one that heartbeats again is not told of as offline.
+    fn is_so_of(self, runner: &RunnerRow) -> bool {
+        let is_heartbeating = (runner.last_alive).is_some_and(|at| is_heartbeating(at, Utc::now()));
+        match self.change {
+            RunnerConnectionChange::WentOffline => {
+                runner.marked_offline_at.is_some() && !is_heartbeating
+            }
+            RunnerConnectionChange::BackOnline => runner.marked_offline_at.is_none(),
+        }
+    }
+}
+
+#[async_trait]
+impl Notice for RunnerConnectionNotice {
+    const JOB: &'static str = RUNNER_CONNECTION_NOTICE_JOB_NAME;
+    const DOMAIN: JobDomain = JobDomain::Runner;
+
+    /// Tells a project Runner's owners - or the project's, when it has none - each on every
+    /// channel their "Runner status changed" setting has on: seeded first for one who joined
+    /// before the setting existed.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let runner = read_runner(&deps.pool, self.runner_id).await;
+        let runner = runner.map_err(failed)?;
+        let Some(runner) = runner.filter(|runner| self.is_so_of(runner)) else {
+            return Ok(());
+        };
+        if is_runner_work_off(deps).await {
+            return Ok(());
+        }
+        let requests = requests_to_owners(deps, &runner, self.change).await;
+        let service = UserNotificationService::from_executor_deps(deps);
+        telling
+            .tell_people(&service, requests.map_err(failed)?, true)
+            .await;
+        Ok(())
+    }
+}
+
+/// Registers the job that tells the owners.
+pub fn register_notice(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    owed_notices::register_notice::<RunnerConnectionNotice>(registry, deps);
+}
+
+/// What each owner of `runner`, or of its project when it has none, is told of `change`.
+async fn requests_to_owners(
     deps: &ExecutorDeps,
     runner: &RunnerRow,
     change: RunnerConnectionChange,
-    reads: &mut RunReads,
-) -> Result<u64, sqlx::Error> {
+) -> Result<Vec<SendUserNotificationRequest>, sqlx::Error> {
     let (Some(project_id), Some(last_alive)) = (runner.project_id, runner.last_alive) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
-    if runner.is_global_runner {
-        return Ok(0);
-    }
     let mut owners = runner_owners(&deps.pool, runner.id).await?;
     let is_owner = !owners.is_empty();
     if !is_owner {
-        owners = reads.project_owners(&deps.pool, project_id).await?;
-    }
-    if owners.is_empty() {
-        return Ok(0);
+        owners = resolve_project_owner_user_ids(&deps.pool, project_id).await?;
     }
     // Each owner's time zone and clock.
     let clocks: HashMap<Uuid, (Option<String>, Option<String>)> = sqlx::query_as(
@@ -441,16 +512,12 @@ async fn tell_runner_owners(
     .map(|(id, timezone, clock): (Uuid, Option<String>, Option<String>)| (id, (timezone, clock)))
     .collect();
 
-    let runner_name = runner
-        .name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Runner".to_string());
-    let project_name = runner
-        .project_name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Project".to_string());
+    let named = |name: &Option<String>, otherwise: &str| {
+        let name = name.clone().filter(|name| !name.trim().is_empty());
+        name.unwrap_or_else(|| otherwise.to_string())
+    };
+    let runner_name = named(&runner.name, "Runner");
+    let project_name = named(&runner.project_name, "Project");
     let view_runner_link = format!(
         "{}/dashboard/{project_id}/runbooks/runners/{}",
         deps.public_base_url(),
@@ -458,28 +525,7 @@ async fn tell_runner_owners(
     );
     let (title, subject, summary) = notice_words(change, &runner_name);
     let is_offline = change == RunnerConnectionChange::WentOffline;
-    let service = UserNotificationService::from_executor_deps(deps);
-    let mut told = 0u64;
-    for user_id in owners {
-        if let Err(error) = UserNotificationService::ensure_default_email_notification_setting(
-            &deps.pool,
-            project_id,
-            user_id,
-            EVENT_RUNNER_STATUS_CHANGED_OWNER,
-        )
-        .await
-        {
-            tracing::error!(
-                runner_id = %runner.id,
-                user_id = %user_id,
-                project_id = %project_id,
-                error = %error,
-                "{RUNNER_LIVE_STATUS_JOB_NAME}: could not tell user {user_id} that Runner {} {}",
-                runner.id,
-                if is_offline { "went offline" } else { "is back online" },
-            );
-            continue;
-        }
+    let request_to = |user_id: Uuid| {
         let (timezone, clock_format) = clocks.get(&user_id).cloned().unwrap_or_default();
         let last_heartbeat = dates_in_timezones(
             last_alive,
@@ -511,7 +557,7 @@ async fn tell_runner_owners(
         if is_owner {
             set("isOwner", "true".to_string());
         }
-        let request = SendUserNotificationRequest {
+        SendUserNotificationRequest {
             project_id,
             user_id,
             event_type: EVENT_RUNNER_STATUS_CHANGED_OWNER.to_string(),
@@ -539,21 +585,9 @@ async fn tell_runner_owners(
                 user_id: Some(user_id),
                 ..NotificationAbout::default()
             },
-        };
-        match service.start_user_notification(&request).await {
-            Ok(_) => told += 1,
-            Err(error) => tracing::error!(
-                runner_id = %runner.id,
-                user_id = %user_id,
-                project_id = %project_id,
-                error = %error,
-                "{RUNNER_LIVE_STATUS_JOB_NAME}: could not tell user {user_id} that Runner {} {}",
-                runner.id,
-                if is_offline { "went offline" } else { "is back online" },
-            ),
         }
-    }
-    Ok(told)
+    };
+    Ok(owners.into_iter().map(request_to).collect())
 }
 
 /// Whether the grace after OneUptime's own downtime has passed, so Runners may be marked offline
@@ -603,52 +637,22 @@ pub async fn update_runner_live_status_at(
         silent_before,
         can_mark_offline,
     };
-    let mut reads = RunReads::default();
 
     if can_mark_offline {
-        walk_pass(
-            deps,
-            deadline,
-            Pass::StillConnectedButSilent,
-            &look,
-            &mut reads,
-            &mut run,
-        )
-        .await?;
+        let pass = Pass::StillConnectedButSilent;
+        walk_pass(deps, deadline, pass, &look, &mut run).await?;
     }
     if is_runner_work_off(deps).await {
         run.is_runner_work_off = true;
         return Ok(run);
     }
     if can_mark_offline {
-        walk_pass(
-            deps,
-            deadline,
-            Pass::GlobalSilentNotMarked,
-            &look,
-            &mut reads,
-            &mut run,
-        )
-        .await?;
-        walk_pass(
-            deps,
-            deadline,
-            Pass::ProjectSilentNotMarked,
-            &look,
-            &mut reads,
-            &mut run,
-        )
-        .await?;
+        for pass in [Pass::GlobalSilentNotMarked, Pass::ProjectSilentNotMarked] {
+            walk_pass(deps, deadline, pass, &look, &mut run).await?;
+        }
     }
-    walk_pass(
-        deps,
-        deadline,
-        Pass::MarkedAndHeartbeatedSince,
-        &look,
-        &mut reads,
-        &mut run,
-    )
-    .await?;
+    let pass = Pass::MarkedAndHeartbeatedSince;
+    walk_pass(deps, deadline, pass, &look, &mut run).await?;
     Ok(run)
 }
 
@@ -659,7 +663,6 @@ async fn walk_pass(
     deadline: &JobDeadline,
     pass: Pass,
     look: &RunnerLook,
-    reads: &mut RunReads,
     run: &mut RunnerLiveStatusRun,
 ) -> Result<(), HandlerError> {
     let page_size = usize::try_from(RUNNER_LIVE_STATUS_PAGE_SIZE).unwrap_or(500);
@@ -683,7 +686,7 @@ async fn walk_pass(
                 Pass::StillConnectedButSilent => {
                     mark_runner_disconnected(&deps.pool, runner, run).await
                 }
-                _ => move_by_episode(deps, runner, look, reads, run).await,
+                _ => move_by_episode(&deps.pool, runner, look, run).await,
             };
             if let Err(error) = moved {
                 tracing::error!(
@@ -712,45 +715,32 @@ async fn mark_runner_disconnected(
     Ok(())
 }
 
-/// Reads `runner` by its episode and makes the move [`decide`] says, telling its owners of a
-/// change.
+/// Reads `runner` by its episode and makes the move [`decide`] says, with what its owners are owed
+/// for a change.
 async fn move_by_episode(
-    deps: &ExecutorDeps,
+    pool: &PgPool,
     runner: &RunnerRow,
     look: &RunnerLook,
-    reads: &mut RunReads,
     run: &mut RunnerLiveStatusRun,
 ) -> Result<(), sqlx::Error> {
-    let Some(action) = decide(&runner.read(), look) else {
-        return Ok(());
-    };
-    let moved = match action {
-        RunnerOfflineEpisodeAction::WentOffline | RunnerOfflineEpisodeAction::StillOffline => {
-            mark_offline(&deps.pool, runner, look.now).await?
+    let owed_for = |change| RunnerConnectionNotice::owed_for(runner, change, look.now);
+    // Another run may have moved it first: it wrote down what is owed.
+    match decide(&runner.read(), look) {
+        None => {}
+        Some(RunnerOfflineEpisodeAction::WentOffline) => {
+            let owed = owed_for(RunnerConnectionChange::WentOffline);
+            let is_moved = mark_offline(pool, runner, look.now, owed.as_ref()).await?;
+            run.went_offline += u64::from(is_moved);
         }
-        RunnerOfflineEpisodeAction::BackOnline => clear_offline(&deps.pool, runner).await?,
-    };
-    // Another run moved it first: that run tells.
-    if !moved {
-        return Ok(());
-    }
-    let change = match action {
-        RunnerOfflineEpisodeAction::WentOffline => {
-            run.went_offline += 1;
-            Some(RunnerConnectionChange::WentOffline)
+        Some(RunnerOfflineEpisodeAction::StillOffline) => {
+            let is_moved = mark_offline(pool, runner, look.now, None).await?;
+            run.still_offline += u64::from(is_moved);
         }
-        RunnerOfflineEpisodeAction::StillOffline => {
-            run.still_offline += 1;
-            None
+        Some(RunnerOfflineEpisodeAction::BackOnline) => {
+            let owed = owed_for(RunnerConnectionChange::BackOnline);
+            let is_moved = clear_offline(pool, runner, owed.as_ref()).await?;
+            run.back_online += u64::from(is_moved);
         }
-        RunnerOfflineEpisodeAction::BackOnline => {
-            run.back_online += 1;
-            Some(RunnerConnectionChange::BackOnline)
-        }
-    };
-    if let Some(change) = change {
-        let told = tell_runner_owners(deps, runner, change, reads).await?;
-        run.told = run.told.saturating_add(told);
     }
     Ok(())
 }

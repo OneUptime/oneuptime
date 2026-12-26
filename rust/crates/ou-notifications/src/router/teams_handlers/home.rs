@@ -256,7 +256,7 @@ pub(super) async fn welcome(state: &NotificationRouterState, message: &TeamsMess
             }
         }
     }
-    let dashboard_url = state.broken_notice.dashboard_url.as_deref();
+    let dashboard_url = state.dashboard_url.as_deref();
     let (card, text) = hello(product_name_of(state), is_personal, projects, dashboard_url);
     place.show(&card, Some(&text)).await;
 }

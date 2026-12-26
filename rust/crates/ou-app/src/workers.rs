@@ -416,6 +416,7 @@ fn register_core_and_security_executors(
         executors,
         Arc::clone(&shared.platform),
     );
+    ou_ai::owner_notices::register_executors(executors, deps);
     ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
         executors,
         deps,
@@ -725,7 +726,10 @@ pub(crate) async fn start_with(
         pg_runbook.store(),
     ));
 
-    let deps = executor_deps_of(composition, announces, Some(&runtime));
+    // The approvers of a public note are asked through the approvals its routes decide with,
+    // which sign the buttons they press.
+    let deps = executor_deps_of(composition, announces, Some(&runtime))
+        .with_public_note_approvals(Arc::new(shared.incidents.public_note_asks().clone()));
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
     let mut executors = DomainExecutorRegistry::ported_only();

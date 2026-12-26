@@ -29,9 +29,7 @@ use ou_realtime::{
     PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus, RealtimeServerBuilder,
     SessionLengthRule, SessionLengths, SessionLengthsSource,
 };
-use ou_workers::executors::incidents::{
-    WorkerPostmortemFeedNotifier, WorkerPostmortemMentionNotifier,
-};
+use ou_workers::executors::incidents::WorkerPostmortemFeedNotifier;
 
 use crate::features::Composition;
 use crate::identity;
@@ -118,14 +116,13 @@ impl AnalyticsRealtimeAccess for AnalyticsRealtimeAccessAdapter {
 /// The documents the postmortems of `composition`'s server are written in together. What their
 /// editors write goes back to the incident through the records' service, as any other change of an
 /// incident does: its workflows run, and the pages that show it are told. Once they are done, the
-/// incident's channels hear who wrote it, and whoever was mentioned is told.
+/// incident's channels hear who wrote it, and whoever was mentioned is owed the news.
 pub fn postmortem_store(composition: &Composition) -> PgPostmortemDocumentStore {
     let deps = workers::executor_deps(composition, false);
     PgPostmortemDocumentStore::new(composition.datastores.postgres.clone())
         .with_dashboard_url(format!("{}/dashboard", deps.public_base_url()))
         .with_pg_service(composition.database.service())
-        .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps.clone())))
-        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps)))
+        .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps)))
 }
 
 /// The socket's routes for `composition`'s server, on `bus`, with no Enterprise

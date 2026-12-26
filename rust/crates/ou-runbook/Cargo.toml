@@ -71,6 +71,8 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # A server that keeps who calls it.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# A mail server that keeps what it is handed, and what runs the jobs that tell people.
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS test are made when it runs: no key is committed.
@@ -81,3 +83,4 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }

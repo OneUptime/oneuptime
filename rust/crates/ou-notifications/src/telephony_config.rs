@@ -841,6 +841,34 @@ pub async fn record_or_defer_owner_email(
     }
 }
 
+/// Takes back what [`record_or_defer_owner_email`] recorded at `now` of an email to be sent at
+/// once, which no mail server took: it does not count towards the rollup of the others, nor of its
+/// own next try.
+pub async fn forget_unsent_owner_email(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    to_email: &str,
+    event_type: &str,
+    now: DateTime<Utc>,
+) {
+    let forgotten = sqlx::query(
+        r#"DELETE FROM "UserNotificationEmailRollupItem"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "toEmail" = $3 AND "eventType" = $4
+             AND "createdAt" = $5 AND "sentAt" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(to_email.trim().to_ascii_lowercase())
+    .bind(event_type)
+    .bind(now)
+    .execute(pool)
+    .await;
+    if let Err(error) = forgotten {
+        tracing::warn!(%error, "An email that was not sent counts towards the rollup of the others");
+    }
+}
+
 // ============================================================================
 // 4. User-Local Timestamp Formatting (#14422 Finding 2)
 // =====================================================================// 5. Channel Verification Message & Telegram Linking Helpers (#14451 Findings 1 & 2)

@@ -15,8 +15,10 @@
 //!
 //! Once it is approved by its last step, or rejected, whoever sent it is told (`answers`).
 //!
-//! Nothing here holds up, or fails, the save it follows: it runs in the background once that is
-//! written, and what it cannot do is logged.
+//! Nothing here holds up, or fails, the save it follows. That a note was written or decided is
+//! written down with it, and a job of the server asks and tells people (`notices`): whoever could
+//! not be reached is asked by a later run, as long as the note still waits for them. A change of who
+//! approves is followed up in the background, and what fails there is left to the same job.
 
 mod answers;
 mod asks;
@@ -24,6 +26,7 @@ mod chat_copies;
 mod decisions;
 mod describe;
 mod feed;
+mod notices;
 mod presses;
 mod requests;
 mod waiting;
@@ -38,6 +41,7 @@ use ou_model_hooks::record_entries::RecordFeeds;
 use ou_notifications::public_note_approval::PublicNoteKind;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_schema_ir::PgTableDescriptor;
+use ou_workers::executors::public_note_notices::PublicNoteWritten;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
@@ -54,6 +58,7 @@ pub(crate) use chat_copies::{CopiesOfDeleted, Deleting};
 pub(crate) use decisions::NOT_A_PERSON;
 pub use decisions::{Approvers, NoteDecision, PublicNoteApprovalOutcome};
 pub use describe::Standing;
+pub(crate) use notices::LooksAfterNotes;
 pub use waiting::NoteState;
 pub(crate) use waiting::{is_approval_required, Round};
 pub(crate) use writes::{dropped_edit, waiting, UPDATE_MESSAGE_COLUMN, UPDATE_STATUS_COLUMN};
@@ -100,16 +105,7 @@ pub(crate) struct ApproverChange {
     pub(crate) event_type: ApprovalEventType,
 }
 
-/// Why a note is looked after: it tells what to do when who was asked cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Because {
-    /// It was sent for approval, decided on or changed.
-    ItWasWritten,
-    /// Who approves it changed while it waits.
-    ApproversChanged,
-}
-
-/// What kept a note from being looked after: only ever logged.
+/// What kept a note from being looked after, which is then done later.
 #[derive(Debug, Error)]
 enum AskError {
     #[error(transparent)]
@@ -118,6 +114,9 @@ enum AskError {
     Db(#[from] DbError),
     #[error(transparent)]
     Domain(#[from] DomainError),
+    /// None of the methods took it by which a person is told, this many.
+    #[error("none of {0} methods took it")]
+    NotTaken(u64),
 }
 
 impl From<AskError> for DomainError {
@@ -126,6 +125,7 @@ impl From<AskError> for DomainError {
             AskError::Sql(error) => pg_failed("the approval of public notes", error),
             AskError::Db(error) => error.into(),
             AskError::Domain(error) => error,
+            error @ AskError::NotTaken(_) => DomainError::Internal(error.to_string()),
         }
     }
 }
@@ -206,23 +206,6 @@ impl PublicNoteAsks {
         *self.0.token_signing_key.write() = Some(key.to_string());
     }
 
-    /// Notes of `kind` were written - sent for approval, decided on, edited, published or
-    /// withdrawn: whoever they wait for now is asked, once, and the chat messages that asked
-    /// about them say what happened. Returns at once.
-    pub fn after_notes_written(&self, kind: PublicNoteKind, note_ids: &[Uuid]) {
-        if note_ids.is_empty() {
-            return;
-        }
-        let (asks, note_ids) = (self.clone(), note_ids.to_vec());
-        in_the_background(async move {
-            for note_id in note_ids {
-                if let Err(error) = asks.look_after(kind, note_id, Because::ItWasWritten).await {
-                    tracing::error!(kind = kind.as_str(), %note_id, %error, "Public note approval: could not ask the approvers of a public note");
-                }
-            }
-        });
-    }
-
     /// Somebody joined a team of these projects, or left one: a step that names the team asks
     /// its members as they are now (`afterTeamMembersChanged`). Returns at once.
     pub fn after_team_members_changed(&self, project_ids: &[Uuid]) {
@@ -301,7 +284,7 @@ impl PublicNoteAsks {
     }
 
     /// Looks after the notes of `change` that wait, the ones changed last first and one at a
-    /// time (`followUpProject`). One that cannot be is logged, and the others go on.
+    /// time (`followUpProject`). One that cannot be is left to its job, and the others go on.
     async fn follow_up(&self, change: ApproverChange) {
         let waiting = match self.notes_waiting(change).await {
             Ok(waiting) => waiting,
@@ -311,11 +294,15 @@ impl PublicNoteAsks {
             }
         };
         for (kind, note_id) in waiting {
-            if let Err(error) = self
-                .look_after(kind, note_id, Because::ApproversChanged)
-                .await
-            {
-                tracing::error!(project_id = %change.project_id, kind = kind.as_str(), %note_id, %error, "Public note approval: could not ask the new approvers of a waiting public note");
+            let problem = match self.look_after(kind, note_id).await {
+                Ok(not_asked) if not_asked.is_empty() => continue,
+                Ok(not_asked) => format!("{} of them could not be told", not_asked.len()),
+                Err(error) => error.to_string(),
+            };
+            tracing::warn!(project_id = %change.project_id, kind = kind.as_str(), %note_id, problem, "Public note approval: could not ask the new approvers of a waiting public note yet; they are asked later");
+            let later = PublicNoteWritten { kind, note_id }.owed_now();
+            if let Err(error) = later.write_down(&self.0.pool).await {
+                tracing::error!(project_id = %change.project_id, kind = kind.as_str(), %note_id, %error, "Public note approval: could not write down that the new approvers of a waiting public note are still to be asked");
             }
         }
     }
@@ -359,18 +346,17 @@ impl PublicNoteAsks {
 
     /// One note, as it is now: its chat messages that no longer ask what is true say what
     /// happened, which takes back the requests behind them, and whoever it waits for and was not
-    /// asked yet is asked.
+    /// asked yet is asked. Who could not be, and why.
     async fn look_after(
         &self,
         kind: PublicNoteKind,
         note_id: Uuid,
-        because: Because,
-    ) -> Result<(), AskError> {
+    ) -> Result<Vec<(Uuid, String)>, AskError> {
         let Some(note) = self.read_note(kind, note_id).await? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         self.replace_over(&note).await;
-        self.ask(&note, because).await
+        self.ask(&note).await
     }
 }
 

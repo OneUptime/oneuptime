@@ -1,6 +1,7 @@
 //! PostgreSQL/ClickHouse governance store and audit log export runner.
 
 use super::branding_help::ShownBranding;
+use super::failing_export::FailingExport;
 use super::leaving_entries::leaving;
 use super::routes::parse_ch_datetime;
 use super::settings_cache::SettingsCache;
@@ -25,16 +26,16 @@ use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{project_people, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::owed_notices::{change_owing, OwedNotice};
 use ou_http_kit::{outbound_user_agent, SsrfPolicy};
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, webhook_ssrf_policy_from_process_env,
     CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
     DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
-use ou_workers::executors::instance_capacity::load_master_admins;
 use ou_workers::user_notifications::record_timeline_send_result;
 use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::fmt;
@@ -155,10 +156,6 @@ pub struct AuditLogExportRunOptions<'a> {
     pub retry_delay: Duration,
     /// How long an export's lock lasts each time it is kept.
     pub lock_timeout: Duration,
-    /// The dashboard's address, for the failure emails' buttons.
-    pub dashboard_url: &'a str,
-    /// The server's host, as the failure emails name it.
-    pub host: &'a str,
 }
 
 impl fmt::Debug for AuditLogExportRunOptions<'_> {
@@ -214,7 +211,6 @@ impl AuditLogExportResult {
 pub(super) struct AuditExportItem {
     id: Uuid,
     pub(super) project_id: Option<Uuid>,
-    name: String,
     destination_type: String,
     config: Map<String, Value>,
     secrets_raw: Option<String>,
@@ -306,7 +302,8 @@ pub fn read_audit_log_retention_in_days(days: Option<i32>) -> i64 {
 }
 
 /// Which email a run of failures is due (Node's `AuditLogExportFailureNotice`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AuditExportFailureNotice {
     /// It has failed for thirty minutes.
     Failing,
@@ -880,7 +877,7 @@ impl PgGovernanceStore {
         ) {
             Ok(secrets) => secrets,
             Err(err) => {
-                self.record_audit_export_failure(&item, &err, None, options, now)
+                self.record_audit_export_failure(&item, &err, None, now)
                     .await
                     .map_err(gov_err_str)?;
                 result.failure = Some(err);
@@ -931,15 +928,9 @@ impl PgGovernanceStore {
             let sending = destination.deliver_with_retries(&records, options.retry_delay);
             if let Err(err) = sending.await {
                 // The batch's first entry is the oldest one the export has not sent.
-                self.record_audit_export_failure(
-                    &item,
-                    &err.message,
-                    Some(first_created_at),
-                    options,
-                    now,
-                )
-                .await
-                .map_err(gov_err_str)?;
+                self.record_audit_export_failure(&item, &err.message, Some(first_created_at), now)
+                    .await
+                    .map_err(gov_err_str)?;
                 result.failure = Some(err.message);
                 return Ok(result);
             }
@@ -1002,7 +993,7 @@ impl PgGovernanceStore {
         export_id: Uuid,
     ) -> Result<Option<AuditExportItem>, sqlx::Error> {
         let row = sqlx::query(
-            r#"SELECT _id, "projectId", COALESCE(name, '') AS name, "destinationType", config,
+            r#"SELECT _id, "projectId", "destinationType", config,
                       secrets, "schemaVersion", "isEnabled", "startsAt", "createdAt",
                       "cursorCreatedAt", "cursorEntryId", "lastAttemptAt", "lastError",
                       "failingSince", "consecutiveFailureCount"
@@ -1018,7 +1009,6 @@ impl PgGovernanceStore {
         Ok(Some(AuditExportItem {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
-            name: row.try_get("name")?,
             destination_type: row.try_get("destinationType")?,
             config: row
                 .try_get::<Option<Value>, _>("config")?
@@ -1175,21 +1165,21 @@ impl PgGovernanceStore {
         read_audit_log_retention_in_days(days.flatten().flatten())
     }
 
-    /// A failure, the time it is tried again, and since when it fails (Node's
-    /// `recordFailure`); then the email a run of failures is due, if any. `oldest_unsent_at` is
-    /// when the oldest entry the export has not sent was recorded, when the failed batch says
-    /// it.
+    /// A failure, the time it is tried again, and since when it fails (Node's `recordFailure`),
+    /// and with it the email that a run of failures is due, if any. `oldest_unsent_at` is when the
+    /// oldest entry the export has not sent was recorded, when the failed batch says it.
     async fn record_audit_export_failure(
         &self,
         item: &AuditExportItem,
         message: &str,
         oldest_unsent_at: Option<DateTime<Utc>>,
-        options: &AuditLogExportRunOptions<'_>,
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
         let failures = item.consecutive_failure_count.saturating_add(1);
         let failing_since = item.failing_since.unwrap_or(now);
-        sqlx::query(
+        let owed = self.owed_for_audit_export_failure(item, failing_since, oldest_unsent_at, now);
+        let owed = owed.await;
+        let failure = sqlx::query(
             r#"UPDATE "AuditLogExport"
                SET "lastAttemptAt" = $2,
                    "lastError" = $3,
@@ -1204,40 +1194,24 @@ impl PgGovernanceStore {
         .bind(message)
         .bind(failing_since)
         .bind(failures)
-        .bind(now + ChronoDuration::minutes(export_backoff_minutes(failures)))
-        .execute(&self.pool)
-        .await?;
-        self.notify_audit_export_failure(
-            item,
-            message,
-            failing_since,
-            now,
-            oldest_unsent_at,
-            options,
-        )
-        .await;
-        Ok(())
+        .bind(now + ChronoDuration::minutes(export_backoff_minutes(failures)));
+        change_owing(&self.pool, failure, owed.as_ref())
+            .await
+            .map(|_| ())
     }
 
-    /// The email a run of failures is due now, if any (Node's `notifyFailure`): after thirty
-    /// minutes of failures, and again a day before the first entry the export has not sent is
-    /// deleted. To the project's owners, or for the instance's export to its master admins.
-    /// Never fails: telling people must not stop the export.
-    async fn notify_audit_export_failure(
+    /// The email a run of failures is due now, if any ([`FailingExport`]): after thirty minutes of
+    /// failures, and again a day before the first entry the export has not sent is deleted.
+    async fn owed_for_audit_export_failure(
         &self,
         item: &AuditExportItem,
-        message: &str,
         failing_since: DateTime<Utc>,
-        now: DateTime<Utc>,
         oldest_unsent_at: Option<DateTime<Utc>>,
-        options: &AuditLogExportRunOptions<'_>,
-    ) {
+        now: DateTime<Utc>,
+    ) -> Option<OwedNotice> {
         if now - failing_since < ChronoDuration::minutes(AUDIT_LOG_FAILING_ALERT_MINS) {
-            return;
+            return None;
         }
-        let Some(mailer) = self.mailer.read().clone() else {
-            return;
-        };
         let retention_in_days = self.audit_export_retention_in_days(item).await;
         let oldest_unsent_at = match oldest_unsent_at {
             Some(at) => Some(at),
@@ -1268,103 +1242,17 @@ impl PgGovernanceStore {
         };
         // The try before this one belongs to this run of failures only if it failed.
         let previous_failure_at = item.failing_since.and(item.last_attempt_at);
-        let Some(notice) =
-            audit_export_failure_notice(failing_since, previous_failure_at, now, entries_lost_at)
-        else {
-            return;
-        };
-        let email = build_audit_export_failure_email(&AuditExportFailureFacts {
+        let notice =
+            audit_export_failure_notice(failing_since, previous_failure_at, now, entries_lost_at)?;
+        let failing = FailingExport {
+            export_id: item.id,
             notice,
-            export_name: &item.name,
-            destination_title: audit_export_destination(&item.destination_type).0,
-            is_instance_export: item.project_id.is_none(),
             failing_since,
             oldest_unsent_at,
             entries_lost_at,
-            now,
-            error: message,
             retention_in_days,
-        });
-        let base = options.dashboard_url.trim_end_matches('/');
-        let mut vars = email.vars(options.host);
-        let recipients: Vec<String> = match item.project_id {
-            None => {
-                // Node's `sendInstanceHealthNotificationToMasterAdmins`: no links without a host.
-                let has_host = !options.host.is_empty();
-                let home = if has_host {
-                    base.to_string()
-                } else {
-                    String::new()
-                };
-                let link = if has_host {
-                    format!("{base}/admin/settings/audit-log-export")
-                } else {
-                    String::new()
-                };
-                vars.insert("homeURL".to_string(), Value::String(home));
-                vars.insert("healthPageLink".to_string(), Value::String(link));
-                load_master_admins(&self.pool)
-                    .await
-                    .into_iter()
-                    .map(|(_, email, _)| email)
-                    .collect()
-            }
-            Some(project_id) => {
-                let project_name: Option<String> =
-                    sqlx::query_scalar(r#"SELECT name FROM "Project" WHERE _id = $1"#)
-                        .bind(project_id)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .ok()
-                        .flatten();
-                vars.insert(
-                    "healthPageLink".to_string(),
-                    Value::String(format!(
-                        "{base}/dashboard/{project_id}/settings/audit-logs/export"
-                    )),
-                );
-                vars.insert(
-                    "reasonText".to_string(),
-                    Value::String(format!(
-                        "You are receiving this email because you are an owner of the project {}, which exports its audit log.",
-                        // Its row goes with it (`ON DELETE CASCADE`): its id only if the
-                        // database did not answer.
-                        project_name.unwrap_or(project_id.to_string())
-                    )),
-                );
-                // The people who hold Project Owner (Node's `ProjectService.getOwners`).
-                let service = PgService::new(
-                    Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-                    PgServiceConfig::without_key(),
-                );
-                match project_people::owners(&service, project_id).await {
-                    Ok(owners) => owners.into_iter().filter_map(|owner| owner.email).collect(),
-                    Err(err) => {
-                        let message = format!("AuditLogExport: could not tell anyone that export {} is failing: its project's owners could not be read ({err}).", item.id);
-                        tracing::error!("{message}");
-                        Vec::new()
-                    }
-                }
-            }
         };
-        for recipient in recipients {
-            if let Err(err) = mailer
-                .send_template(
-                    &recipient,
-                    &email.subject,
-                    "AuditLogExportFailed.hbs",
-                    vars.clone(),
-                    item.project_id,
-                )
-                .await
-            {
-                let message = format!(
-                    "AuditLogExport: could not email {recipient} that export {} is failing: {err}",
-                    item.id
-                );
-                tracing::error!("{message}");
-            }
-        }
+        Some(failing.owed_once())
     }
 
     /// Dispatches a custom notification channel payload via the full HTTP/MQTT sender

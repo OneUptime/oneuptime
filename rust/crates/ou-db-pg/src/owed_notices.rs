@@ -7,6 +7,7 @@
 //! second time. The workers' side is `ou_workers::owed_notices`.
 
 use crate::props::DbError;
+use crate::reads_with_delete::ReadsWithDelete;
 use crate::service::PgRow;
 use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
@@ -15,7 +16,9 @@ use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_wire::{storable_json, storable_text};
 use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 use std::borrow::Cow;
 
 /// The queue the notices wait in.
@@ -139,16 +142,51 @@ impl WritesWithRecord for OwedNotice {
     }
 }
 
+/// Owed with a delete ([`crate::DeleteBy::reads`]), which may turn out to delete nothing: whoever
+/// tells it looks.
+#[async_trait]
+impl ReadsWithDelete for OwedNotice {
+    async fn before(&self, _connection: &mut PgConnection) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        self.write_on(connection)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))
+    }
+}
+
+/// Makes `change`, the one statement a notice tells of, and writes down what is `owed` for it when
+/// it changed anything. Whether it did.
+pub async fn change_owing(
+    pool: &PgPool,
+    change: Query<'_, Postgres, PgArguments>,
+    owed: Option<&OwedNotice>,
+) -> Result<bool, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let is_changed = change.execute(&mut *transaction).await?.rows_affected() > 0;
+    if let Some(owed) = owed.filter(|_| is_changed) {
+        owed.write_on(&mut transaction).await?;
+    }
+    transaction.commit().await?;
+    Ok(is_changed)
+}
+
 /// Notes that `reader` is told of `notice` now: a person, the channels, an address. False when
 /// they have it, or a run that was cut off may have told them.
-pub async fn take_reader(pool: &PgPool, notice: &str, reader: &str) -> Result<bool, sqlx::Error> {
+pub async fn take_reader(
+    executor: impl PgExecutor<'_>,
+    notice: &str,
+    reader: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO "ou_notice_readers" ("notice", "reader") VALUES ($1, $2)
            ON CONFLICT DO NOTHING"#,
     )
     .bind(notice)
     .bind(reader)
-    .execute(pool)
+    .execute(executor)
     .await
     .map(|done| done.rows_affected() > 0)
 }
@@ -259,6 +297,24 @@ mod tests {
         assert_eq!(owed().await?, 1);
         other("test:2").write_down(&pool).await?;
         assert_eq!(owed().await?, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_statement_that_changes_nothing_owes_nothing() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        take_reader(&pool, "test:1", "a").await?;
+        let change =
+            || sqlx::query(r#"UPDATE "ou_notice_readers" SET "is_told" = FALSE WHERE "is_told""#);
+        assert!(change_owing(&pool, change(), Some(&notice())).await?);
+        let owed =
+            sqlx::query_scalar::<_, String>(r#"SELECT "payload" ->> 'notice' FROM "ou_jobs""#);
+        assert_eq!(owed.fetch_all(&pool).await?, ["test:1"]);
+
+        let other = OwedNotice::new("Test:Tell", "test:2", json!({}));
+        assert!(!change_owing(&pool, change(), Some(&other)).await?);
+        let owed = sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_jobs""#);
+        assert_eq!(owed.fetch_one(&pool).await?, 1);
         Ok(())
     }
 

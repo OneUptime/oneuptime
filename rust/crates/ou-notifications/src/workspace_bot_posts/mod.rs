@@ -81,7 +81,7 @@ pub(super) use crate::slack::{
 pub(super) use crate::teams::{validate_graph_next_link, MicrosoftTeamsClient, TeamsError};
 use crate::tries::Failure;
 pub(super) use crate::workspace_broken_state::{
-    destination_of, record_posts, BrokenNotice, PayloadRule, PostOutcome, Refused,
+    destination_of, record_posts, PayloadRule, PostOutcome, Refused,
 };
 use crate::workspace_connection::read_project_auths;
 pub(super) use crate::workspace_connection::{read_project_auth, ProjectAuth};
@@ -1130,7 +1130,6 @@ pub struct WorkspaceBotPosts {
     teams_app: TeamsAppCredentials,
     http: Client,
     ssrf_policy: SsrfPolicy,
-    notice: BrokenNotice,
     token_signing_key: Option<String>,
     interactive_api_base: String,
 }
@@ -1166,7 +1165,6 @@ impl WorkspaceBotPosts {
                 .build()
                 .unwrap_or_default(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
-            notice: BrokenNotice::from_env(&env),
             token_signing_key: None,
             interactive_api_base: app_api_url(&env),
         }
@@ -1226,14 +1224,6 @@ impl WorkspaceBotPosts {
     /// Where Mattermost sends a press of a button.
     fn mattermost_interactive_url(&self) -> String {
         format!("{}/mattermost/interactive", self.interactive_api_base)
-    }
-
-    /// What tells a project's owners and admins that its connection stopped taking posts: the
-    /// mail service, and the Dashboard the email links to.
-    #[must_use]
-    pub fn with_broken_notice(mut self, notice: BrokenNotice) -> Self {
-        self.notice = notice;
-        self
     }
 
     /// The Slack client posted through (a local fake in tests).
@@ -1371,10 +1361,10 @@ impl WorkspaceBotPosts {
 
     /// Writes how the posts of one message went on the connections they were made with and the
     /// rules they were for (`WorkspaceBrokenState.recordPosts`, #12939): a refusal of the
-    /// connection marks it - and its project's owners and admins are told once - a refusal of a
+    /// connection marks it - and its project's owners and admins are owed it once - a refusal of a
     /// channel marks the rules posting there, and a post that went out clears both. Never fails.
     pub(crate) async fn record_posts(&self, project_id: Uuid, posts: &[PostOutcome]) {
-        record_posts(&self.pool, &self.service, &self.notice, project_id, posts).await;
+        record_posts(&self.pool, project_id, posts).await;
     }
 
     /// [`Self::post_as`], as one post of a message of several: what it says of its connection and

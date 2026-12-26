@@ -2,20 +2,28 @@
 //! `ExceptionAssignmentNotifications`): the person, or who is on the team, of those who are in the
 //! project and may read the exception themselves. Never the one who assigned it, and nobody once
 //! it is assigned to somebody else.
+//!
+//! Each assignment is owed to its people as it is noted as told ([`AssignedExceptionNotice`]):
+//! whoever nothing reached is told by a later run.
 
 use super::BATCH_LIMIT;
+use crate::catalog::JobDomain;
 use crate::cron::HandlerError;
-use crate::execution::{CronRunReport, JobDeadline};
+use crate::execution::JobDeadline;
 use crate::executors::support::{failed, may_read, ExecutorDeps};
+use crate::owed_notices::{Notice, Telling};
 use crate::owner_words::{call, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_EXCEPTION_ASSIGNED,
 };
+use async_trait::async_trait;
 use ou_config::escape::escape_html;
 use ou_config::js;
+use ou_db_pg::owed_notices::change_owing;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::email_templates::EmailEnvelope;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Row};
@@ -28,7 +36,6 @@ const LONGEST_NAME: usize = 120;
 /// person or an API key.
 #[derive(Debug, Clone)]
 pub(super) struct Assignment {
-    pub(super) id: Uuid,
     pub(super) project_id: Uuid,
     pub(super) telemetry_exception_id: Uuid,
     pub(super) user_id: Option<Uuid>,
@@ -40,7 +47,6 @@ pub(super) struct Assignment {
 impl<'r> FromRow<'r, PgRow> for Assignment {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
             telemetry_exception_id: row.try_get("telemetryExceptionId")?,
             user_id: row.try_get("userId")?,
@@ -74,21 +80,54 @@ impl<'r> FromRow<'r, PgRow> for Facts {
     }
 }
 
-/// Tells the assignments nobody was told of yet, the oldest first: how many it took. Each is
-/// marked once all its messages are written, and before the first is sent: what cannot be read
-/// now is told by the next run, and a message that fails is not sent again every minute.
+/// The people an exception was assigned to are to be told, by the entry of its activity that says
+/// so.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AssignedExceptionNotice {
+    entry: Uuid,
+}
+
+#[async_trait]
+impl Notice for AssignedExceptionNotice {
+    const JOB: &'static str = "TelemetryException:TellAssignees";
+    const DOMAIN: JobDomain = JobDomain::Telemetry;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let assignment: Option<Assignment> = sqlx::query_as(
+            r#"SELECT "projectId", "telemetryExceptionId", "userId", "apiKeyName",
+                      "assigneeUserId", "assigneeTeamId"
+               FROM "TelemetryExceptionActivity" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.entry)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some(assignment) = assignment else {
+            return Ok(());
+        };
+        let messages = messages(deps, &assignment).await?;
+        // The event is newer than most members, and one without a setting would be told nothing.
+        let service = UserNotificationService::from_executor_deps(deps);
+        telling.tell_people(&service, messages, true).await;
+        Ok(())
+    }
+}
+
+/// Notes the assignments nobody was told of yet as told, the oldest first, and owes each to its
+/// people: how many it took.
 pub(super) async fn send_assigned_exception_notifications(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
-    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let assignments: Vec<Assignment> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "telemetryExceptionId", "userId", "apiKeyName",
-                  "assigneeUserId", "assigneeTeamId"
-           FROM "TelemetryExceptionActivity"
+    let entries: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "TelemetryExceptionActivity"
            WHERE "activityType" = 'Assigned' AND NOT "isAssigneeNotified"
              AND "deletedAt" IS NULL
            ORDER BY "createdAt" ASC
@@ -98,50 +137,23 @@ pub(super) async fn send_assigned_exception_notifications(
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    let notifications = UserNotificationService::from_executor_deps(deps);
     let mut taken = 0;
-    for assignment in assignments {
+    for entry in entries {
         if deadline.has_passed() {
             break;
         }
-        let told = match messages(deps, &assignment).await {
-            Ok(messages) => {
-                // Another worker took it first.
-                if !mark_as_told(deps, &assignment).await? {
-                    continue;
-                }
-                taken += 1;
-                notifications.start_each(&messages).await.map_err(failed)
-            }
-            Err(error) => Err(error),
-        };
-        match told {
-            Ok(()) => report.partial("assignments", 0, 1, None),
-            Err(error) => {
-                tracing::error!(
-                    project_id = %assignment.project_id,
-                    exception_id = %assignment.telemetry_exception_id,
-                    "not everybody could be told that an exception was assigned to them: {error}"
-                );
-                report.partial("assignments", 1, 0, Some(error.to_string()));
-            }
-        }
+        let owed = AssignedExceptionNotice { entry }.owed(format!("exception-assigned:{entry}"));
+        let mark = sqlx::query(
+            r#"UPDATE "TelemetryExceptionActivity"
+               SET "isAssigneeNotified" = TRUE, "updatedAt" = NOW()
+               WHERE "_id" = $1 AND NOT "isAssigneeNotified" AND "deletedAt" IS NULL"#,
+        )
+        .bind(entry);
+        // Another worker may have taken it first.
+        let is_taken = change_owing(&deps.pool, mark, Some(&owed)).await;
+        taken += u64::from(is_taken.map_err(failed)?);
     }
     Ok(taken)
-}
-
-/// Marks `assignment` as told, unless it is already.
-async fn mark_as_told(deps: &ExecutorDeps, assignment: &Assignment) -> Result<bool, HandlerError> {
-    let marked = sqlx::query(
-        r#"UPDATE "TelemetryExceptionActivity"
-           SET "isAssigneeNotified" = TRUE, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND NOT "isAssigneeNotified" AND "deletedAt" IS NULL"#,
-    )
-    .bind(assignment.id)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(marked.rows_affected() > 0)
 }
 
 /// What everybody is told that `assignment` is told to.
@@ -218,24 +230,13 @@ async fn is_told(
     assignment: &Assignment,
     person: Uuid,
 ) -> Result<bool, HandlerError> {
-    let (exception, project) = (assignment.telemetry_exception_id, assignment.project_id);
-    if assignment.user_id == Some(person)
-        || !may_read(deps, person, "TelemetryException", exception, project)
-            .await
-            .map_err(failed)?
-    {
+    if assignment.user_id == Some(person) {
         return Ok(false);
     }
-    // The event is newer than most members, and one without a setting is told nothing.
-    UserNotificationService::ensure_default_email_notification_setting(
-        &deps.pool,
-        project,
-        person,
-        EVENT_EXCEPTION_ASSIGNED,
-    )
-    .await
-    .map_err(failed)?;
-    Ok(true)
+    let (exception, project) = (assignment.telemetry_exception_id, assignment.project_id);
+    may_read(deps, person, "TelemetryException", exception, project)
+        .await
+        .map_err(failed)
 }
 
 /// "TypeError: x is undefined": the type and the first line of the message, cut to what a message

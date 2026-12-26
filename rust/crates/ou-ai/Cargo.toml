@@ -106,6 +106,8 @@ ou-security-connectors = { workspace = true, features = ["testing"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# The workers' jobs that tell a project's owners what they are owed (tests only).
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 # A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
 # in a directory of the test's own (tests only).
 tempfile.workspace = true

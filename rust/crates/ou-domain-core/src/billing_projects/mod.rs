@@ -19,6 +19,7 @@ pub(crate) use plan_and_trial::{admin_change_plan, change_plan, extend_trial};
 
 use async_trait::async_trait;
 use ou_billing::{BillingError, MeteredPlanPrice, MeteredPlanReportOptions, ServerMeteredPlan};
+use ou_db_pg::owed_notices::OwedNotice;
 use uuid::Uuid;
 
 /// A project's plan, changed and written (`ProjectService.changePlan`,
@@ -41,16 +42,19 @@ pub struct PlanChanged {
 /// `ProjectBillingHooks`, which `EnterpriseEdition.getProjectBillingHooks` gave
 /// `ProjectService`, and the billing work of `changePlan` itself, which only OneUptime Cloud
 /// does). Each is told after the change, and never fails it: what goes wrong is logged where it
-/// happens.
+/// happens. What people are owed for a change is asked before it ([`Self::owed_for`]).
 #[async_trait]
 pub trait ProjectBillingHooks: Send + Sync {
+    /// What a project's owners are owed for `change`, which is written down with the new plan:
+    /// they hear what a smaller plan stopped (`PlanDowngradeOwnerNotice.notifyIfStopped`).
+    fn owed_for(&self, change: &PlanChanged) -> Option<OwedNotice>;
+
     /// A project's plan was changed, card-billed or marketplace-billed, and the new plan
     /// written (the end of `changePlan` and `changeMarketplaceBilledPlan`): every server works
     /// out its pay-as-you-go answer again (`PayAsYouGoBillingService.invalidate`), replaced
     /// subscriptions that could not be cancelled are raised to the operator
-    /// (`alertOnSubscriptionsPendingCancellation`), the owners hear what a downgrade stopped
-    /// (`PlanDowngradeOwnerNotice.notifyIfStopped`), and the operator's Slack channel hears of
-    /// the change (`sendSubscriptionChangeWebhookSlackNotification`).
+    /// (`alertOnSubscriptionsPendingCancellation`), and the operator's Slack channel hears of the
+    /// change (`sendSubscriptionChangeWebhookSlackNotification`).
     async fn after_plan_change(&self, change: &PlanChanged);
 
     /// A project billed through the cloud marketplace `billing_marketplace` (as the project's

@@ -21,12 +21,13 @@
 //!   for credits the balance itself, exactly once (#18233).
 //! - **A charge that fails** is remembered for an hour
 //!   (`sms-or-call-auto-recharge-failed-<projectId>`, which Project Settings reads as Auto
-//!   Recharge's state), so the messages sent meanwhile do not each try the card again. The
-//!   project's owners are told what to put right at most once a day
-//!   (`billing-failure-notice-<projectId>-sms-and-call-recharge-failed`; told anyway when the
-//!   shared cache cannot say), and `failedCallAndSMSBalanceChargeNotificationSentToOwners` is
-//!   set when they are. A charge whose answer did not come makes Auto Recharge wait too, and the
-//!   owners are told nothing: it may have gone through.
+//!   Recharge's state), so the messages sent meanwhile do not each try the card again. What to
+//!   put right is written down first, for the project's owners ([`RechargeFailedNotice`]): they
+//!   are told at most once a day
+//!   (`billing-failure-notice-<projectId>-sms-and-call-recharge-failed`), while the balance needs
+//!   it, and `failedCallAndSMSBalanceChargeNotificationSentToOwners` is set when they were. A
+//!   charge whose answer did not come makes Auto Recharge wait too, and the owners are told
+//!   nothing: it may have gone through.
 //! - **A recharge somebody asks for** takes the same lock, so that a message that finds the
 //!   balance low meanwhile waits for it and charges nothing. One that fails is told to whoever
 //!   asked, with where to change the card, and to nobody else. One by hand that went through is
@@ -43,9 +44,7 @@ use ou_billing::{
     BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
     MarketplaceBalanceType,
 };
-use ou_cache::{
-    AtomicCacheBackend, CacheBackend, DistributedLock, RenewableLockGuard, RenewableLockOptions,
-};
+use ou_cache::{CacheBackend, DistributedLock, RenewableLockGuard, RenewableLockOptions};
 use ou_db_pg::project_people::owners;
 use ou_db_pg::{DbError, PgService};
 use ou_markdown::escape_markdown_value;
@@ -58,6 +57,7 @@ use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
 use crate::handlebars::escape_html;
 use crate::project_messaging::AutoRechargeHandler;
+use crate::project_notices::RechargeFailedNotice;
 use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
 
 /// The recharge lock's namespace (`SMS_OR_CALL_RECHARGE_LOCK_NAMESPACE`): every recharge of the
@@ -89,8 +89,8 @@ const BILLING_FAILURE_NOTICE_NAMESPACE: &str = "billing-failure-notice";
 /// `BillingFailureNoticeKind.SmsAndCallRechargeFailed`.
 const SMS_AND_CALL_RECHARGE_FAILED_KIND: &str = "sms-and-call-recharge-failed";
 
-/// How often the owners are told at most: once a day.
-const BILLING_FAILURE_NOTICE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often the owners are told of failed charges at most: once a day.
+pub const BILLING_FAILURE_NOTICE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The balance as the recharge reads it, and what Auto Recharge is set to.
 const AUTO_RECHARGE_ROW: &str = r#"SELECT COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) AS "balance",
@@ -141,6 +141,12 @@ const MARK_OWNERS_TOLD: &str = r#"UPDATE "Project"
        "version" = "version" + 1,
        "updatedAt" = CURRENT_TIMESTAMP
  WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// Notes on the project that its owners were told that Auto Recharge could not charge it.
+pub(crate) async fn note_owners_told(pool: &PgPool, project_id: Uuid) -> Result<(), sqlx::Error> {
+    let mark = sqlx::query(MARK_OWNERS_TOLD).bind(project_id);
+    mark.execute(pool).await.map(drop)
+}
 
 /// What Auto Recharge of the balance is set to (`getAutoRechargeSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,9 +243,35 @@ impl From<AutoRechargeError> for DbError {
 
 /// The project's balance and Auto Recharge, as a recharge reads them.
 #[derive(Debug, Clone, Copy)]
-struct AutoRechargeRow {
+pub(crate) struct AutoRechargeRow {
     balance_in_usd_cents: i32,
     settings: AutoRechargeSettings,
+}
+
+impl AutoRechargeRow {
+    /// Whether the balance needs a recharge, and Auto Recharge is set up to make it.
+    pub(crate) fn is_low(&self) -> bool {
+        self.settings.needs_recharge(self.balance_in_usd_cents)
+    }
+}
+
+/// The balance, and Auto Recharge as the project has it. None for a project that is gone.
+pub(crate) async fn read_auto_recharge(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<AutoRechargeRow>, sqlx::Error> {
+    let row = sqlx::query(AUTO_RECHARGE_ROW).bind(project_id);
+    let Some(row) = row.fetch_optional(pool).await? else {
+        return Ok(None);
+    };
+    Ok(Some(AutoRechargeRow {
+        balance_in_usd_cents: row.try_get("balance")?,
+        settings: AutoRechargeSettings {
+            is_enabled: row.try_get("isEnabled")?,
+            recharge_by_in_usd: row.try_get("rechargeBy")?,
+            when_balance_falls_to_in_usd: row.try_get("rechargeAt")?,
+        },
+    }))
 }
 
 /// What a charge is made with, and what is told of it.
@@ -277,7 +309,6 @@ pub struct SmsOrCallAutoRecharge {
     provider: Arc<dyn BillingProvider>,
     cache: Arc<dyn CacheBackend>,
     lock: Arc<dyn DistributedLock>,
-    notices: Arc<dyn AtomicCacheBackend>,
     mail: Option<Arc<MailService>>,
     operator_slack: Option<(Arc<SlackClient>, String)>,
     lock_timeout: Duration,
@@ -297,16 +328,15 @@ impl fmt::Debug for SmsOrCallAutoRecharge {
 
 impl SmsOrCallAutoRecharge {
     /// Auto Recharge of the projects in `pool` (their owners read through `service`), charged
-    /// through `provider`. The recharge lock is taken from `lock`, a failed charge remembered in
-    /// `cache`, and the owners' notice window kept in `notices`: the shared cache, so every
-    /// server - and every Node server sharing it - takes the same lock.
+    /// through `provider`. The recharge lock is taken from `lock`, and a failed charge remembered
+    /// in `cache`: the shared cache, so every server - and every Node server sharing it - takes
+    /// the same lock.
     pub fn new(
         pool: PgPool,
         service: Arc<PgService>,
         provider: Arc<dyn BillingProvider>,
         cache: Arc<dyn CacheBackend>,
         lock: Arc<dyn DistributedLock>,
-        notices: Arc<dyn AtomicCacheBackend>,
     ) -> Self {
         Self {
             pool,
@@ -314,7 +344,6 @@ impl SmsOrCallAutoRecharge {
             provider,
             cache,
             lock,
-            notices,
             mail: None,
             operator_slack: None,
             lock_timeout: RECHARGE_LOCK_TIMEOUT,
@@ -322,7 +351,7 @@ impl SmsOrCallAutoRecharge {
         }
     }
 
-    /// The owners told by `mail` when a charge fails.
+    /// The owners told by `mail` of a recharge by hand.
     #[must_use]
     pub fn with_owner_mail(mut self, mail: Arc<MailService>) -> Self {
         self.mail = Some(mail);
@@ -459,10 +488,7 @@ impl SmsOrCallAutoRecharge {
         project: &AutoRechargeRow,
         change: Option<&AutoRechargeChange>,
     ) -> bool {
-        !project
-            .settings
-            .needs_recharge(project.balance_in_usd_cents)
-            || (change.is_none() && self.has_recent_failure(project_id).await)
+        !project.is_low() || (change.is_none() && self.has_recent_failure(project_id).await)
     }
 
     /// The balance, and Auto Recharge as the project has it, or as `change` saves it.
@@ -471,19 +497,9 @@ impl SmsOrCallAutoRecharge {
         project_id: Uuid,
         change: Option<&AutoRechargeChange>,
     ) -> Result<Option<AutoRechargeRow>, sqlx::Error> {
-        let Some(row) = sqlx::query(AUTO_RECHARGE_ROW)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let mut settings = AutoRechargeSettings {
-            is_enabled: row.try_get("isEnabled")?,
-            recharge_by_in_usd: row.try_get("rechargeBy")?,
-            when_balance_falls_to_in_usd: row.try_get("rechargeAt")?,
-        };
-        if let Some(change) = change {
+        let mut project = read_auto_recharge(&self.pool, project_id).await?;
+        if let (Some(project), Some(change)) = (&mut project, change) {
+            let settings = &mut project.settings;
             settings.is_enabled = true;
             if let Some(amount) = change.recharge_by_in_usd {
                 settings.recharge_by_in_usd = amount;
@@ -492,10 +508,7 @@ impl SmsOrCallAutoRecharge {
                 settings.when_balance_falls_to_in_usd = balance;
             }
         }
-        Ok(Some(AutoRechargeRow {
-            balance_in_usd_cents: row.try_get("balance")?,
-            settings,
-        }))
+        Ok(project)
     }
 
     async fn billing_row(&self, project_id: Uuid) -> Result<Option<BillingRow>, sqlx::Error> {
@@ -580,7 +593,7 @@ impl SmsOrCallAutoRecharge {
 
     /// The charge itself, through the cloud marketplace that bills the project or else on its
     /// payment method. One that fails while nobody waits for it is remembered, and the owners are
-    /// told what to put right.
+    /// owed what to put right.
     async fn charge(
         &self,
         project_id: Uuid,
@@ -605,9 +618,6 @@ impl SmsOrCallAutoRecharge {
                 .await
         };
         if let (Err(error), AskedBy::Message) = (&charged, asked_by) {
-            // Auto Recharge waits before it tries the card again, so the messages sent while
-            // the balance is low do not each try it once more.
-            self.remember_failure(project_id).await;
             // As long as nobody knows whether the card was charged, the owners have nothing to
             // put right.
             let is_known = !matches!(
@@ -615,13 +625,17 @@ impl SmsOrCallAutoRecharge {
                 AutoRechargeError::Charge(BillingError::PaymentOutcomeUnknown(_))
             );
             if is_known {
-                self.tell_owners_auto_recharge_failed(
+                let notice = RechargeFailedNotice {
                     project_id,
-                    project,
-                    &auto_recharge_failed_text(project, error),
-                )
-                .await;
+                    html: auto_recharge_failed_text(project, error),
+                };
+                if let Err(error) = notice.owed_now().write_down(&self.pool).await {
+                    tracing::error!(%project_id, %error, "SMS and call balance: it could not be written down that the owners of project {project_id} are owed an email about Auto Recharge that failed.");
+                }
             }
+            // Auto Recharge waits before it tries the card again, so the messages sent while
+            // the balance is low do not each try it once more.
+            self.remember_failure(project_id).await;
         }
         charged
     }
@@ -692,52 +706,6 @@ impl SmsOrCallAutoRecharge {
         ou_runtime::requests::spawn(async move {
             sender.email_owners(project_id, &subject, &message).await;
         });
-    }
-
-    /// Tells the project's owners that Auto Recharge could not charge the balance, with what to
-    /// put right (`body`, HTML): at most once a day, and the flag set when they are.
-    async fn tell_owners_auto_recharge_failed(
-        &self,
-        project_id: Uuid,
-        project: &BillingRow,
-        body: &str,
-    ) {
-        if !self.claim_owner_notice(project_id).await {
-            return;
-        }
-        if let Err(error) = sqlx::query(MARK_OWNERS_TOLD)
-            .bind(project_id)
-            .execute(&self.pool)
-            .await
-        {
-            tracing::error!(%project_id, %error, "SMS and call balance: could not record that the owners of project {project_id} were told Auto Recharge failed.");
-        }
-        let subject = format!(
-            "ACTION REQUIRED: SMS and Call Recharge Failed for project - {}",
-            project.name()
-        );
-        self.email_owners(project_id, &subject, body).await;
-    }
-
-    /// Claims the day's window for telling the owners (`shouldSendBillingFailureNotice`): `true`
-    /// for the one caller that is to tell them, and when the shared cache cannot say - a
-    /// suppressed billing failure is worse than a duplicated one.
-    async fn claim_owner_notice(&self, project_id: Uuid) -> bool {
-        match self
-            .notices
-            .set_if_absent(
-                &Self::owner_notice_key(project_id),
-                Uuid::new_v4().to_string(),
-                BILLING_FAILURE_NOTICE_WINDOW,
-            )
-            .await
-        {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                tracing::warn!(%project_id, %error, "Billing failure notice throttle: the shared cache is unavailable, so the 24h window for project {project_id} ({SMS_AND_CALL_RECHARGE_FAILED_KIND}) is not enforced. Sending, because a suppressed billing failure is worse than a duplicated one.");
-                true
-            }
-        }
     }
 
     /// Emails each of the project's owners `message` (`ProjectService.sendEmailToProjectOwners`):

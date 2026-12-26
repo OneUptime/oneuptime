@@ -2,14 +2,15 @@
 //! export is sent up to twenty batches a run, one worker at a time, only while the license covers
 //! audit logs (on OneUptime Cloud, only while its project is on the Enterprise plan); an export
 //! that keeps failing emails its people after thirty minutes, and again a day before the entries
-//! it has not sent start to be deleted.
+//! it has not sent start to be deleted: each of them once, as long as it fails (#18836).
 
 #[path = "support/audit_queue.rs"]
 mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
+#[path = "support/owed_mail.rs"]
+mod owed_mail;
 
-use async_trait::async_trait;
 use audit_queue::store_queued_entries;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -24,7 +25,6 @@ use ou_db_pg::{AuditEvent, WorkflowRunAsAudit};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
-use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_governance::{
     audit_export_batch, audit_export_destination, audit_export_failure_notice,
     build_audit_export_failure_email, AuditExportFailureFacts, AuditExportFailureNotice,
@@ -37,8 +37,9 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use owed_mail::OwedMail;
 use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,44 +48,6 @@ use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// Sent emails: `(to, subject, template, vars)`.
-type Sent = Vec<(String, String, String, Map<String, Value>)>;
-
-/// Takes every email but one to an address starting with `refuse`.
-#[derive(Debug, Default)]
-struct Mailbox {
-    sent: Mutex<Sent>,
-}
-
-impl Mailbox {
-    fn take(&self) -> Sent {
-        std::mem::take(&mut *self.sent.lock())
-    }
-}
-
-#[async_trait]
-impl BillingMailer for Mailbox {
-    async fn send_template(
-        &self,
-        recipient: &str,
-        subject: &str,
-        template: &str,
-        vars: Map<String, Value>,
-        _project_id: Option<Uuid>,
-    ) -> Result<(), String> {
-        if recipient.starts_with("refuse") {
-            return Err("the mail service refused it".to_string());
-        }
-        self.sent.lock().push((
-            recipient.to_string(),
-            subject.to_string(),
-            template.to_string(),
-            vars,
-        ));
-        Ok(())
-    }
-}
 
 /// Moves an export's cursor, as another worker or a restart from another date does.
 const MOVE_CURSOR: &str = r#"UPDATE "AuditLogExport" SET "cursorCreatedAt" = now(), "cursorEntryId" = gen_random_uuid() WHERE _id = $1"#;
@@ -317,7 +280,6 @@ fn executor(
     ch: &ClickHouseClient,
     env: EnvSource,
     license: Arc<LicenseProvider>,
-    mailer: Arc<Mailbox>,
 ) -> EnterpriseJobExecutor {
     let ctx = EnterpriseJobContext::new(
         pool.clone(),
@@ -335,9 +297,7 @@ fn executor(
         )),
         Arc::new(store_of(pool, ch)),
         None,
-    )
-    .with_billing_mailer(Some(mailer as Arc<dyn BillingMailer>))
-    .with_dashboard_url("https://oneuptime.test");
+    );
     EnterpriseJobExecutor::new(Arc::new(ctx))
 }
 
@@ -399,7 +359,6 @@ async fn an_export_is_sent_up_to_twenty_batches_a_run_and_the_rest_the_next() ->
         &ch,
         EnvSource::new(),
         license(now - ChronoDuration::days(1)),
-        Arc::default(),
     );
 
     let (first, failed) = run_job(&job).await?;
@@ -462,13 +421,7 @@ async fn nothing_is_exported_without_a_license_or_off_the_enterprise_plan() -> T
     .await?;
     // Self-hosted, with no license that covers audit logs: the run does nothing.
     let lapsed = license(now - ChronoDuration::days(60));
-    let self_hosted = executor(
-        &pool,
-        &ch,
-        EnvSource::new(),
-        Arc::clone(&lapsed),
-        Arc::default(),
-    );
+    let self_hosted = executor(&pool, &ch, EnvSource::new(), Arc::clone(&lapsed));
     let (skipped, failed) = run_job(&self_hosted).await?;
     assert!(!failed);
     assert_eq!(
@@ -480,7 +433,7 @@ async fn nothing_is_exported_without_a_license_or_off_the_enterprise_plan() -> T
     // instance's own export belongs to no project, so no plan is asked of it: it is sent.
     let instance = insert_export(&pool, Uuid::new_v4(), None, webhook(&url), hour_ago).await?;
     let cloud_env = EnvSource::from_pairs([("BILLING_ENABLED", "true")]);
-    let cloud = executor(&pool, &ch, cloud_env, lapsed, Arc::default());
+    let cloud = executor(&pool, &ch, cloud_env, lapsed);
     run_job(&cloud).await?;
     assert_eq!(receiver.batches(), vec![3]);
     assert_eq!(state_of(&pool, instance).await?, (3, None, 0));
@@ -536,15 +489,15 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
         hour_ago,
     )
     .await?;
-    let mailbox = Arc::new(Mailbox::default());
-    let env = EnvSource::from_pairs([("HOST", "oneuptime.test")]);
-    let job = executor(
-        &pool,
-        &ch,
-        env,
-        license(now - ChronoDuration::days(1)),
-        Arc::clone(&mailbox),
-    );
+    let env = EnvSource::from_pairs([("HOST", "oneuptime.test"), ("HTTP_PROTOCOL", "https")]);
+    let owed = OwedMail::new(&pool, &env);
+    owed.server.refuse_address("refuse@acme.test");
+    let to_owner = |ending: &str| {
+        let subject = format!("The audit log export \"SIEM\" {ending}");
+        ("owner@acme.test".to_string(), subject)
+    };
+    let last_page = |owed: &OwedMail| owed.server.bodies().pop().unwrap_or_default();
+    let job = executor(&pool, &ch, env, license(now - ChronoDuration::days(1)));
     // It sends what it has; then its destination refuses what follows.
     run_job(&job).await?;
     assert_eq!(receiver.batches(), vec![2]);
@@ -566,25 +519,21 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
         "{}",
         run.summary
     );
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    let (to, subject, template, vars) = &sent[0];
-    assert_eq!(to, "owner@acme.test");
-    assert_eq!(template, "AuditLogExportFailed.hbs");
-    assert_eq!(subject, "The audit log export \"SIEM\" is failing");
-    assert_eq!(vars["badgeType"], json!("warning"));
-    assert_eq!(vars["oneuptimeHost"], json!("oneuptime.test"));
-    assert_eq!(vars["detail1Text"], json!("SIEM"));
-    assert_eq!(vars["detail2Text"], json!("Webhook"));
-    assert_eq!(
-        vars["healthPageLink"],
-        json!(format!(
-            "https://oneuptime.test/dashboard/{project}/settings/audit-logs/export"
-        ))
-    );
-    assert!(vars["reasonText"]
-        .as_str()
-        .is_some_and(|r| r.contains("owner of the project Audited")));
+    // An owner whose address does not work keeps nobody else from being told.
+    let mut told = vec![to_owner("is failing")];
+    assert_eq!(owed.run().await?.len(), 1);
+    assert_eq!(owed.server.taken(), told);
+    let page = last_page(&owed);
+    for text in [
+        "Export failing",
+        "oneuptime.test",
+        "SIEM",
+        "Webhook",
+        "owner of the project Audited",
+        &format!("https://oneuptime.test/dashboard/{project}/settings/audit-logs/export"),
+    ] {
+        assert!(page.contains(text), "{text} is not in {page}");
+    }
     let (exported, last_error, failures) = state_of(&pool, export).await?;
     assert_eq!(exported, 2);
     assert!(last_error.is_some());
@@ -593,7 +542,19 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
     // The next failure in the same run of failures says nothing new.
     due_now(&pool, export).await?;
     run_job(&job).await?;
-    assert!(mailbox.take().is_empty());
+    assert_eq!(owed.run().await?.len(), 1);
+    assert_eq!(owed.server.taken(), told);
+
+    // Their address takes email again: a later run tells them, and nobody else once more.
+    owed.server.take_every_address();
+    told.push(("refuse@acme.test".to_string(), told[0].1.clone()));
+    assert_eq!(owed.emails().await?, told);
+    sqlx::query(
+        r#"DELETE FROM "TeamMember"
+           WHERE "userId" = (SELECT _id FROM "User" WHERE email = 'refuse@acme.test')"#,
+    )
+    .execute(&pool)
+    .await?;
 
     // An entry it has not sent is deleted within a day; the try before this one was twenty
     // minutes ago, before the day-ahead mark: the email that entries are about to be lost.
@@ -607,16 +568,13 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
     )
     .await?;
     run_job(&job).await?;
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        sent[0].1,
-        "The audit log export \"SIEM\" will start losing entries"
-    );
-    assert_eq!(sent[0].3["badgeType"], json!("critical"));
+    told.push(to_owner("will start losing entries"));
+    assert_eq!(owed.emails().await?, told);
+    let page = last_page(&owed);
+    assert!(page.contains("Entries about to be lost"), "{page}");
 
     // Settings that cannot be read fail before any batch: the oldest entry not sent is read
-    // from the audit log.
+    // from the audit log. Here and below it began to fail anew.
     sqlx::query(r#"UPDATE "AuditLogExport" SET secrets = 'not-json' WHERE _id = $1"#)
         .bind(export)
         .execute(&pool)
@@ -624,18 +582,15 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
     failing(
         &pool,
         export,
-        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(41),
         now - ChronoDuration::minutes(35),
     )
     .await?;
     run_job(&job).await?;
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        sent[0].1,
-        "The audit log export \"SIEM\" will start losing entries"
-    );
-    assert_eq!(sent[0].3["detail4Title"], json!("Oldest entry not sent: "));
+    told.push(to_owner("will start losing entries"));
+    assert_eq!(owed.emails().await?, told);
+    let page = last_page(&owed);
+    assert!(page.contains("Oldest entry not sent: "), "{page}");
     assert_eq!(
         state_of(&pool, export).await?.1.as_deref(),
         Some("Failed to decrypt stored secrets")
@@ -650,36 +605,52 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
     failing(
         &pool,
         export,
-        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(42),
         now - ChronoDuration::minutes(35),
     )
     .await?;
     run_job(&job).await?;
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].1, "The audit log export \"SIEM\" is failing");
-    assert_eq!(sent[0].3["badgeType"], json!("warning"));
-    assert!(sent[0].3["remediation"].as_str().is_some_and(
-        |r| r.contains("Nothing is lost yet: the audit log keeps each entry for 30 days.")
-    ));
+    told.push(to_owner("is failing"));
+    assert_eq!(owed.emails().await?, told);
+    let page = last_page(&owed);
+    let kept = "Nothing is lost yet: the audit log keeps each entry for 30 days.";
+    assert!(page.contains(kept), "{page}");
 
-    // Its owners cannot be read: nobody is told, and the export goes on failing.
+    // Its owners cannot be read: the export goes on failing, and a later run tells them.
     sqlx::query(r#"ALTER TABLE "TeamPermission" RENAME TO "TeamPermissionGone""#)
         .execute(&pool)
         .await?;
     failing(
         &pool,
         export,
-        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(43),
         now - ChronoDuration::minutes(35),
     )
     .await?;
     let (run, failed) = run_job(&job).await?;
     assert!(!failed, "{}", run.summary);
-    assert!(mailbox.take().is_empty());
+    assert_eq!(owed.run().await?.len(), 1);
+    assert_eq!(owed.server.taken(), told);
     sqlx::query(r#"ALTER TABLE "TeamPermissionGone" RENAME TO "TeamPermission""#)
         .execute(&pool)
         .await?;
+    told.push(to_owner("is failing"));
+    assert_eq!(owed.emails().await?, told);
+
+    // It sends again before anybody was told that it did not: nobody is.
+    failing(
+        &pool,
+        export,
+        now - ChronoDuration::minutes(44),
+        now - ChronoDuration::minutes(35),
+    )
+    .await?;
+    run_job(&job).await?;
+    sqlx::query(r#"UPDATE "AuditLogExport" SET "failingSince" = NULL WHERE _id = $1"#)
+        .bind(export)
+        .execute(&pool)
+        .await?;
+    assert_eq!(owed.emails().await?, told);
 
     // The instance's export tells the master admins.
     sqlx::query(SWITCH_OFF).bind(export).execute(&pool).await?;
@@ -692,38 +663,27 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
     )
     .await?;
     run_job(&job).await?;
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].0, "root@acme.test");
-    assert_eq!(
-        sent[0].1,
-        "The audit log export \"SIEM\" of your OneUptime instance will start losing entries"
-    );
-    assert_eq!(sent[0].3["homeURL"], json!("https://oneuptime.test"));
-    assert_eq!(
-        sent[0].3["healthPageLink"],
-        json!("https://oneuptime.test/admin/settings/audit-log-export")
-    );
-    // Without a host, its links are left out, as Node left them.
-    let hostless = executor(
-        &pool,
-        &ch,
-        EnvSource::new(),
-        license(now - ChronoDuration::days(1)),
-        Arc::clone(&mailbox),
-    );
+    let subject =
+        "The audit log export \"SIEM\" of your OneUptime instance will start losing entries";
+    let to_admin = ("root@acme.test".to_string(), subject.to_string());
+    told.push(to_admin.clone());
+    assert_eq!(owed.emails().await?, told);
+    let page = last_page(&owed);
+    let link = "https://oneuptime.test/admin/settings/audit-log-export";
+    assert!(page.contains(link), "{page}");
+    // Without a host, its link is left out, as Node left it.
+    let hostless = OwedMail::new(&pool, &EnvSource::new());
     failing(
         &pool,
         instance,
-        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(41),
         now - ChronoDuration::minutes(35),
     )
     .await?;
-    run_job(&hostless).await?;
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].3["healthPageLink"], json!(""));
-    assert_eq!(sent[0].3["homeURL"], json!(""));
+    run_job(&job).await?;
+    assert_eq!(hostless.emails().await?, [to_admin]);
+    let page = last_page(&hostless);
+    assert!(!page.contains("Open Audit Log Export"), "{page}");
     Ok(())
 }
 
@@ -766,8 +726,6 @@ async fn one_worker_at_a_time_sends_an_export_and_stops_when_it_is_no_longer_its
         run_budget: Duration::from_secs(240),
         retry_delay: Duration::from_millis(10),
         lock_timeout: Duration::from_millis(600),
-        dashboard_url: "https://oneuptime.test",
-        host: "oneuptime.test",
     };
     assert!(format!("{:?}", options(semaphore)).contains("is_exporting_active: true"));
     // Another worker holds its lock: it is not sent.
@@ -809,7 +767,7 @@ async fn one_worker_at_a_time_sends_an_export_and_stops_when_it_is_no_longer_its
     *receiver.delay.lock() = Duration::ZERO;
     sqlx::query(SWITCH_OFF).bind(export).execute(&pool).await?;
 
-    // Settings that cannot be read, failing for forty minutes: no mailer here, so nobody is told.
+    // Settings that cannot be read, failing for forty minutes.
     let unreadable = insert_export(
         &pool,
         Uuid::new_v4(),
@@ -834,17 +792,15 @@ async fn one_worker_at_a_time_sends_an_export_and_stops_when_it_is_no_longer_its
         .await?;
     assert_eq!((refused.destination_failures, refused.failed), (1, 0));
     // With the audit log out of reach too, the email reckons from when the failures began.
-    let mailbox = Arc::new(Mailbox::default());
     let dead = store_of(
         &pool,
         &ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?,
     );
-    dead.set_mailer(Some(Arc::clone(&mailbox) as Arc<dyn BillingMailer>));
     insert_owner(&pool, project, "owner@acme.test").await?;
     failing(
         &pool,
         unreadable,
-        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(41),
         now - ChronoDuration::minutes(35),
     )
     .await?;
@@ -852,11 +808,13 @@ async fn one_worker_at_a_time_sends_an_export_and_stops_when_it_is_no_longer_its
         .run_pending_audit_exports(options(semaphore), now)
         .await?;
     assert_eq!(blind.destination_failures, 1);
-    let sent = mailbox.take();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].3["remediation"]
-        .as_str()
-        .is_some_and(|r| r.contains("the audit log starts deleting them from about")));
+    let owed = OwedMail::new(&pool, &EnvSource::new());
+    let subject = "The audit log export \"SIEM\" is failing";
+    let told = [("owner@acme.test".to_string(), subject.to_string())];
+    assert_eq!(owed.emails().await?, told);
+    let page = owed.server.bodies().concat();
+    let kept = "the audit log starts deleting them from about";
+    assert!(page.contains(kept), "{page}");
     sqlx::query(SWITCH_OFF)
         .bind(unreadable)
         .execute(&pool)
@@ -986,7 +944,6 @@ async fn a_file_destination_waits_for_a_full_batch_or_a_five_minute_old_entry() 
         &ch,
         EnvSource::new(),
         license(now - ChronoDuration::days(1)),
-        Arc::default(),
     );
     let (run, failed) = run_job(&job).await?;
     assert!(!failed, "{}", run.summary);
@@ -1020,8 +977,6 @@ async fn entries_a_syslog_receiver_did_not_take_are_sent_when_it_is_back() -> Te
                 run_budget: Duration::from_secs(60),
                 retry_delay: Duration::from_millis(1),
                 lock_timeout: Duration::from_secs(60),
-                dashboard_url: "https://oneuptime.test",
-                host: "oneuptime.test",
             },
             now,
         )
@@ -1402,8 +1357,6 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
         run_budget: Duration::from_secs(60),
         retry_delay: Duration::from_millis(10),
         lock_timeout: Duration::from_secs(60),
-        dashboard_url: "https://oneuptime.test",
-        host: "oneuptime.test",
     };
     // An entry is timed as it is stored, and sent once nothing older can still come.
     let settled = now + ChronoDuration::minutes(5);

@@ -18,7 +18,7 @@ use crate::policy_runs::joined_and_left::{read_news_of_joining, read_news_of_lea
 use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
 };
-use crate::policy_runs::policy_notices::{self, TELL_ADDED_OR_REMOVED_JOB};
+use crate::policy_runs::policy_notices;
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
@@ -34,7 +34,7 @@ use crate::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
-use crate::readiness::digest::{run_weekly_readiness_digest, DigestDeps, WEEKLY_READINESS_DIGEST};
+use crate::readiness::digest::{self, run_weekly_readiness_digest, WEEKLY_READINESS_DIGEST};
 use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore, SystemClock};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
@@ -44,7 +44,6 @@ use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
 use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
-use ou_jobs::PgJobQueue;
 use ou_model_hooks::schedules_due::{leave_due, OFF_ON_CALENDARS};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
@@ -94,10 +93,9 @@ fn holidays_digest(holidays: &[(String, String, String)]) -> String {
 /// Job name for refreshing on-call holiday calendars from linked ICS URLs (`#14089`).
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
 
-/// The jobs of on-call policies that Node's catalog does not have. The first three tell people
+/// The jobs of on-call policies that Node's catalog does not have. The first two tell people
 /// which policies page them; the others see to it that a page can reach somebody at all.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 5] = [
-    of_people(TELL_ADDED_OR_REMOVED_JOB),
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
     of_people(MEMBER_JOINED_JOB),
     of_people(MEMBERS_LEFT_JOB),
     of_people(SET_UP_JOB),
@@ -181,6 +179,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         registry.register_job(job.name, executor);
     }
     registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
+    policy_notices::register(registry, deps);
+    digest::register(registry, deps);
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
@@ -946,25 +946,14 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let secret = self.deps.env.encryption_secret().unwrap_or_default();
-        let previous = self.deps.env.previous_encryption_secret();
-        let deps = DigestDeps {
-            pool: self.deps.pool.clone(),
-            // Who cannot be paged counts a custom channel only while custom channels are active.
-            store: Arc::new(
-                PgOnCallStore::new(self.deps.pool.clone(), secret, previous)
-                    .with_enterprise_features(Arc::clone(&self.deps.enterprise_features)),
-            ),
-            cache: Arc::clone(&self.deps.cache),
-            mail: self.deps.effective_mail_service(),
-            dashboard_url: DashboardUrl::from_env(&self.deps.env),
-        };
-        let count = run_weekly_readiness_digest(&deps, &ctx.deadline, Utc::now())
+        let count = run_weekly_readiness_digest(&self.deps, &ctx.deadline, Utc::now())
             .await
             .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
-            summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),
+            summary: format!(
+                "{WEEKLY_READINESS_DIGEST}: the owners of {count} project(s) are to be emailed"
+            ),
         })
     }
 }
@@ -1018,7 +1007,8 @@ impl DomainJobExecutor for GiveDefaultRules {
     }
 }
 
-/// Tells people which on-call policies page them from now on, or no longer do.
+/// Works out which on-call policies page those who joined from now on, or no longer page those who
+/// left, and owes them what they are to be told.
 #[derive(Debug)]
 struct TellWhomPoliciesPage {
     deps: ExecutorDeps,
@@ -1034,39 +1024,31 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
         let deps = &self.deps;
         let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
         let now = Utc::now();
-        let news = match spec.name {
-            MEMBER_JOINED_JOB => {
-                let joined = MemberJoined::deserialize(data).map_err(failed)?;
-                read_news_of_joining(&deps.pool, &joined, now).await
-            }
-            MEMBERS_LEFT_JOB => {
-                let left = MembersLeft::deserialize(data).map_err(failed)?;
-                let store = PgOnCallStore::new(
-                    deps.pool.clone(),
-                    deps.env.encryption_secret_or_default(),
-                    deps.env.previous_encryption_secret(),
-                );
-                read_news_of_leaving(&deps.pool, &store, &left, now).await
-            }
-            name => {
-                let told = policy_notices::tell(deps, data).await?;
-                return Ok(JobExecutionResult {
-                    records_processed: told,
-                    summary: format!("{name}: told {told} people"),
-                });
-            }
+        let news = if spec.name == MEMBER_JOINED_JOB {
+            let joined = MemberJoined::deserialize(data).map_err(failed)?;
+            read_news_of_joining(&deps.pool, &joined, now).await
+        } else {
+            let left = MembersLeft::deserialize(data).map_err(failed)?;
+            let store = PgOnCallStore::new(
+                deps.pool.clone(),
+                deps.env.encryption_secret_or_default(),
+                deps.env.previous_encryption_secret(),
+            );
+            read_news_of_leaving(&deps.pool, &store, &left, now).await
         };
-        let queue = PgJobQueue::new(deps.pool.clone());
         let news = news.map_err(failed)?;
-        let queued = queue.enqueue_many(&news.notices).await.map_err(failed)?;
+        let owed = news.notices.len();
+        let name = format!("policies-and-members:{}", Uuid::new_v4());
+        let notices = policy_notices::owe(&deps.pool, &name, news.notices).await;
+        notices.map_err(failed)?;
         // After all that can fail: a job that runs again posts nothing twice.
         let channels = PolicyChannels::from_executor_deps(deps);
         for shift in &news.shifts {
             handoff_posts::post(&channels, &deps.pool, shift, now).await;
         }
         Ok(JobExecutionResult {
-            records_processed: queued,
-            summary: format!("{}: {queued} notices", spec.name),
+            records_processed: u64::try_from(owed).unwrap_or(u64::MAX),
+            summary: format!("{}: {owed} notices", spec.name),
         })
     }
 }

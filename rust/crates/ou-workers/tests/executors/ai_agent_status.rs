@@ -3,15 +3,33 @@
 //! it changes - not when it first gets one - as Node's job and `AIAgentService` told them.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_notifications::test_mail::TestMail;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::ai_agent_status::{
-    update_ai_agent_connection_status_at, EVENT_AI_AGENT_STATUS_CHANGED_OWNER,
+    update_ai_agent_connection_status_at, AI_AGENT_STATUS_NOTICE_JOB_NAME,
+    EVENT_AI_AGENT_STATUS_CHANGED_OWNER,
 };
 use ou_workers::notices_on_their_way;
+use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, TestResult};
+use super::fixtures::{self, run_waiting_jobs, TestResult};
+
+/// The worker, whose emails `TestMail` takes.
+fn deps(pool: &PgPool) -> (ExecutorDeps, TestMail) {
+    let (deps, _cache) = fixtures::deps(pool, Vec::new());
+    let mail = TestMail::default();
+    let service = mail.service(Arc::clone(&deps.service));
+    (deps.with_mail_service(service), mail)
+}
+
+/// The owners of the agents are told what they are owed. How many of those notices are still owed.
+async fn tell(deps: &ExecutorDeps) -> Result<usize, Box<dyn std::error::Error>> {
+    let (_, failed) = run_waiting_jobs(deps, AI_AGENT_STATUS_NOTICE_JOB_NAME).await?;
+    Ok(failed.len())
+}
 
 async fn create_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -129,7 +147,7 @@ async fn emails_to(pool: &PgPool, email: &str) -> Result<Vec<String>, sqlx::Erro
 #[tokio::test]
 async fn an_agents_owner_is_told_when_it_disconnects_and_when_it_connects_again() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
+    let (deps, _mail) = deps(&pool);
     let project = create_project(&pool).await?;
     let members = team(&pool, project, "Members").await?;
     let owner = person(&pool, project, members, "agent-owner@example.com", true).await?;
@@ -153,11 +171,8 @@ async fn an_agents_owner_is_told_when_it_disconnects_and_when_it_connects_again(
     .await?;
 
     let run = update_ai_agent_connection_status_at(&deps, &JobDeadline::none(), now).await?;
-    assert_eq!(
-        (run.disconnected, run.connected, run.told),
-        (1, 0, 1),
-        "{run:?}"
-    );
+    assert_eq!((run.disconnected, run.connected), (1, 0), "{run:?}");
+    assert_eq!(tell(&deps).await?, 0);
     assert_eq!(
         status_of(&pool, builder).await?.as_deref(),
         Some("disconnected")
@@ -190,7 +205,8 @@ async fn an_agents_owner_is_told_when_it_disconnects_and_when_it_connects_again(
         back_at + ChronoDuration::seconds(30),
     )
     .await?;
-    assert_eq!((run.connected, run.told), (1, 1), "{run:?}");
+    assert_eq!(run.connected, 1, "{run:?}");
+    assert_eq!(tell(&deps).await?, 0);
     assert_eq!(
         status_of(&pool, builder).await?.as_deref(),
         Some("connected")
@@ -205,13 +221,79 @@ async fn an_agents_owner_is_told_when_it_disconnects_and_when_it_connects_again(
     Ok(())
 }
 
+/// The mail server is away as an agent disconnects: its owner is told by the next run, once. When
+/// it is away again as the agent connects, and the agent is gone once more before anybody could be
+/// told, nobody hears that it is connected.
+#[tokio::test]
+async fn an_agents_owner_who_could_not_be_told_is_told_later_what_is_still_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, mail) = deps(&pool);
+    let project = create_project(&pool).await?;
+    let members = team(&pool, project, "Members").await?;
+    let owner = person(&pool, project, members, "agent-owner@example.com", true).await?;
+    let now = Utc::now();
+    let gone = now - ChronoDuration::minutes(5);
+    let builder = agent(
+        &pool,
+        Some(project),
+        "Build agent",
+        Some(gone),
+        Some("connected"),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentOwnerUser" (version, "projectId", "aiAgentId", "userId") VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project)
+    .bind(builder)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    let look = |last_alive: DateTime<Utc>| {
+        let (pool, deps) = (pool.clone(), deps.clone());
+        async move {
+            sqlx::query(r#"UPDATE "AIAgent" SET "lastAlive" = $2 WHERE _id = $1"#)
+                .bind(builder)
+                .bind(last_alive)
+                .execute(&pool)
+                .await?;
+            let none = JobDeadline::none();
+            let run = update_ai_agent_connection_status_at(&deps, &none, Utc::now()).await?;
+            assert_eq!(run.moved(), 1, "{run:?}");
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }
+    };
+    let disconnected = "[AI Agent Disconnected] Build agent".to_string();
+    let to_owner = |subject: &String| ("agent-owner@example.com".to_string(), subject.clone());
+
+    look(gone).await?;
+    mail.refuse(1);
+    assert_eq!(tell(&deps).await?, 1);
+    assert!(mail.taken().is_empty());
+    for _ in 0..2 {
+        assert_eq!(tell(&deps).await?, 0);
+        assert_eq!(mail.taken(), [to_owner(&disconnected)]);
+    }
+
+    look(now).await?;
+    mail.refuse(1);
+    assert_eq!(tell(&deps).await?, 1);
+    look(gone).await?;
+    assert_eq!(tell(&deps).await?, 0);
+    assert_eq!(
+        mail.taken(),
+        [to_owner(&disconnected), to_owner(&disconnected)]
+    );
+    Ok(())
+}
+
 /// An agent that never had a status gets one and tells nobody; one with no owners tells the
 /// project's owners; a global agent tells nobody; and a person who did not turn the notice on
 /// is not sent it.
 #[tokio::test]
 async fn a_first_status_tells_nobody_and_project_owners_stand_in_for_missing_ones() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
+    let (deps, mail) = deps(&pool);
     let project = create_project(&pool).await?;
     let owners = team(&pool, project, "Owners").await?;
     sqlx::query(
@@ -246,6 +328,7 @@ async fn a_first_status_tells_nobody_and_project_owners_stand_in_for_missing_one
 
     let run = update_ai_agent_connection_status_at(&deps, &JobDeadline::none(), now).await?;
     assert_eq!((run.disconnected, run.connected), (3, 1), "{run:?}");
+    assert_eq!(tell(&deps).await?, 0);
     assert_eq!(status_of(&pool, fresh).await?.as_deref(), Some("connected"));
     assert_eq!(
         status_of(&pool, never).await?.as_deref(),
@@ -266,7 +349,7 @@ async fn a_first_status_tells_nobody_and_project_owners_stand_in_for_missing_one
     assert!(emails_to(&pool, "quiet-owner@example.com")
         .await?
         .is_empty());
-    assert_eq!(run.told, 1, "{run:?}");
+    assert_eq!(mail.taken().len(), 1);
     Ok(())
 }
 
@@ -276,7 +359,7 @@ async fn a_first_status_tells_nobody_and_project_owners_stand_in_for_missing_one
 #[tokio::test]
 async fn time_oneuptime_was_down_is_not_an_agents_silence() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
+    let (deps, _mail) = deps(&pool);
     let project = create_project(&pool).await?;
     let now = Utc::now();
     // Receiving until twelve minutes ago, then down for ten, receiving again for two.

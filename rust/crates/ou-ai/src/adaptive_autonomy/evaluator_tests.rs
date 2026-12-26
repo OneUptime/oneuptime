@@ -6,8 +6,6 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use uuid::Uuid;
 
 use super::{evaluate_all, AutonomyReport, AutonomyServices};
-use crate::notifications::NoopAiNotificationSender;
-use crate::store::pg::PgAiStore;
 
 #[test]
 fn autonomy_report_summary_formats_normal_and_cut_short_sweeps() {
@@ -57,11 +55,9 @@ async fn evaluate_all_formats_debug_and_stops_cleanly_when_out_of_time(
     .await?;
 
     let services = AutonomyServices {
-        pool: pool.clone(),
-        db: Arc::clone(&service),
+        pool,
+        db: service,
         cache: Arc::new(LocalCacheBackend::new(1024)),
-        projects: Arc::new(PgAiStore::new(pool, service)),
-        emails: Arc::new(NoopAiNotificationSender),
         dashboard_url: "https://oneuptime.example.com".to_string(),
     };
     let dbg = format!("{services:?}");

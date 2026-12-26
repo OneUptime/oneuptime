@@ -1,22 +1,15 @@
 //! What a project's owners are told when its own account with a phone provider, or its own mail
 //! server, stops sending (Node's `ProjectSenderFailingOwnerNotice`): what stopped, since when and
 //! for whom, why, and where to put it right. It goes out through the server's own email: a mail
-//! server that fails would not deliver it.
-
-use std::sync::Arc;
+//! server that fails would not deliver it. When, and to whom, is [`crate::project_notices`]' to
+//! say.
 
 use ou_config::escape::escape_html;
-use ou_db_pg::project_people::owners;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::email_service::MailService;
-use crate::project_messaging::project_name;
 use crate::project_sending::{FailingSender, Stopped};
-use crate::sending_settings::environment;
 use crate::twilio_errors::{twilio_error_code_action, twilio_error_code_meaning, with_twilio_code};
-use crate::workspace_broken_state::{dashboard_url, email_person, english_time};
+use crate::workspace_broken_state::english_time;
 
 /// A sender of a project's that started to fail.
 #[derive(Debug, Clone)]
@@ -31,7 +24,7 @@ pub(crate) struct FailingNotice {
 
 impl FailingNotice {
     /// The email about it: its subject, and its message as HTML.
-    fn email(&self, project: &str, dashboard: Option<&str>) -> (String, String) {
+    pub(crate) fn email(&self, project: &str, dashboard: Option<&str>) -> (String, String) {
         let Self { config, kind, .. } = self;
         let FailingSender {
             stopped,
@@ -86,36 +79,6 @@ impl FailingNotice {
             parts.join(" <br/> <br/> "),
         )
     }
-}
-
-/// Emails the project's owners about it. Gives whether that is done: one of the emails was
-/// taken, or there is nobody to tell.
-pub(crate) async fn tell_owners(pool: &PgPool, mail: &MailService, notice: &FailingNotice) -> bool {
-    let project_id = notice.project_id;
-    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
-    let service = PgService::new(executor, PgServiceConfig::without_key());
-    let owners = match owners(&service, project_id).await {
-        Ok(owners) => owners,
-        Err(error) => {
-            tracing::error!(%project_id, %error, "The owners of a project could not be read, to tell them that a sender of theirs fails");
-            return false;
-        }
-    };
-    let project = project_name(pool, project_id).await;
-    let project = project.ok().flatten().filter(|name| !name.is_empty());
-    let project = project.as_deref().unwrap_or("your project");
-    let dashboard = environment().ok().and_then(|env| dashboard_url(&env));
-    let (subject, html) = notice.email(project, dashboard.as_deref());
-    let mut is_told = owners.is_empty();
-    for owner in owners {
-        match email_person(mail, project_id, owner, &subject, &html).await {
-            Ok(()) => is_told = true,
-            Err(error) => {
-                tracing::error!(%project_id, %error, "An owner of a project could not be told that a sender of theirs fails");
-            }
-        }
-    }
-    is_told
 }
 
 #[cfg(test)]

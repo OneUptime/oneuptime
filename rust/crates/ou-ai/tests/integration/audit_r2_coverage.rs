@@ -72,7 +72,6 @@ use ou_ai::llm_connections::copilot::GraphCopilotClient;
 use ou_ai::llm_connections::entra::{EntraTokenClient, MicrosoftCloud};
 use ou_ai::llm_connections::error::{FailureKind as LlmFailureKind, LlmProviderError};
 use ou_ai::llm_connections::{test_connection, Settings, TestedProvider};
-use ou_ai::notifications::should_send_ai_credit_recharge_failed_notice;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::production_review::diff::{ChangedCode, ChangedCodeFile};
 use ou_ai::production_review::findings::{FindingsInput, FindingsReads};
@@ -114,7 +113,7 @@ use ou_ai::{
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_code_host::github::app::check_runs::{CheckRunConclusion, CheckRunContent};
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
@@ -2887,24 +2886,6 @@ impl CacheBackend for FailingCache {
     }
 }
 
-#[async_trait]
-impl AtomicCacheBackend for FailingCache {
-    async fn set_if_absent(
-        &self,
-        _key: &str,
-        _value: String,
-        _ttl: std::time::Duration,
-    ) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("atomic down".to_string()))
-    }
-    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
-        Err(CacheError::Backend("atomic down".to_string()))
-    }
-    async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("atomic down".to_string()))
-    }
-}
-
 #[derive(Debug)]
 struct StubCloudLiveReader;
 
@@ -3659,12 +3640,6 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
     assert!(format!("{fin:?}").contains("FindingsInput"));
     let findings = findings_reads.find(fin).await;
     assert!(findings.unread_sections.len() >= 2);
-
-    // notifications::should_send_ai_credit_recharge_failed_notice fails open on FailingAtomicCache
-    let failing_atomic: Arc<dyn AtomicCacheBackend> = Arc::new(FailingCache);
-    assert!(
-        should_send_ai_credit_recharge_failed_notice(project_id, Some(&failing_atomic), None).await
-    );
 
     // CodeFixReadiness::exception_readiness_and_repository on closed pool with InMemoryAiStore -> Err(DbError::Database) caught!
     let mem_arc = Arc::new(mem);

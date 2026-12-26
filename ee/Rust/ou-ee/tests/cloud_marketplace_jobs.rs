@@ -1274,7 +1274,6 @@ async fn what_a_project_adds_to_its_balances_is_on_its_marketplaces_next_bill() 
         service,
         provider,
         Arc::clone(&cache) as _,
-        Arc::clone(&cache) as _,
         cache,
     ));
     register_auto_recharge_handler(Some(Arc::clone(&sms_or_call) as _));

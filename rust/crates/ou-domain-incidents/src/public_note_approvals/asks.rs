@@ -7,7 +7,7 @@
 
 use super::requests::{AskedBy, RequestKey};
 use super::waiting::{Note, Record};
-use super::{AskError, Because, PublicNoteAsks};
+use super::{AskError, PublicNoteAsks};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_pg::{find_table, DbError};
 use ou_markdown::email::render_email_markdown;
@@ -24,12 +24,15 @@ use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::workspace_bot_posts::{
     markdown_of, slack_blocks_of, teams_card_of, PostBlock, PostButton,
 };
+use ou_runtime::job_places::WaitsOutside as _;
+use ou_workers::notices_on_their_way::to_its_end;
 use ou_workers::owner_words::OwnerPush;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationDeliveryOptions, WorkspaceDirectMessageBlocks,
 };
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// `NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION`: an approver's.
@@ -57,9 +60,9 @@ pub(super) fn link_button(notes_url: &str) -> PostButton {
 }
 
 /// What everyone the step asks is told of the note.
-struct Ask<'a> {
-    note: &'a Note,
-    record: &'a Record,
+struct Ask {
+    note: Note,
+    record: Record,
     project_name: String,
     /// Who sent it for approval; none for OneUptime, or an API key.
     sent_by: Option<String>,
@@ -74,7 +77,16 @@ struct ChatAsk {
     text: String,
 }
 
-impl Ask<'_> {
+/// The ask of a step, as each of the people it asks gets it.
+struct StepAsk {
+    key: RequestKey,
+    /// The people the step names itself, beside the members of its teams.
+    named: Vec<Uuid>,
+    ask: Ask,
+    chat: Option<ChatAsk>,
+}
+
+impl Ask {
     /// `buildApprovalRequestedMessage`: what `user_id` is told, on each channel. `is_named` tells
     /// somebody the step names from somebody on a team it names.
     fn request(
@@ -196,7 +208,7 @@ impl Ask<'_> {
             label,
             title,
             notes_url,
-        } = self.record;
+        } = &self.record;
         let what = if value.is_edit {
             "edit of a public note"
         } else {
@@ -312,32 +324,33 @@ impl AskedBy {
 
 impl PublicNoteAsks {
     /// Asks whoever the step `note` waits for asks, each only by what nobody asked them by about
-    /// that step of this round yet. One person who cannot be asked keeps nobody else from it.
-    pub(super) async fn ask(&self, note: &Note, because: Because) -> Result<(), AskError> {
+    /// that step of this round yet. One person who cannot be asked keeps nobody else from it: who
+    /// they are, and why.
+    pub(super) async fn ask(&self, note: &Note) -> Result<Vec<(Uuid, String)>, AskError> {
         let (Some(round), Some(waiting)) = (&note.round, &note.waiting) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let (Some(position), Some(step)) = (waiting.position, waiting.step()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let key = RequestKey {
             kind: note.kind,
             project_id: note.project_id,
             note_id: note.id,
-            submitted_at: &round.submitted_at,
-            step_id: &step.id,
+            submitted_at: round.submitted_at.clone(),
+            step_id: step.id.clone(),
             is_final: position.is_final,
             is_asked_again: position.is_asked_again,
         };
-        let people = self.still_to_ask(&key, &waiting.people, because).await;
+        let people = self.still_to_ask(&key, &waiting.people).await?;
         if people.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let Some(record) = self
             .read_record(note.kind, note.project_id, note.record_id)
             .await?
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let sent_by = match round.submitted_by_user_id {
             Some(id) => Some(
@@ -349,8 +362,8 @@ impl PublicNoteAsks {
             None => None,
         };
         let ask = Ask {
-            note,
-            record: &record,
+            note: note.clone(),
+            record,
             project_name: self.project_name(note.project_id).await,
             sent_by,
             step_label: waiting.step_label(),
@@ -375,76 +388,63 @@ impl PublicNoteAsks {
             },
             None => None,
         };
+        let step_ask = Arc::new(StepAsk {
+            key,
+            named: step.user_ids.clone(),
+            ask,
+            chat,
+        });
+        let mut not_asked = Vec::new();
         for user_id in people {
-            let is_named = step.user_ids.contains(&user_id);
-            if let Err(error) = self
-                .ask_one(&ask, chat.as_ref(), &key, user_id, is_named, because)
-                .await
-            {
-                tracing::error!(project_id = %note.project_id, note_id = %note.id, %user_id, %error, "Public note approval: could not ask somebody to approve a public note");
-            }
+            let (asks, step_ask) = (self.clone(), Arc::clone(&step_ask));
+            let asked = to_its_end(async move { asks.ask_one(&step_ask, user_id).await });
+            let problem = match asked.outside().await {
+                Some(Ok(())) => continue,
+                Some(Err(error)) => error.to_string(),
+                None => "asking them broke off".to_string(),
+            };
+            not_asked.push((user_id, problem));
         }
-        Ok(())
+        Ok(not_asked)
     }
 
-    /// `people` less those `key` asked by everything already. When that cannot be read, a step's
-    /// own ask leaves nobody out - a note must not wait for nobody - and one that follows a
-    /// change of who approves asks nobody, so as not to ask them twice.
+    /// `people` less those `key` asked by everything already.
     async fn still_to_ask(
         &self,
-        key: &RequestKey<'_>,
+        key: &RequestKey,
         people: &[Uuid],
-        because: Because,
-    ) -> Vec<Uuid> {
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
         if people.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        match (self.read_asked(key).await, because) {
-            (Ok(asked), _) => people
-                .iter()
-                .filter(|id| asked.get(id) != Some(&AskedBy::EVERYTHING))
-                .copied()
-                .collect(),
-            (Err(error), Because::ApproversChanged) => {
-                tracing::error!(project_id = %key.project_id, note_id = %key.note_id, %error, "Public note approval: could not read who was asked about a public note's step, so nobody new was asked");
-                Vec::new()
-            }
-            (Err(error), Because::ItWasWritten) => {
-                tracing::error!(project_id = %key.project_id, note_id = %key.note_id, %error, "Public note approval: could not read who was asked about a public note's step; its approvers are asked anyway");
-                people.to_vec()
-            }
-        }
+        let asked = self.read_asked(key).await?;
+        Ok(people
+            .iter()
+            .filter(|id| asked.get(id) != Some(&AskedBy::EVERYTHING))
+            .copied()
+            .collect())
     }
 
     /// Asks one person, unless they may not read the note, were asked already, or the note's
     /// approval changed since it was read.
-    async fn ask_one(
-        &self,
-        ask: &Ask<'_>,
-        chat: Option<&ChatAsk>,
-        key: &RequestKey<'_>,
-        user_id: Uuid,
-        is_named: bool,
-        because: Because,
-    ) -> Result<(), AskError> {
-        if !self.may_be_told(ask.note, user_id).await? {
+    async fn ask_one(&self, step_ask: &StepAsk, user_id: Uuid) -> Result<(), AskError> {
+        let StepAsk {
+            key,
+            named,
+            ask,
+            chat,
+        } = step_ask;
+        let chat = chat.as_ref();
+        if !self.may_be_told(&ask.note, user_id).await? {
             return Ok(());
         }
-        let claimed = match (self.claim(key, user_id, &ask.note.columns).await, because) {
-            (Ok(claimed), _) => claimed,
-            // Whether they were asked cannot be told: as in `still_to_ask`.
-            (Err(error), Because::ApproversChanged) => return Err(error.into()),
-            (Err(error), Because::ItWasWritten) => {
-                tracing::error!(project_id = %key.project_id, note_id = %key.note_id, %user_id, %error, "Public note approval: could not record that somebody is asked to approve; they are asked anyway");
-                AskedBy::EVERYTHING
-            }
-        };
+        let claimed = self.claim(key, user_id, &ask.note.columns).await?;
         let Some(channels) = claimed.channels() else {
             return Ok(());
         };
         // Under which the sender keeps where the message landed, for this ask alone.
         let message_key = format!("PublicNoteApproval:{}", Uuid::new_v4());
-        let request = ask.request(user_id, is_named, channels, chat);
+        let request = ask.request(user_id, named.contains(&user_id), channels, chat);
         let options = UserNotificationDeliveryOptions {
             workspace_dm_blocks: chat.map(|chat| self.as_sent(chat, &message_key)),
             ..UserNotificationDeliveryOptions::default()
@@ -452,7 +452,7 @@ impl PublicNoteAsks {
         if let Err(error) = self.send(&request, &options).await {
             // Not asked: the next ask of the step asks them.
             self.release(key, user_id, claimed).await;
-            return Err(error.into());
+            return Err(error);
         }
         if let Some(chat) = chat {
             self.keep_sent(&chat.value, user_id, &message_key).await;
@@ -462,12 +462,13 @@ impl PublicNoteAsks {
 
     /// Sends `request`, to somebody who has their settings for these events first: a member who
     /// joined before the events existed has none yet
-    /// (`UserNotificationSettingService.addPublicNoteApprovalNotificationSettings`).
-    pub(super) async fn send(
+    /// (`UserNotificationSettingService.addPublicNoteApprovalNotificationSettings`). It fails when
+    /// none of the methods they turned on took it.
+    async fn send(
         &self,
         request: &SendUserNotificationRequest,
         options: &UserNotificationDeliveryOptions,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<(), AskError> {
         sqlx::query(
             r#"INSERT INTO "UserNotificationSetting"
                    ("projectId", "userId", "eventType", "alertByEmail", "alertByPush", "version")
@@ -484,10 +485,14 @@ impl PublicNoteAsks {
         .bind(EVENT_DECIDED)
         .execute(&self.0.pool)
         .await?;
-        self.0
+        let sent = self
+            .0
             .notifications
             .send_user_notification_with_options(request, options)
             .await?;
+        if sent.attempted > 0 && sent.succeeded == 0 {
+            return Err(AskError::NotTaken(sent.attempted));
+        }
         Ok(())
     }
 
@@ -605,10 +610,10 @@ pub(super) mod tests {
         }
     }
 
-    fn ask<'a>(note: &'a Note, record: &'a Record, sent_by: Option<&str>) -> Ask<'a> {
+    fn ask(note: &Note, record: &Record, sent_by: Option<&str>) -> Ask {
         Ask {
-            note,
-            record,
+            note: note.clone(),
+            record: record.clone(),
             project_name: "Acme".to_string(),
             sent_by: sent_by.map(str::to_string),
             step_label: "Step 1 of 2 (Support)".to_string(),

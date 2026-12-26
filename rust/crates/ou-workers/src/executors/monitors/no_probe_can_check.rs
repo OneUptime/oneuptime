@@ -1,27 +1,38 @@
 //! `Monitor:SayWhetherAProbeCanCheck`: a monitor that none of its probes can check says so on its
 //! page (`Monitor.noProbeCanCheckReason`), and its owners are told once when that starts and once
-//! when it ends (#16934).
+//! when it ends (#16934). What they are owed is written down with what the page says, and has a job
+//! of its own ([`crate::owed_notices`]), as long as it is still so.
 //!
 //! A probe whose browser runner is missing, or does not answer, asks for no synthetic monitor, so
 //! its monitors keep the status they last had. The server that hears such a probe check in, or
 //! hands a monitor out again, queues this job with the monitors it is about. A probe that cannot
 //! ping, and hears nothing of a host otherwise, reports that: what judges its checks queues it.
 
-use super::owner_notices::{probes_status_email, requests, send, Notice, ToldMonitor};
+use super::owner_notices::{probes_status_email, requests, Notice, ToldMonitor};
+use crate::catalog::JobDomain;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::build_whatsapp_payload;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owed_notices::{Notice as NoticeToTell, Telling};
 use crate::queues::QueueName;
+use crate::user_notifications::UserNotificationService;
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::owed_notices::OwedNotice;
+use ou_db_pg::{InteractionProps, UpdateBy};
 use ou_jobs::EnqueueJob;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The job's name.
 pub const NO_PROBE_CAN_CHECK_JOB_NAME: &str = "Monitor:SayWhetherAProbeCanCheck";
+
+/// The job that tells a monitor's owners what they are owed about it.
+pub const NO_PROBE_NOTICE_JOB_NAME: &str = "Monitor:TellOwnersWhetherAProbeCanCheck";
 
 /// The column that says why.
 const REASON_COLUMN: &str = "noProbeCanCheckReason";
@@ -86,19 +97,14 @@ pub(super) async fn say_whether_a_probe_can_check(
         if ctx.deadline.has_passed() {
             break;
         }
-        // The same goes for one whose owners cannot be read now: once it has said its reason, no
-        // check-in names it again.
-        let notices = requests(deps, monitor_id, |monitor| notice(monitor, reason))
-            .await
-            .map_err(failed)?;
         let has_changed = match reason {
             Some(reason) => start_saying(deps, monitor_id, reason, as_of).await?,
-            None => write_reason(deps, monitor_id, "NotNull", None).await?,
+            None => {
+                let owed = MonitorCheckNotice::owed_for(monitor_id, true);
+                write_reason(deps, monitor_id, "NotNull", None, Some(owed)).await?
+            }
         };
-        if has_changed {
-            changed += 1;
-            send(deps, NO_PROBE_CAN_CHECK_JOB_NAME, monitor_id, &notices).await;
-        }
+        changed += u64::from(has_changed);
     }
     Ok(changed)
 }
@@ -125,21 +131,24 @@ async fn start_saying(
     if is_checked {
         return Ok(false);
     }
-    if write_reason(deps, monitor_id, "IsNull", Some(reason)).await? {
+    let owed = MonitorCheckNotice::owed_for(monitor_id, false);
+    if write_reason(deps, monitor_id, "IsNull", Some(reason), Some(owed)).await? {
         return Ok(true);
     }
     // It says one already: this is the reason now, and nobody is told twice.
-    write_reason(deps, monitor_id, "NotNull", Some(reason)).await?;
+    write_reason(deps, monitor_id, "NotNull", Some(reason), None).await?;
     Ok(false)
 }
 
-/// Writes the monitor's reason, as its own update, so that its open pages and its workflows hear
-/// of it, if what it says now is as `said` ("IsNull" or "NotNull"). False when it is not.
+/// Writes the monitor's reason with what is `owed` for it, as its own update, so that its open
+/// pages and its workflows hear of it, if what it says now is as `said` ("IsNull" or "NotNull").
+/// False when it is not.
 async fn write_reason(
     deps: &ExecutorDeps,
     monitor_id: Uuid,
     said: &str,
     reason: Option<&str>,
+    owed: Option<OwedNotice>,
 ) -> Result<bool, HandlerError> {
     let Some(monitors) = find_table("Monitor") else {
         return Err(HandlerError::Failed(
@@ -151,12 +160,70 @@ async fn write_reason(
         (REASON_COLUMN.to_string(), json!({ "_type": said })),
     ]);
     let data = Map::from_iter([(REASON_COLUMN.to_string(), json!(reason))]);
-    let written = deps
-        .service
-        .update_one_by(monitors, query, data, &InteractionProps::root())
+    let mut update = UpdateBy::new(query, data, InteractionProps::root());
+    update.limit = 1;
+    if let Some(owed) = owed {
+        update.writes.push(Arc::new(owed));
+    }
+    let written = deps.service.update_by(monitors, update).await;
+    Ok(written.map_err(failed)? > 0)
+}
+
+/// What a monitor's owners are owed: that no probe can check it, or that one checks it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MonitorCheckNotice {
+    monitor_id: Uuid,
+    is_checked_again: bool,
+}
+
+impl MonitorCheckNotice {
+    /// What is owed now. While one waits, another of the monitor that says the same is not written.
+    fn owed_for(monitor_id: Uuid, is_checked_again: bool) -> OwedNotice {
+        let what = if is_checked_again {
+            "monitor-checked-again"
+        } else {
+            "monitor-not-checked"
+        };
+        let key = format!("{what}:{monitor_id}");
+        let name = format!("{key}:{}", Utc::now().timestamp_millis());
+        let notice = Self {
+            monitor_id,
+            is_checked_again,
+        };
+        notice.owed(name).unless_owed(key)
+    }
+}
+
+#[async_trait]
+impl NoticeToTell for MonitorCheckNotice {
+    const JOB: &'static str = NO_PROBE_NOTICE_JOB_NAME;
+    const DOMAIN: JobDomain = JobDomain::Monitor;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let says: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "noProbeCanCheckReason" FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.monitor_id)
+        .fetch_optional(&deps.pool)
         .await
-        .map_err(|error| HandlerError::Failed(error.to_string()))?;
-    Ok(written > 0)
+        .map_err(failed)?;
+        let Some(reason) = says.filter(|reason| reason.is_none() == self.is_checked_again) else {
+            return Ok(());
+        };
+        let requests = requests(deps, self.monitor_id, |monitor| {
+            notice(monitor, reason.as_deref())
+        });
+        let requests = requests.await.map_err(failed)?;
+        let service = UserNotificationService::from_executor_deps(deps);
+        telling.tell_people(&service, requests, false).await;
+        Ok(())
+    }
 }
 
 /// Says that no probe can check the monitor, for `reason`, or that one checks it again.

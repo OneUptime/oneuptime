@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::owed_notices::change_owing;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::daily_limits::{day_start, to_iso_string, ProjectAiDailyLimit};
 use crate::governance::AiRunLimitSettings;
+use crate::owner_notices::{AiCreditsUsedUpNotice, AiDailyLimitNotice, AiRechargeFailedNotice};
 use crate::run_limits::PgAiRunLimitsReader;
 use crate::tokens::AiTokenUsageSum;
 
@@ -83,21 +85,21 @@ pub async fn add_ai_credits(
 
 /// Atomic single-winner claim for `lowAiBalanceNotificationSentToOwners`
 /// (`ProjectService.claimAiCreditsUsedUpNotice`).
-const CLAIM_AI_CREDITS_USED_UP_NOTICE: &str = r#"WITH "updated" AS (UPDATE "Project" SET "lowAiBalanceNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "lowAiBalanceNotificationSentToOwners" = false RETURNING "_id") SELECT "_id" FROM "updated""#;
+const CLAIM_AI_CREDITS_USED_UP_NOTICE: &str = r#"UPDATE "Project" SET "lowAiBalanceNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "lowAiBalanceNotificationSentToOwners" = false"#;
 
 /// Atomic single-winner claim for `notEnabledAiNotificationSentToOwners`.
 const CLAIM_NOT_ENABLED_AI_NOTICE: &str = r#"WITH "updated" AS (UPDATE "Project" SET "notEnabledAiNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "notEnabledAiNotificationSentToOwners" = false RETURNING "_id") SELECT "_id" FROM "updated""#;
 
 /// Atomic single-winner daily claim for `aiDailyTokenLimitReachedAt`
 /// (`ProjectService.markAiDailyLimitReached`).
-const MARK_AI_DAILY_TOKEN_LIMIT_REACHED: &str = r#"WITH "updated" AS (UPDATE "Project" SET "aiDailyTokenLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailyTokenLimitReachedAt" IS NULL OR "aiDailyTokenLimitReachedAt" < $3) RETURNING "_id") SELECT "_id" FROM "updated""#;
+const MARK_AI_DAILY_TOKEN_LIMIT_REACHED: &str = r#"UPDATE "Project" SET "aiDailyTokenLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailyTokenLimitReachedAt" IS NULL OR "aiDailyTokenLimitReachedAt" < $3)"#;
 
 /// Atomic single-winner daily claim for `aiDailySpendLimitReachedAt`
 /// (`ProjectService.markAiDailyLimitReached`).
-const MARK_AI_DAILY_SPEND_LIMIT_REACHED: &str = r#"WITH "updated" AS (UPDATE "Project" SET "aiDailySpendLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailySpendLimitReachedAt" IS NULL OR "aiDailySpendLimitReachedAt" < $3) RETURNING "_id") SELECT "_id" FROM "updated""#;
+const MARK_AI_DAILY_SPEND_LIMIT_REACHED: &str = r#"UPDATE "Project" SET "aiDailySpendLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailySpendLimitReachedAt" IS NULL OR "aiDailySpendLimitReachedAt" < $3)"#;
 
-/// Marks `failedAiBalanceChargeNotificationSentToOwners = true` when the 24h throttle lets an
-/// auto-recharge failure email through (`AIBillingService.tellOwnersAutoRechargeFailed`).
+/// Marks `failedAiBalanceChargeNotificationSentToOwners = true` once somebody has an auto-recharge
+/// failure email (`AIBillingService.tellOwnersAutoRechargeFailed`).
 const MARK_FAILED_AI_BALANCE_CHARGE_NOTIFIED: &str = r#"UPDATE "Project" SET "failedAiBalanceChargeNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 /// Accepted `ProjectOwner` members not blocked by any accepted team's block permission
@@ -233,32 +235,36 @@ impl ProjectAiStore for PgAiStore {
     }
 
     async fn claim_ai_credits_used_up_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
-        let claimed = sqlx::query(CLAIM_AI_CREDITS_USED_UP_NOTICE)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("Project"))?;
-        Ok(claimed.is_some())
+        let claim = sqlx::query(CLAIM_AI_CREDITS_USED_UP_NOTICE).bind(project_id);
+        let owed = AiCreditsUsedUpNotice { project_id }.owed_since(Utc::now());
+        let claimed = change_owing(&self.pool, claim, Some(&owed)).await;
+        claimed.map_err(failed("Project"))
     }
 
     async fn mark_ai_daily_limit_reached(
         &self,
-        project_id: Uuid,
-        limit: ProjectAiDailyLimit,
+        reached: &AiDailyLimitNotice,
         now: DateTime<Utc>,
     ) -> Result<bool, DbError> {
-        let sql = match limit {
+        let mark = match reached.limit {
             ProjectAiDailyLimit::Tokens => MARK_AI_DAILY_TOKEN_LIMIT_REACHED,
             ProjectAiDailyLimit::Spend => MARK_AI_DAILY_SPEND_LIMIT_REACHED,
         };
-        let claimed = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let mark = sqlx::query(mark)
             .bind(now)
-            .bind(project_id)
-            .bind(day_start(now))
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("Project"))?;
-        Ok(claimed.is_some())
+            .bind(reached.project_id)
+            .bind(day_start(now));
+        let owed = reached.owed_since(now);
+        let claimed = change_owing(&self.pool, mark, Some(&owed)).await;
+        claimed.map_err(failed("Project"))
+    }
+
+    async fn owe_recharge_failed_notice(
+        &self,
+        notice: &AiRechargeFailedNotice,
+    ) -> Result<(), DbError> {
+        let owed = notice.owed_since(Utc::now());
+        owed.write_down(&self.pool).await.map_err(failed("ou_jobs"))
     }
 
     async fn mark_failed_ai_balance_charge_notified(

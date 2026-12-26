@@ -28,9 +28,9 @@ pub(super) use async_trait::async_trait;
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
-use futures::future::BoxFuture;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Value};
 pub(super) use sqlx::{PgConnection, PgPool, Row as _};
 pub(super) use std::collections::{HashMap, HashSet};
@@ -48,7 +48,6 @@ pub use crate::collaborative_document::COLLABORATIVE_DOCUMENT_FIELD;
 
 mod awareness;
 mod awareness_ownership;
-mod mentions_to_tell;
 mod pg_store;
 
 pub use awareness::*;
@@ -259,8 +258,13 @@ pub struct ClosedPostmortemEditingSession {
     pub mentioned_by_user_ids: HashMap<String, String>,
 }
 
+/// The job that tells those whom an editing session of a postmortem mentioned first. Each
+/// [`PostmortemMentionDispatch`] is owed to them from the moment its session is closed (#17819).
+pub const POSTMORTEM_MENTION_NOTICE_JOB_NAME: &str = "PostmortemDocument:TellMentioned";
+
 /// Author-grouped mention notification payload produced when an editing session closes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PostmortemMentionDispatch {
     /// Project UUID.
     pub project_id: String,
@@ -285,20 +289,8 @@ pub struct PostmortemSettleResult {
     pub version_id: Option<String>,
     /// Created `IncidentFeed._id`, if the closed session changed Markdown.
     pub feed_id: Option<String>,
-    /// Author-grouped mention notifications that were told as it was settled.
+    /// Author-grouped mention notifications that are owed since the session was closed.
     pub mention_groups: Vec<PostmortemMentionDispatch>,
-}
-
-/// Hook for delivering postmortem mention notifications when an editing session closes.
-#[async_trait]
-pub trait PostmortemMentionNotifier: Send + Sync + std::fmt::Debug {
-    /// Writes the messages for one author-attributed mention group. The answer sends them when it
-    /// is awaited, which only the one does who took the group, so nobody is told twice (#17819).
-    /// When what they say cannot be read now, nobody is told yet, and the next run tries again.
-    async fn prepare(
-        &self,
-        dispatch: &PostmortemMentionDispatch,
-    ) -> Result<BoxFuture<'static, ()>, String>;
 }
 
 /// Payload emitted when settling an idle postmortem editing session records an `IncidentFeed` row,
@@ -719,8 +711,8 @@ pub struct InMemoryPostmortemDocumentStore {
     documents: Mutex<HashMap<String, MemoryDocument>>,
     versions: Mutex<Vec<InMemoryPostmortemVersion>>,
     feed_items: Mutex<Vec<InMemoryPostmortemFeedItem>>,
+    mentions: Mutex<Vec<PostmortemMentionDispatch>>,
     limits: PostmortemDocumentLimits,
-    mention_notifier: Option<Arc<dyn PostmortemMentionNotifier>>,
     dashboard_url: Option<String>,
 }
 
@@ -732,13 +724,6 @@ impl InMemoryPostmortemDocumentStore {
             limits,
             ..Self::default()
         }
-    }
-
-    /// Configures a mention notification hook invoked when an editing session closes.
-    #[must_use]
-    pub fn with_mention_notifier(mut self, notifier: Arc<dyn PostmortemMentionNotifier>) -> Self {
-        self.mention_notifier = Some(notifier);
-        self
     }
 
     /// Configures the dashboard base URL used in postmortem feed items.
@@ -801,6 +786,14 @@ impl InMemoryPostmortemDocumentStore {
             .filter(|f| f.incident_id == key)
             .cloned()
             .collect()
+    }
+
+    /// What the closed sessions of `incident_id` owe those they mentioned first.
+    pub fn mentions(&self, incident_id: &str) -> Vec<PostmortemMentionDispatch> {
+        let key = incident_id.to_ascii_lowercase();
+        let mentions = self.mentions.lock();
+        let of_incident = mentions.iter().filter(|it| it.incident_id == key);
+        of_incident.cloned().collect()
     }
 
     /// Overrides `last_edited_at` for `incident_id` (for deterministic tests).
@@ -1116,13 +1109,7 @@ impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
 
         if let Some(ref session) = closed {
             mention_groups = build_mention_dispatches(session);
-            if let Some(ref notifier) = self.mention_notifier {
-                for dispatch in &mention_groups {
-                    if let Ok(telling) = notifier.prepare(dispatch).await {
-                        telling.await;
-                    }
-                }
-            }
+            self.mentions.lock().extend(mention_groups.iter().cloned());
 
             if session.markdown != session.markdown_before {
                 let vid = Uuid::new_v4().to_string();

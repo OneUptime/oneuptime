@@ -41,6 +41,7 @@ mod audited_fields;
 mod branding_help;
 mod columns_in_words;
 pub(crate) mod entry_values;
+mod failing_export;
 mod leaving_entries;
 mod owed_entries;
 mod record_names;
@@ -52,6 +53,7 @@ use audited_fields::{AuditedFields, Held};
 pub use branding_help::ShownBranding;
 use columns_in_words::InWords;
 use entry_values::{is_same, marked, told_change, told_value};
+pub(crate) use failing_export::FailingExport;
 use record_names::{kind_and_root, name_of};
 pub use routes::*;
 pub use settings_cache::{

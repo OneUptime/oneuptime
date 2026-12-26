@@ -56,7 +56,7 @@ use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    MarketplacePlanChanges, PlanChangeNoticeSettings, VercelHookAccess,
+    MarketplacePlanChanges, VercelHookAccess,
 };
 use crate::caller::EeAuth;
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
@@ -97,7 +97,9 @@ use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::vercel_marketplace_sign_in::build_vercel_sign_in_router;
 use crate::watched_table_billing::register_watched_table_count;
-use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
+use crate::workers::{
+    register_enterprise_worker_jobs, register_owed_notices, EnterpriseJobContext,
+};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
 
 /// The module's name (Node's `ENTERPRISE_SERVER_MODULE_NAME`).
@@ -595,12 +597,7 @@ impl OneUptimeEnterprise {
         let billing = is_billing_enabled(env);
         let cache = Some(datastores.cache_backend());
         let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
-        let provider = self.stripe_for(
-            env,
-            datastores,
-            Arc::clone(&pg_service),
-            enterprise_features.clone(),
-        );
+        let provider = self.stripe_for(env, datastores, pg_service, enterprise_features);
         self.billing_hook_runtime.set(BillingHookRuntime {
             is_billing_enabled: billing,
             pool: Some(datastores.postgres.clone()),
@@ -624,19 +621,6 @@ impl OneUptimeEnterprise {
         // The app's model hooks say what is wrong with these settings.
         self.billing_hook_runtime
             .set_free_plan_limits(FreePlanLimits::from_env(env, &mut Vec::new()));
-        // A plan change's owners are emailed.
-        let public_url = public_url_from_env(env);
-        self.billing_hook_runtime
-            .set_plan_change_notices(PlanChangeNoticeSettings {
-                mailer: Some(Arc::new(NotificationBillingMailer::from_service(
-                    pg_service,
-                    env,
-                    Some(datastores.cache_backend()),
-                    &public_url,
-                    enterprise_features,
-                ))),
-                dashboard_url: format!("{public_url}/dashboard"),
-            });
     }
 }
 
@@ -1062,6 +1046,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .with_dashboard_url(dashboard_url),
         );
         register_enterprise_worker_jobs(executors, job_ctx);
+        register_owed_notices(executors, deps);
         // The daily count of Data Observability's watched tables, with their cost told to Stripe
         // (`WatchedTableMeteredPlan.reportCost`): the community server's count, handed the report.
         register_watched_table_count(executors, deps, env, tables_provider, tables_cache);

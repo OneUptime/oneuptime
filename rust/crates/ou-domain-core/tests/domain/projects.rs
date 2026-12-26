@@ -16,6 +16,7 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::{
     PlanChanged, ProjectBillingHooks, ADMIN_INVOICE_NOT_FOUND_MESSAGE,
@@ -500,6 +501,10 @@ struct ToldPlanChanges(
 
 #[async_trait::async_trait]
 impl ProjectBillingHooks for ToldPlanChanges {
+    fn owed_for(&self, _change: &PlanChanged) -> Option<OwedNotice> {
+        None
+    }
+
     async fn after_plan_change(&self, change: &PlanChanged) {
         self.1.lock().push(change.clone());
     }

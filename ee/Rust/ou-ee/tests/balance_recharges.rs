@@ -809,7 +809,6 @@ async fn what_a_marketplace_bills_is_added_to_the_balance_once() -> TestResult {
         service,
         Arc::clone(&world.provider),
         Arc::clone(&world.cache),
-        locks.clone(),
         locks,
     );
     let afterwards = AT_THE_START + 4000 + 3050;
