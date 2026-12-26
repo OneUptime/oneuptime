@@ -79,11 +79,12 @@ pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
     all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters,
-    append_attribute_operator_filter, escape_ilike_pattern, format_clickhouse_datetime,
-    format_clickhouse_datetime64, is_mutable_metric_name, parse_datetime_value,
-    rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, ExceptionSpanScope,
-    FindRequest, ParamOptions, QueryGuardrailTier, QuerySettings, SortOrder, Statement,
-    StatementGenerator, MAX_WILDCARD_PATTERNS,
+    append_attribute_operator_filter, attribute_keys, attribute_value, escape_ilike_pattern,
+    format_clickhouse_datetime, format_clickhouse_datetime64, has_attribute,
+    is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    validate_and_canonicalize_timezone, ChParamType, ExceptionSpanScope, FindRequest, ParamOptions,
+    QueryGuardrailTier, QuerySettings, SortOrder, Statement, StatementGenerator,
+    MAX_WILDCARD_PATTERNS,
 };
 pub(super) use ou_model_hooks::metric_name::stored_metric_name;
 pub(super) use ou_schema_ir::ChTableDescriptor;
@@ -784,7 +785,7 @@ pub(super) fn append_ilike_with_hashed(
     }
 }
 
-/// Appends `attributes[key] ILIKE ...` with hashed-IP expansion when active.
+/// Appends that the row's attribute `attr_key` holds `text`, with hashed-IP expansion when active.
 pub(super) fn append_attr_ilike_with_hashed(
     stmt: &mut Statement,
     attr_key: &str,
@@ -807,9 +808,8 @@ pub(super) fn append_attr_ilike_with_hashed(
         if idx > 0 {
             stmt.push_sql(" OR ");
         }
-        stmt.push_sql("attributes[");
-        stmt.push_text_param(attr_key, ParamOptions::plain());
-        stmt.push_sql("] ILIKE ");
+        stmt.append(&attribute_value(attr_key));
+        stmt.push_sql(" ILIKE ");
         stmt.push_text_param(&format!("%{}%", escape_ilike_pattern(candidate)), opts);
     }
     if candidates.len() > 1 {

@@ -53,6 +53,8 @@ flowchart TB
 
 Et løst `key:value`, hvis nøgle ikke er et kendt felt, behandles som en attribut, så `k8s.pod:api-0` og `@k8s.pod:api-0` betyder det samme. Præfikset `@` betyder altid "søg i attributterne", med én undtagelse: i udforskeren for undtagelser filtrerer `@type:`, `@service:`, `@env:` og `@class:` stadig de felter.
 
+En attribut, som rækken ikke selv har, læses fra dens ressource, hvor OpenTelemetry lægger `service.name` og `host.name`. Derfor finder både `@service.name:checkout` og `@resource.service.name:checkout` det, som tjenesten `checkout` har sendt.
+
 Tekst, der blot indeholder et kolon, forbliver tekst: `https://example.com` og `12:30` søges som ord og læses ikke som filtre.
 
 ## Matchning af værdier

@@ -53,6 +53,8 @@ flowchart TB
 
 鍵不是已知欄位的單獨 `key:value` 會被視為屬性，因此 `k8s.pod:api-0` 與 `@k8s.pod:api-0` 意思相同。加上 `@` 前置詞一律表示「在屬性中尋找」，只有一個例外：在例外瀏覽器中，`@type:`、`@service:`、`@env:` 與 `@class:` 仍然會篩選這些欄位。
 
+資料列本身沒有的屬性會從其資源中讀取，OpenTelemetry 把 `service.name` 與 `host.name` 放在資源裡。因此 `@service.name:checkout` 與 `@resource.service.name:checkout` 都能找到 `checkout` 服務傳送的內容。
+
 只是剛好包含冒號的文字仍然是文字：`https://example.com` 與 `12:30` 會當作字詞搜尋，而不會被解讀為篩選條件。
 
 ## 比對值

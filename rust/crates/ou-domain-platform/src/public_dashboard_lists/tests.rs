@@ -693,6 +693,38 @@ fn variables_narrow_mapped_columns_and_all_lifts_the_filter() -> TestResult {
 }
 
 #[test]
+fn every_infrastructure_list_follows_an_attribute_by_either_of_its_names() -> TestResult {
+    for (list, attribute, column) in [
+        ("HostList", "host.name", "name"),
+        ("DockerHostList", "host.name", "name"),
+        ("PodmanHostList", "host.name", "name"),
+        ("DockerContainerList", "container.name", "name"),
+        ("PodmanImageList", "container.image.name", "name"),
+        ("KubernetesPodList", "k8s.namespace.name", "namespaceKey"),
+    ] {
+        for key in [attribute.to_string(), format!("resource.{attribute}")] {
+            let variables = drawn(json!([
+                { "id": "v1", "name": "picked", "type": "Telemetry Attribute", "attributeKey": key },
+            ]));
+            let picked = json!([{ "id": "v1", "selectedValue": "web-1" }]);
+            let built = build_policy(
+                &widget(list, json!({})),
+                &variables,
+                Some(&picked),
+                None,
+                None,
+            )?;
+            assert_eq!(
+                built.query.get(column),
+                Some(&json!("web-1")),
+                "{list}: {key}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_stored_default_applies_until_the_viewer_picks() -> TestResult {
     let variables = drawn(json!([
         { "id": "v1", "type": "Telemetry Attribute", "attributeKey": "host.name", "defaultValue": 7 },

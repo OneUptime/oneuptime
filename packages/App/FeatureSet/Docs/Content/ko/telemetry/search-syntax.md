@@ -53,6 +53,8 @@ flowchart TB
 
 키가 알려진 필드가 아닌 `key:value` 는 속성으로 취급되므로, `k8s.pod:api-0` 과 `@k8s.pod:api-0` 은 같은 뜻입니다. 앞에 `@` 를 붙이면 항상 "속성에서 찾기"라는 뜻이지만, 예외가 하나 있습니다. 예외 탐색기에서는 `@type:`, `@service:`, `@env:`, `@class:` 가 여전히 해당 필드를 필터링합니다.
 
+행 자체에 없는 속성은 그 리소스에서 읽습니다. OpenTelemetry 는 `service.name` 과 `host.name` 을 리소스에 둡니다. 따라서 `@service.name:checkout` 과 `@resource.service.name:checkout` 은 모두 `checkout` 서비스가 보낸 것을 찾습니다.
+
 우연히 콜론이 들어 있을 뿐인 텍스트는 텍스트로 남습니다. `https://example.com` 과 `12:30` 은 필터로 읽히지 않고 단어로 검색됩니다.
 
 ## 값 일치

@@ -708,11 +708,14 @@ fn is_query_operator(value: &Value) -> bool {
 
 mod attributes;
 mod exception_spans;
+mod map_key;
 mod predicates;
 mod statements;
 
 pub use attributes::*;
 pub use exception_spans::ExceptionSpanScope;
+pub use map_key::{attribute_keys, attribute_value, has_attribute, resource_attribute_key};
+use map_key::{map_holds_a_value, MapKey};
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]

@@ -53,6 +53,8 @@ flowchart TB
 
 Um `key:value` solto cuja chave não é um campo conhecido é tratado como atributo, então `k8s.pod:api-0` e `@k8s.pod:api-0` significam a mesma coisa. O prefixo `@` sempre significa "procurar nos atributos", com uma exceção: no explorador de exceções, `@type:`, `@service:`, `@env:` e `@class:` continuam filtrando esses campos.
 
+Um atributo que a própria linha não tem é lido do recurso dela, onde o OpenTelemetry coloca `service.name` e `host.name`. Assim, `@service.name:checkout` e `@resource.service.name:checkout` encontram o que o serviço `checkout` enviou.
+
 Um texto que apenas contém dois-pontos continua sendo texto: `https://example.com` e `12:30` são pesquisados como palavras, não lidos como filtros.
 
 ## Correspondência de valores

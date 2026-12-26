@@ -582,6 +582,16 @@ pub(super) fn label_filter(
     Ok(Some(LabelFilter::AnyOfEachGroup(groups)))
 }
 
+/// The column a widget maps the attribute `key` to. An attribute of the resource is the same one
+/// by either of its names, `host.name` and `resource.host.name`.
+fn column_of<'a>(attribute_to_column: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
+    let find = |key: &str| {
+        let mapped = attribute_to_column.iter().find(|(attr, _)| *attr == key);
+        mapped.map(|&(_, column)| column)
+    };
+    find(key).or_else(|| find(key.strip_prefix("resource.")?))
+}
+
 /// `DashboardModelQueryInterpolation.applyToQuery`: each Telemetry Attribute variable whose key
 /// the widget maps to one of its columns narrows that column to the pick, and "All" lifts any
 /// filter on it.
@@ -597,7 +607,7 @@ pub(super) fn apply_variables_to_columns(
         let Some(key) = variable.attribute_key.as_deref().filter(|k| !k.is_empty()) else {
             continue;
         };
-        let Some(&(_, column)) = attribute_to_column.iter().find(|(attr, _)| *attr == key) else {
+        let Some(column) = column_of(attribute_to_column, key) else {
             continue;
         };
         match variable.resolve_value() {

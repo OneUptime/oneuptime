@@ -309,7 +309,10 @@ async fn no_statement_tells_which_token_an_address_has() -> TestResult {
     };
 
     let as_always = "positionCaseInsensitiveUTF8(ifNull(body, ''), '203.0.113.7') > 0 \
-                     AND attributes['client.address'] = '203.0.113.7'";
+                     AND (indexHint(hasAny(mapValues(attributes), ['203.0.113.7'])) \
+                     AND if(mapContains(attributes, 'client.address'), \
+                     attributes['client.address'], attributes['resource.client.address']) \
+                     = '203.0.113.7')";
     let token = token(SECRET, &seeded.project_id, ADDRESS);
     let server = started()?;
     assert!(statement_of_check(&server).await?.contains(as_always));
@@ -322,8 +325,8 @@ async fn no_statement_tells_which_token_an_address_has() -> TestResult {
         let written = HEXLOWER.encode(text.as_bytes());
         let times = after_a_minute.matches(&written).count();
         assert_eq!(
-            times, 2,
-            "in the body and in the attribute: {after_a_minute}"
+            times, 3,
+            "in the body, in the attribute and for its index: {after_a_minute}"
         );
     }
     Ok(())

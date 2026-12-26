@@ -13,12 +13,12 @@ pub fn granules_with_any_attribute_key(keys: &[String]) -> Statement {
     stmt
 }
 
-/// `indexHint(hasAny(attributeKeys, [key])) AND mapContains(attributes, key)`.
+/// The rows that have the attribute `key`, as their own or as their resource's:
+/// `indexHint(hasAny(attributeKeys, [...])) AND mapContains(attributes, ...)`.
 pub fn rows_with_attribute(key: &str) -> Statement {
-    let mut stmt = granules_with_any_attribute_key(&[key.to_string()]);
-    stmt.push_sql(" AND mapContains(attributes, ");
-    stmt.push_text_param(key, ParamOptions::plain());
-    stmt.push_sql(")");
+    let mut stmt = granules_with_any_attribute_key(&attribute_keys(key));
+    stmt.push_sql(" AND ");
+    stmt.append(&has_attribute(key));
     stmt
 }
 
@@ -30,22 +30,10 @@ pub fn attribute_values_present(values: &[String]) -> Result<Statement, ClickHou
             "An attribute value filter needs at least one value".to_string(),
         ));
     }
-    let opts = if any_kept_out_of_plan(values) {
-        ParamOptions::read_by_index()
-    } else {
-        ParamOptions::plain()
-    };
-    let mut stmt = Statement::new();
-    if values.len() == 1 {
-        stmt.push_sql("has(mapValues(attributes), ");
-        stmt.push_text_param(&values[0], opts);
-        stmt.push_sql(")");
-    } else {
-        stmt.push_sql("hasAny(mapValues(attributes), ");
-        stmt.push_text_array_param(values, opts);
-        stmt.push_sql(")");
-    }
-    Ok(stmt)
+    Ok(map_holds_a_value(
+        &Statement::from_sql("attributes"),
+        values,
+    ))
 }
 
 /// Normalizes a raw attribute filter JSON value to a `{ "_type": ..., "value": ... }`
@@ -186,8 +174,9 @@ fn is_js_white_space(c: char) -> bool {
 }
 
 /// Compiles one serialized attribute filter operator into a case-insensitive
-/// `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({k}) AND ..., mapKeys(attributes), mapValues(attributes))`
-/// predicate with `idx_attribute_values` bloom prefilter (`AttributeFilterStatement.ts`).
+/// `arrayExists((k, v) -> ... AND ..., mapKeys(attributes), mapValues(attributes))` predicate over
+/// the row's own attribute, else its resource's, with `idx_attribute_values`
+/// bloom prefilter (`AttributeFilterStatement.ts`).
 pub fn append_attribute_operator_filter(
     statement: &mut Statement,
     attribute_key: &str,
@@ -201,14 +190,8 @@ pub fn append_attribute_operator_filter(
     let op_type = op_obj.get("_type").and_then(Value::as_str).unwrap_or("");
     let raw_value = op_obj.get("value").unwrap_or(&Value::Null);
 
-    let build_matches = |predicate: Statement| -> Statement {
-        let mut s = Statement::from_sql("arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8(");
-        s.push_text_param(attribute_key, ParamOptions::plain());
-        s.push_sql(") AND ");
-        s.append(&predicate);
-        s.push_sql(", mapKeys(attributes), mapValues(attributes))");
-        s
-    };
+    let key = MapKey::of_attributes("attributes", attribute_key);
+    let build_matches = |predicate: Statement| -> Statement { key.holds(&predicate) };
 
     let has_non_empty = || -> Statement { build_matches(Statement::from_sql("v != ''")) };
 
@@ -521,6 +504,10 @@ fn push_carried_columns(stmt: &mut Statement, req: &AggregateRequest) {
     }
 }
 
+/// The map of the cloud costs that they are grouped by. It holds what a provider calls a cost by,
+/// and nothing of a resource beside it.
+pub(super) const TAGS_OF_COSTS: &str = "tags";
+
 /// Each attribute key's value of a row, out of its map `map`, as `__attr_grp_<i>`; with a sample
 /// asked for, the whole map and the row's time too
 /// (`MetricService.appendAttributeGroupExtractionColumns`).
@@ -529,9 +516,13 @@ pub(crate) fn push_attribute_group_values(stmt: &mut Statement, req: &AggregateR
         return;
     }
     for (idx, key) in req.group_by_attribute_keys.iter().enumerate() {
-        stmt.push_sql(&format!(", {map}["));
-        stmt.push_text_param(key, ParamOptions::plain());
-        stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
+        let key = match map {
+            TAGS_OF_COSTS => MapKey::as_written(map, key),
+            _ => MapKey::of_attributes(map, key),
+        };
+        stmt.push_sql(", ");
+        stmt.append(&key.value());
+        stmt.push_sql(&format!(" AS __attr_grp_{idx}"));
     }
     if req.include_sample_attributes {
         stmt.push_sql(&format!(
