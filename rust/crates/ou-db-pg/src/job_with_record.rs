@@ -4,9 +4,12 @@
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_runtime::own_telemetry::with_queueing_trace;
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use std::borrow::Cow;
 use std::time::Duration;
+
+/// Where the payload of a job that gathers says its name ([`JobWithRecord::gather_on`]).
+const GATHERS_AS: &str = "gathersAs";
 
 /// The job a create queues with its record ([`crate::hooks::OnCreate::job`]), or an update with
 /// each row it writes ([`crate::hooks::UpdateBy::jobs`]).
@@ -59,6 +62,69 @@ impl JobWithRecord {
             conn,
         )
         .await
+    }
+
+    /// [`Self::queue_on`] for a job that gathers: while one of its name waits, what this one has in
+    /// `list`, a path in its payload, is added to that one, which runs when it would have. As it
+    /// runs it takes all it gathered ([`take_gathered`]), and what comes later waits in a job of
+    /// its own. One whose list holds `most` gets no more: the next is begun.
+    pub async fn gather_on(
+        &self,
+        conn: &mut PgConnection,
+        list: &[&str],
+        most: i32,
+    ) -> Result<(), sqlx::Error> {
+        if !self.has_queue(conn).await? {
+            return Ok(());
+        }
+        let is_new = self.gather(conn, list, most).await;
+        let outcome = match &is_new {
+            Ok(true) => Enqueued::Enqueued,
+            Ok(false) => Enqueued::Deduplicated,
+            Err(_) => Enqueued::Error,
+        };
+        count_enqueue(self.queue, outcome);
+        is_new.map(|_| ())
+    }
+
+    /// Whether the job is a new one, and not one that waited.
+    async fn gather(
+        &self,
+        conn: &mut PgConnection,
+        list: &[&str],
+        most: i32,
+    ) -> Result<bool, sqlx::Error> {
+        loop {
+            // One that runs and still goes by the name has not taken what it gathered yet.
+            let is_new: Option<bool> = sqlx::query_scalar(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+                   VALUES ($1, $2::jsonb || jsonb_build_object($7::text, $3::text), 'queued', $3,
+                           NOW() + make_interval(secs => $4))
+                   ON CONFLICT ("queue", "idempotency_key")
+                   WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')
+                   DO UPDATE SET
+                       "payload" = jsonb_set("ou_jobs"."payload", $5,
+                           ("ou_jobs"."payload" #> $5) || (EXCLUDED."payload" #> $5)),
+                       "updated_at" = NOW()
+                   WHERE "ou_jobs"."status" = 'running'
+                      OR jsonb_array_length("ou_jobs"."payload" #> $5) < $6
+                   RETURNING (xmax = 0)"#,
+            )
+            .bind(self.queue)
+            .bind(&*with_queueing_trace(Cow::Borrowed(&self.payload)))
+            .bind(&self.idempotency_key)
+            .bind(self.held_for.as_secs_f64())
+            .bind(list)
+            .bind(most)
+            .bind(GATHERS_AS)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(is_new) = is_new {
+                return Ok(is_new);
+            }
+            // The one that waits is full.
+            stop_gathering(&mut *conn, self.queue, &self.idempotency_key, "queued").await?;
+        }
     }
 
     async fn has_queue(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
@@ -120,6 +186,44 @@ impl JobWithRecord {
         .await
         .map(|_| ())
     }
+}
+
+/// What a job of `queue` that runs with `payload` is to do: all that it gathered until now, for one
+/// that gathers ([`JobWithRecord::gather_on`]). It gathers no more from here on, and has the same
+/// again when it is tried another time. None when another run of it took that.
+pub async fn take_gathered(
+    pool: &PgPool,
+    queue: &str,
+    payload: &Value,
+) -> Result<Option<Value>, sqlx::Error> {
+    match payload.get(GATHERS_AS).and_then(Value::as_str) {
+        Some(name) => stop_gathering(pool, queue, name, "running").await,
+        None => Ok(Some(payload.clone())),
+    }
+}
+
+/// Has the job called `name` that is in `status` gather no more: it goes by a name of its own from
+/// here on. Answers its payload; none without such a job.
+async fn stop_gathering(
+    executor: impl PgExecutor<'_>,
+    queue: &str,
+    name: &str,
+    status: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"UPDATE "ou_jobs"
+           SET "idempotency_key" = "idempotency_key" || ':' || "id",
+               "payload" = "payload" - $4::text, "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2
+             AND "status" IN ('queued', 'running') AND "status" = $3
+           RETURNING "payload""#,
+    )
+    .bind(queue)
+    .bind(name)
+    .bind(status)
+    .bind(GATHERS_AS)
+    .fetch_optional(executor)
+    .await
 }
 
 #[cfg(test)]
