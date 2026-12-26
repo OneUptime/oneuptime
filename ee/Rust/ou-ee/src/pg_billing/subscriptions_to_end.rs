@@ -1,7 +1,8 @@
 //! Card subscriptions that are to end, because a cloud marketplace bills their project from now on
-//! or the project is deleted (#17775). The project does not name them any more, so nothing else
-//! would ever end them, and the card would go on being charged. A job does, queued with the move
-//! or before the delete, and tried again until the payment provider has ended them.
+//! or the project is deleted (#17775), or because the project they were made for did not come about
+//! (#18868). No project names them, so nothing else would ever end them, and the card would go on
+//! being charged. A job does, queued with the move, before the delete or before the project is
+//! written, and tried again until the payment provider has ended them.
 
 use crate::billing::{BillingError, BillingProvider};
 use crate::plan_change_notices::SubscriptionNotices;
@@ -25,6 +26,9 @@ const FIRST_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long the job of a delete is held: the delete ends the subscriptions itself where it can.
 const HELD_FOR_THE_DELETE: Duration = Duration::from_secs(10 * 60);
 
+/// How long the job of a new project is held: the project is written meanwhile, or not at all.
+const HELD_FOR_THE_PROJECT: Duration = Duration::from_secs(10 * 60);
+
 /// Why a project's card subscriptions are to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +37,8 @@ pub(crate) enum EndedBy {
     Marketplace,
     /// The project is deleted.
     Delete,
+    /// The project was to be written after them, and was not.
+    NotCreated,
 }
 
 impl EndedBy {
@@ -41,6 +47,7 @@ impl EndedBy {
         match self {
             Self::Marketplace => "the project moved to a cloud marketplace",
             Self::Delete => "the project was deleted",
+            Self::NotCreated => "the project could not be created",
         }
     }
 }
@@ -73,13 +80,14 @@ impl SubscriptionsToEnd {
             held_for: match self.ended_by {
                 EndedBy::Marketplace => Duration::ZERO,
                 EndedBy::Delete => HELD_FOR_THE_DELETE,
+                EndedBy::NotCreated => HELD_FOR_THE_PROJECT,
             },
         };
         job.queue_on(conn).await
     }
 
-    /// Whether the project is still there and names the subscription: its move or its delete did
-    /// not come about.
+    /// Whether the project is there and names the subscription: its move or its delete did not come
+    /// about, or it was created.
     async fn is_in_use(&self, pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             r#"SELECT EXISTS (SELECT 1 FROM "Project"
@@ -103,7 +111,7 @@ impl SubscriptionsToEnd {
         let provider = provider.ok_or(BillingError::NotEnabled)?;
         match self.ended_by {
             EndedBy::Marketplace => provider.cancel_subscription_with_final_invoice(id).await,
-            EndedBy::Delete => provider.cancel_subscription(id).await,
+            EndedBy::Delete | EndedBy::NotCreated => provider.cancel_subscription(id).await,
         }
     }
 }

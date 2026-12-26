@@ -101,6 +101,7 @@ impl StripeApi<'_> {
 
     /// Node's `subscribeToPlan`: the flat-fee subscription, then the metered
     /// one, with one trial, which is a trial only while it is still ahead.
+    /// Neither is left when the other cannot be made.
     pub(crate) async fn subscribe_to_plan(
         &self,
         request: SubscribeToPlan<'_>,
@@ -134,6 +135,7 @@ impl StripeApi<'_> {
             request.default_payment_method_id,
         );
         let flat_fee = self.post("/subscriptions", &params, None).await?;
+        let subscription_id = text(&flat_fee["id"]);
         let metered = self
             .subscribe_to_metered_plan(SubscribeToMeteredPlan {
                 project_id: request.project_id,
@@ -144,9 +146,14 @@ impl StripeApi<'_> {
                 promo_code: request.promo_code,
                 metadata: &[],
             })
-            .await?;
+            .await;
+        // One of the two alone is no plan, and nothing would ever name it.
+        if metered.is_err() {
+            self.end_subscription(&subscription_id, &[]).await;
+        }
+        let metered = metered?;
         Ok(PlanSubscription {
-            subscription_id: text(&flat_fee["id"]),
+            subscription_id,
             metered_subscription_id: metered.metered_subscription_id,
             trial_ends_at: trial_date,
         })
@@ -1242,7 +1249,7 @@ impl StripeApi<'_> {
             if failure.is_subscription_gone() {
                 return true;
             }
-            tracing::error!(error = ?failure, "could not cancel replaced subscription {id}");
+            tracing::error!(error = ?failure, "could not cancel subscription {id}");
             let Some(wait) = waits.next() else {
                 return false;
             };
