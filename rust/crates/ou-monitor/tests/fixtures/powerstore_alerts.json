@@ -328,5 +328,335 @@
     }
    }
   ]
+ },
+ "powerstore-drive-unhealthy": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "drive_healthy",
+       "title": "drive_healthy",
+       "description": "drive_healthy",
+       "legend": "drive_healthy"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_hardware_drive_state",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "f3f71753-6bde-4cb9-b620-6d90ca9194c5",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "drive_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] CRITICAL: Drive Failed - PowerStore",
+       "description": "A PowerStore drive is not healthy. The name label names it (Drive_<bus>_<enclosure>_<slot>) and appliance_id its appliance. The appliance rebuilds onto its spare space: check its alerts in PowerStore Manager and replace the drive.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "3f7b27e7-1357-4bb6-8cf9-9cb1c3f1194d",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] CRITICAL: Drive Failed - PowerStore",
+       "description": "A PowerStore drive is not healthy. The name label names it (Drive_<bus>_<enclosure>_<slot>) and appliance_id its appliance. The appliance rebuilds onto its spare space: check its alerts in PowerStore Manager and replace the drive.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "7c67d299-17a2-4b8e-b4e5-1dea6a536791",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Drive Not Healthy",
+     "description": "Triggers when any drive reports a state other than Healthy."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "f39102cc-7613-4050-a44f-a3af87ba0cfc",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "drive_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "powerstore-power-supply-unhealthy": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "power_supply_healthy",
+       "title": "power_supply_healthy",
+       "description": "power_supply_healthy",
+       "legend": "power_supply_healthy"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_hardware_power_supply_state",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "805eb993-c0f6-4787-ba2b-8cdd90165df0",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "power_supply_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] Power Supply Unhealthy - PowerStore",
+       "description": "A PowerStore power supply is not healthy. The appliance runs on its peer power supply, with no redundancy left. Check the power cable and feed, then reseat or replace the unit.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "f1780813-db3c-422e-ab21-ba065b19d7a7",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] Power Supply Unhealthy - PowerStore",
+       "description": "A PowerStore power supply is not healthy. The appliance runs on its peer power supply, with no redundancy left. Check the power cable and feed, then reseat or replace the unit.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "81dd1841-f5eb-4f1a-b0da-4e8f8d5f0779",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Power Supply Not Healthy",
+     "description": "Triggers when any power supply reports a state other than Healthy."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "aa4c5d33-21e0-4098-b21e-044868cbad07",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "power_supply_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "powerstore-fan-unhealthy": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "fan_healthy",
+       "title": "fan_healthy",
+       "description": "fan_healthy",
+       "legend": "fan_healthy"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_hardware_fan_state",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "b3891073-703e-4f1e-b481-41bf7f831abe",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "fan_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] Fan Unhealthy - PowerStore",
+       "description": "A PowerStore fan module is not healthy, so the node's cooling may be degraded. Reseat or replace the fan module.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "130b7575-dbc8-4645-a570-a1ff13b1d005",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] Fan Unhealthy - PowerStore",
+       "description": "A PowerStore fan module is not healthy, so the node's cooling may be degraded. Reseat or replace the fan module.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "9d7749ec-9ded-4bbe-a8d4-53a5af9fb11c",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Fan Not Healthy",
+     "description": "Triggers when any fan module reports a state other than Healthy."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "ba8fcaba-ef2e-4eae-a69b-fc1a1fa15942",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "fan_healthy"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
  }
 }

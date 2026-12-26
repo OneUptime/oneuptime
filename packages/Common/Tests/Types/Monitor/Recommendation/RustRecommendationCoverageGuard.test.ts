@@ -233,6 +233,21 @@ const OTHER_STEPS: ReadonlyArray<[string, JSONObject]> = [
     }),
   ],
   [
+    "metrics in capitals, as an exporter writes them and a script captures them",
+    stepOf({
+      metricMonitor: {
+        rollingTime: "Past 5 Minutes",
+        metricViewConfig: {
+          queryConfigs: [
+            queryOf("a", "MyShop.Orders.Failed"),
+            queryOf("b", "custom.monitor.checkoutLatency"),
+          ],
+          formulaConfigs: [],
+        },
+      },
+    }),
+  ],
+  [
     "metrics without queries",
     stepOf({ metricMonitor: { rollingTime: "Past 5 Minutes" } }),
   ],

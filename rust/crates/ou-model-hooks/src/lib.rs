@@ -59,6 +59,7 @@ pub mod label_deletes;
 pub mod line_items;
 pub mod linear_pattern;
 pub mod llm_costs;
+pub mod metric_name;
 pub mod metric_type;
 pub mod monitor_fingerprint;
 pub mod monitor_owner_feeds;
