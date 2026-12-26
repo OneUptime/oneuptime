@@ -70,6 +70,7 @@ mod paging_feed_pg;
 mod paging_ladder_pg;
 mod pg_rows;
 mod pg_unavailable;
+mod postmortem_comments_pg;
 mod public_note_approvers_pg;
 mod public_notes_pg;
 mod quiet_alerts_pg;
