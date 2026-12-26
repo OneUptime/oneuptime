@@ -679,12 +679,15 @@ pub fn valkey_stats_payload(snapshot: Option<&ValkeyInfoSnapshot>) -> Value {
 }
 
 /// Node's `getRedisStats`: Valkey's INFO stats, `connected: false` with every
-/// field `null` when this server has no Valkey or it does not answer.
+/// field `null` when it does not answer, and `configured: false` with them on a
+/// server that runs without one.
 pub async fn valkey_stats(valkey: Option<&ValkeyCacheBackend>) -> Value {
-    let snapshot = match valkey {
-        Some(valkey) => logged(read_valkey_info_snapshot(valkey).await, "Redis stats"),
-        None => None,
+    let Some(valkey) = valkey else {
+        let mut stats = valkey_stats_payload(None);
+        stats["configured"] = json!(false);
+        return stats;
     };
+    let snapshot = logged(read_valkey_info_snapshot(valkey).await, "Redis stats");
     valkey_stats_payload(snapshot.as_ref())
 }
 
@@ -1039,17 +1042,22 @@ pub fn health_summary(
     valkey: &Value,
     queues: &[Value],
 ) -> Value {
+    let mut redis = json!({
+        "connected": valkey["connected"].as_bool().unwrap_or(false),
+        "usedMemoryInBytes": valkey["usedMemoryInBytes"],
+        "maxMemoryInBytes": valkey["maxMemoryInBytes"],
+    });
+    // On a server that runs without Valkey.
+    if let Some(configured) = valkey.get("configured") {
+        redis["configured"] = configured.clone();
+    }
     json!({
         "postgres": {
             "connected": postgres["connected"].as_bool().unwrap_or(false),
             "databaseSizeInBytes": postgres["databaseSizeInBytes"],
         },
         "clickhouse": { "connected": clickhouse_connected },
-        "redis": {
-            "connected": valkey["connected"].as_bool().unwrap_or(false),
-            "usedMemoryInBytes": valkey["usedMemoryInBytes"],
-            "maxMemoryInBytes": valkey["maxMemoryInBytes"],
-        },
+        "redis": redis,
         "queues": summarize_queues(queues),
     })
 }

@@ -1032,6 +1032,8 @@ async fn redis_logs(valkey: Option<&ValkeyCacheBackend>) -> Value {
         "stats": null,
     });
     let Some(valkey) = valkey else {
+        result["configured"] = json!(false);
+        result["note"] = json!(WITHOUT_VALKEY_NOTE);
         return result;
     };
 

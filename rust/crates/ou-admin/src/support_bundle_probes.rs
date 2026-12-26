@@ -949,6 +949,11 @@ fn info_text(info: &BTreeMap<String, String>, field: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// What is said of a server that runs without Valkey where Valkey itself is shown: that it has
+/// none, not that one does not answer (`configured: false`, which the Admin Dashboard reads).
+const WITHOUT_VALKEY_NOTE: &str =
+    "This OneUptime runs without Valkey: it keeps its cache, its counters and its locks itself.";
+
 async fn redis_stats(valkey: Option<&ValkeyCacheBackend>) -> Value {
     let disconnected = || {
         json!({
@@ -968,7 +973,10 @@ async fn redis_stats(valkey: Option<&ValkeyCacheBackend>) -> Value {
         })
     };
     let Some(valkey) = valkey else {
-        return disconnected();
+        let mut stats = disconnected();
+        stats["configured"] = json!(false);
+        stats["note"] = json!(WITHOUT_VALKEY_NOTE);
+        return stats;
     };
     let raw = match valkey.info().await {
         Ok(raw) => raw,
