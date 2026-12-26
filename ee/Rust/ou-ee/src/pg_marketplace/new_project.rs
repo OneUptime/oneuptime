@@ -166,7 +166,9 @@ impl NewProjects {
     pub(crate) async fn complete(&self, project_id: Uuid, owner: Uuid) {
         let records = self.records.as_ref();
         let (id, owner) = (project_id.to_string(), owner.to_string());
-        let seeded = seed_project_defaults(records, &id, Some(&owner), &self.permissions).await;
+        // Only the Enterprise Edition sells on marketplaces.
+        let seeded = seed_project_defaults(records, &id, Some(&owner), true, &self.permissions);
+        let seeded = seeded.await;
         set_up_creator(records, &id, &owner).await;
         let made = self.with_the_servers_retention(project_id).await;
         if let Ok(Some(project)) = &made {
