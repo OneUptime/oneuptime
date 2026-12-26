@@ -12,6 +12,7 @@ use super::hour_baseline::{
     JudgedHour,
 };
 use super::kept_reads::KeptReads;
+use super::payload::Normal;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{ch_quote, ch_ts, distribution_metric_select, FinishedPods};
 use crate::telemetry_monitor::json_f64;
@@ -40,16 +41,33 @@ const MAX_SERIES: usize = 5_000;
 /// The baselines of the earlier days of an hour, by the statement that read them.
 pub(crate) type KeptBaselines = KeptReads<OwnBaselines>;
 
-/// What the rows of a query say, a series each.
-#[derive(Debug, Default)]
-pub(crate) struct OwnBaselines {
-    of_series: BTreeMap<String, HourBaseline>,
-    /// Whether a series without a baseline of its own is judged by the samples of all.
-    reads_samples: bool,
+/// What is known of the rows of a query.
+#[derive(Debug)]
+pub(crate) enum OwnBaselines {
+    /// What they say, a series each.
+    Read {
+        of_series: BTreeMap<String, HourBaseline>,
+        /// Whether a series without a baseline of its own is judged by the samples of all.
+        reads_samples: bool,
+    },
+    /// Nothing is on the scale of the query: it is never judged.
+    NeverJudged,
+    /// They could not be read. The samples of all say nothing of one series then: a host that is
+    /// always busy would read as anomalous beside the others.
+    Unread,
+}
+
+impl OwnBaselines {
+    fn series_count(&self) -> usize {
+        match self {
+            Self::Read { of_series, .. } => of_series.len(),
+            Self::NeverJudged | Self::Unread => 0,
+        }
+    }
 }
 
 /// One hour's baselines of a query: each series' own, and what judges one its own history cannot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct SeriesBaselines {
     own: Arc<OwnBaselines>,
     of_all_samples: Option<HourBaseline>,
@@ -58,13 +76,19 @@ pub(crate) struct SeriesBaselines {
 }
 
 impl SeriesBaselines {
-    /// `series` is the fingerprint of one, or [`WHOLE_MONITOR_FINGERPRINT`].
-    pub(crate) fn of_series(&self, series: &str) -> Option<HourBaseline> {
-        let own = self.own.of_series.get(series).copied();
-        match own {
-            Some(own) if own.is_reliable => Some(own),
-            _ => self.of_all_samples.or(own),
-        }
+    /// `series` is the fingerprint of one, or [`WHOLE_MONITOR_FINGERPRINT`]. `None` when it is
+    /// never judged.
+    pub(crate) fn of_series(&self, series: &str) -> Option<Normal<HourBaseline>> {
+        let own = match &*self.own {
+            OwnBaselines::Read { of_series, .. } => of_series.get(series).copied(),
+            OwnBaselines::NeverJudged => return None,
+            OwnBaselines::Unread => return Some(Normal::Unread),
+        };
+        let reliable = [own, self.of_all_samples]
+            .into_iter()
+            .flatten()
+            .find(|baseline| baseline.is_reliable);
+        Some(reliable.map_or(Normal::StillLearned, Normal::Known))
     }
 }
 
@@ -167,10 +191,12 @@ impl MetricHistory<'_> {
         window: BaselineWindow,
     ) -> Result<SeriesBaselines, ClickHouseError> {
         let (own, has_failed) = self.read_own(query, judged, window).await?;
-        let of_all_samples = if own.reads_samples {
-            self.read_samples(query, judged, window).await?
-        } else {
-            None
+        let of_all_samples = match &*own {
+            OwnBaselines::Read {
+                reads_samples: true,
+                ..
+            } => self.read_samples(query, judged, window).await?,
+            _ => None,
         };
         Ok(SeriesBaselines {
             own,
@@ -200,36 +226,37 @@ impl MetricHistory<'_> {
         let source = query.source(is_distribution);
         let may_read_samples = !query.is_total() && !is_distribution && !query.reads_only_own_rows;
         if source != Source::Rows {
-            let own = Arc::new(OwnBaselines {
-                reads_samples: source == Source::Samples && may_read_samples,
-                ..OwnBaselines::default()
+            let own = Arc::new(if source == Source::Samples && may_read_samples {
+                OwnBaselines::Read {
+                    of_series: BTreeMap::new(),
+                    reads_samples: true,
+                }
+            } else {
+                OwnBaselines::NeverJudged
             });
             self.kept.keep(&key, &own, 1, KEPT_FOR);
             return Ok((own, false));
         }
-        let (own, lasts, has_failed) =
-            match self.clickhouse.query_json_rows::<Value>(&statement).await {
-                Ok(rows) => {
-                    let own = own_baselines(&rows, query, judged, window, may_read_samples);
-                    (own, KEPT_FOR + query.window, false)
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        project_id = %query.project_id,
-                        metric = query.metric_name,
-                        %error,
-                        "the earlier weeks of a metric could not be read"
-                    );
-                    let nothing = OwnBaselines {
-                        reads_samples: may_read_samples,
-                        ..OwnBaselines::default()
-                    };
-                    (nothing, KEPT_WHEN_FAILED, true)
-                }
-            };
-        let own = Arc::new(own);
-        self.kept.keep(&key, &own, own.of_series.len(), lasts);
-        Ok((own, has_failed))
+        match self.clickhouse.query_json_rows::<Value>(&statement).await {
+            Ok(rows) => {
+                let own = own_baselines(&rows, query, judged, window, may_read_samples);
+                let own = Arc::new(own);
+                let lasts = KEPT_FOR + query.window;
+                self.kept.keep(&key, &own, own.series_count(), lasts);
+                Ok((own, false))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    project_id = %query.project_id,
+                    metric = query.metric_name,
+                    %error,
+                    "the earlier weeks of a metric could not be read"
+                );
+                let own = Arc::new(OwnBaselines::Unread);
+                self.kept.keep(&key, &own, 1, KEPT_WHEN_FAILED);
+                Ok((own, true))
+            }
+        }
     }
 
     /// Whether the metric's rows are histograms or summaries, from one of the judged hour: a
@@ -369,17 +396,20 @@ fn own_baselines(
             .or_default()
             .push(day);
     }
-    let mut own = OwnBaselines::default();
+    let mut of_series = BTreeMap::new();
+    let mut reads_samples = false;
     for (series, days) in days_of {
         let baseline =
             HourBaseline::of_data_points(&days, judged, window, query.minutes_per_point());
         let is_reliable = baseline.is_some_and(|baseline| baseline.is_reliable);
         // One that cannot hold the weeks it takes is judged by all samples, not left to learn.
-        own.reads_samples |= may_read_samples && !is_reliable && !keeps_weeks_needed(&days, window);
-        own.of_series
-            .extend(baseline.map(|baseline| (series, baseline)));
+        reads_samples |= may_read_samples && !is_reliable && !keeps_weeks_needed(&days, window);
+        of_series.extend(baseline.map(|baseline| (series, baseline)));
     }
-    own
+    OwnBaselines::Read {
+        of_series,
+        reads_samples,
+    }
 }
 
 /// The fingerprint the series of a row has among the data points that are judged.
