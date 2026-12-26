@@ -23,7 +23,7 @@ Hver flytting tar de samme trinnene, i denne rekkefølgen:
 6. **Start, og sjekk.** OneUptime starter bare når `ENCRYPTION_SECRET` er nøkkelen dataene ble kryptert med. Logg på, finn monitorene dine, og åpne **OneUptime-tilstand** i Admin Dashboard: Den viser ikke noe som må rettes.
 7. **Bytt DNS, og pek sondene dine mot den nye installasjonen.** La den gamle forbli stoppet: To installasjoner med de samme dataene varsler begge teamet ditt.
 
-Der en Valkey kjører, som på Kubernetes, inneholder den hurtigbuffere, tellere, låser og godkjenningene i arbeidsflyter som ingen har svart på ennå, og ingenting i den flyttes: Få de godkjenningene besvart først. Uten en, som på Docker Compose, ligger godkjenningene i PostgreSQL og flyttes med den. Behold den gamle installasjonen, volumene og sikkerhetskopiene til den nye har kjørt som forventet i noen dager.
+Der en Valkey kjører, som på Kubernetes, inneholder den hurtigbuffere, tellere og låser, og ingenting i den flyttes. Behold den gamle installasjonen, volumene og sikkerhetskopiene til den nye har kjørt som forventet i noen dager.
 
 På Enterprise Edition kan sikkerhetskopiene Admin Dashboard lager, gjenopprettes på den nye installasjonen, på Docker Compose eller på Kubernetes, så de flytter også en installasjon fra Docker Compose til Helm-chartet: se [Flytt til en ny server](/docs/installation/backups#flytt-til-en-ny-server). Det første trinnet der er det første trinnet på denne siden: nøklene.
 

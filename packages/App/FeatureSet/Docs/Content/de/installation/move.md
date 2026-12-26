@@ -23,7 +23,7 @@ Jeder Umzug folgt denselben Schritten, in dieser Reihenfolge:
 6. **Starten und prüfen.** OneUptime startet nur, wenn `ENCRYPTION_SECRET` der Schlüssel ist, mit dem seine Daten verschlüsselt wurden. Melden Sie sich an, suchen Sie Ihre Monitore und öffnen Sie im Admin-Dashboard **OneUptime-Zustand**: Dort ist nichts zu beheben.
 7. **DNS umstellen und Ihre Sonden auf die neue Installation richten.** Lassen Sie die alte angehalten: Zwei Installationen mit denselben Daten alarmieren beide Ihr Team.
 
-Wo ein Valkey läuft, wie auf Kubernetes, enthält es Caches, Zähler, Sperren und die Genehmigungen in Workflows, auf die noch niemand geantwortet hat, und davon zieht nichts um: Lassen Sie diese Genehmigungen vorher beantworten. Ohne eines, wie auf Docker Compose, liegen die Genehmigungen in PostgreSQL und ziehen mit um. Behalten Sie die alte Installation, ihre Volumes und ihre Backups, bis die neue einige Tage lang wie erwartet gelaufen ist.
+Wo ein Valkey läuft, wie auf Kubernetes, enthält es Caches, Zähler und Sperren, und davon zieht nichts um. Behalten Sie die alte Installation, ihre Volumes und ihre Backups, bis die neue einige Tage lang wie erwartet gelaufen ist.
 
 In der Enterprise Edition lassen sich die Backups, die das Admin-Dashboard erstellt, auf der neuen Installation wiederherstellen, unter Docker Compose wie unter Kubernetes, sodass sie eine Installation auch von Docker Compose auf das Helm-Chart umziehen: siehe [Auf einen neuen Server umziehen](/docs/installation/backups#auf-einen-neuen-server-umziehen). Ihr erster Schritt ist der erste Schritt dieser Seite: die Schlüssel.
 
