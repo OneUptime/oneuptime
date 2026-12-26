@@ -18,4 +18,5 @@ mod service_dependencies;
 mod telemetry_usage;
 mod telemetry_usage_meter;
 mod telemetry_usage_metrics;
+mod tracer_spans;
 mod wave4d_jobs_live;
