@@ -4,6 +4,7 @@
 use crate::held_bytes::HELD_IN;
 use crate::numbers::whole_number;
 use crate::object_type::ObjectType;
+use crate::record_filters::{read_filter_groups, LinkedToFilter, ListMatch, OwnedByFilter};
 use crate::sanitize::is_wire_key_kept;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -22,6 +23,9 @@ pub enum WireError {
     /// Malformed JSON text.
     #[error("invalid JSON: {0}")]
     Json(String),
+    /// A filter that names nothing, or says it in a way nobody can read: what to send instead.
+    #[error("{0}")]
+    Filter(String),
 }
 
 /// A decoded OneUptime wire value covering all 56 `ObjectType` variants plus
@@ -110,29 +114,13 @@ pub enum WireValue {
     /// Disjunctive group membership (`IncludesAnyOfGroups`).
     IncludesAnyOfGroups(Vec<Vec<String>>),
     /// Ownership filter (`OwnedBy`).
-    OwnedBy {
-        /// `"AnyOf" | "NoneOf" | "AnyOwner" | "NoOwner"`.
-        match_mode: String,
-        /// User IDs.
-        user_ids: Vec<String>,
-        /// Team IDs.
-        team_ids: Vec<String>,
-        /// Include current user.
-        me: bool,
-        /// Include current user's teams.
-        my_teams: bool,
-    },
+    OwnedBy(OwnedByFilter),
     /// Relation filter (`LinkedTo`).
-    LinkedTo {
-        /// `"AnyOf" | "NoneOf"`.
-        match_mode: String,
-        /// Map of relation name -> list of record IDs.
-        relations: Map<String, Value>,
-    },
+    LinkedTo(LinkedToFilter),
     /// Grouped boolean query filters (`FilterGroups`).
     FilterGroups {
-        /// `"AnyOf" | "NoneOf"`.
-        match_mode: String,
+        /// Whether a record matches one of the groups, or none.
+        matches: ListMatch,
         /// Recursively decoded filter group objects.
         groups: Vec<WireValue>,
     },
@@ -228,37 +216,32 @@ pub fn serialize_value(value: WireValue) -> Value {
         WireValue::IncludesAnyOfGroups(groups) => {
             tagged(ObjectType::IncludesAnyOfGroups, [("value", groups.into())])
         }
-        WireValue::OwnedBy {
-            match_mode,
-            user_ids,
-            team_ids,
-            me,
-            my_teams,
-        } => {
+        WireValue::OwnedBy(filter) => {
             let owners = [
-                ("match", match_mode.into()),
-                ("userIds", user_ids.into()),
-                ("teamIds", team_ids.into()),
+                ("match", filter.matches.as_str().into()),
+                ("userIds", filter.user_ids.into()),
+                ("teamIds", filter.team_ids.into()),
             ];
-            let me = me.then_some(("me", true.into()));
-            let my_teams = my_teams.then_some(("myTeams", true.into()));
+            let me = filter.me.then_some(("me", true.into()));
+            let my_teams = filter.my_teams.then_some(("myTeams", true.into()));
             let owners = owners.into_iter().chain(me).chain(my_teams);
             tagged(ObjectType::OwnedBy, owners)
         }
-        WireValue::LinkedTo {
-            match_mode,
-            relations,
-        } => tagged(
-            ObjectType::LinkedTo,
-            [
-                ("match", match_mode.into()),
-                ("relations", relations.into()),
-            ],
-        ),
-        WireValue::FilterGroups { match_mode, groups } => tagged(
+        WireValue::LinkedTo(filter) => {
+            let relations = filter.relations.into_iter();
+            let relations = relations.map(|(relation, records)| (relation, records.into()));
+            tagged(
+                ObjectType::LinkedTo,
+                [
+                    ("match", filter.matches.as_str().into()),
+                    ("relations", relations.collect::<Map<_, Value>>().into()),
+                ],
+            )
+        }
+        WireValue::FilterGroups { matches, groups } => tagged(
             ObjectType::FilterGroups,
             [
-                ("match", match_mode.into()),
+                ("match", matches.as_str().into()),
                 ("groups", serialize_values(groups)),
             ],
         ),
@@ -521,66 +504,19 @@ fn decode_tagged(obj_type: ObjectType, map: &Map<String, Value>) -> Result<WireV
             }
             Ok(WireValue::IncludesAnyOfGroups(groups))
         }
-        ObjectType::OwnedBy => {
-            let match_mode = map
-                .get("match")
-                .and_then(Value::as_str)
-                .unwrap_or("AnyOf")
-                .to_string();
-            let user_ids = match map.get("userIds") {
-                Some(v) => parse_string_vec(obj_type, Some(v), "userIds")?,
-                None => Vec::new(),
-            };
-            let team_ids = match map.get("teamIds") {
-                Some(v) => parse_string_vec(obj_type, Some(v), "teamIds")?,
-                None => Vec::new(),
-            };
-            let me = map.get("me").and_then(Value::as_bool).unwrap_or(false);
-            let my_teams = map.get("myTeams").and_then(Value::as_bool).unwrap_or(false);
-            Ok(WireValue::OwnedBy {
-                match_mode,
-                user_ids,
-                team_ids,
-                me,
-                my_teams,
-            })
-        }
-        ObjectType::LinkedTo => {
-            let match_mode = map
-                .get("match")
-                .and_then(Value::as_str)
-                .unwrap_or("AnyOf")
-                .to_string();
-            let relations = map
-                .get("relations")
-                .and_then(Value::as_object)
-                .cloned()
-                .ok_or_else(|| WireError::InvalidPayload {
-                    object_type: "LinkedTo",
-                    reason: "expected object in 'relations'".to_string(),
-                })?;
-            Ok(WireValue::LinkedTo {
-                match_mode,
-                relations,
-            })
-        }
+        ObjectType::OwnedBy => OwnedByFilter::read(map)
+            .map(WireValue::OwnedBy)
+            .map_err(WireError::Filter),
+        ObjectType::LinkedTo => LinkedToFilter::read(map)
+            .map(WireValue::LinkedTo)
+            .map_err(WireError::Filter),
         ObjectType::FilterGroups => {
-            let match_mode = map
-                .get("match")
-                .and_then(Value::as_str)
-                .unwrap_or("AnyOf")
-                .to_string();
-            let raw_groups = map.get("groups").and_then(Value::as_array).ok_or_else(|| {
-                WireError::InvalidPayload {
-                    object_type: "FilterGroups",
-                    reason: "expected array in 'groups'".to_string(),
-                }
-            })?;
-            let mut groups = Vec::with_capacity(raw_groups.len());
-            for g in raw_groups {
-                groups.push(deserialize_value(g, true)?);
+            let (matches, sent) = read_filter_groups(map).map_err(WireError::Filter)?;
+            let mut groups = Vec::with_capacity(sent.len());
+            for group in sent {
+                groups.push(deserialize_value(group, true)?);
             }
-            Ok(WireValue::FilterGroups { match_mode, groups })
+            Ok(WireValue::FilterGroups { matches, groups })
         }
         ObjectType::Recurring
         | ObjectType::RestrictionTimes

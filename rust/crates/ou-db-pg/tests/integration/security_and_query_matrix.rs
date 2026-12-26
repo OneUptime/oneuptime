@@ -1017,39 +1017,19 @@ fn query_linked_to_m2o_empty_and_filter_groups_empty() -> Result<(), Box<dyn std
     )?;
     assert!(sql1.contains("\"incidentSeverityId\" = ANY("));
 
-    let mut b2 = ParamBinder::new();
-    let sql2 = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "linkedTo": {
-                "_type": "LinkedTo",
-                "match": "AnyOf",
-                "relations": {}
-            }
-        }))],
-        &root,
-        false,
-        &mut b2,
-    )?;
-    assert!(sql2.contains("FALSE"));
-
-    let mut b3 = ParamBinder::new();
-    let sql3 = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "filterGroups": {
-                "_type": "FilterGroups",
-                "match": "NoneOf",
-                "groups": []
-            }
-        }))],
-        &root,
-        false,
-        &mut b3,
-    )?;
-    assert!(sql3.contains("TRUE"));
+    // One that names nothing is refused: it is neither no record nor every one.
+    for names_nothing in [
+        json!({ "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": {} } }),
+        json!({ "filterGroups": { "_type": "FilterGroups", "match": "NoneOf", "groups": [] } }),
+    ] {
+        let mut binder = ParamBinder::new();
+        let sent = [branch(names_nothing.clone())];
+        let compiled = compile_branches_where(incident, "t0", &sent, &root, false, &mut binder);
+        assert!(
+            matches!(compiled, Err(DbError::BadData(_))),
+            "{names_nothing}: {compiled:?}"
+        );
+    }
 
     let mut b4 = ParamBinder::new();
     let sql4 = compile_branches_where(
