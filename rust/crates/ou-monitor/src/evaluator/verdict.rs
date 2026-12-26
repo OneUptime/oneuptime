@@ -704,7 +704,7 @@ impl PgMonitorEvaluator {
         }
         let is_open_for_every_email = judged.monitor.identity.monitor_type
             == monitor_type::INCOMING_EMAIL
-            && judged.check.get("onlyCheckForIncomingEmailReceivedAt") != Some(&Value::Bool(true))
+            && !is_look_for_email(judged.check)
             && truthy(criteria.get("openForEveryEmail"));
         let (open_incidents, open_alerts): (&[OpenRecord], &[OpenRecord]) =
             if is_open_for_every_email {

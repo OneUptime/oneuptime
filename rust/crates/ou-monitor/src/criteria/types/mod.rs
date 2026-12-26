@@ -1330,6 +1330,7 @@ mod optics;
 
 mod anomalies;
 mod infra_and_network;
+mod not_read;
 mod snmp_not_read;
 mod snmp_table_rows;
 mod snmp_value;
@@ -1349,8 +1350,9 @@ pub use infra_and_network::{
 pub(crate) use infra_and_network::{
     name_as_key, names_of_interface, names_of_table_row, NameOfRow,
 };
+pub(crate) use not_read::{is_look_for_email, is_unheard_of, why_not_read};
 use snmp_not_read::unlisted_port;
-pub(crate) use snmp_not_read::{why_not_read, why_ports_were_not_read};
+pub(crate) use snmp_not_read::why_ports_were_not_read;
 use snmp_table_rows::judge_snmp_table_filter;
 pub(crate) use snmp_table_rows::walked_table;
 use telemetry::*;

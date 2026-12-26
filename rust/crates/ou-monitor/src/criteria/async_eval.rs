@@ -689,6 +689,7 @@ async fn judge_step_async_inner(
             verdict.first_met = Some(met.clone());
             verdict.met.push(met);
         }
+        leave_open_what_was_not_read(ctx, response, &instances, &mut verdict);
     }
 
     check.keep_matches(ctx, &step_id).await;
