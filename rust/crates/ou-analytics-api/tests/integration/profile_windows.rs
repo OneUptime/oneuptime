@@ -88,6 +88,12 @@ impl Profiler {
         json!({ format!("{prefix}StartTime"): at(from), format!("{prefix}EndTime"): at(to) })
     }
 
+    /// `asked` of the samples since an hour ago.
+    fn last_hour(&self, mut asked: Value) -> Value {
+        asked["startTime"] = json!((self.now - Duration::hours(1)).to_rfc3339());
+        asked
+    }
+
     /// The hour before a change `change` minutes ago and the time since, their times named after
     /// `before` and `after`, with `more` of a request.
     fn windows(&self, [before, after]: [&str; 2], change: i64, more: Value) -> Value {
@@ -150,7 +156,9 @@ async fn a_function_sampled_at_many_lines_is_one() -> TestResult {
     }
 
     let times = ["selfValue", "totalValue"];
-    let graph = profiler.read("flamegraph", json!({})).await?;
+    let graph = profiler
+        .read("flamegraph", profiler.last_hour(json!({})))
+        .await?;
     assert_eq!(
         drawn(&graph["flamegraph"], times),
         "(root):0 0/100 (main:1 0/100 (handle:5 0/100 (parse:12 90/100 (read:3 10/10))))"
@@ -176,7 +184,9 @@ async fn a_function_sampled_at_many_lines_is_one() -> TestResult {
     );
 
     let of = json!({ "functionName": "handle", "fileName": "src/server.ts" });
-    let panel = profiler.read("function-focus", of).await?;
+    let panel = profiler
+        .read("function-focus", profiler.last_hour(of))
+        .await?;
     assert_eq!(panel["lineNumber"], 5);
     assert_eq!(
         drawn(&panel["callers"], times),
@@ -258,7 +268,9 @@ async fn a_share_is_one_of_every_sample_of_a_window() -> TestResult {
         .add(5, 12_000, [&frames, "if(number < 10000, 10, 5)"])
         .await?;
 
-    let graph = profiler.read("flamegraph", json!({})).await?;
+    let graph = profiler
+        .read("flamegraph", profiler.last_hour(json!({})))
+        .await?;
     let root = &graph["flamegraph"];
     assert_eq!(graph["truncated"], true);
     assert_eq!(root["totalValue"], 110_000);
@@ -283,7 +295,9 @@ async fn a_share_is_one_of_every_sample_of_a_window() -> TestResult {
         ("step11999", "src/steps.ts", 5, 1, false),
     ] {
         let of = json!({ "functionName": name, "fileName": file });
-        let panel = profiler.read("function-focus", of).await?;
+        let panel = profiler
+            .read("function-focus", profiler.last_hour(of))
+            .await?;
         assert_eq!(panel["totalValue"], total, "{name}");
         assert_eq!(panel["sampleCount"], samples, "{name}");
         assert_eq!(panel["windowTotal"], 110_000, "{name}");
@@ -350,7 +364,9 @@ async fn a_function_that_calls_itself_has_its_self_time() -> TestResult {
         ),
     ] {
         let of = json!({ "functionName": "walk", "fileName": file });
-        let panel = profiler.read("function-focus", of).await?;
+        let panel = profiler
+            .read("function-focus", profiler.last_hour(of))
+            .await?;
         let figures = ["selfValue", "totalValue", "sampleCount"].map(|key| panel[key].clone());
         assert_eq!(
             figures,
@@ -361,12 +377,76 @@ async fn a_function_that_calls_itself_has_its_self_time() -> TestResult {
         assert_eq!(panel["windowTotal"], 94, "{file}");
     }
 
-    let (status, refused) = profiler.ask("function-focus", json!({})).await?;
+    Ok(())
+}
+
+/// What a route has to know is asked for and not made up: an answer about an hour that nobody
+/// named looks like any other.
+#[tokio::test]
+async fn a_request_that_leaves_out_what_a_route_needs_is_refused() -> TestResult {
+    let tables = ["ProfileItemV3", "ProfileSampleItemV3", "ProfileStackV1"];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let profiler = Profiler::new(clickhouse);
+    let samples = "Either profileId, startTime, or traceId must be provided";
+    for (route, whole, needed) in [
+        ("flamegraph", profiler.last_hour(json!({})), samples),
+        (
+            "function-focus",
+            profiler.last_hour(json!({ "functionName": "main" })),
+            samples,
+        ),
+        (
+            "breakdown",
+            json!({
+                "startTime": "2026-05-01T10:00:00Z",
+                "endTime": "2026-05-01T11:00:00Z",
+                "breakdownBy": "service",
+            }),
+            "startTime, endTime, and breakdownBy are all required",
+        ),
+        (
+            "diff-flamegraph",
+            profiler.windows(["baseline", "comparison"], 20, json!({})),
+            "baselineStartTime, baselineEndTime, comparisonStartTime, and comparisonEndTime are all required",
+        ),
+        (
+            "function-comparison",
+            profiler.windows(["before", "after"], 20, json!({})),
+            "beforeStartTime, beforeEndTime, afterStartTime and afterEndTime are all required",
+        ),
+    ] {
+        profiler.read(route, whole.clone()).await?;
+        for key in whole.as_object().into_iter().flat_map(|fields| fields.keys()) {
+            let refused_for = |value: Value| {
+                let mut asked = whole.clone();
+                asked[key] = value;
+                profiler.ask(route, asked)
+            };
+            let needed = match key.as_str() {
+                "functionName" => "functionName is required",
+                _ => needed,
+            };
+            for left_out in [Value::Null, json!("")] {
+                let (status, refused) = refused_for(left_out).await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route} without {key}");
+                assert!(refused.to_string().contains(needed), "{key}: {refused}");
+            }
+            if key.ends_with("Time") {
+                let (status, refused) = refused_for(json!("an hour ago")).await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route} by {key}");
+                let reason = format!("{key} is not a valid date");
+                assert!(refused.to_string().contains(&reason), "{refused}");
+            }
+        }
+    }
+    // A profile or a trace has a time of its own, and a list of functions is one of the last hour.
+    for named in ["profileId", "traceId"] {
+        profiler.read("flamegraph", json!({ named: "one" })).await?;
+    }
+    profiler.read("function-list", json!({})).await?;
+    let late = json!({ "startTime": "an hour ago" });
+    let (status, _) = profiler.ask("function-list", late).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        refused.to_string().contains("functionName is required"),
-        "{refused}"
-    );
     Ok(())
 }
 
