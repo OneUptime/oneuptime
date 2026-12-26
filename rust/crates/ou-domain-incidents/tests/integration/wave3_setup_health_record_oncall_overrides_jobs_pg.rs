@@ -2083,9 +2083,18 @@ async fn domain_jobs_auto_resolve_inactive_sla_maintenance_and_registry_pg() -> 
 
     let alt_auto = run_job("AlertEpisode:AutoResolve").await?;
     assert_eq!(
-        alt_auto, 1,
-        "flapping ep waits for cooldown while ack ep auto-acks"
+        alt_auto, 2,
+        "flapping ep is acknowledged as it waits for its cooldown, and ack ep is too"
     );
+    for episode in [alt_ep_flap, alt_ep_ack] {
+        let state: Uuid = sqlx::query_scalar(
+            r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(episode)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(state, alt_ack);
+    }
     let alt_inact = run_job("AlertEpisode:ResolveInactiveEpisodes").await?;
     assert_eq!(alt_inact, 1);
 

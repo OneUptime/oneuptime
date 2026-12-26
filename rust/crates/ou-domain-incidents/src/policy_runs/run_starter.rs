@@ -7,6 +7,7 @@
 //! stopped, or a start that failed, left behind. It claims a run as the starter does, so each
 //! level is paged once.
 
+use crate::domain_jobs::acknowledge_episodes_of;
 use crate::escalation::EscalationEngine;
 use crate::on_their_way;
 use crate::paging_feed::PagingFeed;
@@ -20,6 +21,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedTeller};
+use ou_db_pg::PgService;
 use sqlx::PgPool;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
@@ -37,6 +39,7 @@ static TURNS: Semaphore = Semaphore::const_new(STARTED_AT_ONCE);
 #[derive(Clone)]
 pub struct RunStarter {
     pool: PgPool,
+    service: Arc<PgService>,
     cache: Arc<dyn CacheBackend>,
     oncall_store: Arc<dyn OnCallStore>,
     dispatcher: Arc<dyn NotificationDispatcher>,
@@ -51,9 +54,10 @@ impl std::fmt::Debug for RunStarter {
 
 impl RunStarter {
     /// A starter that pages through `dispatcher`, over the same store and cache as the minute
-    /// job.
+    /// job, and writes records through `service`.
     pub fn new(
         pool: PgPool,
+        service: Arc<PgService>,
         cache: Arc<dyn CacheBackend>,
         oncall_store: Arc<dyn OnCallStore>,
         dispatcher: Arc<dyn NotificationDispatcher>,
@@ -61,6 +65,7 @@ impl RunStarter {
     ) -> Self {
         Self {
             pool,
+            service,
             cache,
             oncall_store,
             dispatcher,
@@ -170,6 +175,19 @@ impl RunStarterRelay {
     pub(crate) async fn answer_pages(&self, change: RecordStateChange) {
         if let Some(starter) = self.0.get() {
             starter.answer_pages(change).await;
+        }
+    }
+
+    /// Acknowledges, behind whoever changed the state of an incident or an alert, the episodes
+    /// it is in, once all their records are acknowledged: their own policies stop paging.
+    /// Without a starter the job that runs every minute does. A new record is in none yet.
+    pub(crate) fn acknowledge_episodes_in_background(&self, change: RecordStateChange) {
+        let starter = self.0.get();
+        if let Some(starter) = starter.filter(|_| change.previous_state_id.is_some()) {
+            let starter = Arc::clone(starter);
+            on_their_way::start(async move {
+                acknowledge_episodes_of(&starter.pool, &starter.service, change).await;
+            });
         }
     }
 

@@ -281,6 +281,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     ));
     let run_starter = Arc::new(RunStarter::new(
         pool.clone(),
+        database.service(),
         datastores.cache_backend(),
         Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
         Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
