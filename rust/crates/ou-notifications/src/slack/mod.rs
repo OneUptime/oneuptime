@@ -580,14 +580,14 @@ impl<'a> MarkdownLink<'a> {
     /// do for an image that stands nowhere on the web.
     fn to_mrkdwn(&self, is_image: bool, within: Within) -> String {
         let in_link = Within {
-            link: true,
+            links: within.links + 1,
             ..within
         };
         let words = convert_inline_markdown_to_mrkdwn(self.words, in_link);
         let is_on_the_web = self.address.split_once("://").is_some_and(|(scheme, _)| {
             scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
         });
-        if within.link || (is_image && !is_on_the_web && !words.is_empty()) {
+        if within.links > 0 || (is_image && !is_on_the_web && !words.is_empty()) {
             return words;
         }
         let address = self.address.replace('&', "&amp;");
@@ -641,11 +641,16 @@ fn italic_end(line: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// How many links are read in the words of one another: each is a step of the thread's stack.
+/// What stands further in stays as it was typed.
+const MAX_LINKS_IN_LINKS: usize = 32;
+
 /// What the words being converted stand in: Slack draws no bold in bold and no link in a link.
 #[derive(Debug, Clone, Copy, Default)]
 struct Within {
     bold: bool,
-    link: bool,
+    /// How many links, one in the words of the other.
+    links: usize,
 }
 
 /// The bold or struck text that begins at `at`, and Slack's mark for it.
@@ -685,7 +690,11 @@ fn push_marked(out: &mut String, mark: char, words: &str, next: Option<char>) {
 fn convert_inline_markdown_to_mrkdwn(line: &str, within: Within) -> String {
     let bytes = line.as_bytes();
     let len = bytes.len();
-    let brackets = closing_brackets(line);
+    let brackets = if within.links < MAX_LINKS_IN_LINKS {
+        closing_brackets(line)
+    } else {
+        HashMap::new()
+    };
     let mut i = 0usize;
     let mut out = String::with_capacity(len + 16);
     let mut has_italic = true;
