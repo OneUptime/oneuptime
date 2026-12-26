@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import {
   RankableInterface,
   isProblemInterface,
+  isUnknownInterface,
   rankInterfacesForAttention,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/InterfaceAttentionUtil";
 
@@ -38,6 +39,53 @@ describe("isProblemInterface", () => {
         isOperationallyUp: true,
       }),
     ).toBe(false);
+  });
+});
+
+/*
+ * Issue #17761: a port that the device no longer lists has no state. It is
+ * neither down nor disabled, and comes last.
+ */
+describe("isUnknownInterface", () => {
+  const goneFromTheApi: RankableInterface = {
+    interfaceIndex: 4,
+    isAdministrativelyUp: null as unknown as undefined,
+    isOperationallyUp: null as unknown as undefined,
+    errorsPerSecond: 3,
+  };
+
+  test.each([
+    [undefined, undefined, true],
+    [true, true, false],
+    [true, false, false],
+    [false, false, false],
+    [true, undefined, false],
+    [undefined, true, false],
+  ])(
+    "administratively %s, operationally %s: %s",
+    (
+      isAdministrativelyUp: boolean | undefined,
+      isOperationallyUp: boolean | undefined,
+      isUnknown: boolean,
+    ) => {
+      expect(
+        isUnknownInterface({ isAdministrativelyUp, isOperationallyUp }),
+      ).toBe(isUnknown);
+    },
+  );
+
+  test("is no problem, and comes after the ports that are there", () => {
+    const idlePort: RankableInterface = {
+      interfaceIndex: 9,
+      isAdministrativelyUp: true,
+      isOperationallyUp: true,
+    };
+
+    expect(isUnknownInterface(goneFromTheApi)).toBe(true);
+    expect(isProblemInterface(goneFromTheApi)).toBe(false);
+    expect(rankInterfacesForAttention([goneFromTheApi, idlePort], 1)).toEqual([
+      idlePort,
+    ]);
   });
 });
 
