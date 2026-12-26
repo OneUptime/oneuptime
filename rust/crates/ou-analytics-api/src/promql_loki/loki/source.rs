@@ -7,8 +7,9 @@ use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseError, JsonRowStream, ParamOptions,
-    QuerySettings, ReadLimit, SettingValue, Statement, TimeoutOverflowMode,
+    format_clickhouse_datetime64, pattern_for_clickhouse, ChParamType, ClickHouseError,
+    JsonRowStream, ParamOptions, QuerySettings, ReadLimit, SettingValue, Statement,
+    TimeoutOverflowMode,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -17,9 +18,7 @@ use super::labels::{append_logql_matcher_sql, to_logql_label_name};
 use super::parser::{LogPipeline, RichLogSelector};
 use super::pipeline::{LineFilterOp, RichLineFilter, RichLogStage};
 use crate::promql_loki::promql_eval::{work_out, WorkTime};
-use crate::promql_loki::{
-    pattern_for_clickhouse, CompiledMatcher, PromEvalError, QueryPatterns, SelectorTest,
-};
+use crate::promql_loki::{CompiledMatcher, PromEvalError, QueryPatterns, SelectorTest};
 use crate::scope::TelemetryServiceFilter;
 use crate::AnalyticsApiState;
 

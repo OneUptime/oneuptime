@@ -12,8 +12,8 @@ use futures::future::join_all;
 use ou_config::EnvSource;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
-    format_clickhouse_datetime, ChParamType, ParamOptions, QuerySettings, Statement,
-    TimeoutOverflowMode,
+    format_clickhouse_datetime, pattern_for_clickhouse, ChParamType, ParamOptions, QuerySettings,
+    Statement, TimeoutOverflowMode,
 };
 use ou_db_pg::relation_id;
 use ou_model_hooks::metric_name::stored_metric_name;
@@ -961,7 +961,8 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    conditions.push(bound_text("match(name, ", regex, ")"));
+                    let pattern = pattern_for_clickhouse(regex);
+                    conditions.push(bound_text("match(name, ", &pattern, ")"));
                 }
                 if let Some(kind) = src_obj
                     .get("spanKind")

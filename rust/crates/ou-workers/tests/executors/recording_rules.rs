@@ -366,7 +366,7 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
         &json!({
             "sources": [
                 { "alias": "A", "aggregationType": "AvgDurationSeconds", "spanNameRegex": "^pl.in$" },
-                { "alias": "B", "aggregationType": "ErrorCount", "spanNameRegex": "^pl.in$" },
+                { "alias": "B", "aggregationType": "ErrorCount", "spanNameRegex": "^plain\u{e9}?$" },
             ],
             "expression": "A * 10 + B", "groupByAttribute": "user",
         }),

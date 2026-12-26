@@ -1,9 +1,9 @@
 //! What a selector's label matchers keep, read as Prometheus reads them: a pattern has to match a
 //! whole value, and a label that is not there is an empty one.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use ou_db_ch::pattern_for_clickhouse;
 use regex_automata::meta::{self, Regex};
 use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::util::captures::Captures;
@@ -35,27 +35,11 @@ const WORKING_BYTES_PER_BYTE: usize = 128;
 const PATTERNS_TOO_LARGE: &str = "The regular expressions of this query are too large together. \
      Use fewer or shorter ones, or = where a label has to have one value.";
 
-/// `pattern` as ClickHouse's `match()` is asked it.
-///
-/// Before it runs a pattern, ClickHouse searches for a text that every match has. It takes a wrong
-/// one from brackets that begin with `]`, and where a repeat follows a quote or a character of
-/// several bytes (`caf\u{e9}?`), and then finds too little. It takes none if there is an
-/// alternative, even one that nothing matches.
-pub(in crate::promql_loki) fn pattern_for_clickhouse(pattern: &str) -> Cow<'_, str> {
-    let is_misread = ["[]", "[^]", "\\Q"]
-        .iter()
-        .any(|part| pattern.contains(part));
-    if pattern.is_ascii() && !is_misread {
-        return Cow::Borrowed(pattern);
-    }
+/// `pattern` as ClickHouse's `match()` is asked it, when it has to match the whole value of a label.
+pub(in crate::promql_loki) fn anchor_promql_regex(pattern: &str) -> String {
     // An open quote would take what follows for its own characters.
     let quote_end = if ends_in_a_quote(pattern) { "\\E" } else { "" };
-    Cow::Owned(format!("(?:{pattern}{quote_end}|[^\\s\\S])"))
-}
-
-/// The same for a pattern that has to match the whole value of a label.
-pub(in crate::promql_loki) fn anchor_promql_regex(pattern: &str) -> String {
-    format!("^(?:{})$", pattern_for_clickhouse(pattern))
+    format!("^(?:{}{quote_end})$", pattern_for_clickhouse(pattern))
 }
 
 /// What a pattern has to match.
@@ -581,17 +565,13 @@ mod tests {
     }
 
     #[test]
-    fn clickhouse_is_asked_in_a_form_it_does_not_misread() {
+    fn a_labels_whole_value_is_asked_for_in_a_form_clickhouse_does_not_misread() {
         for (pattern, asked) in [
-            (r#"{"level":"error""#, r#"{"level":"error""#),
-            (r"[\w-.]+", r"[\w-.]+"),
-            ("caf\u{e9}?", "(?:caf\u{e9}?|[^\\s\\S])"),
-            ("[]a]x", r"(?:[]a]x|[^\s\S])"),
-            (r"\Qa.b\E?", r"(?:\Qa.b\E?|[^\s\S])"),
-            (r"\Qa.b", r"(?:\Qa.b\E|[^\s\S])"),
+            (r"[\w-.]+", r"^(?:[\w-.]+)$"),
+            ("caf\u{e9}?", "^(?:[^\\s\\S]|caf\u{e9}?)$"),
+            (r"\Qa.b", r"^(?:[^\s\S]|\Qa.b\E)$"),
         ] {
-            assert_eq!(pattern_for_clickhouse(pattern), asked);
-            assert_eq!(anchor_promql_regex(pattern), format!("^(?:{asked})$"));
+            assert_eq!(anchor_promql_regex(pattern), asked);
         }
     }
 }
