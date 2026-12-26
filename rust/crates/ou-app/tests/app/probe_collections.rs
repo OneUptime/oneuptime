@@ -3,6 +3,7 @@
 //! the inventory and the monitors.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, TimeDelta, Utc};
@@ -58,7 +59,10 @@ const CLUSTER_KEY: &str = concat!("probe-collections-", "cluster-0123456789");
 /// The version of the settings that everything here is collected with.
 const SETTINGS: i64 = 2;
 
-/// A whole server over databases of the test's own, and a project with a probe in its network.
+/// What a project keeps its telemetry for, where nothing says otherwise.
+const RETENTION_DAYS: i32 = 40;
+
+/// Whole servers over databases of the test's own, and a project with a probe in its network.
 struct Site {
     clickhouse: ClickHouseClient,
     pool: PgPool,
@@ -69,15 +73,20 @@ struct Site {
     monitors: AlertingMonitors,
     worker: Composition,
     _serving: JoinHandle<()>,
-    _server: AppServer,
+    _servers: Vec<AppServer>,
     _files: TempDir,
     _database: TestClickHouseDatabase,
     _services: Services,
 }
 
 impl Site {
-    /// `None` to skip.
+    /// One server that does everything. `None` to skip.
     async fn open() -> TestResult<Option<Self>> {
+        Self::of(&["all"]).await
+    }
+
+    /// A server of each of these roles. The probe talks to the first.
+    async fn of(roles: &[&str]) -> TestResult<Option<Self>> {
         let Some(services) = Services::start().await? else {
             return Ok(None);
         };
@@ -89,10 +98,12 @@ impl Site {
         let (project, probe_id) = (Uuid::new_v4(), Uuid::new_v4());
         let key = Uuid::new_v4().to_string();
         sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
-               VALUES ($1, 1, 'Office', $1::text)"#,
+            r#"INSERT INTO "Project"
+                 ("_id", "version", "name", "slug", "defaultTelemetryRetentionInDays")
+               VALUES ($1, 1, 'Office', $1::text, $2)"#,
         )
         .bind(project)
+        .bind(RETENTION_DAYS)
         .execute(&pool)
         .await?;
         sqlx::query(
@@ -112,9 +123,15 @@ impl Site {
             ("ONEUPTIME_SECRET", CLUSTER_KEY),
         ];
         let files = image()?;
-        let server = compose(&services.env(&settings), files.path(), Vec::new()).await?;
-        mounted(&server).await?;
-        let (url, serving) = serve(server.router.clone()).await?;
+        let mut servers = Vec::new();
+        for &role in roles {
+            let env = services.env(&[&settings[..], &[("APP_ROLE", role)]].concat());
+            let server = compose(&env, files.path(), Vec::new()).await?;
+            mounted(&server).await?;
+            servers.push(server);
+        }
+        let first = servers.first().ok_or("a server")?;
+        let (url, serving) = serve(first.router.clone()).await?;
         let of_the_probe = EnvSource::from_pairs([
             ("ONEUPTIME_URL", url),
             ("PROBE_ID", probe_id.to_string()),
@@ -131,7 +148,7 @@ impl Site {
             worker: composition(&services, &settings).await?,
             pool,
             _serving: serving,
-            _server: server,
+            _servers: servers,
             _files: files,
             _database: database,
             _services: services,
@@ -187,6 +204,20 @@ impl Site {
     }
 }
 
+/// Runs `test` with a server of each of these roles.
+fn with_servers<F, Fut>(roles: &'static [&'static str], test: F) -> TestResult
+where
+    F: FnOnce(Site) -> Fut + Send + 'static,
+    Fut: Future<Output = TestResult>,
+{
+    on_a_stack_of_its_own(move || async move {
+        match Site::of(roles).await? {
+            Some(site) => test(site).await,
+            None => Ok(()),
+        }
+    })
+}
+
 fn with(mut value: Value, more: Value) -> Value {
     if let (Some(value), Value::Object(more)) = (value.as_object_mut(), more) {
         value.extend(more);
@@ -233,91 +264,107 @@ fn seconds_ago(seconds: i64) -> String {
 }
 
 /// What a probe reads of a host without an agent is in the charts, on the host's page and with
-/// its monitors, under the name that the host has in OneUptime (#17882).
+/// its monitors, under the name that the host has in OneUptime (#17882). The project's rules and
+/// retention hold for it, and its metrics are among the project's (#18216).
 #[test]
 fn a_hosts_readings_are_in_its_charts_on_its_page_and_with_its_monitors() -> TestResult {
-    on_a_stack_of_its_own(|| async {
-        let Some(site) = Site::open().await? else {
-            return Ok(());
-        };
-        let host = json!({
-            "name": "web-1", "slug": "web-1", "hostIdentifier": "web-1", "collectionMethod": "Probe",
-        });
-        let host = site.collected("Host", host).await?;
-        let load = "system.cpu.load_average.15m";
-        let step = highest(load, json!({ "hostIdentifier": "web-1" }));
-        let monitors = &site.monitors;
-        let monitor = monitors.add("High load", "Host", ("hostMonitor", step), at_least(8.0));
-        let monitor = monitor.await?;
-        assert!(site.alerts_of(monitor).await?.is_empty());
+    with_servers(&["all"], a_hosts_readings)
+}
 
-        let read = HostMetricsSnapshot {
-            host_identifier: "192.0.2.10".to_string(),
-            collected_at_ms: Utc::now().timestamp_millis(),
-            protocol: HostCollectionProtocol::Ssh,
+/// The same where one process takes the report and another works the queues (#18216).
+#[test]
+fn a_hosts_readings_are_stored_alike_by_a_critical_worker_of_its_own() -> TestResult {
+    with_servers(&["ingest", "critical-worker"], a_hosts_readings)
+}
+
+async fn a_hosts_readings(site: Site) -> TestResult {
+    let host = json!({
+        "name": "web-1", "slug": "web-1", "hostIdentifier": "web-1", "collectionMethod": "Probe",
+    });
+    let host = site.collected("Host", host).await?;
+    let load = "system.cpu.load_average.15m";
+    let step = highest(load, json!({ "hostIdentifier": "web-1" }));
+    let monitors = &site.monitors;
+    let monitor = monitors.add("High load", "Host", ("hostMonitor", step), at_least(8.0));
+    let monitor = monitor.await?;
+    assert!(site.alerts_of(monitor).await?.is_empty());
+    let rule = json!({
+        "name": "No load of a minute", "ruleType": "Drop", "filters": [{
+            "checkOn": "Metric Name", "conditionType": "Equal To",
+            "value": "system.cpu.load_average.1m",
+        }],
+    });
+    site.insert("MetricPipelineRule", rule).await?;
+
+    let read = HostMetricsSnapshot {
+        host_identifier: "192.0.2.10".to_string(),
+        collected_at_ms: Utc::now().timestamp_millis(),
+        protocol: HostCollectionProtocol::Ssh,
+        os_type: Some("linux".to_string()),
+        os_description: None,
+        os_version: None,
+        arch: None,
+        ip_addresses: Vec::new(),
+        cpu_cores: Some(4.0),
+        cpu_utilization: None,
+        memory: None,
+        swap: None,
+        load_average: Some(HostLoadAverageSnapshot {
+            m1: 9.0,
+            m5: None,
+            m15: Some(8.5),
+        }),
+        uptime_seconds: None,
+        filesystems: Vec::new(),
+        network_interfaces: Vec::new(),
+        disks: Vec::new(),
+        process_counts_by_status: BTreeMap::from([("running".to_string(), 3)]),
+        processes: Vec::new(),
+        systemd_units: Vec::new(),
+        windows_services: Vec::new(),
+        hardware_metrics: Vec::new(),
+        extra_resource_attributes: BTreeMap::new(),
+    };
+    let report = HostCollectionReport {
+        host_id: host.to_string(),
+        settings_version: SETTINGS,
+        succeeded: true,
+        collected_at: now(),
+        duration_ms: 40,
+        resource_metrics: Some(build_host_otlp_metrics(&read).resource_metrics),
+        summary: Some(HostCollectionSummary {
             os_type: Some("linux".to_string()),
-            os_description: None,
-            os_version: None,
-            arch: None,
-            ip_addresses: Vec::new(),
-            cpu_cores: Some(4.0),
-            cpu_utilization: None,
-            memory: None,
-            swap: None,
-            load_average: Some(HostLoadAverageSnapshot {
-                m1: 9.0,
-                m5: None,
-                m15: Some(8.5),
-            }),
-            uptime_seconds: None,
-            filesystems: Vec::new(),
-            network_interfaces: Vec::new(),
-            disks: Vec::new(),
-            process_counts_by_status: BTreeMap::from([("running".to_string(), 3)]),
-            processes: Vec::new(),
-            systemd_units: Vec::new(),
-            windows_services: Vec::new(),
-            hardware_metrics: Vec::new(),
-            extra_resource_attributes: BTreeMap::new(),
-        };
-        let report = HostCollectionReport {
-            host_id: host.to_string(),
-            settings_version: SETTINGS,
-            succeeded: true,
-            collected_at: now(),
-            duration_ms: 40,
-            resource_metrics: Some(build_host_otlp_metrics(&read).resource_metrics),
-            summary: Some(HostCollectionSummary {
-                os_type: Some("linux".to_string()),
-                ip_addresses: Some(vec!["192.0.2.10".to_string()]),
-                ..HostCollectionSummary::default()
-            }),
-            error_code: None,
-            error_message: None,
-            presented_identity: None,
-        };
-        let report = serde_json::to_value(report)?;
-        site.probe.ingest_host_collection(report).await?;
+            ip_addresses: Some(vec!["192.0.2.10".to_string()]),
+            ..HostCollectionSummary::default()
+        }),
+        error_code: None,
+        error_message: None,
+        presented_identity: None,
+    };
+    let report = serde_json::to_value(report)?;
+    site.probe.ingest_host_collection(report).await?;
 
-        let points = format!(
-            "SELECT value, attributes['resource.host.name'] AS host FROM MetricItemV3 WHERE name = '{load}'"
-        );
-        assert_eq!(
-            rows_once(&site.clickhouse, &points, 1).await?,
-            [json!({ "value": 8.5, "host": "web-1" })]
-        );
-        let page = r#"SELECT "hostIdentifier" AS "host", "collectionStatus" AS "collection",
-                             "osType" AS "os", "hostIpAddresses" AS "addresses", "cpuCores" AS "cores",
-                             "processCount" AS "processes", "latestLoadAverage15m" AS "load"
-                      FROM "Host" WHERE "projectId" = $1"#;
-        let expected = json!([{
-            "host": "web-1", "collection": "Succeeded", "os": "linux", "addresses": "192.0.2.10",
-            "cores": 4, "processes": 3, "load": 8.5,
-        }]);
-        site.holds(page, expected).await?;
-        assert_eq!(site.alerts_of(monitor).await?, ["High load"]);
-        Ok(())
-    })
+    let points = "SELECT name, value, attributes['resource.host.name'] AS host, \
+                         toInt32(dateDiff('day', createdAt, retentionDate)) AS days \
+                  FROM MetricItemV3 WHERE name LIKE 'system.cpu.load_average%'";
+    assert_eq!(
+        rows_once(&site.clickhouse, points, 1).await?,
+        [json!({ "name": load, "value": 8.5, "host": "web-1", "days": RETENTION_DAYS })]
+    );
+    let page = r#"SELECT "hostIdentifier" AS "host", "collectionStatus" AS "collection",
+                         "osType" AS "os", "hostIpAddresses" AS "addresses", "cpuCores" AS "cores",
+                         "processCount" AS "processes", "latestLoadAverage15m" AS "load"
+                  FROM "Host" WHERE "projectId" = $1"#;
+    let expected = json!([{
+        "host": "web-1", "collection": "Succeeded", "os": "linux", "addresses": "192.0.2.10",
+        "cores": 4, "processes": 3, "load": 8.5,
+    }]);
+    site.holds(page, expected).await?;
+    let known = r#"SELECT "name" FROM "MetricType"
+                   WHERE "projectId" = $1 AND "name" LIKE 'system.cpu.load_average%'"#;
+    site.holds(known, json!([{ "name": load }])).await?;
+    assert_eq!(site.alerts_of(monitor).await?, ["High load"]);
+    Ok(())
 }
 
 /// What a probe reads of a vCenter is in the charts, in the vCenter's inventory and with its
@@ -484,120 +531,130 @@ fn a_storage_arrays_readings_are_in_its_charts_its_inventory_and_with_its_monito
 /// with its monitors too (#17882).
 #[test]
 fn a_clouds_readings_and_events_are_on_its_pages_and_with_its_monitors() -> TestResult {
-    on_a_stack_of_its_own(|| async {
-        let Some(site) = Site::open().await? else {
-            return Ok(());
-        };
-        let cloud = json!({
-            "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe",
-        });
-        let cloud = site.collected("OpenStackCloud", cloud).await?;
-        let status = "openstack_nova_server_status";
-        let of = json!({ "cloudIdentifier": "Berlin", "resourceFilters": {} });
-        let step = ("openstackMonitor", highest(status, of));
-        let monitors = &site.monitors;
-        // Nova's code of an instance that failed.
-        let failed = monitors.add("Instance failed", "OpenStack", step, at_least(4.0));
-        let failed = failed.await?;
-        let step = json!({
-            "attributes": { "openstack.event.failure": "scheduling" },
-            "body": "", "severityTexts": [], "telemetryServiceIds": [], "lastXSecondsOfLogs": 900,
-        });
-        let any = json!({ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 });
-        let no_room = monitors.add("No room", "Logs", ("logMonitor", step), any);
-        let no_room = no_room.await?;
-        for monitor in [failed, no_room] {
-            assert!(site.alerts_of(monitor).await?.is_empty());
-        }
+    with_servers(&["all"], a_clouds_readings_and_events)
+}
 
-        let instance = "11111111-2222-4333-8444-555555555555";
-        let at = Utc::now().format("%Y-%m-%dT%H:%M:%S.000000").to_string();
-        let server = to_nova_server(&json!({
-            "id": instance, "name": "web-1", "status": "ERROR", "updated": at,
-            "tenant_id": "0123456789abcdef0123456789abcdef",
-        }));
-        let server = server.ok_or("a server")?;
-        let action = to_nova_instance_action(&json!({
-            "action": "create", "request_id": "req-1", "message": "Error", "updated_at": at,
-        }));
-        let event = to_instance_action_notification(
-            &server,
-            &action.ok_or("an action")?,
-            None,
-            Some("No valid host was found."),
-            true,
-        );
-        let now_ms = Utc::now().timestamp_millis();
-        let read = OpenStackServiceReading {
-            service: OpenStackServiceType::Compute,
-            region_name: "RegionOne".to_string(),
-            inventory: Some(OpenStackServiceInventory::Compute(
-                OpenStackComputeInventory {
-                    servers: Some(vec![server]),
-                    ..OpenStackComputeInventory::default()
-                },
-            )),
-            api_up: Some(true),
-            answered: true,
-            observed_at_ms: now_ms,
-            duration_in_ms: 12,
-            refresh_cycle_in_minutes: None,
-            does_not_vouch_for_rows: false,
-        };
-        let events = [("RegionOne".to_string(), vec![event])];
-        let events = build_openstack_instance_action_logs(&events, "18.8.0", now_ms);
-        let read = build_openstack_otlp_metrics(&[read], "18.8.0", None);
-        let report = OpenStackCollectionReport {
-            open_stack_cloud_id: cloud.to_string(),
-            settings_version: SETTINGS,
-            collected_at: now(),
-            status: "Succeeded".to_string(),
-            error_code: None,
-            error_message: None,
-            presented_certificate: None,
-            summary: None,
-            resource_metrics: Some(read.resource_metrics),
-            resource_logs: Some(events),
-            duration_in_ms: 900,
-        };
-        let report = serde_json::to_value(report)?;
-        site.probe.ingest_openstack_collection(report).await?;
+/// The same where one process takes the report and another works the queues (#18216).
+#[test]
+fn a_clouds_readings_and_events_are_stored_alike_by_a_worker_of_its_own() -> TestResult {
+    with_servers(&["ingest", "worker"], a_clouds_readings_and_events)
+}
 
-        let points = format!(
-            "SELECT value, attributes['resource.openstack.cloud.name'] AS cloud, attributes['openstack.region.name'] AS region \
-             FROM MetricItemV3 WHERE name = '{status}'"
-        );
-        assert_eq!(
-            rows_once(&site.clickhouse, &points, 1).await?,
-            [json!({ "value": 4, "cloud": "Berlin", "region": "RegionOne" })]
-        );
-        let logs = "SELECT severityText AS severity, attributes['resource.openstack.cloud.name'] AS cloud, \
-                    attributes['openstack.event.type'] AS event FROM LogItemV3";
-        assert_eq!(
-            rows_once(&site.clickhouse, logs, 1).await?,
-            [json!({ "severity": "Error", "cloud": "Berlin", "event": "instance.create.error" })]
-        );
-        let changes =
-            "SELECT attributes['oneuptime.cloud.resource_name'] AS instance FROM ChangeEventV1";
-        assert_eq!(
-            rows_once(&site.clickhouse, changes, 1).await?,
-            [json!({ "instance": "web-1" })]
-        );
-        let instances = r#"SELECT "externalId" AS "id", "name", "regionName" AS "region", "status"
-                           FROM "OpenStackResource" WHERE "projectId" = $1 AND "kind" = 'Instance'"#;
-        let expected = json!([
-            { "id": instance, "name": "web-1", "region": "RegionOne", "status": "ERROR" },
-        ]);
-        site.holds(instances, expected).await?;
-        let feed = r#"SELECT "openStackCloudFeedEventType" AS "event"
-                      FROM "OpenStackCloudFeed"
-                      WHERE "projectId" = $1 AND "feedInfoInMarkdown" LIKE '%web-1%'"#;
-        site.holds(feed, json!([{ "event": "LifecycleEvent" }]))
-            .await?;
-        assert_eq!(site.alerts_of(failed).await?, ["Instance failed"]);
-        assert_eq!(site.alerts_of(no_room).await?, ["No room"]);
-        Ok(())
-    })
+async fn a_clouds_readings_and_events(site: Site) -> TestResult {
+    let cloud = json!({
+        "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe",
+    });
+    let cloud = site.collected("OpenStackCloud", cloud).await?;
+    let status = "openstack_nova_server_status";
+    let of = json!({ "cloudIdentifier": "Berlin", "resourceFilters": {} });
+    let step = ("openstackMonitor", highest(status, of));
+    let monitors = &site.monitors;
+    // Nova's code of an instance that failed.
+    let failed = monitors.add("Instance failed", "OpenStack", step, at_least(4.0));
+    let failed = failed.await?;
+    let step = json!({
+        "attributes": { "openstack.event.failure": "scheduling" },
+        "body": "", "severityTexts": [], "telemetryServiceIds": [], "lastXSecondsOfLogs": 900,
+    });
+    let any = json!({ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 });
+    let no_room = monitors.add("No room", "Logs", ("logMonitor", step), any);
+    let no_room = no_room.await?;
+    for monitor in [failed, no_room] {
+        assert!(site.alerts_of(monitor).await?.is_empty());
+    }
+
+    let instance = "11111111-2222-4333-8444-555555555555";
+    let at = Utc::now().format("%Y-%m-%dT%H:%M:%S.000000").to_string();
+    let server = to_nova_server(&json!({
+        "id": instance, "name": "web-1", "status": "ERROR", "updated": at,
+        "tenant_id": "0123456789abcdef0123456789abcdef",
+    }));
+    let server = server.ok_or("a server")?;
+    let action = to_nova_instance_action(&json!({
+        "action": "create", "request_id": "req-1", "message": "Error", "updated_at": at,
+    }));
+    let event = to_instance_action_notification(
+        &server,
+        &action.ok_or("an action")?,
+        None,
+        Some("No valid host was found."),
+        true,
+    );
+    let now_ms = Utc::now().timestamp_millis();
+    let read = OpenStackServiceReading {
+        service: OpenStackServiceType::Compute,
+        region_name: "RegionOne".to_string(),
+        inventory: Some(OpenStackServiceInventory::Compute(
+            OpenStackComputeInventory {
+                servers: Some(vec![server]),
+                ..OpenStackComputeInventory::default()
+            },
+        )),
+        api_up: Some(true),
+        answered: true,
+        observed_at_ms: now_ms,
+        duration_in_ms: 12,
+        refresh_cycle_in_minutes: None,
+        does_not_vouch_for_rows: false,
+    };
+    let events = [("RegionOne".to_string(), vec![event])];
+    let events = build_openstack_instance_action_logs(&events, "18.8.0", now_ms);
+    let read = build_openstack_otlp_metrics(&[read], "18.8.0", None);
+    let report = OpenStackCollectionReport {
+        open_stack_cloud_id: cloud.to_string(),
+        settings_version: SETTINGS,
+        collected_at: now(),
+        status: "Succeeded".to_string(),
+        error_code: None,
+        error_message: None,
+        presented_certificate: None,
+        summary: None,
+        resource_metrics: Some(read.resource_metrics),
+        resource_logs: Some(events),
+        duration_in_ms: 900,
+    };
+    let report = serde_json::to_value(report)?;
+    site.probe.ingest_openstack_collection(report).await?;
+
+    let points = format!(
+        "SELECT value, attributes['resource.openstack.cloud.name'] AS cloud, attributes['openstack.region.name'] AS region \
+         FROM MetricItemV3 WHERE name = '{status}'"
+    );
+    assert_eq!(
+        rows_once(&site.clickhouse, &points, 1).await?,
+        [json!({ "value": 4, "cloud": "Berlin", "region": "RegionOne" })]
+    );
+    let logs =
+        "SELECT severityText AS severity, attributes['resource.openstack.cloud.name'] AS cloud, \
+                attributes['openstack.event.type'] AS event, \
+                toInt32(dateDiff('day', createdAt, retentionDate)) AS days FROM LogItemV3";
+    assert_eq!(
+        rows_once(&site.clickhouse, logs, 1).await?,
+        [json!({
+            "severity": "Error", "cloud": "Berlin", "event": "instance.create.error",
+            "days": RETENTION_DAYS,
+        })]
+    );
+    let changes =
+        "SELECT attributes['oneuptime.cloud.resource_name'] AS instance FROM ChangeEventV1";
+    assert_eq!(
+        rows_once(&site.clickhouse, changes, 1).await?,
+        [json!({ "instance": "web-1" })]
+    );
+    let instances = r#"SELECT "externalId" AS "id", "name", "regionName" AS "region", "status"
+                       FROM "OpenStackResource" WHERE "projectId" = $1 AND "kind" = 'Instance'"#;
+    let expected = json!([
+        { "id": instance, "name": "web-1", "region": "RegionOne", "status": "ERROR" },
+    ]);
+    site.holds(instances, expected).await?;
+    let feed = r#"SELECT "openStackCloudFeedEventType" AS "event"
+                  FROM "OpenStackCloudFeed"
+                  WHERE "projectId" = $1 AND "feedInfoInMarkdown" LIKE '%web-1%'"#;
+    site.holds(feed, json!([{ "event": "LifecycleEvent" }]))
+        .await?;
+    assert_eq!(site.alerts_of(failed).await?, ["Instance failed"]);
+    assert_eq!(site.alerts_of(no_room).await?, ["No room"]);
+    Ok(())
 }
 
 /// What a probe's checks of an OpenStack cloud find is on the cloud's Checks page, in its charts
