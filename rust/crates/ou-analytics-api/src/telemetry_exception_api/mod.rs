@@ -29,17 +29,20 @@ pub(super) use ou_db_pg::{
     AuditEvent, AuditUpdate, DbError, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
 };
 pub(super) use ou_schema_ir::find_pg_table;
-use ou_telemetry::exception::{normalize_exception_text, parse_stack_trace};
+use ou_telemetry::exception::normalize_exception_text;
 pub(super) use ou_telemetry::exception_merge::{
     merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
     LockedExceptionRow, MergeActor, MovedException, LOCKED_ROW_SELECT,
 };
+use ou_telemetry::parse_stack_trace_innermost_first;
 pub(super) use ou_wire::{copy_safe_json_value, ExceptionCode};
+use regex_automata::meta::Regex;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::postgres::PgRow;
 pub(super) use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
 pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::sync::Arc;
+use std::sync::OnceLock;
 pub(super) use uuid::Uuid;
 
 mod merge_summary;
@@ -878,15 +881,35 @@ struct SimilaritySignature {
     exception_type: String,
     normalized_message: String,
     words: HashSet<String>,
-    /// `file|function` of the first frame of the application's own code.
+    /// `file|function` of the innermost frame of the application's own code.
     code_location: Option<String>,
+}
+
+/// How long something took, as a message in lower case says it: `3012ms`, `1m30s`, `2.5 seconds`.
+const DURATION: &str = r"\b(?:(?:[0-9]+(?:\.[0-9]+)?(?:ns|[uµμ]s|ms|s|m|h))+|[0-9]+(?:\.[0-9]+)? ?(?:(?:nano|micro|milli)?seconds?|millis|msecs?|secs?|ms|min(?:ute)?s?|hours?))\b";
+
+/// `message` with `<duration>` for each duration in it. The normalizer leaves them, and every
+/// fingerprint is made of what it leaves.
+fn without_durations(message: &str) -> String {
+    static DURATIONS: OnceLock<Option<Regex>> = OnceLock::new();
+    let durations = DURATIONS.get_or_init(|| Regex::new(DURATION).ok());
+    let mut without = String::with_capacity(message.len());
+    let mut last = 0;
+    for found in durations.iter().flat_map(|regex| regex.find_iter(message)) {
+        without.push_str(&message[last..found.start()]);
+        without.push_str("<duration>");
+        last = found.end();
+    }
+    without.push_str(&message[last..]);
+    without
 }
 
 /// The words of a message that was normalized and is in lower case: no numbers, and nothing that
 /// stands for a value (`<number>`).
 fn extract_similarity_words(normalized: &str) -> HashSet<String> {
-    const PLACEHOLDER_WORDS: [&str; 13] = [
+    const PLACEHOLDER_WORDS: [&str; 14] = [
         "date",
+        "duration",
         "email",
         "hex_id",
         "id",
@@ -922,22 +945,25 @@ fn extract_similarity_words(normalized: &str) -> HashSet<String> {
     words
 }
 
-fn first_in_app_code_location(stack_trace: &str) -> Option<String> {
-    let frames = parse_stack_trace(stack_trace);
-    let first = frames
+fn code_location_of(stack_trace: &str) -> Option<String> {
+    let frames = parse_stack_trace_innermost_first(stack_trace);
+    let innermost = frames
         .iter()
         .find(|frame| frame.in_app && !frame.file_name.is_empty())?;
-    Some(format!("{}|{}", first.file_name, first.function_name))
+    Some(format!(
+        "{}|{}",
+        innermost.file_name, innermost.function_name
+    ))
 }
 
 fn build_signature(exception_type: &str, message: &str, stack_trace: &str) -> SimilaritySignature {
     let message = normalize_exception_text(js::utf16_prefix(message, MAX_SIGNATURE_MESSAGE_LENGTH));
-    let normalized_message = js::trim(&message).to_lowercase();
+    let normalized_message = without_durations(&js::trim(&message).to_lowercase());
     SimilaritySignature {
         exception_type: js::trim(exception_type).to_string(),
         words: extract_similarity_words(&normalized_message),
         normalized_message,
-        code_location: first_in_app_code_location(stack_trace),
+        code_location: code_location_of(stack_trace),
     }
 }
 
@@ -954,6 +980,26 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     }
 }
 
+/// The strongest reason that `candidate` looks like `target`, and its rank (Node's
+/// `similarityReason`).
+fn similarity_reason(
+    target: &SimilaritySignature,
+    candidate: &SimilaritySignature,
+) -> Option<(u8, &'static str)> {
+    let same_type = target.exception_type == candidate.exception_type;
+    if same_type
+        && !target.normalized_message.is_empty()
+        && target.normalized_message == candidate.normalized_message
+    {
+        return Some((0, "same-message"));
+    }
+    if target.code_location.is_some() && target.code_location == candidate.code_location {
+        return Some((1, "same-code-location"));
+    }
+    let threshold = if same_type { 0.6 } else { 0.8 };
+    (jaccard(&target.words, &candidate.words) >= threshold).then_some((2, "similar-message"))
+}
+
 /// How much of a message and of a stack trace is read of each exception
 /// (`MESSAGE_HEAD_LENGTH`, `STACK_TRACE_HEAD_LENGTH`).
 const MESSAGE_HEAD_LENGTH: i32 = 1000;
@@ -962,7 +1008,8 @@ const STACK_TRACE_HEAD_LENGTH: i32 = 4000;
 const MAX_SIGNATURE_MESSAGE_LENGTH: usize = 1000;
 
 /// An exception as the similar-exceptions reader reads it: its row, and the first characters
-/// of its message and stack trace, cut by Postgres (`readTextHeads`).
+/// of its message and stack trace, cut by Postgres (`readTextHeads`) - of a Python traceback the
+/// last, where it says what threw.
 #[derive(Debug, Clone)]
 pub(crate) struct ExceptionWithHeads {
     pub(crate) id: String,
@@ -1128,7 +1175,10 @@ pub(crate) async fn find_similar_with_evidence(
     let text_heads: Vec<(String, String, String)> = sqlx::query_as(
         r#"SELECT "_id"::text AS "id",
                   LEFT(COALESCE("message", ''), $3) AS "message",
-                  LEFT(COALESCE("stackTrace", ''), $4) AS "stackTrace"
+                  CASE WHEN "stackTrace" LIKE 'Traceback (most recent call last)%'
+                       THEN RIGHT("stackTrace", $4)
+                       ELSE LEFT(COALESCE("stackTrace", ''), $4)
+                  END AS "stackTrace"
            FROM "TelemetryException"
            WHERE "projectId" = $1::uuid
              AND "_id" = ANY($2::uuid[])"#,
@@ -1172,25 +1222,7 @@ pub(crate) async fn find_similar_with_evidence(
             &candidate.message,
             &candidate.stack_trace,
         );
-        let reason = if !target_signature.normalized_message.is_empty()
-            && target_signature.normalized_message == signature.normalized_message
-            && target_signature.exception_type == signature.exception_type
-        {
-            Some((0u8, "same-message"))
-        } else if target_signature.code_location.is_some()
-            && target_signature.code_location == signature.code_location
-        {
-            Some((1u8, "same-code-location"))
-        } else {
-            let threshold = if target_signature.exception_type == signature.exception_type {
-                0.6
-            } else {
-                0.8
-            };
-            (jaccard(&target_signature.words, &signature.words) >= threshold)
-                .then_some((2u8, "similar-message"))
-        };
-        if let Some((rank, reason)) = reason {
+        if let Some((rank, reason)) = similarity_reason(&target_signature, &signature) {
             matches.push((rank, index, reason));
         }
     }
@@ -1346,15 +1378,15 @@ mod tests {
         // JS, Java, Python stack frame extraction
         let py_stack = "  File \"/usr/lib/python3/site-packages/pkg.py\", line 1, in skip\n  File \"/app/orders/pay.py\", line 42, in charge";
         assert_eq!(
-            first_in_app_code_location(py_stack).as_deref(),
+            code_location_of(py_stack).as_deref(),
             Some("/app/orders/pay.py|charge")
         );
         let js_stack = "    at node:internal/timers:1:1\n    at Object.<anonymous> (node_modules/foo/index.js:5:3)\n    at java.lang.Thread.run(Thread.java:10)\n    at checkout (/app/src/checkout.ts:88:12)";
         assert_eq!(
-            first_in_app_code_location(js_stack).as_deref(),
+            code_location_of(js_stack).as_deref(),
             Some("/app/src/checkout.ts|checkout")
         );
-        assert!(first_in_app_code_location("no frames").is_none());
+        assert!(code_location_of("no frames").is_none());
         let sig = build_signature("TypeError", "cannot read 123", py_stack);
         assert_eq!(
             sig.code_location.as_deref(),
@@ -1373,8 +1405,109 @@ mod tests {
         // The JDK's own frames are none of the application's.
         let java = "java.lang.IllegalStateException: empty\n\tat jdk.internal.reflect.GeneratedMethodAccessor112.invoke(Unknown Source)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:566)\n\tat com.acme.Cart.checkout(Cart.java:42)";
         assert_eq!(
-            first_in_app_code_location(java).as_deref(),
+            code_location_of(java).as_deref(),
             Some("Cart.java|com.acme.Cart.checkout")
+        );
+    }
+
+    /// Why two exceptions, each with a type, a message and a stack trace, look alike.
+    fn reason(one: [&str; 3], other: [&str; 3]) -> Option<&'static str> {
+        let signature = |[exception_type, message, stack]: [&str; 3]| {
+            build_signature(exception_type, message, stack)
+        };
+        similarity_reason(&signature(one), &signature(other)).map(|(_, reason)| reason)
+    }
+
+    #[test]
+    fn two_errors_thrown_by_one_function_share_their_code_location() {
+        for (one, other) in [
+            // Go
+            (
+                "main.(*Store).Load(0xc000010018)\n\t/app/store/load.go:42 +0x1d\nmain.main()\n\t/app/main.go:12 +0x2a",
+                "main.(*Store).Load(0xc0000a4000)\n\t/app/store/load.go:57 +0x9f\nmain.refresh()\n\t/app/refresh.go:8 +0x11",
+            ),
+            // PHP
+            (
+                "#0 /var/www/app/Cart.php(42): App\\Cart->total()\n#1 /var/www/public/index.php(9): App\\Shop->show()\n#2 {main}",
+                "#0 /var/www/app/Cart.php(57): App\\Cart->total()\n#1 /var/www/app/Job.php(3): App\\Job->run()\n#2 {main}",
+            ),
+            // Ruby
+            (
+                "/app/lib/cart.rb:42:in `total': no such cart\nfrom /app/bin/shop.rb:3:in `<main>'",
+                "/app/lib/cart.rb:57:in `total'\n/app/lib/job.rb:9:in `run'",
+            ),
+            // C#
+            (
+                "   at Shop.Cart.Total(Int32 id) in /src/Cart.cs:line 42\n   at Shop.Program.Main() in /src/Program.cs:line 9",
+                "   at Shop.Cart.Total(Int32 id) in /src/Cart.cs:line 57\n   at Shop.Job.Run() in /src/Job.cs:line 3",
+            ),
+            // Python, which writes the frame that threw last.
+            (
+                "Traceback (most recent call last):\n  File \"/app/main.py\", line 7, in <module>\n    show()\n  File \"/app/cart.py\", line 42, in total\n    raise NotFound()",
+                "Traceback (most recent call last):\n  File \"/app/worker.py\", line 3, in run\n    job()\n  File \"/app/cart.py\", line 57, in total\n    return query()\n  File \"/usr/lib/python3.12/socket.py\", line 10, in read",
+            ),
+        ] {
+            assert_eq!(
+                reason(
+                    ["NotFound", "no such cart", one],
+                    ["PoolError", "every connection is taken", other]
+                ),
+                Some("same-code-location"),
+                "{:?}, {:?}",
+                code_location_of(one),
+                code_location_of(other)
+            );
+        }
+    }
+
+    #[test]
+    fn two_errors_that_only_start_or_end_in_the_same_place_are_no_pair() {
+        let sent = "   at System.ThrowHelper.ThrowInvalidOperation(String text)\n   at System.Net.Http.HttpClient.Send(HttpRequestMessage request) in /_/src/HttpClient.cs:line 120\n";
+        let main = "Traceback (most recent call last):\n  File \"/app/main.py\", line 7, in <module>\n    run()\n";
+        for (one, other) in [
+            (
+                format!("{sent}   at Shop.Cart.Total() in /src/Cart.cs:line 42"),
+                format!("{sent}   at Shop.Billing.Charge() in /src/Billing.cs:line 7"),
+            ),
+            (
+                format!("{main}  File \"/app/cart.py\", line 42, in total"),
+                format!("{main}  File \"/app/billing.py\", line 7, in charge"),
+            ),
+        ] {
+            assert_eq!(
+                reason(
+                    ["NotFound", "no such cart", &one],
+                    ["PoolError", "every connection is taken", &other]
+                ),
+                None,
+                "{:?}",
+                code_location_of(&one)
+            );
+        }
+    }
+
+    #[test]
+    fn a_duration_in_a_message_is_a_value() {
+        for (one, other) in [
+            ("Timeout after 3012ms", "Timeout after 87ms"),
+            ("Timeout after 1m30s", "Timeout after 2.5s"),
+            ("Timeout after 30 seconds", "Timeout after 1 second"),
+        ] {
+            assert_eq!(
+                reason(["Timeout", one, ""], ["Timeout", other, ""]),
+                Some("same-message"),
+                "{one}, {other}"
+            );
+        }
+        // It is no word that two messages share.
+        assert_eq!(
+            reason(["", "job took 20ms", ""], ["", "sync was 7ms late", ""]),
+            None
+        );
+        // What only looks like one stays: another error.
+        assert_eq!(
+            without_durations("5 more, 12 msgs, status 404, 0x5s"),
+            "5 more, 12 msgs, status 404, 0x5s"
         );
     }
 }
