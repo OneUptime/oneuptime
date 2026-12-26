@@ -47,7 +47,9 @@ use ou_domain_incidents::who_is_told::model::{
     Channels, Criteria, Event, OwnerIds, ProjectFacts, RecordKind as WhoRecordKind, WhoIsToldResult,
 };
 use ou_domain_incidents::who_is_told::reader::read_hidden_from_caller;
-use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -517,7 +519,17 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
         .execute(&pool)
         .await?;
     }
-    let r1 = evaluate_alert_incident_rules(&pool, &service, SECRET, s.project_id, a1, now).await?;
+    let dashboard_url = DashboardUrl::default();
+    let r1 = evaluate_alert_incident_rules(
+        &pool,
+        &service,
+        SECRET,
+        &dashboard_url,
+        s.project_id,
+        a1,
+        now,
+    )
+    .await?;
     assert!(
         matches!(r1, AlertIncidentRuleResult::Waiting(_)),
         "r1={r1:?}"
@@ -540,7 +552,16 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
     let _ = declare_incidents_when_wait_is_up(&exec_deps, &JobDeadline::none()).await?;
 
     // Second matching alert groups into existing incident!
-    let r2 = evaluate_alert_incident_rules(&pool, &service, SECRET, s.project_id, a2, now).await?;
+    let r2 = evaluate_alert_incident_rules(
+        &pool,
+        &service,
+        SECRET,
+        &dashboard_url,
+        s.project_id,
+        a2,
+        now,
+    )
+    .await?;
     assert!(matches!(
         r2,
         AlertIncidentRuleResult::LinkedToExistingIncident(_) | AlertIncidentRuleResult::Waiting(_)

@@ -9,16 +9,19 @@
 //! written is done as well.
 
 use super::*;
+use crate::rules::{tell_rule_executed, RULE_WAITED_KEY};
 
 pub(super) async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
     created: &PgRow,
-    caller_props: &InteractionProps,
+    create_by: &CreateBy,
     alerts: &CarriedIncidentAlerts,
     is_resumed: bool,
 ) {
+    let caller_props = &create_by.props;
     let (project_id, incident_id) = (id_of(created, "projectId"), id_of(created, "_id"));
+    let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id);
     // The creator that OneUptime's own engine names, or the caller (`getDeclaringUserId`).
     let declared_by = if caller_props.is_root {
         id_of(created, "createdByUserId")
@@ -32,7 +35,7 @@ pub(super) async fn apply_carried_incident_alerts(
     lifecycle::write_declared_from_alerts(
         ctx.service,
         feeds,
-        &WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id),
+        &record,
         &alerts.alert_ids_to_link,
         (Some(declared_by.as_str()), caller_props),
         (
@@ -57,6 +60,20 @@ pub(super) async fn apply_carried_incident_alerts(
         }
     }
     incident.log(&failures, alerts.alert_ids_to_link.len(), "linked to");
+    // Only OneUptime's own engine says that a rule declares the incident.
+    let rule_waited = create_by.misc_data_props.get(RULE_WAITED_KEY);
+    let rule_waited = rule_waited
+        .filter(|_| caller_props.is_root)
+        .and_then(Value::as_i64)
+        .and_then(|minutes| i32::try_from(minutes).ok());
+    if let Some(waited) = rule_waited {
+        let rule = alerts.declared_by_rule_name.as_deref().unwrap_or_default();
+        let (rule, named, link) = ((rule, waited), name_of(created), feeds.link(&record));
+        for alert_id in &alerts.alert_ids_to_link {
+            let alert = (project_id.as_str(), alert_id.as_str());
+            tell_rule_executed(ctx.service, alert, rule, (&named, &link), true).await;
+        }
+    }
     if alerts.carry_over_alert_owners {
         if let Err(error) = incident.take_owners_of(&alerts.alert_ids_to_link).await {
             tracing::error!(
@@ -68,6 +85,20 @@ pub(super) async fn apply_carried_incident_alerts(
         }
     }
     incident.acknowledge(created, alerts).await;
+}
+
+/// An incident by its number: "Incident INC-7".
+fn name_of(incident: &PgRow) -> String {
+    let prefixed = incident
+        .get("incidentNumberWithPrefix")
+        .and_then(Value::as_str)
+        .filter(|number| !number.is_empty())
+        .map(str::to_string);
+    let number = prefixed.unwrap_or_else(|| {
+        let number = incident.get("incidentNumber").and_then(Value::as_i64);
+        format!("#{}", number.map(|n| n.to_string()).unwrap_or_default())
+    });
+    format!("Incident {number}")
 }
 
 struct DeclaredIncident<'a> {
@@ -199,16 +230,8 @@ impl DeclaredIncident<'_> {
         let cause = if created.get("isPrivate") == Some(&json!(true)) {
             "Acknowledged because a private incident was declared from this alert.".to_string()
         } else {
-            let prefixed = created
-                .get("incidentNumberWithPrefix")
-                .and_then(Value::as_str)
-                .filter(|number| !number.is_empty())
-                .map(str::to_string);
-            let number = prefixed.unwrap_or_else(|| {
-                let number = created.get("incidentNumber").and_then(Value::as_i64);
-                format!("#{}", number.map(|n| n.to_string()).unwrap_or_default())
-            });
-            format!("Acknowledged because Incident {number} was declared from this alert.")
+            let named = name_of(created);
+            format!("Acknowledged because {named} was declared from this alert.")
         };
         let mut failures = Vec::new();
         for alert_id in alert_ids {

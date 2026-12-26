@@ -14,6 +14,7 @@
 //! - `#14407`: Canonical `AutoRemediationSuggestion.executionMode` (`'Suggest'`) and
 //!   `RunnerJob.stepType` (`'Bash'`).
 
+use crate::notification_methods_pg::{mail_service, Mailbox};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
@@ -34,6 +35,7 @@ use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHoo
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::user_notifications::EVENT_INCIDENT_CREATED_OWNER;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -1560,6 +1562,165 @@ async fn alert_to_incident_rules_immediate_grouping_and_wait() -> TestResult {
     .await?;
     assert_eq!(worker_incidents, 1);
 
+    Ok(())
+}
+
+/// An incident that a rule declares from an alert belongs to whoever created the alert, who is
+/// told of it, and has no root cause while nobody has found one. The alert's feed says which rule
+/// ran and what came of it: the incident it declared, or the open one that the alert joined.
+/// An incident a rule declared: its ID and title, its root cause and the cause of its first state,
+/// and the people who own it.
+type DeclaredIncident = (Uuid, String, Option<String>, Option<String>, Vec<Uuid>);
+
+#[test]
+fn an_incident_declared_from_an_alert_is_its_creators_pg() -> TestResult {
+    on_a_deep_stack(an_incident_declared_from_an_alert_is_its_creators)
+}
+
+async fn an_incident_declared_from_an_alert_is_its_creators() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let p = seed_project(&pool).await?;
+    let (project, alice) = (p.project_id, p.user_a);
+    let service = Arc::new(build_service(&pool)?);
+    let monitor = insert_monitor(&pool, project, "Database", p.mon_status_op).await?;
+    // The first rule declares at once, the second after a minute.
+    for (order, name, title) in [(0, "At *once*", "Disk.*"), (1, "Later", "Queue.*")] {
+        sqlx::query(
+            r#"INSERT INTO "AlertIncidentRule"
+               ("_id", "version", "projectId", "name", "order", "isEnabled", "alertTitlePattern",
+                "incidentSeverityId", "declareAfterInMinutes", "groupAlertsIntoExistingIncident",
+                "groupByMonitor", "createdAt", "updatedAt")
+               VALUES (gen_random_uuid(), 1, $1, $2, $3, TRUE, $4, $5, $3, TRUE, TRUE, NOW(), NOW())"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(order)
+        .bind(title)
+        .bind(p.sev_high)
+        .execute(&pool)
+        .await?;
+    }
+    let mut alerts = Vec::new();
+    for title in ["Disk is full", "Disk is still full", "Queue is long"] {
+        let data = obj(json!({
+            "projectId": project,
+            "title": title,
+            "monitorId": monitor,
+            "alertSeverityId": p.alert_sev_high,
+        }));
+        let props = owner_props(alice, project);
+        let created = service
+            .create(table("Alert")?, data, &props, Vec::new())
+            .await?;
+        alerts.push(id_of(&created.record)?);
+    }
+
+    // The third alert has waited its minute.
+    sqlx::query(
+        r#"UPDATE "Alert" SET "createdAt" = NOW() - INTERVAL '1 minute', "nextIncidentRuleCheckAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(alerts[2])
+    .execute(&pool)
+    .await?;
+    let mailbox = Mailbox::default();
+    let mail = mail_service(&service, &mailbox);
+    let deps = build_executor_deps(&pool, build_service(&pool)?).with_mail_service(Arc::new(mail));
+    run_domain_job(&deps, "AlertIncidentRule:DeclareIncidentsWhenWaitIsUp").await?;
+
+    let incidents: Vec<DeclaredIncident> = sqlx::query_as(
+        r#"SELECT i."_id", i."title", i."rootCause", t."rootCause",
+                  ARRAY(SELECT o."userId" FROM "IncidentOwnerUser" o
+                        WHERE o."incidentId" = i."_id" AND o."deletedAt" IS NULL)
+           FROM "Incident" i JOIN "IncidentStateTimeline" t ON t."incidentId" = i."_id"
+           ORDER BY i."incidentNumber""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let [(at_once, ..), (later, ..)] = incidents[..] else {
+        return Err(format!("not two incidents: {incidents:?}").into());
+    };
+    assert_eq!(
+        incidents,
+        [
+            (at_once, "Disk is full".to_string(), None, None, vec![alice]),
+            (later, "Queue is long".to_string(), None, None, vec![alice]),
+        ]
+    );
+
+    let link = |id: Uuid, number: i32| {
+        format!("**[Incident #{number}](http://localhost/dashboard/{project}/incidents/{id})**")
+    };
+    let mut told = Vec::new();
+    for alert in alerts {
+        let entries: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "AlertFeed"
+               WHERE "alertId" = $1 AND "alertFeedEventType" = 'IncidentRuleExecuted'"#,
+        )
+        .bind(alert)
+        .fetch_all(&pool)
+        .await?;
+        told.push(entries);
+    }
+    assert_eq!(
+        told,
+        [
+            [format!(
+                "🚨 **Alert Incident Rule executed:** **At \\*once\\***\n\nDeclared {} from this alert.",
+                link(at_once, 1)
+            )],
+            [format!(
+                "🔗 **Alert Incident Rule executed:** **At \\*once\\***\n\nLinked this alert to open {} instead of declaring a new incident.",
+                link(at_once, 1)
+            )],
+            [format!(
+                "🚨 **Alert Incident Rule executed:** **Later**\n\nDeclared {} from this alert: it had stayed unresolved for 1 minute.",
+                link(later, 2)
+            )],
+        ]
+    );
+
+    // Nobody in the project is a Project Owner, who would be told of an incident without owners.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+             VALUES ('{server}', 1, 'Custom SMTP', 'smtp.example.com', 587, 'alerts@example.com', 'OneUptime')
+             ON CONFLICT ("_id") DO UPDATE SET "emailServerType" = EXCLUDED."emailServerType",
+               "smtpHost" = EXCLUDED."smtpHost", "smtpPort" = EXCLUDED."smtpPort",
+               "smtpFromEmail" = EXCLUDED."smtpFromEmail", "smtpFromName" = EXCLUDED."smtpFromName";
+           UPDATE "User" SET "isEmailVerified" = TRUE;
+           INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
+             VALUES (gen_random_uuid(), 1, '{project}', '{alice}', 'alice@wave4.test', TRUE, '000000');
+           INSERT INTO "UserNotificationEmailRollupSetting" ("_id", "version", "projectId", "userId", "isEnabled")
+             VALUES (gen_random_uuid(), 1, '{project}', '{alice}', FALSE);
+           INSERT INTO "UserNotificationSetting" ("_id", "version", "projectId", "userId", "eventType", "alertByEmail")
+             VALUES (gen_random_uuid(), 1, '{project}', '{alice}', '{EVENT_INCIDENT_CREATED_OWNER}', TRUE);
+           UPDATE "Incident" SET "createdAt" = "createdAt" - INTERVAL '10 minutes'"#,
+        server = Uuid::nil(),
+    )))
+    .execute(&pool)
+    .await?;
+    run_domain_job(&deps, "IncidentOwner:SendCreatedResourceEmail").await?;
+    let emails = std::mem::take(&mut *mailbox.0.lock());
+    let mut said: Vec<(&str, bool, bool)> = emails
+        .iter()
+        .map(|email| {
+            let is_of = |title: &str| email.subject.contains(title);
+            (
+                email.to.as_str(),
+                is_of("Disk is full"),
+                is_of("Queue is long"),
+            )
+        })
+        .collect();
+    said.sort_unstable();
+    assert_eq!(
+        said,
+        [
+            ("alice@wave4.test", false, true),
+            ("alice@wave4.test", true, false),
+        ],
+        "{emails:?}"
+    );
     Ok(())
 }
 
