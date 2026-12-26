@@ -5,7 +5,7 @@
 //! is over.
 
 use crate::entry_words::{archiving, cause, members_moved, state_changed, StateStage};
-use crate::feed::{columns, text_of};
+use crate::feed::{color_of, columns, text_of};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::record_entries::{RecordEntry, RecordFeeds};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -197,12 +197,7 @@ impl RecordStates {
         };
         Some(StateMeaning {
             name: text_of(state, "name").unwrap_or_default().to_string(),
-            color: state.get("color").and_then(|color| {
-                color
-                    .as_str()
-                    .or_else(|| color.get("value").and_then(Value::as_str))
-                    .map(str::to_string)
-            }),
+            color: color_of(state).map(str::to_string),
             stage,
             is_complete,
             is_last: self
