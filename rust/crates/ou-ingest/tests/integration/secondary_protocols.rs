@@ -5136,6 +5136,42 @@ async fn an_older_pyroscope_sdks_upload_is_stored_under_its_service_and_time() -
     Ok(())
 }
 
+/// An SDK may send other files beside the profile, in any order.
+#[tokio::test]
+async fn the_profile_of_an_upload_is_the_file_that_is_named_so() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-1", "proj-1", "srv-secret"));
+    let app = secondary::router(state);
+    for files in [
+        &[
+            ("prev_profile", "main;idle 7\n"),
+            ("profile", "main;query 42\n"),
+        ][..],
+        &[("cpu", "main;query 42\n")],
+    ] {
+        let parts: String = files
+            .iter()
+            .map(|(name, text)| {
+                format!(
+                    "--p\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                     filename=\"{name}.pprof\"\r\n\r\n{text}\r\n"
+                )
+            })
+            .collect();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=orders&format=collapsed")
+            .header("authorization", "Bearer srv-secret")
+            .header("content-type", "multipart/form-data; boundary=p")
+            .body(Body::from(format!("{parts}--p--\r\n")))?;
+        assert_eq!(send(&app, request).await?.0, StatusCode::OK);
+    }
+    let samples = buffer.rows_for_table("ProfileSampleItemV3");
+    assert_eq!(samples.len(), 2);
+    assert!(samples.iter().all(|sample| sample["value"] == 42));
+    Ok(())
+}
+
 /// The numbers of a profile that does not say what they are are no CPU time.
 #[tokio::test]
 async fn an_uploaded_profile_that_names_no_type_is_of_an_unknown_one() -> TestResult {

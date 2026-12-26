@@ -176,12 +176,14 @@ pub(super) async fn pyroscope_ingest(
             .to_ascii_lowercase()
             .contains("multipart/form-data")
         {
-            let mp =
-                parse_multipart_form(content_type, &decoded, 4).map_err(map_wire_codec_error)?;
-            mp.files
-                .into_iter()
-                .next()
-                .map(|f| f.bytes)
+            let mut files = parse_multipart_form(content_type, &decoded, 4)
+                .map_err(map_wire_codec_error)?
+                .files;
+            // An SDK may send other files beside the profile; one that names none sends only it.
+            let profile = files.iter().position(|file| file.field_name == "profile");
+            let profile = profile.unwrap_or(0);
+            (profile < files.len())
+                .then(|| files.swap_remove(profile).bytes)
                 .ok_or_else(|| {
                     json_refusal(
                         StatusCode::BAD_REQUEST,
