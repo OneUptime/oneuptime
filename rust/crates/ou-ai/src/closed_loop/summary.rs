@@ -620,29 +620,17 @@ impl ClosedLoopState {
         result
     }
 
-    /// A lane's cap (`getLaneCap`): none when none is kept or it cannot be read.
+    /// The level people hold a lane at: none when nobody does or it cannot be read.
     pub(super) async fn lane_cap(
         &self,
         project_id: &str,
         task_type: CodeFixTaskType,
         repository_id: Option<&str>,
     ) -> Option<AutonomyTrustLevel> {
-        let key = lane_cap_key(project_id, task_type, repository_id);
-        let raw = cached_object(self.cache.as_ref(), AUTONOMY_LANE_CAP_NAMESPACE, &key)
+        lane_cap(self.cache.as_ref(), project_id, task_type, repository_id)
             .await
             .ok()
-            .flatten()?;
-        let stored_project = raw
-            .get("projectId")
-            .and_then(Value::as_str)
-            .map(|id| id.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        if stored_project != project_id.trim().to_ascii_lowercase()
-            || raw.get("taskType").and_then(Value::as_str) != Some(task_type.as_str())
-        {
-            return None;
-        }
-        raw.get("maxLevel").and_then(AutonomyTrustLevel::from_json)
+            .flatten()
     }
 
     /// Keeps or clears a lane's cap (`setLaneCap`).
@@ -655,13 +643,12 @@ impl ClosedLoopState {
         updated_by: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), ApprovalError> {
-        let key = lane_cap_key(project_id, task_type, repository_id);
+        let key = format!(
+            "{AUTONOMY_LANE_CAP_NAMESPACE}-{}",
+            lane_cap_key(project_id, task_type, repository_id)
+        );
         let result = match max_level {
-            None => {
-                self.cache
-                    .delete(&format!("{AUTONOMY_LANE_CAP_NAMESPACE}-{key}"))
-                    .await
-            }
+            None => self.cache.delete(&key).await,
             Some(level) => {
                 let mut payload = json!({
                     "projectId": project_id.trim().to_ascii_lowercase(),
@@ -672,19 +659,17 @@ impl ClosedLoopState {
                 if let (Some(user), Some(object)) = (updated_by, payload.as_object_mut()) {
                     object.insert("updatedByUserId".to_string(), json!(user));
                 }
-                keep_object(
-                    self.cache.as_ref(),
-                    AUTONOMY_LANE_CAP_NAMESPACE,
-                    &key,
-                    &payload,
-                )
-                .await
+                self.cache
+                    .set(&key, payload.to_string(), LANE_CAP_TTL)
+                    .await
             }
         };
         result.map_err(cache_failure)
     }
 
-    /// Each lane's summary, scored on `history` as `view` reads it.
+    /// Each lane's summary, scored on `history` as `view` reads it. One that people hold is
+    /// listed for as long as they do, also when it has no outcomes to score: whoever wants to let
+    /// go of it finds it here.
     pub(super) async fn lanes(
         &self,
         caller: &Caller,
@@ -697,8 +682,21 @@ impl ClosedLoopState {
             .clone()
             .unwrap_or_else(|| PROJECT_SCOPE_REPOSITORY_SENTINEL.to_string());
         let thresholds = AutonomyTrustThresholds::looking_back(view.window_days);
+        let always = display_task_types(history);
+        let mut listed = always.clone();
+        listed.extend(
+            CodeFixTaskType::ALL
+                .into_iter()
+                .filter(|task_type| !always.contains(task_type)),
+        );
         let mut lanes = Vec::new();
-        for task_type in display_task_types(history) {
+        for task_type in listed {
+            let held = self
+                .lane_cap(&caller.project_id, task_type, repository.as_deref())
+                .await;
+            if held.is_none() && !always.contains(&task_type) {
+                continue;
+            }
             let evaluation = score_lane(
                 caller,
                 history,
@@ -708,13 +706,10 @@ impl ClosedLoopState {
                 &thresholds,
                 now,
             );
-            let cap = self
-                .lane_cap(&caller.project_id, task_type, repository.as_deref())
-                .await;
             lanes.push(lane_summary(
                 &evaluation,
                 view.opted_in.contains(&task_type),
-                cap,
+                held,
                 view.can_manage,
             ));
         }
@@ -1036,15 +1031,42 @@ impl ClosedLoopState {
                 ));
             }
         }
-        if target > evaluation.earned_level {
+        let actor = caller.user_id().map(str::to_string);
+        let project_id = caller.project_id.as_str();
+        let cache = self.cache.as_ref();
+        let held = lane_cap(cache, project_id, task_type, repository.as_deref())
+            .await
+            .map_err(cache_failure)?;
+        // A lane that is held at the level it earned, or above it, is let go of by any level above
+        // that one. A held lane gets few pull requests, so it may have lost the level it had.
+        let lets_go = target < AutonomyTrustLevel::AutoMergeCanary
+            && held.is_some_and(|held| evaluation.earned_level <= held && held < target);
+        if target > evaluation.earned_level && !lets_go {
             return Err(ApprovalError::bad_data(format!(
                 "Cannot set {label} to {} because its current earned trust level is {}.",
                 target.label(),
                 evaluation.earned_level.label()
             )));
         }
-        let actor = caller.user_id().map(str::to_string);
-        let project_id = caller.project_id.as_str();
+        let held_for_project = match &repository {
+            Some(_) => lane_cap(cache, project_id, task_type, None)
+                .await
+                .map_err(cache_failure)?,
+            None => None,
+        };
+        if let Some(held) = held_for_project.filter(|held| *held < target) {
+            return Err(ApprovalError::bad_data(format!(
+                "Cannot set {label} to {} in one repository because it is held at {} for the whole project.",
+                target.label(),
+                held.label()
+            )));
+        }
+        // What is held from now on: Level 0 whatever the lane earned, for OneUptime AI opens pull
+        // requests of a lane that nobody holds as the project's switches and AI rules say.
+        let uncapped = evaluation
+            .earned_level
+            .min(AutonomyTrustLevel::AutoPullRequestWithCiRepair);
+        let hold = (target == AutonomyTrustLevel::Manual || target < uncapped).then_some(target);
         let existing_project = self
             .read_project_opt_in(project_id)
             .await
@@ -1103,15 +1125,6 @@ impl ClosedLoopState {
                 .await?;
                 next_repository = Some(updated);
             }
-            self.set_lane_cap(
-                project_id,
-                task_type,
-                None,
-                repository.as_deref(),
-                actor.as_deref(),
-                now,
-            )
-            .await?;
         } else {
             match (&repository, &existing_repository, &existing_project) {
                 (Some(repository), Some(opt_in), _) if opt_in.enabled => {
@@ -1153,30 +1166,24 @@ impl ClosedLoopState {
                 }
                 _ => {}
             }
-            let uncapped = evaluation
-                .earned_level
-                .min(AutonomyTrustLevel::AutoPullRequestWithCiRepair);
-            self.set_lane_cap(
-                project_id,
-                task_type,
-                (target < uncapped).then_some(target),
-                repository.as_deref(),
-                actor.as_deref(),
-                now,
-            )
-            .await?;
         }
+        self.set_lane_cap(
+            project_id,
+            task_type,
+            hold,
+            repository.as_deref(),
+            actor.as_deref(),
+            now,
+        )
+        .await?;
         let opted_in = effective_opted_in_task_types(
             next_project.as_ref(),
             repository.as_ref().map(|_| next_repository.as_ref()),
         );
-        let uncapped = evaluation
-            .earned_level
-            .min(AutonomyTrustLevel::AutoPullRequestWithCiRepair);
         let lane = lane_summary(
             &evaluation,
             opted_in.contains(&task_type),
-            (target < uncapped).then_some(target),
+            [hold, held_for_project].into_iter().flatten().min(),
             true,
         );
         Ok(json!({

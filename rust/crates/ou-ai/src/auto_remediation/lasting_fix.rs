@@ -12,6 +12,7 @@
 //!   plan, is the one.
 //! - The repository is the one the workload's markers or its files point to, among those the
 //!   rules allow. Nothing is done when no repository is evidently it, or two are equally.
+//! - While people hold requests in Code at Level 0 under AI Insights > Autonomy, it is proposed.
 //! - A fix for a private incident or alert, or one whose record cannot be read, asks the task
 //!   the change alone: the pull request is read by everyone with access to the repository.
 //! - Started on its own only once the fix's verification ended - verified, nothing to verify
@@ -31,6 +32,7 @@ use ou_code_host::allowance::{
     NO_CODE_REPOSITORY,
 };
 use ou_code_host::declared_code::{DeclaredCodeOwnerCandidate, DeclaredCodeOwnerReason};
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::server_products::ProductKey;
 use ou_jobs::lock::SharedLock;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -55,6 +57,7 @@ use super::stored_plan::change;
 use super::suggestion::{Subject, Suggestion, VerificationStatus};
 use super::{iso_time, RemediationServices};
 use crate::ai_rules::{pull_request_rules, RuleEntity};
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_fix::automatic_pull_requests::{
     decide, describe, AutomaticFixPullRequest, AutomaticFixPullRequestDecision,
 };
@@ -635,6 +638,11 @@ async fn decide_under_lock(
         .is_some_and(|policy| policy.blocker.is_none())
     {
         blocker = code.blocker_as_oneuptime(project_id, &repository).await;
+        if blocker.is_none() {
+            // Held at Level 0, it is proposed: a person approves it on the card.
+            let kind = CodeFixTaskType::CodeRequest;
+            blocker = held_at_manual(pool, project_id, kind, Some(repository_id)).await?;
+        }
         if blocker.is_none() {
             is_under_cap = pull_request_cap(pool, repository_id).await?.unwrap_or(true);
         }

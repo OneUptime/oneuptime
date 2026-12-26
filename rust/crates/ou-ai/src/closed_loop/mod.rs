@@ -10,11 +10,13 @@
 //! still answer.
 //!
 //! The autonomy route keeps a person's choice for one lane, never above what the lane earned:
-//! Level 3 opts the lane in to auto-merge, a lower level caps it. Both are kept where Node kept
-//! them (its GlobalCache keys `ai-autonomy-project-opt-in`, `ai-autonomy-repo-opt-in` and
-//! `ai-autonomy-lane-cap`, in its shapes), so a choice made on either server reads the same.
+//! Level 3 opts the lane in to auto-merge, a lower level caps it, and holds back what OneUptime
+//! AI starts on its own ([`held_levels`]). Both are kept where Node kept them (its GlobalCache
+//! keys `ai-autonomy-project-opt-in`, `ai-autonomy-repo-opt-in` and `ai-autonomy-lane-cap`, in
+//! its shapes), so a choice made on either server reads the same.
 
 mod autonomy_cache;
+pub mod held_levels;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -73,8 +75,10 @@ pub const AUTONOMY_REPO_OPT_IN_NAMESPACE: &str = "ai-autonomy-repo-opt-in";
 pub const AUTONOMY_DEMOTION_NAMESPACE: &str = "ai-autonomy-regression-demotion";
 /// Where a repository's lessons are kept (`CODE_REPOSITORY_LESSON_CACHE_NAMESPACE`).
 pub const CODE_REPOSITORY_LESSON_CACHE_NAMESPACE: &str = "code-repository-lessons";
-/// How long an opt-in or a cap is kept (`AUTONOMY_OPT_IN_TTL_SECONDS`).
+/// How long an opt-in is kept (`AUTONOMY_OPT_IN_TTL_SECONDS`).
 pub(super) const AUTONOMY_OPT_IN_TTL: StdDuration = StdDuration::from_secs(365 * 24 * 60 * 60);
+/// How long a cap is kept: until a person raises the level, and a kept value has to end.
+pub(super) const LANE_CAP_TTL: StdDuration = StdDuration::from_secs(10 * 365 * 24 * 60 * 60);
 
 /// Who may change a lane's autonomy for the project (`CLOSED_LOOP_AUTONOMY_MANAGE_PERMISSIONS`).
 pub const CLOSED_LOOP_AUTONOMY_MANAGE_PERMISSIONS: [&str; 3] =

@@ -39,6 +39,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::held_level::{free, hold, take_away};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Failure = Box<dyn std::error::Error>;
 
@@ -726,6 +728,47 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
     Ok(())
 }
 
+/// What people hold at Level 0 under AI Insights > Autonomy waits for them, and the other kinds
+/// of fix go on. Raised again, or with the hold gone, the next look opens what waited.
+#[tokio::test]
+async fn a_kind_held_at_level_0_gets_no_pull_request_on_its_own() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    for kind in ["CodeRequest", "FixException"] {
+        hold(&h.pool, PROJ, None, kind, 0).await?;
+    }
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.fixes_started, 1, "{sweep:?}");
+    assert!(h.fix_of(RISING).await?.is_some_and(|fix| fix.linked));
+    for held in [SLOW, NO_STACK_TRACES, HOTSPOT, NEW_EXCEPTION] {
+        assert_eq!(h.fix_of(held).await?, None, "{held}");
+        assert_eq!(h.status_of(held).await?, "ActionRequired", "{held}");
+    }
+
+    hold(&h.pool, PROJ, None, "CodeRequest", 1).await?;
+    free(&h.pool, PROJ, None, "FixException").await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.fixes_started, 4, "{sweep:?}");
+    Ok(())
+}
+
+/// The hold of one repository is about its pull requests alone, and while nobody can say what is
+/// held, nothing opens that may be.
+#[tokio::test]
+async fn a_hold_is_kept_in_its_repository_and_while_it_cannot_be_read() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    hold(&h.pool, PROJ, Some(REPO_BILLING), "CodeRequest", 0).await?;
+    take_away(&h.pool, true).await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.fixes_started, 0, "{sweep:?}");
+
+    take_away(&h.pool, false).await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.fixes_started, 4, "{sweep:?}");
+    assert_eq!(h.fix_of(HOTSPOT).await?, None);
+    assert!(h.fix_of(SLOW).await?.is_some_and(|fix| fix.linked));
+    Ok(())
+}
+
 #[tokio::test]
 async fn nothing_opens_on_its_own_with_ai_off_or_a_fix_on_its_way() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
@@ -862,6 +905,38 @@ async fn ai_insights_opens_the_fix_of_a_code_fault_and_of_a_latency_regression()
     // A second regression on the same request waits for the fix on its way.
     let again = seed_latency_regression(&h.pool).await?;
     assert_eq!(route_new_latency_fix(&h.code, project, again).await?, None);
+    Ok(())
+}
+
+/// Neither opens while people hold its kind at Level 0, and a code fault gets its fix once they
+/// raise it.
+#[tokio::test]
+async fn ai_insights_opens_none_of_a_kind_held_at_level_0() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableInsightFixTasks" = TRUE,
+               "enableAutomaticExceptionRemediation" = FALSE, "enableAutomaticTraceRemediation" = FALSE
+            WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    hold(&h.pool, PROJ, Some(REPO_CHECKOUT), "FixException", 0).await?;
+    hold(&h.pool, PROJ, None, "FixPerformance", 0).await?;
+    let latency = seed_latency_regression(&h.pool).await?;
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 0);
+    assert_eq!(h.fix_of(NEW_EXCEPTION).await?, None);
+    assert_eq!(
+        route_new_latency_fix(&h.code, project, latency).await?,
+        None
+    );
+
+    free(&h.pool, PROJ, Some(REPO_CHECKOUT), "FixException").await?;
+    free(&h.pool, PROJ, None, "FixPerformance").await?;
+    assert_eq!(start_waiting_code_fault_fixes(&h.code, project).await?, 1);
+    let latency = route_new_latency_fix(&h.code, project, latency).await?;
+    assert!(latency.is_some());
     Ok(())
 }
 

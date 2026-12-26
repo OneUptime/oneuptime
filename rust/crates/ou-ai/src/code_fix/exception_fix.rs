@@ -26,6 +26,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::on_its_way::{is_on_its_way, RunFacts};
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::access::{table, Access};
 use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace};
 use crate::code_task::reads::Runs;
@@ -302,6 +303,14 @@ impl ExceptionFixes {
             return Err(DbError::NotAuthorized(
                 EXCEPTION_FIX_NOT_ALLOWED_MESSAGE.to_string(),
             ));
+        }
+        // OneUptime asks for no person: not while people hold this kind of fix at Level 0.
+        if props.is_root && props.user_id.is_none() {
+            let held =
+                held_at_manual(&self.pool, project_id, task_type, Some(repository_id)).await?;
+            if let Some(held) = held {
+                return Err(bad(held));
+            }
         }
 
         // The checks and the row are one step for the project: of two asked at the same

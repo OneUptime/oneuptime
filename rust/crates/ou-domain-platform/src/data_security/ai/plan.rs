@@ -541,6 +541,13 @@ pub struct WithoutAskingVerdict {
     pub ask_reason: Option<AskReason>,
 }
 
+/// The verdict for a fix that waits for a person for a reason of its own: nobody knows its
+/// repository, or people hold its kind at Level 0 under AI Insights > Autonomy.
+pub(super) const ASKS_A_PERSON: WithoutAskingVerdict = WithoutAskingVerdict {
+    run_without_asking: false,
+    ask_reason: None,
+};
+
 /// What the verdict reads of a change (the arguments of
 /// `getDataSecurityAiWithoutAskingVerdict`).
 #[derive(Debug, Clone, Copy)]

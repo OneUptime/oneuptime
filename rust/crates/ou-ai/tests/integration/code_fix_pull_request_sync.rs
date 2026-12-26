@@ -36,6 +36,8 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::held_level::{free, hold};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// The installation the test project is bound to.
@@ -1493,6 +1495,51 @@ async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of
         (repairs(gitlab).await?.len(), repairs(forgejo).await?.len()),
         (1, 1)
     );
+    Ok(())
+}
+
+/// Failing CI of a kind of fix that people hold at Level 0 or Level 1 is theirs. Once they raise
+/// it, OneUptime AI repairs it.
+#[tokio::test]
+async fn the_sweep_leaves_failing_ci_to_the_people_who_hold_its_kind_below_level_2() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let base = FakeCodeHost::default().serve().await?;
+    let code_hosts = CodeHosts::new(Arc::clone(&h.service), Arc::new(UnguardedTransportForTests));
+    let sync = h.sync(None).with_ci_repairs(
+        CiRepairs::new(h.pool.clone(), h.store.clone()).with_code_hosts(code_hosts),
+    );
+    sqlx::query(r#"UPDATE "Project" SET "enableAutomaticExceptionRemediation" = true"#)
+        .execute(&h.pool)
+        .await?;
+    let mut repositories = Vec::new();
+    for (provider, number) in [("GitLab", 8), ("Forgejo", 12)] {
+        let (repository, _) = h.connected_repository(provider, &base).await?;
+        let run = h.run("FixException", None).await?;
+        h.opened(Uuid::new_v4(), &run, repository, "api", number)
+            .await?;
+        repositories.push(repository);
+    }
+    let project = h.project_id.to_string();
+    let gitlab = repositories[0].to_string();
+    let repairs = || {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "codeRepositoryId" FROM "AIRun"
+               WHERE "codeFixTaskType" = 'GitHubPullRequestRevision'"#,
+        )
+        .fetch_all(&h.pool)
+    };
+
+    for level in [0, 1] {
+        hold(&h.pool, &project, Some(&gitlab), "FixException", level).await?;
+        h.sweep(&sync).await?;
+        assert_eq!(repairs().await?, [repositories[1]], "Level {level}");
+        h.half_an_hour_later().await?;
+    }
+    free(&h.pool, &project, Some(&gitlab), "FixException").await?;
+    h.sweep(&sync).await?;
+    let repaired = repairs().await?;
+    assert_eq!(repaired.len(), 2, "{repaired:?}");
+    assert!(repaired.contains(&repositories[0]), "{repaired:?}");
     Ok(())
 }
 

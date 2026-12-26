@@ -33,6 +33,7 @@ use super::suggestion::{
     code_fix_offer, finished_fix_outcome, FinishedFixOutcome, Offer, OfferInput,
     FINISHED_FIX_STATUSES,
 };
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::telemetry::TraceSpan;
 use crate::governance::AI_DISABLED_MESSAGE;
 
@@ -643,8 +644,8 @@ pub async fn create_from_trace(
 /// read before (a latency regression's, kept with the AI insight that is `insight_id`), as
 /// OneUptime's own: no person asked, so it is queued without a repository decided for anyone,
 /// and starts in the one its trace's code resolves to. Stamped with the insight it came from.
-/// Refused, naming the gate: AI off, no finding worth fixing, no connected repository, a fix of
-/// the trace on its way, or one that did its work.
+/// Refused, naming the gate: AI off, performance fixes held at Level 0, no finding worth fixing,
+/// no connected repository, a fix of the trace on its way, or one that did its work.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_from_findings(
     db: &PgService,
@@ -663,6 +664,10 @@ pub(crate) async fn create_from_findings(
     }
     if !is_ai_enabled(pool, project_id).await? {
         return Err(bad(AI_DISABLED_MESSAGE));
+    }
+    let kind = CodeFixTaskType::FixPerformance;
+    if let Some(held) = held_at_manual(pool, project_id, kind, None).await? {
+        return Err(bad(held));
     }
     let findings = findings_worth_fixing(findings);
     if findings.is_empty() {

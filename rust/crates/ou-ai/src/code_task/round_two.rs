@@ -22,7 +22,8 @@
 //! OneUptime also starts the second round on its own when a fix's verdict settles as regressed,
 //! for a project that opted in for the fix's lane (`triggerAutomaticRound2Fix`): at most once for
 //! each fix, never a third round, within the repository's open pull request cap and the
-//! project's daily AI limits, and only where AI can work in the repository now.
+//! project's daily AI limits, only where AI can work in the repository now, and not while people
+//! hold the kind of fix at Level 0 under AI Insights > Autonomy.
 
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ use ou_code_host::github::binding::is_installation_bound_to_project;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::types::{CodeHostChangedFile, CodeHostCommitFile};
 use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_data_classifier::js::number_to_string;
 use ou_db_ch::statement::{parse_datetime_value, ChParamType, ParamOptions, Statement};
 use ou_db_ch::QuerySettings;
@@ -53,6 +55,8 @@ use super::{
     is_uuid, read_message, start_task, utf16_len, utf16_prefix, CodeTaskApiState, StartedTask,
     TurnLinks, MAX_MESSAGE_LENGTH,
 };
+use crate::closed_loop::held_levels::held_at_manual;
+use crate::closed_loop::parse_task_type;
 use crate::code_fix::ci_log::redact_ci_text;
 use crate::code_fix::fix_production::check::{FixProductionCheck, FixProductionStatus};
 use crate::code_fix::fix_production::follow_up::{
@@ -1762,6 +1766,18 @@ async fn automatic_round_two(
             "No connected code repository is linked to this pull request.",
         ));
     };
+    // People may hold the kind of fix that did not last, or requests in Code, which the second
+    // round is one of.
+    let kinds = task_type.as_deref().and_then(parse_task_type).into_iter();
+    for kind in kinds.chain([CodeFixTaskType::CodeRequest]) {
+        let held = held_at_manual(state.pool(), project_id, kind, Some(repository.id)).await?;
+        if let Some(held) = held {
+            return Ok(AutomaticRoundTwo::refused(
+                FollowUpOutcome::NotOptedIn,
+                held,
+            ));
+        }
+    }
 
     // 3. The repository reachable, AI credits left, a Runner online.
     let root = InteractionProps::root();

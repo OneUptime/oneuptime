@@ -19,11 +19,13 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::fix_from_incident::{
+    auto_enqueue_from_recommended_investigation, FixSubject,
     NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE, PICK_A_REPOSITORY_FOR_AN_INCIDENT_FIX_MESSAGE,
 };
 use ou_ai::code_fix::fix_performance::{
     PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
 };
+use ou_ai::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use ou_ai::code_fix::lessons::model::{LessonCandidate, LessonCategory, LessonSource};
 use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::code_fix::start_gate::{
@@ -35,6 +37,7 @@ use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{CodeTaskApiState, RepositoryReaders};
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::investigation_card::SubjectKind;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
 use ou_ai::usage::AiUsage;
@@ -60,6 +63,7 @@ use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::held_level::{free, hold};
 use super::profile_fix::serve_github;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -182,6 +186,7 @@ impl LlmCompletionBackend for NoModel {
 struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
+    service: Arc<PgService>,
     app: Router,
     owner: String,
     viewer: String,
@@ -421,6 +426,7 @@ async fn harness_reading(github: Option<GitHubApp>) -> Result<Option<Harness>, F
     Ok(Some(Harness {
         _db: db,
         pool,
+        service,
         app,
         owner,
         viewer,
@@ -646,6 +652,97 @@ async fn an_investigation_that_blames_the_code_offers_its_fix_and_a_click_queues
         (&done["offer"], &done["fixOutcome"], &done["aiRunId"]),
         (&json!("Done"), &json!("Fixed"), &json!(run_id))
     );
+    Ok(())
+}
+
+/// While people hold a kind of fix at Level 0 under AI Insights > Autonomy, an investigation
+/// opens no pull request of it on its own, and the incident's card says so. A person's own click
+/// opens it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kind_held_at_level_0_waits_for_a_person_after_an_investigation() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = TRUE"#)
+        .execute(&h.pool)
+        .await?;
+    let project = Uuid::parse_str(PROJ)?;
+    let investigation = Uuid::parse_str(INVESTIGATION)?;
+    let incident = FixSubject {
+        kind: SubjectKind::Incident,
+        id: Uuid::parse_str(INCIDENT)?,
+    };
+    // One in the repository named like the incident's monitor, the other everywhere.
+    hold(&h.pool, PROJ, Some(REPO_CHECKOUT), "FixFromIncident", 0).await?;
+    hold(&h.pool, PROJ, None, "ImproveInstrumentation", 0).await?;
+    for is_held in [true, false] {
+        auto_enqueue_from_recommended_investigation(
+            &h.service,
+            &h.pool,
+            project,
+            investigation,
+            REPORT,
+            incident,
+        )
+        .await;
+        enqueue_for_inconclusive_investigation(&h.service, &h.pool, project, incident).await;
+        let fixes = h.fixes().await?;
+        if !is_held {
+            assert_eq!(fixes.len(), 2);
+            continue;
+        }
+        assert!(fixes.is_empty());
+        let offered = h.suggestion(&h.owner).await?;
+        assert_eq!(
+            (&offered["offer"], &offered["automaticBlocker"]),
+            (&json!("Act"), &json!("HeldAtManual")),
+            "{offered}"
+        );
+        let (status, body) = h.open_fix(&h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(h.fixes().await?.len(), 1);
+
+        // Without that one, and the kinds raised, both open on their own.
+        sqlx::query(r#"DELETE FROM "AIRun" WHERE "runType" = 'CodeFix'"#)
+            .execute(&h.pool)
+            .await?;
+        hold(&h.pool, PROJ, Some(REPO_CHECKOUT), "FixFromIncident", 1).await?;
+        free(&h.pool, PROJ, None, "ImproveInstrumentation").await?;
+    }
+    Ok(())
+}
+
+/// A fix that was queued before anybody knew its repository is not made where people hold its
+/// kind at Level 0, and its Runner is told why - unless a person asked for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_is_held_in_the_repository_it_turns_out_to_be_made_in() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let (_, of_incident) = h.open_fix(&h.owner, json!({})).await?;
+    let (_, of_trace) = h.fix_trace(SLOW_TRACE).await?;
+    for (kind, name, asked) in [
+        ("FixFromIncident", "Incident Root Cause Fixes", of_incident),
+        ("FixPerformance", "Performance Fixes", of_trace),
+    ] {
+        let run = asked["aiRunId"].as_str().ok_or("aiRunId")?;
+        hold(&h.pool, PROJ, Some(REPO_CHECKOUT), kind, 0).await?;
+        let told = h.details_of_claimed(run).await?;
+        assert_eq!(only_repository(&told)?["id"], json!(REPO_CHECKOUT));
+
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "userId" = NULL, "codeRepositoryId" = NULL WHERE "_id" = $1::uuid"#,
+        )
+        .bind(run)
+        .execute(&h.pool)
+        .await?;
+        let told = h.details_of_claimed(run).await?;
+        assert_eq!(told["repositories"], json!([]), "{told}");
+        assert_eq!(
+            told["resolutionError"],
+            json!(format!("\"{name}\" is held at \"Level 0: Manual\" under AI Insights > Autonomy, so OneUptime AI opens no pull request for it on its own."))
+        );
+
+        free(&h.pool, PROJ, Some(REPO_CHECKOUT), kind).await?;
+        let told = h.details_of_claimed(run).await?;
+        assert_eq!(only_repository(&told)?["id"], json!(REPO_CHECKOUT));
+    }
     Ok(())
 }
 
