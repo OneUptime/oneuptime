@@ -3,7 +3,8 @@
 //! Each of a project's rules reads each of its records, which takes less than a millisecond a
 //! record for nearly every project. A longer reading waits for its turn, so that all of them take a
 //! part of the processors only and those of one project a smaller one, and it is done apart from
-//! what else the server does.
+//! what else the server does. The readings that go on also share the memory that rules take for
+//! long texts: one that needs more than is left waits until others are done.
 
 use crate::pipelines::{
     compiled_grok_cached, CategoryRule, CompiledScrubRule, DropFilterRule, LogPipeline,
@@ -12,7 +13,9 @@ use crate::pipelines::{
 };
 use ou_model_hooks::linear_pattern::steps_of;
 use ou_runtime::keyed_limiter::{KeyedLimiter, KeyedLimits, KeyedSlot};
+use ou_runtime::shared_memory::{AllHeld, MemoryShare, SharedMemory};
 use ou_runtime::turns::set_apart;
+use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -53,6 +56,13 @@ static READINGS: LazyLock<Arc<KeyedLimiter>> = LazyLock::new(|| {
         max_wait: LONGEST_WAIT,
     })
 });
+
+/// About how many bytes a rule takes to read each byte of a text: it makes a copy of the text for
+/// every way to read it, and notes where the values and the escapes in it are.
+const MEMORY_OF_A_BYTE: usize = 40;
+
+/// What the readings that go on take for that: 16 MB each, and 512 MB that they share.
+static OF_ALL_READINGS: SharedMemory = SharedMemory::of_megabytes(16, 512);
 
 /// A rule of a project, which reads its records.
 pub(crate) trait ReadsRecords {
@@ -181,12 +191,22 @@ async fn place_among(readings: &Arc<KeyedLimiter>, project_id: &str) -> KeyedSlo
     }
 }
 
+/// Takes what rules that go over a text of `bytes` so many `times` need of `memory`, unless others
+/// hold it for longer than a batch waits.
+async fn hold_for(memory: &mut MemoryShare, times: usize, bytes: usize) -> Result<(), AllHeld> {
+    let read = if times == 0 { 0 } else { bytes };
+    let needed = read.saturating_mul(MEMORY_OF_A_BYTE);
+    memory.hold(needed, LONGEST_WAIT).await.map(drop)
+}
+
 /// The turn of a project's rules at one of its records, which they have for as long as this is
 /// held.
 #[derive(Debug)]
 pub struct RulesTurn {
     /// A long reading's place among those that go on.
     long: Option<KeyedSlot>,
+    /// What it takes of the memory that all of them share.
+    memory: MemoryShare,
 }
 
 impl RulesTurn {
@@ -202,16 +222,14 @@ impl RulesTurn {
         times: usize,
         bytes: usize,
     ) -> Result<Self, ScrubRulesUnreadableError> {
+        let memory = OF_ALL_READINGS.share();
         if !is_long(times, bytes) {
-            return Ok(Self { long: None });
+            return Ok(Self { long: None, memory });
         }
         let slot = READINGS.acquire(project_id).await;
-        let slot = slot.map_err(|refused| ScrubRulesUnreadableError {
-            project_id: project_id.to_string(),
-            signal: signal.to_string(),
-            reason: format!("the project's rules read other records for long ({refused})"),
-        })?;
-        Ok(Self { long: Some(slot) })
+        let slot = slot.map_err(|refused| busy(project_id, signal, &refused))?;
+        let long = Some(slot);
+        Ok(Self { long, memory })
     }
 
     /// As [`Self::at`], at a record in the middle of a batch: a part of it may be stored
@@ -222,7 +240,9 @@ impl RulesTurn {
         } else {
             None
         };
-        Self { long }
+        let mut memory = OF_ALL_READINGS.share();
+        while hold_for(&mut memory, times, bytes).await.is_err() {}
+        Self { long, memory }
     }
 
     /// Does a part of the reading.
@@ -232,6 +252,15 @@ impl RulesTurn {
         } else {
             part()
         }
+    }
+}
+
+/// That a batch did not get its turn in time.
+fn busy(project_id: &str, signal: &str, why: &dyn fmt::Display) -> ScrubRulesUnreadableError {
+    ScrubRulesUnreadableError {
+        project_id: project_id.to_string(),
+        signal: signal.to_string(),
+        reason: format!("the project's rules read other records for long ({why})"),
     }
 }
 
@@ -248,8 +277,14 @@ pub async fn turn_at_a_replay(
     rules: &[CompiledScrubRule],
     bytes: usize,
 ) -> Result<RulesTurn, ScrubRulesUnreadableError> {
-    let bytes = bytes.saturating_mul(TIMES_ITS_LENGTH);
-    RulesTurn::at(project_id, "session replay", times_read_by(rules), bytes).await
+    const SIGNAL: &str = "session replay";
+    let times = times_read_by(rules);
+    let read = bytes.saturating_mul(TIMES_ITS_LENGTH);
+    let mut turn = RulesTurn::at(project_id, SIGNAL, times, read).await?;
+    // One of its texts may be nearly all of it.
+    let held = hold_for(&mut turn.memory, times, bytes).await;
+    held.map_err(|all_held| busy(project_id, SIGNAL, &all_held))?;
+    Ok(turn)
 }
 
 #[cfg(test)]
@@ -338,9 +373,8 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_piece_of_a_recording_that_is_read_for_long_has_its_turn() -> TestResult {
-        let rule = ScrubRule {
+    fn email_rule() -> ScrubRule {
+        ScrubRule {
             id: "email".to_string(),
             name: "Email".to_string(),
             pattern_type: ScrubPatternType::Email,
@@ -350,9 +384,13 @@ mod tests {
             service_id: None,
             attribute_keys: Vec::new(),
             sort_order: 0,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_a_recording_that_is_read_for_long_has_its_turn() -> TestResult {
         for (count, is_long) in [(5, false), (5_000, true)] {
-            let rules = compile_scrub_rules(vec![rule.clone(); count]);
+            let rules = compile_scrub_rules(vec![email_rule(); count]);
             let turn = turn_at_a_replay("project", &rules, 50_000).await?;
             assert_eq!(turn.long.is_some(), is_long, "{count}");
         }
@@ -384,6 +422,43 @@ mod tests {
             .await
             .long
             .is_none());
+    }
+
+    /// However many long texts arrive at once, their readings share the memory they take.
+    #[tokio::test(start_paused = true)]
+    async fn long_texts_are_read_in_the_memory_that_all_readings_share() -> TestResult {
+        // One text for which all that is shared is needed, and the one that may take more.
+        let long = 13_800_000;
+        let (mut one, mut longest) = (OF_ALL_READINGS.share(), OF_ALL_READINGS.share());
+        hold_for(&mut one, 2, long).await?;
+        hold_for(&mut longest, 2, 10 * long).await?;
+
+        // A usual record has its memory at once, and so has one that no rule reads.
+        for (times, bytes) in [(2, 100_000), (0, long)] {
+            let turn = RulesTurn::within_a_batch("project", times, bytes).await;
+            assert!(!turn.memory.has_more_than_its_own(), "{times} {bytes}");
+        }
+
+        // A record in the middle of its batch waits for as long as it takes. A piece of a replay
+        // is to be sent again.
+        let mut waiting = Box::pin(RulesTurn::within_a_batch("project", 2, long));
+        let came = tokio::time::timeout(10 * LONGEST_WAIT, &mut waiting).await;
+        assert!(came.is_err(), "it did not wait");
+        let rules = compile_scrub_rules(vec![email_rule()]);
+        let refused = turn_at_a_replay("another", &rules, 600_000).await;
+        let refused = refused.err().ok_or("there was memory for the piece")?;
+        assert!(
+            refused.reason.contains("others hold all the memory"),
+            "{}",
+            refused.reason
+        );
+
+        drop(one);
+        assert!(waiting.await.memory.has_more_than_its_own());
+        drop(longest);
+        let piece = turn_at_a_replay("another", &rules, 600_000).await?;
+        assert!(piece.memory.has_more_than_its_own());
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
