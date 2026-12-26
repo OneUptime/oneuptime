@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::router::NotificationRouterState;
+use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde_json::{json, Value};
 
 use crate::router_support::{
@@ -85,6 +86,32 @@ async fn a_refused_test_message_is_answered_with_telegrams_reason() -> TestResul
         let body = json!({ "toChatId": "777" });
         let told = server.refusal("/telegram/test", &body).await?;
         assert_eq!(told, said.unwrap_or(description), "HTTP {status}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_test_message_is_from_the_installation() -> TestResult {
+    let taken = r#"{"ok":true,"result":{"message_id":1}}"#;
+    for (own_name, from) in [
+        (None, "OneUptime"),
+        (Some("Acme & Sons"), "Acme &amp; Sons"),
+    ] {
+        set_installation_brand(Arc::new(move || InstallationBrand {
+            product_name: own_name.map(str::to_owned),
+            ..InstallationBrand::default()
+        }));
+        let telegram = FakeProvider::start(StatusCode::OK, taken).await?;
+        let server = Server::reaching(&telegram.base_url)?;
+        let reply = server
+            .ask("/telegram/test", &json!({ "toChatId": "777" }))
+            .await?;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        let sent = telegram.single_request()?.json()?;
+        let text = sent["text"].as_str().ok_or("no text")?;
+        let title = format!("🧪 <b>Test notification from {from}</b>\n");
+        assert!(text.starts_with(&title), "{text}");
+        assert_eq!(text.contains("OneUptime"), own_name.is_none(), "{text}");
     }
     Ok(())
 }

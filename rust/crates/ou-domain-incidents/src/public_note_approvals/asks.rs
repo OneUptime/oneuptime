@@ -14,6 +14,7 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::installation_brand;
 use ou_notifications::public_note_approval::{
     encode_public_note_approval_value, public_note_text_digest, PublicNoteApprovalValue,
     PublicNoteKind, APPROVE_PUBLIC_NOTE, VIEW_REJECT_PUBLIC_NOTE,
@@ -40,12 +41,14 @@ pub(super) const EVENT_DECIDED: &str =
     "Send notification when a public note I sent for approval is approved or rejected";
 
 /// What an approval message's link to the note says.
-pub(super) const VIEW_IN_ONEUPTIME: &str = "View in OneUptime";
+fn view_in_product() -> String {
+    format!("View in {}", installation_brand().name())
+}
 
 /// The button that opens the record's public notes.
 pub(super) fn link_button(notes_url: &str) -> PostButton {
     PostButton {
-        title: VIEW_IN_ONEUPTIME.to_string(),
+        title: view_in_product(),
         action_id: OPEN_IN_ONEUPTIME.to_string(),
         value: String::new(),
         url: Some(notes_url.to_string()),
@@ -143,7 +146,7 @@ impl Ask<'_> {
             )],
         };
         without_buttons.push(PostBlock::LinkButton {
-            title: VIEW_IN_ONEUPTIME.to_string(),
+            title: view_in_product(),
             action_id: OPEN_IN_ONEUPTIME.to_string(),
             url: notes_url.clone(),
         });
@@ -747,6 +750,24 @@ pub(super) mod tests {
             .workspace_markdown
             .unwrap_or_default()
             .ends_with("[View in OneUptime](https://app.example.com/i/3/public-notes)"));
+
+        // An installation that goes by a name of its own is named by it.
+        ou_notifications::set_installation_brand(std::sync::Arc::new(|| {
+            ou_notifications::InstallationBrand {
+                product_name: Some("Acme Ops".to_string()),
+                ..Default::default()
+            }
+        }));
+        let request = ask(&new, &record, Some("Ana")).request(
+            ALEX,
+            true,
+            NotificationChannelsScope::All,
+            None,
+        );
+        assert!(request
+            .workspace_markdown
+            .unwrap_or_default()
+            .ends_with("[View in Acme Ops](https://app.example.com/i/3/public-notes)"));
         Ok(())
     }
 

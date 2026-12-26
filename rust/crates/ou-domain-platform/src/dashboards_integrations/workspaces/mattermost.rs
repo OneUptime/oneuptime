@@ -30,6 +30,7 @@ use ou_notifications::chat_members::{
 };
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::installation_brand;
 use ou_notifications::mattermost_record_forms::MattermostForm;
 use ou_notifications::mattermost_text::message_text;
 use ou_notifications::public_note_approval::{
@@ -1216,7 +1217,7 @@ async fn press_public_note(
     press: PublicNotePress<'_>,
 ) -> Result<(Uuid, PublicNotePressed), String> {
     let value = read_public_note_approval_value(&pressed.value, &state.config.token_signing_key)
-        .ok_or(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE)?;
+        .ok_or_else(|| installation_brand().text(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE))?;
     let workspace = ChatWorkspace::Mattermost(&pressed.team_id);
     let member = member_in_project(
         pool,

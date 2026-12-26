@@ -36,7 +36,7 @@ use crate::chat_pages::ChatPages;
 use crate::chat_reader::{server_address, ChatReader};
 use crate::chat_record_forms::{notes_of, RecordForms};
 use crate::chat_record_moves::{RecordMove, RecordMoved, RecordMoves};
-use crate::installation_brand::installation_name;
+use crate::installation_brand::{installation_brand, installation_name};
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
     ApprovalWords, ApproveSomeForm, PressOutcome, PressedIn, REJECT, SUBMIT_APPROVE_SOME,
@@ -233,8 +233,9 @@ pub(super) async fn press_public_note_approval(
         reject_reason,
     } = press;
     let said = |text: &str| {
+        let text = installation_brand().text(text);
         Ok(PublicNoteApprovalPressed::Answer(
-            FeedMarkdown::builder().text(text).build(),
+            FeedMarkdown::builder().text(&text).build(),
         ))
     };
     let key = state.token_signing_key.as_deref().unwrap_or("");
@@ -461,9 +462,8 @@ pub(super) async fn press_remediation_approval(
     };
 
     let Some(suggestion_id) = parse_remediation_suggestion_id(value) else {
-        return answer_only(
-            "This button does not name a fix OneUptime knows. Open the incident or alert in OneUptime instead.".to_owned(),
-        );
+        let said = "This button does not name a fix OneUptime knows. Open the incident or alert in OneUptime instead.";
+        return answer_only(installation_brand().text(said).into_owned());
     };
 
     let projects = match connected_projects(pool, workspace).await {
@@ -504,9 +504,8 @@ pub(super) async fn press_remediation_approval(
         {
             return Err(NotConnected { project_id: None });
         }
-        return answer_only(
-            "This fix is no longer in OneUptime. It may have been deleted.".to_owned(),
-        );
+        let said = "This fix is no longer in OneUptime. It may have been deleted.";
+        return answer_only(installation_brand().text(said).into_owned());
     };
 
     let member = match member_in_project(

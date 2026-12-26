@@ -1448,14 +1448,22 @@ async fn changing_the_schedules_a_group_follows_makes_it_due_and_none_is_refused
 
     let mut none = Map::new();
     none.insert("onCallDutyPolicySchedules".into(), json!([]));
-    let refused = world
-        .service
-        .update_one_by_id(table, group, none, None, &InteractionProps::root())
-        .await;
-    assert_eq!(
-        refused.err().map(|err| err.to_string()).as_deref(),
-        Some("A user group follows at least one on-call schedule. To stop OneUptime from updating it, delete it instead.")
-    );
+    for (own_name, name) in [(None, "OneUptime"), (Some("Acme Ops"), "Acme Ops")] {
+        ou_notifications::set_installation_brand(Arc::new(move || {
+            ou_notifications::InstallationBrand {
+                product_name: own_name.map(str::to_owned),
+                ..Default::default()
+            }
+        }));
+        let refused = world
+            .service
+            .update_one_by_id(table, group, none.clone(), None, &InteractionProps::root())
+            .await;
+        assert_eq!(
+            refused.err().map(|err| err.to_string()),
+            Some(format!("A user group follows at least one on-call schedule. To stop {name} from updating it, delete it instead."))
+        );
+    }
 
     let mut both = Map::new();
     both.insert(

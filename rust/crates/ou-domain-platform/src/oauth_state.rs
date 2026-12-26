@@ -26,7 +26,7 @@ pub use ou_notifications::connect_requests::{
     WorkspaceConnectRequestTeamsPlace, WorkspacePendingAction, WorkspacePendingActionKind,
     CONNECT_REQUEST_QUERY_PARAM,
 };
-use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
+use ou_notifications::installation_brand;
 use ou_notifications::public_note_approval::{
     press_in_chat, read_public_note_approval_value, PublicNotePress, PublicNotePressed,
     UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
@@ -296,7 +296,8 @@ async fn finish_press(
 ) -> Result<RecordMoved, ChatRefusal> {
     let not_understood = || {
         ChatRefusal::Said(format!(
-            "{ONEUPTIME_PRODUCT_NAME} could not {} just now. Please press the button again.",
+            "{} could not {} just now. Please press the button again.",
+            installation_brand().name(),
             request.purpose
         ))
     };
@@ -324,7 +325,10 @@ async fn finish_press(
         let value = action.public_note_approval.as_deref().unwrap_or_default();
         let value = read_public_note_approval_value(value, &state.config.token_signing_key)
             .filter(|value| value.project_id == project_id)
-            .ok_or_else(|| ChatRefusal::Said(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned()))?;
+            .ok_or_else(|| {
+                let said = installation_brand().text(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE);
+                ChatRefusal::Said(said.into_owned())
+            })?;
         let presses = state.public_note_approvals.as_deref();
         let presses =
             presses.ok_or_else(|| ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned()))?;
@@ -367,9 +371,10 @@ pub(crate) async fn complete_connect_request(
 ) -> (ConnectRequestOutcome, ChatAnswer) {
     let workspace =
         WorkspaceType::from_value(&request.workspace_type).unwrap_or(WorkspaceType::Slack);
+    let brand = installation_brand();
     let Some(action) = request.pending_action.as_ref() else {
         let again = request.again.as_ref();
-        let answer = connected(workspace, ONEUPTIME_PRODUCT_NAME, None, again);
+        let answer = connected(workspace, brand.name(), None, again);
         return (again_outcome(again), answer);
     };
     let finished = finish_press(state, pool, (project_id, user_id), request, action).await;
@@ -386,7 +391,7 @@ pub(crate) async fn complete_connect_request(
             (ConnectRequestOutcome::Answered, ChatAnswer::plain(&why))
         }
     };
-    let answer = connected(workspace, ONEUPTIME_PRODUCT_NAME, Some(&answer), None);
+    let answer = connected(workspace, brand.name(), Some(&answer), None);
     (outcome, answer)
 }
 
@@ -1414,29 +1419,37 @@ mod tests {
         .await;
         assert_eq!(o2, ConnectRequestOutcome::Answered);
 
-        // 3. Invalid record UUID -> Answered.
-        let (o3, msg3) = complete_connect_request(
-            &state,
-            &pool,
-            project_id,
-            user_id,
-            &mk_req(
-                Some(WorkspacePendingAction {
-                    kind: WorkspacePendingActionKind::Resolve,
-                    event_type: "Incident".to_string(),
-                    event_id: "not-a-uuid".to_string(),
-                    message: None,
-                    public_note_approval: None,
-                }),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(o3, ConnectRequestOutcome::Answered);
-        assert_eq!(
-            msg3.text,
-            "Your Slack account is connected to OneUptime. OneUptime could not resolve this incident just now. Please press the button again."
-        );
+        // 3. Invalid record UUID -> Answered, in the name the installation goes by.
+        for (own_name, name) in [(Some("Acme Ops"), "Acme Ops"), (None, "OneUptime")] {
+            ou_notifications::set_installation_brand(Arc::new(move || {
+                ou_notifications::InstallationBrand {
+                    product_name: own_name.map(str::to_owned),
+                    ..Default::default()
+                }
+            }));
+            let (o3, msg3) = complete_connect_request(
+                &state,
+                &pool,
+                project_id,
+                user_id,
+                &mk_req(
+                    Some(WorkspacePendingAction {
+                        kind: WorkspacePendingActionKind::Resolve,
+                        event_type: "Incident".to_string(),
+                        event_id: "not-a-uuid".to_string(),
+                        message: None,
+                        public_note_approval: None,
+                    }),
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(o3, ConnectRequestOutcome::Answered);
+            assert_eq!(
+                msg3.text,
+                format!("Your Slack account is connected to {name}. {name} could not resolve this incident just now. Please press the button again.")
+            );
+        }
 
         // 4. Non-member user -> Answered with refusal.
         let (o4, _) = complete_connect_request(
