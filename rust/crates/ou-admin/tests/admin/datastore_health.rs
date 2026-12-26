@@ -759,6 +759,90 @@ async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
     Ok(())
 }
 
+/// A policy run that did not start is found from its count for an hour (#18153), and the server's
+/// own emails that bounced and were marked as spam for a day. What a project's own mail server
+/// sent is not judged.
+#[tokio::test]
+async fn policy_runs_that_did_not_start_and_emails_that_bounce_are_found() -> TestResult {
+    use ou_admin::delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
+    };
+    use ou_cache::LocalCacheBackend;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
+    let ledger = DeliveryLedger::new(Arc::clone(&cache));
+    let count = async |key: LedgerKey, minutes_ago: i64, times: u32| {
+        for _ in 0..times {
+            let record = LedgerRecord {
+                key: key.clone(),
+                project_id: None,
+                at: Some(Utc::now() - Duration::minutes(minutes_ago)),
+            };
+            ledger.write(&record).await?;
+        }
+        TestResult::Ok(())
+    };
+    let run = LedgerKey {
+        channel: DeliveryChannel::OnCallPolicy,
+        config: DeliveryConfig::Server,
+        is_on_call_page: true,
+        outcome: DeliveryOutcome::NotStarted,
+        reason: String::new(),
+    };
+    let email = |config, outcome| LedgerKey {
+        channel: DeliveryChannel::Email,
+        config,
+        is_on_call_page: false,
+        outcome,
+        reason: String::new(),
+    };
+    let (server, project) = (DeliveryConfig::Server, DeliveryConfig::Project);
+    count(run.clone(), 62, 1).await?;
+    count(email(server, DeliveryOutcome::Sent), 180, 50).await?;
+    count(email(server, DeliveryOutcome::Undelivered), 120, 4).await?;
+    count(email(project, DeliveryOutcome::Sent), 180, 10).await?;
+    count(email(project, DeliveryOutcome::Undelivered), 120, 9).await?;
+
+    let found = async || {
+        let report = PgInstallationHealthFindings::new(pool.clone())
+            .with_cache(Arc::clone(&cache))
+            .evaluate_detailed()
+            .await;
+        let of_delivery = report.findings.into_iter().filter(|finding| {
+            finding.id.starts_with("email-") || finding.id.starts_with("on-call-")
+        });
+        of_delivery
+            .map(|finding| (finding.level, finding.sentence))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found().await, Vec::new());
+
+    count(run, 0, 1).await?;
+    count(email(server, DeliveryOutcome::Undelivered), 0, 1).await?;
+    count(email(server, DeliveryOutcome::Complained), 0, 1).await?;
+    assert_eq!(
+        found().await,
+        [
+            (
+                InstallationHealthLevel::Fix,
+                "Recipients marked 1 email as spam in the last 24 hours, 2% of the 50 emails the server sent. Mail services review an account whose complaint rate passes 0.1%.".to_string(),
+            ),
+            (
+                InstallationHealthLevel::Fix,
+                "5 emails bounced for good in the last 24 hours, 10% of the 50 emails the server sent. Mail services review an account whose bounce rate reaches 5%.".to_string(),
+            ),
+            (
+                InstallationHealthLevel::Warn,
+                "1 on-call policy run did not start in the last hour, and paged nobody.".to_string(),
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// A global probe's copies in trouble are found from what they reported
 /// (#14998, the Node release's `probeFleetFindings`): one copy stalls and
 /// its clock is six minutes ahead. A custom probe's copies, and a global
