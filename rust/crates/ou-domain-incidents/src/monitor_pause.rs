@@ -31,7 +31,6 @@ pub(crate) use edits::{
 };
 pub(crate) use left_paused::give_back_monitors_nothing_pauses;
 
-use crate::hooks::follow_on_props;
 use crate::maintenance_phase::{is_holding_after, EventPhase};
 use crate::pg::pg_failed;
 use crate::rules::{load_maintenance_states, load_state_definitions, OrderedStateRow};
@@ -529,7 +528,7 @@ impl<'a> MonitorPauses<'a> {
         if let Some(log) = &change.log {
             event.insert("statusChangeLog".to_string(), log.clone());
         }
-        let mut create_by = CreateBy::new(event, follow_on_props(by));
+        let mut create_by = CreateBy::new(event, by.on_behalf_of());
         if self.is_many {
             create_by
                 .misc_data_props

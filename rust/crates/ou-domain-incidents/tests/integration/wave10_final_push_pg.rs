@@ -1,7 +1,7 @@
 //! Wave 10B live PostgreSQL integration tests for `#16204`:
 //! - `hooks/postmortem_hooks.rs` + `hooks/feeds.rs` + `hooks/paging.rs` + `hooks/lifecycle/mod.rs`
 //!   + `hooks/episode_roles.rs`: `IncidentPostmortemActionItem` create/update hitting
-//!     `read_user_display_name` & `read_monitor_name`; API-key incident feed entry; episode template
+//!     the names of a person and a monitor; API-key incident feed entry; episode template
 //!     rendering + severity raise + member deletion; `UserOnCallLogTimeline` status=`Sent` inside
 //!     `run_in_page_start` + `run_as_scheduled_send` across Alert/IncidentEpisode/AlertEpisode/CustomChannel;
 //!     `AlertStateTimeline`/`IncidentEpisodeStateTimeline`/`AlertEpisodeStateTimeline` with

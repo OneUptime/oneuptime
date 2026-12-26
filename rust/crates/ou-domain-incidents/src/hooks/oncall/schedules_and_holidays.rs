@@ -948,19 +948,22 @@ impl ModelHooks for HolidayHooks {
         create_by.data.insert("endsOn".to_string(), json!(ends_on));
 
         if let Some(cal_id) = create_by.data.get("holidayCalendarId").and_then(read_id) {
-            let count = ctx
+            let typed_in = ctx
                 .service
                 .count_by(
                     ctx.table,
-                    object([("holidayCalendarId", json!(cal_id))]),
+                    object([
+                        ("holidayCalendarId", json!(cal_id)),
+                        ("isFromCalendarLink", json!(false)),
+                    ]),
                     None,
                     &InteractionProps::root(),
                     false,
                 )
                 .await?;
-            if count.count >= HOLIDAYS_PER_CALENDAR as u64 {
+            if typed_in.count >= HOLIDAYS_PER_CALENDAR as u64 {
                 return refuse(format!(
-                    "A holiday calendar can hold at most {HOLIDAYS_PER_CALENDAR} holidays."
+                    "A holiday calendar can hold up to {HOLIDAYS_PER_CALENDAR} holidays. Delete past ones to add more."
                 ));
             }
         }
