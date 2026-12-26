@@ -49,8 +49,8 @@ impl AiCreditCharger for Charger {
         _: Uuid,
         _: f64,
         _: bool,
-    ) -> Result<(), ChargeError> {
-        Ok(())
+    ) -> Result<BalanceRecharged, ChargeError> {
+        Ok(BalanceRecharged::Charged)
     }
 
     async fn has_payment_methods(&self, _: Option<&str>) -> Result<bool, ChargeError> {

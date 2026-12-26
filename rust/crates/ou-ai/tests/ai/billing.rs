@@ -27,7 +27,7 @@ use crate::common::{Stores, TestResult, PROJECT};
 pub struct Charger {
     has_methods: Mutex<Result<bool, ChargeError>>,
     pub charge: Mutex<Result<BalanceRecharged, ChargeError>>,
-    marketplace: Mutex<Result<(), ChargeError>>,
+    marketplace: Mutex<Result<BalanceRecharged, ChargeError>>,
     pub charges: Mutex<Vec<CustomerCharge>>,
     marketplace_charges: Mutex<Vec<(Uuid, f64, bool)>>,
 }
@@ -37,7 +37,7 @@ impl Charger {
         Arc::new(Self {
             has_methods: Mutex::new(Ok(true)),
             charge: Mutex::new(Ok(BalanceRecharged::Charged)),
-            marketplace: Mutex::new(Ok(())),
+            marketplace: Mutex::new(Ok(BalanceRecharged::Charged)),
             charges: Mutex::new(Vec::new()),
             marketplace_charges: Mutex::new(Vec::new()),
         })
@@ -51,7 +51,7 @@ impl AiCreditCharger for Charger {
         project_id: Uuid,
         amount_in_usd: f64,
         is_automatic: bool,
-    ) -> Result<(), ChargeError> {
+    ) -> Result<BalanceRecharged, ChargeError> {
         self.marketplace_charges
             .lock()
             .push((project_id, amount_in_usd, is_automatic));
@@ -352,6 +352,36 @@ async fn a_recharge_whose_answer_did_not_come_is_not_said_to_have_failed() -> Te
     Ok(())
 }
 
+/// So it is with a cloud marketplace: credits that were added with the charge are not added again,
+/// and a recharge of which nobody knows whether it went through is not said to have failed.
+#[tokio::test]
+async fn a_marketplace_recharge_is_not_added_twice_nor_called_failed_too_early() -> TestResult {
+    let store = Arc::new(InMemoryAiStore::new());
+    let mut billed_there = project(100, true);
+    billed_there.billing.billing_marketplace = Some("AWS".to_string());
+    store.put_project(PROJECT, billed_there);
+    let (guard, _) = local_guard();
+    let charger = Charger::accepting();
+    let billing = AiBilling::new(store.clone(), guard.clone(), true, Some(charger.clone()));
+    *charger.marketplace.lock() = Ok(BalanceRecharged::Credited {
+        amount_in_cents: 2500,
+        balance_in_cents: 2600,
+    });
+    assert_eq!(billing.recharge_balance(PROJECT, 25.0).await?, 2600);
+
+    let words = "It is not known whether this recharge went through.";
+    *charger.marketplace.lock() = Err(ChargeError::OutcomeUnknown(words.to_string()));
+    let not_known = || Err(DbError::ServiceUnavailable(words.to_string()));
+    assert_eq!(billing.recharge_balance(PROJECT, 25.0).await, not_known());
+    let automatic = billing.recharge_if_balance_is_low(PROJECT, None).await;
+    assert_eq!(automatic, not_known());
+    assert!(guard.has_recent_failure(PROJECT).await);
+    let row = store.project(PROJECT).ok_or("no project")?;
+    assert!(!row.failed_ai_balance_charge_notification_sent_to_owners);
+    assert_eq!(balance(store.as_ref()).await?, 100);
+    Ok(())
+}
+
 /// The project's row as another server leaves it between two reads.
 #[derive(Debug)]
 struct Sequenced {
@@ -579,8 +609,8 @@ async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> Tes
             _project_id: Uuid,
             _amount_in_usd: f64,
             _is_automatic: bool,
-        ) -> Result<(), ChargeError> {
-            Ok(())
+        ) -> Result<BalanceRecharged, ChargeError> {
+            Ok(BalanceRecharged::Charged)
         }
 
         async fn has_payment_methods(

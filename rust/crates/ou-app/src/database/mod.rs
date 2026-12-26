@@ -448,7 +448,7 @@ impl BillingProvider for BillingProviderRelay {
     async fn record_marketplace_balance_recharge(
         &self,
         recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
+    ) -> Result<BalanceRecharged, BillingError> {
         self.provider()?
             .record_marketplace_balance_recharge(recharge)
             .await

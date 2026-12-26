@@ -23,7 +23,7 @@ use ou_auth::crypto_tokens::{
     DecodeOptions, JsonWebToken, JsonWebTokenPurpose, ResellerClaims, TokenSigningKey,
 };
 use ou_base_api::session_token::is_valid_email;
-use ou_billing::payment_not_completed_message;
+use ou_billing::{payment_not_completed_message, BalanceRecharged};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_db_pg::{
@@ -171,7 +171,7 @@ impl PgNotificationRechargeService {
             return Err(BillingError::BadData("Project not found".to_string()));
         };
 
-        if billing_marketplace.is_some() {
+        let recharged = if billing_marketplace.is_some() {
             let pid_str = req.project_id.to_string();
             provider
                 .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
@@ -180,7 +180,7 @@ impl PgNotificationRechargeService {
                     amount_in_usd: req.amount_in_usd,
                     is_automatic: req.is_automatic,
                 })
-                .await?;
+                .await?
         } else {
             let Some(cid) = customer_id.filter(|s| !s.is_empty()) else {
                 return Err(BillingError::BadData(
@@ -218,22 +218,30 @@ impl PgNotificationRechargeService {
                     }
                     other => other,
                 })?;
-        }
+            BalanceRecharged::Charged
+        };
 
-        let added_cents = (req.amount_in_usd * 100.0).round() as i64;
-        let new_balance_row = sqlx::query(
-            r#"UPDATE "Project"
-               SET "smsOrCallCurrentBalanceInUSDCents" = COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) + $2,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               RETURNING "smsOrCallCurrentBalanceInUSDCents"::bigint AS balance"#,
-        )
-        .bind(req.project_id)
-        .bind(added_cents)
-        .fetch_one(&self.store.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        let new_balance_cents: i64 = new_balance_row.get("balance");
+        let new_balance_cents = match recharged {
+            BalanceRecharged::Credited {
+                balance_in_cents, ..
+            } => balance_in_cents,
+            BalanceRecharged::Charged => {
+                let added_cents = (req.amount_in_usd * 100.0).round() as i64;
+                let new_balance_row = sqlx::query(
+                    r#"UPDATE "Project"
+                       SET "smsOrCallCurrentBalanceInUSDCents" = COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) + $2,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1 AND "deletedAt" IS NULL
+                       RETURNING "smsOrCallCurrentBalanceInUSDCents"::bigint AS balance"#,
+                )
+                .bind(req.project_id)
+                .bind(added_cents)
+                .fetch_one(&self.store.pool)
+                .await
+                .map_err(pg_billing_err)?;
+                new_balance_row.get("balance")
+            }
+        };
 
         if req.send_owner_confirmation_email {
             if let Some(mailer) = self.mailer.as_deref() {
@@ -1273,7 +1281,7 @@ impl PgNotificationRechargeService {
         };
         let pid_str = req.project_id.to_string();
         if marketplace.is_some() {
-            provider
+            let recharged = provider
                 .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
                     project_id: &pid_str,
                     balance_type: MarketplaceBalanceType::Ai,
@@ -1281,6 +1289,12 @@ impl PgNotificationRechargeService {
                     is_automatic: req.is_automatic,
                 })
                 .await?;
+            if let BalanceRecharged::Credited {
+                balance_in_cents, ..
+            } = recharged
+            {
+                return Ok(balance_in_cents);
+            }
         } else {
             let cid = customer_id.filter(|s| !s.is_empty()).ok_or_else(|| {
                 BillingError::BadData("Payment Provider customer not found".to_string())
