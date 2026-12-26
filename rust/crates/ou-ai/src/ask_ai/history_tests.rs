@@ -61,3 +61,39 @@ fn replay_handles_empty_prose_with_widgets_actions_or_nothing(
         .contains("[Showed the user: Restart Service]"));
     Ok(())
 }
+
+#[test]
+fn an_answer_says_what_became_of_the_test_page_sent_from_it() {
+    let answer = |status: &str, content: &str, shown: &str| {
+        replay(&StoredMessage {
+            role: "Assistant".to_string(),
+            content: Some(content.to_string()),
+            status: status.to_string(),
+            widgets: vec![json!({ "title": shown })],
+            citations: vec![json!({ "id": "C1", "toolName": "query_logs", "rowCount": 3 })],
+            test_page_note: Some("[A test page was sent.]".to_string()),
+            ..StoredMessage::default()
+        })
+        .map(|replayed| replayed.content)
+        .unwrap_or_default()
+    };
+    // Last, after what the answer said or showed and what it rests on.
+    let written = answer("Completed", "Ann is told now.", "");
+    assert!(written.starts_with("Ann is told now.\n\n"), "{written}");
+    let shown = answer("Completed", "", "Website");
+    assert!(
+        shown.starts_with("[Showed the user: Website]\n\n"),
+        "{shown}"
+    );
+    let stopped = answer("Cancelled", "Stopped by user.", "");
+    assert!(stopped.starts_with("[The user stopped"), "{stopped}");
+    for replayed in [written, shown, stopped] {
+        assert!(replayed.contains("query_logs"), "{replayed}");
+        assert!(
+            replayed.ends_with("\n\n[A test page was sent.]"),
+            "{replayed}"
+        );
+    }
+    // An answer that failed is not shown at all.
+    assert_eq!(answer("Error", "Ann is told now.", ""), "");
+}
