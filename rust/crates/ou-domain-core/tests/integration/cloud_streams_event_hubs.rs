@@ -19,6 +19,7 @@
 //!   ingests (#18679).
 
 use super::cloud_savings_pg::mail_kept;
+use super::many_cloud_resources;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -1253,6 +1254,25 @@ async fn a_read_ingests_the_connections_events_and_keeps_where_it_got_to() -> Te
         (StreamReadStatus::Read, 0)
     );
     assert_eq!(w.ingest.metrics.lock().len(), 1);
+    Ok(())
+}
+
+/// The machines that went before it do not keep an event from the machine it is about (#17561).
+#[tokio::test]
+async fn an_event_finds_its_resource_however_many_went_before_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let connection = Uuid::parse_str(CONNECTION)?;
+    many_cloud_resources::add(&w.pool, connection, SUBSCRIPTION, 10_000, true).await?;
+    assert_eq!(w.read().await.status, StreamReadStatus::Read);
+    // Its Region and its id as the reads hold them: the event says neither.
+    let (_, summary) = w.stream().await?;
+    assert_eq!(
+        summary["metricSources"][0]["region"], "westeurope",
+        "{summary}"
+    );
+    let metrics = w.ingest.metrics.lock().clone();
+    assert!(metrics[0].to_string().contains(VM), "{metrics:?}");
     Ok(())
 }
 

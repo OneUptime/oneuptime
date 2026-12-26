@@ -37,8 +37,9 @@ use uuid::Uuid;
 
 /// How many rows one write sends (`WRITE_BATCH_SIZE`).
 const WRITE_BATCH_SIZE: usize = 200;
-/// The most resources a project's account is matched against (`LIMIT_MAX`).
-const INDEX_MAX_RESOURCES: i64 = 10_000;
+/// How many of an account's archived resources changes are matched against, the last archived
+/// first (`LIMIT_MAX`); its live ones are all matched.
+const INDEX_MAX_ARCHIVED_RESOURCES: i64 = 10_000;
 /// The claims' namespace in the shared cache (`CLOUD_CHANGE_CLAIM_NAMESPACE`).
 pub const CLOUD_CHANGE_CLAIM_NAMESPACE: &str = "cloud-change-recorded";
 /// How long a claim is kept (`CLOUD_CHANGE_CLAIM_SECONDS`): longer than any read looks back.
@@ -593,7 +594,8 @@ async fn release(sink: &ChangeSink<'_>, project_id: Uuid, pending: &[Pending<'_>
     }
 }
 
-/// The resources of one account the changes are matched against (`loadIndex`).
+/// The resources of one account the changes are matched against (`loadIndex`). Archived ones too:
+/// a change that removed a resource may be read when its row is archived already.
 async fn load_index(
     pool: &PgPool,
     project_id: Uuid,
@@ -604,13 +606,18 @@ async fn load_index(
         r#"SELECT "_id", "name", "providerResourceId", "cloudResourceType" FROM "CloudResource"
            WHERE "projectId" = $1 AND "cloudProvider" = $2
              AND LOWER("cloudAccountId") = LOWER(TRIM($3)) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $4"#,
+             AND ("isArchived" = FALSE OR "_id" IN (
+                 SELECT "_id" FROM "CloudResource"
+                 WHERE "projectId" = $1 AND "cloudProvider" = $2
+                   AND LOWER("cloudAccountId") = LOWER(TRIM($3)) AND "deletedAt" IS NULL
+                   AND "isArchived" = TRUE
+                 ORDER BY "archivedAt" DESC NULLS LAST
+                 LIMIT $4))"#,
     )
     .bind(project_id)
     .bind(provider)
     .bind(account_id)
-    .bind(INDEX_MAX_RESOURCES)
+    .bind(INDEX_MAX_ARCHIVED_RESOURCES)
     .fetch_all(pool)
     .await?;
     let mut resources = Vec::with_capacity(rows.len());

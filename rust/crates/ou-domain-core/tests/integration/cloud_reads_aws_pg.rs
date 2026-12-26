@@ -16,6 +16,7 @@
 //!   unit checked in the same call and kept; one added for the instance alone is read on the
 //!   series its listing found, with no listing of its own.
 
+use super::many_cloud_resources;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -870,7 +871,8 @@ async fn a_metric_added_for_the_instance_alone_is_read_on_its_series_without_a_l
 async fn health_of(w: &World) -> Result<(Value, Option<DateTime<Utc>>, Option<String>), AnyError> {
     let row = sqlx::query(
         r#"SELECT "cloudReadings", "cloudReadingsAt", "healthSeverity" FROM "CloudResource"
-           WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "cloudResourceKind" = 'resource'"#,
+           WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "cloudResourceKind" = 'resource'
+             AND "isArchived" = FALSE"#,
     )
     .bind(w.project_id)
     .bind(w.connection_id)
@@ -882,6 +884,25 @@ async fn health_of(w: &World) -> Result<(Value, Option<DateTime<Utc>>, Option<St
         row.try_get("cloudReadingsAt")?,
         row.try_get("healthSeverity")?,
     ))
+}
+
+/// An autoscaling group makes new instances for years: the ones that are gone hide none of the
+/// ones there now (#17561).
+#[tokio::test]
+async fn an_instance_has_its_readings_however_many_went_before_it() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    many_cloud_resources::add(&w.pool, w.connection_id, ACCOUNT, 10_000, true).await?;
+    *w.fake.status_check.lock() = Some(1.0);
+    w.read(now).await?;
+    let (readings, at, severity) = health_of(&w).await?;
+    assert_eq!(
+        readings["aws/ec2/statuscheckfailed"]["value"], 1,
+        "{readings}"
+    );
+    assert_eq!((at, severity.as_deref()), (Some(now), Some("critical")));
+    Ok(())
 }
 
 #[tokio::test]

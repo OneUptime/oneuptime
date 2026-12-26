@@ -59,6 +59,7 @@ mod live_clients_pg;
 mod local_service;
 #[path = "../logged/mod.rs"]
 mod logged;
+mod many_cloud_resources;
 mod model_hooks;
 mod monitor_probe_ties_pg;
 mod monitor_status_lock;
