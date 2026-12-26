@@ -573,31 +573,45 @@ fn messaging_keys_are_the_keys_node_s_ingest_stamped() -> Result<(), Box<dyn std
 fn openstack_trace_entity_keys() {
     let mut os = OpenStackTraceEntityKeys::new("proj-1");
 
-    // Without openstack.cloud.name -> 0 keys
+    // Only the resource says which cloud a span is of, and one that says none has no key.
     let mut plain = blank_span(
         "SPAN_KIND_INTERNAL",
-        attrs(&[("openstack.project.id", "p1")]),
+        attrs(&[
+            ("openstack.cloud.name", "prod-dc1"),
+            ("openstack.project_id", "p1"),
+        ]),
     );
     assert_eq!(os.append_to_span(&mut plain), 0);
 
-    // Full OpenStack resource hierarchy
-    let mut span = blank_span(
-        "SPAN_KIND_SERVER",
-        attrs(&[
-            ("openstack.cloud.name", "prod-dc1"),
-            ("openstack.project.id", "tenant-1"),
-            ("openstack.instance.id", "vm-100"),
-            ("openstack.host.name", "compute-04"),
-            ("openstack.volume.id", "vol-55"),
-            ("openstack.network.id", "net-12"),
-            ("openstack.loadbalancer.id", "lb-9"),
-        ]),
-    );
-    let added = os.append_to_span(&mut span);
-    assert!(added >= 2);
-    assert!(span.entity_keys.contains(&key_for_openstack_resource(
-        "proj-1", "prod-dc1", "instance", "vm-100"
-    )));
+    // Each kind of part, under the attribute that the span names it by.
+    let parts = [
+        ("Instance", "openstack.instance_id"),
+        ("Volume", "openstack.volume_id"),
+        ("Snapshot", "openstack.snapshot_id"),
+        ("Backup", "openstack.backup_id"),
+        ("Network", "openstack.network_id"),
+        ("Subnet", "openstack.subnet_id"),
+        ("Router", "openstack.router_id"),
+        ("FloatingIp", "openstack.floating_ip_id"),
+        ("Image", "openstack.image_id"),
+        ("Project", "openstack.project_id"),
+    ];
+    let mut named = attrs(&[
+        ("resource.openstack.cloud.name", "prod-dc1"),
+        ("openstack.request_id", "req-1"),
+    ]);
+    for (kind, attribute) in parts {
+        named.insert(attribute.to_string(), format!("the-{kind}"));
+    }
+    let mut span = blank_span("SPAN_KIND_SERVER", named);
+    assert_eq!(os.append_to_span(&mut span), parts.len());
+    let keys: Vec<String> = parts
+        .iter()
+        .map(|(kind, _)| {
+            key_for_openstack_resource("proj-1", "prod-dc1", kind, &format!("the-{kind}"))
+        })
+        .collect();
+    assert_eq!(span.entity_keys, keys);
     // Second call adds 0 (deduped)
     assert_eq!(os.append_to_span(&mut span), 0);
 }
@@ -682,8 +696,8 @@ fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     let mut os_scrub = blank_span(
         "SPAN_KIND_INTERNAL",
         attrs(&[
-            ("openstack.cloud.name", "prod"),
-            ("openstack.instance.id", "[REDACTED]"),
+            ("resource.openstack.cloud.name", "prod"),
+            ("openstack.instance_id", "[REDACTED]"),
         ]),
     );
     assert_eq!(os.append_to_span(&mut os_scrub), 0); // scrubbed instance skipped!
@@ -728,8 +742,8 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
         let mut span = blank_span(
             "SPAN_KIND_CLIENT",
             attrs(&[
-                ("openstack.cloud.name", "east"),
-                ("openstack.instance.id", &id),
+                ("resource.openstack.cloud.name", "east"),
+                ("openstack.instance_id", &id),
             ]),
         );
         assert_eq!(os.append_to_span(&mut span), 1);
