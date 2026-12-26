@@ -3,19 +3,27 @@ import {
   ROLE_AREAS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleCatalog";
 import {
+  API_KEY_STARTER_PRESETS,
+  CUSTOM_ROLE_STARTER_PRESETS,
   getUnifiedApplicableScopes,
   getUnifiedProductAccessEntries,
   getUnifiedProductByKey,
   getUnifiedProductLevelOfPermission,
   isUnifiedNoChange,
+  NON_OPERATIONAL_PRODUCT_KEYS,
+  OPERATIONAL_PRODUCT_KEYS,
+  planBulkUnifiedProductAccessChanges,
   planUnifiedProductAccessChange,
   ProductAccessRow,
+  PROJECT_MEMBER_BY_PRODUCT_PRESET,
   STARTER_TEAM_PRESETS,
+  TEAM_PRODUCT_ACCESS_PRESETS,
   UNIFIED_PRODUCT_ACCESS_PERMISSION_VALUES,
   UNIFIED_PRODUCTS,
   UnifiedProductAccessChange,
   UnifiedProductAccessEntry,
   UnifiedProductDefinition,
+  UnifiedProductKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/UnifiedProductAccess";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Permission from "../../../Types/Permission";
@@ -199,6 +207,200 @@ describe("UnifiedProductAccess catalog and planner", () => {
       "status-page-editor",
       "read-only-observer",
       "security-analyst",
+    ]);
+  });
+
+  test("defines operational keys and Project Member (by product) preset excluding Settings and Billing", () => {
+    expect(NON_OPERATIONAL_PRODUCT_KEYS).toEqual(["settings", "billing"]);
+    expect(OPERATIONAL_PRODUCT_KEYS).toHaveLength(37);
+    expect(OPERATIONAL_PRODUCT_KEYS).not.toContain("settings");
+    expect(OPERATIONAL_PRODUCT_KEYS).not.toContain("billing");
+
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.id).toBe(
+      "project-member-by-product",
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toHaveLength(37);
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toContain(
+      Permission.MonitorMember,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toContain(
+      Permission.StatusPageMember,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toContain(
+      Permission.LlmObservabilityViewer,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toContain(
+      Permission.InventoryViewer,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).toContain(
+      Permission.FormViewer,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).not.toContain(
+      Permission.SettingsMember,
+    );
+    expect(PROJECT_MEMBER_BY_PRODUCT_PRESET.permissions).not.toContain(
+      Permission.BillingMember,
+    );
+
+    expect(
+      CUSTOM_ROLE_STARTER_PRESETS.map((p: { id: string }) => {
+        return p.id;
+      }),
+    ).toContain("project-member-by-product");
+    expect(
+      TEAM_PRODUCT_ACCESS_PRESETS.map((p: { id: string }) => {
+        return p.id;
+      }),
+    ).toContain("project-member-by-product");
+    expect(
+      API_KEY_STARTER_PRESETS.map((p: { id: string }) => {
+        return p.id;
+      }),
+    ).toContain("project-member-by-product");
+  });
+
+  test("plans bulk allow-only Project Member minus Status Pages with label scope", () => {
+    const entries: Array<UnifiedProductAccessEntry> =
+      getUnifiedProductAccessEntries([]);
+    const selected: Set<UnifiedProductKey> = new Set<UnifiedProductKey>(
+      OPERATIONAL_PRODUCT_KEYS.filter((key: UnifiedProductKey): boolean => {
+        return key !== ProductKey.StatusPages;
+      }),
+    );
+
+    const plan: ReturnType<typeof planBulkUnifiedProductAccessChanges> =
+      planBulkUnifiedProductAccessChanges({
+        entries: entries,
+        selectedProductKeys: selected,
+        targetLevel: ProductLevel.Member,
+        targetScope: PermissionScope.Labels,
+        targetLabelIds: [LABEL_PROD],
+        supportsOwnedScope: true,
+        mayGive: (): boolean => {
+          return true;
+        },
+      });
+
+    expect(plan.skippedUngrantable).toEqual([]);
+    expect(plan.actions).toHaveLength(36);
+    expect(
+      plan.actions.some((a: (typeof plan.actions)[number]): boolean => {
+        return a.productKey === ProductKey.StatusPages;
+      }),
+    ).toBe(false);
+
+    const monitorAction: (typeof plan.actions)[number] | undefined =
+      plan.actions.find((a: (typeof plan.actions)[number]): boolean => {
+        return a.productKey === ProductKey.Monitors;
+      });
+    expect(monitorAction?.change.create).toEqual({
+      permission: Permission.MonitorMember,
+      scope: PermissionScope.Labels,
+      labelIds: [LABEL_PROD],
+    });
+
+    // Viewer/Admin-only products map Member -> Viewer cleanly.
+    const llmAction: (typeof plan.actions)[number] | undefined =
+      plan.actions.find((a: (typeof plan.actions)[number]): boolean => {
+        return a.productKey === ProductKey.Llm;
+      });
+    expect(llmAction?.change.create).toEqual({
+      permission: Permission.LlmObservabilityViewer,
+      scope: PermissionScope.Labels,
+      labelIds: [LABEL_PROD],
+    });
+  });
+
+  test("bulk planner falls back unsupported scopes to All, skips ungrantable rows, and clears rows", () => {
+    const existingRows: Array<ProductAccessRow> = [
+      {
+        id: "r-mon",
+        permission: Permission.MonitorViewer,
+        isBlockPermission: false,
+        scope: PermissionScope.All,
+        labelIds: [],
+      },
+      {
+        id: "r-set",
+        permission: Permission.SettingsViewer,
+        isBlockPermission: false,
+        scope: PermissionScope.All,
+        labelIds: [],
+      },
+    ];
+    const entries: Array<UnifiedProductAccessEntry> =
+      getUnifiedProductAccessEntries(existingRows);
+
+    // Owned falls back to All on API keys and on project-wide Settings; IncidentAdmin is ungrantable.
+    const updatePlan: ReturnType<typeof planBulkUnifiedProductAccessChanges> =
+      planBulkUnifiedProductAccessChanges({
+        entries: entries,
+        selectedProductKeys: new Set<UnifiedProductKey>([
+          ProductKey.Monitors,
+          ProductKey.Incidents,
+          "settings",
+        ]),
+        targetLevel: ProductLevel.Admin,
+        targetScope: PermissionScope.Owned,
+        targetLabelIds: [],
+        supportsOwnedScope: false,
+        mayGive: (permission: Permission): boolean => {
+          return permission !== Permission.IncidentAdmin;
+        },
+      });
+
+    expect(updatePlan.skippedUngrantable).toEqual([
+      {
+        productKey: ProductKey.Incidents,
+        permission: Permission.IncidentAdmin,
+      },
+    ]);
+    expect(updatePlan.actions).toHaveLength(2);
+    expect(updatePlan.actions[0]?.change).toEqual({
+      create: {
+        permission: Permission.MonitorAdmin,
+        scope: PermissionScope.All,
+        labelIds: [],
+      },
+      update: null,
+      delete: ["r-mon"],
+    });
+    expect(updatePlan.actions[1]?.change).toEqual({
+      create: {
+        permission: Permission.SettingsAdmin,
+        scope: PermissionScope.All,
+        labelIds: [],
+      },
+      update: null,
+      delete: ["r-set"],
+    });
+
+    // Clear removes only products that hold rows.
+    const clearPlan: ReturnType<typeof planBulkUnifiedProductAccessChanges> =
+      planBulkUnifiedProductAccessChanges({
+        entries: entries,
+        selectedProductKeys: new Set<UnifiedProductKey>([
+          ProductKey.Monitors,
+          ProductKey.Alerts,
+        ]),
+        targetLevel: null,
+        targetScope: PermissionScope.All,
+        targetLabelIds: [],
+        supportsOwnedScope: true,
+        mayGive: (): boolean => {
+          return true;
+        },
+      });
+
+    expect(clearPlan.actions).toEqual([
+      {
+        productKey: ProductKey.Monitors,
+        change: {
+          create: null,
+          update: null,
+          delete: ["r-mon"],
+        },
+      },
     ]);
   });
 });

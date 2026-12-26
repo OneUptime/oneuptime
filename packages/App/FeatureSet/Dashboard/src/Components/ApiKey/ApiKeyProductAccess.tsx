@@ -1,5 +1,10 @@
 import ProductAccessMatrix from "../Permission/ProductAccessMatrix";
 import {
+  buildProductAccessLabelRefs,
+  serializeLabelIdsForUpdate,
+} from "../Permission/ProductAccessLabelSerializer";
+import {
+  API_KEY_STARTER_PRESETS,
   ProductAccessLabelRef,
   ProductAccessRow,
   UNIFIED_PRODUCT_ACCESS_PERMISSION_VALUES,
@@ -98,11 +103,13 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
+    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
+      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       const row: ApiKeyPermission = new ApiKeyPermission();
       row.apiKeyId = new ObjectID(apiKeyIdStr);
@@ -124,6 +131,8 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
       });
       const id: string =
         (response.data as ApiKeyPermission | undefined)?.id?.toString() || "";
+      const labelIds: Array<string> =
+        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: id,
@@ -133,8 +142,11 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
           data.scope === PermissionScope.Labels && data.labelIds.length > 0
             ? PermissionScope.Labels
             : PermissionScope.All,
-        labelIds:
-          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
+        labelIds: labelIds,
+        labels:
+          data.scope === PermissionScope.Labels
+            ? buildProductAccessLabelRefs(labelIds, data.labels)
+            : [],
         isFromCustomRole: false,
       };
     },
@@ -146,12 +158,14 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
+    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       id: string;
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
+      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       await ModelAPI.updateById<ApiKeyPermission>({
         modelType: ApiKeyPermission,
@@ -159,12 +173,12 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
         data: {
           labels:
             data.scope === PermissionScope.Labels
-              ? data.labelIds.map((id: string): { _id: string } => {
-                  return { _id: id };
-                })
+              ? serializeLabelIdsForUpdate(data.labelIds)
               : [],
         },
       });
+      const labelIds: Array<string> =
+        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: data.id,
@@ -174,8 +188,11 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
           data.scope === PermissionScope.Labels && data.labelIds.length > 0
             ? PermissionScope.Labels
             : PermissionScope.All,
-        labelIds:
-          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
+        labelIds: labelIds,
+        labels:
+          data.scope === PermissionScope.Labels
+            ? buildProductAccessLabelRefs(labelIds, data.labels)
+            : [],
         isFromCustomRole: false,
       };
     },
@@ -218,6 +235,7 @@ const ApiKeyProductAccess: FunctionComponent<ComponentProps> = (
       lockReason={lockReason}
       refreshToggle={props.refreshToggle}
       onLevelChange={props.onLevelChange}
+      presets={API_KEY_STARTER_PRESETS}
     />
   );
 };
