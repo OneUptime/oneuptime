@@ -12,6 +12,7 @@ import PendingApprovalsCard from "./PendingApprovalsCard";
 import AppLink from "../../AppLink/AppLink";
 import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
+  CLOSED_LOOP_TOP_AUTONOMY_LEVEL,
   ClosedLoopAutonomyLaneSummary,
   ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
@@ -95,15 +96,15 @@ export interface ComponentProps {
   ) => void;
 }
 
-function getTrustLevelTone(level: ClosedLoopAutonomyLevel): PillTone {
-  switch (level) {
-    case AutonomyTrustLevel.AutoPullRequestWithCiRepair:
-      return PillTone.Info;
-    case AutonomyTrustLevel.AutoPullRequest:
-      return PillTone.Neutral;
-    default:
-      return PillTone.Paused;
+// Paused while people hold it back: a level it did not earn yet is no pause.
+function getLaneTone(lane: ClosedLoopAutonomyLaneSummary): PillTone {
+  if (lane.heldLevel !== null) {
+    return PillTone.Paused;
   }
+
+  return lane.activeLevel === CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+    ? PillTone.Info
+    : PillTone.Neutral;
 }
 
 /*
@@ -471,6 +472,18 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                         )
                       : 0;
 
+                  const levelLabel: string =
+                    CLOSED_LOOP_LEVEL_LABELS[
+                      lane.heldLevel ?? lane.activeLevel
+                    ];
+                  const levelWords: string =
+                    lane.heldLevel !== null
+                      ? translator.translateTemplate(
+                          CLOSED_LOOP_COPY.heldBadgeTemplate,
+                          { level: translatableTerm(levelLabel) },
+                        )
+                      : translator.translateText(levelLabel) || levelLabel;
+
                   const tightenTooltip: string | undefined =
                     !data.canManageAutonomy
                       ? CLOSED_LOOP_COPY.cannotManageTooltip
@@ -481,11 +494,11 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                   const loosenTooltip: string | undefined =
                     !data.canManageAutonomy
                       ? CLOSED_LOOP_COPY.cannotManageTooltip
-                      : lane.isDemoted
-                        ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
-                        : !lane.canLoosen
-                          ? CLOSED_LOOP_COPY.cannotLoosenNotEarnedTooltip
-                          : undefined;
+                      : lane.canLoosen
+                        ? undefined
+                        : lane.isDemoted
+                          ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
+                          : CLOSED_LOOP_COPY.cannotLoosenNotEarnedTooltip;
 
                   return (
                     <div
@@ -500,8 +513,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           </h3>
                           <Pill
                             size={PillSize.Small}
-                            tone={getTrustLevelTone(lane.activeLevel)}
-                            text={CLOSED_LOOP_LEVEL_LABELS[lane.activeLevel]}
+                            tone={getLaneTone(lane)}
+                            text={levelWords}
+                            isUserContent={true}
                             dataTestId={`closed-loop-lane-level-${lane.taskType}`}
                           />
                           {lane.isDemoted ? (
@@ -510,17 +524,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                               tone={PillTone.Danger}
                               text={CLOSED_LOOP_COPY.demotedBadge}
                               dataTestId={`closed-loop-lane-demoted-pill-${lane.taskType}`}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                          {!lane.isDemoted &&
-                          lane.activeLevel < lane.earnedLevel ? (
-                            <Pill
-                              size={PillSize.Small}
-                              tone={PillTone.Paused}
-                              isDotHidden={true}
-                              text={CLOSED_LOOP_COPY.cappedBadge}
                             />
                           ) : (
                             <></>
@@ -642,8 +645,8 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           tooltip={loosenTooltip}
                           onClick={() => {
                             const nextLevel: ClosedLoopAutonomyLevel = Math.min(
-                              lane.earnedLevel,
-                              lane.activeLevel + 1,
+                              CLOSED_LOOP_TOP_AUTONOMY_LEVEL,
+                              (lane.heldLevel ?? lane.activeLevel) + 1,
                             ) as ClosedLoopAutonomyLevel;
                             props.onAdjustAutonomy(lane, nextLevel);
                           }}
