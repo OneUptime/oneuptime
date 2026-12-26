@@ -697,6 +697,7 @@ struct Judged<'a> {
     /// The monitor's status as the evaluation starts
     /// (`currentMonitorStatusId`).
     current: Option<String>,
+    status_of_steps: StatusOfSteps,
     default_status: Option<String>,
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
@@ -759,7 +760,8 @@ pub struct PgMonitorEvaluator {
     /// Remembers which incidents and alerts the replies to emails were added to, and which
     /// criteria could not be judged.
     cache: Option<Arc<dyn CacheBackend>>,
-    /// Where the series behind the monitors' statuses are kept between two checks.
+    /// Where the series behind the monitors' statuses are kept between two checks, and the status
+    /// that each step of a monitor with several led to.
     series_behind_status: Arc<dyn CacheBackend>,
 }
 
@@ -1471,6 +1473,7 @@ mod opening;
 mod reasons;
 mod result_order;
 mod silent;
+mod status_of_steps;
 mod verdict;
 mod without_ping;
 
@@ -1480,6 +1483,7 @@ pub(crate) use hashed_addresses::{HashedAddresses, LookedFor};
 use helpers::*;
 use reasons::ReasonsOfCheck;
 use result_order::{ProbeResult, ProbeResultOrder};
+use status_of_steps::StatusOfSteps;
 pub(crate) use without_ping::says_nothing;
 use without_ping::summary_of;
 
