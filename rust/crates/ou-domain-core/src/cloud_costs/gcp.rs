@@ -21,11 +21,11 @@ use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::live_clients::sign_gcp_service_account_jwt;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use ou_model_hooks::js;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const PROVIDER_TITLE: &str = "Google Cloud";
 
@@ -562,13 +562,21 @@ pub(crate) async fn run_query(
     Ok((rows, false))
 }
 
+/// A project as the search of an organization's projects lists it.
+#[derive(Debug, Clone)]
+struct FoundProject {
+    id: String,
+    name: String,
+    created_at: String,
+}
+
 /// `searchProjects`: every active project the service account may see - for a connection that
 /// reads a whole organization, whose roles were granted on it.
 async fn search_projects(
     clouds: &Clouds,
     token: &str,
     budget: &ReadBudget,
-) -> Result<Vec<(String, String)>, ReadError> {
+) -> Result<Vec<FoundProject>, ReadError> {
     let mut projects = Vec::new();
     let mut page_token = String::new();
     for _ in 0..PROJECT_MAX_PAGES {
@@ -593,7 +601,11 @@ async fn search_projects(
         for project in array_of(answer.get("projects")) {
             let id = text_of(project.get("projectId"));
             if !id.is_empty() {
-                projects.push((id, text_of(project.get("displayName"))));
+                projects.push(FoundProject {
+                    id,
+                    name: text_of(project.get("displayName")),
+                    created_at: text_of(project.get("createTime")),
+                });
             }
         }
         let next = text_of(answer.get("nextPageToken"));
@@ -635,6 +647,21 @@ pub fn organization_projects(state: &Map<String, Value>) -> Vec<(String, String)
         .collect()
 }
 
+/// The organization's projects that were created on `day` or later, by id (lower case).
+pub(super) fn projects_created_since(
+    state: &Map<String, Value>,
+    day: NaiveDate,
+) -> HashSet<String> {
+    array_of(state.get("organizationAccounts"))
+        .iter()
+        .filter(|project| {
+            DateTime::parse_from_rfc3339(&text_of(project.get("createdAt")))
+                .is_ok_and(|at| at.with_timezone(&Utc).date_naive() >= day)
+        })
+        .map(|project| text_of(project.get("id")).trim().to_lowercase())
+        .collect()
+}
+
 /// `resolveProjects`: the projects a read reads - those the connection names (or the key's
 /// own) - or, for an organization, every active project the service account may see, searched
 /// once a day and kept in the read state.
@@ -659,22 +686,25 @@ pub(crate) async fn resolve_projects(
         return Ok(known.into_iter().map(|(id, _)| id).collect());
     }
     let token = sign_in(clouds, settings, key).await?;
-    let all = search_projects(clouds, &token, budget).await?;
-    let found: Vec<(String, String)> = all
-        .iter()
-        .take(GCP_MAX_ORGANIZATION_PROJECTS)
-        .cloned()
-        .collect();
+    let mut found = search_projects(clouds, &token, budget).await?;
+    let count = found.len();
+    found.truncate(GCP_MAX_ORGANIZATION_PROJECTS);
     state.insert(
         "organizationAccounts".to_string(),
         Value::Array(
             found
                 .iter()
-                .map(|(id, name)| json!({"id": id, "name": name}))
+                .map(|project| {
+                    json!({
+                        "id": project.id,
+                        "name": project.name,
+                        "createdAt": project.created_at,
+                    })
+                })
                 .collect(),
         ),
     );
-    state.insert("organizationAccountCount".to_string(), json!(all.len()));
+    state.insert("organizationAccountCount".to_string(), json!(count));
     state.insert(
         "organizationListedAt".to_string(),
         json!(super::summary::iso(now)),
@@ -682,7 +712,7 @@ pub(crate) async fn resolve_projects(
     if found.is_empty() {
         return Ok(named_projects(settings));
     }
-    Ok(found.into_iter().map(|(id, _)| id).collect())
+    Ok(found.into_iter().map(|project| project.id).collect())
 }
 
 /// `describeGcpCostFailure`: why costs could not be read, in words the person can act on.
@@ -814,7 +844,6 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use base64::Engine;
-    use chrono::NaiveDate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1014,7 +1043,11 @@ mod tests {
                         json!({
                             "projects": [
                                 {"projectId": "my-billing-1", "displayName": "Billing Main"},
-                                {"projectId": "prod-app-2", "displayName": "Prod App"}
+                                {
+                                    "projectId": "prod-app-2",
+                                    "displayName": "Prod App",
+                                    "createTime": "2026-11-14T08:30:00.125Z"
+                                }
                             ]
                         })
                         .to_string(),
@@ -1120,6 +1153,9 @@ mod tests {
         assert_eq!(read.records.len(), 2);
         assert_eq!(read.accounts.len(), 2);
         assert!(state.contains_key("organizationAccounts"));
+        let created = projects_created_since(&state, window.start);
+        assert_eq!(created, HashSet::from(["prod-app-2".to_string()]));
+        assert!(projects_created_since(&state, window.end).is_empty());
 
         // Cached org projects reused within 1 day + missing table returns NotSetUp
         let conn_no_table = settings(

@@ -8,21 +8,29 @@
 //! - A read that is more than one read takes is made again over half as many days, the newest
 //!   first, until each day was read. What is left is kept on the connection (`costsToRead`).
 //! - A read after days on which none could be made goes back to the last one that was.
+//! - An account that shows up later - a project found in the organization or named since, or the
+//!   account the connection's role is in now - has the days before read next, for it alone.
+//! - An AWS connection that was for one account and reads its organization now, or another one,
+//!   begins anew.
 
-use super::gcp;
 use super::lane::{
     is_first_costs_read, parse_time, CLOUD_COSTS_READ_VERSION, CLOUD_COSTS_RETRY_MINUTES,
 };
 use super::records::{cost_window, CostState, CostsRead, Window};
 use super::summary::iso;
+use super::{aws, gcp};
 use crate::cloud_budgets::costs::{add_days, add_months, start_of_month};
 use crate::cloud_budgets::words::to_day;
+use crate::cloud_live_reads::account_of_role_arn;
 use crate::cloud_savings::cloud::ConnectionSettings;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 const STATE_KEY: &str = "costsToRead";
+/// The management account of the AWS Organization whose accounts' costs were read.
+const ORGANIZATION_KEY: &str = "costsOfOrganization";
 /// When costs were found first, while the months before may still follow.
 const FOUND_KEY: &str = "costsFoundAt";
 /// The days a read goes back before the one it follows: a cloud corrects its last days.
@@ -36,12 +44,19 @@ const EARLIER_MONTHS_FOLLOW: Duration = Duration::days(7);
 pub(super) struct DaysToRead {
     /// Stretches of days that do not overlap, the newest first.
     stretches: Vec<Window>,
+    /// The accounts they are read for, by id (lower case): every one when none is here.
+    only: BTreeSet<String>,
     /// The most days one read asks for, after one of more was too large.
     at_once: Option<i64>,
     /// Not before this time, as the last read of them failed.
     not_before: Option<DateTime<Utc>>,
     /// Whether the last read asked for a single day, and that was too large.
     is_day_left_out: bool,
+}
+
+/// An account's id as the read state names it.
+fn key_of(account_id: &str) -> String {
+    account_id.trim().to_lowercase()
 }
 
 fn length(window: Window) -> i64 {
@@ -71,8 +86,16 @@ impl DaysToRead {
             })
             .filter(|days| length(*days) > 0)
             .collect();
+        let only = kept
+            .get("accounts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|account| account.as_str().map(str::to_string))
+            .collect();
         Self {
             stretches,
+            only,
             at_once: kept
                 .get("atOnce")
                 .and_then(Value::as_i64)
@@ -95,6 +118,9 @@ impl DaysToRead {
             .map(|days| json!({"start": to_day(days.start), "end": to_day(days.end)}))
             .collect();
         kept.insert("days".to_string(), Value::Array(days));
+        if !self.stretches.is_empty() && !self.only.is_empty() {
+            kept.insert("accounts".to_string(), json!(self.only));
+        }
         if let Some(days) = self.at_once {
             kept.insert("atOnce".to_string(), json!(days));
         }
@@ -121,9 +147,11 @@ impl DaysToRead {
         Some(Window { start, ..newest })
     }
 
-    /// Adds the days of a read that is due; what was left before is read after them. It asks for
-    /// twice as many days at once as fitted last: what was too large need not be so again.
+    /// Adds the days of a read that is due, of every account; what was left before is read after
+    /// them. It asks for twice as many days at once as fitted last: what was too large need not
+    /// be so again.
     pub(super) fn add(&mut self, window: Window) {
+        self.only.clear();
         self.take_away(window);
         self.stretches.push(window);
         self.stretches.sort_by_key(|days| Reverse(*days));
@@ -133,6 +161,28 @@ impl DaysToRead {
             .at_once
             .map(|days| days * 2)
             .filter(|days| Some(*days) < most);
+    }
+
+    /// Adds days for accounts that showed up later, after the days that are left.
+    fn add_for(&mut self, accounts: BTreeSet<String>, window: Window) {
+        if accounts.is_empty() || length(window) <= 0 {
+            return;
+        }
+        if self.stretches.is_empty() {
+            self.only = accounts;
+        }
+        self.take_away(window);
+        self.stretches.push(window);
+        self.stretches.sort_by_key(|days| Reverse(*days));
+    }
+
+    /// Leaves in `read` the accounts that its days were left for. What the others have of them
+    /// stays: a billing export may have dropped its oldest days by now.
+    pub(super) fn keep_wanted(&self, read: &mut CostsRead) {
+        if !self.only.is_empty() {
+            read.accounts
+                .retain(|account| self.only.contains(&key_of(&account.account_id)));
+        }
     }
 
     fn take_away(&mut self, window: Window) {
@@ -193,16 +243,68 @@ pub(super) fn put_off(state: &mut Map<String, Value>, now: DateTime<Utc>) {
     }
 }
 
-/// The days a read of every account asks for: as far back as a first read until costs were read
-/// once, and for a project named since; else the last week and the days since the last read.
-pub(super) fn days_due(
+/// The management account of the AWS Organization a connection reads: its role is in it.
+fn organization_of(settings: &ConnectionSettings) -> Option<String> {
+    let is_organization = settings.provider == "aws" && aws::is_organization(settings);
+    is_organization.then(|| account_of_role_arn(&settings.config_text("roleArn")))
+}
+
+/// An AWS connection that was for one account and reads its organization now, or another one,
+/// begins anew: the management account had the costs of all of its accounts, and the others had
+/// none. It does so once it knows the accounts, as only an account that is known is given costs.
+pub(super) fn begin_anew(settings: &ConnectionSettings, state: &mut Map<String, Value>) {
+    let Some(organization) = organization_of(settings) else {
+        state.remove(ORGANIZATION_KEY);
+        return;
+    };
+    let read = state.get(ORGANIZATION_KEY).and_then(Value::as_str);
+    let is_known = read == Some(organization.as_str());
+    let is_first_read = is_first_costs_read(state) && DaysToRead::of(state).stretches.is_empty();
+    if is_known || is_first_read || aws::organization_accounts(state).is_empty() {
+        return;
+    }
+    for key in [
+        "costsReadAt",
+        "costsVersion",
+        "costAccountsReadAt",
+        "resourceCostsReadAt",
+        STATE_KEY,
+        FOUND_KEY,
+    ] {
+        state.remove(key);
+    }
+}
+
+/// The accounts that `read` read for the first time and that may have costs from before its
+/// `window`. The bill of an AWS Organization has an account from the day it joined, and a project
+/// has nothing from before it was created.
+pub(super) fn late_accounts(
     settings: &ConnectionSettings,
     state: &Map<String, Value>,
-    today: NaiveDate,
-) -> Window {
-    let first = cost_window(today, true);
+    read: &CostsRead,
+    window: Window,
+) -> BTreeSet<String> {
+    if is_first_costs_read(state) || organization_of(settings).is_some() {
+        return BTreeSet::new();
+    }
     let read_at = state.get("costAccountsReadAt").and_then(Value::as_object);
-    let last_read = read_at
+    let is_new = |account: &String| read_at.is_none_or(|read_at| !read_at.contains_key(account));
+    let created = gcp::projects_created_since(state, window.start);
+    read.accounts
+        .iter()
+        .filter(|account| account.state == CostState::Reading)
+        .map(|account| key_of(&account.account_id))
+        .filter(|account| is_new(account) && !created.contains(account))
+        .collect()
+}
+
+/// The days a read of every account asks for: as far back as a first read until costs were read
+/// once; else the last week and the days since the last read.
+pub(super) fn days_due(state: &Map<String, Value>, today: NaiveDate) -> Window {
+    let first = cost_window(today, true);
+    let last_read = state
+        .get("costAccountsReadAt")
+        .and_then(Value::as_object)
         .into_iter()
         .flat_map(Map::values)
         .filter_map(|at| parse_time(Some(at)))
@@ -212,15 +314,6 @@ pub(super) fn days_due(
     };
     // The older days of a first read made in parts are left already.
     if is_first_costs_read(state) && DaysToRead::of(state).stretches.is_empty() {
-        return first;
-    }
-    let is_new = |project: &String| {
-        read_at.is_some_and(|read_at| !read_at.contains_key(&project.trim().to_lowercase()))
-    };
-    if settings.provider == "gcp"
-        && !gcp::is_organization(settings)
-        && gcp::named_projects(settings).iter().any(is_new)
-    {
         return first;
     }
     let recent = cost_window(today, false);
@@ -254,12 +347,22 @@ fn is_first_read_over(
     false
 }
 
-/// Keeps on the read state what a read of `window` left of the days to read. Returns what the
-/// connection says of it.
+/// Keeps on the read state that a first read was made of every account of an AWS Organization.
+pub(super) fn note_organization(settings: &ConnectionSettings, state: &mut Map<String, Value>) {
+    if let Some(organization) = organization_of(settings) {
+        if !aws::organization_accounts(state).is_empty() {
+            state.insert(ORGANIZATION_KEY.to_string(), json!(organization));
+        }
+    }
+}
+
+/// Keeps on the read state what a read of `window` left of the days to read, with the days before
+/// it for the accounts that were `late`. Returns what the connection says of it.
 pub(super) fn after_read(
     state: &mut Map<String, Value>,
     mut left: DaysToRead,
     read: &CostsRead,
+    late: BTreeSet<String>,
     window: Window,
     now: DateTime<Utc>,
 ) -> Option<String> {
@@ -267,10 +370,20 @@ pub(super) fn after_read(
     let mut warning = None;
     if has(CostState::Reading) {
         left.read(window);
+        let before = Window {
+            end: window.start,
+            ..cost_window(now.date_naive(), true)
+        };
+        left.add_for(late, before);
         if let Some(older) = left.stretches.first() {
+            let day = to_day(older.end);
+            let costs = if left.only.is_empty() {
+                format!("The accounts' costs before {day}")
+            } else {
+                format!("The costs before {day} of the accounts found since the last read")
+            };
             warning = Some(format!(
-                "The accounts' costs before {} are still to be read: the next reads take them, some days at a time.",
-                to_day(older.end)
+                "{costs} are still to be read: the next reads take them, some days at a time."
             ));
         } else if is_first_costs_read(state)
             && is_first_read_over(state, left.at_once.is_some(), read, now)
@@ -298,7 +411,6 @@ pub(super) fn after_read(
 mod tests {
     use super::super::records::{AccountOutcome, CostRecord};
     use super::*;
-    use std::collections::BTreeSet;
     use uuid::Uuid;
 
     fn at(iso: &str) -> DateTime<Utc> {
@@ -461,8 +573,7 @@ mod tests {
         let today = days("2026-12-16", "2026-12-17").start;
         let first = days("2026-10-01", "2026-12-17");
         let week = days("2026-12-09", "2026-12-17");
-        let aws = settings("aws", &json!({}));
-        let due = |state_of: &Value| days_due(&aws, &state(state_of), today);
+        let due = |state_of: &Value| days_due(&state(state_of), today);
         let read_at = "2026-12-16T02:00:00.000Z";
         assert_eq!(due(&json!({})), first);
         assert_eq!(due(&json!({"costsReadAt": read_at})), first);
@@ -479,35 +590,148 @@ mod tests {
         assert_eq!(due(&kept), days("2026-11-24", "2026-12-17"));
         kept["costAccountsReadAt"] = json!({});
         assert_eq!(due(&kept), first);
+    }
 
-        // A project named since the last read.
-        let gcp = |config: Value| settings("gcp", &config);
-        let read = state(&json!({
+    #[test]
+    fn an_account_that_shows_up_later_has_the_days_before_read_for_it_alone() {
+        let now = at("2026-12-16T09:00:00Z");
+        let window = days("2026-12-09", "2026-12-17");
+        let read_at = "2026-12-15T20:00:00.000Z";
+        let reading = |accounts: &[&str]| CostsRead {
+            accounts: accounts
+                .iter()
+                .map(|account| AccountOutcome::new(account, CostState::Reading, None))
+                .collect(),
+            ..CostsRead::default()
+        };
+        let mut kept = state(&json!({
             "costsReadAt": read_at, "costsVersion": CLOUD_COSTS_READ_VERSION,
             "costAccountsReadAt": {"p-1": read_at},
+            "organizationAccounts": [
+                {"id": "p-1", "createdAt": "2020-01-01T00:00:00Z"},
+                {"id": "p-2", "createdAt": "2020-01-01T00:00:00Z"},
+                {"id": "p-3", "createdAt": "2026-12-09T08:00:00.5Z"},
+                {"id": "p-4", "createdAt": "2026-12-08T08:00:00Z"},
+            ],
         }));
-        let named = gcp(json!({"projectIds": "P-1"}));
-        assert_eq!(days_due(&named, &read, today), week);
-        let named = gcp(json!({"projectIds": "p-1, p-2"}));
-        assert_eq!(days_due(&named, &read, today), first);
-        let organization = gcp(json!({"projectIds": "p-1, p-2", "readScope": "organization"}));
-        assert_eq!(days_due(&organization, &read, today), week);
+        let gcp = settings("gcp", &json!({"readScope": "organization"}));
+        let all = reading(&["p-1", "P-2", "p-3", "p-4", "p-5"]);
+        let late = late_accounts(&gcp, &kept, &all, window);
+        let expected = ["p-2", "p-4", "p-5"].map(str::to_string);
+        assert_eq!(late, BTreeSet::from(expected));
+        let warning = after_read(&mut kept, DaysToRead::default(), &all, late, window, now);
+        let said = "The costs before 2026-12-09 of the accounts found since the last read are still to be read: the next reads take them, some days at a time.";
+        assert_eq!(warning.as_deref(), Some(said));
+        let left = json!({
+            "days": [{"start": "2026-10-01", "end": "2026-12-09"}],
+            "accounts": ["p-2", "p-4", "p-5"],
+        });
+        assert_eq!(kept[STATE_KEY], left);
+
+        // Their read leaves the others as they are, and then nothing is left.
+        let left = DaysToRead::of(&kept);
+        assert!(left.is_due(now));
+        let older = days("2026-10-01", "2026-12-09");
+        assert_eq!(left.next(), Some(older));
+        let mut read = all.clone();
+        left.keep_wanted(&mut read);
+        let ids: Vec<&str> = read
+            .accounts
+            .iter()
+            .map(|a| a.account_id.as_str())
+            .collect();
+        assert_eq!(ids, ["P-2", "p-4", "p-5"]);
+        let none = BTreeSet::new();
+        assert_eq!(after_read(&mut kept, left, &read, none, older, now), None);
+        assert!(!kept.contains_key(STATE_KEY), "{kept:?}");
+
+        // A read of every account is one of every account, also of what was left for some.
+        let mut left = DaysToRead::default();
+        left.add_for(BTreeSet::from(["p-2".to_string()]), older);
+        left.add(window);
+        let mut read = all.clone();
+        left.keep_wanted(&mut read);
+        assert_eq!(read.accounts.len(), all.accounts.len());
+
+        // Nobody is late at a first read, nor in the bill of an AWS Organization, which has an
+        // account from the day it joined.
+        let first = state(&json!({"costsReadAt": read_at, "costsVersion": 4}));
+        assert_eq!(late_accounts(&gcp, &first, &all, window), BTreeSet::new());
+        let of_role = |scope: &str| {
+            let role = "arn:aws:iam::111122223333:role/OneUptimeReader";
+            settings("aws", &json!({"roleArn": role, "readScope": scope}))
+        };
+        let is_late = |scope: &str| !late_accounts(&of_role(scope), &kept, &all, window).is_empty();
+        assert!(is_late("account"));
+        assert!(!is_late("organization"));
+    }
+
+    #[test]
+    fn a_connection_that_reads_an_aws_organization_now_begins_anew() {
+        let of = |account: &str, scope: &str| {
+            let role = format!("arn:aws:iam::{account}:role/OneUptimeReader");
+            settings("aws", &json!({"roleArn": role, "readScope": scope}))
+        };
+        let read_at = "2026-12-15T20:00:00.000Z";
+        let read = state(&json!({
+            "costsReadAt": read_at, "costsVersion": CLOUD_COSTS_READ_VERSION,
+            "costAccountsReadAt": {"111122223333": read_at}, "resourceCostsReadAt": read_at,
+            "savingsReadAt": read_at,
+        }));
+        let after = |settings: &ConnectionSettings, before: &Map<String, Value>| {
+            let mut state = before.clone();
+            begin_anew(settings, &mut state);
+            state
+        };
+        let organization = of("111122223333", "organization");
+        // Its accounts are not known yet.
+        assert_eq!(after(&organization, &read), read);
+        let accounts = json!([{"id": "111122223333"}, {"id": "444455556666"}]);
+        let mut listed = read.clone();
+        listed.insert("organizationAccounts".to_string(), accounts.clone());
+        let mut anew = after(&organization, &listed);
+        let left = json!({"savingsReadAt": read_at, "organizationAccounts": accounts});
+        assert_eq!(Value::Object(anew.clone()), left);
+
+        // Read once, it goes on as it was; another organization's costs were not read.
+        note_organization(&organization, &mut anew);
+        assert_eq!(anew[ORGANIZATION_KEY], json!("111122223333"));
+        anew.extend(listed.clone());
+        assert_eq!(after(&organization, &anew), anew);
+        let another = after(&of("777788889999", "organization"), &anew);
+        assert!(!another.contains_key("costsReadAt"), "{another:?}");
+
+        // For one account again, it is told apart from its organization's costs.
+        let alone = after(&of("111122223333", "account"), &anew);
+        assert_eq!(alone, listed);
+
+        // The next read is a first one anyway: when it is made stays.
+        for has_read_another in [false, true] {
+            let mut first = listed.clone();
+            first.insert("costsVersion".to_string(), json!(4));
+            if has_read_another {
+                first.insert(ORGANIZATION_KEY.to_string(), json!("777788889999"));
+            }
+            assert_eq!(after(&organization, &first), first);
+        }
+        // But not when some of its days were read for the one account.
+        let mut in_parts = listed.clone();
+        in_parts.remove("costsVersion");
+        let days = json!({"days": [{"start": "2026-10-01", "end": "2026-11-10"}]});
+        in_parts.insert(STATE_KEY.to_string(), days);
+        assert_eq!(Value::Object(after(&organization, &in_parts)), left);
     }
 
     /// Reads the days that are due, and keeps what is left of them.
     fn run(state: &mut Map<String, Value>, read: &CostsRead, now: &str) -> Option<String> {
         let now = at(now);
         let mut left = DaysToRead::of(state);
-        left.add(days_due(
-            &settings("aws", &json!({})),
-            state,
-            now.date_naive(),
-        ));
+        left.add(days_due(state, now.date_naive()));
         let window = left
             .next()
             .unwrap_or_else(|| cost_window(now.date_naive(), true));
         state.insert("costsReadAt".to_string(), json!(iso(now)));
-        after_read(state, left, read, window, now)
+        after_read(state, left, read, BTreeSet::new(), window, now)
     }
 
     #[test]
@@ -576,7 +800,8 @@ mod tests {
         while DaysToRead::of(&kept).is_due(now) {
             assert!(is_first_costs_read(&kept));
             let (left, window) = part(&kept);
-            said.extend(after_read(&mut kept, left, &found, window, now));
+            let none = BTreeSet::new();
+            said.extend(after_read(&mut kept, left, &found, none, window, now));
         }
         assert_eq!(
             said,

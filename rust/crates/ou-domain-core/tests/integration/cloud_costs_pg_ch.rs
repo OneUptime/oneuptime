@@ -7,6 +7,8 @@
 //!   and keeps what was read before;
 //! - the first read that finds costs brings the months before too, however many found none; one
 //!   that is more than a read takes comes in parts (#18726);
+//! - the accounts of an organization that a connection reads now, and a project it reads later,
+//!   have the months before too (#19200);
 //! - a Google Cloud project's costs come from its billing export to BigQuery, with its labels;
 //! - an Azure subscription's costs come from Cost Management - amortized at every read, actual
 //!   once a day - each cost given its resource's Region; a subscription Cost Management's limits
@@ -31,7 +33,7 @@ use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_costs::azure_pacing::forget_pacers;
 use ou_domain_core::cloud_costs::records::cost_window;
-use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::aws::{external_id_for_project, AwsKeys};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
@@ -53,6 +55,8 @@ type Measured = (String, String, Option<f64>, Option<f64>, Option<f64>);
 
 const SECRET: &str = "cloud-costs-test-secret";
 const AWS_ACCOUNT: &str = "123456789012";
+/// The other account of `AWS_ACCOUNT`'s organization.
+const AWS_MEMBER: &str = "210987654321";
 const GCP_PROJECT: &str = "office-dev-1";
 const SUBSCRIPTION: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 const SUBSCRIPTION_B: &str = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
@@ -95,7 +99,11 @@ struct AwsResourceCost {
 #[derive(Default)]
 struct FakeCloud {
     seen: Mutex<Vec<Seen>>,
+    /// The external id the connections' roles trust.
+    external_id: Mutex<String>,
     aws_costs: Mutex<Vec<AwsCost>>,
+    /// The costs of `AWS_MEMBER`, on the bill of `AWS_ACCOUNT`.
+    aws_member_costs: Mutex<Vec<AwsCost>>,
     /// Costs per resource; `None` while resource-level data is not turned on.
     aws_resource_costs: Mutex<Option<Vec<AwsResourceCost>>>,
     /// The error Cost Explorer answers with, by its code.
@@ -241,13 +249,55 @@ fn days_between(start: &str, end: &str) -> i64 {
     (day(end) - day(start)).num_days()
 }
 
+/// The account a request was signed for: a session's key names it.
+fn signed_account(headers: &HeaderMap) -> String {
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split("Credential=ASIA").nth(1))
+        .and_then(|value| value.split('/').next())
+        .unwrap_or(AWS_ACCOUNT)
+        .to_string()
+}
+
+/// AWS' sign-in: a session of a role that trusts the project, or who the caller is.
+fn security_token_service(fake: &FakeCloud, headers: &HeaderMap, body: &str) -> Response {
+    let field = |name: &str| {
+        url::form_urlencoded::parse(body.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default()
+    };
+    if field("Action") != "AssumeRole" {
+        let account = signed_account(headers);
+        return xml(format!(
+            "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::{account}:user/reader</Arn><UserId>AIDAREADER</UserId><Account>{account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"
+        ));
+    }
+    if field("ExternalId") != *fake.external_id.lock() {
+        let refusal = "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User is not authorized to perform: sts:AssumeRole</Message></Error></ErrorResponse>";
+        return (
+            StatusCode::FORBIDDEN,
+            [("content-type", "text/xml")],
+            refusal,
+        )
+            .into_response();
+    }
+    let role = field("RoleArn");
+    let account = role.split(':').nth(4).unwrap_or_default();
+    xml(format!(
+        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA{account}</AccessKeyId><SecretAccessKey>session-secret</SecretAccessKey><SessionToken>session-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>"
+    ))
+}
+
 /// Cost Explorer's answer to `GetCostAndUsage`: the groups of each day asked for, by service
-/// and Region, with the metrics the request asked for.
-fn cost_and_usage(costs: &[AwsCost], request: &Value) -> Value {
+/// and Region or by account and service, with the metrics the request asked for.
+fn cost_and_usage(costs: &[(&str, AwsCost)], request: &Value) -> Value {
     let (start, end) = asked_days(request);
-    let costs: Vec<&AwsCost> = costs
+    let is_by_account = request["GroupBy"][0]["Key"] == "LINKED_ACCOUNT";
+    let costs: Vec<&(&str, AwsCost)> = costs
         .iter()
-        .filter(|cost| (start.as_str()..end.as_str()).contains(&cost.day.as_str()))
+        .filter(|(_, cost)| (start.as_str()..end.as_str()).contains(&cost.day.as_str()))
         .collect();
     let metrics: Vec<String> = request["Metrics"]
         .as_array()
@@ -259,7 +309,7 @@ fn cost_and_usage(costs: &[AwsCost], request: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let mut days: Vec<String> = costs.iter().map(|cost| cost.day.clone()).collect();
+    let mut days: Vec<String> = costs.iter().map(|(_, cost)| cost.day.clone()).collect();
     days.sort();
     days.dedup();
     let results: Vec<Value> = days
@@ -267,8 +317,8 @@ fn cost_and_usage(costs: &[AwsCost], request: &Value) -> Value {
         .map(|day| {
             let groups: Vec<Value> = costs
                 .iter()
-                .filter(|cost| &cost.day == day)
-                .map(|cost| {
+                .filter(|(_, cost)| &cost.day == day)
+                .map(|(account, cost)| {
                     let mut figures = serde_json::Map::new();
                     for metric in &metrics {
                         let amount = match metric.as_str() {
@@ -281,7 +331,12 @@ fn cost_and_usage(costs: &[AwsCost], request: &Value) -> Value {
                             json!({"Amount": amount.to_string(), "Unit": "USD"}),
                         );
                     }
-                    json!({"Keys": [cost.service, cost.region], "Metrics": figures})
+                    let keys = if is_by_account {
+                        [*account, cost.service]
+                    } else {
+                        [cost.service, cost.region]
+                    };
+                    json!({"Keys": keys, "Metrics": figures})
                 })
                 .collect();
             json!({"TimePeriod": {"Start": day, "End": day}, "Groups": groups, "Estimated": false})
@@ -311,9 +366,16 @@ async fn handle(
     });
     // The connection's sign-in, and the VM that each cloud has.
     if path.starts_with("/aws/sts/") {
-        return xml(format!(
-            "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::{AWS_ACCOUNT}:user/reader</Arn><UserId>AIDAREADER</UserId><Account>{AWS_ACCOUNT}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"
-        ));
+        return security_token_service(&fake, &headers, &body);
+    }
+    if target == "AWSOrganizationsV20161128.ListAccounts" {
+        return json_response(
+            StatusCode::OK,
+            json!({"Accounts": [
+                {"Id": AWS_ACCOUNT, "Name": "Management", "State": "ACTIVE"},
+                {"Id": AWS_MEMBER, "Name": "Production", "State": "ACTIVE"},
+            ]}),
+        );
     }
     if target == "GraniteServiceVersion20100801.ListMetrics" {
         let is_of_vms = path == "/aws/monitoring/us-east-1/" && body.contains("AWS/EC2");
@@ -370,7 +432,14 @@ async fn handle(
         }
         let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         let (start, end) = asked_days(&request);
-        let mut answer = cost_and_usage(&fake.aws_costs.lock(), &request);
+        let own = fake.aws_costs.lock().clone();
+        let of_member = fake.aws_member_costs.lock().clone();
+        let costs: Vec<(&str, AwsCost)> = own
+            .into_iter()
+            .map(|cost| (AWS_ACCOUNT, cost))
+            .chain(of_member.into_iter().map(|cost| (AWS_MEMBER, cost)))
+            .collect();
+        let mut answer = cost_and_usage(&costs, &request);
         let most = *fake.cost_days_at_once.lock();
         if most.is_some_and(|most| days_between(&start, &end) > most) {
             answer["NextPageToken"] = json!(Uuid::new_v4().to_string());
@@ -504,10 +573,20 @@ async fn handle(
     }
     // BigQuery's billing export.
     if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST {
+        let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let asked = |parameter: usize| {
+            request["queryParameters"][parameter]["parameterValue"]["value"].as_str()
+        };
+        // Of the days a query asks for.
+        let is_asked = |cells: &[String]| match (asked(0), asked(1), cells.first()) {
+            (Some(start), Some(end), Some(day)) => (start..end).contains(&day.as_str()),
+            _ => true,
+        };
         let rows: Vec<Value> = fake
             .gcp_rows
             .lock()
             .iter()
+            .filter(|cells| is_asked(cells))
             .map(|cells| json!({"f": cells.iter().map(|cell| json!({"v": cell})).collect::<Vec<_>>()}))
             .collect();
         return json_response(
@@ -634,6 +713,7 @@ struct World {
 async fn world(pool: PgPool, clickhouse: ClickHouseClient) -> Result<World, AnyError> {
     let (fake, base) = start_fake_cloud().await?;
     let project_id = Uuid::new_v4();
+    *fake.external_id.lock() = external_id_for_project(&project_id.to_string());
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Costs', $2)"#,
     )
@@ -776,6 +856,22 @@ impl World {
             .bind(config)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Keeps the accounts of its organization on the connection's read state, as the read of its
+    /// resources does before the costs are read. These tests read no resources.
+    async fn keep_organization(&self, connection_id: Uuid, ids: &[&str]) -> Result<(), AnyError> {
+        let accounts: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "pullState" = "pullState" || jsonb_build_object('organizationAccounts', $2::jsonb)
+               WHERE "_id" = $1"#,
+        )
+        .bind(connection_id)
+        .bind(Value::Array(accounts))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1488,8 +1584,66 @@ async fn google_clouds_billing_export_is_read_with_its_labels() -> TestResult {
     Ok(())
 }
 
+/// The costs of an organization's management account hold those of all of its accounts while the
+/// connection reads it alone. Once it reads the organization, each account has its own, over the
+/// days of a first read.
+#[tokio::test]
+async fn a_connection_that_reads_its_organization_now_gives_each_account_its_costs() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let start = first_read_start(now.date_naive());
+    let cost = |amount: f64| AwsCost {
+        day: day_of(start),
+        service: "Amazon Elastic Compute Cloud - Compute",
+        region: "us-east-1",
+        billed: amount,
+        amortized: amount,
+        net: amount,
+    };
+    *w.fake.aws_costs.lock() = vec![cost(10.0)];
+    *w.fake.aws_member_costs.lock() = vec![cost(20.0)];
+    let reads = |scope: &str| {
+        json!({
+            "authMethod": "aws-role",
+            "roleArn": format!("arn:aws:iam::{AWS_ACCOUNT}:role/OneUptimeReader"),
+            "readScope": scope,
+        })
+    };
+    let asked_from = |fake: &FakeCloud| {
+        let requests = fake.cost_requests();
+        requests.last().map(|request| asked_days(request).0)
+    };
+    let billed = |amount: f64| vec![(String::new(), amount)];
+    let connection = w.connection("aws", reads("account"), json!({})).await?;
+    let read = w.read(connection, now).await?;
+    assert_eq!(read.state["costsVersion"], json!(5), "{}", read.state);
+    let (management, _) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(w.billed_to(management).await?, billed(30.0));
+
+    w.configure(connection, reads("organization")).await?;
+    w.keep_organization(connection, &[AWS_ACCOUNT, AWS_MEMBER])
+        .await?;
+    w.fake.seen.lock().clear();
+    let read = w.read(connection, now).await?;
+    assert_eq!(asked_from(&w.fake), Some(day_of(start)), "{}", read.summary);
+    assert_eq!(read.state["costsOfOrganization"], json!(AWS_ACCOUNT));
+    assert_eq!(w.billed_to(management).await?, billed(10.0));
+    let (member, summary) = w.account("aws", AWS_MEMBER).await?;
+    assert_eq!(summary["state"], "reading", "{summary}");
+    assert_eq!(w.billed_to(member).await?, billed(20.0));
+
+    // Each account was read: the last days are enough again.
+    w.read(connection, now + Duration::hours(13)).await?;
+    assert_ne!(asked_from(&w.fake), Some(day_of(start)));
+    assert_eq!(w.billed_to(member).await?, billed(20.0));
+    Ok(())
+}
+
 /// A project connected before its billing export was named has the costs of the month before
-/// last with the first read that finds the export; and so has one the connection names later.
+/// last with the first read that finds the export; and so has one the connection names later,
+/// whose read leaves the others as they are.
 #[tokio::test]
 async fn a_billing_export_named_later_brings_the_months_before() -> TestResult {
     const LATER_PROJECT: &str = "office-prod-2";
@@ -1551,10 +1705,13 @@ async fn a_billing_export_named_later_brings_the_months_before() -> TestResult {
     assert_eq!(kept.len(), 2, "{kept:?}");
     assert_eq!(kept[0]["day"], json!(day_of(start)));
 
-    // Another project of the same export.
+    // Another project of the same export, which has dropped its oldest days by now.
     let later = now + Duration::hours(13);
     let start = first_read_start(later.date_naive());
-    w.fake.gcp_rows.lock().push(row(start, LATER_PROJECT));
+    *w.fake.gcp_rows.lock() = vec![
+        row(now.date_naive(), GCP_PROJECT),
+        row(start, LATER_PROJECT),
+    ];
     w.configure(
         gcp,
         json!({
@@ -1563,12 +1720,25 @@ async fn a_billing_export_named_later_brings_the_months_before() -> TestResult {
         }),
     )
     .await?;
-    w.read(gcp, later).await?;
+    let read = w.read(gcp, later).await?;
+    assert_ne!(asked_from(&w.fake), Some(json!(day_of(start))));
+    let left = &read.state["costsToRead"];
+    assert_eq!(left["accounts"], json!([LATER_PROJECT]), "{left}");
+
+    // The next read takes the days before, for it alone.
+    let read = w.read(gcp, later + Duration::minutes(5)).await?;
     assert_eq!(asked_from(&w.fake), Some(json!(day_of(start))));
-    let (account_id, _) = w.account("gcp", LATER_PROJECT).await?;
-    let kept = w.kept(account_id).await?;
+    assert!(read.state.get("costsToRead").is_none(), "{}", read.state);
+    let (later_id, _) = w.account("gcp", LATER_PROJECT).await?;
+    let kept = w.kept(later_id).await?;
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0]["day"], json!(day_of(start)));
+    let kept = w.kept(account_id).await?;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(
+        kept.iter().all(|row| close(&row["billed"], 20.0)),
+        "{kept:?}"
+    );
 
     // Each project was read: the last days are enough again.
     w.read(gcp, later + Duration::hours(13)).await?;

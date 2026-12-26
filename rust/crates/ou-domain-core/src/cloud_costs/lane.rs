@@ -26,7 +26,7 @@ use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Every account's costs are read this long after the last whole read (`CLOUD_COSTS_INTERVAL_MS`).
@@ -735,6 +735,7 @@ pub async fn run_costs(
     now: DateTime<Utc>,
 ) -> Result<LaneOutcome, CloudError> {
     let provider = lane.settings.provider.clone();
+    days_to_read::begin_anew(lane.settings, state);
     if !matches!(provider.as_str(), "aws" | "azure" | "gcp") || !is_costs_due(state, now) {
         return Ok(LaneOutcome::default());
     }
@@ -747,6 +748,7 @@ pub async fn run_costs(
     };
     let project_id = lane.settings.project_id;
     let is_whole_read = is_whole_costs_read_due(state, now);
+    let is_first_read = is_whole_read && is_first_costs_read(state);
     let today = now.date_naive();
     let (asked_window, left) = if provider == "azure" {
         if is_whole_read {
@@ -756,7 +758,7 @@ pub async fn run_costs(
     } else {
         let mut left = DaysToRead::of(state);
         if is_whole_read {
-            left.add(days_to_read::days_due(lane.settings, state, today));
+            left.add(days_to_read::days_due(state, today));
         }
         let Some(next) = left.next() else {
             return Ok(LaneOutcome::default());
@@ -786,13 +788,19 @@ pub async fn run_costs(
         pending: pending.as_deref(),
         linked: &linked,
     };
-    let read = match read_with_connector(lane, state, asked, now).await {
+    let mut read = match read_with_connector(lane, state, asked, now).await {
         Ok(read) => read,
         Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
             return Err(error)
         }
         Err(error) => return Ok(could_not_read(state, error.to_string())),
     };
+
+    let mut late = BTreeSet::new();
+    if let Some(left) = &left {
+        left.keep_wanted(&mut read);
+        late = days_to_read::late_accounts(lane.settings, state, &read, asked_window);
+    }
 
     // An organization's accounts the read listed have their rows before their costs are kept.
     let reached = reached_accounts(lane.settings, state, lane.accounts);
@@ -831,8 +839,11 @@ pub async fn run_costs(
     if is_whole_read {
         state.insert("costsReadAt".to_string(), json!(iso(now)));
     }
+    if is_first_read {
+        days_to_read::note_organization(lane.settings, state);
+    }
     if let Some(left) = left {
-        let said = days_to_read::after_read(state, left, &read, asked_window, now);
+        let said = days_to_read::after_read(state, left, &read, late, asked_window, now);
         outcome.warnings.extend(said);
     } else if is_whole_read {
         state.insert("costsVersion".to_string(), json!(CLOUD_COSTS_READ_VERSION));

@@ -1,5 +1,6 @@
 use super::cloud_settings::{changed_connection, new_connection};
 use super::*;
+use crate::cloud_live_reads::account_of_role_arn;
 use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::connected_already::assert_tenant_not_connected;
 use crate::device_management::device::Provider;
@@ -392,6 +393,25 @@ const FOUND_WITH_THE_SETTINGS: [&str; 6] = [
     "accounts",
 ];
 
+/// The accounts a connection's reads found in its organization, listed once a day.
+const FOUND_IN_THE_ORGANIZATION: [&str; 3] = [
+    "organizationAccounts",
+    "organizationListedAt",
+    "organizationAccountCount",
+];
+
+/// Whether a connection may read another organization with its new settings. The role of an AWS
+/// connection is in the organization's management account; a Google Cloud key does not say which
+/// organization it is for.
+fn may_read_another_organization(
+    provider: &str,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> bool {
+    let account = |config| account_of_role_arn(row_str(config, "roleArn"));
+    provider == "gcp" || account(before) != account(after)
+}
+
 #[async_trait]
 impl ModelHooks for CloudConnectionHooks {
     async fn on_before_create(
@@ -511,13 +531,19 @@ impl ModelHooks for CloudConnectionHooks {
                 )
                 .await?;
             }
+            let is_another =
+                may_read_another_organization(norm_stored, &stored_cfg, &changed.config);
             update_by.data.extend([
                 ("config".to_string(), Value::Object(changed.config)),
                 ("secrets".to_string(), row_to_json_string(&changed.secrets)),
             ]);
             let found = current.get("pullState").and_then(Value::as_object);
             let mut found = found.cloned().unwrap_or_default();
-            found.retain(|key, _| !FOUND_WITH_THE_SETTINGS.contains(&key.as_str()));
+            found.retain(|key, _| {
+                let key = key.as_str();
+                !(FOUND_WITH_THE_SETTINGS.contains(&key)
+                    || is_another && FOUND_IN_THE_ORGANIZATION.contains(&key))
+            });
             update_by
                 .server_set_columns
                 .insert("pullState".to_string(), Value::Object(found));
