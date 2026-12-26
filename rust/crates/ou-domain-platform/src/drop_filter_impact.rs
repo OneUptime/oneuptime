@@ -22,6 +22,9 @@
 //!   about how many each then needs of what the sample keeps.
 //!
 //! It reads; it changes nothing, and it never refuses a filter for what it would take.
+//!
+//! A program that writes a filter without asking is told in short by the answer to its write
+//! ([`DropFilterWarnings`]).
 
 use crate::caller_guard::{holds_any_of, CallerGuard, Check};
 use crate::dashboards_integrations::dashboard_pg_service;
@@ -61,6 +64,9 @@ use sqlx::PgPool;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+mod warning;
+pub use warning::DropFilterWarnings;
 
 /// How far back the records a filter matches are counted (`DROP_FILTER_IMPACT_LOOKBACK_IN_HOURS`).
 pub const LOOKBACK_IN_HOURS: i64 = 24;

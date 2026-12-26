@@ -48,6 +48,9 @@ use uuid::Uuid;
 mod before_send;
 pub use before_send::BeforeSend;
 
+mod write_warnings;
+pub use write_warnings::{WriteWarnings, Written};
+
 mod handlers;
 mod left_undone;
 #[cfg(test)]
@@ -143,6 +146,7 @@ pub struct BaseApiState {
     markdown_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     create_gate: Option<Arc<dyn CreateGate>>,
     before_send: Option<Arc<dyn BeforeSend>>,
+    write_warnings: Option<Arc<dyn WriteWarnings>>,
     request_origins: RequestOriginReader,
 }
 
@@ -157,6 +161,7 @@ impl BaseApiState {
             markdown_resolver: None,
             create_gate: None,
             before_send: None,
+            write_warnings: None,
             request_origins: RequestOriginReader::default(),
         }
     }
@@ -177,6 +182,12 @@ impl BaseApiState {
     /// Puts over the records that are read what `before_send` knows to be newer.
     pub fn with_before_send(mut self, before_send: Arc<dyn BeforeSend>) -> Self {
         self.before_send = Some(before_send);
+        self
+    }
+
+    /// Tells a program what `warnings` knows of the creates and updates it makes.
+    pub fn with_write_warnings(mut self, warnings: Arc<dyn WriteWarnings>) -> Self {
+        self.write_warnings = Some(warnings);
         self
     }
 

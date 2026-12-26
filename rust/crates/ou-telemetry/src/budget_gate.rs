@@ -536,7 +536,8 @@ fn format_amount(value: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn format_with_commas(n: u64) -> String {
+/// A whole number as English writes it: `1,234,567`.
+pub fn format_with_commas(n: u64) -> String {
     let s = n.to_string();
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 3);

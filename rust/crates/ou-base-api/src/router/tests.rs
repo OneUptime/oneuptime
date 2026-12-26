@@ -948,6 +948,7 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
         service: Arc::new(PgService::new(exec.clone(), PgServiceConfig::default())),
         auth_resolver: auth.clone(),
         markdown_resolver: None,
+        write_warnings: None,
         create_gate: None,
         before_send: None,
         request_origins: RequestOriginReader::default(),

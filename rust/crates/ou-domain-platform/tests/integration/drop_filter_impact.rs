@@ -3,7 +3,8 @@
 //! ClickHouse database of the test's own: the last day's records the query matches, read as
 //! ingest reads it, what Security Events reads of them, its rules that fire at a count, and who
 //! may ask. What an API client is told beforehand (`POST /telemetry/logs/drop-filter-estimate`)
-//! counts the same logs.
+//! counts the same logs. A program that writes a filter is told in short by the answer
+//! (`X-OneUptime-Write-Warning`, #18680).
 use crate::common;
 use crate::common::{
     api_key_headers, member_headers, outsider_headers, send_json, user_headers, HttpResponse,
@@ -14,9 +15,11 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_base_api::{BaseApiRouter, BaseApiState, InMemoryAuthResolver};
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::drop_filter_impact::DropFilterWarnings;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
@@ -34,10 +37,21 @@ const LOGS_ESTIMATE: &str = "/telemetry/logs/drop-filter-estimate";
 
 /// The platform's router over `pool`, counting in `clickhouse`.
 fn platform_over(pool: &PgPool, clickhouse: &TestClickHouseDatabase) -> (Router, Arc<TwinStore>) {
+    let (state, store) = state_over(pool, clickhouse_of(clickhouse));
+    (common::router(state), store)
+}
+
+/// How a server reaches `clickhouse`.
+fn clickhouse_of(clickhouse: &TestClickHouseDatabase) -> ClickHouseConfig {
     let mut ch = ClickHouseConfig::new(clickhouse.server().base_url.clone());
     ch.database = clickhouse.database().to_string();
     ch.username = clickhouse.server().username.clone();
     ch.password = clickhouse.server().password.clone();
+    ch
+}
+
+/// The platform's state over `pool`, counting in `ch`, and the store that seeds it.
+fn state_over(pool: &PgPool, ch: ClickHouseConfig) -> (Arc<PlatformDomainState>, Arc<TwinStore>) {
     let config = PlatformConfig::default().with_clickhouse(ch);
     let store = TwinStore::over(pool.clone(), &config);
     let service = PgService::new(
@@ -52,7 +66,7 @@ fn platform_over(pool: &PgPool, clickhouse: &TestClickHouseDatabase) -> (Router,
         Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::new(service));
-    (common::router(Arc::new(state)), store)
+    (Arc::new(state), store)
 }
 
 async fn post(
@@ -996,6 +1010,175 @@ async fn the_dashboards_whose_widgets_read_what_a_filter_takes_are_named_with_th
     assert_eq!(
         answer["readers"]["Dashboard"],
         json!({ "readers": [], "hiddenCount": 1, "isChecked": true })
+    );
+    Ok(())
+}
+
+/// The routes a filter is written with by `callers`, telling a program what `platform` knows it
+/// takes.
+fn write_routes(
+    pool: &PgPool,
+    platform: Arc<PlatformDomainState>,
+    callers: Arc<InMemoryAuthResolver>,
+) -> Router {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let state = BaseApiState::new(Arc::new(service), callers)
+        .with_write_warnings(Arc::new(DropFilterWarnings::new(platform)));
+    BaseApiRouter::build_on(state, "/api")
+}
+
+/// Writes `data`, which is saved: the record's ID, when it is a new one, and what the answer warns
+/// of.
+async fn write(
+    routes: &Router,
+    method: Method,
+    path: &str,
+    caller: &[(&str, &str)],
+    data: Value,
+) -> TestResult<(String, Option<String>)> {
+    let body = json!({ "data": data });
+    let answer = send_json(routes, method, path, caller, &body).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{data}: {}", answer.text()?);
+    let id = answer.json()?["_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let warning = answer.header("x-oneuptime-write-warning");
+    Ok((id, warning.map(str::to_owned)))
+}
+
+#[tokio::test]
+async fn a_program_that_writes_a_drop_filter_is_told_what_it_takes() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (platform, store) = state_over(&pool, clickhouse_of(&ch_db));
+    let routes = write_routes(&pool, Arc::clone(&platform), common::resolver());
+    let project = Uuid::new_v4().to_string();
+    let person = Uuid::new_v4().to_string();
+    let service = Uuid::new_v4().to_string();
+    let hour_ago = Utc::now() - Duration::hours(1);
+    let line = |severity: &str, body: &str| {
+        log_row(&project, &service, severity, body, json!({}), hour_ago)
+    };
+    let sign_in = "Failed password for root from 203.0.113.9 port 22 ssh2";
+    let lines = [
+        line("Debug", "cache miss"),
+        line("Debug", sign_in),
+        line("Information", "GET /health 200"),
+    ];
+    store_rows(&ch, "LogItemV3Local", &lines).await?;
+    let search = "shoes' union select email from customers";
+    let attack = search_row(&project, &service, search, hour_ago);
+    store_rows(&ch, "SpanItemV3Local", &[attack]).await?;
+    let status = Uuid::new_v4().to_string();
+    for (table, row) in [
+        (
+            "User",
+            json!({ "_id": person, "name": "Olive", "email": "olive@example.com" }),
+        ),
+        (
+            "SecurityLogSource",
+            json!({ "projectId": project, "isEnabled": true }),
+        ),
+        (
+            "SecurityTelemetrySource",
+            json!({ "projectId": project, "kind": "traces", "isEnabled": true }),
+        ),
+        (
+            "MonitorStatus",
+            json!({
+                "_id": status, "projectId": project, "name": "Operational", "color": "#2ecc71",
+                "priority": 1, "isOperationalState": true, "isOfflineState": false,
+            }),
+        ),
+    ] {
+        store.seed_row(table, row).await?;
+    }
+    for name in ["Cache misses", "Sign-ins"] {
+        let reads = json!({ "severityTexts": ["Debug"] });
+        seed_log_monitor(&store, &project, &status, name, reads).await?;
+    }
+
+    let key = api_key_headers(&project);
+    let debug_lines = json!({
+        "name": "Debug lines", "filterQuery": "severityText = 'Debug'", "action": "drop",
+    });
+    let taken = |by: &str| {
+        Some(format!("Security Events read 1 of the 2 logs this filter matched in the last day, and 2 monitors read logs this filter {by}. Ask POST /api/telemetry/logs/drop-filter-impact with the filter for which."))
+    };
+
+    // A new filter, by either kind of key. A person was asked by the form.
+    let filters = "/api/log-drop-filter";
+    let (id, warning) = write(&routes, Method::POST, filters, &key, debug_lines.clone()).await?;
+    assert_eq!(warning, taken("drops"));
+    let callers = InMemoryAuthResolver::new("drop-filter-writes");
+    let master = Uuid::new_v4();
+    callers.set_master_api_key(master, Some(person.clone()));
+    let by_master = write_routes(&pool, platform, Arc::new(callers));
+    let master = master.to_string();
+    let mut of_the_project = debug_lines.clone();
+    of_the_project["projectId"] = json!(project);
+    let caller = [("apikey", master.as_str())];
+    let (_, warning) = write(&by_master, Method::POST, filters, &caller, of_the_project).await?;
+    assert_eq!(warning, taken("drops"));
+    let owner = user_headers(&person, &project);
+    let (_, warning) = write(&routes, Method::POST, filters, &owner, debug_lines.clone()).await?;
+    assert_eq!(warning, None);
+
+    // A change is read over the filter it changes. Only one that changes what the filter takes
+    // is told, and none of a filter that is off.
+    let filter = format!("{filters}/{id}");
+    for (change, warning) in [
+        (json!({ "action": "sample", "samplePercentage": 10 }), taken("keeps only 10% of")),
+        (json!({ "name": "Debug lines, a tenth" }), None),
+        (json!({ "isEnabled": false }), None),
+        (json!({ "action": "drop", "samplePercentage": null }), None),
+        (json!({ "isEnabled": true }), taken("drops")),
+        (json!({ "filterQuery": "severityText = 'Trace'" }), None),
+        (
+            json!({ "filterQuery": "body LIKE 'Failed password'" }),
+            Some("Security Events read 1 of the 1 log this filter matched in the last day, and 2 monitors read logs this filter drops. Ask POST /api/telemetry/logs/drop-filter-impact with the filter for which.".to_owned()),
+        ),
+    ] {
+        let (_, told) = write(&routes, Method::PUT, &filter, &key, change.clone()).await?;
+        assert_eq!(told, warning, "{change}");
+    }
+
+    // One that is refused says why, and nothing else.
+    let unnamed = json!({ "data": { "filterQuery": "severityText = 'Debug'" } });
+    let answer = send_json(&routes, Method::POST, filters, &key, &unnamed).await?;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.header("x-oneuptime-write-warning"), None);
+
+    // A trace filter's spans.
+    let searches =
+        json!({ "name": "Searches", "filterQuery": "name = 'GET /search'", "action": "drop" });
+    let (_, warning) = write(
+        &routes,
+        Method::POST,
+        "/api/trace-drop-filter",
+        &key,
+        searches,
+    )
+    .await?;
+    assert_eq!(
+        warning.as_deref(),
+        Some("Security Events read 1 of the 1 span this filter matched in the last day. Ask POST /api/telemetry/traces/drop-filter-impact with the filter for which.")
+    );
+
+    // With the logs out of reach the filter is saved all the same, and what is known is told.
+    let (platform, _) = state_over(
+        &pool,
+        ClickHouseConfig::new("http://127.0.0.1:1".to_owned()),
+    );
+    let routes = write_routes(&pool, platform, common::resolver());
+    let (_, warning) = write(&routes, Method::POST, filters, &key, debug_lines).await?;
+    assert_eq!(
+        warning.as_deref(),
+        Some("2 monitors read logs this filter drops. Ask POST /api/telemetry/logs/drop-filter-impact with the filter for which.")
     );
     Ok(())
 }

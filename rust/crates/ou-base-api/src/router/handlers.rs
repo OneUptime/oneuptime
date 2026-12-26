@@ -494,6 +494,7 @@ pub(super) async fn handle_create(
     data.remove("_id");
     data.remove("id");
 
+    let told_of_it = state.tells_of_writes(&props).then(|| props.clone());
     let mut create_by = CreateBy::new(data, props);
     create_by.fields_left_out = initial_left_out;
     // What the request sends beside the record, never what a hook keeps between its stages.
@@ -516,6 +517,10 @@ pub(super) async fn handle_create(
             }
             if table.columns().iter().any(|c| c.shown_once) {
                 extra_headers.push((header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
+            }
+            if let Some(props) = &told_of_it {
+                let created = Written::Created(&res.record);
+                extra_headers.extend(state.write_warning(table, created, props).await);
             }
             let wire_record = encode_row_for_wire(table, answer_of_create(table, res.record));
             json_response(
@@ -894,7 +899,16 @@ pub(super) async fn handle_update_item(
                 .await;
             error_response(&err, req_id.as_deref())
         }
-        Ok(_) => json_response(StatusCode::OK, json!({}), Vec::new()),
+        Ok(_) => {
+            let none = Map::new();
+            let fields = data_ref.unwrap_or(&none);
+            let warning = state.write_warning(table, Written::Updated { id, fields }, &props);
+            json_response(
+                StatusCode::OK,
+                json!({}),
+                warning.await.into_iter().collect(),
+            )
+        }
         Err(e) => error_response(&e, req_id.as_deref()),
     }
 }
