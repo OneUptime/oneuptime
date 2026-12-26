@@ -245,6 +245,38 @@ fn pg_rows(rows: &[Vec<Option<Vec<u8>>>]) -> Vec<u8> {
 
 const PG_READY: &[u8] = b"Z\0\0\0\x05I";
 
+/// The transaction of a connection. After a statement that failed, PostgreSQL refuses all others
+/// until the rollback.
+#[derive(Default)]
+struct PgTransaction {
+    is_open: bool,
+    has_failed: bool,
+}
+
+impl PgTransaction {
+    /// What the server answers `statement` with, of which `script` gives the rest.
+    fn answer(&mut self, statement: &str, script: &Script) -> Answer {
+        let is_rollback = statement == "ROLLBACK";
+        if self.has_failed && !is_rollback {
+            return Answer::Error(
+                "25P02".to_string(),
+                "current transaction is aborted, commands ignored until end of transaction block"
+                    .to_string(),
+            );
+        }
+        let answer = script(statement);
+        let has_failed = matches!(answer, Answer::Error(..));
+        if is_rollback {
+            *self = Self::default();
+        } else if statement.starts_with("BEGIN") || statement.starts_with("START TRANSACTION") {
+            self.is_open = !has_failed;
+        } else {
+            self.has_failed = self.is_open && has_failed;
+        }
+        answer
+    }
+}
+
 async fn serve_postgres(
     mut socket: TcpStream,
     script: Script,
@@ -298,6 +330,7 @@ async fn serve_postgres(
     // exchange is skipped (after an error, up to Sync) or never answered.
     let mut current = Answer::Done;
     let mut failed = false;
+    let mut transaction = PgTransaction::default();
     loop {
         let tag = socket.read_u8().await?;
         let length = socket.read_u32().await? as usize;
@@ -314,7 +347,7 @@ async fn serve_postgres(
                 let statement = text_at(0);
                 log.lock().push(statement.clone());
                 // Rows are read through the extended protocol only.
-                let mut reply = match script(&statement) {
+                let mut reply = match transaction.answer(&statement, &script) {
                     Answer::Rows(..) | Answer::Unreadable(_) | Answer::Done => {
                         pg_message(b'C', b"OK\0")
                     }
@@ -328,7 +361,7 @@ async fn serve_postgres(
                 let name_end = body.iter().position(|b| *b == 0).unwrap_or(0);
                 let statement = text_at(name_end + 1);
                 log.lock().push(statement.clone());
-                current = script(&statement);
+                current = transaction.answer(&statement, &script);
                 match &current {
                     Answer::Error(code, message) => {
                         failed = true;

@@ -258,7 +258,7 @@ struct ServerFacts {
     engine_edition: Option<f64>,
 }
 
-/// Runs `sql` in `session`, opened when there is none, and reads its rows. A session whose
+/// Runs `sql` in `session`, opened when none can run it, and reads its rows. A session whose
 /// driver failed on an answer is gone: what it read next would answer another query. A server
 /// that `refused` to open one is not asked again.
 async fn run_query(
@@ -272,7 +272,11 @@ async fn run_query(
         if let Some(error) = refused {
             return Err(error.clone());
         }
-        let mut open = match session.take() {
+        let usable = match session.take() {
+            Some(open) => open.ready().await,
+            None => None,
+        };
+        let mut open = match usable {
             Some(open) => open,
             None => HealthSession::open(connection, engine)
                 .await
@@ -383,9 +387,19 @@ async fn collect(
     Ok(collection)
 }
 
+const READ_ONLY_TRANSACTION: &str = "START TRANSACTION READ ONLY";
+
+/// How long a connection has to start another transaction. One that is still at a statement whose
+/// time is over would keep the other groups waiting.
+const RESTART_TIME: Duration = Duration::from_secs(2);
+
 /// One connection, open for the whole check (`DatabaseHealthSession`).
 enum HealthSession {
-    Postgres(PgSession),
+    Postgres {
+        session: PgSession,
+        /// Whether a statement failed: PostgreSQL takes no other in the same transaction.
+        has_failed: bool,
+    },
     /// MySQL's, and how long it waits for a statement: its timeout and two seconds more, as
     /// node-postgres waits for PostgreSQL's. mysql2 waited as long as the server took, so a
     /// server that never answered held the check until the probe's deadline.
@@ -401,8 +415,11 @@ impl HealthSession {
         match engine {
             SqlDatabaseType::PostgreSql => {
                 let mut session = postgres::connect(config, APPLICATION_NAME, false).await?;
-                match session.execute("START TRANSACTION READ ONLY").await {
-                    Ok(()) => Ok(Self::Postgres(session)),
+                match session.execute(READ_ONLY_TRANSACTION).await {
+                    Ok(()) => Ok(Self::Postgres {
+                        session,
+                        has_failed: false,
+                    }),
                     Err(error) => {
                         session.close().await;
                         Err(error)
@@ -443,10 +460,47 @@ impl HealthSession {
         }
     }
 
+    /// The session, able to run a statement: when the last one failed, in another read-only
+    /// transaction. Nothing when the connection does not take one.
+    async fn ready(self) -> Option<Self> {
+        let Self::Postgres {
+            mut session,
+            has_failed: true,
+        } = self
+        else {
+            return Some(self);
+        };
+        let restart = async {
+            session.execute("ROLLBACK").await?;
+            session.execute(READ_ONLY_TRANSACTION).await
+        };
+        let restarted = tokio::time::timeout(RESTART_TIME, restart).await;
+        let why = match restarted {
+            Ok(Ok(())) => {
+                return Some(Self::Postgres {
+                    session,
+                    has_failed: false,
+                });
+            }
+            Ok(Err(error)) => error.message,
+            Err(_) => "no answer in time".to_string(),
+        };
+        tracing::debug!("Database monitor has to connect again after a failed query: {why}");
+        session.close().await;
+        None
+    }
+
     /// Runs a statement and reads its rows (the first result set's, on SQL Server).
     async fn run_query(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
         match self {
-            Self::Postgres(session) => session.fetch(sql).await,
+            Self::Postgres {
+                session,
+                has_failed,
+            } => {
+                let rows = session.fetch(sql).await;
+                *has_failed = rows.is_err();
+                rows
+            }
             Self::MySql(session, time_limit) => session.fetch(sql, usize::MAX, *time_limit).await,
             Self::MsSql(session) => session.fetch(sql).await,
         }
@@ -455,7 +509,7 @@ impl HealthSession {
     /// Ends the session, PostgreSQL's transaction rolled back first.
     async fn close(self) {
         match self {
-            Self::Postgres(mut session) => {
+            Self::Postgres { mut session, .. } => {
                 if let Err(error) = session.execute("ROLLBACK").await {
                     let message = format!("Database monitor rollback failed: {}", error.message);
                     tracing::debug!("{message}");
@@ -1293,8 +1347,64 @@ mod tests {
     const NOT_READ: &str = "The database server sent an answer that the probe could not read.";
 
     fn started(statements: &[String]) -> usize {
-        let start = "START TRANSACTION READ ONLY";
-        statements.iter().filter(|said| *said == start).count()
+        let is_start = |said: &&String| *said == READ_ONLY_TRANSACTION;
+        statements.iter().filter(is_start).count()
+    }
+
+    #[tokio::test]
+    async fn a_postgresql_statement_that_fails_costs_its_own_group_alone() -> TestResult {
+        let cancelled = "canceling statement due to statement timeout";
+        let gone = error("08006", "the connection is gone");
+        // On the same connection, or on another when that one takes no second transaction.
+        for (second_start, connections) in [(Answer::Done, 1), (gone, 2)] {
+            let rules = script(vec![
+                ("has_stats_access", pg_probe(Some(150_018), false, true)),
+                ("blk_read_time", error("57014", cancelled)),
+            ]);
+            let starts = AtomicUsize::new(0);
+            let answers = move |statement: &str| {
+                let is_start = statement == READ_ONLY_TRANSACTION;
+                if is_start && starts.fetch_add(1, Ordering::SeqCst) == 1 {
+                    second_start.clone()
+                } else {
+                    rules(statement)
+                }
+            };
+            let server = fakes::postgres(Arc::new(answers)).await?;
+            let config = step("PostgreSQL", server.addr, json!({}));
+            let res = check(&config, &CounterHistory::default()).await?;
+            assert!(res.is_online);
+            assert_eq!(
+                res.collected_groups,
+                [
+                    "Connections",
+                    "Activity",
+                    "Storage",
+                    "Locks",
+                    "Replication",
+                    "Maintenance"
+                ]
+            );
+            assert_eq!(
+                res.unavailable_groups,
+                [unavailable("Throughput", Reason::Timeout, cancelled, None)]
+            );
+            assert_eq!(res.metrics.get(DATABASE_METRIC_GROUPS_FAILED), Some(&1.0));
+            let statements = server.statements();
+            let connected = |said: &&String| said.starts_with("<connect>");
+            assert_eq!(statements.iter().filter(connected).count(), connections);
+            // Each query ran in a read-only transaction.
+            let mut is_read_only = false;
+            for said in statements.iter().filter(|said| !connected(said)) {
+                match said.as_str() {
+                    READ_ONLY_TRANSACTION => is_read_only = true,
+                    "ROLLBACK" => is_read_only = false,
+                    query => assert!(is_read_only, "{query}"),
+                }
+            }
+            assert!(!is_read_only, "the last transaction was left open");
+        }
+        Ok(())
     }
 
     #[tokio::test]
