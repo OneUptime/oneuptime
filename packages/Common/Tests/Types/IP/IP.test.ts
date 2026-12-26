@@ -1,5 +1,5 @@
 import IP from "../../../Types/IP/IP";
-import { ObjectType } from "../../../Types/JSON";
+import { JSONObject, ObjectType } from "../../../Types/JSON";
 
 describe("IP()", () => {
   test("expect ip to be defined", () => {
@@ -224,17 +224,34 @@ describe("IP.isIP() anchoring", () => {
   });
 });
 
-describe("IP deserialization rejects invalid addresses", () => {
+describe("IP deserialization", () => {
   test("fromDatabase throws for an address-shaped substring", () => {
     expect(() => {
       return IP.fromDatabase("[2001:db8::1]:443");
     }).toThrow("IP is not a valid address");
   });
 
-  test("fromJSON throws for an address-shaped substring", () => {
+  /*
+   * An answer that holds an address that is none is still read, so that the
+   * monitor it is of can be opened and corrected (#18166).
+   */
+  test.each(["10.0.0.300", "evil ::1 evil", ""])(
+    "fromJSON keeps %p, which is none, as it is written",
+    (value: string) => {
+      const json: JSONObject = { _type: ObjectType.IP, value: value };
+      const ip: IP = IP.fromJSON(json);
+
+      expect(ip.toString()).toBe(value);
+      expect(ip.isIPv4()).toBe(false);
+      expect(ip.isIPv6()).toBe(false);
+      expect(ip.toJSON()).toEqual(json);
+    },
+  );
+
+  test("fromJSON refuses what is of another type", () => {
     expect(() => {
-      return IP.fromJSON({ _type: ObjectType.IP, value: "evil ::1 evil" });
-    }).toThrow("IP is not a valid address");
+      return IP.fromJSON({ _type: ObjectType.Hostname, value: "10.0.0.7" });
+    }).toThrow("Invalid JSON for IP");
   });
 
   test("fromJSON round-trips a valid address", () => {

@@ -267,6 +267,93 @@ async fn steps_no_check_could_judge_are_refused_with_the_reason() -> TestResult 
     Ok(())
 }
 
+/// A typing mistake in an address took the monitor offline and opened incidents, and the
+/// Dashboard could not open the monitor to correct it (#18166).
+#[tokio::test]
+async fn an_address_or_a_port_that_is_none_is_refused_and_any_other_is_kept() -> TestResult {
+    let Some((server, member)) = start().await? else {
+        return Ok(());
+    };
+    let to = |kind: &str, address: &str| json!({ "_type": kind, "value": address });
+    let on = |port: Value| json!({ "monitorDestination": to("Hostname", "db.example.com"), "monitorDestinationPort": port });
+    for (kind, step, told) in [
+        (
+            "Ping",
+            json!({ "monitorDestination": to("Hostname", "my server") }),
+            "Hostname my server is not in valid format.",
+        ),
+        (
+            "Ping",
+            json!({ "monitorDestination": to("Hostname", "https://example.com/") }),
+            "Hostname https://example.com/ is not in valid format.",
+        ),
+        (
+            "IP",
+            json!({ "monitorDestination": to("IP", "10.0.0.300") }),
+            "IP is not a valid address",
+        ),
+        (
+            "Port",
+            on(json!({ "_type": "Port", "value": 70000 })),
+            "Port is not in valid format.",
+        ),
+        ("Port", on(json!(70000)), "Port is not in valid format."),
+    ] {
+        for answer in refusals(&server, &member, kind, &steps_of(&step, &json!({}))).await? {
+            assert_eq!(answer, told, "{step}");
+        }
+    }
+
+    let step_of = |steps: &str| -> TestResult<Value> {
+        let steps: Value = serde_json::from_str(steps)?;
+        Ok(steps["value"]["monitorStepsInstanceArray"][0]["value"].clone())
+    };
+    for host in [
+        "db.example.com:5432",
+        "probe@db.example.com",
+        "2001:db8::7",
+        "[2001:db8::7]",
+        "{{monitorSecrets.Host}}",
+        "",
+    ] {
+        let address = to("Hostname", host);
+        let written = steps_of(&json!({ "monitorDestination": address }), &json!({}));
+        let (status, monitor) = create(&server, &member, "Ping", written).await?;
+        assert_eq!(status, StatusCode::OK, "{host} {monitor}");
+        let monitor = monitor["_id"].as_str().ok_or("no monitor")?;
+        let saved = step_of(&stored(&server, monitor).await?)?;
+        assert_eq!(saved["monitorDestination"], address);
+    }
+    let mut monitor = String::new();
+    for port in [json!(5432), json!({ "_type": "Port", "value": "5432" })] {
+        let (status, made) =
+            create(&server, &member, "Port", steps_of(&on(port), &json!({}))).await?;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        monitor = made["_id"].as_str().ok_or("no monitor")?.to_string();
+        let saved = step_of(&stored(&server, &monitor).await?)?;
+        let read = json!({ "_type": "Port", "value": 5432 });
+        assert_eq!(saved["monitorDestinationPort"], read);
+    }
+
+    // One that was saved before stops no other change, and can be corrected.
+    let host = "'{value,monitorStepsInstanceArray,0,value,monitorDestination,value}'";
+    let misspell = format!(r#""monitorSteps" = jsonb_set("monitorSteps", {host}, '"my server"')"#);
+    set(&server, &monitor, "Monitor", &misspell).await?;
+    for (data, host) in [
+        (json!({ "name": "Database" }), "my server"),
+        (
+            json!({ "monitorSteps": steps_of(&on(json!(5432)), &json!({})) }),
+            "db.example.com",
+        ),
+    ] {
+        let (status, answer) = change(&server, &member, &monitor, data).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let saved = step_of(&stored(&server, &monitor).await?)?;
+        assert_eq!(saved["monitorDestination"], to("Hostname", host));
+    }
+    Ok(())
+}
+
 /// The keys a criteria names records under, each with what a refusal calls the record and its
 /// place, and the table it is kept in.
 const NAMED: [(&str, &str, &str, &str); 8] = [
