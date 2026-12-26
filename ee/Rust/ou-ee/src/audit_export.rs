@@ -21,11 +21,10 @@ mod webhook;
 
 pub(crate) use delivery::{
     azure_blob_host, encode_uri_component, encode_uri_path, export_backoff_minutes,
-    sign_azure_shared_key, validate_export_destination, AuditExportDestination, S3Request,
-    S3SigningKey,
+    sign_azure_shared_key, AuditExportDestination, S3Request, S3SigningKey,
 };
+pub(crate) use record::audit_export_version;
 pub use record::AuditExportRecord;
-pub(crate) use record::{audit_export_version, AUDIT_LOG_EXPORT_SCHEMA_VERSION};
 
 /// Exact 49 top-level tables with their own Audit Logs tab (`AUDIT_LOG_ROOT_RESOURCE_TABLES`).
 pub const AUDIT_LOG_ROOT_RESOURCE_TABLES: &[&str] = &[

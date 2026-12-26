@@ -413,7 +413,7 @@ async fn connection_read_proposes_acts_without_asking_and_expires_gone_savings()
         project_id,
         json!({
             "authMethod": "aws-access-key",
-            "accessKeyId": "AKIATEST",
+            "accessKeyId": "AKIATEST000000000001",
             "savingsActions": "clean-up"
         }),
         json!({"secretAccessKey": "test-secret"}),

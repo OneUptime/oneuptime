@@ -1,5 +1,5 @@
 //! Live PostgreSQL, Valkey, and HTTP regression tests for Audit Round 3 Track 2 Wave 1C:
-//! - `#16551` (`R3-T2-09`): Cross-tenant & cross-label metadata oracle across all 6 connection `on_before_update` hooks.
+//! - `#16551` (`R3-T2-09`): Cross-tenant & cross-label metadata oracle across 5 connection `on_before_update` hooks.
 //! - `#16552` (`R3-T2-10`): `UserNotificationMethodAdminAPI` human-session gate, active-member check, all 10 channel tables, `allowUnverifiedAdminPhoneNotifications` on PUT, `PgService` delete/cascade, owner security emails, and audit logs.
 //! - `#16553` (`R3-T2-11`): `CustomNotificationChannelHooks::on_before_update` partial updates preserve `addedToEveryonesRulesAt` and do not enqueue duplicate fan-out jobs.
 //! - `#16557` (`R3-T2-15`): `project-can-send` health & non-fallback Twilio rule on Cloud & self-hosted, `project-products` `neededPlans`, and `telemetry-ingestion-budget` live team/label Valkey counters.
@@ -272,7 +272,7 @@ fn capture_mail_service(pool: &PgPool, outbox: &Arc<CapturedMail>) -> Arc<MailSe
     ))
 }
 
-/// `#16551` (`R3-T2-09`): All 6 connection `on_before_update` hooks must use caller-scoped
+/// `#16551` (`R3-T2-09`): All 5 connection `on_before_update` hooks must use caller-scoped
 /// `find_rows_and_hold_update_to_them` so cross-tenant and cross-label callers never trigger
 /// provider/org/tenant/oauth validation errors that leak victim connection metadata.
 #[tokio::test]
@@ -287,7 +287,7 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
     let props_b = owner_props(proj_b, user_b);
     let root = InteractionProps::root();
 
-    // Seed all 6 connection types inside Project B.
+    // Seed all 5 connection types inside Project B.
     let cloud_tbl = find_table("CloudConnection").ok_or("CloudConnection")?;
     let cloud_b = svc
         .create(
@@ -352,29 +352,6 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
         .await?;
     let mdm_b_id = Uuid::parse_str(
         mdm_b
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .ok_or("id")?,
-    )?;
-
-    let llm_tbl = find_table("LlmObservabilityConnection").ok_or("LlmObservabilityConnection")?;
-    let llm_b = svc
-        .create(
-            llm_tbl,
-            json_map(json!({
-                "projectId": proj_b.to_string(),
-                "name": "B OpenAI",
-                "provider": "openai",
-                "config": { "baseUrl": "https://api.openai.com" },
-                "secrets": { "apiKey": "sk-test-123" }
-            })),
-            &root,
-            Vec::new(),
-        )
-        .await?;
-    let llm_b_id = Uuid::parse_str(
-        llm_b
             .record
             .get("_id")
             .and_then(Value::as_str)
@@ -481,18 +458,6 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
         )
         .await?;
     assert_eq!(mdm_probe, 0);
-
-    let llm_probe = svc
-        .update_by(
-            llm_tbl,
-            UpdateBy::by_id(
-                llm_b_id,
-                json_map(json!({ "config": { "baseUrl": "http://127.0.0.1/bad" } })),
-                props_a.clone(),
-            ),
-        )
-        .await?;
-    assert_eq!(llm_probe, 0);
 
     let export_probe = svc
         .update_by(

@@ -223,7 +223,7 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
     assert!(parse_json_object(Some(&json!("[1,2]")), "cfg").is_err());
     assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
 
-    // merge_secrets_json & merge_flat_provider_secrets & merge_settings_json
+    // merge_secrets_json & merge_flat_provider_secrets
     let stored: Map<String, Value> = json!({"token": "old-tok", "apiKey": "old-key"})
         .as_object()
         .cloned()
@@ -252,9 +252,6 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         .unwrap_or_default();
     assert!(merge_secrets_json(&stored, &bad_remove, Some(&["token"]), "Test").is_err());
     assert!(merge_flat_provider_secrets(&stored, &provided).is_ok());
-    let merged_cfg = merge_settings_json(&stored, &provided);
-    assert!(!merged_cfg.contains_key("__proto__"));
-    assert_eq!(merged_cfg.get("newKey"), Some(&json!("fresh")));
 
     // validate_outbound_http_url & validate_config_urls
     assert!(validate_outbound_http_url("https://api.example.com/v1", "url", false).is_ok());
@@ -278,19 +275,8 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         .unwrap_or_default();
     assert!(validate_config_urls(&bad_cfg, false).is_err());
 
-    // single_query_uuid, extract_uuid_value, is_valid_role_arn_str, waf helpers
+    // extract_uuid_value, is_valid_role_arn_str, waf helpers
     let id = Uuid::new_v4();
-    let q1: Map<String, Value> = json!({"_id": id.to_string()})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let q2: Map<String, Value> = json!({"_id": {"value": id.to_string()}})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(single_query_uuid(&q1, "conn").ok(), Some(id));
-    assert_eq!(single_query_uuid(&q2, "conn").ok(), Some(id));
-    assert!(single_query_uuid(&Map::new(), "conn").is_err());
     assert_eq!(
         extract_uuid_value(Some(&json!({"_id": id.to_string()}))),
         Some(id)
@@ -319,73 +305,11 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         "Block addresses in AWS WAF"
     );
     assert_eq!(random_hex_secret_32().len(), 64);
-
-    // validate_and_derive_cloud: aws role + access key, azure, gcp, errors
-    let mut aws_role_cfg = json!({"roleArn": "arn:aws:iam::123456789012:role/OneUptime"})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        validate_and_derive_cloud("aws", &mut aws_role_cfg, &Map::new())
-            .ok()
-            .as_deref(),
-        Some("AWS 123456789012")
-    );
-    assert_eq!(aws_role_cfg.get("authMethod"), Some(&json!("aws-role")));
-    let mut aws_key_cfg = Map::new();
-    let aws_key_sec = json!({"accessKeyId": "AKIA123", "secretAccessKey": "sec123"})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        validate_and_derive_cloud("aws", &mut aws_key_cfg, &aws_key_sec)
-            .ok()
-            .as_deref(),
-        Some("Amazon Web Services")
-    );
-    assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
-
-    let mut az_cfg = json!({"tenantId": "contoso.onmicrosoft.com", "clientId": id.to_string()})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let az_sec = json!({"clientSecret": "s3cr3t"})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        validate_and_derive_cloud("azure", &mut az_cfg, &az_sec)
-            .ok()
-            .as_deref(),
-        Some("Microsoft Azure")
-    );
-    assert!(validate_and_derive_cloud("azure", &mut Map::new(), &az_sec).is_err());
-
-    let mut gcp_cfg = Map::new();
-    let gcp_sec = json!({
-        "serviceAccountJson": json!({
-            "client_email": "sa@demo.iam.gserviceaccount.com",
-            "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
-            "project_id": "demo-proj"
-        })
-        .to_string()
-    })
-    .as_object()
-    .cloned()
-    .unwrap_or_default();
-    assert_eq!(
-        validate_and_derive_cloud("gcp", &mut gcp_cfg, &gcp_sec)
-            .ok()
-            .as_deref(),
-        Some("Google Cloud demo-proj")
-    );
-    assert!(validate_and_derive_cloud("gcp", &mut Map::new(), &Map::new()).is_err());
-    assert!(validate_and_derive_cloud("unknown", &mut Map::new(), &Map::new()).is_err());
 }
 
 #[test]
 fn connection_hooks_coverage_push_secret_merging() {
-    // 1. parse_json_object, merge_secrets_json, merge_settings_json
+    // 1. parse_json_object, merge_secrets_json
     assert!(parse_json_object(Some(&json!("not-json")), "cfg").is_err());
     assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
     assert_eq!(
@@ -410,12 +334,6 @@ fn connection_hooks_coverage_push_secret_merging() {
         "Meraki"
     )
     .is_err());
-    let merged_cfg = merge_settings_json(
-        &Map::from_iter([("a".into(), json!(1)), ("b".into(), json!(2))]),
-        &Map::from_iter([("b".into(), Value::Null), ("c".into(), json!(3))]),
-    );
-    assert_eq!(merged_cfg.get("b"), Some(&Value::Null));
-    assert_eq!(merged_cfg.get("c"), Some(&json!(3)));
 
     // 2. validate_outbound_http_url & validate_config_urls
     assert!(validate_outbound_http_url("not-a-url", "u", false).is_err());
@@ -437,26 +355,8 @@ fn connection_hooks_coverage_push_secret_merging() {
     )
     .is_ok());
 
-    // 3. single_query_uuid, extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
+    // 3. extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
     let u = Uuid::new_v4();
-    assert_eq!(
-        single_query_uuid(
-            &Map::from_iter([("_id".into(), json!(u.to_string()))]),
-            "conn"
-        )
-        .ok(),
-        Some(u)
-    );
-    assert_eq!(
-        single_query_uuid(
-            &Map::from_iter([("_id".into(), json!({"value": u.to_string()}))]),
-            "conn"
-        )
-        .ok(),
-        Some(u)
-    );
-    assert!(single_query_uuid(&Map::new(), "conn").is_err());
-    assert!(single_query_uuid(&Map::from_iter([("_id".into(), json!("bad"))]), "conn").is_err());
     assert_eq!(
         extract_uuid_value(Some(&json!({"_id": u.to_string()}))),
         Some(u)
@@ -484,98 +384,4 @@ fn connection_hooks_coverage_push_secret_merging() {
         waf_blocklist_setting_title("aws"),
         "Block addresses in AWS WAF"
     );
-
-    // 4. validate_and_derive_cloud (AWS role/keys/missing, Azure, GCP, unknown)
-    let mut aws_role = Map::from_iter([(
-        "roleArn".into(),
-        json!("arn:aws:iam::123456789012:role/ReadOnly"),
-    )]);
-    assert_eq!(
-        validate_and_derive_cloud("aws", &mut aws_role, &Map::new())
-            .ok()
-            .as_deref(),
-        Some("AWS 123456789012")
-    );
-    let mut aws_bad_role = Map::from_iter([("roleArn".into(), json!("bad-arn"))]);
-    assert!(validate_and_derive_cloud("aws", &mut aws_bad_role, &Map::new()).is_err());
-    let mut aws_ak = Map::new();
-    let aws_sec = Map::from_iter([
-        ("accessKeyId".into(), json!("AKIA123")),
-        ("secretAccessKey".into(), json!("sec")),
-    ]);
-    assert_eq!(
-        validate_and_derive_cloud("aws", &mut aws_ak, &aws_sec)
-            .ok()
-            .as_deref(),
-        Some("Amazon Web Services")
-    );
-    assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
-
-    let mut az_cfg = Map::new();
-    assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-    az_cfg.insert("tenantId".into(), json!("t1"));
-    az_cfg.insert("clientId".into(), json!("not-a-uuid"));
-    assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-    az_cfg.insert("clientId".into(), json!(u.to_string()));
-    assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
-    assert_eq!(
-        validate_and_derive_cloud(
-            "azure",
-            &mut az_cfg,
-            &Map::from_iter([("clientSecret".into(), json!("s"))])
-        )
-        .ok()
-        .as_deref(),
-        Some("Microsoft Azure")
-    );
-
-    let mut gcp_cfg = Map::new();
-    assert!(validate_and_derive_cloud("gcp", &mut gcp_cfg, &Map::new()).is_err());
-    assert!(validate_and_derive_cloud(
-        "gcp",
-        &mut gcp_cfg,
-        &Map::from_iter([("serviceAccountKey".into(), json!("{bad"))])
-    )
-    .is_err());
-    assert!(validate_and_derive_cloud(
-        "gcp",
-        &mut gcp_cfg,
-        &Map::from_iter([(
-            "serviceAccountJson".into(),
-            json!(r#"{"client_email":"a"}"#)
-        )])
-    )
-    .is_err());
-    let gcp_sa_with_proj = json!({
-        "client_email": "sa@p.iam.gserviceaccount.com",
-        "private_key": "KEY",
-        "project_id": "proj-1"
-    })
-    .to_string();
-    assert_eq!(
-        validate_and_derive_cloud(
-            "gcp",
-            &mut gcp_cfg,
-            &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_with_proj))])
-        )
-        .ok()
-        .as_deref(),
-        Some("Google Cloud proj-1")
-    );
-    let gcp_sa_no_proj = json!({
-        "client_email": "sa@p.iam.gserviceaccount.com",
-        "private_key": "KEY"
-    })
-    .to_string();
-    assert_eq!(
-        validate_and_derive_cloud(
-            "gcp",
-            &mut Map::new(),
-            &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_no_proj))])
-        )
-        .ok()
-        .as_deref(),
-        Some("Google Cloud")
-    );
-    assert!(validate_and_derive_cloud("other", &mut Map::new(), &Map::new()).is_err());
 }

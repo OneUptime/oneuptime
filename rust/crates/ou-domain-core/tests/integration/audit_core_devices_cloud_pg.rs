@@ -69,8 +69,7 @@ use ou_domain_core::device_management::transport::{
 use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
 use ou_domain_core::live_clients::{
     enqueue_device_management_read_now, parse_rsa_private_key_pem, sign_gcp_service_account_jwt,
-    test_device_management_connection, validate_cloud_test_settings, LiveCloudConnectionClient,
-    LiveControllerProber,
+    test_device_management_connection, LiveCloudConnectionClient, LiveControllerProber,
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::probe_capacity_health::HealthDevicePollCapacity;
@@ -229,32 +228,6 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
         Utc::now().timestamp(),
     )?;
     assert_eq!(jwt.split('.').count(), 3);
-
-    assert!(validate_cloud_test_settings(
-        "aws",
-        &json!({"roleArn": "arn:aws:iam::123456789012:role/ReadOnly"}),
-        &json!({})
-    )
-    .is_ok());
-    assert!(validate_cloud_test_settings(
-        "aws",
-        &json!({"roleArn": "arn:aws:iam::bad"}),
-        &json!({})
-    )
-    .is_err());
-    assert!(validate_cloud_test_settings(
-        "azure",
-        &json!({"tenantId": "contoso.onmicrosoft.com", "clientId": Uuid::new_v4().to_string(), "cloud": "usgov"}),
-        &json!({"clientSecret": "s3cr3t"})
-    )
-    .is_ok());
-    assert!(validate_cloud_test_settings(
-        "azure",
-        &json!({"tenantId": "contoso.onmicrosoft.com", "clientId": "not-uuid", "cloud": "bad"}),
-        &json!({})
-    )
-    .is_err());
-    assert!(validate_cloud_test_settings("unknown", &json!({}), &json!({})).is_err());
 
     // Local Axum stub acting as AWS STS, Azure Entra/ARM, and GCP OAuth2/Monitoring
     let expected_ext_id =
@@ -866,7 +839,7 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     cc_data.insert("provider".to_string(), json!("AWS"));
     cc_data.insert(
         "config".to_string(),
-        json!({"accessKeyId": "AKIA1234567890", "wafBlocklist": "rule"}),
+        json!({"accessKeyId": "AKIAEXAMPLE123456789", "wafBlocklist": "rule"}),
     );
     cc_data.insert(
         "secrets".to_string(),
@@ -2319,8 +2292,8 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
                 &ctx,
                 &json!({
                     "provider": "aws",
-                    "config": { "authMethod": "aws-access-key", "region": "us-east-1" },
-                    "secrets": { "accessKeyId": "AKIAEXAMPLE123456789", "secretAccessKey": "super-secret-aws-key-value-1234" }
+                    "config": { "authMethod": "aws-access-key", "accessKeyId": "AKIAEXAMPLE123456789" },
+                    "secrets": { "secretAccessKey": "super-secret-aws-key-value-1234" }
                 }),
             )
             .await?;
@@ -2403,7 +2376,13 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
             }),
         )
         .await?;
-    assert_eq!(gcp_no_proj["status"], "warn");
+    // Nothing is asked of Google: the form can still say which projects are meant.
+    assert_eq!(gcp_no_proj["status"], "fail", "{gcp_no_proj}");
+    assert_eq!(gcp_no_proj["failureKind"], "settings");
+    assert_eq!(
+        gcp_no_proj["message"],
+        "The key names no project: list the projects to read under Projects."
+    );
 
     // Disabled CloudConnection read_now refused
     let disabled_cc = Uuid::new_v4();

@@ -1283,6 +1283,39 @@ async fn the_connect_page_tests_unsaved_settings_and_saved_connections() -> Rout
     Ok(())
 }
 
+/// What is tested is what a save of the form would store: its cloud, left out, is the public one
+/// again.
+#[tokio::test]
+async fn a_saved_connection_is_tested_with_what_its_form_would_store() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let mut config = object(azure_config());
+    config.insert("cloud".to_string(), json!("usgov"));
+    let secrets = json!({ "clientSecret": AZURE_SECRET });
+    let saved = save_connection_with(&route, "azure-openai", json!(config), secrets).await?;
+    config.remove("cloud");
+    let form = json!({
+        "connectionId": saved.to_string(),
+        "config": config,
+        "secrets": { "clientSecret": "" },
+    });
+    let (status, result) = post_test(&route, route.project_a, &route.owner_a, form).await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let asked = route.api.requests();
+    let first = asked.first().ok_or(format!("nobody was asked: {result}"))?;
+    assert!(
+        first.url.starts_with("https://login.microsoftonline.com/"),
+        "{}",
+        first.url
+    );
+    assert_eq!(
+        field_of(first, "client_secret").as_deref(),
+        Some(AZURE_SECRET)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_connect_page_tests_a_claude_enterprise_key_by_counting_its_chats() -> RouteResult {
     let Some(route) = route(None).await? else {

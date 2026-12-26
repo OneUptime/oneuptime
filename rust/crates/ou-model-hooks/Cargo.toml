@@ -57,6 +57,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# A key to sign in to Google with, made up for a test.
+aws-lc-rs.workspace = true
 # The API tests ask the CRUD routes, as the Dashboard does, over the hooks registered here.
 axum.workspace = true
 http.workspace = true

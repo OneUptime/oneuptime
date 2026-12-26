@@ -1,0 +1,381 @@
+[
+  {
+    "of": "s3",
+    "title": "Amazon S3",
+    "settings": [
+      {
+        "key": "bucket",
+        "title": "Bucket",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "region",
+        "title": "Region",
+        "kind": "text",
+        "isNeeded": false,
+        "default": "us-east-1",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "accessKeyId",
+        "title": "Access key ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "folder",
+        "title": "Folder",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ],
+    "credentials": [
+      {
+        "key": "secretAccessKey",
+        "title": "Secret access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ]
+  },
+  {
+    "of": "s3-compatible",
+    "title": "S3-compatible storage",
+    "settings": [
+      {
+        "key": "endpoint",
+        "title": "Endpoint",
+        "kind": "url",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "bucket",
+        "title": "Bucket",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "region",
+        "title": "Region",
+        "kind": "text",
+        "isNeeded": false,
+        "default": "us-east-1",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "accessKeyId",
+        "title": "Access key ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "folder",
+        "title": "Folder",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ],
+    "credentials": [
+      {
+        "key": "secretAccessKey",
+        "title": "Secret access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ]
+  },
+  {
+    "of": "google-cloud-storage",
+    "title": "Google Cloud Storage",
+    "settings": [
+      {
+        "key": "bucket",
+        "title": "Bucket",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "folder",
+        "title": "Folder",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ],
+    "credentials": [
+      {
+        "key": "serviceAccountJson",
+        "title": "Service account key",
+        "kind": "json",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ]
+  },
+  {
+    "of": "azure-blob-storage",
+    "title": "Azure Blob Storage",
+    "settings": [
+      {
+        "key": "accountName",
+        "title": "Storage account",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "container",
+        "title": "Container",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "authentication",
+        "title": "Sign in with",
+        "kind": [
+          "sas",
+          "access-key"
+        ],
+        "isNeeded": false,
+        "default": "sas",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "cloud",
+        "title": "Cloud",
+        "kind": [
+          "public",
+          "usgov",
+          "china"
+        ],
+        "isNeeded": false,
+        "default": "public",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "folder",
+        "title": "Folder",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ],
+    "credentials": [
+      {
+        "key": "sasToken",
+        "title": "SAS token",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": {
+          "authentication": [
+            "sas"
+          ]
+        },
+        "range": null
+      },
+      {
+        "key": "accountKey",
+        "title": "Access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": {
+          "authentication": [
+            "access-key"
+          ]
+        },
+        "range": null
+      }
+    ]
+  },
+  {
+    "of": "webhook",
+    "title": "Webhook",
+    "settings": [
+      {
+        "key": "url",
+        "title": "URL",
+        "kind": "url",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "bodyFormat",
+        "title": "Body format",
+        "kind": [
+          "json-array",
+          "ndjson"
+        ],
+        "isNeeded": false,
+        "default": "json-array",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "headerName",
+        "title": "Header name",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ],
+    "credentials": [
+      {
+        "key": "headerValue",
+        "title": "Credential",
+        "kind": "password",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "signingSecret",
+        "title": "Signing secret",
+        "kind": "password",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      }
+    ]
+  },
+  {
+    "of": "syslog",
+    "title": "Syslog",
+    "settings": [
+      {
+        "key": "host",
+        "title": "Host",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "port",
+        "title": "Port",
+        "kind": "number",
+        "isNeeded": false,
+        "default": 6514,
+        "onlyFor": null,
+        "range": [
+          1,
+          65535
+        ]
+      },
+      {
+        "key": "protocol",
+        "title": "Protocol",
+        "kind": [
+          "tls",
+          "tcp",
+          "udp"
+        ],
+        "isNeeded": false,
+        "default": "tls",
+        "onlyFor": null,
+        "range": null
+      },
+      {
+        "key": "framing",
+        "title": "Framing",
+        "kind": [
+          "octet-counting",
+          "newline"
+        ],
+        "isNeeded": false,
+        "default": "octet-counting",
+        "onlyFor": {
+          "protocol": [
+            "tls",
+            "tcp"
+          ]
+        },
+        "range": null
+      },
+      {
+        "key": "maxMessageSize",
+        "title": "Maximum message size",
+        "kind": "number",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": {
+          "protocol": [
+            "udp"
+          ]
+        },
+        "range": [
+          1024,
+          65507
+        ]
+      },
+      {
+        "key": "caCertificate",
+        "title": "CA certificate",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "onlyFor": {
+          "protocol": [
+            "tls"
+          ]
+        },
+        "range": null
+      }
+    ],
+    "credentials": []
+  }
+]
