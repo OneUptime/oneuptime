@@ -37,6 +37,7 @@ mod deleted_devices;
 mod discovery_scan_hooks;
 mod hooks;
 mod site_hooks;
+mod site_probe;
 #[cfg(test)]
 mod tests;
 
