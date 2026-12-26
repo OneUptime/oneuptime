@@ -1,25 +1,23 @@
-//! Shared public note approval signing, verification, decision execution, and chat modal/card
-//! builders for Slack, Microsoft Teams, and Mattermost (`WorkspacePublicNoteApproval.ts`,
-//! `WorkspacePublicNoteApprovalActions.ts`, `A4-T3-17`).
+//! The approval of public notes in Slack, Microsoft Teams and Mattermost: what a button carries,
+//! the forms that ask why a note is rejected, and who a press is handed to (Node's
+//! `WorkspacePublicNoteApproval`).
 //!
-//! Button values carry a signed 9-tuple under a key derived from the installation's token
-//! signing key (`pna1.<base64url-json>.<hmac-sha256-base64url>`). Nothing in the button decides
-//! who may act: every press is read and decided as the OneUptime member the chat account is
-//! connected to, checking read access, step approver membership, non-self-approval,
-//! round/text freshness, and atomic CAS updates on the note table.
+//! A button carries which note, round, step and text it asked about, signed under a key of the
+//! installation's own (`pna1.<base64url-json>.<hmac-sha256-base64url>`). Nothing in it says who
+//! may decide: a press is read and decided as the OneUptime member the chat account is connected
+//! to, by the engine the Dashboard decides with ([`PublicNoteApprovalPresses`]).
 
+use crate::chat_members::{ChatMember, ChatRecordKind, ChatRefusal};
+use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::{SecondsFormat, Utc};
-use ou_db_pg::{find_table, InteractionProps, PgService};
-use serde_json::{json, Map, Value};
+use ou_markdown::MarkdownText;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Row};
+use std::fmt;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
-
-use crate::chat_members::{read_as_member, ChatMember, ChatRecordKind, ChatRefusal};
 
 /// Approve button action ID (`SlackActionType.ApprovePublicNote`).
 pub const APPROVE_PUBLIC_NOTE: &str = "ApprovePublicNote";
@@ -38,7 +36,11 @@ const MAX_VALUE_LENGTH: usize = 1_024;
 const MAX_STEP_ID_LENGTH: usize = 100;
 const MAX_SUBMITTED_AT_LENGTH: usize = 64;
 const TEXT_DIGEST_LENGTH: usize = 22;
-const WAITING_FOR_APPROVAL: &str = "WaitingForApproval";
+
+/// What whoever rejects a note without a reason is told, wherever they do
+/// (`PublicNoteApprovalMessages.rejectReasonRequired`).
+pub const PUBLIC_NOTE_REJECT_REASON_REQUIRED: &str =
+    "Say why the public note is rejected: its author sees the reason.";
 
 /// Returns `true` if `action_id` is one of the public note approval actions.
 pub fn is_public_note_approval_action(action_id: &str) -> bool {
@@ -117,20 +119,39 @@ pub struct PublicNoteApprovalValue {
     pub text_digest: String,
 }
 
-/// Decision submitted by an approver.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PublicNoteDecision<'a> {
+/// What was pressed on a message that asks to approve a public note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicNotePress<'a> {
     Approve,
-    Reject { reason: &'a str },
+    /// Reject, which asks for the reason first.
+    StartReject,
+    /// The reason was given.
+    Reject {
+        reason: &'a str,
+    },
 }
 
-/// Result of executing a public note approval decision.
+/// What a press came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicNoteDecisionOutcome {
-    /// Human-readable confirmation or news/refusal text to show to the pressing user.
-    pub message: String,
-    /// `true` when the decision actually moved the note's approval state.
-    pub decided: bool,
+pub enum PublicNotePressed {
+    /// Said to whoever pressed: what they decided, or what happened to the note before.
+    Answer(MarkdownText),
+    /// They may reject the note: the form for the reason is opened.
+    AskForReason,
+}
+
+/// Decides a public note for whoever pressed a button in a chat, as its page does. What fills it
+/// is the crate that keeps the notes.
+#[async_trait]
+pub trait PublicNoteApprovalPresses: Send + Sync + fmt::Debug {
+    /// `member` pressed `press` on the message that asked `value`. An error is what they are told
+    /// instead, where they may not or it failed.
+    async fn press(
+        &self,
+        member: &ChatMember,
+        value: &PublicNoteApprovalValue,
+        press: PublicNotePress<'_>,
+    ) -> Result<PublicNotePressed, ChatRefusal>;
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
@@ -240,26 +261,30 @@ pub fn read_public_note_approval_value(
     })
 }
 
-/// Validates a public note rejection reason, returning an error message if invalid.
+/// The reason a note is rejected for, trimmed; an error is what the form says of one it does not
+/// take (`WorkspacePublicNoteApprovalActions.getReasonError`).
 pub fn validate_reject_reason(raw: Option<&str>) -> Result<String, String> {
-    let trimmed = raw.map(str::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return Err("Please say why you are rejecting this public note.".to_owned());
+    let reason = raw.map(str::trim).unwrap_or_default();
+    if reason.is_empty() {
+        return Err(PUBLIC_NOTE_REJECT_REASON_REQUIRED.to_owned());
     }
-    if trimmed.chars().count() > PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH {
+    // As JavaScript counts them.
+    if reason.encode_utf16().count() > PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH {
         return Err(format!(
             "A reason may have at most {PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH} characters."
         ));
     }
-    Ok(trimmed.to_owned())
+    Ok(reason.to_owned())
 }
 
-/// Builds the Slack modal opened by `ViewRejectPublicNote`.
-pub fn build_slack_reject_public_note_modal(signed_value: &str) -> Value {
+/// The form Slack asks for the reason with. `metadata` comes back with it: the button's signed
+/// value, and where it was pressed
+/// ([`encode_slack_modal_metadata`](crate::remediation_approval::encode_slack_modal_metadata)).
+pub fn build_slack_reject_public_note_modal(metadata: &str) -> Value {
     json!({
         "type": "modal",
         "callback_id": SUBMIT_REJECT_PUBLIC_NOTE,
-        "private_metadata": signed_value,
+        "private_metadata": metadata,
         "title": { "type": "plain_text", "text": "Reject public note?" },
         "submit": { "type": "plain_text", "text": "Reject" },
         "close": { "type": "plain_text", "text": "Cancel" },
@@ -315,7 +340,7 @@ pub fn build_teams_reject_public_note_card(signed_value: &str) -> Value {
                 "isMultiline": true,
                 "isRequired": true,
                 "maxLength": PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
-                "errorMessage": "Please say why you are rejecting this public note.",
+                "errorMessage": PUBLIC_NOTE_REJECT_REASON_REQUIRED,
                 "placeholder": "e.g. Please do not name the vendor until legal has reviewed the wording."
             }
         ],
@@ -340,371 +365,6 @@ pub const UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE: &str =
 pub const GONE_PUBLIC_NOTE_APPROVAL_MESSAGE: &str =
     "This public note is no longer in OneUptime. It may have been deleted.";
 
-#[derive(Debug)]
-struct StepRule {
-    id: String,
-    name: String,
-    user_ids: Vec<Uuid>,
-    team_ids: Vec<Uuid>,
-}
-
-async fn load_approval_steps(
-    pool: &PgPool,
-    project_id: Uuid,
-    event_type: &str,
-) -> Result<Vec<StepRule>, String> {
-    let rows = sqlx::query(
-        r#"
-        SELECT s."_id",
-               COALESCE(s."name", '') AS "name",
-               COALESCE(ARRAY(
-                   SELECT su."userId"
-                   FROM "PublicNoteApprovalStepUser" su
-                   WHERE su."publicNoteApprovalStepId" = s."_id"
-               ), ARRAY[]::uuid[]) AS "userIds",
-               COALESCE(ARRAY(
-                   SELECT st."teamId"
-                   FROM "PublicNoteApprovalStepTeam" st
-                   WHERE st."publicNoteApprovalStepId" = s."_id"
-               ), ARRAY[]::uuid[]) AS "teamIds"
-        FROM "PublicNoteApprovalStep" s
-        WHERE s."projectId" = $1
-          AND s."eventType" = $2
-          AND s."deletedAt" IS NULL
-        ORDER BY s."order" ASC, s."createdAt" ASC, s."_id" ASC
-        "#,
-    )
-    .bind(project_id)
-    .bind(event_type)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Could not read approval steps: {err}"))?;
-
-    let mut steps = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: Uuid = row
-            .try_get("_id")
-            .map_err(|err| format!("Invalid step id: {err}"))?;
-        let name: String = row.try_get("name").unwrap_or_default();
-        let user_ids: Vec<Uuid> = row.try_get("userIds").unwrap_or_default();
-        let team_ids: Vec<Uuid> = row.try_get("teamIds").unwrap_or_default();
-        steps.push(StepRule {
-            id: id.to_string(),
-            name,
-            user_ids,
-            team_ids,
-        });
-    }
-    Ok(steps)
-}
-
-async fn load_member_team_ids(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> Vec<Uuid> {
-    sqlx::query_scalar(
-        r#"
-        SELECT "teamId"
-        FROM "TeamMember"
-        WHERE "projectId" = $1
-          AND "userId" = $2
-          AND "hasAcceptedInvitation" = TRUE
-          AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
-}
-
-/// Verifies member read access, freshness (`submittedAt`, `textDigest`, `stepId`), approver
-/// eligibility, and atomically executes Approve or Reject on a waiting public note (`A4-T3-17`).
-pub async fn decide_public_note_approval(
-    pool: &PgPool,
-    service: &PgService,
-    member: &ChatMember,
-    value: &PublicNoteApprovalValue,
-    decision: PublicNoteDecision<'_>,
-) -> Result<PublicNoteDecisionOutcome, ChatRefusal> {
-    let action_label = match decision {
-        PublicNoteDecision::Approve => "approve this public note",
-        PublicNoteDecision::Reject { .. } => "reject this public note",
-    };
-
-    if member.project_id != value.project_id {
-        return Err(ChatRefusal::Said(
-            UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
-        ));
-    }
-
-    // 1. Verify member can read the parent record (enforces RBAC & private record visibility).
-    read_as_member(
-        service,
-        pool,
-        member,
-        value.kind.record_kind(),
-        value.record_id,
-        &[],
-        action_label,
-    )
-    .await?;
-
-    // 2. Load the public note row as root (including server-managed approval columns).
-    let note_table_name = value.kind.note_table();
-    let Some(table) = find_table(note_table_name) else {
-        return Err(ChatRefusal::Said(
-            GONE_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
-        ));
-    };
-    let select: Map<String, Value> = [
-        "_id",
-        "projectId",
-        "version",
-        "note",
-        "pendingNote",
-        "isPublished",
-        "approvalStatus",
-        "approval",
-        "createdByUserId",
-    ]
-    .iter()
-    .map(|col| ((*col).to_owned(), Value::Bool(true)))
-    .collect();
-
-    let Some(row) = service
-        .find_one_by_id(
-            table,
-            value.note_id,
-            Some(&select),
-            &InteractionProps::root(),
-        )
-        .await
-        .map_err(|_| ChatRefusal::Said(GONE_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned()))?
-    else {
-        return Ok(PublicNoteDecisionOutcome {
-            message: GONE_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
-            decided: false,
-        });
-    };
-
-    let row_project_id = row
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    if row_project_id != Some(value.project_id) {
-        return Ok(PublicNoteDecisionOutcome {
-            message: GONE_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
-            decided: false,
-        });
-    }
-
-    let approval_status = row
-        .get("approvalStatus")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if approval_status != WAITING_FOR_APPROVAL {
-        let news = match approval_status {
-            "Approved" => "This public note was already approved and published.",
-            "Rejected" => "This public note was already rejected.",
-            _ => "This public note is no longer waiting for approval.",
-        };
-        return Ok(PublicNoteDecisionOutcome {
-            message: news.to_owned(),
-            decided: false,
-        });
-    }
-
-    let mut approval_obj = row
-        .get("approval")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let current_submitted_at = approval_obj
-        .get("submittedAt")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if current_submitted_at != value.submitted_at {
-        return Ok(PublicNoteDecisionOutcome {
-            message: "This public note was edited or resubmitted since this message was sent, so nothing was decided. Review the latest approval message or open it in OneUptime.".to_owned(),
-            decided: false,
-        });
-    }
-
-    let text_to_approve = if value.is_edit {
-        row.get("pendingNote").and_then(Value::as_str).unwrap_or("")
-    } else {
-        row.get("note").and_then(Value::as_str).unwrap_or("")
-    };
-    if public_note_text_digest(text_to_approve) != value.text_digest {
-        return Ok(PublicNoteDecisionOutcome {
-            message: "The text of this public note changed after this message was sent, so nothing was decided. Open the public note in OneUptime to review the current text.".to_owned(),
-            decided: false,
-        });
-    }
-
-    // 3. Determine current step position and verify eligibility.
-    let steps = load_approval_steps(pool, value.project_id, value.kind.approval_event_type())
-        .await
-        .map_err(ChatRefusal::Said)?;
-    if steps.is_empty() {
-        return Err(ChatRefusal::Said(
-            "No approval step is set up for this project. Add one in Settings so public notes can be approved.".to_owned(),
-        ));
-    }
-
-    let mut approvals = approval_obj
-        .get("approvals")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let last_approved_idx = approvals
-        .iter()
-        .filter_map(|entry| entry.get("stepId").and_then(Value::as_str))
-        .filter_map(|sid| steps.iter().position(|s| s.id.eq_ignore_ascii_case(sid)))
-        .max();
-    let current_idx = match last_approved_idx {
-        Some(last) => (last + 1).min(steps.len() - 1),
-        None => 0,
-    };
-    let Some(current_step) = steps.get(current_idx) else {
-        return Err(ChatRefusal::Said(
-            "No approval step is set up for this project.".to_owned(),
-        ));
-    };
-    let is_final_now = current_idx + 1 >= steps.len();
-
-    if !current_step.id.eq_ignore_ascii_case(&value.step_id) || (is_final_now && !value.is_final) {
-        return Ok(PublicNoteDecisionOutcome {
-            message: "This approval step has already moved on or the project's approval steps changed since this message was sent, so nothing was decided.".to_owned(),
-            decided: false,
-        });
-    }
-
-    let user_team_ids = load_member_team_ids(pool, value.project_id, member.user_id).await;
-    let is_step_approver = current_step.user_ids.contains(&member.user_id)
-        || current_step
-            .team_ids
-            .iter()
-            .any(|tid| user_team_ids.contains(tid));
-    if !is_step_approver {
-        return Err(ChatRefusal::Said(
-            "You are not listed as an approver on this approval step.".to_owned(),
-        ));
-    }
-
-    let submitted_by = approval_obj
-        .get("submittedByUserId")
-        .and_then(Value::as_str)
-        .or_else(|| row.get("createdByUserId").and_then(Value::as_str));
-    if submitted_by.is_some_and(|uid| uid.eq_ignore_ascii_case(&member.user_id.to_string())) {
-        return Err(ChatRefusal::Said(
-            "You cannot approve or reject a public note that you sent for approval.".to_owned(),
-        ));
-    }
-    if approvals.iter().any(|entry| {
-        entry
-            .get("userId")
-            .and_then(Value::as_str)
-            .is_some_and(|uid| uid.eq_ignore_ascii_case(&member.user_id.to_string()))
-    }) {
-        return Err(ChatRefusal::Said(
-            "You already approved an earlier step of this public note, so another approver must decide this step.".to_owned(),
-        ));
-    }
-
-    // 4. Build atomic CAS update on version + approvalStatus.
-    let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut update_data = Map::new();
-    let outcome_msg: String;
-
-    match decision {
-        PublicNoteDecision::Approve => {
-            approvals.push(json!({
-                "stepId": current_step.id,
-                "stepName": current_step.name,
-                "userId": member.user_id.to_string(),
-                "approvedAt": now_iso,
-            }));
-            approval_obj.insert("approvals".to_owned(), Value::Array(approvals));
-            if is_final_now {
-                update_data.insert("approvalStatus".to_owned(), json!("Approved"));
-                update_data.insert("isPublished".to_owned(), json!(true));
-                if value.is_edit {
-                    update_data.insert("note".to_owned(), json!(text_to_approve));
-                    update_data.insert("pendingNote".to_owned(), Value::Null);
-                }
-                outcome_msg =
-                    "✅ You approved this public note. It is now published on status pages."
-                        .to_owned();
-            } else {
-                let next_step = steps.get(current_idx + 1);
-                let next_label = next_step
-                    .map(|s| s.name.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(|n| format!(" ({n})"))
-                    .unwrap_or_default();
-                outcome_msg = format!(
-                    "✅ You approved this public note for step {} of {}. It now waits for step {} of {}{next_label}.",
-                    current_idx + 1,
-                    steps.len(),
-                    current_idx + 2,
-                    steps.len()
-                );
-            }
-            update_data.insert("approval".to_owned(), Value::Object(approval_obj));
-        }
-        PublicNoteDecision::Reject { reason } => {
-            let clean = validate_reject_reason(Some(reason)).map_err(ChatRefusal::Said)?;
-            approval_obj.insert(
-                "rejected".to_owned(),
-                json!({
-                    "stepId": current_step.id,
-                    "stepName": current_step.name,
-                    "userId": member.user_id.to_string(),
-                    "rejectedAt": now_iso,
-                    "reason": clean,
-                }),
-            );
-            update_data.insert("approvalStatus".to_owned(), json!("Rejected"));
-            update_data.insert("approval".to_owned(), Value::Object(approval_obj));
-            outcome_msg =
-                "❌ You rejected this public note. It was not published and its author has been notified.".to_owned();
-        }
-    }
-
-    let mut query = Map::new();
-    query.insert("_id".to_owned(), json!(value.note_id.to_string()));
-    query.insert("projectId".to_owned(), json!(value.project_id.to_string()));
-    query.insert("approvalStatus".to_owned(), json!(WAITING_FOR_APPROVAL));
-    if let Some(version) = row.get("version").and_then(Value::as_i64) {
-        query.insert("version".to_owned(), json!(version));
-    }
-
-    let updated = service
-        .update_one_by(
-            table,
-            query,
-            update_data,
-            &InteractionProps {
-                ignore_hooks: true,
-                ..InteractionProps::root()
-            },
-        )
-        .await
-        .map_err(|err| ChatRefusal::Said(format!("Could not save approval decision: {err}")))?;
-
-    if updated == 0 {
-        return Ok(PublicNoteDecisionOutcome {
-            message: "This public note changed a moment ago, so nothing was decided. Open it in OneUptime to see its current status.".to_owned(),
-            decided: false,
-        });
-    }
-
-    Ok(PublicNoteDecisionOutcome {
-        message: outcome_msg,
-        decided: true,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,6 +383,8 @@ mod tests {
             is_edit: false,
             text_digest: public_note_text_digest("Investigating elevated latency."),
         };
+        // As Node's sha256, base64url, 22 characters of it.
+        assert_eq!(public_note_text_digest(""), "47DEQpj8HBSa-_TImW-5JC");
         let encoded = encode_public_note_approval_value(&val, key);
         assert!(encoded.starts_with("pna1."));
         let decoded = read_public_note_approval_value(&encoded, key);
@@ -730,10 +392,22 @@ mod tests {
         assert_eq!(read_public_note_approval_value(&encoded, "wrong-key"), None);
         let tampered = format!("{encoded}x");
         assert_eq!(read_public_note_approval_value(&tampered, key), None);
-        assert!(validate_reject_reason(Some("   ")).is_err());
+        for nothing in [None, Some("   ")] {
+            assert_eq!(
+                validate_reject_reason(nothing),
+                Err(PUBLIC_NOTE_REJECT_REASON_REQUIRED.to_owned())
+            );
+        }
         assert_eq!(
             validate_reject_reason(Some(" Needs legal review ")),
             Ok("Needs legal review".to_owned())
+        );
+        // An emoji counts as two, as the forms count it.
+        let longest = "😀".repeat(PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH / 2);
+        assert_eq!(validate_reject_reason(Some(&longest)), Ok(longest.clone()));
+        assert_eq!(
+            validate_reject_reason(Some(&format!("{longest}!"))),
+            Err("A reason may have at most 2000 characters.".to_owned())
         );
     }
 }

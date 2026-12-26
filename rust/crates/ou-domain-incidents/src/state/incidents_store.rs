@@ -121,31 +121,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     /// Upserts a note.
     async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError>;
 
-    /// Loads public note approval policy for `(project_id, note_kind)`.
-    async fn get_approval_policy(
-        &self,
-        project_id: &str,
-        note_kind: NoteKind,
-    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError>;
-    /// Upserts public note approval policy.
-    async fn upsert_approval_policy(
-        &self,
-        note_kind: NoteKind,
-        policy: PublicNoteApprovalPolicy,
-    ) -> Result<(), DomainError>;
-
-    /// Loads public note approval request for `(note_kind, note_id)`.
-    async fn get_approval_request(
-        &self,
-        note_kind: NoteKind,
-        note_id: &str,
-    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError>;
-    /// Upserts a public note approval request.
-    async fn upsert_approval_request(
-        &self,
-        req: PublicNoteApprovalRequestRecord,
-    ) -> Result<(), DomainError>;
-
     /// Appends one or more feed items (server writes skip membership validation).
     async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError>;
     /// Lists feed items for `(record_kind, record_id)`.
@@ -279,8 +254,6 @@ pub struct InMemoryIncidentsStore {
     episode_members: RwLock<Vec<EpisodeMemberRecord>>,
     files: RwLock<HashMap<String, FileRecord>>,
     notes: RwLock<HashMap<(NoteKind, String), NoteRecord>>,
-    approval_policies: RwLock<HashMap<(String, NoteKind), PublicNoteApprovalPolicy>>,
-    approval_requests: RwLock<HashMap<(NoteKind, String), PublicNoteApprovalRequestRecord>>,
     feeds: RwLock<Vec<FeedItemRecord>>,
     action_items: RwLock<HashMap<String, PostmortemActionItemRecord>>,
     video_calls: RwLock<HashMap<String, IncidentVideoCallRecord>>,
@@ -661,55 +634,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
         self.notes
             .write()
             .insert((note.kind, note.id.clone()), note);
-        Ok(())
-    }
-
-    async fn get_approval_policy(
-        &self,
-        project_id: &str,
-        note_kind: NoteKind,
-    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError> {
-        Ok(self
-            .approval_policies
-            .read()
-            .get(&(project_id.to_lowercase(), note_kind))
-            .cloned())
-    }
-
-    async fn upsert_approval_policy(
-        &self,
-        note_kind: NoteKind,
-        mut policy: PublicNoteApprovalPolicy,
-    ) -> Result<(), DomainError> {
-        policy.project_id = policy.project_id.to_lowercase();
-        self.approval_policies
-            .write()
-            .insert((policy.project_id.clone(), note_kind), policy);
-        Ok(())
-    }
-
-    async fn get_approval_request(
-        &self,
-        note_kind: NoteKind,
-        note_id: &str,
-    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError> {
-        Ok(self
-            .approval_requests
-            .read()
-            .get(&(note_kind, note_id.to_lowercase()))
-            .cloned())
-    }
-
-    async fn upsert_approval_request(
-        &self,
-        mut req: PublicNoteApprovalRequestRecord,
-    ) -> Result<(), DomainError> {
-        req.id = req.id.to_lowercase();
-        req.project_id = req.project_id.to_lowercase();
-        req.note_id = req.note_id.to_lowercase();
-        self.approval_requests
-            .write()
-            .insert((req.note_kind, req.note_id.clone()), req);
         Ok(())
     }
 

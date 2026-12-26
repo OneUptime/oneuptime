@@ -15,6 +15,13 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
+use ou_markdown::FeedMarkdown;
+use ou_notifications::chat_members::{ChatMember, ChatRefusal};
+use ou_notifications::public_note_approval::{
+    encode_public_note_approval_value, public_note_text_digest, PublicNoteApprovalPresses,
+    PublicNoteApprovalValue, PublicNoteKind, PublicNotePress, PublicNotePressed,
+    APPROVE_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
+};
 use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     sign_mattermost_action_context, MattermostAction, MattermostSignedActions,
@@ -1667,15 +1674,45 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     Ok(())
 }
 
+/// Stands in for what decides public notes: it keeps who pressed what, about which note.
+#[derive(Debug, Default)]
+struct RecordedNotePresses(Mutex<Vec<(Uuid, PublicNoteApprovalValue, String)>>);
+
+#[async_trait::async_trait]
+impl PublicNoteApprovalPresses for RecordedNotePresses {
+    async fn press(
+        &self,
+        member: &ChatMember,
+        value: &PublicNoteApprovalValue,
+        press: PublicNotePress<'_>,
+    ) -> Result<PublicNotePressed, ChatRefusal> {
+        let answer = match press {
+            PublicNotePress::StartReject => PublicNotePressed::AskForReason,
+            PublicNotePress::Approve => {
+                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **approved** it."))
+            }
+            PublicNotePress::Reject { .. } => {
+                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **rejected** it."))
+            }
+        };
+        let pressed = (member.user_id, value.clone(), format!("{press:?}"));
+        self.0.lock().push(pressed);
+        Ok(answer)
+    }
+}
+
 #[tokio::test]
 async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    // Mock server handling BOTH Matrix homeserver (whoami + profile displayname) AND Mattermost dialog open.
+    // Mock server handling BOTH Matrix homeserver (whoami + profile displayname) AND Mattermost
+    // (dialog open + a post only one person sees).
     let dialog_calls: Arc<parking_lot::Mutex<Vec<Value>>> =
         Arc::new(parking_lot::Mutex::new(Vec::new()));
     let dialog_calls_ref = Arc::clone(&dialog_calls);
+    let told: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let told_ref = Arc::clone(&told);
     let mock = Router::new()
         .route(
             "/_matrix/client/v3/account/whoami",
@@ -1696,6 +1733,13 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
                     Json(json!({ "status": "OK" }))
                 }
             }),
+        )
+        .route(
+            "/api/v4/posts/ephemeral",
+            post(move |Json(sent): Json<Value>| {
+                told_ref.lock().push(sent);
+                async { Json(json!({ "id": "post" })) }
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mock_base = format!("http://{}", listener.local_addr()?);
@@ -1707,7 +1751,6 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
 
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
-    let author_id = Uuid::new_v4();
     let team_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
@@ -1717,18 +1760,15 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     .bind(format!("a4ws-{}", project_id.simple()))
     .execute(&pool)
     .await?;
-    for (uid, name) in [(user_id, "Approver"), (author_id, "Author")] {
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
-        )
-        .bind(uid)
-        .bind(name)
-        .bind(format!("{name}-{}@example.test", uid.simple()))
-        .bind(format!("u-{}", uid.simple()))
-        .execute(&pool)
-        .await?;
-    }
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Approver', $2, $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("approver-{}@example.test", user_id.simple()))
+    .bind(format!("u-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
     sqlx::query(
         r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
            VALUES ($1, $2, 'Owners', $3, NOW(), NOW(), 1)"#,
@@ -1799,7 +1839,8 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     state_val.config = cfg;
     state_val.store = store;
     state_val.auth_resolver = Some(Arc::clone(&auth_resolver));
-    let state = Arc::new(state_val);
+    let note_presses = Arc::new(RecordedNotePresses::default());
+    let state = Arc::new(state_val.with_public_note_approvals(Arc::clone(&note_presses) as _));
     let app = crate::build_api_router(Arc::clone(&state), crate::PlatformAuth::new(auth_resolver));
 
     // --- A4-T3-18: Matrix connect normalizes URL, persists all fields, preserves workspaceProjectId ---
@@ -1996,164 +2037,92 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     .await?;
     assert_eq!(sm_tl_state, sm_ongoing);
 
-    // Public note approval in Mattermost (`ApprovePublicNote`).
-    let inc_state = Uuid::new_v4();
-    let inc_sev = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let step_id = Uuid::new_v4();
-    let note_id = Uuid::new_v4();
-    let submitted_at = "2026-12-23T02:00:00.000Z";
-    let note_text = "Mattermost public note approval text.";
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Investigating', $3, '#f59e0b', 1, TRUE, NOW(), NOW(), 1)"#,
-    )
-    .bind(inc_state)
-    .bind(project_id)
-    .bind(format!("is-{}", inc_state.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Critical', $3, '#ef4444', 1, NOW(), NOW(), 1)"#,
-    )
-    .bind(inc_sev)
-    .bind(project_id)
-    .bind(format!("isev-{}", inc_sev.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'MM Incident', $3, $4, $5, NOW(), NOW(), 1)"#,
-    )
-    .bind(inc_id)
-    .bind(project_id)
-    .bind(format!("mm-inc-{}", inc_id.simple()))
-    .bind(inc_state)
-    .bind(inc_sev)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "projectId", "eventType", "name", "order", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Incident', 'Comms', 1, NOW(), NOW(), 1)"#,
-    )
-    .bind(step_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
-           VALUES ($1, $2)"#,
-    )
-    .bind(step_id)
-    .bind(user_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentPublicNote" (
-               "_id", "projectId", "incidentId", "note", "postedAt", "isPublished",
-               "approvalStatus", "approval", "createdByUserId", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, NOW(), FALSE, 'WaitingForApproval', $5, $6, NOW(), NOW(), 1)"#,
-    )
-    .bind(note_id)
-    .bind(project_id)
-    .bind(inc_id)
-    .bind(note_text)
-    .bind(json!({
-        "submittedAt": submitted_at,
-        "submittedByUserId": author_id.to_string(),
-        "isEdit": false,
-        "approvals": []
-    }))
-    .bind(author_id)
-    .execute(&pool)
-    .await?;
-
-    let signed_pna = ou_notifications::public_note_approval::encode_public_note_approval_value(
-        &ou_notifications::public_note_approval::PublicNoteApprovalValue {
-            kind: ou_notifications::public_note_approval::PublicNoteKind::Incident,
-            project_id,
-            record_id: inc_id,
-            note_id,
-            submitted_at: submitted_at.to_owned(),
-            step_id: step_id.to_string(),
-            is_final: true,
-            is_edit: false,
-            text_digest: ou_notifications::public_note_approval::public_note_text_digest(note_text),
-        },
-        &state.config.token_signing_key,
-    );
-
-    // Pressing ViewRejectPublicNote opens the Mattermost rejection dialog.
-    let signed_reject_ctx = sign_mattermost_action_context(
-        &state.config.token_signing_key,
-        &MattermostSignedActions {
-            team_id: mm_team.to_owned(),
-            channel_id: Some(mm_channel.to_owned()),
-            actions: vec![MattermostAction {
-                action_id: ou_notifications::public_note_approval::VIEW_REJECT_PUBLIC_NOTE
-                    .to_owned(),
-                value: signed_pna.clone(),
-            }],
-        },
-    )
-    .into_iter()
-    .next()
-    .ok_or("signed reject ctx")?;
-    let (st, _, _) = call_route(
-        &app,
-        Method::POST,
-        "/api/mattermost/interactive",
-        &[],
-        Some(json!({
+    // A press on a public note's Approve or Reject goes to what decides public notes, with what
+    // the button asked about, as the member the Mattermost account is connected to.
+    let key = &state.config.token_signing_key;
+    let asked = PublicNoteApprovalValue {
+        kind: PublicNoteKind::Incident,
+        project_id,
+        record_id: Uuid::new_v4(),
+        note_id: Uuid::new_v4(),
+        submitted_at: "2026-12-23T02:00:00.000Z".to_owned(),
+        step_id: Uuid::new_v4().to_string(),
+        is_final: true,
+        is_edit: false,
+        text_digest: public_note_text_digest("We are investigating checkout errors."),
+    };
+    let signed = encode_public_note_approval_value(&asked, key);
+    let press = async |action_id: &str, value: &str| -> TestResult<Value> {
+        let context = sign_mattermost_action_context(
+            key,
+            &MattermostSignedActions {
+                team_id: mm_team.to_owned(),
+                channel_id: Some(mm_channel.to_owned()),
+                actions: vec![MattermostAction {
+                    action_id: action_id.to_owned(),
+                    value: value.to_owned(),
+                }],
+            },
+        )
+        .into_iter()
+        .next()
+        .ok_or("no signed action")?;
+        let body = json!({
             "team_id": mm_team,
             "channel_id": mm_channel,
             "user_id": mm_user,
             "trigger_id": "trig-mm-1",
-            "context": signed_reject_ctx
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(dialog_calls.lock().len(), 1);
+            "context": context
+        });
+        let path = "/api/mattermost/interactive";
+        let (status, _, answer) = call_route(&app, Method::POST, path, &[], Some(body)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    };
+    let answer = press(APPROVE_PUBLIC_NOTE, &signed).await?;
+    assert_eq!(answer["ephemeral_text"], "You **approved** it.");
 
-    // Pressing ApprovePublicNote approves & publishes the note!
-    let signed_approve_ctx = sign_mattermost_action_context(
-        &state.config.token_signing_key,
-        &MattermostSignedActions {
-            team_id: mm_team.to_owned(),
-            channel_id: Some(mm_channel.to_owned()),
-            actions: vec![MattermostAction {
-                action_id: ou_notifications::public_note_approval::APPROVE_PUBLIC_NOTE.to_owned(),
-                value: signed_pna,
-            }],
-        },
-    )
-    .into_iter()
-    .next()
-    .ok_or("signed approve ctx")?;
-    let (st, _, j) = call_route(
-        &app,
-        Method::POST,
-        "/api/mattermost/interactive",
-        &[],
-        Some(json!({
+    // Reject asks why in a form, and says what came of it where the button was pressed. Without
+    // a reason the form stays open.
+    let answer = press(VIEW_REJECT_PUBLIC_NOTE, &signed).await?;
+    assert_eq!(answer, json!({}));
+    let form = dialog_calls.lock().pop().ok_or("no form was opened")?;
+    let give_reason = async |reason: &str| -> TestResult<Value> {
+        let body = json!({
             "team_id": mm_team,
             "channel_id": mm_channel,
             "user_id": mm_user,
-            "context": signed_approve_ctx
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "mm approve: {j}");
-    let (approval_status, is_published): (String, bool) = sqlx::query_as(
-        r#"SELECT "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
-    )
-    .bind(note_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(approval_status, "Approved");
-    assert!(is_published);
+            "state": form["dialog"]["state"],
+            "submission": { "reason": reason }
+        });
+        let path = "/api/mattermost/dialog";
+        let (status, _, answer) = call_route(&app, Method::POST, path, &[], Some(body)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    };
+    let answer = give_reason("  ").await?;
+    let refused = answer["errors"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        refused.starts_with("Say why the public note is rejected"),
+        "{answer}"
+    );
+    assert_eq!(give_reason(" Name no vendor. ").await?, json!({}));
+    let post = json!({ "channel_id": mm_channel, "message": "You **rejected** it." });
+    assert_eq!(*told.lock(), [json!({ "user_id": mm_user, "post": post })]);
+
+    // A button somebody changed decides nothing.
+    let answer = press(APPROVE_PUBLIC_NOTE, &format!("{signed}x")).await?;
+    assert_eq!(
+        answer["ephemeral_text"],
+        UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE
+    );
+    let pressed = [
+        "Approve",
+        "StartReject",
+        r#"Reject { reason: "Name no vendor." }"#,
+    ]
+    .map(|press| (user_id, asked.clone(), press.to_owned()));
+    assert_eq!(*note_presses.0.lock(), pressed);
     Ok(())
 }
 

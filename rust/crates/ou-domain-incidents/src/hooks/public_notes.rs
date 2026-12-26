@@ -15,7 +15,8 @@
 //! - Holds edits of published notes in `pendingNote` (leaving `note` unchanged on status pages)
 //!   with CAS on `version`, refuses changing attachments of a published note while approval is
 //!   required, and restarts approval on edits of unpublished notes.
-//! - Posts `PublicNote` or `PublicNoteApproval` activity feed entries on create.
+//! - Tells subscribers of an edit that waits only once it is approved.
+//! - Posts `PublicNote` or `PublicNoteApproval` activity feed entries on creates and edits.
 //! - Refuses creating/updating a `PublicNoteApprovalStep` without at least one approver user or
 //!   team, and refuses deleting the last step of an enabled approval policy.
 //! - Has the people a note waits for asked, once it is written or the steps change, and the chat
@@ -27,20 +28,22 @@ use super::{
 };
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::public_note_approvals::{
-    ApprovalEventType, ApproverChange, CopiesOfDeleted, Deleting, PublicNoteAsks,
+    dropped_edit, is_approval_required, waiting, ApprovalEventType, ApproverChange,
+    CopiesOfDeleted, Deleting, NoteState, PublicNoteAsks, Round, UPDATE_MESSAGE_COLUMN,
+    UPDATE_STATUS_COLUMN,
 };
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_db_pg::relation_id::read as read_id;
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    unwrap_typed_wire_scalar, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    HookRegistryError, InteractionProps, ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate,
+    PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::note_entries::NoteTable;
-use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_notifications::public_note_approval::PublicNoteKind;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -187,8 +190,6 @@ struct PublicNoteSpec {
     parent_relation: &'static str,
     parent_notify_column: &'static str,
     private_refusal: Option<&'static str>,
-    approval_switch_column: &'static str,
-    record_type: WorkspaceEventType,
 }
 
 const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
@@ -200,8 +201,6 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "incident",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
         private_refusal: Some(PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE),
-        approval_switch_column: "requireApprovalForIncidentPublicNotes",
-        record_type: WorkspaceEventType::Incident,
     },
     PublicNoteSpec {
         kind: PublicNoteKind::IncidentEpisode,
@@ -211,8 +210,6 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "incidentEpisode",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
         private_refusal: Some(PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE),
-        approval_switch_column: "requireApprovalForIncidentPublicNotes",
-        record_type: WorkspaceEventType::IncidentEpisode,
     },
     PublicNoteSpec {
         kind: PublicNoteKind::ScheduledMaintenance,
@@ -222,8 +219,6 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_relation: "scheduledMaintenance",
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
         private_refusal: None,
-        approval_switch_column: "requireApprovalForScheduledMaintenancePublicNotes",
-        record_type: WorkspaceEventType::ScheduledMaintenance,
     },
 ];
 
@@ -237,84 +232,74 @@ struct PublicNoteHooks {
 struct PublicNoteCreateCarry {
     is_required: bool,
     keep_posted_at: bool,
-    submitted_by_user_id: Option<String>,
+    submitted_by_user_id: Option<Uuid>,
     skip_subscribers: bool,
+}
+
+/// What an edit writes to its note besides, handed from `on_before_update` to
+/// `on_update_permitted`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ApprovalOfEdit {
+    /// The columns of the note's approval.
+    columns: Map<String, Value>,
+    /// Its text waits in `pendingNote`, and the published note keeps its own.
+    is_text_held: bool,
+    /// Subscribers hear nothing of it now.
+    is_told_later: bool,
+}
+
+impl ApprovalOfEdit {
+    /// `update_by`, with this written once it is permitted, and `waiting` looked after once it
+    /// is written.
+    fn carried_by(
+        self,
+        mut update_by: UpdateBy,
+        waiting: Option<EditOfWaitingNote>,
+    ) -> Result<OnUpdate, DbError> {
+        let approval =
+            serde_json::to_value(self).map_err(|error| DbError::Database(error.to_string()))?;
+        update_by
+            .misc_data_props
+            .insert(PENDING_APPROVAL_UPDATE_KEY.to_string(), approval);
+        Ok(match waiting {
+            Some(waiting) => OnUpdate::with_carry_forward(update_by, CarryForward::new(waiting)),
+            None => OnUpdate::new(update_by),
+        })
+    }
+}
+
+/// An edit that is no update of what status pages show, and is held to the version its note was
+/// read at.
+#[derive(Debug)]
+struct EditOfWaitingNote {
+    note_id: Uuid,
+    turn: EditTurn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditTurn {
+    /// The new text of a published note waits for approval.
+    Sent,
+    /// A note that is not published yet waits for approval again, as edited.
+    SentAgain,
+    /// The text is the published one again: the edit that waited is dropped.
+    Withdrawn,
 }
 
 fn approval_column_written_by_oneuptime_message(column: &str) -> String {
     format!("{column} is set by OneUptime as a public note is approved, and cannot be written.")
 }
 
-async fn is_approval_required(
-    ctx: HookContext<'_>,
-    project_id: &str,
-    switch_column: &str,
-) -> Result<bool, DbError> {
-    if project_id.is_empty() {
-        return Ok(false);
-    }
-    let rows = find_rows(
-        ctx,
-        "Project",
-        object([("_id", json!(project_id))]),
-        columns(&["_id", switch_column]),
-        None,
-        1,
-    )
-    .await?;
-    Ok(rows.first().and_then(|row| row.get(switch_column)) == Some(&Value::Bool(true)))
+/// Who `props` are, where they are somebody.
+fn user_of(props: &InteractionProps) -> Option<Uuid> {
+    Uuid::parse_str(props.user_id.as_deref()?).ok()
 }
 
-fn build_approval_round(
-    now_iso: &str,
-    submitted_by_user_id: Option<&str>,
-    is_edit: bool,
-    keep_posted_at: bool,
-    notify_subscribers_of_edit: bool,
-    before: Option<Value>,
-) -> Value {
-    let mut round = Map::new();
-    round.insert("submittedAt".to_string(), json!(now_iso));
-    if let Some(uid) = submitted_by_user_id.filter(|s| !s.is_empty()) {
-        round.insert("submittedByUserId".to_string(), json!(uid));
-    }
-    round.insert("isEdit".to_string(), json!(is_edit));
-    round.insert("keepPostedAt".to_string(), json!(keep_posted_at));
-    if notify_subscribers_of_edit {
-        round.insert("notifySubscribersOfEdit".to_string(), json!(true));
-    }
-    round.insert("approvals".to_string(), json!([]));
-    if let Some(prev) = before {
-        round.insert("before".to_string(), prev);
-    }
-    Value::Object(round)
-}
-
-fn note_has_waiting_or_rejected_edit(row: &PgRow) -> bool {
-    let is_published = row.get("isPublished") != Some(&Value::Bool(false));
-    let has_pending = row.get("pendingNote").and_then(Value::as_str).is_some();
-    let status = row.get("approvalStatus").and_then(Value::as_str);
-    is_published && has_pending && matches!(status, Some("WaitingForApproval" | "Rejected"))
-}
-
-fn build_dropped_edit_columns(round: Option<&Value>) -> Map<String, Value> {
-    let before = round
-        .and_then(Value::as_object)
-        .and_then(|obj| obj.get("before"))
-        .and_then(Value::as_object);
-    let prev_status = before
-        .and_then(|b| b.get("status"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let prev_round = before
-        .and_then(|b| b.get("round"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut cols = Map::new();
-    cols.insert("pendingNote".to_string(), Value::Null);
-    cols.insert("approvalStatus".to_string(), prev_status);
-    cols.insert("approval".to_string(), prev_round);
-    cols
+/// Whether an update asks to have subscribers told of it.
+fn asks_to_tell_subscribers(data: &Map<String, Value>) -> bool {
+    data.get(UPDATE_STATUS_COLUMN)
+        .and_then(|status| unwrap_typed_wire_scalar(status).ok())
+        .is_some_and(|status| status == "Pending")
 }
 
 fn count_relation_items(value: Option<&Value>) -> usize {
@@ -413,13 +398,12 @@ impl ModelHooks for PublicNoteHooks {
 
         let project_id =
             project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
-        let is_required =
-            is_approval_required(ctx, &project_id, self.spec.approval_switch_column).await?;
+        let is_required = is_approval_required(ctx.service, self.spec.kind, &project_id).await?;
 
         let carry = PublicNoteCreateCarry {
             is_required,
             keep_posted_at,
-            submitted_by_user_id: create_by.props.user_id.clone(),
+            submitted_by_user_id: user_of(&create_by.props),
             skip_subscribers: !notify_subscribers,
         };
         Ok(OnCreate::with_carry_forward(
@@ -457,20 +441,10 @@ impl ModelHooks for PublicNoteHooks {
         }
 
         if carry.is_required {
-            let now_iso = now_text();
             data.insert("isPublished".to_string(), json!(false));
-            data.insert("approvalStatus".to_string(), json!("WaitingForApproval"));
-            data.insert(
-                "approval".to_string(),
-                build_approval_round(
-                    &now_iso,
-                    carry.submitted_by_user_id.as_deref(),
-                    false,
-                    carry.keep_posted_at,
-                    false,
-                    None,
-                ),
-            );
+            let mut round = Round::starting(Utc::now(), carry.submitted_by_user_id);
+            round.keep_posted_at = carry.keep_posted_at;
+            data.extend(waiting(&round));
             data.insert("pendingNote".to_string(), Value::Null);
         } else {
             data.insert("isPublished".to_string(), json!(true));
@@ -496,40 +470,13 @@ impl ModelHooks for PublicNoteHooks {
             }
             return Ok(created);
         }
+        // It waits: its channels hear of it, and its workflows start, once it is published.
         if let (Some(asks), Ok(note_id)) =
             (asks(&self.teller), Uuid::parse_str(&id_of(&created, "_id")))
         {
             asks.after_notes_written(self.spec.kind, &[note_id]);
+            asks.tell_sent(self.spec.kind, note_id, false, props).await;
         }
-        // Its channels hear of it once it is published.
-        let record = WorkspaceRecord::new(
-            id_of(&created, "projectId"),
-            self.spec.record_type,
-            id_of(&created, self.spec.parent_column),
-        );
-        let name = self.feeds.name(ctx.service, &record).await?.markdown();
-        let note = FeedMarkdown::as_markdown(
-            created
-                .get("note")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default(),
-        );
-        let said = FeedMarkdown::template(
-            &[
-                "📝 sent a **public note** on ",
-                " for approval. It is published once it is approved.\n\n",
-                "",
-            ],
-            &[MarkdownArg::Markdown(&name), MarkdownArg::Markdown(&note)],
-        );
-        let entry = RecordEntry::new("PublicNoteApproval", said.into_string())
-            .color(YELLOW_500)
-            .made_by(
-                created.get("createdByUserId").and_then(Value::as_str),
-                props,
-            );
-        self.feeds.write(ctx.service, &record, entry).await;
         Ok(created)
     }
 
@@ -583,25 +530,23 @@ impl ModelHooks for PublicNoteHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let any_unpublished = notes
+        let any_undecided = notes
             .iter()
-            .any(|row| row.get("isPublished") == Some(&Value::Bool(false)));
-        let any_waiting_edit = notes.iter().any(note_has_waiting_or_rejected_edit);
+            .any(|row| NoteState::of_row(row) != NoteState::Published);
         let mut any_required = false;
         let mut checked_projects: HashSet<String> = HashSet::new();
         for row in &notes {
             let pid = id_of(row, "projectId");
             if !pid.is_empty()
                 && checked_projects.insert(pid.to_ascii_lowercase())
-                && is_approval_required(ctx, &pid, self.spec.approval_switch_column).await?
+                && is_approval_required(ctx.service, self.spec.kind, &pid).await?
             {
                 any_required = true;
                 break;
             }
         }
 
-        let is_governed = any_unpublished || any_waiting_edit || any_required;
-        if !is_governed {
+        if !any_undecided && !any_required {
             return Ok(OnUpdate::new(update_by));
         }
 
@@ -629,9 +574,12 @@ impl ModelHooks for PublicNoteHooks {
             sent_files != stored_files
         };
 
-        let is_published = note.get("isPublished") != Some(&Value::Bool(false));
-        let now_iso = now_text();
-        let editor_user_id = update_by.props.user_id.as_deref();
+        let state = NoteState::of_row(note);
+        let round = note.get("approval").and_then(Round::read);
+        let mut sent = Round::starting(Utc::now(), user_of(&update_by.props));
+        let note_id = Uuid::parse_str(&id_of(note, "_id"))
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        let of_edit = |turn| Some(EditOfWaitingNote { note_id, turn });
 
         // Helper to enforce optimistic CAS on version (`holdToVersionRead`).
         let hold_version = |query: &mut Map<String, Value>| -> Result<(), DbError> {
@@ -642,50 +590,37 @@ impl ModelHooks for PublicNoteHooks {
             Ok(())
         };
 
-        // Case A: Unpublished note — edits apply directly and restart approval from step 1.
-        if !is_published {
-            if is_text_changed || is_files_changed {
-                let keep_posted_at = note
-                    .get("approval")
-                    .and_then(Value::as_object)
-                    .and_then(|obj| obj.get("keepPostedAt"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                hold_version(&mut update_by.query)?;
-                let mut cols = Map::new();
-                cols.insert("approvalStatus".to_string(), json!("WaitingForApproval"));
-                cols.insert(
-                    "approval".to_string(),
-                    build_approval_round(
-                        &now_iso,
-                        editor_user_id,
-                        false,
-                        keep_posted_at,
-                        false,
-                        None,
-                    ),
-                );
-                update_by
-                    .misc_data_props
-                    .insert(PENDING_APPROVAL_UPDATE_KEY.to_string(), Value::Object(cols));
+        // Not published yet: written as it is sent, and sent for approval again from the first
+        // step. Nobody was told of the note yet, so nobody hears of an update of it.
+        if !state.is_published() {
+            let mut approval = ApprovalOfEdit {
+                is_told_later: true,
+                ..ApprovalOfEdit::default()
+            };
+            if !is_text_changed && !is_files_changed {
+                return approval.carried_by(update_by, None);
             }
-            return Ok(OnUpdate::new(update_by));
+            hold_version(&mut update_by.query)?;
+            sent.keep_posted_at = round.is_some_and(|round| round.keep_posted_at);
+            approval.columns = waiting(&sent);
+            return approval.carried_by(update_by, of_edit(EditTurn::SentAgain));
         }
 
-        // Case B: Published note, approval switched off — apply edit and clear any stale pending edit.
+        // Published, and approval is no longer asked for: the edit applies, and takes the place
+        // of one that waits.
         let pid = id_of(note, "projectId");
-        let required = is_approval_required(ctx, &pid, self.spec.approval_switch_column).await?;
-        if !required {
-            if note_has_waiting_or_rejected_edit(note) {
-                let cols = build_dropped_edit_columns(note.get("approval"));
-                update_by
-                    .misc_data_props
-                    .insert(PENDING_APPROVAL_UPDATE_KEY.to_string(), Value::Object(cols));
+        if !is_approval_required(ctx.service, self.spec.kind, &pid).await? {
+            if !state.is_of_edit() {
+                return Ok(OnUpdate::new(update_by));
             }
-            return Ok(OnUpdate::new(update_by));
+            let approval = ApprovalOfEdit {
+                columns: dropped_edit(round.as_ref()),
+                ..ApprovalOfEdit::default()
+            };
+            return approval.carried_by(update_by, None);
         }
 
-        // Case C: Published note, approval ON — files cannot change.
+        // Published, and approval is asked for: its files cannot change.
         if is_files_changed {
             return refuse(ATTACHMENTS_OF_PUBLISHED_NOTE_MESSAGE);
         }
@@ -693,79 +628,73 @@ impl ModelHooks for PublicNoteHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        // Editing back to the currently published text drops any waiting edit.
+        // Back to the published text: an edit that waits is dropped.
         if !is_text_changed {
-            if note_has_waiting_or_rejected_edit(note) {
-                hold_version(&mut update_by.query)?;
-                let cols = build_dropped_edit_columns(note.get("approval"));
-                update_by
-                    .misc_data_props
-                    .insert(PENDING_APPROVAL_UPDATE_KEY.to_string(), Value::Object(cols));
+            if !state.is_of_edit() {
+                return Ok(OnUpdate::new(update_by));
             }
-            return Ok(OnUpdate::new(update_by));
+            hold_version(&mut update_by.query)?;
+            let approval = ApprovalOfEdit {
+                columns: dropped_edit(round.as_ref()),
+                is_text_held: false,
+                is_told_later: true,
+            };
+            return approval.carried_by(update_by, of_edit(EditTurn::Withdrawn));
         }
 
-        // Hold the edited text in `pendingNote`, leaving published `note` intact on status pages!
-        // Keep `"note"` in `update_by.data` until `on_update_permitted` so RBAC still enforces
-        // column-level update permission on `"note"`, then swap `"note"` -> `"pendingNote"` there.
-        let pending_note = update_by
-            .data
-            .get("note")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default();
-
-        let before = if note_has_waiting_or_rejected_edit(note) {
-            note.get("approval")
-                .and_then(Value::as_object)
-                .and_then(|obj| obj.get("before"))
-                .cloned()
-                .unwrap_or_else(|| json!({ "status": Value::Null, "round": Value::Null }))
+        // The new text waits in `pendingNote`. `note` stays in the update until it is permitted,
+        // so that it takes the permission to edit the note's text.
+        let before = if state.is_of_edit() {
+            round.and_then(|round| round.before)
         } else {
-            json!({
-                "status": note.get("approvalStatus").cloned().unwrap_or(Value::Null),
-                "round": note.get("approval").cloned().unwrap_or(Value::Null),
-            })
+            Some(json!({
+                "status": note.get("approvalStatus"),
+                "round": note.get("approval"),
+            }))
         };
-
-        let notify_of_edit =
-            update_by.misc_data_props.get("notifySubscribersOnUpdate") == Some(&Value::Bool(true));
-
+        sent.is_edit = true;
+        sent.before = before.or_else(|| Some(json!({ "status": null, "round": null })));
+        let mut columns = waiting(&sent);
+        let text = update_by.data.get("note").and_then(Value::as_str);
+        columns.insert("pendingNote".to_string(), json!(text.unwrap_or_default()));
         hold_version(&mut update_by.query)?;
-        let mut cols = Map::new();
-        cols.insert("pendingNote".to_string(), json!(pending_note));
-        cols.insert("approvalStatus".to_string(), json!("WaitingForApproval"));
-        cols.insert(
-            "approval".to_string(),
-            build_approval_round(
-                &now_iso,
-                editor_user_id,
-                true,
-                false,
-                notify_of_edit,
-                Some(before),
-            ),
-        );
-        update_by.misc_data_props.insert(
-            PENDING_APPROVAL_UPDATE_KEY.to_string(),
-            json!({
-                "removeNote": true,
-                "columns": Value::Object(cols),
-            }),
-        );
-        Ok(OnUpdate::new(update_by))
+        let approval = ApprovalOfEdit {
+            columns,
+            is_text_held: true,
+            is_told_later: true,
+        };
+        approval.carried_by(update_by, of_edit(EditTurn::Sent))
     }
 
-    /// An edit that was held for approval wrote no note: its text waits beside the published one.
+    /// An edit that waits for approval is no update of the note yet: its record's feed says that
+    /// it was sent, and whoever it waits for is asked. One that wrote nothing found its note
+    /// changed since it was read - approved, rejected or edited - so whoever made it is told to
+    /// look again.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        let edit = on_update.carry_forward.take::<EditOfWaitingNote>();
         let update_by = &on_update.update_by;
-        // Sent for approval again, dropped, decided or published: whom it waits for changed, or
-        // what they were asked is no longer so.
+        if let Some(EditOfWaitingNote { note_id, turn }) = edit {
+            if !updated_ids.contains(&note_id) {
+                return refuse(NOTE_CHANGED_MEANWHILE_MESSAGE);
+            }
+            if let Some(asks) = asks(&self.teller) {
+                let (kind, props) = (self.spec.kind, &update_by.props);
+                asks.after_notes_written(kind, &[note_id]);
+                match turn {
+                    EditTurn::Sent => asks.tell_sent(kind, note_id, false, props).await,
+                    EditTurn::SentAgain => asks.tell_sent(kind, note_id, true, props).await,
+                    EditTurn::Withdrawn => asks.tell_edit_withdrawn(kind, note_id, props).await,
+                }
+            }
+            return Ok(());
+        }
+        // Dropped, decided or published: whom it waits for changed, or what they were asked is no
+        // longer so.
         let is_approval_written = update_by.data.contains_key("note")
             || APPROVAL_COLUMNS
                 .iter()
@@ -790,28 +719,40 @@ impl ModelHooks for PublicNoteHooks {
 
     async fn on_update_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        if let Some(Value::Object(pending)) = update_by
+        let approval = update_by
             .misc_data_props
             .remove(PENDING_APPROVAL_UPDATE_KEY)
-        {
-            if pending.get("removeNote") == Some(&Value::Bool(true)) {
-                update_by.data.remove("note");
-            }
-            if let Some(Value::Object(cols)) = pending.get("columns") {
-                for (k, v) in cols {
-                    update_by.data.insert(k.clone(), v.clone());
-                }
-            } else {
-                for (k, v) in pending {
-                    if k != "removeNote" {
-                        update_by.data.insert(k, v);
-                    }
-                }
+            .map(serde_json::from_value::<ApprovalOfEdit>)
+            .transpose()
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        // The hook of subscribers' notifications has queued by now what the caller asked for.
+        let is_told_later = asks_to_tell_subscribers(&update_by.data)
+            && match &approval {
+                Some(approval) => approval.is_told_later,
+                None => self.names_an_unpublished_note(ctx, update_by).await?,
+            };
+        if is_told_later {
+            update_by.data.remove(UPDATE_STATUS_COLUMN);
+            update_by.data.remove(UPDATE_MESSAGE_COLUMN);
+        }
+        let Some(mut approval) = approval else {
+            return Ok(());
+        };
+        if approval.is_text_held {
+            update_by.data.remove("note");
+            let round = approval.columns.get_mut("approval");
+            if let Some(round) = round
+                .and_then(Value::as_object_mut)
+                .filter(|_| is_told_later)
+            {
+                // Once it is approved.
+                round.insert("notifySubscribersOfEdit".to_string(), json!(true));
             }
         }
+        update_by.data.extend(approval.columns);
         Ok(())
     }
 
@@ -842,6 +783,32 @@ impl ModelHooks for PublicNoteHooks {
     ) -> Result<(), DbError> {
         say_deleted(&self.teller, on_delete, deleted_ids);
         Ok(())
+    }
+}
+
+impl PublicNoteHooks {
+    /// Whether an update that writes neither text nor files names a note that is not published:
+    /// nobody was told of that one yet, so there is no update to tell them of.
+    async fn names_an_unpublished_note(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<bool, DbError> {
+        let writes = |column| update_by.data.contains_key(column);
+        if update_by.props.is_root || writes("note") || writes("attachments") {
+            return Ok(false);
+        }
+        let notes = ctx
+            .service
+            .find_rows_and_hold_update_to_them(
+                ctx.table,
+                update_by,
+                &columns(&["_id", "isPublished"]),
+            )
+            .await?;
+        Ok(notes
+            .iter()
+            .any(|note| !NoteState::of_row(note).is_published()))
     }
 }
 
@@ -907,10 +874,11 @@ impl PublicNoteApprovalStepHooks {
     }
 }
 
-fn approval_switch_for_event_type(event_type: &str) -> Option<&'static str> {
+/// A kind of note that steps of `event_type` approve.
+fn notes_of_event_type(event_type: &str) -> Option<PublicNoteKind> {
     match event_type {
-        "Incident" => Some("requireApprovalForIncidentPublicNotes"),
-        "ScheduledMaintenance" => Some("requireApprovalForScheduledMaintenancePublicNotes"),
+        "Incident" => Some(PublicNoteKind::Incident),
+        "ScheduledMaintenance" => Some(PublicNoteKind::ScheduledMaintenance),
         _ => None,
     }
 }
@@ -935,7 +903,7 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             .get("eventType")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if approval_switch_for_event_type(event_type).is_none() {
+        if notes_of_event_type(event_type).is_none() {
             return refuse(
                 "Say whose public notes the step approves: Incident or ScheduledMaintenance.",
             );
@@ -1037,7 +1005,7 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
         for step in &deleting {
             let project_id = id_of(step, "projectId");
             let event_type = step.get("eventType").and_then(Value::as_str).unwrap_or("");
-            let Some(switch_col) = approval_switch_for_event_type(event_type) else {
+            let Some(kind) = notes_of_event_type(event_type) else {
                 continue;
             };
             if project_id.is_empty() {
@@ -1047,7 +1015,7 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             if !checked.insert(key) {
                 continue;
             }
-            if !is_approval_required(ctx, &project_id, switch_col).await? {
+            if !is_approval_required(ctx.service, kind, &project_id).await? {
                 continue;
             }
 

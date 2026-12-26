@@ -513,47 +513,6 @@ async fn action_item_routes_read_ids_as_node_does() -> TestResult {
     Ok(())
 }
 
-/// `PublicNoteApprovalRoutes.readNoteIds`: a list of at most 100 IDs, each text that is an ID
-/// with nothing around it; each note is asked about once.
-async fn approval_summaries_read_note_ids_as_node_does() -> TestResult {
-    let w = World::new().await?;
-    w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_note(note(NOTE_1, NoteKind::IncidentPublicNote, INC_1))
-        .await?;
-    let owner = w.owner()?;
-    let uri = "/incident-public-note/approval/notes";
-    let not_a_list = "noteIds must be a list of note IDs.";
-
-    for asked in [
-        json!({}),
-        json!({ "noteIds": NOTE_1 }),
-        json!({ "noteIds": [NOTE_1, 7] }),
-        json!({ "noteIds": [format!(" {NOTE_1}")] }),
-        json!({ "noteIds": [NOTE_1.replace('-', "")] }),
-        json!([NOTE_1]),
-    ] {
-        assert_refused(
-            &w.post(uri, &owner, asked).await?,
-            StatusCode::BAD_REQUEST,
-            not_a_list,
-        );
-    }
-    let too_many: Vec<String> = (0..101)
-        .map(|n| format!("b0000000-0000-4000-8000-{n:012}"))
-        .collect();
-    assert_refused(
-        &w.post(uri, &owner, json!({ "noteIds": too_many })).await?,
-        StatusCode::BAD_REQUEST,
-        "Ask about at most 100 notes at a time.",
-    );
-    let twice = json!({ "noteIds": [NOTE_1, NOTE_1.to_uppercase(), NOTE_1] });
-    let (status, body) = w.post(uri, &owner, twice).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of_notes(&body), vec![NOTE_1.to_string()]);
-    Ok(())
-}
-
 /// `IncidentVideoCallAPI.getCall` reads the call the path names with the caller's props: an ID
 /// as `ObjectID.isValidUUID` reads one, a caller who may read calls (refused otherwise, even
 /// one who may start them), and a call of the project whose incident the caller may see.
@@ -1445,7 +1404,6 @@ ou_domain_incidents::twin_tests!(
     who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes,
     action_item_routes_wait_while_incidents_is_off,
     action_item_routes_read_ids_as_node_does,
-    approval_summaries_read_note_ids_as_node_does,
     video_calls_are_read_as_the_caller_reads_them,
     parts_of_a_record_that_is_gone_are_not_found,
     accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident,

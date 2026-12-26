@@ -269,7 +269,6 @@ async fn card_of_press(
         return match press_public_note_approval(
             state,
             pool,
-            service,
             PublicNoteApprovalPress {
                 workspace,
                 chat_user_id: teams_user_id,
@@ -280,7 +279,7 @@ async fn card_of_press(
         )
         .await
         {
-            PublicNoteApprovalPressed::Answer(answer) => teams_text_card(&answer),
+            PublicNoteApprovalPressed::Answer(answer) => teams_text_card(&teams_answer(&answer)),
             PublicNoteApprovalPressed::OpenRejectForm { signed_value, .. } => {
                 build_teams_reject_public_note_card(&signed_value)
             }
