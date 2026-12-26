@@ -1,6 +1,7 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
 use super::*;
+use crate::call_keypad::record_acknowledgement;
 use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
 use serde_json::Map;
@@ -500,10 +501,7 @@ pub(super) async fn test_page_person(
     // with the person's line saying why. One that starts later says so once it does.
     if delivered {
         if outcome != DispatchPageOutcome::StartsLater {
-            state
-                .escalation_engine
-                .mark_line_sent(&exec_id, &line_id)
-                .await?;
+            state.escalation_engine.mark_line_sent(&line_id).await?;
         }
         run.status = OnCallDutyPolicyStatus::Executing;
         run.status_message = TEST_PAGE_SENT_TO_ONE.to_string();
@@ -1127,10 +1125,15 @@ pub(super) async fn test_page_acknowledge_post(
     if is_test_page_answered(&state, &message).await? {
         return Ok(json_no_cache(&json!({ "answer": "AlreadyAcknowledged" })));
     }
-    state
-        .escalation_engine
-        .acknowledge_execution(&run.id, &user_id)
-        .await?;
+    if record_acknowledgement(&state, &message).await?.is_none() {
+        // Not by this press: another one answered it meanwhile, or nothing was written.
+        let answer = if is_test_page_answered(&state, &message).await? {
+            "AlreadyAcknowledged"
+        } else {
+            "NotAcknowledged"
+        };
+        return Ok(json_no_cache(&json!({ "answer": answer })));
+    }
     state.notify_test_page_acknowledged(&project_id, &run.id, &user_id, &message.channel);
     Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
 }

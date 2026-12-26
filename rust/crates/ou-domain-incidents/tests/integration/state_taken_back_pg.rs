@@ -3,8 +3,8 @@
 //! next, each person with the rest of their notification rules (#17698).
 
 use crate::on_call_world::{
-    signed_in, without_links, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
-    FAY, PROJECT,
+    signed_in, without_links, Kind, Line, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT,
+    DAN, FAY, PROJECT,
 };
 use chrono::{Duration, Utc};
 use ou_db_pg::testing::ToldWorkflows;
@@ -454,6 +454,68 @@ async fn an_answer_goes_with_the_acknowledgement_it_made_pg() -> TestResult {
             );
             assert_eq!(people, ["Ada"]);
         }
+    }
+    Ok(())
+}
+
+/// Ada answers her page, and so the one of a policy that had left her to it. When that is taken
+/// back, the policies' logs say of her what they said before, and her level counts her again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_policies_logs_forget_an_answer_that_is_taken_back_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let payments = w
+        .policy("Payments", &[(&[ADA, BOB], 60), (&[CAT], 60)])
+        .await?;
+    let search = w.policy("Search", &[(&[ADA], 60)]).await?;
+    for kind in Kind::ALL {
+        let record = w.open(kind, Severity::Critical, &[payments]).await?;
+        w.wait_for_people(kind, record, 2).await?;
+        w.settle().await;
+        w.start_policy(kind, record, search, &ou_db_pg::InteractionProps::root())
+            .await?;
+        w.levels_paged().await?;
+        w.settle().await;
+        let lines = async || {
+            let mut lines = w.lines(kind, record).await?;
+            lines.sort();
+            TestResult::Ok(lines)
+        };
+        let paged = lines().await?;
+        let of_ada = |status: &str| {
+            let is_hers = |line: &&Line| line.person.as_deref() == Some("Ada");
+            let policies = paged.iter().filter(is_hers);
+            let policies = policies.filter(|line| line.status == status);
+            policies.map(|line| line.policy.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(of_ada("Notification Sent"), [Some("Payments".to_string())]);
+        assert_eq!(of_ada("Already Paged"), [Some("Search".to_string())]);
+
+        let run = w.runs(kind, record).await?[0].id.to_string();
+        w.engine()
+            .acknowledge_execution(&run, &ADA.to_string())
+            .await?;
+        w.settle().await;
+        let answered = lines().await?;
+        let answered = answered
+            .iter()
+            .filter(|line| line.status == "Successfully Acknowledged");
+        assert_eq!(answered.count(), 2, "{kind:?}");
+
+        take_back(&w, kind, record, State::Acknowledged).await?;
+        assert_eq!(lines().await?, paged, "{kind:?}");
+        let escalated = w
+            .engine()
+            .pass_on_execution(&run, &BOB.to_string(), None)
+            .await?;
+        let result = escalated.result.ok_or("Bob could not escalate")?;
+        let expected = ou_domain_incidents::escalation::PassOnOutcomeKind::OthersStillPaged;
+        assert_eq!(result.outcome, expected);
+        assert_eq!(result.still_paged_names, ["Ada Lovelace"], "{kind:?}");
+
+        // The job that would take these runs up again is not run here.
+        w.move_to(kind, record, State::Resolved, &signed_in(CAT))
+            .await?;
+        w.settle().await;
     }
     Ok(())
 }
