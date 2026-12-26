@@ -852,6 +852,37 @@ pub fn slack_blocks_of_long_message(
     slack_blocks(inputs, uploaded_file_ids, SLACK_MAX_BLOCKS_PER_MESSAGE)
 }
 
+/// The message `inputs` go out as, and the ones after it when they have more than the 50 blocks
+/// that Slack takes in one: none is left out. Each has its own blocks without images, for when
+/// Slack does not show one of them.
+pub fn slack_messages(
+    inputs: &[SlackBlockInput],
+    uploaded_file_ids: &HashMap<String, String>,
+) -> (BuiltSlackBlocks, Vec<BuiltSlackBlocks>) {
+    let blocks = slack_blocks_of_long_message(inputs, uploaded_file_ids);
+    if blocks.len() <= SLACK_MAX_BLOCKS_PER_MESSAGE {
+        let only = build_slack_blocks(inputs, uploaded_file_ids, false);
+        return (only, Vec::new());
+    }
+    let message = |blocks: &[Value]| BuiltSlackBlocks {
+        blocks: blocks.to_vec(),
+        blocks_without_images: blocks.iter().map(without_image).collect(),
+    };
+    let (first, rest) = blocks.split_at(SLACK_MAX_BLOCKS_PER_MESSAGE);
+    let rest = rest.chunks(SLACK_MAX_BLOCKS_PER_MESSAGE);
+    (message(first), rest.map(message).collect())
+}
+
+/// A block as it is when Slack does not show its image: the image's name.
+fn without_image(block: &Value) -> Value {
+    match (block["type"].as_str(), block["alt_text"].as_str()) {
+        (Some("image"), Some(name)) => {
+            json!({ "type": "section", "text": { "type": "plain_text", "text": name } })
+        }
+        _ => block.clone(),
+    }
+}
+
 /// The blocks of `inputs`: as many as there are inputs, and what `max_blocks` leaves to spare
 /// as more sections of their Markdown. With no `uploaded_file_ids` every image is its alt
 /// text.

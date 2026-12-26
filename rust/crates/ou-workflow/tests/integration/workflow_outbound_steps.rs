@@ -807,7 +807,8 @@ async fn slack_api(
         }
         ("chat.postMessage", _) => {
             slack.posted.push(body);
-            Json(json!({ "ok": true, "ts": "1700000001.0001", "channel": id }))
+            let ts = format!("1700000001.{:04}", slack.posted.len());
+            Json(json!({ "ok": true, "ts": ts, "channel": id }))
         }
         _ => refusal("unknown_method"),
     }
