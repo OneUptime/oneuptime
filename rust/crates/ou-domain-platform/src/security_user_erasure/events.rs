@@ -552,7 +552,7 @@ pub fn to_unname_events_statement(
     push_on_cluster(&mut stmt, cluster);
     stmt.push_sql(&format!(" UPDATE {user_column} = attributes["));
     stmt.push_param(ChParamType::String, hashed_as.to_string());
-    stmt.push_sql("], observables = arrayDistinct(arrayConcat(arrayFilter(observable -> lower(observable) != lower(");
+    stmt.push_sql("], observables = arrayDistinct(arrayConcat(arrayFilter(observable -> lowerUTF8(observable) != lowerUTF8(");
     stmt.push_sql(user_column);
     stmt.push_sql("), observables), [attributes[");
     stmt.push_param(ChParamType::String, hashed_as.to_string());
