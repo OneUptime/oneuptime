@@ -24,8 +24,8 @@ export interface StatusPageOIDC {
   description?: string;
   discoveryURL?: string;
   emailClaimName?: string;
-  isEnabled?: boolean | null;
-  isTested?: boolean | null;
+  isEnabled?: boolean;
+  isTested?: boolean;
   issuerURL?: string;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -123,8 +123,8 @@ export const StatusPageOIDCDescriptor: DatabaseModelDescriptor<
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
     issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },

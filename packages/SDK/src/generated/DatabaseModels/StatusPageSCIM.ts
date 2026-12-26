@@ -14,8 +14,8 @@ import type { User } from "./User";
  */
 export interface StatusPageSCIM {
   _id?: string | null;
-  autoDeprovisionUsers?: boolean | null;
-  autoProvisionUsers?: boolean | null;
+  autoDeprovisionUsers?: boolean;
+  autoProvisionUsers?: boolean;
   bearerToken?: string;
   createdAt?: Date | null;
   createdByActorId?: string | null;
@@ -109,8 +109,8 @@ export const StatusPageSCIMDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    autoDeprovisionUsers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    autoProvisionUsers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    autoDeprovisionUsers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    autoProvisionUsers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     bearerToken: { type: "Hashed String", sqlType: "varchar", tsType: "string", required: true, secret: true, length: 500, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

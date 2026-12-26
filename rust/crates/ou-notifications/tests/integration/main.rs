@@ -63,6 +63,7 @@ mod expo_push_goldens;
 mod expo_relay_answers;
 mod handlebars_goldens;
 mod incoming_call_provider_answers;
+mod incoming_call_rules_pg;
 mod incoming_call_webhook_checks_pg;
 mod internal_send_checks;
 mod internal_send_counts;

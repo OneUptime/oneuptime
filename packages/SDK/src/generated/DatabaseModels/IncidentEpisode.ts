@@ -55,9 +55,9 @@ export interface IncidentEpisode {
   remediationNotes?: string | null;
   resolvedAt?: Date | null;
   rootCause?: string | null;
-  shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated?: boolean | null;
+  shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated?: boolean;
   subscriberNotificationStatusMessage?: string | null;
-  subscriberNotificationStatusOnEpisodeCreated?: string | null;
+  subscriberNotificationStatusOnEpisodeCreated?: string;
   title?: string;
   titleTemplate?: string | null;
   updatedAt?: Date | null;
@@ -202,9 +202,9 @@ export const IncidentEpisodeDescriptor: DatabaseModelDescriptor<
     remediationNotes: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     resolvedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     rootCause: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    subscriberNotificationStatusOnEpisodeCreated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
+    subscriberNotificationStatusOnEpisodeCreated: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ } },
     title: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     titleTemplate: { type: "Very Long Text", sqlType: "varchar", tsType: "string", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

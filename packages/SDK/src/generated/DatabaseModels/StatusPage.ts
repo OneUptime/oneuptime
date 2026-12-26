@@ -20,8 +20,8 @@ import type { User } from "./User";
  */
 export interface StatusPage {
   _id?: string | null;
-  allowSubscribersToChooseEventTypes?: boolean | null;
-  allowSubscribersToChooseResources?: boolean | null;
+  allowSubscribersToChooseEventTypes?: boolean;
+  allowSubscribersToChooseResources?: boolean;
   allowedSubscriberEmailDomains?: string | null;
   archivedAt?: Date | null;
   archivedByUserId?: string | null;
@@ -43,27 +43,27 @@ export interface StatusPage {
   description?: string | null;
   embeddedOverallStatusToken?: string | null;
   enableCustomSubscriberEmailNotificationFooterText?: boolean;
-  enableEmailSubscribers?: boolean | null;
+  enableEmailSubscribers?: boolean;
   enableEmbeddedOverallStatus?: boolean;
   enableMagicLinkLogin?: boolean;
-  enableMasterPassword?: boolean | null;
-  enableMcpServer?: boolean | null;
-  enableMicrosoftTeamsSubscribers?: boolean | null;
+  enableMasterPassword?: boolean;
+  enableMcpServer?: boolean;
+  enableMicrosoftTeamsSubscribers?: boolean;
   enableSearchEngineIndexing?: boolean;
-  enableSlackSubscribers?: boolean | null;
-  enableSmsSubscribers?: boolean | null;
-  enableWebhookSubscribers?: boolean | null;
+  enableSlackSubscribers?: boolean;
+  enableSmsSubscribers?: boolean;
+  enableWebhookSubscribers?: boolean;
   enabledLanguages?: JSONValue | null;
   faviconFileId?: string | null;
   footerHTML?: string | null;
   groupIncidentsByEpisode?: boolean;
   headerHTML?: string | null;
-  hidePoweredByOneUptimeBranding?: boolean | null;
+  hidePoweredByOneUptimeBranding?: boolean;
   ipWhitelist?: string | null;
   isArchived?: boolean;
   isOwnerNotifiedOfResourceCreation?: boolean;
-  isPublicStatusPage?: boolean | null;
-  isReportEnabled?: boolean | null;
+  isPublicStatusPage?: boolean;
+  isReportEnabled?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -94,12 +94,12 @@ export interface StatusPage {
   showEpisodeLabelsOnStatusPage?: boolean;
   showEpisodesOnStatusPage?: boolean;
   showIncidentHistoryInDays?: number;
-  showIncidentLabelsOnStatusPage?: boolean | null;
+  showIncidentLabelsOnStatusPage?: boolean;
   showIncidentsOnStatusPage?: boolean;
-  showOverallUptimePercentOnStatusPage?: boolean | null;
+  showOverallUptimePercentOnStatusPage?: boolean;
   showRelatedIncidentsOnEpisodes?: boolean;
   showScheduledEventHistoryInDays?: number;
-  showScheduledEventLabelsOnStatusPage?: boolean | null;
+  showScheduledEventLabelsOnStatusPage?: boolean;
   showScheduledMaintenanceEventsOnStatusPage?: boolean;
   showSubscriberPageOnStatusPage?: boolean;
   showUptimeHistoryInDays?: number;
@@ -271,8 +271,8 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    allowSubscribersToChooseEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    allowSubscribersToChooseResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    allowSubscribersToChooseEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    allowSubscribersToChooseResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     allowedSubscriberEmailDomains: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -294,27 +294,27 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     embeddedOverallStatusToken: { type: "Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     enableCustomSubscriberEmailNotificationFooterText: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableEmailSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableEmailSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     enableEmbeddedOverallStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     enableMagicLinkLogin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableMasterPassword: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableMcpServer: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableMicrosoftTeamsSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableMasterPassword: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableMcpServer: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableMicrosoftTeamsSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     enableSearchEngineIndexing: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableSlackSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableSmsSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    enableWebhookSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableSlackSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableSmsSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    enableWebhookSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     enabledLanguages: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     faviconFileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     footerHTML: { type: "HTML", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     groupIncidentsByEpisode: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     headerHTML: { type: "HTML", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    hidePoweredByOneUptimeBranding: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    hidePoweredByOneUptimeBranding: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     ipWhitelist: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isOwnerNotifiedOfResourceCreation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
-    isPublicStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isReportEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isPublicStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isReportEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -345,12 +345,12 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
     showEpisodeLabelsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showEpisodesOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showIncidentHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    showIncidentLabelsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showIncidentLabelsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showIncidentsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    showOverallUptimePercentOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showOverallUptimePercentOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showRelatedIncidentsOnEpisodes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showScheduledEventHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    showScheduledEventLabelsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showScheduledEventLabelsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showScheduledMaintenanceEventsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showSubscriberPageOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showUptimeHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

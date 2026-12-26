@@ -38,10 +38,10 @@ export interface ScheduledMaintenancePublicNote {
   projectId?: string;
   savedFromChatMessage?: JSONValue | null;
   scheduledMaintenanceId?: string;
-  shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean | null;
+  shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean;
   subscriberNotificationStatusMessage?: string | null;
   subscriberNotificationStatusMessageOnNoteUpdated?: string | null;
-  subscriberNotificationStatusOnNoteCreated?: string | null;
+  subscriberNotificationStatusOnNoteCreated?: string;
   subscriberNotificationStatusOnNoteUpdated?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -149,10 +149,10 @@ export const ScheduledMaintenancePublicNoteDescriptor: DatabaseModelDescriptor<
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     savedFromChatMessage: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     scheduledMaintenanceId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotifiedOnNoteCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotifiedOnNoteCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessageOnNoteUpdated: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatusOnNoteCreated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatusOnNoteCreated: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusOnNoteUpdated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
