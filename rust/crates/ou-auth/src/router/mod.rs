@@ -110,11 +110,11 @@ use crate::project_sso_confirmation::{
 use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::request_origin::{
-    create_saml_sign_in_again_request_id, extract_device_info, judge_sign_in_again, read_auth_time,
-    read_saml_sign_in_again_request_id, read_state_requested_at, request_origin, EmailReader,
-    RequestDeviceInfo, RequestOrigin, RequestOriginEmailVars, SecondFactor, SessionSignIn,
-    SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames, UserAgentDevice,
-    REAUTHENTICATION_WINDOW_IN_MINUTES,
+    create_saml_sign_in_again_request_id, extract_device_info, read_auth_time,
+    read_saml_sign_in_again_request_id, read_state_requested_at, request_origin,
+    sign_in_again_outcome, EmailReader, RequestDeviceInfo, RequestOrigin, RequestOriginEmailVars,
+    SecondFactor, SessionSignIn, SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames,
+    UserAgentDevice, REAUTHENTICATION_WINDOW_IN_MINUTES,
 };
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{

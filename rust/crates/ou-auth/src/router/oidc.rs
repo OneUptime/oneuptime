@@ -318,10 +318,13 @@ pub(super) async fn sign_in_with_project_oidc(
     if let Some(refused) = refused.await {
         return refused;
     }
-    let sign_in_again = stored
-        .sign_in_again_requested_at
-        .and_then(DateTime::<Utc>::from_timestamp_millis)
-        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
+    let now = Utc::now();
+    let sign_in_again = sign_in_again_outcome(
+        ("project OpenID Connect provider", provider_id),
+        read_state_requested_at(stored.sign_in_again_requested_at, now),
+        outcome.auth_time,
+        now,
+    );
     let provider_sign_in = oidc_sign_in_for_sign_out(
         &provider,
         PROJECT_OIDC,
@@ -511,10 +514,13 @@ pub(super) async fn sign_in_with_global_oidc(
     if let Some(refused) = refused.await {
         return refused;
     }
-    let sign_in_again = stored
-        .sign_in_again_requested_at
-        .and_then(DateTime::<Utc>::from_timestamp_millis)
-        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
+    let now = Utc::now();
+    let sign_in_again = sign_in_again_outcome(
+        ("Global OpenID Connect provider", provider_id),
+        read_state_requested_at(stored.sign_in_again_requested_at, now),
+        outcome.auth_time,
+        now,
+    );
     let provider_sign_in =
         oidc_sign_in_for_sign_out(&provider, GLOBAL_OIDC, provider_id, &outcome, is_mobile);
     complete_global_sso_login(

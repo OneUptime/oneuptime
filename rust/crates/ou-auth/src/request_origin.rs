@@ -1020,32 +1020,40 @@ impl SecondFactor {
     }
 }
 
-/// Why a Sign In Again round trip did not confirm identity (`SignInAgainRefusal`).
+/// Why a Sign In Again round trip did not confirm identity (`SignInAgainRefusal`), in the words
+/// that the page shows a reason for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignInAgainRefusal {
     /// The IdP signed in with a pre-existing session (`auth_time` / `AuthnInstant` < requestedAt).
-    #[serde(rename = "reused_session")]
     ReusedSession,
-    /// The IdP omitted `auth_time` / `AuthnInstant`.
-    #[serde(rename = "no_authentication_time")]
-    NoAuthenticationTime,
+    /// The IdP did not say when the person signed in (`auth_time` / `AuthnInstant`), or named a
+    /// time still to come.
+    NoSignInTime,
 }
 
 impl SignInAgainRefusal {
     /// Exact wire string stored in `additionalInfo.signInAgain.refusal`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ReusedSession => "reused_session",
-            Self::NoAuthenticationTime => "no_authentication_time",
+            Self::ReusedSession => "ReusedSession",
+            Self::NoSignInTime => "NoSignInTime",
         }
     }
 
     /// Parses wire string back into [`SignInAgainRefusal`].
     pub fn from_wire(value: &str) -> Option<Self> {
         match value {
-            "reused_session" => Some(Self::ReusedSession),
-            "no_authentication_time" => Some(Self::NoAuthenticationTime),
+            "ReusedSession" => Some(Self::ReusedSession),
+            "NoSignInTime" => Some(Self::NoSignInTime),
             _ => None,
+        }
+    }
+
+    /// The reason as the server's log gives it.
+    const fn for_the_log(self) -> &'static str {
+        match self {
+            Self::ReusedSession => "the identity provider signed them in with a session it already had (it did not honor ForceAuthn, or prompt=login)",
+            Self::NoSignInTime => "the identity provider did not say when they signed in (no AuthnInstant, or no auth_time claim)",
         }
     }
 }
@@ -1066,27 +1074,47 @@ pub enum SessionSignInAgain {
 }
 
 /// Judges a Sign In Again authentication against `requested_at` and `authenticated_at`
-/// (`judgeSignInAgain` in `Types/Accounts/Reauthentication.ts`).
-pub fn judge_sign_in_again(
+/// (`judgeSignInAgain` in `Types/Accounts/Reauthentication.ts`): confirmed from the moment the
+/// provider says it authenticated the person, when that is no earlier than they were sent there,
+/// give or take the clocks' skew, and a confirmation from then still lasts. A time still to come
+/// says nothing of when they signed in.
+fn judge_sign_in_again(
     requested_at: DateTime<Utc>,
     authenticated_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> SessionSignInAgain {
-    let Some(auth_at) = authenticated_at else {
-        return SessionSignInAgain::Refused {
-            refusal: SignInAgainRefusal::NoAuthenticationTime,
-        };
-    };
+    let refused = |refusal| SessionSignInAgain::Refused { refusal };
     let skew = chrono::Duration::seconds(SIGN_IN_AGAIN_CLOCK_SKEW_IN_SECONDS);
-    if auth_at + skew < requested_at {
-        return SessionSignInAgain::Refused {
-            refusal: SignInAgainRefusal::ReusedSession,
-        };
+    let window = chrono::Duration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES);
+    let Some(at) = authenticated_at.filter(|at| *at <= now + skew) else {
+        return refused(SignInAgainRefusal::NoSignInTime);
+    };
+    if at < requested_at - skew || at + window <= now {
+        return refused(SignInAgainRefusal::ReusedSession);
     }
-    let effective = if auth_at > now { now } else { auth_at };
     SessionSignInAgain::Confirmed {
-        reauthenticated_at: effective,
+        reauthenticated_at: at.min(now),
     }
+}
+
+/// What a sign-in through a provider proved to the Sign In Again that sent the person there at
+/// `requested_at` (`SignInAgain.judge`), and `None` for a sign-in that none started. One that
+/// confirmed nothing is told to whoever runs the server, who looks for it when they set a provider
+/// up (`SignInAgain.logOutcome`): it names the provider, of `kind`, and never the person.
+pub(crate) fn sign_in_again_outcome(
+    (kind, provider_id): (&str, &str),
+    requested_at: Option<DateTime<Utc>>,
+    authenticated_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<SessionSignInAgain> {
+    let outcome = judge_sign_in_again(requested_at?, authenticated_at, now);
+    if let SessionSignInAgain::Refused { refusal } = &outcome {
+        tracing::warn!(
+            "A Sign In Again through {kind} {provider_id} did not confirm it was its person: {}.",
+            refusal.for_the_log()
+        );
+    }
+    Some(outcome)
 }
 
 /// Validates a `signInAgainRequestedAt` millisecond timestamp stored in an
@@ -1097,7 +1125,12 @@ pub fn read_state_requested_at(
     requested_at_ms: Option<i64>,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    let ms = requested_at_ms?;
+    requested_at_ms.and_then(|ms| to_requested_at(ms, now))
+}
+
+/// When this server sent a person to their provider, as it signed it into the sign-in, unless that
+/// is longer ago than a confirmation lasts or still to come (`SignInAgain.toRequestedAt`).
+fn to_requested_at(ms: i64, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     if ms <= 0 {
         return None;
     }
@@ -1151,12 +1184,14 @@ pub fn create_saml_sign_in_again_request_id(
 
 /// Verifies a SAML `InResponseTo` request ID created by
 /// [`create_saml_sign_in_again_request_id`] for the provider `provider_id` in constant time and
-/// returns its `requested_at` timestamp, or `None` if invalid, tampered or another provider's
-/// (Node's `SignInAgain.readSamlRequestId`).
+/// returns its `requested_at` timestamp, or `None` if invalid, tampered, another provider's, sent
+/// longer ago than `REAUTHENTICATION_WINDOW_IN_MINUTES` or ahead of `now` (Node's
+/// `SignInAgain.readSamlRequestId`).
 pub fn read_saml_sign_in_again_request_id(
     key: &TokenSigningKey,
     provider_id: &str,
     request_id: &str,
+    now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     let rest = request_id
         .trim()
@@ -1183,8 +1218,7 @@ pub fn read_saml_sign_in_again_request_id(
         return None;
     }
     let ms = u64::from_str_radix(ts_b36, 36).ok()?;
-    let ms_i64 = i64::try_from(ms).ok()?;
-    DateTime::<Utc>::from_timestamp_millis(ms_i64)
+    to_requested_at(i64::try_from(ms).ok()?, now)
 }
 
 /// HMAC-SHA256 under the key of this purpose alone over the provider (lowercase), the time and
@@ -1494,43 +1528,105 @@ mod tests {
         Ok(())
     }
 
+    /// What `JudgeSignInAgain.test.ts` holds `judgeSignInAgain` to, for somebody sent to their
+    /// provider forty seconds ago.
     #[test]
-    fn session_sign_in_round_trip_and_sign_in_again_judgment() {
-        let now = Utc::now();
-        let requested_at = now - chrono::Duration::seconds(30);
+    fn a_sign_in_again_is_judged_by_when_the_provider_signed_the_person_in() {
+        let now =
+            DateTime::<Utc>::from_timestamp_millis(1_795_168_800_000).unwrap_or_else(Utc::now);
+        let seconds = chrono::Duration::seconds;
+        let a_moment = chrono::Duration::milliseconds(1);
+        let (skew, window) = (seconds(60), seconds(600));
+        let confirmed = |at| SessionSignInAgain::Confirmed {
+            reauthenticated_at: at,
+        };
+        let refused = |refusal| SessionSignInAgain::Refused { refusal };
+        let sent = now - seconds(40);
+        for (signed_in, proves) in [
+            (Some(sent + seconds(15)), confirmed(sent + seconds(15))),
+            (Some(sent), confirmed(sent)),
+            // The provider's clock a little behind, or ahead: never from a time to come.
+            (Some(sent - skew), confirmed(sent - skew)),
+            (Some(now + skew / 2), confirmed(now)),
+            (Some(now + skew), confirmed(now)),
+            // A session the provider already had.
+            (
+                Some(sent - skew - a_moment),
+                refused(SignInAgainRefusal::ReusedSession),
+            ),
+            (
+                Some(sent - seconds(8 * 60 * 60)),
+                refused(SignInAgainRefusal::ReusedSession),
+            ),
+            // No time, or one that has not happened.
+            (None, refused(SignInAgainRefusal::NoSignInTime)),
+            (
+                Some(now + skew + a_moment),
+                refused(SignInAgainRefusal::NoSignInTime),
+            ),
+        ] {
+            assert_eq!(
+                judge_sign_in_again(sent, signed_in, now),
+                proves,
+                "{signed_in:?}"
+            );
+        }
+        // Signed in longer ago than a confirmation lasts, whenever they were sent there.
+        let sent = now - window - seconds(60);
+        assert_eq!(
+            judge_sign_in_again(sent, Some(now - window), now),
+            refused(SignInAgainRefusal::ReusedSession)
+        );
+        let still_lasts = now - window + seconds(1);
+        assert_eq!(
+            judge_sign_in_again(sent, Some(still_lasts), now),
+            confirmed(still_lasts)
+        );
+    }
+
+    /// The page shows a reason for the words it knows, and says nothing to any other.
+    #[test]
+    fn a_sign_in_again_says_why_in_the_words_the_page_knows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = include_str!("../../../../packages/Common/Types/Accounts/Reauthentication.ts");
+        let (_, known) = page
+            .split_once("export enum SignInAgainRefusal {")
+            .ok_or("the page's reasons have moved")?;
+        let (known, _) = known
+            .split_once('}')
+            .ok_or("the page's reasons do not end")?;
+        let known: Vec<&str> = known
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("\",")?.split_once(" = \""))
+            .map(|(_, word)| word)
+            .collect();
+        let ours = [
+            SignInAgainRefusal::ReusedSession,
+            SignInAgainRefusal::NoSignInTime,
+        ];
+        assert_eq!(known, ours.map(SignInAgainRefusal::as_str));
+        for refusal in ours {
+            let word = refusal.as_str();
+            assert_eq!(SignInAgainRefusal::from_wire(word), Some(refusal));
+            assert_eq!(serde_json::to_value(refusal)?, json!(word));
+        }
+        assert_eq!(SignInAgainRefusal::from_wire("other"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_keeps_how_it_was_signed_in() {
         let provider_id = "11111111-1111-4111-8111-111111111111".to_string();
         let project_id = "22222222-2222-4222-8222-222222222222".to_string();
-
-        let confirmed = judge_sign_in_again(requested_at, Some(now), now);
-        assert!(matches!(confirmed, SessionSignInAgain::Confirmed { .. }));
-
-        let reused = judge_sign_in_again(
-            requested_at,
-            Some(requested_at - chrono::Duration::seconds(120)),
-            now,
-        );
-        assert_eq!(
-            reused,
-            SessionSignInAgain::Refused {
-                refusal: SignInAgainRefusal::ReusedSession
-            }
-        );
-
-        let missing = judge_sign_in_again(requested_at, None, now);
-        assert_eq!(
-            missing,
-            SessionSignInAgain::Refused {
-                refusal: SignInAgainRefusal::NoAuthenticationTime
-            }
-        );
-
         let sign_in = SessionSignIn {
             method: SignInMethod::OpenIdConnect,
             second_factor: None,
             sso_provider_name: Some("Okta".to_string()),
             sso_provider_id: Some(provider_id.clone()),
             sso_project_id: Some(project_id.clone()),
-            sign_in_again: Some(confirmed),
+            sign_in_again: Some(SessionSignInAgain::Confirmed {
+                reauthenticated_at: Utc::now(),
+            }),
         };
         let origin = RequestOrigin {
             ip_address: Some("203.0.113.7".to_string()),
@@ -1570,32 +1666,35 @@ mod tests {
         let provider = "5e000000-0000-4000-8000-0000000000aa";
         let id = create_saml_sign_in_again_request_id(&key, provider, now);
         assert!(id.starts_with(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX));
-        assert_eq!(
-            read_saml_sign_in_again_request_id(&key, provider, &id),
-            Some(now)
-        );
-        assert_eq!(
-            read_saml_sign_in_again_request_id(&key, &provider.to_ascii_uppercase(), &id),
-            Some(now)
-        );
-        assert_eq!(
-            read_saml_sign_in_again_request_id(&other, provider, &id),
-            None
-        );
+        let read = |key: &TokenSigningKey, provider: &str, id: &str| {
+            read_saml_sign_in_again_request_id(key, provider, id, now)
+        };
+        assert_eq!(read(&key, provider, &id), Some(now));
+        assert_eq!(read(&key, &provider.to_ascii_uppercase(), &id), Some(now));
+        assert_eq!(read(&other, provider, &id), None);
         // Another provider of the same server names no request of this one.
         let another = "5e000000-0000-4000-8000-0000000000bb";
-        assert_eq!(read_saml_sign_in_again_request_id(&key, another, &id), None);
+        assert_eq!(read(&key, another, &id), None);
         let mut tampered = id.clone();
         tampered.pop();
         tampered.push(if id.ends_with('a') { 'b' } else { 'a' });
-        assert_eq!(
-            read_saml_sign_in_again_request_id(&key, provider, &tampered),
-            None
-        );
-        assert_eq!(
-            read_saml_sign_in_again_request_id(&key, provider, "_plain_id"),
-            None
-        );
+        assert_eq!(read(&key, provider, &tampered), None);
+        assert_eq!(read(&key, provider, "_plain_id"), None);
+        // Answered longer after it was sent than a confirmation lasts, or before it was sent, give
+        // or take the clocks' skew.
+        for (seconds, requested_at) in [
+            (10 * 60, Some(now)),
+            (10 * 60 + 1, None),
+            (-60, Some(now)),
+            (-61, None),
+        ] {
+            let answered = now + chrono::Duration::seconds(seconds);
+            assert_eq!(
+                read_saml_sign_in_again_request_id(&key, provider, &id, answered),
+                requested_at,
+                "{seconds}"
+            );
+        }
     }
 
     #[test]
@@ -1802,7 +1901,7 @@ mod tests {
             ["23. Dez. 2026, 15:14 CET", "", "", ""]
         );
 
-        // SignInMethod, SecondFactor, SignInAgainRefusal wire round-trips + unknowns.
+        // SignInMethod, SecondFactor wire round-trips + unknowns.
         for method in [
             SignInMethod::Password,
             SignInMethod::SignInLink,
@@ -1824,16 +1923,6 @@ mod tests {
             assert_eq!(SecondFactor::from_wire(sf.as_str()), Some(sf));
         }
         assert_eq!(SecondFactor::from_wire("SMS"), None);
-        for refusal in [
-            SignInAgainRefusal::ReusedSession,
-            SignInAgainRefusal::NoAuthenticationTime,
-        ] {
-            assert_eq!(
-                SignInAgainRefusal::from_wire(refusal.as_str()),
-                Some(refusal)
-            );
-        }
-        assert_eq!(SignInAgainRefusal::from_wire("other"), None);
 
         // read_state_requested_at, read_auth_time, encode_base36(0), SAML request ID malformed inputs.
         let now = Utc::now();
@@ -1864,7 +1953,8 @@ mod tests {
             read_saml_sign_in_again_request_id(
                 &key,
                 "p1",
-                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_b_c_extra")
+                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_b_c_extra"),
+                now
             ),
             None
         );
@@ -1872,7 +1962,8 @@ mod tests {
             read_saml_sign_in_again_request_id(
                 &key,
                 "p1",
-                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_short_sig")
+                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_short_sig"),
+                now
             ),
             None
         );
