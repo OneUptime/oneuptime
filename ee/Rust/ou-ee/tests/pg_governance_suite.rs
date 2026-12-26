@@ -586,7 +586,8 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
     };
     assert!(closed_rec.record_event(&err_ev, now).await.is_err());
     closed_rec.emit_audit(err_ev.clone()).await;
-    // A delete or an update it cannot record is logged, and the write it records goes on.
+    // A create, a delete or an update it cannot record is logged, and the write goes on.
+    closed_rec.record_create(err_ev.clone(), Map::new()).await;
     closed_rec.record_delete(err_ev.clone(), Map::new()).await;
     closed_rec
         .record_update(AuditUpdate {

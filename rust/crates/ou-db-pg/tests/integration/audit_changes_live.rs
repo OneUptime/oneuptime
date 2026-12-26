@@ -1,6 +1,6 @@
-//! What the audit log is told an update changed, and what a deleted record held, read out of a real
-//! PostgreSQL holding the Node release's schema: each column as the row held it and as it holds it
-//! now, whatever its type.
+//! What the audit log is told a record was made with, an update changed, and a deleted record held,
+//! read out of a real PostgreSQL holding the Node release's schema: each column as the row held it
+//! and as it holds it now, whatever its type.
 
 use ou_db_pg::{
     join_table_columns, InteractionProps, PgService, PgServiceConfig, RecordingAuditEmitter,
@@ -207,6 +207,49 @@ async fn the_audit_log_is_told_each_changed_column_as_the_row_held_it_and_holds_
     assert_ne!(told, "second");
     let update = h.audit.updates().pop().ok_or("no update")?;
     assert_eq!(update.include_columns, ["password"]);
+    Ok(())
+}
+
+/// The lists a record was made with are in no column of its row, so the audit log is told them
+/// beside it: the same of a record made through the service, and of one written round it.
+#[tokio::test]
+async fn the_audit_log_is_told_the_lists_a_record_was_made_with() -> TestResult {
+    const TEAM: &str = "55555555-5555-4555-8555-555555555555";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(pool.clone()).await?;
+    sqlx::query(
+        "INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Night', 'night')",
+    )
+    .bind(TEAM.parse::<Uuid>()?)
+    .bind(PROJECT.parse::<Uuid>()?)
+    .execute(&pool)
+    .await?;
+    let label = json!({ "projectId": PROJECT, "name": "Payments", "color": "#0000ff" });
+    let label = h.create("Label", label).await?;
+    let permission = json!({
+        "projectId": PROJECT,
+        "teamId": TEAM,
+        "permission": "ReadProjectIncident",
+        "labels": [{ "_id": label }],
+    });
+    let permission = h.create("TeamPermission", permission).await?;
+    h.service
+        .announce_insert("TeamPermission", &[permission])
+        .await;
+
+    let creates = h.audit.creates().into_iter();
+    let told: Vec<(String, Value)> = creates
+        .map(|(event, lists)| (event.table_name, Value::Object(lists)))
+        .collect();
+    let limited_to = json!({ "labels": [{ "_id": label, "name": "Payments" }] });
+    assert_eq!(
+        told,
+        [
+            ("Label".to_string(), json!({})),
+            ("TeamPermission".to_string(), limited_to.clone()),
+            ("TeamPermission".to_string(), limited_to),
+        ]
+    );
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use super::events_and_diff::{is_column_value_changed, UpdateDiffSnapshot};
 use super::{id_in, PgRow, PgService};
 use crate::hooks::DeleteBy;
 use crate::metadata::{find_column, find_relation, join_table_columns};
-use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::props::{DbError, InteractionProps};
 use crate::relation_id;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
@@ -60,7 +60,7 @@ impl RecordChange {
 }
 
 /// The IDs a list is given as: words, or records with an `_id`.
-fn ids_of_list(list: &Value) -> BTreeSet<Uuid> {
+pub(super) fn ids_of_list(list: &Value) -> BTreeSet<Uuid> {
     list.as_array()
         .into_iter()
         .flatten()
@@ -117,7 +117,7 @@ impl PgService {
                 tracing::warn!(
                     table = table.table_name,
                     %error,
-                    "Could not read what a write is about to change: the audit log says only that it did"
+                    "Could not read a record for the audit log: its entry says only that it was written"
                 );
                 HashMap::new()
             }
@@ -167,17 +167,17 @@ impl PgService {
         Ok(rows)
     }
 
-    /// Tells the audit log of a record made round the service, by `props`.
+    /// Tells the audit log of a record made round the service, by `props`, once it is saved with
+    /// its lists.
     pub async fn record_create_in_audit_log(
         &self,
-        table: &PgTableDescriptor,
+        table: &'static PgTableDescriptor,
         record_id: Uuid,
         project_id: Option<Uuid>,
         props: &InteractionProps,
     ) {
         let project = Self::project_told(project_id, props);
-        let op = DatabaseRequestType::Create;
-        self.emit_audit(table, op, &record_id.to_string(), project, props)
+        self.emit_audit_of_create(table, (record_id, project), props, None)
             .await;
     }
 
