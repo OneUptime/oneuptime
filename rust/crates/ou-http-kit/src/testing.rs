@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use parking_lot::Mutex;
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+use reqwest::ClientBuilder;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::ffi::OsString;
 use std::fmt;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use url::Url;
 
 /// Why a test's setup failed.
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
@@ -300,6 +302,82 @@ pub async fn run_behind_a_proxy_set_as(
     Ok((asked, printed))
 }
 
+/// What the proxy of [`run_behind_a_proxy`] answers to a request that asks it for a page.
+const THE_PROXYS_ANSWER: &str = "{}";
+
+/// Which of `hosts` a client of `builder` asks directly, in a process that is behind the proxy of
+/// [`run_behind_a_proxy`]. Every name among them leads to a server of the test's.
+pub async fn asked_directly<'a>(
+    builder: ClientBuilder,
+    hosts: &[&'a str],
+) -> Result<Vec<&'a str>, TestError> {
+    let server = CalledServer::answering(r#"{"asked":"directly"}"#).await?;
+    let client = hosts
+        .iter()
+        .fold(builder, |builder, host| {
+            builder.resolve(host, server.address)
+        })
+        .build()?;
+    let mut directly = Vec::new();
+    for host in hosts {
+        let url = Url::parse(&format!("http://{host}/"))?;
+        let is_a_name = url.domain().is_some();
+        match client.get(url).send().await {
+            Ok(answer) => {
+                if answer.text().await? != THE_PROXYS_ANSWER {
+                    directly.push(*host);
+                }
+            }
+            // The test has no server at an address.
+            Err(error) if is_a_name => return Err(error.into()),
+            Err(_) => directly.push(*host),
+        }
+    }
+    Ok(directly)
+}
+
+/// A `NO_PROXY` with an entry of every form, and commas and spaces between them.
+const EVERY_FORM_OF_NO_PROXY: &str = "name.example,.ending.example, *.star.example  \
+    port.example:80\tother-port.example:8443 224.0.0.0/4";
+/// The hosts it names, each by another entry. Connecting to the address fails at once.
+const NAMED: [&str; 5] = [
+    "oneuptime.name.example",
+    "oneuptime.ending.example",
+    "oneuptime.star.example",
+    "port.example",
+    "224.0.0.7",
+];
+/// Hosts it does not name, each like one that it does.
+const NOT_NAMED: [&str; 5] = [
+    "oneuptimename.example",
+    "name.example.net",
+    "star.example",
+    "other-port.example",
+    "198.51.100.7",
+];
+
+/// All of the test `test` of a program that a customer runs beside OneUptime: each of its
+/// `clients` asks the hosts `NO_PROXY` names directly, whatever form their entry has, and the
+/// proxy for every other host.
+pub async fn goes_by_no_proxy(
+    test: &str,
+    clients: impl FnOnce() -> Result<Vec<ClientBuilder>, TestError>,
+) -> Result<(), TestError> {
+    if !is_behind_a_proxy() {
+        return run_behind_a_proxy(test, EVERY_FORM_OF_NO_PROXY)
+            .await
+            .map(drop);
+    }
+    let hosts = [&NAMED[..], &NOT_NAMED].concat();
+    for client in clients()? {
+        let directly = asked_directly(client, &hosts).await?;
+        if directly != NAMED {
+            return Err(format!("asked directly: {directly:?}, in place of {NAMED:?}").into());
+        }
+    }
+    Ok(())
+}
+
 /// Reads the one request of a connection to the proxy, keeps what it asks for in `asked`, and
 /// answers it.
 async fn answer_as_a_proxy(
@@ -313,9 +391,12 @@ async fn answer_as_a_proxy(
         request.push_str(" (without the proxy's user name and password)");
     }
     let answer = if request.starts_with("CONNECT ") {
-        "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
     } else {
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{THE_PROXYS_ANSWER}",
+            THE_PROXYS_ANSWER.len()
+        )
     };
     asked.lock().push(request);
     read_body(&mut reader, &head).await?;
