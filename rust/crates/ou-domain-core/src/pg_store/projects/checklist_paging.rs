@@ -13,6 +13,50 @@ use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+/// The projects of the person `$1`, newest membership first; before them, where `$2` says that a
+/// server admin asks OneUptime Cloud, the projects that let its support in, newest first. The
+/// person's memberships are read by their index: no other project is looked at.
+const PROJECTS_OF_A_PERSON: &str = r#"
+    WITH "listed" AS (
+        SELECT tm."projectId" AS "id", 1 AS "place", max(tm."createdAt") AS "since"
+        FROM "TeamMember" tm
+        WHERE tm."userId" = $1 AND tm."hasAcceptedInvitation" = TRUE AND tm."deletedAt" IS NULL
+        GROUP BY tm."projectId"
+        UNION ALL
+        (SELECT s."_id", 0, s."createdAt"
+        FROM "Project" s
+        WHERE $2 AND s."letCustomerSupportAccessProject" = TRUE AND s."deletedAt" IS NULL
+        ORDER BY s."createdAt" DESC
+        LIMIT 10000)
+    ), "placed" AS (
+        SELECT DISTINCT ON ("id") "id", "place", "since" FROM "listed" ORDER BY "id", "place"
+    )
+    SELECT
+        p."_id",
+        p."name",
+        p."trialEndsAt",
+        p."paymentProviderPlanId",
+        p."resellerId",
+        p."billingMarketplace",
+        p."isFeatureFlagMonitorGroupsEnabled",
+        p."enableAi",
+        p."defaultTableColumns",
+        p."productSettings",
+        p."paymentProviderMeteredSubscriptionStatus",
+        p."paymentProviderSubscriptionStatus",
+        p."isBlocked",
+        p."createdByUserId",
+        r."_id" AS "reseller__id",
+        r."enableTelemetryFeatures" AS "reseller_enableTelemetryFeatures",
+        r."name" AS "reseller_name",
+        r."description" AS "reseller_description",
+        r."changePlanLink" AS "reseller_changePlanLink"
+    FROM "placed"
+    JOIN "Project" p ON p."_id" = "placed"."id" AND p."deletedAt" IS NULL
+    LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
+    ORDER BY "placed"."place", "placed"."since" DESC, p."_id"
+"#;
+
 impl PgCoreStore {
     pub(super) async fn list_user_projects_wire_impl(
         &self,
@@ -22,51 +66,12 @@ impl PgCoreStore {
         let Some(uid) = id_of(user_id) else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query(
-            r#"
-            SELECT DISTINCT ON (p."_id")
-                p."_id",
-                p."name",
-                p."trialEndsAt",
-                p."paymentProviderPlanId",
-                p."resellerId",
-                p."billingMarketplace",
-                p."isFeatureFlagMonitorGroupsEnabled",
-                p."enableAi",
-                p."defaultTableColumns",
-                p."productSettings",
-                p."paymentProviderMeteredSubscriptionStatus",
-                p."paymentProviderSubscriptionStatus",
-                p."isBlocked",
-                p."createdByUserId",
-                r."_id" AS "reseller__id",
-                r."enableTelemetryFeatures" AS "reseller_enableTelemetryFeatures",
-                r."name" AS "reseller_name",
-                r."description" AS "reseller_description",
-                r."changePlanLink" AS "reseller_changePlanLink"
-            FROM "Project" p
-            LEFT JOIN "Reseller" r
-                ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
-            WHERE p."deletedAt" IS NULL
-              AND (
-                EXISTS (
-                    SELECT 1
-                    FROM "TeamMember" tm
-                    WHERE tm."projectId" = p."_id"
-                      AND tm."userId" = $1
-                      AND tm."hasAcceptedInvitation" = TRUE
-                      AND tm."deletedAt" IS NULL
-                )
-                OR ($2 AND COALESCE(p."letCustomerSupportAccessProject", FALSE) = TRUE)
-              )
-            ORDER BY p."_id" ASC
-            "#,
-        )
-        .bind(uid)
-        .bind(include_customer_support)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        let rows = sqlx::query(PROJECTS_OF_A_PERSON)
+            .bind(uid)
+            .bind(include_customer_support)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {

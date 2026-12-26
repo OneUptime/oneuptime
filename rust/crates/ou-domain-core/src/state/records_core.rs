@@ -206,9 +206,9 @@ pub struct ProjectRecord {
     pub visible_products: Vec<String>,
     /// Per-user pinned product keys.
     pub user_pinned_products: HashMap<String, Vec<String>>,
-    /// Project SAML SSO providers.
+    /// Project SAML SSO providers, the newest first.
     pub sso_providers: Vec<Value>,
-    /// Project OIDC providers.
+    /// Project OIDC providers, the newest first.
     pub oidc_providers: Vec<Value>,
     /// Project onboarding configuration.
     pub onboarding_config: Value,

@@ -196,12 +196,14 @@ impl PgCoreStore {
                 .unwrap_or_default();
             pinned.entry(project).or_default().insert(user, list);
         }
+        // Newest first, as every list without a sort of its own: people choose among them where
+        // they sign in.
         let mut providers: [HashMap<Uuid, Vec<Value>>; 2] = [HashMap::new(), HashMap::new()];
         for (slot, sql) in [
             r#"SELECT "_id", "projectId", "name", "description", "isEnabled" FROM "ProjectSSO"
-               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt" DESC, "_id""#,
             r#"SELECT "_id", "projectId", "name", "description", "isEnabled" FROM "ProjectOIDC"
-               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt" DESC, "_id""#,
         ]
         .into_iter()
         .enumerate()
