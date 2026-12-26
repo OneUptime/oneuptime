@@ -127,7 +127,13 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     );
     expected.extend(tell);
     let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
-    assert_eq!(names, ["Monitor:GiveBackMonitorsNothingPauses"]);
+    assert_eq!(
+        names,
+        [
+            "Monitor:GiveBackMonitorsNothingPauses",
+            "Incident:KeepCurrentStateConsistent"
+        ]
+    );
     expected.extend(names);
     expected.sort();
     assert_eq!(overrides, expected);
