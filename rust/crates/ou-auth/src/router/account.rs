@@ -350,7 +350,9 @@ pub(super) async fn handle_signup(
         state
             .mailer
             .send(AccountMail {
-                kind: AccountMailKind::EmailVerified,
+                kind: AccountMailKind::AccountReady {
+                    is_master_admin: user.is_master_admin,
+                },
                 to: user.email.clone(),
                 subject: format!("Welcome to {PRODUCT_NAME}. Your account is ready."),
                 link: Some(format!("{server}/dashboard")),
