@@ -27,6 +27,7 @@ mod json_bodies;
 mod key_rate_limit;
 mod keys_on_postgres;
 mod kubernetes_costs;
+mod managed_device_telemetry;
 mod metric_types;
 mod monitor_edge;
 mod monitors_judge_what_is_sent;

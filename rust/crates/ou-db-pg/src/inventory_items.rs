@@ -9,14 +9,20 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// The record of an item that is a device of a device manager. It is the device manager's to write:
+/// the item names the device for as long as that is there, also while telemetry reports the device
+/// as a host.
+pub const MANAGED_DEVICE: &str = "ManagedDevice";
+
 /// Whether OneUptime archived an item, and no person has restored or archived it since.
 pub const IS_ARCHIVED_BY_ONEUPTIME_SQL: &str =
     r#"("isArchived" AND COALESCE("archivedAt" = "autoArchivedAt", FALSE))"#;
 
-/// Whether an item that OneUptime archived is back once telemetry shows it. One that still copies
-/// a record, as that of a device that left its device manager does, is up to the record.
-pub const IS_BACK_WITH_TELEMETRY_SQL: &str =
-    r#"("autoArchivedAt" IS NOT NULL AND ("source" = 'discovered' OR "resourceId" IS NULL))"#;
+/// Whether an item is another once telemetry shows it: back in the list when OneUptime archived it,
+/// and telemetry's when it was kept after its record was deleted. One that still copies a record, as
+/// that of a device that left its device manager does, is up to the record.
+pub const IS_BACK_WITH_TELEMETRY_SQL: &str = r#"("autoArchivedAt" IS NOT NULL AND "source" = 'discovered'
+      OR "source" = 'inventory' AND "resourceId" IS NULL)"#;
 
 /// Whether the `"InventoryItem"` a statement reads as `item` holds what a person wrote: a value in
 /// a custom field, a description, or a relationship drawn by hand. The rest of an item is

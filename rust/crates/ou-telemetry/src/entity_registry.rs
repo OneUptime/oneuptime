@@ -17,7 +17,7 @@ use crate::service_resolution::{
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use names::ItemName;
 use ou_config::js::{number_to_string, trim as js_trim};
-use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL};
+use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL, MANAGED_DEVICE};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
@@ -501,7 +501,7 @@ struct HeldItem {
     resource_type: Option<String>,
     resource_id: Option<Uuid>,
     last_seen_at: Option<DateTime<Utc>>,
-    /// Whether OneUptime archived it, until telemetry shows it again.
+    /// Whether it is back in the list, or telemetry's again, now that telemetry shows it.
     is_back_with_telemetry: bool,
 }
 
@@ -554,8 +554,9 @@ impl HeldItem {
                 .iter()
                 .any(|label| !held_labels.contains(&label.as_str()))
             || entity.resource.as_ref().is_some_and(|(table, id)| {
-                self.resource_type.as_deref() != Some(table)
-                    || self.resource_id.map(|held| held.to_string()).as_deref() != Some(id)
+                self.resource_type.as_deref() != Some(MANAGED_DEVICE)
+                    && (self.resource_type.as_deref() != Some(table)
+                        || self.resource_id.map(|held| held.to_string()).as_deref() != Some(id))
             })
     }
 }
@@ -592,7 +593,7 @@ async fn held_items(
 
 /// Writes what `entity` and `labels` say of the item `held`, which is back in the list if only
 /// OneUptime took it out. What a person wrote on it stays, also when it was written since the item
-/// was read.
+/// was read, and so does the device of a device manager that it is ([`MANAGED_DEVICE`]).
 async fn update_item(
     pool: &PgPool,
     project_id: &str,
@@ -619,8 +620,10 @@ async fn update_item(
                    WHEN $6::jsonb IS NULL THEN "descriptiveAttributes"
                    ELSE COALESCE("descriptiveAttributes", '{}'::jsonb) || $6::jsonb
                END,
-               "resourceType" = COALESCE($7, "resourceType"),
-               "resourceId" = COALESCE($8::uuid, "resourceId"),
+               "resourceType" = CASE WHEN "resourceType" = 'ManagedDevice' THEN "resourceType"
+                                     ELSE COALESCE($7, "resourceType") END,
+               "resourceId" = CASE WHEN "resourceType" = 'ManagedDevice' THEN "resourceId"
+                                   ELSE COALESCE($8::uuid, "resourceId") END,
                "labels" = CASE WHEN $9::jsonb IS NULL THEN "labels" ELSE (
                    SELECT jsonb_agg("label" ORDER BY "label" COLLATE "C")
                    FROM (
@@ -719,8 +722,14 @@ async fn insert_item(
                    WHEN EXCLUDED."descriptiveAttributes" IS NULL THEN "InventoryItem"."descriptiveAttributes"
                    ELSE COALESCE("InventoryItem"."descriptiveAttributes", '{}'::jsonb) || EXCLUDED."descriptiveAttributes"
                END,
-               "resourceType" = COALESCE(EXCLUDED."resourceType", "InventoryItem"."resourceType"),
-               "resourceId" = COALESCE(EXCLUDED."resourceId", "InventoryItem"."resourceId"),
+               "resourceType" = CASE
+                   WHEN "InventoryItem"."resourceType" = 'ManagedDevice' THEN "InventoryItem"."resourceType"
+                   ELSE COALESCE(EXCLUDED."resourceType", "InventoryItem"."resourceType")
+               END,
+               "resourceId" = CASE
+                   WHEN "InventoryItem"."resourceType" = 'ManagedDevice' THEN "InventoryItem"."resourceId"
+                   ELSE COALESCE(EXCLUDED."resourceId", "InventoryItem"."resourceId")
+               END,
                "labels" = COALESCE("InventoryItem"."labels", EXCLUDED."labels"),
                "lastSeenAt" = GREATEST(COALESCE("InventoryItem"."lastSeenAt", EXCLUDED."lastSeenAt"), EXCLUDED."lastSeenAt"),
                "coarseLastSeenAt" = GREATEST(COALESCE("InventoryItem"."coarseLastSeenAt", EXCLUDED."coarseLastSeenAt"), EXCLUDED."coarseLastSeenAt"),
