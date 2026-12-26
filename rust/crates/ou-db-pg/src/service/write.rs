@@ -887,7 +887,8 @@ impl PgService {
         }
     }
 
-    /// Soft-deletes (or hard-deletes) a single record by `_id`.
+    /// Deletes a single record by `_id`: as [`Self::hard_delete_by`] does with `hard_delete`,
+    /// else as [`Self::delete_by`] does.
     pub async fn delete_one_by_id(
         &self,
         table: &'static PgTableDescriptor,
@@ -899,9 +900,10 @@ impl PgService {
         boxed(|| self.delete_with(table, delete_by, hard_delete)).await
     }
 
-    /// Node's `deleteBy`: deletes the rows a `DeleteBy` names (soft-deletes them, on a table
-    /// with `deletedAt`), with the table's hooks run where `DatabaseService` runs them (see
-    /// `ModelHooks`). Returns how many rows it deleted.
+    /// Node's `deleteBy`: deletes the rows a `DeleteBy` names, with the table's hooks run where
+    /// `DatabaseService` runs them (see `ModelHooks`). It is a `DELETE` on every table, also on
+    /// one with `deletedAt`: what runs after it finds no row any more. Returns how many rows it
+    /// deleted.
     pub async fn delete_by(
         &self,
         table: &'static PgTableDescriptor,
@@ -910,10 +912,10 @@ impl PgService {
         boxed(|| self.delete_with(table, delete_by, false)).await
     }
 
-    /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names outright, telling no audit
-    /// log, workflow or open page, with the table's hooks run where `DatabaseService` runs
-    /// them (`on_hard_delete_success` in place of `on_delete_success`). Returns how many rows
-    /// it deleted.
+    /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names, those with `deletedAt` set
+    /// too, telling no audit log, workflow or open page, with the table's hooks run where
+    /// `DatabaseService` runs them (`on_hard_delete_success` in place of `on_delete_success`).
+    /// Returns how many rows it deleted.
     pub async fn hard_delete_by(
         &self,
         table: &'static PgTableDescriptor,

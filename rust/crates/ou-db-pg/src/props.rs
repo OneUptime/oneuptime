@@ -29,7 +29,7 @@ pub enum DatabaseRequestType {
     Read,
     /// Modify existing row(s).
     Update,
-    /// Soft-delete or delete row(s).
+    /// Delete row(s).
     Delete,
 }
 
