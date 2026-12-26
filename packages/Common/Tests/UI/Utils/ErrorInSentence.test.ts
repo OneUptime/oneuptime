@@ -586,6 +586,7 @@ describe("getErrorReader: the page's reader", () => {
       [
         "../../Types/Billing/PlanRequiredRefusal",
         "../../Types/Billing/ProjectBillingRefusals",
+        "../../Types/Cloud/CloudCostReportSendErrors",
         "../../Types/CloudConnection/AwsRoleExternalIdRefusal",
         "../../Types/DataObservability/DataCheckRefusals",
         "../../Types/Database/UniqueName",
@@ -596,6 +597,7 @@ describe("getErrorReader: the page's reader", () => {
         "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce",
         "../../Types/SecurityCase/SecurityCasePullRequestLink",
         "../../Types/DataSecurity/DataSecurityIssuePullRequestLink",
+        "../../Types/StatusPage/UndeliveredReport",
         "../../Types/Translator",
         "../../Utils/Monitor/MonitorTemplateLinkRefusal",
         "../../Utils/NetworkDiscovery/DiscoveryScanRun",
@@ -622,6 +624,17 @@ describe("getErrorReader: the page's reader", () => {
       "../Exception/RefusalWithValues",
       "../Translator",
     ]);
+    // Why a report is not with everyone yet (#17781).
+    for (const report of [
+      "Types/StatusPage/UndeliveredReport.ts",
+      "Types/Cloud/CloudCostReportSendErrors.ts",
+    ]) {
+      expect(importsOf(report)).toEqual([
+        "../Exception/RefusalWithValues",
+        "../Translator",
+      ]);
+    }
+
     // A team's or a label's name another one of the project has (#9674).
     expect(importsOf("Types/Database/UniqueName.ts")).toEqual([
       "../Exception/RefusalWithValues",

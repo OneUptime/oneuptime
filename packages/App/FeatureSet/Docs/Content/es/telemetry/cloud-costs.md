@@ -401,7 +401,7 @@ Un canal de Slack o Microsoft Teams recibe un mensaje breve: el total y su cambi
 - Las **Direcciones de correo** fuera del proyecto, como la de tu contable, y los canales de Slack y Microsoft Teams requieren el permiso Administrador de la nube, o Administrador del proyecto o Propietario del proyecto, porque OneUptime no puede saber quién los lee. Reciben el informe tal como puede leerlo la persona que los añadió, y dejan de recibirlo si esa persona pierde el permiso. Una clave de API no puede definirlos. Sin el permiso puedes cambiar igualmente el resto del informe y quitar direcciones y canales. Si la persona que los añadió pierde el permiso, alguien que lo tenga puede volver a guardarlos.
 - Quien puede crear los demás registros de Nube, desde Miembro de la nube, puede crear, cambiar y eliminar informes. Un Visor de la nube puede leerlos.
 
-Un informe llega como máximo a 200 personas, 25 direcciones y 10 canales de cada tipo. **Último envío** dice cuándo salió por última vez, y a quién dejó fuera y por qué.
+Un informe llega como máximo a 200 personas, 25 direcciones y 10 canales de cada tipo. **Último envío** dice cuándo salió por última vez, y a quién dejó fuera y por qué. Un informe que no se puede leer cuando toca, o que no ha llegado a todos, se vuelve a intentar cada minuto hasta que toca el siguiente, y nadie lo recibe dos veces. **Último envío** dice **No enviado** mientras no haya llegado a nadie, y **Vista previa** enumera lo que salió mal.
 
 ### Una sección para cada equipo
 

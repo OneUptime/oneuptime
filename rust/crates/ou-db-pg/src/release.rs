@@ -77,6 +77,12 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_430_000,
+            name: "AddBegunNotices".to_string(),
+            sql: include_str!("../migrations/1809357430000-AddBegunNotices.sql").to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_357_435_000,
             name: "AddNoticeReaders".to_string(),
             sql: include_str!("../migrations/1809357435000-AddNoticeReaders.sql").to_string(),

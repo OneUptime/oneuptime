@@ -6,7 +6,8 @@
 //! project and its Slack and Microsoft Teams channels, read as the Cloud admin who set
 //! them. It moves the report to its next send in the report's time zone, and marks it sent
 //! only when it reached someone: a report whose costs cannot be read goes to no one, with
-//! no zeros.
+//! no zeros, and to everyone a minute later when they can. A run that ends halfway is gone on
+//! with, and nobody gets a report twice.
 //! The Reports page's preview and the copy a person sends themselves read the same
 //! figures as the person asking. Each test checks what was sent, posted and written.
 
@@ -48,7 +49,7 @@ use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -152,6 +153,63 @@ impl MailTransports for Keeping {
     fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
         Box::new(Keeping(Arc::clone(&self.0)))
     }
+}
+
+/// Mail whose service refuses the address outside the project, just as the run's time is over.
+#[derive(Debug, Clone)]
+struct RefusedLast {
+    outbox: Arc<Outbox>,
+    refused: Arc<Outbox>,
+    time: JobDeadline,
+}
+
+#[async_trait]
+impl MailTransport for RefusedLast {
+    fn provider_name(&self) -> &'static str {
+        "RefusedLast"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if message.to != "finance@example.com" {
+            self.outbox.0.lock().push(message.clone());
+            return Ok(None);
+        }
+        self.refused.0.lock().push(message.clone());
+        let reason = "the job's time is over".to_string();
+        self.time.end(DeadlineReason::Timeout(reason));
+        Err(EmailError::Validation("No such mailbox.".to_string()))
+    }
+}
+
+#[async_trait]
+impl MailTransports for RefusedLast {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<StdDuration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(self.clone())
+    }
+}
+
+/// The server's mail, sent through `transports`.
+fn mail_through(service: &Arc<PgService>, transports: Arc<dyn MailTransports>) -> Arc<MailService> {
+    Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(service))),
+        transports,
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    ))
 }
 
 /// The CSV an email carries, as its reader opens it.
@@ -592,18 +650,7 @@ async fn world(
     seed_costs(clickhouse, project, account, weeks_of(sent_at)).await?;
 
     let outbox = Arc::new(Outbox::default());
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
-        Arc::new(Keeping(Arc::clone(&outbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://oneuptime.example.com/admin".to_string(),
-    ));
+    let mail = mail_through(&service, Arc::new(Keeping(Arc::clone(&outbox))));
     Ok(World {
         pool: pool.clone(),
         service,
@@ -848,7 +895,7 @@ async fn a_report_whose_costs_cannot_be_read_goes_to_no_one_and_is_not_marked_se
     assert_eq!(
         next,
         Some(at("2026-12-21T07:00:00Z")),
-        "the send is not repeated every minute"
+        "it has moved to its next send"
     );
     assert_eq!(last_sent, None);
     let result = result.ok_or("lastSendResult")?;
@@ -861,13 +908,176 @@ async fn a_report_whose_costs_cannot_be_read_goes_to_no_one_and_is_not_marked_se
     assert!(errors[0].starts_with("Vera Viewer: "), "{errors:?}");
     assert!(errors[1].starts_with("Will Viewer: "), "{errors:?}");
     assert!(
-        errors[2].starts_with("The report for its addresses and channels could not be read: "),
+        errors[2].starts_with("The report for its addresses and channels could not be read. "),
         "{errors:?}"
     );
     assert_eq!(
         result["skipped"],
         json!([{"who": "Sam Support", "reason": "may-not-read"}])
     );
+    Ok(())
+}
+
+/// A report whose costs cannot be read is tried again every minute, until the next one is due.
+/// That one says of the report before it that it was given up.
+#[tokio::test]
+async fn a_report_that_could_not_be_read_goes_out_later_or_is_said_to_be_given_up() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let w = world(&pool, &clickhouse, due()).await?;
+    let (fake, slack_url) = start_slack().await?;
+    let unreachable = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;
+    let (away, sender) = (
+        w.sender(&unreachable, &slack_url)?,
+        w.sender(&clickhouse, &slack_url)?,
+    );
+
+    // ClickHouse is away as the report falls due, and is back two minutes later.
+    let now = due() + Duration::seconds(45);
+    assert_eq!(send_due(&away, now, None).await?, 1);
+    let (_, _, said) = w.sends().await?;
+    assert_eq!(send_due(&away, now + Duration::minutes(1), None).await?, 1);
+    let (_, last_sent, said_again) = w.sends().await?;
+    assert_eq!((said, last_sent), (said_again, None));
+    assert_eq!(w.outbox.count(), 0);
+    let back = now + Duration::minutes(2);
+    assert_eq!(send_due(&sender, back, None).await?, 1);
+
+    // Everyone has the report of the week before it fell due, once.
+    assert_eq!(w.outbox.count(), 3, "{:?}", w.outbox.0.lock());
+    let [email] = w
+        .outbox
+        .to("vera@example.com")
+        .try_into()
+        .map_err(|_| "one email to Vera")?;
+    let (_, csv) = attached_csv(&email)?;
+    assert!(
+        csv.contains(&csv_line(due(), EC2, "30", "20", "50")),
+        "{csv}"
+    );
+    let posts = |fake: &FakeSlack| {
+        let asked = fake.asked().into_iter();
+        asked.filter(|one| one.path == "/chat.postMessage").count()
+    };
+    assert_eq!(posts(&fake), 1);
+    let (next, last_sent, result) = w.sends().await?;
+    assert_eq!(next, Some(at("2026-12-21T07:00:00Z")));
+    assert_eq!(last_sent, Some(back));
+    let result = result.ok_or("lastSendResult")?;
+    assert_eq!(result["errors"], json!([]));
+    assert_eq!(
+        (&result["people"], &result["addresses"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(result["channels"], 1);
+    assert_eq!(
+        send_due(&sender, back + Duration::minutes(1), None).await?,
+        0,
+        "a report that is with everyone is not sent again"
+    );
+
+    // The next one could not be read for its whole week: the one after it says so.
+    let next = at("2026-12-21T07:00:45Z");
+    assert_eq!(send_due(&away, next, None).await?, 1);
+    assert_eq!(w.outbox.count(), 3);
+    let after = at("2026-12-28T07:00:45Z");
+    assert_eq!(send_due(&sender, after, None).await?, 1);
+    assert_eq!(w.outbox.count(), 6);
+    let (_, last_sent, result) = w.sends().await?;
+    assert_eq!(last_sent, Some(after));
+    let result = result.ok_or("lastSendResult")?;
+    assert_eq!(result["start"], "2026-12-21");
+    assert_eq!(
+        result["errors"],
+        json!(["The report that was due on 2026-12-21 07:00 UTC did not reach everyone before this one was due."])
+    );
+    Ok(())
+}
+
+/// A run whose time is over leaves the rest to the next run, which sends it to nobody twice and
+/// says what the first one could not do. A report that is switched off meanwhile is left alone.
+#[tokio::test]
+async fn a_report_whose_run_ended_halfway_is_gone_on_with() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let mut w = world(&pool, &clickhouse, due()).await?;
+    let (fake, slack_url) = start_slack().await?;
+    let (refused, time) = (Arc::new(Outbox::default()), JobDeadline::none());
+    let transports = RefusedLast {
+        outbox: Arc::clone(&w.outbox),
+        refused: Arc::clone(&refused),
+        time: time.clone(),
+    };
+    w.mail = mail_through(&w.service, Arc::new(transports));
+    let sender = w.sender(&clickhouse, &slack_url)?;
+
+    // The time is over with the address outside the project, before the channels.
+    let now = due() + Duration::seconds(45);
+    assert_eq!(send_due(&sender, now, Some(&time)).await?, 1);
+    let sent_to = |outbox: &Outbox| -> Vec<String> {
+        let kept = outbox.0.lock();
+        kept.iter().map(|email| email.to.clone()).collect()
+    };
+    let everyone = ["vera@example.com", "will@example.com"];
+    assert_eq!(sent_to(&w.outbox), everyone);
+    assert_eq!(sent_to(&refused), ["finance@example.com"]);
+    assert!(fake.asked().is_empty(), "nothing is posted yet");
+    let (_, last_sent, first) = w.sends().await?;
+    assert_eq!(last_sent, Some(now));
+    let first = first.ok_or("lastSendResult")?;
+    assert_eq!(
+        (&first["people"], &first["channels"]),
+        (&json!(2), &json!(0))
+    );
+    let errors: Vec<String> = serde_json::from_value(first["errors"].clone())?;
+    let [error] = errors.as_slice() else {
+        return Err(format!("one error, not {errors:?}").into());
+    };
+    assert!(error.starts_with("finance@example.com: "), "{error}");
+    assert!(error.contains("No such mailbox."), "{error}");
+
+    // The next run posts it, and sends it to nobody again.
+    let later = now + Duration::minutes(1);
+    assert_eq!(send_due(&sender, later, None).await?, 1);
+    assert_eq!(sent_to(&w.outbox), everyone);
+    assert_eq!(sent_to(&refused), ["finance@example.com"]);
+    let asked = fake.asked();
+    let posts = asked.iter().filter(|one| one.path == "/chat.postMessage");
+    assert_eq!(posts.count(), 1);
+    let (_, last_sent, whole) = w.sends().await?;
+    assert_eq!(last_sent, Some(now), "it was first sent by the run before");
+    let whole = whole.ok_or("lastSendResult")?;
+    assert_eq!(
+        (&whole["people"], &whole["channels"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(
+        (&whole["addresses"], &whole["errors"]),
+        (&json!(0), &json!([error]))
+    );
+    assert_eq!(send_due(&sender, later, None).await?, 0);
+
+    // The next one ends halfway too, and is switched off before the run that would go on.
+    let next = at("2026-12-21T07:00:45Z");
+    let ended = JobDeadline::none();
+    let transports = RefusedLast {
+        outbox: Arc::clone(&w.outbox),
+        refused: Arc::clone(&refused),
+        time: ended.clone(),
+    };
+    w.mail = mail_through(&w.service, Arc::new(transports));
+    let sender = w.sender(&clickhouse, &slack_url)?;
+    assert_eq!(send_due(&sender, next, Some(&ended)).await?, 1);
+    w.set(r#"UPDATE "CloudCostReport" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .await?;
+    for minutes in [1, 2] {
+        let later = next + Duration::minutes(minutes);
+        assert_eq!(send_due(&sender, later, None).await?, 0);
+    }
+    assert_eq!(w.outbox.count(), 4);
+    let asked = fake.asked();
+    let posts = asked.iter().filter(|one| one.path == "/chat.postMessage");
+    assert_eq!(posts.count(), 1);
     Ok(())
 }
 

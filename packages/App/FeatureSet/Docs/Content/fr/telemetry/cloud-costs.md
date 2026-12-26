@@ -401,7 +401,7 @@ Un canal Slack ou Microsoft Teams reçoit un court message : le total et son év
 - Les **Adresses e-mail** hors du projet, comme celle de votre comptable, et les canaux Slack et Microsoft Teams exigent la permission Administrateur du cloud, ou Administrateur du projet ou Propriétaire du projet, car OneUptime ne peut pas savoir qui les lit. Ils reçoivent le rapport tel que la personne qui les a ajoutés peut le lire, et ne le reçoivent plus si cette personne perd la permission. Une clé d'API ne peut pas les définir. Sans cette permission, vous pouvez tout de même modifier le reste du rapport et retirer des adresses et des canaux. Si la personne qui les a ajoutés la perd, quelqu'un qui l'a peut les enregistrer à nouveau.
 - Quiconque peut créer les autres enregistrements Cloud, à partir de Membre du cloud, peut créer, modifier et supprimer des rapports. Un Lecteur du cloud peut les lire.
 
-Un rapport va au plus à 200 personnes, 25 adresses et 10 canaux de chaque sorte. **Dernier envoi** dit quand il est parti pour la dernière fois, qui il a laissé de côté et pourquoi.
+Un rapport va au plus à 200 personnes, 25 adresses et 10 canaux de chaque sorte. **Dernier envoi** dit quand il est parti pour la dernière fois, qui il a laissé de côté et pourquoi. Un rapport qui ne peut pas être lu à l'échéance, ou qui n'est pas parvenu à tout le monde, est retenté chaque minute jusqu'à l'échéance du suivant, et personne ne le reçoit deux fois. **Dernier envoi** indique **Non envoyé** tant qu'il n'est parvenu à personne, et **Aperçu** énumère ce qui n'a pas fonctionné.
 
 ### Une section pour chaque équipe
 

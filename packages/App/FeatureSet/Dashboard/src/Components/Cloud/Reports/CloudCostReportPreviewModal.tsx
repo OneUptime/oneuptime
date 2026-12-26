@@ -3,10 +3,12 @@ import {
   CloudCostReportContent,
   isCloudCostReportSkipReason,
 } from "Common/Types/Cloud/CloudCostReport";
+import { getCloudCostReportSendErrors } from "Common/Types/Cloud/CloudCostReportSendErrors";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -26,8 +28,9 @@ import {
 /*
  * PREVIEW A COST REPORT (#11009): what the report says now - its last
  * period, as the next send would have it - read as the person may read it,
- * the way the email lays it out; who its last send left out, and why; and
- * Send Me a Copy, which emails it to the person now.
+ * the way the email lays it out; who its last send left out, and why; what
+ * went wrong in it (#17781); and Send Me a Copy, which emails it to the
+ * person now.
  */
 
 export const REPORT_PREVIEW_TITLE: string = translationKey("Report Preview");
@@ -44,6 +47,12 @@ export const COPY_SENT: string = translationKey(
 export const LAST_SEND_LEFT_OUT: string = translationKey(
   "Its last send left these out:",
 );
+export const LAST_SEND_WENT_WRONG: string = translationKey(
+  "What went wrong in its last send:",
+);
+
+// The most lines each of the two lists shows.
+const MAX_LINES: number = 20;
 
 export interface ComponentProps {
   reportId: ObjectID;
@@ -90,6 +99,10 @@ const CloudCostReportPreviewModal: FunctionComponent<ComponentProps> = (
           detail?: string;
         }>)
       : [];
+
+  const errors: Array<string> = getCloudCostReportSendErrors(
+    props.lastSendResult,
+  );
 
   // Why one was left out, in the reader's words, with its channel's own.
   const getReason: (skip: {
@@ -169,7 +182,7 @@ const CloudCostReportPreviewModal: FunctionComponent<ComponentProps> = (
             </p>
             <ul className="mt-2 space-y-1">
               {skipped
-                .slice(0, 20)
+                .slice(0, MAX_LINES)
                 .map(
                   (
                     skip: { who: string; reason: string; detail?: string },
@@ -185,6 +198,29 @@ const CloudCostReportPreviewModal: FunctionComponent<ComponentProps> = (
                     );
                   },
                 )}
+            </ul>
+          </div>
+        ) : (
+          <></>
+        )}
+        {errors.length > 0 ? (
+          <div
+            className="mt-5 border-t border-gray-100 pt-4"
+            data-testid="cloud-cost-report-went-wrong"
+          >
+            <p className="text-sm font-medium text-gray-700">
+              {translator.translateText(LAST_SEND_WENT_WRONG)}
+            </p>
+            <ul className="mt-2 space-y-1">
+              {errors
+                .slice(0, MAX_LINES)
+                .map((problem: string, index: number): ReactElement => {
+                  return (
+                    <li key={index} className="text-xs text-gray-600">
+                      <ErrorLine as="div" message={problem} />
+                    </li>
+                  );
+                })}
             </ul>
           </div>
         ) : (

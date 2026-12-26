@@ -401,7 +401,7 @@ Um canal do Slack ou do Microsoft Teams recebe uma mensagem curta: o total e sua
 - **Endereços de e-mail** fora do projeto, como o do seu contador, e canais do Slack e do Microsoft Teams exigem a permissão Administrador da nuvem, ou Administrador do projeto ou Proprietário do projeto, porque o OneUptime não tem como saber quem os lê. Eles recebem o relatório como a pessoa que os adicionou pode lê-lo, e deixam de recebê-lo se essa pessoa perder a permissão. Uma chave de API não pode defini-los. Sem a permissão, você ainda pode alterar o restante do relatório e remover endereços e canais. Se a pessoa que os adicionou perder a permissão, alguém que a tenha pode salvá-los novamente.
 - Quem pode criar os outros registros de Nuvem, a partir de Membro da nuvem, pode criar, alterar e excluir relatórios. Um Visualizador da nuvem pode lê-los.
 
-Um relatório vai para no máximo 200 pessoas, 25 endereços e 10 canais de cada tipo. **Último envio** diz quando ele saiu pela última vez, quem deixou de fora e por quê.
+Um relatório vai para no máximo 200 pessoas, 25 endereços e 10 canais de cada tipo. **Último envio** diz quando ele saiu pela última vez, quem deixou de fora e por quê. Um relatório que não pode ser lido na hora prevista, ou que não chegou a todos, é tentado de novo a cada minuto até chegar a hora do próximo, e ninguém o recebe duas vezes. **Último envio** diz **Não enviado** enquanto ele não chegou a ninguém, e **Pré-visualização** lista o que deu errado.
 
 ### Uma seção para cada equipe
 

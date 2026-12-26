@@ -132,6 +132,9 @@ pub(super) struct PageDelivery {
     sent: Counts,
     failed: Counts,
     already_sent: Counts,
+    /// How many of its subscribers an earlier run told.
+    #[serde(skip)]
+    told_before: u64,
     /// Of the first email.
     subject: Option<String>,
     /// Why the page's own mail server cannot be used.
@@ -199,6 +202,11 @@ impl PageDelivery {
         *counts.entry(channel).or_default() += 1;
     }
 
+    /// Counts a subscriber whom an earlier run told.
+    pub(super) fn count_told_before(&mut self) {
+        self.told_before += 1;
+    }
+
     /// Keeps the subject of the page's first email. Everyone who may read the incident reads
     /// it, so the link of one subscriber in it opens nothing.
     pub(super) fn note_subject(&mut self, subject: &str) {
@@ -211,21 +219,29 @@ impl PageDelivery {
         self.stopped.get_or_insert(why);
     }
 
+    pub(super) fn has_stopped(&self) -> bool {
+        self.stopped.is_some()
+    }
+
     pub(super) fn has_sent(&self, channel: Channel) -> bool {
         self.sent.contains_key(&channel)
     }
 
     /// Somebody who should have been told was not.
     pub(super) fn fell_short(&self) -> bool {
-        !self.failed.is_empty()
-            || self.stopped.is_some()
-            || self.passed_over == Some(PassedOver::OutOfTime)
+        !self.failed.is_empty() || self.is_cut_short()
+    }
+
+    /// It ended before its last subscriber, or did not begin.
+    fn is_cut_short(&self) -> bool {
+        self.stopped.is_some() || self.passed_over == Some(PassedOver::OutOfTime)
     }
 
     /// Whom it told: "6 email sent; 1 SMS failed".
     fn counts(&self) -> String {
         if self.sent.is_empty() && self.failed.is_empty() {
-            let is_explained = self.stopped.is_some() || !self.already_sent.is_empty();
+            let is_explained =
+                self.stopped.is_some() || !self.already_sent.is_empty() || self.told_before > 0;
             let nothing = if is_explained {
                 "nothing sent"
             } else {
@@ -296,6 +312,17 @@ impl PageDelivery {
             sentences.push(format!(
                 "Not sent again to {} already sent it through another status page.",
                 already.join(" and ")
+            ));
+        }
+        if self.told_before > 0 {
+            let subscribers = if self.told_before == 1 {
+                "subscriber who was"
+            } else {
+                "subscribers who were"
+            };
+            sentences.push(format!(
+                "Not sent again to {} {subscribers} sent it before.",
+                self.told_before
             ));
         }
         if let Some(subject) = &self.subject {
@@ -369,7 +396,7 @@ pub(super) struct DeliveryRecord {
     pub(super) left_out: LeftOutPages,
     /// Email and SMS went once per address across the pages.
     pub(super) is_once_per_address: bool,
-    /// An earlier run told some pages, and only the others are told again.
+    /// An earlier run told some pages or subscribers, and only the others are told again.
     pub(super) goes_on: bool,
     pub(super) is_project_blocked: bool,
     /// The values of the incident's custom fields that went out with it.
@@ -377,6 +404,16 @@ pub(super) struct DeliveryRecord {
 }
 
 impl DeliveryRecord {
+    /// It ended before the last subscriber of the last page.
+    pub(super) fn is_cut_short(&self) -> bool {
+        self.pages.iter().any(PageDelivery::is_cut_short)
+    }
+
+    /// A message went out or failed.
+    pub(super) fn has_messages(&self) -> bool {
+        (self.pages.iter()).any(|page| !page.sent.is_empty() || !page.failed.is_empty())
+    }
+
     pub(super) fn settlement(&self) -> Settlement {
         if self.is_project_blocked {
             Settlement::Skipped

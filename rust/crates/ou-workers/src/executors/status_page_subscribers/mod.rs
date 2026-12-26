@@ -25,12 +25,15 @@
 //! 2. **Job #11 (`ScheduledMaintenance:SendSubscriberRemindersOnEventScheduled`)**:
 //!    advances `nextSubscriberNotificationBeforeTheEventAt` from `Recurring[]`,
 //!    checks visibility/blocked project, writes `ScheduledMaintenanceFeed`, and
-//!    fans out to subscribers.
+//!    fans out to subscribers. A run that ends before the last of them is gone on
+//!    with by the next, until the maintenance starts.
 //! 3. **Job #17 (`StatusPage:SendReportToSubscribers`)**: calendar-aware
 //!    `sendNextReportBy` advancement (`ou_tz::Tz`), uncapped
 //!    `MonitorStatusTimeline` uptime/downtime aggregation across resources &
 //!    groups, scoped incident counts, `StatusPageSubscriberReport.hbs` (or
-//!    custom Handlebars report template) emailed to confirmed subscribers.
+//!    custom Handlebars report template) emailed to confirmed subscribers. A
+//!    report that did not reach all of them is gone on with by the next run,
+//!    until the page's next one is due, and its card says so.
 //! 4. **Job #18 (`StatusPageSubscriber:TimeoutStuckNotifications`)**: 40-minute
 //!    cutoff (`JOB_TIMEOUT_IN_MS (30m) + 10m`) matching Node's
 //!    `SubscriberNotificationTiming.STUCK_AFTER_IN_MS`.
@@ -67,6 +70,7 @@ mod own_email;
 mod own_texts;
 mod pages;
 mod public_note_reach;
+mod reminders;
 mod reports;
 mod rollup_email;
 mod rollups;
@@ -75,21 +79,24 @@ mod skip_reasons;
 #[cfg(test)]
 mod tests;
 mod turn;
+mod undelivered_reports;
 mod webhook_body;
 
 pub use event_payload::run_subscriber_notification_job;
 pub use public_note_reach::{
     why_a_public_note_tells_nobody, PublicNoteNothingSentReason, PublicNoteOn,
 };
+pub use reminders::send_scheduled_maintenance_subscriber_reminders;
 pub use reports::{
     build_test_status_page_report, compute_next_reminder_time, merge_time_intervals_secs,
-    resolve_status_page_report_period, send_scheduled_maintenance_subscriber_reminders,
-    send_status_page_reports, StatusPageReportPeriod, StatusPageReportPeriodTexts,
-    TestReportRefusal, TestStatusPageReport, STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
-    STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
+    resolve_status_page_report_period, send_status_page_reports, StatusPageReportPeriod,
+    StatusPageReportPeriodTexts, TestReportRefusal, TestStatusPageReport,
+    STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE, STATUS_PAGE_GONE_MESSAGE,
+    STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
 pub use rollups::flush_due_email_rollups;
 pub(crate) use sending::remove_old_sendings;
+pub use undelivered_reports::{undelivered_report, UndeliveredReport};
 
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;

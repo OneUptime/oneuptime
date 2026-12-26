@@ -92,6 +92,13 @@ describe("Subscribers & Announcements (English): Email reports", () => {
     expect(section).toContain("does not send the report it missed");
   });
 
+  it("says a report that did not reach everyone is tried again, and until when", () => {
+    expect(section).toContain(
+      "is tried again every minute until the next one is due, and nobody gets it twice",
+    );
+    expect(section).toContain("The card says which report that is and why");
+  });
+
   it("says who gets reports, the test report, and the plan", () => {
     expect(section).toContain("Reports go to the page's email subscribers");
     expect(section).toContain("**Send Test Report**");
