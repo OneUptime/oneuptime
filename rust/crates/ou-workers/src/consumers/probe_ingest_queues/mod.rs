@@ -232,7 +232,7 @@ impl ProbeIngestQueueConsumer {
                 .await
             }
             ProbeIngestQueueKind::XcpNgTest => {
-                self.handle_connection_test(
+                self.handle_xcp_ng_test(
                     probe_id,
                     body,
                     ConnectionTestTarget {

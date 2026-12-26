@@ -230,6 +230,7 @@ async fn fill_saved_secrets(
             "username",
             "openMetricsSecret",
             "apiToken",
+            "apiTokenExpiresAt",
             "password",
             "collectionProbeId",
             "trustedCertificateFingerprint",
@@ -295,6 +296,15 @@ async fn fill_saved_secrets(
             }
         }
         return Ok(());
+    }
+    // Xen Orchestra refuses an expired token like a wrong one. When the saved one expires is known,
+    // and goes with a test that uses it: once a probe has taken the test, nothing else tells its
+    // token from one that was typed in.
+    if !is_given(data.get("apiToken")) {
+        if let Some(expires_at) = saved_text("apiTokenExpiresAt") {
+            let summary = json!({ "apiToken": { "expiresAt": expires_at } });
+            data.insert("summary".to_string(), summary);
+        }
     }
     for column in ["openMetricsSecret", "apiToken"] {
         if !is_given(data.get(column)) {

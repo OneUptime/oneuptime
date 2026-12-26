@@ -729,7 +729,10 @@ async fn a_cost_that_cannot_be_read_fails_the_run_and_its_budget_is_not_written(
     let Err(HandlerError::Failed(message)) = run_job(&deps, EVALUATE_BUDGETS_JOB).await? else {
         return Err("a run that could not read a cost did not fail".into());
     };
-    assert!(message.contains("#14468"), "{message}");
+    assert!(
+        message.starts_with("2 cloud budget(s) could not be checked, and were left as their last check left them. Checked 1 "),
+        "{message}"
+    );
     assert!(
         message.contains(&format!("{quarter}: The budget's costs could not be read")),
         "{message}"

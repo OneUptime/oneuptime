@@ -34,9 +34,6 @@ use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::owed_notices::register_notice;
 use ou_workers::ExecutorDeps;
 
-/// The issue the cloud tags' port is tracked by.
-pub const ISSUE: &str = "#14468";
-
 /// Puts the cloud tags' jobs on the worker's executors, reading and writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     watcher::register_executors(registry, deps);

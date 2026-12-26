@@ -39,8 +39,7 @@ use ou_domain_core::infra_jobs::connection_reads::{
 use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
 use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
     find_left_part_way as xcp_find_left_part_way, plan as xcp_plan,
-    record_xcp_ng_token_expiry_from_probe, resolve_xcp_ng_token_expiry_targets,
-    run_warn_expiring_xcp_ng_tokens,
+    resolve_xcp_ng_token_expiry_targets, run_warn_expiring_xcp_ng_tokens,
 };
 use ou_domain_core::kubernetes_views::part as k8s_view_part;
 use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
@@ -5600,28 +5599,19 @@ async fn infra_jobs_xcp_ng_token_expiry_openstack_notices_and_due_reads_work_on_
     let deps = ExecutorDeps::new(pool.clone(), service, cache);
     let now = Utc::now();
 
-    // 1. XCP-ng token expiry recording, planning, left-part-way, and sweep job
+    // 1. XCP-ng token expiry planning, left-part-way, and sweep job
     let xcp_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "XcpNgConnection" ("_id", "version", "projectId", "name", "address", "connectionType",
-               "collectionIntervalInMinutes", "collectionSettingsVersion", "isApiTokenSet", "isOpenMetricsSecretSet", "isPasswordSet")
-           VALUES ($1, 1, $2, 'XO Lab', 'https://xo.internal', 'xo', 5, 1, true, false, false)"#,
+               "collectionIntervalInMinutes", "collectionSettingsVersion", "isApiTokenSet", "isOpenMetricsSecretSet", "isPasswordSet",
+               "apiTokenExpiresAt")
+           VALUES ($1, 1, $2, 'XO Lab', 'https://xo.internal', 'xo', 5, 1, true, false, false, $3)"#,
     )
     .bind(xcp_id)
     .bind(project_id)
+    .bind(now + ChronoDuration::days(7))
     .execute(&pool)
     .await?;
-    let exp_soon = now + ChronoDuration::days(5);
-    assert!(record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon).await?);
-    assert!(
-        record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon - ChronoDuration::hours(1))
-            .await?
-    );
-    assert!(
-        record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon + ChronoDuration::days(2))
-            .await?
-    );
-    assert!(!record_xcp_ng_token_expiry_from_probe(&pool, Uuid::new_v4(), exp_soon).await?);
     let _targets = resolve_xcp_ng_token_expiry_targets(&pool, project_id, xcp_id).await?;
     let planned = xcp_plan(&pool, project_id, xcp_id, 1, &[user_id], true, now).await;
     assert_eq!(planned.to_tell.len(), 1);
