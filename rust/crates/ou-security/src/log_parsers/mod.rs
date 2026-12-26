@@ -58,6 +58,7 @@ pub use log_line::SecurityLogLine;
 pub use ou_config::js_json as json;
 
 use crate::normalized_event::NormalizedEvent;
+use std::sync::LazyLock;
 
 type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 
@@ -352,5 +353,7 @@ impl SecurityLogPrefilter {
 
 /// `matchesSecurityLogPrefilter`: whether the scan would ask the database for this line.
 pub fn matches_security_log_prefilter(body: &str) -> bool {
-    security_log_prefilter().matches(body)
+    // Asked of every line some filters drop, so its words are put together once.
+    static PREFILTER: LazyLock<SecurityLogPrefilter> = LazyLock::new(security_log_prefilter);
+    PREFILTER.matches(body)
 }
