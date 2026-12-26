@@ -197,3 +197,133 @@ async fn each_reader_reads_the_groups_of_the_stores_they_may_read() -> TestResul
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_code_that_declares_a_group_is_told_to_who_may_read_its_repository() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let (infra, shop) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let viewer = platform.member("SecurityViewer").await?;
+    let coder = platform.member("SecurityViewer,ReadCodeRepository").await?;
+    // Two who read the repositories of one label each: the group's carries Infra.
+    let (of_infra, _) = platform
+        .member_with(&[
+            ("SecurityViewer", &[][..]),
+            ("ReadCodeRepository", &[infra.clone()][..]),
+        ])
+        .await?;
+    let (of_the_shop, _) = platform
+        .member_with(&[
+            ("SecurityViewer", &[][..]),
+            ("ReadCodeRepository", &[shop.clone()][..]),
+        ])
+        .await?;
+    let (repository, group) = (Uuid::new_v4(), Uuid::new_v4());
+    let (eu, us) = (Uuid::new_v4(), Uuid::new_v4());
+    let facts = format!(
+        r#"{{"cause": "DeclaredCode", "checkId": "public-read", "tag": ["module", "static-site"],
+             "tagRole": "Module", "tags": [["module", "static-site"]], "provider": "aws",
+             "storeKind": "AWS S3 Bucket",
+             "code": {{"repositoryId": "{repository}", "repositoryName": "acme/infra",
+                      "paths": ["modules/static-site/main.tf"], "codeKind": "Terraform",
+                      "reason": "Named after the module"}}}}"#
+    );
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{infra}', 1, '{{project}}', 'Infra', 'infra', '#000000'),
+                          ('{shop}', 1, '{{project}}', 'Shop', 'shop', '#000000')"#
+            ),
+            &format!(
+                r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                       "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
+                   VALUES ('{repository}', 1, '{{project}}', 'infra', 'infra-{repository}',
+                       'GitHub', 'acme', 'infra', 'main')"#
+            ),
+            &format!(
+                r#"INSERT INTO "CodeRepositoryLabel" ("codeRepositoryId", "labelId")
+                   VALUES ('{repository}', '{infra}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "provider", "region", "cloudTags")
+                   VALUES ('{eu}', 1, '{{project}}', 'exports-eu', 'a', 'AWS S3 Bucket', 'aws', 'eu-west-1',
+                           '{{"terraform": "true", "module": "static-site"}}'),
+                          ('{us}', 1, '{{project}}', 'exports-us', 'b', 'AWS S3 Bucket', 'aws', 'us-east-1',
+                           '{{"terraform": "true", "module": "static-site"}}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssueGroup" ("_id", "version", "projectId", "groupKey", "checkId",
+                                                         "cause", "facts", "name", "issueCount",
+                                                         "openIssueCount")
+                   VALUES ('{group}', 1, '{{project}}', 'public-read|aws|tag:module=static-site', 'public-read',
+                           'DeclaredCode', '{facts}', 'The buckets of acme/infra are public', 2, 2)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "issueKey",
+                                                    "checkId", "title", "severity", "status",
+                                                    "dataSecurityIssueGroupId")
+                   VALUES ('{}', 1, '{{project}}', '{eu}', 'i1', 'public-read', 'Public', 'High', 'Open', '{group}'),
+                          ('{}', 1, '{{project}}', '{us}', 'i2', 'public-read', 'Public', 'High', 'Open', '{group}')"#,
+                Uuid::new_v4(),
+                Uuid::new_v4()
+            ),
+        ])
+        .await?;
+
+    for (who, caller, is_told) in [
+        ("every repository", &coder, true),
+        ("those labelled Infra", &of_infra, true),
+        ("those labelled Shop", &of_the_shop, false),
+        ("no repository", &viewer, false),
+    ] {
+        // The list: the group is there for each of them, by what its stores have in common.
+        let (status, list) = platform
+            .post_api(caller, "/data-security/issue-groups", json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{who}: {list}");
+        let listed = group_of(&list, group).ok_or("no group")?;
+        assert_eq!(listed["issueCount"], 2, "{who}: {list}");
+        assert_eq!(listed["facts"]["tag"], json!(["module", "static-site"]));
+        // The plan of its fix: one pull request, and where it goes.
+        let (status, plan) = platform
+            .post_api(
+                caller,
+                &format!("/data-security-issue-group/{group}/fix-plan"),
+                json!({}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{who}: {plan}");
+        let pull_request = &plan["pullRequest"];
+        assert_eq!(pull_request["codeKind"], "Terraform", "{who}: {plan}");
+        assert_eq!(
+            pull_request["stores"].as_array().map(Vec::len),
+            Some(2),
+            "{who}: {plan}"
+        );
+        if is_told {
+            assert_eq!(listed["name"], "The buckets of acme/infra are public");
+            assert_eq!(
+                listed["facts"]["code"]["repositoryName"], "acme/infra",
+                "{who}"
+            );
+            assert_eq!(
+                pull_request["location"],
+                json!({
+                    "repositoryId": repository.to_string(),
+                    "repositoryName": "acme/infra",
+                    "paths": ["modules/static-site/main.tf"],
+                }),
+                "{who}"
+            );
+        } else {
+            let told = format!("{list}{plan}");
+            assert!(!told.contains("acme/infra"), "{who}: {told}");
+            assert!(!told.contains("main.tf"), "{who}: {told}");
+            assert!(!told.contains(&repository.to_string()), "{who}: {told}");
+        }
+    }
+    Ok(())
+}

@@ -649,7 +649,7 @@ async fn check_one_address(
     };
 
     if let Some(found) = protection_check.protection {
-        let seen = found.as_seen_by(props);
+        let seen = found.as_seen_by(deps.service, props).await;
         let problem = describe_protection(&read.value, &seen);
         return Ok(CampaignAddressCheck {
             typed: typed.to_string(),

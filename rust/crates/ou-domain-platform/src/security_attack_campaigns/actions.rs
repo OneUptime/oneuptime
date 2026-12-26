@@ -451,7 +451,7 @@ pub async fn block_addresses(
             }
         };
         if let Some(found) = protection_check.protection {
-            let seen = found.as_seen_by(props);
+            let seen = found.as_seen_by(deps.service, props).await;
             let problem = describe_protection(&read.value, &seen);
             addresses.push(CampaignAddressCheck {
                 typed: typed.clone(),
@@ -772,7 +772,7 @@ pub async fn check_network(
     if let Some(block) = read.block.as_ref() {
         let protection = deps.protected.find_protection(project_id, block).await;
         if let Some(found) = protection.protection {
-            let seen = found.as_seen_by(props);
+            let seen = found.as_seen_by(deps.service, props).await;
             let msg = describe_protection(&read.value, &seen);
             check.standing = NetworkChallengeStanding::Protected;
             check.protection = Some(seen);

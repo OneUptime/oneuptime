@@ -269,7 +269,7 @@ async fn block_one(
         }
     };
     if let Some(protection) = check.protection {
-        let seen = protection.as_seen_by(props);
+        let seen = protection.as_seen_by(&deps.service, props).await;
         let message = describe_protection(&read.value, &seen);
         return BlockOneOutcome::Protected {
             protected_value: seen.protected_value,

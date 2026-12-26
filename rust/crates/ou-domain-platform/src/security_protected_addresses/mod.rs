@@ -32,11 +32,10 @@ mod tests;
 pub(crate) use checker::*;
 pub(crate) use listing::*;
 
-use crate::caller_guard::{holds_any_of, Model};
 use crate::security_data_hooks::network_address_block::{
     canonical_address, contains_block, parse, AddressFamily, NetworkAddressBlock,
 };
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::ssrf::SsrfPolicy;
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
@@ -357,28 +356,49 @@ impl AddressProtection {
         }
     }
 
-    /// The protection as `props` may be told of it in `project_id` (`asSeenBy`): the record a
-    /// record source names left out for a reader who may not read that kind of record. OneUptime
-    /// and a server admin are told all.
-    pub fn as_seen_by(&self, props: &InteractionProps) -> Self {
+    /// The protection as `props` may be told of it (`asSeenBy`): the record a record source names
+    /// left out for a reader who may not read that record. OneUptime and a server admin are told
+    /// all.
+    pub async fn as_seen_by(&self, service: &PgService, props: &InteractionProps) -> Self {
         if props.is_root || props.is_master_admin {
             return self.clone();
         }
-        match self.source.record_table() {
-            Some(table) => {
-                let model = Model::Table(table);
-                if holds_any_of(
-                    props,
-                    model.permissions(DatabaseRequestType::Read),
-                    model.wildcard(DatabaseRequestType::Read),
-                    false,
-                ) {
-                    self.clone()
-                } else {
-                    self.withheld()
-                }
+        let Some(table) = self.source.record_table() else {
+            return self.clone();
+        };
+        match self.is_read_by(service, table, props).await {
+            Ok(true) => self.clone(),
+            Ok(false) | Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => {
+                self.withheld()
             }
-            None => self.clone(),
+            Err(error) => {
+                tracing::error!("protected addresses: a {table} is not named to its reader, as their read of it failed: {error}");
+                self.withheld()
+            }
+        }
+    }
+
+    /// Whether `props` reads the record of `table` that holds it.
+    async fn is_read_by(
+        &self,
+        service: &PgService,
+        table: &str,
+        props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        let Some(table) = find_table(table) else {
+            return Ok(false);
+        };
+        let record = self
+            .record_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        match record {
+            Some(id) => Ok(!service
+                .ids_read_among(table, &[id], props)
+                .await?
+                .is_empty()),
+            // Which record it is, nothing says: named to who reads every one.
+            None => service.reads_every_record(table, props),
         }
     }
 

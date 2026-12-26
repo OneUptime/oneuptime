@@ -437,7 +437,7 @@ async fn assert_blockable(
     };
 
     if let Some(found) = protection.protection {
-        let seen = found.as_seen_by(props);
+        let seen = found.as_seen_by(deps.service, props).await;
         return Err(PlatformError::BadData(describe_protection(
             &read.value,
             &seen,

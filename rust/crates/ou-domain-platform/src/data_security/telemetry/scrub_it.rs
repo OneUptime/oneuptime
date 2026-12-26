@@ -201,15 +201,13 @@ pub fn cut_text(text: &str, max_utf16: usize) -> String {
     format!("{prefix}…")
 }
 
-/// Reads a telemetry finding after verifying the caller may read it via `PgService`
-/// (`DataSecurityButtons.readTelemetryFindingForCaller`).
-pub async fn read_telemetry_finding_for_caller(
-    pool: &PgPool,
+/// Refuses a finding that the caller may not read, as one that is not there.
+pub(super) async fn assert_caller_reads_finding(
     service: &PgService,
     project_id: Uuid,
     finding_id: Uuid,
     props: &InteractionProps,
-) -> Result<TelemetryFindingRow, DbError> {
+) -> Result<(), DbError> {
     let table = find_table("DataStoreFinding")
         .ok_or_else(|| DbError::Database("DataStoreFinding table missing".to_string()))?;
     let mut query = Map::new();
@@ -224,6 +222,19 @@ pub async fn read_telemetry_finding_for_caller(
     if readable.rows.is_empty() {
         return Err(DbError::BadData("Finding not found.".to_string()));
     }
+    Ok(())
+}
+
+/// Reads a telemetry finding after verifying the caller may read it via `PgService`
+/// (`DataSecurityButtons.readTelemetryFindingForCaller`).
+pub async fn read_telemetry_finding_for_caller(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    finding_id: Uuid,
+    props: &InteractionProps,
+) -> Result<TelemetryFindingRow, DbError> {
+    assert_caller_reads_finding(service, project_id, finding_id, props).await?;
 
     let row = sqlx::query(
         r#"SELECT f."_id", f."dataStoreId", f."dataTypeId", f."dataTypeName", f."location",

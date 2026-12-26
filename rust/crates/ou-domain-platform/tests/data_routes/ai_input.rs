@@ -156,3 +156,111 @@ async fn the_reader_sees_the_models_and_the_input_an_issue_would_send() -> TestR
     assert_eq!(answer["exampleUnavailableReason"], "NoIssue");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_example_leaves_out_what_its_reader_may_not_read() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let label = Uuid::new_v4().to_string();
+    let viewer = platform.member("SecurityViewer").await?;
+    // One whose role reaches the stores labelled Shop, and one who reads every issue, but only the
+    // stores of another label.
+    let (of_the_shop, _) = platform
+        .member_with(&[("SecurityViewer", &[label.clone()][..])])
+        .await?;
+    let (issue_reader, _) = platform
+        .member_with(&[
+            ("ReadDataSecurityIssue", &[][..]),
+            ("ReadDataStore", &[Uuid::new_v4().to_string()][..]),
+        ])
+        .await?;
+    let (exports, payroll, issue) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{label}', 1, '{{project}}', 'Shop', 'shop', '#000000')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "provider", "region")
+                   VALUES ('{exports}', 1, '{{project}}', 'shop-exports', 'a', 'AWS S3 Bucket', 'aws',
+                           'eu-west-1'),
+                          ('{payroll}', 1, '{{project}}', 'payroll-archive', 'b', 'AWS S3 Bucket',
+                           'aws', 'us-east-1')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{exports}', '{label}')"#
+            ),
+            // The archive holds a copy of the exports.
+            &format!(
+                r#"INSERT INTO "DataSecurityFlow" ("_id", "version", "projectId", "flowKey", "kind",
+                                                   "sourceDataStoreId", "destinationDataStoreId",
+                                                   "overlapPercent")
+                   VALUES ('{}', 1, '{{project}}', 'copy', 'Copy', '{exports}', '{payroll}', 80)"#,
+                Uuid::new_v4()
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                                                    "issueKey", "checkId", "title", "severity",
+                                                    "status", "riskScore")
+                   VALUES ('{issue}', 1, '{{project}}', '{exports}', 'i1', 'public-read',
+                           'Anyone on the internet can read it', 'Critical', 'Open', 90)"#
+            ),
+        ])
+        .await?;
+
+    let not_shown = |example: &Value| -> Vec<String> {
+        example["data"]["facts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|fact| fact["fact"].as_str())
+            .filter(|fact| fact.starts_with("not shown"))
+            .map(str::to_string)
+            .collect()
+    };
+    let path = "/data-security/ai-input";
+    let ask = json!({ "withExample": true });
+
+    // A role over the whole project: every fact.
+    let (status, answer) = platform.post_api(&viewer, path, ask.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let example = &answer["example"];
+    assert_eq!(not_shown(example), Vec::<String>::new(), "{example}");
+    assert!(
+        example["data"].to_string().contains("payroll-archive"),
+        "{example}"
+    );
+
+    // One that reaches the exports only: where they were copied to is not named, and that a fact
+    // is missing is said.
+    let (status, answer) = platform.post_api(&of_the_shop, path, ask.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let example = &answer["example"];
+    assert_eq!(
+        not_shown(example),
+        vec![
+            "not shown, because it rests on what you may not read: where the store's data flows"
+                .to_string()
+        ],
+        "{example}"
+    );
+    let told = answer.to_string();
+    assert!(told.contains("shop-exports"), "{told}");
+    assert!(!told.contains("payroll-archive"), "{told}");
+
+    // The issue without its store: neither the facts nor what Fix with AI would ask name it.
+    let (status, answer) = platform.post_api(&issue_reader, path, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let example = &answer["example"];
+    assert_eq!(example["dataSecurityIssueId"], issue.to_string());
+    assert!(not_shown(example)
+        .contains(&"not shown, because it rests on what you may not read: the store".to_string()));
+    let told = answer.to_string();
+    assert!(!told.contains("shop-exports"), "{told}");
+    assert!(!told.contains("payroll-archive"), "{told}");
+    Ok(())
+}
