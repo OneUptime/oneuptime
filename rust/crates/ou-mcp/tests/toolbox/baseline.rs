@@ -106,6 +106,12 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
         "{said}"
     );
     assert!(said.contains("30 earlier sample(s)"), "{said}");
+    // Since when there is any: the day of the older of the two weeks.
+    let oldest = (hour - Duration::weeks(2)).date_naive();
+    assert!(
+        said.contains(&format!("total sample(s), oldest day {oldest}.")),
+        "{said}"
+    );
     assert!(
         said.contains("Do NOT treat this as \"not anomalous\""),
         "{said}"
