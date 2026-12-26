@@ -17,13 +17,16 @@ use axum::Json;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::answer::{to_the_presser, SlackPlace, SlackSender};
 use super::form::{closes, fields_of, stays_open};
 use super::form_origin::FormOrigin;
-use super::{create, page, respond_to_slack_slash_question};
+use super::questions::{ask, CommandQuestion};
+use super::which_project::{refuse_or_ask, Waiting};
+use super::{create, page};
 use crate::chat_answers::ChatAnswer;
 use crate::chat_commands::{
     one_line_title, parse, ChatCommand, CommandInput, CommandStyle, SLACK_COMMAND,
@@ -31,15 +34,13 @@ use crate::chat_commands::{
 use crate::chat_create::{Creates, SubmittedIncident, SubmittedMaintenance};
 use crate::chat_incident::{names_an_incident, AskedIncident};
 use crate::chat_members::{
-    connected_projects, member_in_project, member_in_workspace, ChatMember, ChatRefusal,
-    ChatWorkspace, TRY_AGAIN_MESSAGE,
+    connected_projects, ChatMember, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use crate::chat_pages::SubmittedPage;
+use crate::chat_project::{member_of_request, NoMember, ProjectClues};
 use crate::chat_reader::ChatReader;
 use crate::connect_requests::{ConnectPress, WorkspaceConnectRequestAgainKind};
-use crate::router::workspace_common::{
-    chat_reader_of, database_of, product_name_of, CHAT_AI_NOT_AVAILABLE,
-};
+use crate::router::workspace_common::{chat_reader_of, database_of, product_name_of};
 use crate::router::{parse_form_params, NotificationRouterState};
 use crate::slack::typed_text::plain_text;
 use crate::slack_home::{DECLARE_INCIDENT, PAGE_SOMEONE, SCHEDULE_MAINTENANCE, WHO_IS_ON_CALL};
@@ -50,7 +51,7 @@ use crate::workspace_bot_posts::slack_blocks_of;
 const OLDER_DECLARE_INCIDENT: &str = "NewIncident";
 
 /// What somebody asks for.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Asked {
     /// `incident`, with the number or the title typed after it.
     Incident(String),
@@ -61,21 +62,24 @@ pub(super) enum Asked {
     OnCall,
     /// `page`, with all that was typed, as Slack sends it.
     Page(String),
-    /// The forms, sent.
+    /// The forms, sent. What is in one was picked in its project, so that none is asked for.
+    #[serde(skip)]
     IncidentSent(SubmittedIncident),
+    #[serde(skip)]
     MaintenanceSent(SubmittedMaintenance),
+    #[serde(skip)]
     PageSent(SubmittedPage),
 }
 
 /// What they asked with, and use again once their account is connected.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Means {
     /// OneUptime's command: "/oneuptime".
     Command(String),
     /// A command of an older app, which does one thing: "/incident".
     OwnCommand(String),
     /// A shortcut or a button, by its title.
-    Button(&'static str),
+    Button(String),
 }
 
 impl Asked {
@@ -104,7 +108,7 @@ impl Asked {
     }
 
     /// What somebody connects their account for, and what they do again once they have.
-    fn press(&self, means: &Means) -> ConnectPress {
+    pub(super) fn press(&self, means: &Means) -> ConnectPress {
         use WorkspaceConnectRequestAgainKind::{Button, Command};
         let (purpose, words) = match self {
             Self::Incident(typed) if names_an_incident(typed) => (
@@ -185,29 +189,38 @@ fn unread(what: &str, reader: &ChatReader<'_>, error: &DbError) -> ChatRefusal {
     ))
 }
 
-/// The member `sender` acts as: in the project that what they used is of, or else in the one
-/// they connected their account in last.
+/// The member `sender` acts as, in the project that what they did is for.
 pub(super) async fn member_of(
     state: &NotificationRouterState,
     pool: &PgPool,
     sender: &SlackSender,
-) -> Result<ChatMember, ChatRefusal> {
+) -> Result<ChatMember, NoMember> {
     let auth = state.auth_resolver.as_deref();
     let workspace = ChatWorkspace::SlackRequest(&sender.workspace);
-    let person = sender.slack_user_id.as_str();
-    match sender.project_id {
-        Some(project_id) => member_in_project(pool, auth, workspace, project_id, person).await,
-        None => member_in_workspace(pool, auth, workspace, person).await,
-    }
+    let clues = ProjectClues {
+        drawn_for: sender.project_id,
+        // Direct messages are a channel to Slack: "D0ADA".
+        channel_id: sender
+            .channel_id
+            .as_deref()
+            .filter(|id| !id.starts_with('D')),
+    };
+    member_of_request(pool, auth, workspace, &sender.slack_user_id, clues).await
 }
 
 /// Does what was asked behind the request.
 fn run(state: &Arc<NotificationRouterState>, sender: SlackSender, asked: Asked, means: Means) {
     let state = Arc::clone(state);
-    ou_runtime::requests::spawn(async move { act(&state, sender, &asked, &means).await });
+    ou_runtime::requests::spawn(async move { act(&state, sender, asked, means).await });
 }
 
-async fn act(state: &NotificationRouterState, sender: SlackSender, asked: &Asked, means: &Means) {
+/// Does what was asked, or tells `sender` why not.
+pub(super) async fn act(
+    state: &NotificationRouterState,
+    sender: SlackSender,
+    asked: Asked,
+    means: Means,
+) {
     let Some((pool, _)) = database_of(state) else {
         return;
     };
@@ -217,28 +230,28 @@ async fn act(state: &NotificationRouterState, sender: SlackSender, asked: &Asked
     };
     let member = match is_on {
         Ok(()) => member_of(state, pool, &sender).await,
-        Err(off) => Err(ChatRefusal::Said(off.to_string())),
+        Err(off) => Err(ChatRefusal::Said(off.to_string()).into()),
     };
-    let project_id = match &member {
-        Ok(member) => Some(member.project_id),
-        Err(_) => sender.project_id,
+    let member = match member {
+        Ok(member) => member,
+        Err(nobody) => {
+            let waiting = Waiting::Asked(asked, means);
+            return refuse_or_ask(state, sender, nobody, waiting).await;
+        }
     };
+    let Some(reader) = chat_reader_of(state, &member) else {
+        return;
+    };
+    let project_id = Some(member.project_id);
     let place = SlackPlace::of(state, sender, project_id).await;
-    let done = match &member {
-        Ok(member) => match chat_reader_of(state, member) {
-            Some(reader) => asked.run(state, &reader, &place, means).await,
-            None => return,
-        },
-        Err(refusal) => Err(refusal.clone()),
-    };
-    if let Err(refusal) = done {
-        let press = asked.press(means);
+    if let Err(refusal) = asked.run(state, &reader, &place, &means).await {
+        let press = asked.press(&means);
         place.refuse(state, &refusal, &press, project_id).await;
     }
 }
 
 /// An answer that goes back with the request, to whoever sent it.
-fn at_once(answer: &ChatAnswer) -> Response {
+pub(super) fn at_once(answer: &ChatAnswer) -> Response {
     Json(to_the_presser(answer)).into_response()
 }
 
@@ -284,7 +297,7 @@ pub(crate) async fn handle_slack_command(
             return at_once(&style.misspelling_answer(&misspelt, product_name));
         }
         CommandInput::Command(ChatCommand::Ask, question) | CommandInput::Question(question) => {
-            Err(question)
+            Err(question.to_owned())
         }
         CommandInput::Command(ChatCommand::Incident, typed) => Ok(Asked::Incident(typed.into())),
         CommandInput::Command(ChatCommand::Maintenance, title) => {
@@ -311,43 +324,9 @@ pub(crate) async fn handle_slack_command(
             // Slack shows nothing of its own for an empty answer.
             StatusCode::OK.into_response()
         }
-        Err(question) => ask(&state, pool, sender, &command, question).await,
-    }
-}
-
-/// A question for OneUptime AI, typed after the command.
-async fn ask(
-    state: &Arc<NotificationRouterState>,
-    pool: &PgPool,
-    sender: SlackSender,
-    command: &str,
-    question: &str,
-) -> Response {
-    let Some(chat_ai) = state.chat_ai.clone() else {
-        return at_once(&ChatAnswer::plain(CHAT_AI_NOT_AVAILABLE));
-    };
-    match member_of(state, pool, &sender).await {
-        Ok(member) => {
-            respond_to_slack_slash_question(
-                state,
-                chat_ai,
-                member,
-                command,
-                question.to_owned(),
-                sender.channel_id,
-                sender.response_url,
-            )
-            .await
-        }
-        Err(refusal) => {
-            let press = ConnectPress::to(&format!("ask {} AI", product_name_of(state)))
-                .again(WorkspaceConnectRequestAgainKind::Question, "");
-            let state = Arc::clone(state);
-            ou_runtime::requests::spawn(async move {
-                let place = SlackPlace::of(&state, sender, None).await;
-                place.refuse(&state, &refusal, &press, None).await;
-            });
-            StatusCode::OK.into_response()
+        Err(question) => {
+            let asked = CommandQuestion { command, question };
+            ask(&state, pool, sender, asked).await
         }
     }
 }
@@ -385,7 +364,7 @@ pub(super) fn shortcut(
         SCHEDULE_MAINTENANCE => (Asked::Maintenance(String::new()), "Create Scheduled Event"),
         _ => return false,
     };
-    run(state, sender, asked, Means::Button(title));
+    run(state, sender, asked, Means::Button(title.to_owned()));
     true
 }
 
@@ -402,7 +381,7 @@ pub(super) fn home_button(
     };
     let mut sender = sender.clone();
     sender.project_id = sender.project_id.or_else(|| value.trim().parse().ok());
-    run(state, sender, asked, Means::Button(title));
+    run(state, sender, asked, Means::Button(title.to_owned()));
     true
 }
 
@@ -524,7 +503,7 @@ mod tests {
         let form = || Asked::DeclareIncident(String::new());
         let own = Means::OwnCommand("/incident".to_owned());
         assert_eq!(asked_again(&form(), &own).1, "/incident");
-        let shortcut = Means::Button("Create New Incident");
+        let shortcut = Means::Button("Create New Incident".to_owned());
         assert_eq!(asked_again(&form(), &shortcut).1, "Create New Incident");
     }
 

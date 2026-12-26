@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::card_project::drawn_for;
 use super::commands::answer_typed_message;
 use super::place::TeamsPlace;
 use super::{
@@ -32,6 +33,8 @@ pub(super) struct TeamsMessage {
     pub(super) service_url: Option<String>,
     /// The projects the organization is connected to, the last connected first.
     pub(super) projects: Result<Vec<Uuid>, ChatRefusal>,
+    /// The project of the card it was sent with, or the one chosen for it.
+    pub(super) project_id: Option<Uuid>,
 }
 
 impl TeamsMessage {
@@ -42,6 +45,7 @@ impl TeamsMessage {
         claimed_service_url: Option<&str>,
     ) -> Self {
         let mut message = Self {
+            project_id: drawn_for(&activity),
             activity: Arc::new(activity),
             service_url: claimed_service_url.map(str::to_owned),
             projects: Ok(Vec::new()),
@@ -181,7 +185,7 @@ pub(super) async fn take_teams_message(
 /// Answers an Adaptive Card's `Action.Submit` in the conversation: a press of the card's
 /// button, which Node routed to the invoke handler.
 async fn answer_teams_form(
-    state: &NotificationRouterState,
+    state: &Arc<NotificationRouterState>,
     pool: &PgPool,
     service: &PgService,
     message: &TeamsMessage,
