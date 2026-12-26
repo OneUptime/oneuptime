@@ -19,6 +19,8 @@
 //! - [`approval`]: who may approve or dismiss one (`RemediationApproval`).
 //! - [`cloud_dry_run`]: the cloud changes of one that waits for approval, checked by the
 //!   account's Cloud AI agent without being made (`CloudChangeDryRun`).
+//! - [`cloud_targets`]: what a change may name in a cloud account: a resource its inventory
+//!   lists, and which code declares that (`CloudAiTargets`).
 //! - [`verified_fix_runbook`]: one that worked, written down as a runbook
 //!   (`VerifiedFixRunbook`).
 //! - [`runbook_start`]: starts the runbook one is (`RunbookStarter`).
@@ -117,6 +119,7 @@ pub mod chat_actions;
 pub mod chat_message;
 pub mod cloud_change_words;
 pub mod cloud_dry_run;
+pub(crate) mod cloud_targets;
 pub mod command_access;
 pub mod command_plan;
 pub mod command_policy;

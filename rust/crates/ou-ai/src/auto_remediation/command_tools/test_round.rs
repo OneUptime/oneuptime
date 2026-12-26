@@ -20,6 +20,7 @@ use super::tests::{obj, spawn_job_responder};
 use super::{
     ClusterTarget, CommandToolkitConfig, RemediationCommandToolkit, ResourceTarget, ToolkitMode,
 };
+use crate::auto_remediation::cloud_targets::tests::list_in_account;
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::suggestion::{Suggestion, COLUMNS};
 use crate::auto_remediation::target_access::{
@@ -287,6 +288,13 @@ impl Round {
         .bind(json!(allowlist))
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Lists the resource `id`, with `tags`, in the inventory of its cloud account.
+    pub(super) async fn list(&self, id: &str, tags: Value) -> TestResult {
+        let account = self.resource.as_ref().ok_or("an account")?;
+        list_in_account(&self.pool, account.resource_id, id, tags).await?;
         Ok(())
     }
 

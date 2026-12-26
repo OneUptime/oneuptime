@@ -1,5 +1,6 @@
 use super::test_round::openstack_dry_run;
 use super::*;
+use crate::auto_remediation::cloud_targets::tests::list_in_account;
 use ou_testkit::tool_schemas::lists_without_items;
 
 /// `#17310`: a model's provider refuses the whole round for one list, in whichever tool, that does
@@ -73,76 +74,6 @@ fn scope_descriptions_and_cloud_helpers_cover_all_branches() {
     let scoped_text = describe_resource_scope(Some(&res_scoped));
     assert!(scoped_text.contains("writeTargets=web-1"));
     assert!(scoped_text.contains("protected=db-1"));
-
-    // Cloud managedAsCode detection across AWS, Azure, GCP, non-cloud, read vs write
-    let linked = vec![
-        LinkedCloudResourceInfo {
-            id: Uuid::new_v4(),
-            name: "checkout-api".to_string(),
-            cloud_provider: Some("AWS".to_string()),
-            cloud_account_id: Some("123456789012".to_string()),
-            cloud_region: Some("us-east-1".to_string()),
-            cloud_resource_type: Some("ecs-service".to_string()),
-            provider_resource_id: Some(
-                "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-api".to_string(),
-            ),
-            managed_as_code: Some("Terraform".to_string()),
-        },
-        LinkedCloudResourceInfo {
-            id: Uuid::new_v4(),
-            name: "unmanaged".to_string(),
-            cloud_provider: Some("AWS".to_string()),
-            cloud_account_id: None,
-            cloud_region: None,
-            cloud_resource_type: None,
-            provider_resource_id: None,
-            managed_as_code: None,
-        },
-    ];
-    assert_eq!(
-        detect_cloud_command_managed_as_code(
-            AiResourceType::AwsAccount,
-            "cloud scale-out arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-api --count 8",
-            &linked,
-        )
-        .as_deref(),
-        Some("Terraform")
-    );
-    // Read operation is never blocked by managedAsCode
-    assert_eq!(
-        detect_cloud_command_managed_as_code(
-            AiResourceType::AwsAccount,
-            "cloud describe arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-api",
-            &linked,
-        ),
-        None
-    );
-    // Non-cloud resource returns None
-    assert_eq!(
-        detect_cloud_command_managed_as_code(
-            AiResourceType::Host,
-            "systemctl restart app",
-            &linked
-        ),
-        None
-    );
-    // Azure & GCP branches
-    assert_eq!(
-        detect_cloud_command_managed_as_code(
-            AiResourceType::AzureSubscription,
-            "cloud scale-out /subscriptions/s1/resourceGroups/rg/providers/Microsoft.App/containerApps/api --count 4",
-            &linked,
-        ),
-        None
-    );
-    assert_eq!(
-        detect_cloud_command_managed_as_code(
-            AiResourceType::GoogleCloudProject,
-            "cloud scale-out //run.googleapis.com/projects/p1/locations/us-central1/services/api --count 4",
-            &linked,
-        ),
-        None
-    );
 
     // derive_cloud_undo_command
     assert_eq!(
@@ -363,6 +294,13 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
            VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"reachable":true,"allowWrites":true}'::jsonb)"#,
     )
     .bind(aws_agent_id).bind(project_id).bind(aws_id).bind(now).execute(&pool).await?;
+    for (service, tags) in [
+        ("checkout-ecs", json!({"managed-by": "terraform"})),
+        ("plain-ecs", json!({})),
+    ] {
+        let arn = format!("arn:aws:ecs:us-east-1:123456789012:service/prod/{service}");
+        list_in_account(&pool, aws_id, &arn, tags).await?;
+    }
 
     let sug_id = Uuid::new_v4();
     let run_id = Uuid::new_v4();
@@ -631,18 +569,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             protected_targets: Vec::new(),
             details: None,
         }),
-        linked_cloud_resources: vec![LinkedCloudResourceInfo {
-            id: Uuid::new_v4(),
-            name: "checkout-ecs".to_string(),
-            cloud_provider: Some("AWS".to_string()),
-            cloud_account_id: Some("123456789012".to_string()),
-            cloud_region: Some("us-east-1".to_string()),
-            cloud_resource_type: Some("ecs-service".to_string()),
-            provider_resource_id: Some(
-                "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-ecs".to_string(),
-            ),
-            managed_as_code: Some("Terraform".to_string()),
-        }],
+        linked_cloud_resources: Vec::new(),
     };
 
     // A. Suggest toolkit

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::RemediationServices;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::workspace_messaging::{
@@ -275,6 +276,60 @@ impl World {
         .bind(alert_id)
         .bind(run_id)
         .bind(rule_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The cloud account `account_id` of the project, whose fixes run in `mode`, and its Cloud AI
+    /// agent.
+    pub async fn cloud_account(
+        &self,
+        kind: AiResourceType,
+        account_id: &str,
+        mode: &str,
+    ) -> TestResult<(Uuid, Uuid)> {
+        let account: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId",
+                   "isAiInvestigationEnabled", "aiRemediationMode")
+               VALUES (1, $1, 'prod', $2, $3, TRUE, $4) RETURNING "_id""#,
+        )
+        .bind(self.project_id)
+        .bind(kind.cloud().ok_or("no cloud")?.key())
+        .bind(account_id)
+        .bind(mode)
+        .fetch_one(&self.pool)
+        .await?;
+        let agent: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId",
+                   "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
+               VALUES (1, $1, $2, $3, $4, 'connected', now(),
+                   '{"reachable":true,"allowWrites":true}'::jsonb)
+               RETURNING "_id""#,
+        )
+        .bind(self.project_id)
+        .bind(kind.as_str())
+        .bind(account)
+        .bind(account_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((account, agent))
+    }
+
+    /// Lists the resource `id`, with `tags`, in the inventory of the cloud account `account`: its
+    /// row.
+    pub async fn list_in_account(&self, account: Uuid, id: &str, tags: Value) -> TestResult<Uuid> {
+        Ok(sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (version, "projectId", name, slug,
+                   "resourceIdentifier", "cloudResourceKind", "cloudProvider", "cloudAccountId",
+                   "providerResourceId", "cloudTags")
+               SELECT 1, a."projectId", 'web', md5($2), md5($2), 'resource', a.provider,
+                      a."accountId", $2, $3
+                 FROM "CloudAccount" a WHERE a."_id" = $1
+               RETURNING "_id""#,
+        )
+        .bind(account)
+        .bind(id)
+        .bind(tags)
         .fetch_one(&self.pool)
         .await?)
     }

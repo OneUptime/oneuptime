@@ -1,7 +1,7 @@
 //! Live PostgreSQL behavioral tests for `#16197` (`AI-P2-4`):
 //! - `auto_remediation/target_access.rs` (all cluster & resource readiness gap codes,
 //!   legacy Runner fallback, direct & monitor-step subject linking, cloud account mapping,
-//!   archived exclusion, `detect_managed_as_code`)
+//!   archived exclusion)
 //! - `auto_remediation/chat_message.rs` (`refresh_kept_messages` across Waiting, FirstApproved,
 //!   Approved 1/2-approver, and Dismissed states).
 
@@ -10,12 +10,11 @@ use ou_ai::auto_remediation::chat_message::refresh_kept_messages;
 use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::suggestion::Subject;
 use ou_ai::auto_remediation::target_access::{
-    detect_managed_as_code, get_clusters_for_subject, get_project_gates,
-    get_resource_statuses_for_subject, get_resources_for_subject, get_status_for_cluster,
-    get_status_for_resource, ProjectAiGates, TargetRemediationMode,
+    get_clusters_for_subject, get_project_gates, get_resource_statuses_for_subject,
+    get_resources_for_subject, get_status_for_cluster, get_status_for_resource, ProjectAiGates,
+    TargetRemediationMode,
 };
 use ou_db_pg::testing::RecordedChannels;
-use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -447,62 +446,6 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let alert_resources =
         get_resources_for_subject(&pool, project_id, Subject::Alert(alert_id)).await?;
     assert!(alert_resources.len() >= 2);
-
-    // 5. detect_managed_as_code tag variants
-    assert!(
-        detect_managed_as_code(Some(&json!({ "aws:cloudformation:stack-name": "web" })))
-            .unwrap_or_default()
-            .contains("CloudFormation")
-    );
-    assert!(
-        detect_managed_as_code(Some(&json!({ "aws:cloudformation:stack-id": "" })))
-            .unwrap_or_default()
-            .contains("CloudFormation")
-    );
-    assert!(
-        detect_managed_as_code(Some(&json!({ "managed-by": "terraform" })))
-            .unwrap_or_default()
-            .contains("Terraform")
-    );
-    assert!(
-        detect_managed_as_code(Some(&json!({ "managed-by": "pulumi" })))
-            .unwrap_or_default()
-            .contains("Pulumi")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "managed-by": "Bicep" }))).as_deref(),
-        Some("Bicep")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "managed_by": "AWS CDK" }))).as_deref(),
-        Some("AWS CDK")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "iac": "Crossplane" }))).as_deref(),
-        Some("Crossplane")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "pulumi:stack": "prod" }))).as_deref(),
-        Some("Pulumi")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "terraform": "true" }))).as_deref(),
-        Some("Terraform")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "managed-by": "CloudFormation" }))).as_deref(),
-        Some("CloudFormation")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "aws:cloudformation:stack-name": "" }))).as_deref(),
-        Some("CloudFormation")
-    );
-    assert_eq!(
-        detect_managed_as_code(Some(&json!({ "managed_by": "OpenTofu" }))).as_deref(),
-        Some("Terraform")
-    );
-    assert!(detect_managed_as_code(Some(&json!({ "env": "prod" }))).is_none());
-    assert!(detect_managed_as_code(None).is_none());
 
     let _ = ProjectAiGates {
         is_ai_enabled: true,

@@ -1,4 +1,5 @@
-//! Which connected repository holds the code that declares a cloud resource (Node's
+//! Whether code declares a cloud resource, as its tags say, and which connected repository
+//! holds that code (Node's `CloudAiTargets.getManagedAsCode`,
 //! `DeclaredCodeChange.readDeclaredCode`, `isDeclaredCodePath`, `isPathNamedAfter` and
 //! `DeclaredCodeOwner.rank`/`getBest`).
 //!
@@ -74,6 +75,87 @@ pub struct DeclaredCode {
 }
 
 const CLOUDFORMATION_STACK_PREFIX: &str = "CloudFormation stack \"";
+
+/// The tag CloudFormation, and with it the AWS CDK, puts on what a stack makes.
+pub const CLOUDFORMATION_STACK_TAG: &str = "aws:cloudformation:stack-name";
+
+/// Tags whose value names the tool that manages a resource.
+const MANAGED_BY_TAGS: [&str; 10] = [
+    "managed-by",
+    "managed_by",
+    "managedby",
+    "provisioned-by",
+    "provisioned_by",
+    "provisionedby",
+    "provisioner",
+    "iac",
+    "deployed-by",
+    "deployedby",
+];
+
+/// What the value of such a tag may name, and what the tool is called.
+const TOOLS: [(&str, &str); 7] = [
+    ("terraform", "Terraform"),
+    ("opentofu", "OpenTofu"),
+    ("pulumi", "Pulumi"),
+    ("cloudformation", "CloudFormation"),
+    ("cdk", "the AWS CDK"),
+    ("bicep", "Bicep"),
+    ("crossplane", "Crossplane"),
+];
+
+/// The most characters of a stack's name that are shown.
+const MAX_SHOWN_STACK_NAME_LENGTH: usize = 128;
+
+/// The code that declares a resource, as its tags say (labels on Google Cloud), in the words
+/// [`read_declared_code`] reads back: `CloudFormation stack "web"`, "Terraform", "the AWS CDK";
+/// `None` when no tag names code (`CloudAiTargets.getManagedAsCode`).
+///
+/// The tag of a CloudFormation stack wins over any other. Of the others the first one counts, in
+/// the order PostgreSQL keeps the keys of a `jsonb` object: shorter ones first, then by their
+/// bytes. A value that is no text is given as an empty one.
+pub fn managed_as_code<K: AsRef<str>, V: AsRef<str>>(
+    tags: impl IntoIterator<Item = (K, V)>,
+) -> Option<String> {
+    let mut tags: Vec<(K, V)> = tags.into_iter().collect();
+    tags.sort_by(|(a, _), (b, _)| {
+        let (a, b) = (a.as_ref(), b.as_ref());
+        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    });
+    let mut tool = None;
+    for (key, value) in &tags {
+        let key = js::trim(key.as_ref()).to_lowercase();
+        let value = value.as_ref();
+        if key == CLOUDFORMATION_STACK_TAG {
+            let name: String = value.chars().take(MAX_SHOWN_STACK_NAME_LENGTH).collect();
+            return Some(format!("{CLOUDFORMATION_STACK_PREFIX}{name}\""));
+        }
+        tool = tool.or_else(|| tool_of(&key, value));
+    }
+    tool.map(str::to_string)
+}
+
+/// The tool that the tag `key`, in lower case, says a resource is managed with.
+fn tool_of(key: &str, value: &str) -> Option<&'static str> {
+    let value = value.to_lowercase();
+    if key == "goog-terraform-provisioned"
+        || key == "terraform"
+        || key.starts_with("terraform:")
+        || key.starts_with("tf:")
+    {
+        return (js::trim(&value) != "false").then_some("Terraform");
+    }
+    if key.starts_with("pulumi:") {
+        return Some("Pulumi");
+    }
+    if !MANAGED_BY_TAGS.contains(&key) {
+        return None;
+    }
+    TOOLS
+        .iter()
+        .find(|(word, _)| value.contains(word))
+        .map(|(_, name)| *name)
+}
 
 /// The code a resource is declared by, from what its tags say manages it
 /// ("CloudFormation stack \"web\"", "Terraform", "the AWS CDK", ...), or `None` for
@@ -739,6 +821,88 @@ mod tests {
             )
         })
         .collect()
+    }
+
+    #[test]
+    fn the_code_that_declares_a_resource_is_read_from_its_tags() {
+        let stack = "CloudFormation stack \"web-prod\"";
+        for (tags, code) in [
+            (
+                vec![("aws:cloudformation:stack-name", "web-prod")],
+                Some(stack),
+            ),
+            // What Google's Terraform provider labels, and what teams tag themselves.
+            (
+                vec![("goog-terraform-provisioned", "true")],
+                Some("Terraform"),
+            ),
+            (vec![("Terraform", "yes")], Some("Terraform")),
+            (vec![(" terraform ", "")], Some("Terraform")),
+            (vec![("terraform:workspace", "prod")], Some("Terraform")),
+            (vec![("tf:module", "network")], Some("Terraform")),
+            (vec![("terraform", " False ")], None),
+            (vec![("goog-terraform-provisioned", "false")], None),
+            (vec![("pulumi:project", "core")], Some("Pulumi")),
+            // Each tag that names the tool.
+            (vec![("managed-by", "terraform")], Some("Terraform")),
+            (vec![("managed_by", "terraform")], Some("Terraform")),
+            (vec![("ManagedBy", "terraform-cloud")], Some("Terraform")),
+            (vec![("provisioned-by", "terraform")], Some("Terraform")),
+            (vec![("provisioned_by", "terraform")], Some("Terraform")),
+            (vec![("provisionedBy", "terraform")], Some("Terraform")),
+            (vec![("provisioner", "terraform")], Some("Terraform")),
+            (vec![("IaC", "terraform")], Some("Terraform")),
+            (vec![("deployed-by", "terraform")], Some("Terraform")),
+            (vec![("deployedby", "terraform")], Some("Terraform")),
+            // Each tool.
+            (vec![("managed-by", "OpenTofu 1.8")], Some("OpenTofu")),
+            (vec![("iac", "Pulumi")], Some("Pulumi")),
+            (
+                vec![("managed-by", "CloudFormation")],
+                Some("CloudFormation"),
+            ),
+            (vec![("deployed-by", "cdk")], Some("the AWS CDK")),
+            (vec![("provisioner", "bicep")], Some("Bicep")),
+            (vec![("provisioned-by", "crossplane")], Some("Crossplane")),
+            // Nothing that names code.
+            (vec![], None),
+            (vec![("managed-by", "people")], None),
+            (vec![("managed-by", "")], None),
+            (vec![("team", "terraform")], None),
+            (vec![("name", "terraform-state")], None),
+        ] {
+            assert_eq!(managed_as_code(tags.clone()).as_deref(), code, "{tags:?}");
+            assert_eq!(read_declared_code(code).is_some(), code.is_some());
+        }
+    }
+
+    #[test]
+    fn a_stack_wins_over_a_tag_that_names_a_tool_and_of_two_tools_the_first_counts() {
+        let stack = [
+            ("iac", "terraform"),
+            ("AWS:CloudFormation:Stack-Name", "web"),
+            ("aws:cloudformation:stack-id", "arn:aws:cloudformation:1"),
+        ];
+        assert_eq!(
+            managed_as_code(stack).as_deref(),
+            Some("CloudFormation stack \"web\"")
+        );
+        // The shorter key comes first, as PostgreSQL keeps them, however they are given.
+        for tags in [
+            [("managed-by", "pulumi"), ("iac", "bicep")],
+            [("iac", "bicep"), ("managed-by", "pulumi")],
+        ] {
+            assert_eq!(managed_as_code(tags).as_deref(), Some("Bicep"));
+        }
+        // One that names none leaves it to the next.
+        assert_eq!(
+            managed_as_code([("iac", "yes"), ("managed-by", "pulumi")]).as_deref(),
+            Some("Pulumi")
+        );
+        assert_eq!(
+            managed_as_code([("aws:cloudformation:stack-name", "w".repeat(200))]),
+            Some(format!("CloudFormation stack \"{}\"", "w".repeat(128)))
+        );
     }
 
     #[test]

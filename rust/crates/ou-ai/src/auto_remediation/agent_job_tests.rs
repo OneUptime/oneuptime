@@ -6,6 +6,7 @@ use super::{
     hand_over, read_through_agent, silence, stored_output, wait_until_ended, AgentJob,
     HandOverError, Ran, MAX_COMMANDS_PER_HOUR, MAX_STORED_OUTPUT_CHARS,
 };
+use crate::auto_remediation::cloud_targets::tests::list_in_account;
 use crate::auto_remediation::command_plan::{
     CommandPlan, CommandRun, CommandRunStatus, CommandStepType, PlanCommand,
 };
@@ -537,6 +538,69 @@ async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> Te
             "{command}"
         );
     }
+    Ok(())
+}
+
+/// A fix of its own, an approved one and an undo all go to the agent through here.
+#[tokio::test]
+async fn a_change_and_its_undo_go_only_to_an_account_that_lists_what_they_change() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fix = Agents::new(&pool).await?.fix;
+    let account: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudAccount" ("version", "projectId", "name", "provider", "accountId")
+           VALUES (1, $1, 'prod', 'aws', '123456789012') RETURNING "_id""#,
+    )
+    .bind(fix.project_id)
+    .fetch_one(&pool)
+    .await?;
+    let agent: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ResourceAiAgent" ("version", "projectId", "resourceType", "resourceId",
+             "resourceIdentifier", "connectionStatus", "lastAliveAt")
+           VALUES (1, $1, 'AwsAccount', $2, '123456789012', 'connected', now()) RETURNING "_id""#,
+    )
+    .bind(fix.project_id)
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    let service = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
+    let scale_out = format!("cloud scale-out {service} --count 4");
+    let undo = format!("cloud scale-in {service} --count 2");
+    let plan = CommandPlan::parse(Some(&json!({ "commands": [{
+        "sequence": 1,
+        "stepType": "ResourceCommand",
+        "runnerId": agent,
+        "runnerNameSnapshot": "agent",
+        "resourceType": "AwsAccount",
+        "resourceId": account,
+        "resourceCommandTier": "SafeWrite",
+        "command": scale_out,
+        "timeoutInMs": 5000,
+        "policyVerdict": "RequiresApproval",
+    }] })))
+    .ok_or("no plan")?;
+    let change = plan.commands.first().ok_or("no command")?;
+    let mut connection = pool.acquire().await?;
+
+    for text in [&scale_out, &undo] {
+        let refused = hand_over(&mut connection, &fix, change, text, "s1", Utc::now()).await;
+        let why = match refused {
+            Err(HandOverError::Refused(why)) => why,
+            other => return Err(format!("{text}: {other:?}").into()),
+        };
+        assert_eq!(why, format!("The resource {service} is not in this AWS account's inventory, so OneUptime AI may not change it. One created since the last listing is listed within 30 minutes."));
+    }
+    list_in_account(&pool, account, service, json!({})).await?;
+    for text in [&scale_out, &undo] {
+        hand_over(&mut connection, &fix, change, text, "s1", Utc::now())
+            .await
+            .map_err(|error| format!("{text}: {error:?}"))?;
+    }
+    drop(connection);
+    let handed_over: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "script" FROM "RunnerJob" ORDER BY "createdAt""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(handed_over, [scale_out, undo]);
     Ok(())
 }
 

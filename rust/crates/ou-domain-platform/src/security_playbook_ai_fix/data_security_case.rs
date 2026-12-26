@@ -26,7 +26,7 @@ use crate::data_security::checks::is_telemetry_finding_check;
 use crate::data_security::code_fix::read_fix_on_its_way;
 use crate::data_security::code_task::{request_fix, DataSecurityFixCode};
 use crate::data_security::group_fix::{GroupFixDesk, GroupFixPart, RunGroupFixOptions};
-use crate::data_security::grouping::{facts_of_stores, managed_as_code, GroupFacts, GroupStore};
+use crate::data_security::grouping::{facts_of_stores, GroupFacts, GroupStore};
 use crate::data_security::issue_groups::{read_cloud_tags, stores_of};
 use crate::data_security::telemetry::leak_fix::{
     plan_for_issue, start_telemetry_leak_fix, TelemetryLeakFixDeps,
@@ -34,7 +34,7 @@ use crate::data_security::telemetry::leak_fix::{
 };
 use chrono::{DateTime, Utc};
 use ou_ai::code_task::CodeTaskApiState;
-use ou_code_host::declared_code::read_declared_code;
+use ou_code_host::declared_code::{managed_as_code, read_declared_code};
 use ou_db_pg::heap_future::boxed;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
