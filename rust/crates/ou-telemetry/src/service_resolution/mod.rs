@@ -160,6 +160,10 @@ const CONTAINER_NAME_MEMO_MAX_ENTRIES: u64 = 10_000;
 /// The longest name a `Service` row holds (`ColumnLength.ShortText`), in UTF-16 units as
 /// Node counts them.
 pub const SERVICE_NAME_MAX_LENGTH: usize = 100;
+/// How many services of a project may be called alike, with a number behind the name.
+const MAX_SERVICES_CALLED_ALIKE: usize = 100;
+/// How long this process remembers that a service could be neither found nor created.
+const UNRESOLVED_SERVICE_MEMO_TTL: Duration = Duration::from_secs(60);
 /// The longest slug a `Service` row holds (`ColumnLength.Slug`).
 const SERVICE_SLUG_MAX_LENGTH: usize = 100;
 /// The colours a new service is given one of at random (`DISTINCT_COLORS`), as stored.
@@ -182,9 +186,12 @@ const AUTO_RESTORE_CHECK_WINDOW_SECONDS: u64 = 600;
 /// `autoRestoreCheckMemo`: this process asks the shared gate at most once a minute a database.
 const AUTO_RESTORE_CHECK_MEMO_TTL: Duration = Duration::from_secs(60);
 
-const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
-const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
-const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, $2, $4, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+/// `$2` is the name, and `$3` the same lower-cased here. PostgreSQL lower-cases some letters, as
+/// the `İ`, in another way, and that is the way in which no two services have the same name.
+const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
+const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
+/// No row when the service is there already, or when another one has the name.
+const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $4, $5, 1, 'System') ON CONFLICT DO NOTHING RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
 const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
@@ -720,10 +727,10 @@ pub struct ServiceResolution {
 /// Why a resource could not be filed under its service.
 #[derive(Debug, Error)]
 pub enum ServiceResolutionError {
-    /// The store refused, or could not be reached.
+    /// The store did not answer. It may the next time, so the telemetry is to be sent again.
     #[error("the service store failed: {0}")]
     Store(String),
-    /// The service could be neither created nor found.
+    /// The service could be neither created nor found, and can not be the next time either.
     #[error("Failed to create or find service: {0}")]
     NotFound(String),
 }
@@ -750,7 +757,9 @@ pub trait TelemetryServiceStore: Send + Sync {
         service_name: &str,
     ) -> Result<Option<ServiceResolution>, ServiceResolutionError>;
 
-    /// A new service named `service_name` in the project, as Node's ingest creates one.
+    /// A new service of the project whose telemetry names it `service_name`, or the one that
+    /// another process created a moment before. It is called so too, or `service_name (2)` when
+    /// another service is.
     async fn create_service(
         &self,
         project_id: &str,

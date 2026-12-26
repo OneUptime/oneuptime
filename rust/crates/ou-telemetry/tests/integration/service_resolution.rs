@@ -160,7 +160,7 @@ fn text(key: &str, value: &str) -> Value {
 }
 
 /// One log line from each resource with `attributes`.
-fn logs(resources: &[Vec<Value>]) -> Vec<u8> {
+pub(super) fn logs(resources: &[Vec<Value>]) -> Vec<u8> {
     let resource_logs: Vec<Value> = resources
         .iter()
         .map(|attributes| {
@@ -175,7 +175,7 @@ fn logs(resources: &[Vec<Value>]) -> Vec<u8> {
         .into_bytes()
 }
 
-async fn post_logs(
+pub(super) async fn post_logs(
     app: &axum::Router,
     token: &str,
     headers: &[(&str, HeaderValue)],
@@ -201,7 +201,9 @@ async fn post_logs(
 }
 
 /// The `(primaryEntityId, primaryEntityType)` of each log row written so far, in order.
-async fn filed(wal: &WalBatchWriter) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+pub(super) async fn filed(
+    wal: &WalBatchWriter,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
     wal.flush_all_to_wal().await?;
     let mut rows = Vec::new();
     for record in wal.wal().read_pending().await? {
@@ -229,7 +231,7 @@ async fn filed(wal: &WalBatchWriter) -> Result<Vec<(String, String)>, Box<dyn st
     Ok(rows)
 }
 
-type ServiceRowOf = (
+pub(super) type ServiceRowOf = (
     String,
     String,
     Option<String>,
@@ -242,7 +244,10 @@ type ServiceRowOf = (
 
 /// Each of the project's services: id, name, telemetry name, description, slug, colour,
 /// version and the kind of actor that created it, oldest first.
-async fn services(pool: &PgPool, project_id: &str) -> Result<Vec<ServiceRowOf>, sqlx::Error> {
+pub(super) async fn services(
+    pool: &PgPool,
+    project_id: &str,
+) -> Result<Vec<ServiceRowOf>, sqlx::Error> {
     sqlx::query_as(
         r#"SELECT _id::text, name, "telemetryServiceName", description, slug, "serviceColor", version, "createdByActorType" FROM "Service" WHERE "projectId" = $1::uuid ORDER BY "createdAt", name"#,
     )
@@ -251,7 +256,7 @@ async fn services(pool: &PgPool, project_id: &str) -> Result<Vec<ServiceRowOf>, 
     .await
 }
 
-async fn add_service(
+pub(super) async fn add_service(
     pool: &PgPool,
     project_id: &str,
     name: &str,
@@ -371,9 +376,7 @@ async fn a_service_is_found_by_its_telemetry_name_else_by_its_name_oldest_first(
     assert_eq!(created, vec![(rows[2].0.clone(), "orders".to_string())]);
     assert_ne!(rows[2].0, deleted);
 
-    // "search" is not the telemetry name of the service named so, and its name is taken:
-    // the service can be neither found nor created, so Node fails the batch, and so does
-    // this.
+    // "search" is not the telemetry name of the service named so: it is a service of its own.
     let (status, _, _) = post_logs(
         &h.app,
         SERVER_TOKEN,
@@ -381,8 +384,14 @@ async fn a_service_is_found_by_its_telemetry_name_else_by_its_name_oldest_first(
         logs(&[vec![text("service.name", "search")]]),
     )
     .await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(filed(&h.wal).await?.len(), 3);
+    assert_eq!(status, StatusCode::OK);
+    let search = services(&h.pool, &h.project_id).await?.pop();
+    let search = search.ok_or("the new service")?;
+    assert_eq!(search.0, filed(&h.wal).await?[3].0);
+    assert_eq!(
+        (search.1.as_str(), search.2.as_deref()),
+        ("search (2)", Some("search"))
+    );
     Ok(())
 }
 
@@ -526,31 +535,23 @@ async fn the_keys_pin_and_the_service_name_header_name_the_service() -> TestResu
     Ok(())
 }
 
+/// Such a name was a service's until it was looked up again, without its white space.
 #[tokio::test]
-async fn a_name_of_white_space_alone_is_slugged_from_a_random_name() -> TestResult {
+async fn a_name_of_white_space_alone_names_no_service() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
-    let (status, _, _) = post_logs(
-        &h.app,
-        SERVER_TOKEN,
-        &[],
-        logs(&[vec![text("service.name", "   ")]]),
-    )
-    .await?;
+    let blank = [(SERVICE_NAME_HEADER, HeaderValue::from_static(" "))];
+    let body = logs(&[vec![text("service.name", "   ")]]);
+    let (status, _, _) = post_logs(&h.app, SERVER_TOKEN, &blank, body).await?;
     assert_eq!(status, StatusCode::OK);
-    let rows = services(&h.pool, &h.project_id).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].1, "   ");
-    let (name, digits) = rows[0].4.split_once('-').ok_or("a slug")?;
-    assert_eq!(name.len(), 10);
-    assert!(name
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-    assert_eq!(digits.len(), 10);
+    assert!(services(&h.pool, &h.project_id).await?.is_empty());
+    let project = (h.project_id.clone(), UNKNOWN_ENTITY_TYPE.to_string());
+    assert_eq!(filed(&h.wal).await?, [project]);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_service_that_can_be_neither_created_nor_found_refuses_the_batch() -> TestResult {
+async fn a_long_name_is_cut_and_a_refusal_is_told_from_a_store_that_does_not_answer() -> TestResult
+{
     let h = ou_testkit::or_skip!(harness().await?);
     // Longer than 100 chars: cleanly truncated to 100 chars so one exporter with a long
     // service name does not loop forever on 503 (#14439 Finding 6).
@@ -579,25 +580,26 @@ async fn a_service_that_can_be_neither_created_nor_found_refuses_the_batch() -> 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(services(&h.pool, &h.project_id).await?.len(), 1);
 
-    // A store that cannot be read refuses the batch too: nothing is filed under a guess.
+    // What PostgreSQL refuses now it refuses the next time too.
+    let project = "not-a-project-id";
     let store = PgTelemetryServiceStore::new(h.pool.clone());
-    let broken = store.find_service("not-a-project-id", "checkout").await;
-    assert!(
-        matches!(broken, Err(ServiceResolutionError::Store(_))),
-        "{broken:?}"
-    );
-    let created = store.create_service("not-a-project-id", "checkout").await;
-    assert!(
-        matches!(created, Err(ServiceResolutionError::Store(_))),
-        "{created:?}"
-    );
+    let found = store.find_service(project, "checkout").await.err();
+    let created = store.create_service(project, "checkout").await.err();
     let resolver = TelemetryServiceResolver::new(Arc::new(store), h.shared.clone());
-    let refused = resolver
-        .resolve_service("not-a-project-id", "checkout")
-        .await;
+    let resolved = resolver.resolve_service(project, "checkout").await.err();
+    for refused in [found, created, resolved] {
+        let refused = refused.ok_or("no service of a project that is none")?;
+        assert!(
+            matches!(refused, ServiceResolutionError::NotFound(_)),
+            "{refused:?}"
+        );
+    }
+    // A store that does not answer may the next time.
+    h.pool.close().await;
+    let away = resolver.resolve_service(&h.project_id, "checkout").await;
     assert!(
-        matches!(refused, Err(ServiceResolutionError::Store(_))),
-        "{refused:?}"
+        matches!(away, Err(ServiceResolutionError::Store(_))),
+        "{away:?}"
     );
     Ok(())
 }
@@ -645,8 +647,9 @@ async fn a_create_that_loses_a_race_finds_the_service_the_winner_created() -> Te
     let resolver = TelemetryServiceResolver::new(store.clone(), h.shared.clone());
     let resolved = resolver.resolve_service(&h.project_id, "checkout").await?;
     assert_eq!(resolved.service_id, winner);
+    // The create finds it: nobody else asks again.
     assert_eq!(store.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(store.finds.load(Ordering::SeqCst), 2);
+    assert_eq!(store.finds.load(Ordering::SeqCst), 1);
     assert_eq!(services(&h.pool, &h.project_id).await?.len(), 1);
     Ok(())
 }
@@ -1068,9 +1071,12 @@ fn rum_clients_are_told_apart_as_node_tells_them() {
 }
 
 #[tokio::test]
-async fn a_failed_resolution_is_not_kept() -> TestResult {
-    // A store whose services can be neither found nor created.
-    struct Empty(Mutex<usize>);
+async fn only_a_resolution_that_failed_for_good_is_kept() -> TestResult {
+    // A store that finds no service and creates none, for good or not.
+    struct Empty {
+        finds: AtomicUsize,
+        for_good: bool,
+    }
 
     #[async_trait::async_trait]
     impl TelemetryServiceStore for Empty {
@@ -1079,7 +1085,7 @@ async fn a_failed_resolution_is_not_kept() -> TestResult {
             _project_id: &str,
             _service_name: &str,
         ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
-            *self.0.lock() += 1;
+            self.finds.fetch_add(1, Ordering::SeqCst);
             Ok(None)
         }
 
@@ -1088,25 +1094,30 @@ async fn a_failed_resolution_is_not_kept() -> TestResult {
             _project_id: &str,
             service_name: &str,
         ) -> Result<ServiceResolution, ServiceResolutionError> {
-            Err(ServiceResolutionError::Store(service_name.to_string()))
+            let reason = service_name.to_string();
+            Err(if self.for_good {
+                ServiceResolutionError::NotFound(reason)
+            } else {
+                ServiceResolutionError::Store(reason)
+            })
         }
     }
 
-    let store = Arc::new(Empty(Mutex::new(0)));
-    let resolver =
-        TelemetryServiceResolver::new(store.clone(), Arc::new(LocalCacheBackend::new(10)));
-    for _ in 0..2 {
-        let refused = resolver.resolve_service("project-1", "checkout").await;
-        assert!(
-            matches!(&refused, Err(ServiceResolutionError::NotFound(name)) if name == "checkout"),
-            "{refused:?}"
-        );
+    for (for_good, asked, said) in [
+        (true, 1, "Failed to create or find service: checkout"),
+        (false, 2, "the service store failed: checkout"),
+    ] {
+        let finds = AtomicUsize::new(0);
+        let store = Arc::new(Empty { finds, for_good });
+        let resolver =
+            TelemetryServiceResolver::new(store.clone(), Arc::new(LocalCacheBackend::new(10)));
+        for _ in 0..2 {
+            let refused = resolver.resolve_service("project-1", "checkout").await;
+            let refused = refused.err().ok_or("no service")?;
+            assert_eq!(refused.to_string(), said);
+        }
+        assert_eq!(store.finds.load(Ordering::SeqCst), asked, "{said}");
     }
-    assert_eq!(*store.0.lock(), 4);
-    assert_eq!(
-        ServiceResolutionError::NotFound("checkout".into()).to_string(),
-        "Failed to create or find service: checkout"
-    );
     Ok(())
 }
 

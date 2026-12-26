@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **名稱就是服務的身分。** 比較時不區分大小寫，所以 `Checkout-API` 和 `checkout-api` 是同一個服務。新的 `service.name` 會產生一個新服務。
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **容器會自己命名。** 來自 Docker 和 Podman 代理程式的遙測如果沒有 `service.name`，服務會以其容器命名。
 - **擷取金鑰可以指定服務。** 使用設定了 **固定的服務名稱** 的金鑰傳送的 OpenTelemetry 資料，無論其 `service.name` 為何，都會歸入該名稱的服務。請參閱 [擷取金鑰](/docs/telemetry/ingestion-keys#鎖定瀏覽器金鑰)。
 - **瀏覽器和手機不是服務。** 來自瀏覽器或行動應用程式的遙測，以及用瀏覽器金鑰或行動裝置金鑰傳送的所有內容，都屬於 [RUM 應用程式](/docs/rum/applications)。
