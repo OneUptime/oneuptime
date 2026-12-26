@@ -241,7 +241,7 @@ pub use special_logs::{
     otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body, stamp_kubernetes_event,
     stamp_metrickit_diagnostic_event_name, stamp_openshift_status, stamp_openstack_log,
     strip_ansi_codes, trim_kubernetes_object_any_value, trim_kubernetes_object_body_json,
-    K8sSnapshotDedupCache, ParsedKubernetesEvent,
+    K8sSnapshotDedupCache, ParsedKubernetesEvent, RequestSnapshots,
 };
 pub use stack_trace_parser::{
     detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
