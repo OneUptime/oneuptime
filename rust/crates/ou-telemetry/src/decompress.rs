@@ -12,7 +12,7 @@
 use flate2::bufread::GzDecoder;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use http::{HeaderMap, StatusCode};
-use ou_security::http_guards::MAX_GZIP_STREAMS;
+use ou_config::limits::MAX_GZIP_STREAMS;
 use ruzstd::decoding::StreamingDecoder;
 use std::io::Read;
 use thiserror::Error;
