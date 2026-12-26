@@ -42,6 +42,12 @@ func RunUnderCrossplane() {
 	underCrossplane.Store(true)
 }
 
+// IsUnderCrossplane says whether the Crossplane provider runs this provider,
+// for the generated resources, which are packages of their own.
+func IsUnderCrossplane() bool {
+	return underCrossplane.Load()
+}
+
 // KeepLeftOutUnderCrossplane starts every resource's ModifyPlan, before the
 // steps that work a value out of another (a person's ID from their email
 // address): under Crossplane, each optional attribute the configuration

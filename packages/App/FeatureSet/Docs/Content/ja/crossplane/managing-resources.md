@@ -141,6 +141,7 @@ spec:
 - テレメトリモニターが最後に実行された日時 (`telemetryMonitorLastMonitorAt`) や Kubernetes クラスターのノード数 (`nodeCount`) のように、OneUptime だけが書き込むフィールドは、`status.atProvider` にだけ表示されます。
 - モニターの `currentMonitorStatusId` やインシデントの `currentIncidentStateId` のように、レコードの初期値を指定できるフィールドは、`spec.initProvider` または `spec.forProvider` に書いてレコードの作成に使えます。その後は、モニターのチェックがそのステータスを変えるように OneUptime がその値を変えていき、現在の値は `status.atProvider` に表示されます。
 - ラベルルールがラベルを追加するレコードの `labels`、例外の `isResolved`、検出によって移動するネットワークデバイスの `siteId` のように、自分と OneUptime の両方が変更するフィールドは、自分で `spec.forProvider` に書きます。プロバイダーは、レコードの作成時と、マニフェストの値が変わるたびにその値を送信し、その間に OneUptime が加えた変更はそのままにします。`labels` のようなリストでは、OneUptime が追加したエントリは残り、マニフェストにあるのに誰かが外したエントリは戻り、マニフェストから取り除いたエントリはなくなります。
+- ドメインの `isVerified` のように、オンにすることだけができるフィールドは、まず `status.atProvider.domainVerificationText` のテキストを入れた TXT レコードをドメインに追加し、それから `spec.forProvider` に `true` と書くと、OneUptime がドメインを検証します。レコードが見つかるまでは、リソースの `Synced` 条件が、どのレコードがないかを示します。検証されたドメインは、マニフェストに何と書かれていても検証済みのままです。ステータスページの購読者の `isSubscriptionConfirmed` と `isUnsubscribed` も同じように動作します。
 
 `kubectl explain` は、初期値を指定できる各フィールドと、OneUptime も変更する各フィールドの説明でそのことを示します。以前のバージョンのプロバイダーがこれらのフィールドを `spec.forProvider` に書き込んだリソースは、何も編集しなくても、自動的に OneUptime と競合しなくなります。
 

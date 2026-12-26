@@ -96,7 +96,7 @@ pub struct PgColumnDescriptor {
     /// it (`"column-readers"`: only those its own read list names), or `None` for the default,
     /// every reader of the relation.
     pub relation_readers: Option<&'static str>,
-    /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`).
+    /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`, `"once-true"`).
     pub server_owned: Option<&'static str>,
     /// Backing FK column name when this is a relation column.
     pub many_to_one_relation_column: Option<&'static str>,
@@ -769,10 +769,8 @@ pub fn permission_display_title(permission: &str) -> &str {
 /// update writes is a status event (`MonitorService.onUpdateSuccess`); an incident's, an
 /// alert's, an episode's or a maintenance event's state is held to its state timeline's rule
 /// and then recorded on it (`StateMoveCheck.assertUpdateMovesAllowed`, `changeIncidentState`
-/// and its kin); a status page subscription cancelled or turned back on keeps when it was
-/// cancelled, and is turned back on only where its contact is free on its page; a domain's
-/// verification is its TXT record's. An exception's details, a cluster's provider and a fix
-/// pull request's state are taken as written.
+/// and its kin). An exception's details, a cluster's provider and a fix pull request's state are
+/// taken as written.
 ///
 /// The after-create columns left out are those no permission may update (the state and status
 /// timelines' `endsAt`, a cloud resource's account, platform, provider and region, a message
@@ -787,14 +785,11 @@ pub const AFTER_CREATE_COLUMNS_AN_UPDATE_SETS: &[(&str, &str)] = &[
     ("AIAgentTaskPullRequest", "pullRequestState"),
     ("Alert", "currentAlertStateId"),
     ("AlertEpisode", "currentAlertStateId"),
-    ("Domain", "isVerified"),
     ("Incident", "currentIncidentStateId"),
     ("IncidentEpisode", "currentIncidentStateId"),
     ("KubernetesCluster", "provider"),
     ("Monitor", "currentMonitorStatusId"),
     ("ScheduledMaintenance", "currentScheduledMaintenanceStateId"),
-    ("StatusPageSubscriber", "isSubscriptionConfirmed"),
-    ("StatusPageSubscriber", "isUnsubscribed"),
     ("TelemetryException", "environment"),
     ("TelemetryException", "exceptionType"),
     ("TelemetryException", "firstSeenAt"),
@@ -1162,10 +1157,10 @@ mod tests {
         Ok(())
     }
 
-    /// A monitor's status, an incident's state and a domain's verification are after-create
-    /// columns an update may set: their update hooks do what Node's did. One no permission may
-    /// update is kept from updates, and a column OneUptime does not keep is never kept from
-    /// them.
+    /// A monitor's status and an incident's state are after-create columns an update may set:
+    /// their update hooks do what Node's did. One no permission may update is kept from
+    /// updates. A yes that is asked for, as a domain's verification is, and a column OneUptime
+    /// does not keep are never kept from them.
     #[test]
     fn only_listed_after_create_columns_may_be_set_by_an_update(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1180,10 +1175,15 @@ mod tests {
         let state = column("Incident", "currentIncidentStateId")?;
         assert!(!is_after_create_column_kept_from_updates("Incident", state));
 
-        let verified = column("Domain", "isVerified")?;
-        assert!(!is_after_create_column_kept_from_updates(
-            "Domain", verified
-        ));
+        for (table, name) in [
+            ("Domain", "isVerified"),
+            ("StatusPageSubscriber", "isSubscriptionConfirmed"),
+            ("StatusPageSubscriber", "isUnsubscribed"),
+        ] {
+            let asked_for = column(table, name)?;
+            assert_eq!(asked_for.server_owned, Some("once-true"), "{table}.{name}");
+            assert!(!is_after_create_column_kept_from_updates(table, asked_for));
+        }
 
         // No permission may update a timeline row's end: OneUptime writes it.
         let ends_at = column("IncidentStateTimeline", "endsAt")?;

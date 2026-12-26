@@ -141,6 +141,7 @@ spec:
 - 只有 OneUptime 才会写入的字段，例如遥测监视器上次运行的时间（`telemetryMonitorLastMonitorAt`）或 Kubernetes 集群的节点数（`nodeCount`），只出现在 `status.atProvider` 中。
 - 可以指定记录初始值的字段，例如监视器的 `currentMonitorStatusId` 或事件的 `currentIncidentStateId`，可在创建记录时写在 `spec.initProvider` 或 `spec.forProvider` 中。此后 OneUptime 会改变它，就像监视器的检查会改变监视器的状态那样；`status.atProvider` 显示它当前的值。
 - 你和 OneUptime 都会更改的字段，例如记录的 `labels`（标签规则会往其中添加标签）、异常的 `isResolved` 或网络设备的 `siteId`（网络发现会更改它），由你写在 `spec.forProvider` 中。提供程序在创建记录时发送它，之后每当清单中的值发生变化时再次发送，并保留 OneUptime 在此期间所做的更改。像 `labels` 这样的列表会保留 OneUptime 添加的条目，找回清单中列出但被人移除的条目，并去掉你从清单中删除的条目。
+- 只能开启的字段，例如域名的 `isVerified`：先为域名添加一条 TXT 记录，内容为 `status.atProvider.domainVerificationText` 中的文本，再在 `spec.forProvider` 中写入 `true`，OneUptime 就会验证该域名。在找到该记录之前，资源的 `Synced` 状况会说明缺少哪条记录。已验证的域名保持已验证状态，无论清单怎么写。状态页面订阅者的 `isSubscriptionConfirmed` 和 `isUnsubscribed` 也是如此。
 
 `kubectl explain` 会在每个可以指定初始值的字段以及每个 OneUptime 也会更改的字段的说明中注明这一点。如果早期版本的提供程序曾把这些字段填入某个资源的 `spec.forProvider`，该资源会自动不再与 OneUptime 冲突，你无需修改任何内容。
 

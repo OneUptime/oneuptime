@@ -162,7 +162,7 @@ pub struct TerraformAttribute {
     pub sensitive: bool,
     /// Shown only on Create (`x-oneuptime-shown-once: true` -> `UseStateForUnknown()`).
     pub shown_once: bool,
-    /// Server-owned mode (`"always"`, `"after-create"`, `"shared"`).
+    /// Server-owned mode (`"always"`, `"after-create"`, `"shared"`, `"once-true"`).
     pub server_owned: Option<String>,
     /// Relation target table name (`x-oneuptime-relation.tableName`).
     pub relation_target_table: Option<String>,
@@ -666,8 +666,11 @@ fn render_resource_go(
             Some(_) => "DataSourceRecordIDValidators",
             None => "",
         };
-        let use_state_for_unknown =
-            attr.shown_once || attr.server_owned.as_deref() == Some("after-create");
+        let is_kept = matches!(
+            attr.server_owned.as_deref(),
+            Some("after-create" | "once-true")
+        );
+        let use_state_for_unknown = attr.shown_once || is_kept;
         let number_helper = if attr.tf_type == "number" {
             "NumberFromAPI"
         } else {
@@ -879,7 +882,8 @@ mod tests {
                 }},
                 "WidgetUpdateSchema": { "properties": {
                     "name": { "type": "string" },
-                    "rotatedAt": { "type": "string", "x-oneuptime-server-owned": "shared" }
+                    "rotatedAt": { "type": "string", "x-oneuptime-server-owned": "shared" },
+                    "isVerified": { "type": "boolean", "x-oneuptime-server-owned": "once-true" }
                 }},
                 "WidgetCreatedSchema": { "properties": {
                     "secretKey": { "type": "string", "x-oneuptime-shown-once": true }
@@ -946,6 +950,10 @@ mod tests {
         // Only in the Update schema, server-owned on create: an update-only shared field.
         let rotated = attr("rotated_at").ok_or("rotated_at")?;
         assert!(rotated.shared_update_only && rotated.optional);
+        // A yes that is asked for stays the configuration's to give.
+        let verified = attr("is_verified").ok_or("is_verified")?;
+        assert_eq!(verified.server_owned.as_deref(), Some("once-true"));
+        assert!(verified.optional && !verified.shared_update_only);
         // Only in the Created schema: shown once, so sensitive and computed.
         let secret = attr("secret_key").ok_or("secret_key")?;
         assert!(secret.shown_once && secret.sensitive && secret.computed);
@@ -975,6 +983,22 @@ mod tests {
             .ok_or("resources.go")?;
         assert!(registrations.contains("RegisterShardResource(1, NewWidgetResource)"));
         assert!(registrations.contains("// Legacy alias: oneuptime_gadget_thing"));
+        let widget = provider
+            .files
+            .get(&format!(
+                "{PROVIDER_PACKAGE_DIR}/{shard}/resource_widget.go"
+            ))
+            .ok_or("resource_widget.go")?;
+        let verified = widget
+            .lines()
+            .find(|line| line.contains("Name: \"is_verified\""))
+            .ok_or("is_verified")?;
+        // A configuration that says nothing of it keeps what the record says.
+        assert!(verified.contains("UseStateForUnknown: true"), "{verified}");
+        assert!(
+            verified.contains("ServerOwned: \"once-true\""),
+            "{verified}"
+        );
         // A shard with nothing registered is only its package clause.
         let empty = shard_names()
             .into_iter()

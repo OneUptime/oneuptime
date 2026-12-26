@@ -67,7 +67,7 @@ func TestWhatOneUptimeKeepsIsDeclaredOnTheResourcesFields(t *testing.T) {
 				if ignored[field] || conditional[field] {
 					t.Errorf("%s.%s: read only, and configured for late initialization", terraformName, field)
 				}
-			case ServerOwnedAfterCreate, ServerOwnedShared:
+			case ServerOwnedAfterCreate, ServerOwnedShared, ServerOwnedOnceTrue:
 				if !settable {
 					t.Errorf("%s.%s: a manifest may give it, and cannot set it", terraformName, field)
 				}

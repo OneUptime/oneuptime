@@ -1,6 +1,6 @@
 # 範例
 
-適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，但「自訂網域」除外：它需要在兩次套用之間驗證網域。其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
+適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，但「自訂網域」除外：它需要在兩次套用之間新增 TXT 記錄。其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
 
 :::cards
 - [監測器](#監測器): 網站、API、ping、連接埠、SSL 憑證、heartbeat 和手動監測器。
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-在該網域的 DNS 中新增一筆值為該文字的 TXT 記錄。然後在儀表板中開啟 **專案設定** > **進階** > **網域**，在該網域所在列按一下 **驗證網域**。網域通過驗證後，新增狀態頁面的網域並再次套用：
+在你的 DNS 供應商處，為該網域加上一筆包含這段文字的 TXT 記錄。然後設定 `is_verified = true`，加上狀態頁面網域，並再次執行 `terraform apply`：
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime 會在這次執行期間查找 TXT 記錄。如果記錄還不存在，執行會停止，並說明缺少哪筆記錄：等 DNS 供應商發布該記錄後再執行一次。網域一旦通過驗證就保持已驗證狀態，無論設定怎麼寫。
 
 新增 CNAME 記錄後，狀態頁面才會在該位址上回應：請參閱[狀態頁品牌與網域](/docs/status-pages/branding-and-domains)。
 

@@ -267,7 +267,7 @@ export default class Domain extends BaseModel {
     title: "Verified",
     description: "Is this domain verified?",
     defaultValue: false,
-    serverOwned: ServerOwned.AfterCreate,
+    serverOwned: ServerOwned.OnceTrue,
     /*
      * Read through a relation beside the domain's name, which already is: an
      * SSO provider's Domains column and Settings > SSO's notice say which of
