@@ -12,6 +12,7 @@ use crate::user_notifications::{
     UserNotificationService, EVENT_POSTMORTEM_MENTION,
 };
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use ou_config::escape::escape_html;
 use ou_config::js;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -121,12 +122,15 @@ impl WorkerPostmortemMentionNotifier {
 
 #[async_trait]
 impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
-    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
+    async fn prepare(
+        &self,
+        dispatch: &PostmortemMentionDispatch,
+    ) -> Result<BoxFuture<'static, ()>, String> {
         let id = |id: &str| Uuid::parse_str(id).ok();
         let (Some(project_id), Some(incident_id)) =
             (id(&dispatch.project_id), id(&dispatch.incident_id))
         else {
-            return Ok(());
+            return Ok(Box::pin(async {}));
         };
         let mentions = Mentions {
             project_id,
@@ -136,21 +140,24 @@ impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
             place: Place::Postmortem,
             text: dispatch.context_text.clone(),
         };
-        let told = match messages(&self.deps, &mentions).await {
-            Ok(messages) => UserNotificationService::from_executor_deps(&self.deps)
-                .start_each(&messages)
-                .await
-                .map_err(failed),
-            Err(error) => Err(error),
-        };
-        told.map_err(|error| {
+        let messages = messages(&self.deps, &mentions).await.map_err(|error| {
             tracing::error!(
                 %project_id,
                 %incident_id,
-                "not everybody could be told of a mention in a postmortem: {error}"
+                "nobody could be told yet of a mention in a postmortem: {error}"
             );
             error.to_string()
-        })
+        })?;
+        let notifications = UserNotificationService::from_executor_deps(&self.deps);
+        Ok(Box::pin(async move {
+            if let Err(error) = notifications.start_each(&messages).await {
+                tracing::error!(
+                    %project_id,
+                    %incident_id,
+                    "not everybody could be told of a mention in a postmortem: {error}"
+                );
+            }
+        }))
     }
 }
 
