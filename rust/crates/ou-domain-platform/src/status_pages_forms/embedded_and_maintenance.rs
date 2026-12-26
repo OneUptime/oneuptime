@@ -58,6 +58,7 @@ pub(super) async fn status_page_list_forms(
     let mut forms = Vec::new();
     let mut requests: Vec<(DateTime<Utc>, Value)> = Vec::new();
     let mut includes_shared_requests = false;
+    let mut has_older_requests = false;
     for form_id in &page.embedded_form_ids {
         let Some(form) = state.store.get_form(form_id).await? else {
             continue;
@@ -92,9 +93,9 @@ pub(super) async fn status_page_list_forms(
         forms.push(Value::Object(summary));
         if let Some(reader) = reader.as_deref().filter(|_| settings.enable_follow_ups) {
             includes_shared_requests |= settings.allow_signed_in_visitors_to_see_all_requests;
-            for (last_activity, mut request) in
-                requests_of_visitor(&state, &form, settings, reader).await?
-            {
+            let of_form = requests_of_visitor(&state, &form, settings, reader).await?;
+            has_older_requests |= of_form.has_older;
+            for (last_activity, mut request) in of_form.requests {
                 request.insert("formId".to_string(), json!(form.id));
                 request.insert("formName".to_string(), json!(name));
                 requests.push((last_activity, Value::Object(request)));
@@ -112,6 +113,9 @@ pub(super) async fn status_page_list_forms(
     }
     if includes_shared_requests {
         answer.insert("includesSharedRequests".to_string(), Value::Bool(true));
+    }
+    if has_older_requests {
+        answer.insert("hasOlderRequests".to_string(), Value::Bool(true));
     }
     Ok(no_cache_json_response(Value::Object(answer)))
 }

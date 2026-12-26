@@ -608,6 +608,7 @@
     "filterClosed": "Fermées ({{count}})",
     "noRequests": "Aucune demande pour l'instant.",
     "noMatchingRequests": "Aucune demande ne correspond à ce filtre.",
+    "onlyNewest": "Seules les demandes les plus récentes sont affichées et comptées ici. Une demande plus ancienne s'ouvre avec le lien contenu dans ses e-mails.",
     "noFormsTitle": "Aucun formulaire disponible",
     "noFormsDescription": "Cette page d'état n'a aucun formulaire actif associé pour le moment.",
     "lastActivity": "Dernière activité : {{when}}",

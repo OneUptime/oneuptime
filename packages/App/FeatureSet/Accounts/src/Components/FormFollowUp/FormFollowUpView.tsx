@@ -455,6 +455,17 @@ const MyRequests: FunctionComponent<ViewProps> = (
         <></>
       )}
 
+      {mine.hasOlderRequests ? (
+        <p
+          className="mt-4 text-sm text-gray-600"
+          data-testid="form-my-requests-older"
+        >
+          {t("formFollowUp.onlyNewest")}
+        </p>
+      ) : (
+        <></>
+      )}
+
       <div className="mt-6">
         {allCount === 0 ? (
           <p

@@ -27,7 +27,7 @@ A record a submission created shows a **Follow-Ups** card: the form it came thro
 ## Who can open a request
 
 - **On a form anybody can open**, whoever holds a person's link. Treat it as you would a password.
-- **On a form that asks its visitors to sign in**, only a signed-in visitor whose address follows the request: a link alone is not enough. They also get **My requests**, every request of the form they follow.
+- **On a form that asks its visitors to sign in**, only a signed-in visitor whose address follows the request: a link alone is not enough. They also get **My requests**, every request of the form they follow. When there are more than 100, the list shows the newest and says so.
 
 A request is held to the form's own protections: the form must be accepting submissions, on a plan that includes forms, and opened from inside its IP allowlist. While the project is below that plan, nobody following is emailed when its state changes.
 

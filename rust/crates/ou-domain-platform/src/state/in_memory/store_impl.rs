@@ -663,7 +663,7 @@ impl PlatformStore for InMemoryPlatformStore {
         form_id: &str,
         email: &str,
         all: bool,
-    ) -> StoreResult<Vec<VisitorRequest>> {
+    ) -> StoreResult<VisitorRequests> {
         let created_map = self.follow_up_created_at.read();
         let mut listed = Vec::new();
         for rec in self.follow_ups.read().values() {
@@ -694,9 +694,13 @@ impl PlatformStore for InMemoryPlatformStore {
                 is_following,
             });
         }
-        listed.sort_by_key(|request| std::cmp::Reverse(request.created_at));
+        listed.sort_by_key(|request| std::cmp::Reverse((request.is_following, request.created_at)));
+        let has_older = listed.len() > usize::from(VisitorRequest::LISTED);
         listed.truncate(usize::from(VisitorRequest::LISTED));
-        Ok(listed)
+        Ok(VisitorRequests {
+            shown: listed,
+            has_older,
+        })
     }
 
     async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {

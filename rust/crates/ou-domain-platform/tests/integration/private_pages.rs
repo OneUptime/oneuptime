@@ -684,7 +684,15 @@ impl SignedInVisitor {
 
     /// The requests one of the lists shows, without what tells on the status page which form each
     /// was sent through.
-    async fn listed(&self, (uri, cookie): &(String, String)) -> TestResult<Vec<Value>> {
+    async fn listed(&self, list: &(String, String)) -> TestResult<Vec<Value>> {
+        Ok(self.listed_and_more(list).await?.0)
+    }
+
+    /// What [`Self::listed`] tells, and whether the list says that it leaves older ones out.
+    async fn listed_and_more(
+        &self,
+        (uri, cookie): &(String, String),
+    ) -> TestResult<(Vec<Value>, bool)> {
         let headers = [
             ("cookie", cookie.as_str()),
             ("origin", "https://oneuptime.com"),
@@ -692,12 +700,14 @@ impl SignedInVisitor {
         ];
         let answer = self.platform.get(uri, &headers).await?;
         assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.text()?);
-        let mut requests: Vec<Value> = serde_json::from_value(answer.json()?["requests"].take())?;
+        let mut answer = answer.json()?;
+        let leaves_out = answer.get("hasOlderRequests") == Some(&json!(true));
+        let mut requests: Vec<Value> = serde_json::from_value(answer["requests"].take())?;
         for request in requests.iter_mut().filter_map(Value::as_object_mut) {
             request.remove("formId");
             request.remove("formName");
         }
-        Ok(requests)
+        Ok((requests, leaves_out))
     }
 }
 
@@ -722,32 +732,72 @@ async fn somebody_finds_an_old_request_they_follow_below_hundreds_of_others() ->
     visitor.others_send(250).await?;
     for (list, cost) in visitor.lists.iter().zip(costs) {
         statements.since("");
-        assert_eq!(visitor.listed(list).await?, [newer.clone(), old.clone()]);
+        let both = (vec![newer.clone(), old.clone()], false);
+        assert_eq!(visitor.listed_and_more(list).await?, both);
         assert_eq!(statements.since("").0, cost, "{}", list.0);
     }
     Ok(())
 }
 
-/// A form that shows its signed-in visitors everybody's requests shows the newest hundred, and
-/// says which of them the visitor follows.
+/// A list holds a hundred requests. One that leaves older ones out says so (#19660).
 #[tokio::test]
-async fn a_form_that_shows_everybodys_requests_shows_the_newest() -> TestResult {
+async fn a_list_that_leaves_older_requests_out_says_so() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let visitor = SignedInVisitor::new(&pool).await?;
+    let oldest = visitor.follow_request("The first of all", 400).await?;
+    for n in 1..=100 {
+        let newest = visitor
+            .follow_request(&format!("Number {n}"), 100 - n)
+            .await?;
+        let is_left_out = n == 100;
+        if n < 99 {
+            continue;
+        }
+        for list in &visitor.lists {
+            let (listed, leaves_out) = visitor.listed_and_more(list).await?;
+            assert_eq!((listed.len(), leaves_out), (100, is_left_out), "{}", list.0);
+            assert_eq!(listed.contains(&oldest), !is_left_out);
+            assert!(listed.contains(&newest));
+        }
+    }
+    // One that is gone is not one that is left out.
+    sqlx::query(r#"UPDATE "FormSubmission" SET "deletedAt" = now() WHERE "title" = 'Number 7'"#)
+        .execute(&pool)
+        .await?;
+    for list in &visitor.lists {
+        let (listed, leaves_out) = visitor.listed_and_more(list).await?;
+        assert_eq!((listed.len(), leaves_out), (100, false), "{}", list.0);
+        assert!(listed.contains(&oldest));
+    }
+    Ok(())
+}
+
+/// A form that shows its signed-in visitors everybody's requests shows a hundred: what the visitor
+/// follows, however old, then the newest. It says which of them the visitor follows.
+#[tokio::test]
+async fn a_form_that_shows_everybodys_requests_shows_the_visitors_own_and_the_newest() -> TestResult
+{
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let visitor = SignedInVisitor::new(&pool).await?;
     sqlx::query(r#"UPDATE "Form" SET "allowSignedInVisitorsToSeeAllRequests" = TRUE"#)
         .execute(&pool)
         .await?;
-    visitor
+    let old = visitor
         .follow_request("The badge reader is broken", 400)
         .await?;
+    for list in &visitor.lists {
+        let alone = (vec![old.clone()], false);
+        assert_eq!(visitor.listed_and_more(list).await?, alone);
+    }
     visitor.others_send(250).await?;
     let followed = visitor.follow_request("The lift is stuck", 0).await?;
     for list in &visitor.lists {
-        let listed = visitor.listed(list).await?;
-        assert_eq!(listed.len(), 100, "{}", list.0);
+        let (listed, leaves_out) = visitor.listed_and_more(list).await?;
+        assert_eq!((listed.len(), leaves_out), (100, true), "{}", list.0);
         // It was written to last: its message is of tomorrow.
         assert_eq!(listed[0], followed);
-        for (at, request) in listed[1..].iter().enumerate() {
+        assert_eq!(listed[99], old);
+        for (at, request) in listed[1..99].iter().enumerate() {
             let title = format!("Of somebody else {}", at + 1);
             assert_eq!(request["title"], title);
             assert_eq!(request["isFollowing"], json!(false));

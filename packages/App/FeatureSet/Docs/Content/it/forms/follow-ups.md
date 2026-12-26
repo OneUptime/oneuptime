@@ -27,7 +27,7 @@ Un record creato da un invio mostra una scheda **Seguito delle richieste**: il m
 ## Chi può aprire una richiesta
 
 - **In un modulo che chiunque può aprire**, chi ha il link di una persona. Trattalo come una password.
-- **In un modulo che chiede ai visitatori di accedere**, solo chi ha effettuato l'accesso con un indirizzo che segue la richiesta: un link da solo non basta. Ha anche **Le mie richieste**, tutte le richieste del modulo che segue.
+- **In un modulo che chiede ai visitatori di accedere**, solo chi ha effettuato l'accesso con un indirizzo che segue la richiesta: un link da solo non basta. Ha anche **Le mie richieste**, tutte le richieste del modulo che segue. Se sono più di 100, l'elenco mostra le più recenti e lo segnala.
 
 Una richiesta è soggetta alle protezioni del modulo: il modulo deve accettare invii, rientrare in un piano che include i moduli ed essere aperto dall'interno della sua lista di IP consentiti. Finché il progetto è sotto quel piano, nessuna delle persone che la seguono riceve un'e-mail quando il suo stato cambia.
 

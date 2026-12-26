@@ -374,7 +374,8 @@
     "filterAll": "すべて ({{count}})",
     "filterOpen": "オープン ({{count}})",
     "filterClosed": "クローズ ({{count}})",
-    "noMatchingRequests": "このフィルターに一致するリクエストはありません。"
+    "noMatchingRequests": "このフィルターに一致するリクエストはありません。",
+    "onlyNewest": "ここに表示され、件数に含まれるのは新しいリクエストだけです。それより古いリクエストは、そのメールにあるリンクから開けます。"
   },
   "formFollowUpStates": {
     "identified": "原因特定",
