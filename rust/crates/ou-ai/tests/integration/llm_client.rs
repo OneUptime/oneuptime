@@ -713,6 +713,50 @@ fn internal_addresses_are_scrubbed_from_provider_words() {
         scrub_internal_addresses("POST http://[fd00::1]:8443/v1 and [fd00::2]"),
         "POST [redacted-address] and [redacted-address]"
     );
+    // Next to a quote, a name or the end of a sentence, as clients, proxies and JSON write one.
+    for (words, shown) in [
+        (
+            "HTTPConnectionPool(host='10.42.0.15', port=8000): Max retries exceeded",
+            "HTTPConnectionPool(host='[redacted-address]', port=8000): Max retries exceeded",
+        ),
+        (
+            r#"{"code":"ECONNREFUSED","address":"10.42.0.15","port":8000}"#,
+            r#"{"code":"ECONNREFUSED","address":"[redacted-address]","port":8000}"#,
+        ),
+        (
+            r#"{"error":"Post \"http://vllm.ai.svc.cluster.local/v1\": dial tcp 10.42.0.15:80: refused"}"#,
+            r#"{"error":"Post \"[redacted-address]\": dial tcp [redacted-address]: refused"}"#,
+        ),
+        (
+            r"tried:\n10.42.0.15, \u0027vllm.internal\u0027",
+            r"tried:\n[redacted-address], \u0027[redacted-address]\u0027",
+        ),
+        (
+            r"api_base=http:\/\/10.42.0.15:8000\/v1?key=a\u0026b=c, model=qwen",
+            r"api_base=http:\/\[redacted-address], model=qwen",
+        ),
+        (
+            "last error: ipv4:10.42.0.15:50051: refused (/10.42.0.16:8080).",
+            "last error: [redacted-address]: refused ([redacted-address]).",
+        ),
+        (
+            "host=fd00::1,port=8000 is not vllm.internal.",
+            "host=[redacted-address],port=8000 is not [redacted-address].",
+        ),
+    ] {
+        assert_eq!(scrub_internal_addresses(words), shown);
+    }
+    // The rest of a URL goes with its host, and what is no address stays as it is.
+    assert_eq!(
+        scrub_internal_addresses("GET http://10.42.0.15/v1(a)?key=b&c=d,e;f=g"),
+        "GET [redacted-address]"
+    );
+    for words in [
+        r#"File "/root/.local/lib/python3.12/app.py", line 12, std::io::Error"#,
+        "https://api.example.com/v1?model=qwen2.5:7b, at 07:21:39.5",
+    ] {
+        assert_eq!(scrub_internal_addresses(words), words);
+    }
 }
 
 #[tokio::test]
