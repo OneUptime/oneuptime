@@ -1,7 +1,8 @@
 //! What Twilio says of the server's own SMS and calls after it took them (#17970), and what a mail
 //! server says of one address (#17138): what the server's admins read of it, and what a project is
 //! told that it can send. What a mail service says became of an email is read by both (#18155), and
-//! what stops a project's own phone account or mail server by its owners (#18118).
+//! what stops a project's own phone account or mail server by its owners (#18118), who hear of a
+//! channel each time it is off (#18245).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -629,6 +630,76 @@ fn what_stops_a_projects_own_senders_is_told_to_its_owner() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(named().await?, expected.split_off(1));
         assert_eq!(emails().await?.len(), 2);
+        Ok(())
+    })
+}
+
+/// On a server of one's own, too, the owner of a project gets an email each time a channel is off
+/// and a message was held back for it, once until somebody switches it on again.
+#[test]
+fn a_channel_that_is_off_again_is_told_of_again() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let port = mail_server().await?;
+        let cluster_key = concat!("sending-health-", "cluster-key");
+        let settings: Vec<(&str, &str)> = [("ONEUPTIME_SECRET", cluster_key)]
+            .into_iter()
+            .chain(emails_through(&port))
+            .collect();
+        let server = world.starts(&settings).await?;
+        let project = world.project.to_string();
+        let switches = |is_on: bool| {
+            let request = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/project/{project}"))
+                .header("content-type", "application/json")
+                .header("cookie", &world.owner)
+                .header("tenantid", &project)
+                .body(Body::from(
+                    json!({ "data": { "enableSmsNotifications": is_on } }).to_string(),
+                ));
+            let server = &server;
+            async move {
+                let answer = send(&server.router, request?).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+                TestResult::Ok(())
+            }
+        };
+        // An SMS of the project that is held back, and the emails about it that its owner has now.
+        let sends = || async {
+            let sms = json!({
+                "to": "+14155550101",
+                "message": "Checkout is down",
+                "projectId": project,
+            });
+            let as_a_service = [("clusterkey", cluster_key)];
+            let path = "/api/notification/sms/send";
+            let answer = post_json(&server.router, path, &sms, &as_a_service).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            let told: Vec<String> = sqlx::query_scalar(
+                r#"SELECT "toEmail" FROM "EmailLog"
+                   WHERE "subject" = 'SMS notifications not enabled for Acme'
+                     AND "status" = 'Success'"#,
+            )
+            .fetch_all(&world.pool)
+            .await?;
+            assert!(
+                told.iter().all(|email| email.starts_with("owner-")),
+                "{told:?}"
+            );
+            TestResult::Ok(told.len())
+        };
+
+        for times in 1..=2 {
+            switches(true).await?;
+            switches(false).await?;
+            assert_eq!([sends().await?, sends().await?], [times; 2]);
+        }
+        // Saved once more, and off as it was.
+        switches(false).await?;
+        assert_eq!(sends().await?, 2);
         Ok(())
     })
 }

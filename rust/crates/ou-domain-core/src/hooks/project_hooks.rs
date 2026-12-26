@@ -698,11 +698,23 @@ impl ModelHooks for ProjectHooks {
     /// (`clearProjectCache`, `forgetProject`).
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
+        // Its owners are told once that a channel is off: from here on again (#18245).
+        let is_a_channel_switched = PaidMessagingChannel::ALL
+            .iter()
+            .any(|channel| data.contains_key(channel.project_flag_column()));
+        if let (true, Some(pool)) = (
+            is_a_channel_switched,
+            self.pool.as_ref().or(ctx.service.primary_pool()),
+        ) {
+            if let Err(error) = channels_switched(pool, updated_ids).await {
+                warn!(%error, projects = ?updated_ids, "a channel that was switched on may still be kept as one whose owners know that it is off");
+            }
+        }
         let budgets_changed = ou_telemetry::PROJECT_BUDGET_COLUMNS
             .iter()
             .any(|column| data.contains_key(*column));
