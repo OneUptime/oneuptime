@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "{{count}} से मदद नहीं मिली",
   "{{count}} did not run": "{{count}} नहीं चले",
   "{{count}} did not run_one": "{{count}} नहीं चला",
+  "{{count}} did not start": "{{count}} शुरू नहीं हुए",
+  "{{count}} did not start_one": "{{count}} शुरू नहीं हुआ",
   "{{count}} different request": "{{count}} अलग अनुरोध",
   "{{count}} different requests": "{{count}} अलग-अलग अनुरोध",
   "{{count}} different requests_one": "{{count}} अलग अनुरोध",

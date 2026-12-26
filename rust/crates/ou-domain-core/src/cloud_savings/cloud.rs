@@ -231,6 +231,22 @@ impl CloudError {
         }
     }
 
+    /// A resource that is not in its cloud any more.
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self {
+            status: Some(404),
+            ..Self::settings(message)
+        }
+    }
+
+    /// What cannot be done now, and may be done some minutes later.
+    pub fn not_now(message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Unavailable,
+            ..Self::settings(message)
+        }
+    }
+
     /// The cloud's answer, sorted by its status.
     pub fn from_status(message: impl Into<String>, status: u16, body: String) -> Self {
         let kind = match status {

@@ -65867,6 +65867,8 @@
   "{{count}} did not help": "не помогло: {{count}}",
   "{{count}} did not run": "не выполнено: {{count}}",
   "{{count}} did not run_one": "{{count}} не выполнена",
+  "{{count}} did not start": "Не запустилось: {{count}}",
+  "{{count}} did not start_one": "{{count}} не запустился",
   "{{count}} different request": "{{count}} различный запрос",
   "{{count}} different requests": "Различных запросов: {{count}}",
   "{{count}} different requests_one": "{{count}} различный запрос",

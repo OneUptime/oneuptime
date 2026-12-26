@@ -236,6 +236,8 @@ Kies de werkdagen, de tijd waarop ze starten en de tijd waarop ze stoppen, in 24
 
 Als de werktijd eindigt, stopt een schema via de verbinding van zijn account elke draaiende resource die zijn tag kiest en waarvan bekend is dat ze geen productie is, en als de werktijd begint, start het alleen weer wat het zelf heeft gestopt: een resource die iemand met de hand heeft gestopt, blijft gestopt. **Resources bekijken** toont wat een schema nu kiest en waarom het er sommige laat draaien. Het stopt EC2-instanties en RDS-databases op AWS, virtuele machines op Azure en Compute Engine-instanties op Google Cloud. AWS start een database die zeven dagen gestopt is uit zichzelf weer.
 
+Een start kan mislukken: de cloud heeft op dat moment misschien geen plaats voor de instantie, of antwoordt niet. Zolang de werktijd loopt, probeert het schema het elke vijf minuten opnieuw, en **Cloud → Uitgaven → Schema's** zegt hoeveel er niet zijn gestart. De eigenaren van de resource krijgen een e-mail met de laatste reden als ze na drie pogingen nog niet draait, en meteen als alleen een mens het kan herstellen, bijvoorbeeld omdat de rol van de verbinding het recht mist. Ze krijgen er nog een als ze weer draait. Een resource die er niet meer is, wordt niet opnieuw geprobeerd. Wat eenmaal is gestart, blijft zoals je het laat: stop het tijdens de werktijd met de hand, en het blijft gestopt.
+
 Een schema stopt nooit productie, en nooit een resource waarvan niets de omgeving zegt. Van een resource is bekend dat ze geen productie is als:
 
 - een van haar tags dat zegt, onder een sleutel zoals `environment`, `env`, `stage`, `tier` of `deployment.environment`, met een woord zoals `dev`, `test`, `qa`, `staging` of `sandbox`;

@@ -236,6 +236,8 @@ Elige los días laborables, la hora a la que se inician y la hora a la que se de
 
 Cuando termina el horario laboral, una programación detiene, a través de la conexión de su cuenta, cada recurso en marcha que elige su etiqueta y que se sabe que no es de producción, y cuando empieza solo vuelve a iniciar lo que detuvo: un recurso que alguien detuvo a mano sigue detenido. **Ver recursos** enumera lo que elige ahora una programación y por qué deja alguno en marcha. Detiene instancias EC2 y bases de datos RDS en AWS, máquinas virtuales en Azure e instancias de Compute Engine en Google Cloud. AWS vuelve a iniciar por su cuenta una base de datos detenida durante siete días.
 
+Un inicio puede fallar: puede que la nube no tenga sitio para la instancia en ese momento o que no responda. Mientras dura el horario laboral, la programación lo vuelve a intentar cada cinco minutos, y **Nube → Gasto → Programaciones** dice cuántos no arrancaron. Los propietarios del recurso reciben un correo con el último motivo cuando sigue sin funcionar después de tres intentos, y enseguida cuando solo una persona puede arreglarlo, por ejemplo porque al rol de la conexión le falta el permiso. Reciben otro cuando vuelve a funcionar. Un recurso que ya no existe no se vuelve a intentar. Lo que ya se inició queda como lo dejes: detenlo a mano durante el horario laboral y seguirá detenido.
+
 Una programación nunca detiene la producción, ni un recurso cuyo entorno nada indica. Se sabe que un recurso no es de producción cuando:
 
 - una de sus etiquetas lo dice, con una clave como `environment`, `env`, `stage`, `tier` o `deployment.environment`, y una palabra como `dev`, `test`, `qa`, `staging` o `sandbox`;
