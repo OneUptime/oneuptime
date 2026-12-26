@@ -1040,7 +1040,7 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     let minutes_on = |minutes| Utc::now() + ChronoDuration::minutes(minutes);
     for (sent, at, answer) in [
         (&new_key, minutes_on(0), its_project.clone()),
-        (&key, minutes_on(119), its_project),
+        (&key, minutes_on(119), its_project.clone()),
         (
             &key,
             minutes_on(121),
@@ -1049,12 +1049,29 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     ] {
         assert_eq!(ingest.takes(sent, at).await?, answer);
     }
-    let (status, _) = cloud
+    let (status, rotated) = cloud
         .call(&adas(), Method::POST, &rotate, json!({}))
         .await?;
     assert_eq!(status, StatusCode::OK);
     let refused = Ingest::beside(&cloud).takes(&new_key, Utc::now()).await?;
     assert_eq!(refused, Err(DISABLED_INGESTION_KEY_MESSAGE.to_string()));
+
+    // A resource that does not say which key it has gets new secrets too, and no key stops.
+    let former = key_of(&rotated)?;
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription"
+               SET details = details - 'telemetryIngestionKeyId'"#,
+        )
+        .await?;
+    let (status, rotated) = cloud
+        .call(&adas(), Method::POST, &rotate, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let ingest = Ingest::beside(&cloud);
+    for key in [&former, &key_of(&rotated)?] {
+        assert_eq!(ingest.takes(key, Utc::now()).await?, its_project);
+    }
 
     // Renamed, its settings changed and moved to another plan, in Vercel: here too.
     let body = json!({ "name": "Acme Store", "billingPlanId": "free",
@@ -2185,7 +2202,9 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
 
     // Back to Growth, which ends the list of what the others heard.
     let to_growth = json!({ "billingPlanId": "growth" });
-    let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_growth).await?;
+    let (status, moved) = cloud
+        .call(&adas(), Method::PATCH, &path, to_growth.clone())
+        .await?;
     assert_eq!(status, StatusCode::OK, "{moved}");
     let read = cloud.slack.slack_texts(3).await;
     let plan_in = |text: &String| {
@@ -2225,6 +2244,16 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     let logged = cloud.row("EmailLog", &is_it).await?;
     assert_eq!(logged["toEmail"], json!("ada@acme.test"));
     assert_eq!(logged["projectId"], project);
+
+    // A project without a plan had nothing that could stop: its owners need not be told of its
+    // first.
+    cloud
+        .change(r#"UPDATE "Project" SET "paymentProviderPlanId" = NULL, "planName" = NULL"#)
+        .await?;
+    let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_growth).await?;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(standing(checks, &project).await?, now_on(PlanType::Growth));
+    assert_eq!(cloud.owed.emails().await?, told);
     Ok(())
 }
 

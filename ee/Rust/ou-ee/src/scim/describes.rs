@@ -56,7 +56,7 @@ pub(crate) fn scim_service_provider_config_json(base_url: &str) -> Value {
 }
 
 /// An attribute: one text, which may be left out and changed, but for what `more` says of it.
-fn attribute(name: &str, description: &str, more: Value) -> Value {
+fn attribute<const N: usize>(name: &str, description: &str, more: [(&str, Value); N]) -> Value {
     let mut attribute = json!({
         "name": name,
         "type": "string",
@@ -66,8 +66,8 @@ fn attribute(name: &str, description: &str, more: Value) -> Value {
         "mutability": "readWrite",
         "returned": "default",
     });
-    if let (Value::Object(attribute), Value::Object(more)) = (&mut attribute, more) {
-        attribute.extend(more);
+    for (property, value) in more {
+        attribute[property] = value;
     }
     attribute
 }
@@ -77,36 +77,44 @@ fn entries(name: &str, description: &str, what: &str, kinds: &[&str]) -> Value {
     let kind = format!("Type of {what} ({})", kinds.join(", "));
     let primary = format!("Indicates if this is the primary {what}");
     let parts = json!([
-        attribute("value", &format!("The {what} itself"), json!({})),
-        attribute("type", &kind, json!({ "canonicalValues": kinds })),
-        attribute("primary", &primary, json!({ "type": "boolean" })),
+        attribute("value", &format!("The {what} itself"), []),
+        attribute("type", &kind, [("canonicalValues", json!(kinds))]),
+        attribute("primary", &primary, [("type", json!("boolean"))]),
     ]);
-    let more = json!({ "type": "complex", "multiValued": true, "subAttributes": parts });
+    let more = [
+        ("type", json!("complex")),
+        ("multiValued", json!(true)),
+        ("subAttributes", parts),
+    ];
     attribute(name, description, more)
 }
 
 /// What a person is made of. A status page's user has no phone numbers.
 fn person(is_status_page: bool) -> Vec<Value> {
     let name = json!([
-        attribute("formatted", "The full name", json!({})),
-        attribute("familyName", "The family name or last name", json!({})),
-        attribute("givenName", "The given name or first name", json!({})),
+        attribute("formatted", "The full name", []),
+        attribute("familyName", "The family name or last name", []),
+        attribute("givenName", "The given name or first name", []),
     ]);
     let mut attributes = vec![
         attribute(
             "userName",
             "Unique identifier for the User, typically email address",
-            json!({ "required": true, "caseExact": false, "uniqueness": "server" }),
+            [
+                ("required", json!(true)),
+                ("caseExact", json!(false)),
+                ("uniqueness", json!("server")),
+            ],
         ),
         attribute(
             "name",
             "The components of the user's name",
-            json!({ "type": "complex", "subAttributes": name }),
+            [("type", json!("complex")), ("subAttributes", name)],
         ),
         attribute(
             "displayName",
             "The name of the User suitable for display",
-            json!({}),
+            [],
         ),
         entries(
             "emails",
@@ -117,7 +125,7 @@ fn person(is_status_page: bool) -> Vec<Value> {
         attribute(
             "active",
             "Indicates whether the user is active",
-            json!({ "type": "boolean" }),
+            [("type", json!("boolean"))],
         ),
     ];
     if !is_status_page {
@@ -133,9 +141,12 @@ fn person(is_status_page: bool) -> Vec<Value> {
 
 /// What a group, a team in OneUptime, is made of. A member is added or removed, never changed.
 fn group() -> Vec<Value> {
-    let fixed = json!({ "mutability": "immutable" });
-    let reference =
-        json!({ "type": "reference", "referenceTypes": ["User"], "mutability": "immutable" });
+    let fixed = [("mutability", json!("immutable"))];
+    let reference = [
+        ("type", json!("reference")),
+        ("referenceTypes", json!(["User"])),
+        ("mutability", json!("immutable")),
+    ];
     let member = json!([
         attribute("value", "Identifier of the member", fixed.clone()),
         attribute("$ref", "URI of the member resource", reference),
@@ -145,12 +156,16 @@ fn group() -> Vec<Value> {
         attribute(
             "displayName",
             "Human-readable name for the Group/Team",
-            json!({ "required": true, "uniqueness": "server" }),
+            [("required", json!(true)), ("uniqueness", json!("server"))],
         ),
         attribute(
             "members",
             "A list of members of the Group",
-            json!({ "type": "complex", "multiValued": true, "subAttributes": member }),
+            [
+                ("type", json!("complex")),
+                ("multiValued", json!(true)),
+                ("subAttributes", member),
+            ],
         ),
     ]
 }

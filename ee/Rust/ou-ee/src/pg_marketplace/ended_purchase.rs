@@ -163,9 +163,7 @@ mod tests {
     /// the purchase by the time the answer is written down, the answer changes the purchase alone.
     #[tokio::test]
     async fn news_of_a_purchase_change_nothing_for_a_project_that_has_left_it() -> TestResult {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let [project, old, new] = [(); 3].map(|()| Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace",
