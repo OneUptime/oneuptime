@@ -227,12 +227,22 @@ impl<'a> StatementGenerator<'a> {
             )));
         }
 
-        // JSON / JSON Array flattening
-        let asks_presence = matches!(
+        // JSON / JSON Array flattening. The column holds its JSON as text, so whether it holds
+        // anything and what stands in it are asked of that text.
+        let asks_the_text = matches!(
             query_operator_kind(value),
-            Some(QueryOperatorKind::IsNull | QueryOperatorKind::NotNull)
+            Some(
+                QueryOperatorKind::IsNull
+                    | QueryOperatorKind::NotNull
+                    | QueryOperatorKind::Search
+                    | QueryOperatorKind::StartsWith
+                    | QueryOperatorKind::EndsWith
+                    | QueryOperatorKind::NotContains
+                    | QueryOperatorKind::Wildcard
+                    | QueryOperatorKind::NotWildcard
+            )
         );
-        if is_json_column(col) && !asks_presence {
+        if is_json_column(col) && !asks_the_text {
             if is_query_operator(value) {
                 let op_name = value
                     .as_object()
