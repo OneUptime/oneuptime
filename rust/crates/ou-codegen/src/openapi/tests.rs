@@ -334,6 +334,39 @@ fn what_a_model_keeps_out_of_the_documentation_is_no_field_of_a_request() -> Tes
 }
 
 #[test]
+fn an_operation_the_server_always_refuses_says_so_and_what_to_do_instead() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let paths = spec.document["paths"].as_object().ok_or("no paths")?;
+    let refused: Vec<(&str, &str)> = paths
+        .iter()
+        .flat_map(|(_, operations)| operations.as_object().into_iter().flatten())
+        .filter_map(|(_, operation)| {
+            let told = operation["description"].as_str()?;
+            let (_, way) = told.split_once(". OneUptime refuses it whatever is sent: ")?;
+            Some((operation["operationId"].as_str()?, way))
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (
+                "createNetworkEndpoint",
+                "an endpoint is listed once a network device or a network controller has seen it."
+            ),
+            (
+                "createRunbookExecution",
+                "a run starts with its runbook, by POST /runbook/run/{runbookId} or with Run Now on the runbook."
+            ),
+            (
+                "deleteSecurityBlockCloudWaf",
+                "OneUptime takes its rules out of the WAF first, by POST /security-block-cloud-waf/{id}/remove or with Remove on the Blocklist page."
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn an_update_names_the_lists_it_changes_entry_by_entry() -> TestResult {
     let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
     let body = |path: &str| {
