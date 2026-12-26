@@ -3,13 +3,12 @@
 //! and `ScheduledMaintenanceAIContextBuilder`, with `CallSummaryContext.readForIncident` and
 //! `AiContextReader.read`.
 //!
-//! The record, its state timeline, its incidents (an episode's), its calls (an incident's) and
-//! the project's AI context are OneUptime's own reads, as Node's are (`isRoot`). Its notes are
-//! read as the person the draft is for may read them (`readContextRows`): with their
-//! permissions, the record's privacy and its labels, through [`PgService`]; a person who may
-//! not read a kind of note gets a draft written without it, not a refusal. Public notes are
-//! the published ones - what subscribers were told. An episode's incidents are the ones the
-//! person may read.
+//! The record and the project's AI context are OneUptime's own reads, as Node's are (`isRoot`).
+//! Its state timeline, its calls (an incident's) and its notes are read as the person the draft
+//! is for may read them (`readContextRows`): with their permissions, the record's privacy and
+//! its labels, through [`PgService`]; a person who may not read one of these gets a draft
+//! written without it, not a refusal. Public notes are the published ones - what subscribers
+//! were told. An episode's incidents are the ones the person may read.
 //!
 //! What was said in the record's Slack and Microsoft Teams channels since it began is added to
 //! an incident's postmortem and notes and to an episode's postmortem, for a reader of its
@@ -54,8 +53,10 @@ fn db(err: sqlx::Error) -> DomainError {
 struct RecordTables {
     /// The column naming the record in the tables of its parts: `"incidentId"`.
     key: &'static str,
+    /// Its state timeline: `"IncidentStateTimeline"`.
+    timeline: &'static str,
     /// Its newest state changes, newest first, with the state's name and who changed it (`$1`
-    /// the record): OneUptime's own read.
+    /// the record), of which the reader's are kept.
     timeline_sql: &'static str,
     /// Its internal notes: `"IncidentInternalNote"`.
     internal_notes: &'static str,
@@ -65,7 +66,8 @@ struct RecordTables {
 
 const INCIDENT: RecordTables = RecordTables {
     key: "incidentId",
-    timeline_sql: r#"SELECT t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
+    timeline: "IncidentStateTimeline",
+    timeline_sql: r#"SELECT t."_id", t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
                             u."name" AS user_name, u."email" AS user_email
                      FROM "IncidentStateTimeline" t
                      LEFT JOIN "IncidentState" s
@@ -81,7 +83,8 @@ const INCIDENT: RecordTables = RecordTables {
 
 const ALERT: RecordTables = RecordTables {
     key: "alertId",
-    timeline_sql: r#"SELECT t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
+    timeline: "AlertStateTimeline",
+    timeline_sql: r#"SELECT t."_id", t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
                             u."name" AS user_name, u."email" AS user_email
                      FROM "AlertStateTimeline" t
                      LEFT JOIN "AlertState" s
@@ -97,7 +100,8 @@ const ALERT: RecordTables = RecordTables {
 
 const INCIDENT_EPISODE: RecordTables = RecordTables {
     key: "incidentEpisodeId",
-    timeline_sql: r#"SELECT t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
+    timeline: "IncidentEpisodeStateTimeline",
+    timeline_sql: r#"SELECT t."_id", t."startsAt", t."rootCause" AS root_cause, s."name" AS state_name,
                             u."name" AS user_name, u."email" AS user_email
                      FROM "IncidentEpisodeStateTimeline" t
                      LEFT JOIN "IncidentState" s
@@ -113,8 +117,9 @@ const INCIDENT_EPISODE: RecordTables = RecordTables {
 
 const SCHEDULED_MAINTENANCE: RecordTables = RecordTables {
     key: "scheduledMaintenanceId",
+    timeline: "ScheduledMaintenanceStateTimeline",
     // A maintenance event's state change notes no root cause.
-    timeline_sql: r#"SELECT t."startsAt", NULL::text AS root_cause, s."name" AS state_name,
+    timeline_sql: r#"SELECT t."_id", t."startsAt", NULL::text AS root_cause, s."name" AS state_name,
                             u."name" AS user_name, u."email" AS user_email
                      FROM "ScheduledMaintenanceStateTimeline" t
                      LEFT JOIN "ScheduledMaintenanceState" s
@@ -483,7 +488,23 @@ impl<'a> DraftContextReader<'a> {
             .map_err(db)
     }
 
-    /// The record's newest state changes, oldest first: OneUptime's own read.
+    /// Of these rows of a part of the record, the ones that the reader may read: none when they
+    /// may read none of that kind.
+    async fn readable_parts(
+        &self,
+        table_name: &'static str,
+        ids: Vec<Uuid>,
+    ) -> Result<HashSet<Uuid>, DomainError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| DomainError::Internal(format!("{table_name} table metadata missing")))?;
+        match self.service.ids_read_among(table, &ids, self.reader).await {
+            Ok(readable) => Ok(readable.into_iter().collect()),
+            Err(DbError::NotAuthorized(_)) => Ok(HashSet::new()),
+            Err(err) => Err(DomainError::from(err)),
+        }
+    }
+
+    /// The record's newest state changes, oldest first, for who may read its state timeline.
     async fn state_timeline(
         &self,
         tables: &RecordTables,
@@ -494,9 +515,13 @@ impl<'a> DraftContextReader<'a> {
             .fetch_all(self.pool)
             .await
             .map_err(db)?;
+        let readable = self
+            .readable_parts(tables.timeline, rows.iter().filter_map(id_of).collect())
+            .await?;
         Ok(rows
             .iter()
             .rev()
+            .filter(|row| id_of(row).is_some_and(|id| readable.contains(&id)))
             .map(|row| DraftStateChange {
                 starts_at: time(row, "startsAt"),
                 state_name: text(row, "state_name"),
@@ -704,12 +729,12 @@ impl<'a> DraftContextReader<'a> {
     }
 
     /// The incident's calls that have a transcript, oldest first, as a postmortem reads them
-    /// (`CallSummaryContext.readForIncident`): what OneUptime AI read in each, or its
-    /// transcript when it has not read it. Calls that cannot be read leave the draft without
-    /// them.
+    /// (`CallSummaryContext.readForIncident`), for who may read its calls: what OneUptime AI
+    /// read in each, or its transcript when it has not read it. Calls that cannot be read leave
+    /// the draft without them.
     async fn incident_calls(&self, incident_id: Uuid) -> Vec<DraftCall> {
         let rows = sqlx::query(
-            r#"SELECT c."provider", c."title", c."transcript", c."transcriptInfo",
+            r#"SELECT c."_id", c."provider", c."title", c."transcript", c."transcriptInfo",
                       c."callSummary", c."callSummaryStatus", c."rootCauseSuggestionStatus",
                       v."name" AS connection_name
                FROM "IncidentVideoCall" c
@@ -727,7 +752,12 @@ impl<'a> DraftContextReader<'a> {
         let Ok(rows) = rows else {
             return Vec::new();
         };
+        let ids = rows.iter().filter_map(id_of).collect();
+        let Ok(readable) = self.readable_parts("IncidentVideoCall", ids).await else {
+            return Vec::new();
+        };
         rows.iter()
+            .filter(|row| id_of(row).is_some_and(|id| readable.contains(&id)))
             .filter_map(|row| {
                 let transcript = text(row, "transcript").filter(|t| !t.trim().is_empty())?;
                 let summary = if text(row, "callSummaryStatus").as_deref() == Some("Ready") {
@@ -792,6 +822,11 @@ fn row_text(row: &PgRow, key: &str) -> Option<String> {
 
 fn row_time(row: &PgRow, key: &str) -> Option<DateTime<Utc>> {
     row.get(key).and_then(crate::hooks::moment_of)
+}
+
+/// The row's own id.
+fn id_of(row: &sqlx::postgres::PgRow) -> Option<Uuid> {
+    row.try_get("_id").ok()
 }
 
 /// A text column; `None` for NULL.
