@@ -5,9 +5,11 @@
 //! - [`http`]: one request and its answer, asked again where the answer may pass.
 //! - [`dataverse`]: a Microsoft Dataverse environment.
 //! - [`skipped_tables`]: the tables a data source keeps refusing, left alone until their next try.
+//! - [`snowflake`]: the connection to a Snowflake account.
 //! - [`sql_server`]: the rows of a SQL Server, and of what speaks its protocol.
 
 pub mod dataverse;
 pub mod http;
 pub mod skipped_tables;
+pub mod snowflake;
 pub mod sql_server;

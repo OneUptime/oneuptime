@@ -40,6 +40,7 @@ use ou_data_source_reader::dataverse::{
     get_dataverse_organization, read_dataverse_connection, read_watched_dataverse_tables,
 };
 use ou_data_source_reader::skipped_tables::{read_skipped_tables, SkippedTables};
+use ou_data_source_reader::snowflake::{get_snowflake_host, read_snowflake_connection};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
     ViewLineage,
@@ -101,8 +102,7 @@ use oracle::{collect_oracle, read_oracle_hosts};
 pub use oracle::{read_oracle_connection, OracleConnectAttributes};
 use ou_http_kit::SsrfPolicy;
 use redshift::collect_redshift;
-use snowflake::{collect_snowflake, get_snowflake_host};
-pub use snowflake::{read_snowflake_connection, SnowflakeConnection};
+use snowflake::collect_snowflake;
 use sql_server::collect_sql_server;
 pub use sql_server::{parse_sql_server_connection_string, ParsedSqlServerConfig};
 
