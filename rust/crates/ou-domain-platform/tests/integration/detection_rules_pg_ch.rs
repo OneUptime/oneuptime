@@ -149,7 +149,7 @@ async fn store_events(ch: &ClickHouseClient, rows: &[Value]) -> TestResult {
     Ok(())
 }
 
-const FAILED_SIGN_IN_SIGMA: &str = r#"
+pub(crate) const FAILED_SIGN_IN_SIGMA: &str = r#"
 title: Failed sign-in
 id: 4a2f0c1e-1111-4111-8111-111111111111
 level: high
@@ -164,7 +164,7 @@ detection:
 "#;
 
 #[allow(clippy::too_many_arguments)]
-async fn save_rule(
+pub(crate) async fn save_rule(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,

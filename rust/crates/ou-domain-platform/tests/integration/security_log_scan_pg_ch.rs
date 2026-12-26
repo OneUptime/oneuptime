@@ -4,11 +4,14 @@
 //! the lines that hold a security record and none for the rest, every line of a window read past
 //! a page, the source's cursor and result, a backlog skipped and said, a security product's
 //! threat opening a case, those that wait for theirs, and what each threat adds to the risk of who
-//! it names. Node's `SecurityLogScanner` is the reference.
+//! it names, and what a scan that is tried again after it failed stores. Node's
+//! `SecurityLogScanner` is the reference.
 
 use crate::common::stored_jobs::StoredJobs;
+use crate::detection_rules_pg_ch::{save_rule, FAILED_SIGN_IN_SIGMA};
 // A security event row has more columns than `json!` expands by default.
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
@@ -20,7 +23,11 @@ use ou_domain_core::cloud_reads::oneuptime_aws_sessions::{
     remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
 };
 use ou_domain_core::cloud_savings::aws::role_session_name;
+use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_event_store_once::{
+    lock_key, SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE,
+};
 use ou_domain_platform::security_log_scan::scan_logs_for_security_events;
 use ou_domain_platform::security_threats_waiting::{CASES_PER_RUN, OPEN_WAITING_CASES_JOB};
 use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
@@ -31,6 +38,7 @@ use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
@@ -934,6 +942,223 @@ async fn a_line_that_arrives_while_its_project_has_a_turn_is_found_in_the_next()
         "{summary:?}"
     );
     assert_eq!(events_of(&ch, late).await?.len(), 1);
+    Ok(())
+}
+
+/// ClickHouse refuses each insert with an event that is `refused`, a condition; with `None` it
+/// takes all again.
+async fn refuse(ch: &ClickHouseClient, refused: Option<&str>) -> TestResult {
+    let change = match refused {
+        Some(refused) => format!("ADD CONSTRAINT is_taken CHECK NOT ({refused})"),
+        None => "DROP CONSTRAINT is_taken".to_owned(),
+    };
+    ch.execute(&format!("ALTER TABLE SecurityEventItemV1Local {change}"))
+        .await?;
+    Ok(())
+}
+
+/// A record of AWS CloudTrail, which a connected cloud account brings in too.
+fn cloudtrail(at: DateTime<Utc>) -> String {
+    json!({
+        "eventID": "ct-1",
+        "eventTime": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "eventSource": "s3.amazonaws.com",
+        "eventName": "PutBucketPolicy",
+        "readOnly": false,
+        "recipientAccountId": "111111111111",
+        "sourceIPAddress": "198.51.100.5",
+        "userIdentity": { "type": "IAMUser", "accountId": "111111111111", "userName": "alice" }
+    })
+    .to_string()
+}
+
+/// A scan that failed on its third page stored two. The next reads them again and stores what is
+/// not stored yet (#18796).
+#[tokio::test]
+async fn a_line_is_one_event_however_often_its_scan_fails() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now();
+    let source = add_source(&pool, project, now - Duration::minutes(10)).await?;
+    let at = |second| now - Duration::minutes(8) + Duration::seconds(second);
+    // A page reads a thousand lines: as many arrive in each second. A device gives two of its
+    // records one id, one on the first page and one on the last.
+    let rows: Vec<Value> = (0..2_100)
+        .map(|index| {
+            let line = match index {
+                0 | 2_099 => {
+                    "CEF:0|Example|Gate|1|1|Traffic|5|externalId=7 act=blocked src=203.0.113.50 dst=10.0.0.5"
+                        .to_owned()
+                }
+                _ => {
+                    format!("sshd[1]: Failed password for user{index} from 203.0.113.7 port 1 ssh2")
+                }
+            };
+            log_row(project, &line, at(index / 1_000), at(index / 1_000))
+        })
+        .collect();
+    store(&ch, "LogItemV3", &rows).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    let third_page = format!("time > '{}'", format_clickhouse_datetime64(at(1)));
+    refuse(&ch, Some(&third_page)).await?;
+    for _ in 0..2 {
+        let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+        assert_eq!(summary.sources_failed, 1, "{summary:?}");
+        assert_eq!(events_of(&ch, project).await?.len(), 2_000);
+    }
+    refuse(&ch, None).await?;
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 2_100),
+        "{summary:?}"
+    );
+    let events = events_of(&ch, project).await?;
+    let ids: HashSet<&str> = events
+        .iter()
+        .filter_map(|event| event["eventUid"].as_str())
+        .collect();
+    assert_eq!((events.len(), ids.len()), (2_100, 2_099));
+    let result: Value =
+        sqlx::query_scalar(r#"SELECT "lastScanResult" FROM "SecurityLogSource" WHERE "_id" = $1"#)
+            .bind(source)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(result.get("isUnfinished"), None, "{result}");
+    Ok(())
+}
+
+/// Two failed sign-ins stay two for a rule though a record of their page could not be stored,
+/// twice, and the threat beside them opens its case in the end (#18796).
+#[tokio::test]
+async fn a_rule_counts_once_what_a_scan_that_failed_stored() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = [
+        "LogItemV3",
+        "SecurityEventItemV1",
+        "ThreatIntelIndicatorItemV1",
+    ];
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now();
+    add_source(&pool, project, now - Duration::minutes(10)).await?;
+    let at = now - Duration::minutes(8);
+    let rows = [
+        "sshd[1]: Failed password for root from 203.0.113.7 port 1 ssh2",
+        "sshd[1]: Failed password for root from 203.0.113.7 port 2 ssh2",
+        "CEF:0|Snort|IDS|2.9|3|SQL injection attempt|9|src=203.0.113.51 dst=10.0.0.5",
+        &cloudtrail(at),
+    ]
+    .map(|line| log_row(project, line, at, at));
+    store(&ch, "LogItemV3", &rows).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    refuse(&ch, Some("productName = 'AWS CloudTrail'")).await?;
+    for _ in 0..2 {
+        let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+        assert_eq!(
+            (summary.sources_failed, summary.cases_opened),
+            (1, 0),
+            "{summary:?}"
+        );
+        assert_eq!(events_of(&ch, project).await?.len(), 3);
+    }
+    refuse(&ch, None).await?;
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (
+            summary.sources_failed,
+            summary.events_found,
+            summary.cases_opened
+        ),
+        (0, 4, 1),
+        "{summary:?}"
+    );
+    assert_eq!(events_of(&ch, project).await?.len(), 4);
+
+    let mut rules = Vec::new();
+    for threshold in [2, 5] {
+        let name = format!("{threshold} failed sign-ins");
+        let no = Some(false);
+        let rule = save_rule(
+            &pool,
+            project,
+            &name,
+            FAILED_SIGN_IN_SIGMA,
+            threshold,
+            no,
+            no,
+            no,
+        )
+        .await?;
+        rules.push(rule);
+    }
+    // A rule reads what was stored two minutes ago or before.
+    let later = Utc::now() + Duration::minutes(4);
+    let run = evaluate_due_detection_rules(&deps, later, StdDuration::from_secs(120)).await?;
+    assert_eq!((run.rules_evaluated, run.rules_failed), (2, 0), "{run:?}");
+    let matched: Vec<(Uuid, i32)> = sqlx::query_as(
+        r#"SELECT "detectionRuleId", "eventCount" FROM "SecurityDetection"
+           WHERE "projectId" = $1 AND "detectionRuleId" IS NOT NULL
+             AND "securityCaseId" IS NOT NULL"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(matched, [(rules[0], 2)]);
+    Ok(())
+}
+
+/// While another holds the lock of a product's records, a scan waits a moment for it and goes on:
+/// the others of their page are stored once too (#18796).
+#[tokio::test]
+async fn a_lock_that_is_not_free_does_not_fail_a_scan() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now();
+    add_source(&pool, project, now - Duration::minutes(10)).await?;
+    let at = now - Duration::minutes(8);
+    let rows = [
+        "sshd[1]: Failed password for root from 203.0.113.7 port 1 ssh2",
+        &cloudtrail(at),
+    ]
+    .map(|line| log_row(project, line, at, at));
+    store(&ch, "LogItemV3", &rows).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    let locks = Semaphore::from_backend(None);
+    let of_product = LockRequest::new(
+        SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE,
+        lock_key(project, "AWS CloudTrail"),
+    );
+    let held = locks.lock(of_product).await?;
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 2),
+        "{summary:?}"
+    );
+    locks.release(&held).await?;
+    scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(events_of(&ch, project).await?.len(), 2);
     Ok(())
 }
 

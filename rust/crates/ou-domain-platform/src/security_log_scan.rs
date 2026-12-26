@@ -13,6 +13,10 @@
 //! project that fell more than a day behind starts again from there, and its result says which
 //! logs it skipped. Only lines that hold a security record's words leave the database.
 //!
+//! A scan that fails part way has stored the events of some pages, and the next one reads the
+//! same lines again: it stores those events that are not stored yet, so a line is one event
+//! however often its scan is tried (#18796).
+//!
 //! The events keep the time the log line was written, are filed under one "OneUptime Logs"
 //! service per project, and name the log record they came from and the trace, span and session
 //! it was written in. Each page runs through the full Node `SecurityLogScanner.storeEvents`
@@ -36,6 +40,9 @@ use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PROD
 use crate::security_data_arrivals::{Pipeline, LOGS};
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::Observation;
+use crate::security_event_dedupe::{
+    find_existing_event_uids, lookup_of, stored_time_range, DedupeSource, LookupOptions,
+};
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
     telemetry_service_from_name, TelemetryServiceMetadata,
@@ -92,6 +99,8 @@ pub const LOG_SCAN_MAX_LINES_PER_RUN: usize = 50_000;
 pub const LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES: i64 = 60;
 /// The most of a log's body the scan reads (`SECURITY_LOG_SCAN_MAX_BODY_LENGTH`).
 pub const SECURITY_LOG_SCAN_MAX_BODY_LENGTH: i64 = 256 * 1024;
+/// Says in a source's result that a scan began to store events and has not ended well since.
+const UNFINISHED_KEY: &str = "isUnfinished";
 
 /// The formats a security device writes: the threats among their events open cases
 /// (`SECURITY_DEVICE_LOG_FORMATS`).
@@ -531,6 +540,33 @@ struct LogSource {
     case_minimum_severity: Option<String>,
 }
 
+impl LogSource {
+    /// Whether the scan before this one stored events and did not end well: this one reads the
+    /// same lines again.
+    fn is_tried_again(&self) -> bool {
+        self.last_scan_result.get(UNFINISHED_KEY) == Some(&Value::Bool(true))
+    }
+
+    /// Notes that a scan begins to store events. Its end writes a result without the note.
+    async fn note_unfinished(&self, deps: &ExecutorDeps) -> Result<(), String> {
+        if self.is_tried_again() {
+            return Ok(());
+        }
+        sqlx::query(
+            r#"UPDATE "SecurityLogSource"
+               SET "lastScanResult" =
+                   COALESCE("lastScanResult", '{}') || jsonb_build_object($2::text, true)
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.id)
+        .bind(UNFINISHED_KEY)
+        .execute(&deps.pool)
+        .await
+        .map_err(|error| format!("That the scan stores events could not be written: {error}"))?;
+        Ok(())
+    }
+}
+
 /// Scans the logs of every project that turned "Your logs" on and got any since its last scan,
 /// until the budget runs out (`SecurityLogScanner`'s cron and project turns, taken in one run).
 ///
@@ -635,7 +671,8 @@ async fn sources_of(deps: &ExecutorDeps, project_id: Uuid) -> Result<Vec<LogSour
         .collect()
 }
 
-/// Records a scan that failed on its source: its cursor stays, so the next reads the same again.
+/// Records a scan that failed on its source: its cursor stays, so the next reads the same again,
+/// and stores what is not stored yet.
 async fn record_failure(deps: &ExecutorDeps, source: &LogSource, error: &str) {
     tracing::error!(project_id = %source.project_id, error = %error, "SecurityLogScanner: scan of project failed");
     let message: String = error.chars().take(1000).collect();
@@ -666,17 +703,64 @@ pub struct SourceScanCounts {
     pub is_out_of_time: bool,
 }
 
-/// Enriches parsed security log events, stores both direct and shared-product records in
-/// ClickHouse, and screens them against real-time rules.
+/// Which of `events` are stored, and which are not. One is stored when its id is, with its time:
+/// some devices give one id to several records.
+async fn stored_and_new(
+    clickhouse: &ClickHouseClient,
+    cluster: &str,
+    project_id: Uuid,
+    events: Vec<NormalizedEvent>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<NormalizedEvent>, Vec<NormalizedEvent>), String> {
+    let mut by_product: BTreeMap<(String, String), Vec<NormalizedEvent>> = BTreeMap::new();
+    for event in events {
+        let product = (event.vendor_name.clone(), event.product_name.clone());
+        by_product.entry(product).or_default().push(event);
+    }
+    let options = LookupOptions::at(now);
+    let (mut stored, mut new) = (Vec::new(), Vec::new());
+    for ((vendor_name, product_name), events) in by_product {
+        let source = DedupeSource {
+            project_id,
+            vendor_name: &vendor_name,
+            product_name: &product_name,
+            cluster,
+        };
+        let lookup = lookup_of(&events, &options);
+        let existing = find_existing_event_uids(clickhouse, &source, &lookup, None, true)
+            .await
+            .map_err(|error| error.to_string())?;
+        for event in events {
+            let at = event.time.timestamp_millis();
+            let is_stored = existing
+                .stored_at
+                .get(&event.event_uid)
+                .is_some_and(|times| {
+                    stored_time_range(&event, &options).is_none()
+                        || times.iter().any(|time| time.timestamp_millis() == at)
+                });
+            if is_stored {
+                stored.push(event);
+            } else {
+                new.push(event);
+            }
+        }
+    }
+    Ok((stored, new))
+}
+
+/// Enriches the security events of a page of `source`'s logs, stores both direct and
+/// shared-product records in ClickHouse, and screens them against real-time rules.
 async fn enrich_and_store_log_events(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     cluster: &str,
-    project_id: Uuid,
+    source: &LogSource,
     service: &TelemetryServiceMetadata,
     mut events: Vec<NormalizedEvent>,
     now: DateTime<Utc>,
 ) -> Result<(Vec<NormalizedEvent>, Vec<Value>), String> {
+    let project_id = source.project_id;
     // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
     let _ = oneuptime_aws_sessions::mark_security_events(
         Some(deps.cache.as_ref()),
@@ -711,19 +795,27 @@ async fn enrich_and_store_log_events(
         .await;
 
     // 7. Store shared-product records once under per-product locks (`SecurityEventStoreOnce`);
-    //    all other log events insert directly.
+    //    all other log events insert directly, but for those that a scan which failed has stored.
+    //    Each insert is screened at once: what fails after it leaves its events stored.
     let SplitEvents { shared, rest } = split(events);
     let mut stored_events: Vec<NormalizedEvent> = Vec::new();
     let mut stored_rows: Vec<Value> = Vec::new();
 
     if !rest.is_empty() {
-        let rest_rows: Vec<Value> = rest
-            .iter()
-            .map(|event| build_security_event_row(event, project_id, service, now))
-            .collect();
-        insert_security_event_rows(clickhouse, &rest_rows).await?;
-        stored_rows.extend(rest_rows);
-        stored_events.extend(rest);
+        let (stored, new) = if source.is_tried_again() {
+            stored_and_new(clickhouse, cluster, project_id, rest, now).await?
+        } else {
+            (Vec::new(), rest)
+        };
+        let row_of =
+            |event: &NormalizedEvent| build_security_event_row(event, project_id, service, now);
+        let new_rows: Vec<Value> = new.iter().map(row_of).collect();
+        insert_security_event_rows(clickhouse, &new_rows).await?;
+        real_time::screen(&deps.pool, project_id, &new_rows).await;
+        stored_rows.extend(new_rows);
+        stored_rows.extend(stored.iter().map(row_of));
+        stored_events.extend(new);
+        stored_events.extend(stored);
     }
 
     for group in shared {
@@ -746,13 +838,10 @@ async fn enrich_and_store_log_events(
         )
         .await?;
         if !kept.is_empty() {
+            real_time::screen(&deps.pool, project_id, &group_rows_out).await;
             stored_rows.extend(group_rows_out);
             stored_events.extend(kept);
         }
-    }
-
-    if !stored_rows.is_empty() {
-        real_time::screen(&deps.pool, project_id, &stored_rows).await;
     }
 
     Ok((stored_events, stored_rows))
@@ -854,6 +943,7 @@ async fn scan_source(
             let events = sites.judge(parsed).await;
             if !events.is_empty() {
                 if service.is_none() {
+                    source.note_unfinished(deps).await?;
                     service = Some(
                         telemetry_service_from_name(
                             &deps.pool,
@@ -867,13 +957,7 @@ async fn scan_source(
                     break 'windows;
                 };
                 let (stored_events, stored_rows) = enrich_and_store_log_events(
-                    deps,
-                    clickhouse,
-                    &cluster,
-                    source.project_id,
-                    service,
-                    events,
-                    now,
+                    deps, clickhouse, &cluster, source, service, events, now,
                 )
                 .await?;
                 for event in &stored_events {
