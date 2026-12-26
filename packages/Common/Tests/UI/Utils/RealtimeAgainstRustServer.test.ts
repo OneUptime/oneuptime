@@ -56,8 +56,9 @@ const MOST_INCIDENTS_MADE: number = 40;
  * otherwise the Dashboard's own.
  */
 jest.mock("socket.io-client", () => {
-  const actual: typeof import("socket.io-client") =
-    jest.requireActual("socket.io-client");
+  const actual: typeof import("socket.io-client") = jest.requireActual(
+    "socket.io-client",
+  ) as typeof import("socket.io-client");
 
   const connect: (
     uri: string,

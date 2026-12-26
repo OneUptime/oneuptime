@@ -13,6 +13,10 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface};
+use ou_auth::account_mail::{
+    AccountMail, AccountMailer, AccountSecurityEvent, AccountSecurityMail, BackupCodeUse,
+    InMemoryAccountMailer, UndeliveredAccountMailer,
+};
 use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, generate_totp_code, generate_totp_secret, PASSWORD_HASH_CURRENT_PREFIX,
@@ -22,6 +26,7 @@ use ou_auth::reauthentication::{
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE, NO_SECURITY_KEY_MESSAGE,
     PASSKEY_NOT_ACCEPTED_MESSAGE, SECURITY_KEY_NOT_ACCEPTED_MESSAGE,
 };
+use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
@@ -595,6 +600,96 @@ async fn the_status_says_what_each_account_confirms_with() -> TestResult {
         reply.json["methods"]["secondStep"],
         json!({ "authenticatorApp": true, "securityKey": false, "backupCode": false })
     );
+    Ok(())
+}
+
+/// `OWNER` with two-factor authentication on and ten backup codes, as they were shown.
+fn owner_with_backup_codes(fx: &Fixture) -> Res<Vec<String>> {
+    let codes = generate_backup_codes(OWNER, &fx.state.config.encryption_secret);
+    let (shown, hashes): (Vec<String>, Vec<String>) = codes.into_iter().unzip();
+    owner(fx, |owner| {
+        owner.enable_two_factor_auth = true;
+        owner.totp_authenticators = vec![app(&generate_totp_secret())];
+        owner.backup_code_hashes = hashes;
+    })?;
+    Ok(shown)
+}
+
+/// A backup code works once, and whoever has them can confirm in the owner's place: each one spent
+/// is told to the account's address, with how many are left, when, from where and on which device.
+/// A wrong one, and one already spent, sends nothing.
+#[tokio::test]
+async fn a_backup_code_that_confirmed_is_told_to_the_accounts_owner() -> TestResult {
+    let mailer = Arc::new(InMemoryAccountMailer::new());
+    let outbox = Arc::clone(&mailer);
+    let fx = world_with(|state| state.account_mailer = mailer)?;
+    let codes = owner_with_backup_codes(&fx)?;
+    for (code, status) in [
+        ("AAAAA-BBBBB", StatusCode::BAD_REQUEST),
+        (&codes[0], StatusCode::OK),
+        (&codes[0], StatusCode::BAD_REQUEST),
+    ] {
+        let reply = fx
+            .post("/api/user/reauthentication")
+            .by_owner()
+            .via_peer(SocketAddr::from(([203, 0, 113, 24], 50_000)))
+            .header("user-agent", "curl/8.5.0")
+            .json(json!({ "password": PASSWORD, "backupCode": code }))
+            .send()
+            .await?;
+        assert_eq!(reply.status, status, "{code}: {}", reply.json);
+    }
+    fx.state.after_answer.wait().await;
+    let told = AccountSecurityMail {
+        to: "owner@acme.test".to_string(),
+        event: AccountSecurityEvent::BackupCodeUsed {
+            remaining: 9,
+            used_for: BackupCodeUse::ConfirmItsYou,
+        },
+        origin: RequestOriginEmailVars {
+            requested_at: "Jan 1, 2026, 12:00 AM UTC".to_string(),
+            request_ip_address: "203.0.113.24".to_string(),
+            request_location: String::new(),
+            request_device: "curl".to_string(),
+        },
+        language: None,
+    };
+    assert_eq!(outbox.sent_security(), [told]);
+    Ok(())
+}
+
+/// A mail server that takes an email and never answers.
+#[derive(Debug)]
+struct NeverAnswers;
+
+#[async_trait]
+impl AccountMailer for NeverAnswers {
+    async fn send(&self, _: AccountMail) {
+        std::future::pending().await
+    }
+    async fn send_asked_from(&self, _: AccountMail, _: RequestOriginEmailVars) {
+        std::future::pending().await
+    }
+    async fn send_security(&self, _: AccountSecurityMail) {
+        std::future::pending().await
+    }
+}
+
+/// The code is spent and the confirmation stands whatever becomes of the email: the answer waits
+/// for no mail server, and is the same on a server that has none.
+#[tokio::test]
+async fn a_confirmation_does_not_wait_for_the_email_about_its_backup_code() -> TestResult {
+    let mailers: [Arc<dyn AccountMailer>; 2] =
+        [Arc::new(NeverAnswers), Arc::new(UndeliveredAccountMailer)];
+    for mailer in mailers {
+        let fx = world_with(|state| state.account_mailer = mailer)?;
+        let codes = owner_with_backup_codes(&fx)?;
+        let proof = json!({ "password": PASSWORD, "backupCode": codes[0] });
+        let answer = tokio::time::timeout(Duration::from_secs(30), confirm(&fx, proof)).await??;
+        answer.assert_ok();
+        assert_eq!(answer.json, json!({ "confirmedUntil": CONFIRMED_UNTIL }));
+        assert_eq!(stored_owner(&fx).await?.backup_code_hashes.len(), 9);
+    }
     Ok(())
 }
 

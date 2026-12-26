@@ -601,6 +601,7 @@ mod tests {
             name: "Alice".into(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,

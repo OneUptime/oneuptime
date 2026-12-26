@@ -112,7 +112,8 @@ pub(super) async fn post_reauthentication(
     let session = session_of(&props, ReauthenticationPurpose::OwnSignIn)?;
     let proof = Proof::from_body(&payload);
     let client = client_ip(&state, &headers, peer);
-    let until = reauthentication::confirm(&state, &session, &proof, &client).await?;
+    let origin = state.request_origins.read(&headers, peer);
+    let until = reauthentication::confirm(&state, &session, &proof, &client, &origin).await?;
     Ok(no_cache_json(
         json!({ "confirmedUntil": iso_millis(until) }),
     ))

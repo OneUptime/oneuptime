@@ -85,6 +85,7 @@ async fn the_dashboard_s_own_client_hears_what_is_made_and_keeps_its_edits() -> 
             name: "Member".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: format!("unused-{}", Uuid::new_v4()),
             password_salt: None,

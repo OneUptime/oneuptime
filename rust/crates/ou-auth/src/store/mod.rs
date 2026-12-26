@@ -168,6 +168,9 @@ pub struct UserRecord {
     /// The account's 12- or 24-hour clock (`clockFormat`), if it chose one.
     #[serde(default)]
     pub clock_format: Option<String>,
+    /// The language its person reads (`language`), if they chose one.
+    #[serde(default)]
+    pub language: Option<String>,
     /// Optional profile picture UUID.
     pub profile_pic_id: Option<String>,
     /// Stored password hash (`scrypt$...` or legacy SHA-256).
@@ -231,8 +234,6 @@ impl UserRecord {
 pub struct ConfirmedEmailChange {
     /// The address it left.
     pub previous_email: String,
-    /// The language its person reads, when they chose one.
-    pub language: Option<String>,
     /// The account as it is now.
     pub user: UserRecord,
 }

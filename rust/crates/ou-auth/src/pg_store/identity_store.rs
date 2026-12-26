@@ -169,12 +169,12 @@ impl IdentityStore for PgIdentityStore {
                "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
                "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
                "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
-               "createdByActorType", "clockFormat", "createdAt", "updatedAt")
+               "createdByActorType", "clockFormat", "language", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17, 1, $18, $19, now(), now())
+               $17, 1, $18, $19, $20, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
                "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
-               "clockFormat" = EXCLUDED."clockFormat",
+               "clockFormat" = EXCLUDED."clockFormat", "language" = EXCLUDED."language",
                "profilePictureId" = EXCLUDED."profilePictureId",
                "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
                "isPasswordGenerated" = EXCLUDED."isPasswordGenerated",
@@ -206,6 +206,7 @@ impl IdentityStore for PgIdentityStore {
         .bind(user.magic_link_expires_at)
         .bind(SYSTEM_ACTOR)
         .bind(&user.clock_format)
+        .bind(&user.language)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -235,6 +236,7 @@ impl IdentityStore for PgIdentityStore {
             "name": name as nonempty,
             "timezone": timezone,
             "clockFormat": clock_format,
+            "language": language,
             "profilePictureId": profile_pic_id as file,
             "password": password_hash as nonempty,
             "passwordSalt": password_salt,
@@ -483,15 +485,15 @@ impl IdentityStore for PgIdentityStore {
             return Ok(None);
         };
         let normalized = new_email.trim().to_ascii_lowercase();
-        let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "email", "newUnverifiedTemporaryEmail", "language"
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "email", "newUnverifiedTemporaryEmail"
                FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        let Some((previous_email, Some(pending), language)) = row else {
+        let Some((previous_email, Some(pending))) = row else {
             return Ok(None);
         };
         if !pending.trim().eq_ignore_ascii_case(&normalized) {
@@ -530,7 +532,6 @@ impl IdentityStore for PgIdentityStore {
         let user = self.find_user_by_id(user_id).await?;
         Ok(user.map(|user| ConfirmedEmailChange {
             previous_email,
-            language,
             user,
         }))
     }

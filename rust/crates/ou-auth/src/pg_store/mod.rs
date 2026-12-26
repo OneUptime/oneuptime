@@ -101,8 +101,8 @@ const READER_SIGNED_OUT: &str = "User logged out";
 /// Who a row OneUptime writes on its own is created by (`RecordActorType.System`).
 const SYSTEM_ACTOR: &str = "System";
 
-const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "clockFormat", "profilePictureId",
-    "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
+const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "clockFormat", "language",
+    "profilePictureId", "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
     "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken", "resetPasswordExpires",
     "magicLinkToken", "magicLinkExpires""#;
 
