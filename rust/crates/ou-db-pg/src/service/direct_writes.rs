@@ -12,10 +12,12 @@
 //! the function of the same name, which goes through the server's own service
 //! ([`install_server_service`]), as does whatever is written through a service made without
 //! emitters of its own. An update of one row by its id needs no SQL of its own:
-//! [`PgService::write_columns`].
+//! [`PgService::write_columns`]. Bookkeeping that nobody is to hear of has only what is worked out
+//! from it follow: [`PgService::follow_bookkeeping`].
 
 use super::*;
 use crate::heap_future::boxed;
+use crate::hooks::HookContext;
 use crate::metadata::find_table;
 use parking_lot::RwLock;
 use std::collections::BTreeSet;
@@ -237,6 +239,31 @@ impl PgService {
                 row.insert(column.to_owned(), Value::String(project_id.to_string()));
             }
             boxed(|| self.emit_delete_events(table, (&record_id, None), &row, &root)).await;
+        }
+    }
+
+    /// Has what is worked out from `columns` of the rows `ids` of `table_name`, in `project_id`,
+    /// worked out again, once OneUptime wrote them there with SQL of its own as bookkeeping: such
+    /// as when somebody was first paged about a record. Nobody edited the rows, so neither the
+    /// audit log, nor the workflows, nor the open pages hear of it.
+    pub async fn follow_bookkeeping(
+        &self,
+        table_name: &str,
+        project_id: Uuid,
+        ids: &[Uuid],
+        columns: &[&str],
+    ) {
+        let Some(table) = announced_table(table_name) else {
+            return;
+        };
+        if let Some(hooks) = self.hooks.get(table.table_name) {
+            let ctx = HookContext {
+                service: self,
+                table,
+            };
+            hooks
+                .on_bookkeeping_written(ctx, project_id, ids, columns)
+                .await;
         }
     }
 
@@ -518,6 +545,61 @@ mod tests {
             .map(|(_, kind, _)| kind)
             .collect();
         assert_eq!(kinds, ["create", "update", "delete"]);
+        Ok(())
+    }
+
+    /// Bookkeeping has every layer of its table's hooks work out what follows from it, and nobody
+    /// hears of it: no workflow, no open page.
+    #[tokio::test]
+    async fn bookkeeping_is_followed_by_its_tables_hooks_and_told_to_nobody() -> TestResult {
+        /// The table, the project, the rows and the columns.
+        type Written = (&'static str, Uuid, Vec<Uuid>, Vec<String>);
+        #[derive(Default)]
+        struct Follows(Mutex<Vec<Written>>);
+        #[async_trait]
+        impl ModelHooks for Follows {
+            async fn on_bookkeeping_written(
+                &self,
+                ctx: HookContext<'_>,
+                project_id: Uuid,
+                ids: &[Uuid],
+                columns: &[&str],
+            ) {
+                let columns = columns.iter().map(ToString::to_string).collect();
+                (self.0.lock()).push((ctx.table.table_name, project_id, ids.to_vec(), columns));
+            }
+        }
+        let layers: [Arc<Follows>; 3] = std::array::from_fn(|_| Arc::default());
+        let [base, own, additional] = layers.clone();
+        let mut hooks = PgHookRegistry::new();
+        hooks.register_base("Alert", base)?;
+        hooks.register("Alert", own)?;
+        hooks.register_additional("Alert", additional)?;
+        let told = told();
+        let config = PgServiceConfig {
+            hooks,
+            workflow_emitter: Some(told.workflows.clone()),
+            realtime_emitter: Some(told.pages.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(told.rows.clone(), config);
+        let (alert, project) = (told.seed("Alert", json!({}))?, Uuid::parse_str(PROJECT)?);
+        for table in ["Alert", "Incident", "NoSuchTable"] {
+            service
+                .follow_bookkeeping(table, project, &[alert], &["firstPagedAt"])
+                .await;
+        }
+        let followed = (
+            "Alert",
+            project,
+            vec![alert],
+            vec!["firstPagedAt".to_owned()],
+        );
+        for layer in layers {
+            assert_eq!(*layer.0.lock(), vec![followed.clone()]);
+        }
+        assert_eq!(told.workflow_events(), []);
+        assert_eq!(told.page_events(), []);
         Ok(())
     }
 

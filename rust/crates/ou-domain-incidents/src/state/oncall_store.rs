@@ -679,7 +679,8 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     }
 
     /// Records `firstPagedAt` on the triggered Incident/Alert/IncidentEpisode/AlertEpisode if
-    /// it is still NULL (`FirstPagedAt.ts`, `#14414` Finding 4).
+    /// it is still NULL (`FirstPagedAt.ts`, `#14414` Finding 4). Nobody edited the record: its
+    /// `updatedAt` stays, and only its measurements follow, behind the page.
     async fn record_first_paged_at(
         &self,
         _record_kind: crate::escalation::TriggeredRecordKind,
