@@ -31,6 +31,23 @@ fn reserve(
     }
 }
 
+/// How many of its background repairs of the severities ClickHouse has not finished.
+async fn unfinished_repairs(client: &ClickHouseClient) -> Result<String, ClickHouseError> {
+    let count = "SELECT count() FROM system.mutations WHERE database = currentDatabase() \
+                 AND table = 'LogItemV3Local' AND command LIKE '%UPDATE severityText%' AND NOT is_done";
+    Ok(client.execute(count).await?.trim().to_string())
+}
+
+async fn until_severities_are_right(client: &ClickHouseClient) -> TestResult {
+    for _ in 0..600 {
+        if unfinished_repairs(client).await? == "0" {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err("ClickHouse did not repair the severities within a minute".into())
+}
+
 #[tokio::test]
 async fn a_new_database_gets_every_table_and_view_once() -> TestResult {
     let (db, client) = ou_testkit::or_skip!(reserve()?);
@@ -224,6 +241,7 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
             "ALTER TABLE __OU_DATABASE__.ChangeEventV1Local ON CLUSTER '__OU_CLUSTER__' \
              ADD COLUMN IF NOT EXISTS `migrationTestNote` Nullable(String)",
         ],
+        background_update: None,
     }];
     let pending = plan_clickhouse_migrations(&client, &target, &custom).await?;
     assert_eq!(pending, ["20261216_test_add_note_col"]);
@@ -265,13 +283,29 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     client
         .insert_json_each_row_bytes("LogItemV3", bad_rows.as_bytes())
         .await?;
-    let repair_rerun = [ClickHouseSchemaMigration {
+    // ClickHouse, held up here, repairs them in its background: nothing waits for it.
+    until_severities_are_right(&client).await?;
+    client.execute("SYSTEM STOP MERGES LogItemV3Local").await?;
+    let repair = ClickHouseSchemaMigration {
         name: "20261216_test_rerun_severity_repair",
         description: "Verify severity repair statement on legacy rows",
-        required_tables: &["LogItemV3Local"],
-        statements: ou_db_ch::BUILTIN_CLICKHOUSE_MIGRATIONS[0].statements,
-    }];
-    apply_clickhouse_migrations(&client, &target, &repair_rerun).await?;
+        ..ou_db_ch::BUILTIN_CLICKHOUSE_MIGRATIONS[0]
+    };
+    let applied = apply_clickhouse_migrations(&client, &target, &[repair]).await?;
+    assert_eq!(applied, [repair.name]);
+    assert_eq!(unfinished_repairs(&client).await?, "1");
+    // While it does, a run that finds none recorded does not send it again, nor record it.
+    let unrecorded = ClickHouseSchemaMigration {
+        name: "20261216_test_severity_repair_not_recorded",
+        ..repair
+    };
+    let applied = apply_clickhouse_migrations(&client, &target, &[unrecorded]).await?;
+    assert!(applied.is_empty());
+    assert_eq!(unfinished_repairs(&client).await?, "1");
+    let pending = plan_clickhouse_migrations(&client, &target, &[unrecorded]).await?;
+    assert_eq!(pending, [unrecorded.name]);
+    client.execute("SYSTEM START MERGES LogItemV3Local").await?;
+    until_severities_are_right(&client).await?;
     #[derive(Deserialize)]
     struct SevRow {
         #[serde(rename = "severityText")]
