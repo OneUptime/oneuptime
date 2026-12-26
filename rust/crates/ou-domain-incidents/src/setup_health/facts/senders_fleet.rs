@@ -1,121 +1,9 @@
 use super::*;
+use ou_notifications::project_sending::FailingSender;
 
 // ============================================================================
 // Project senders
 // ============================================================================
-
-/// One part's sending health (`ProjectSendingHealthUtil.readEntry`).
-#[derive(Debug, Clone, Default)]
-pub(super) struct SendingEntry {
-    pub(super) last_failed_at: Option<DateTime<Utc>>,
-    pub(super) failing_since: Option<DateTime<Utc>>,
-    pub(super) last_failure: Option<String>,
-    pub(super) error_code: Option<String>,
-}
-
-pub(super) fn read_sending_entry(value: &Value) -> SendingEntry {
-    let Some(entry) = value.as_object() else {
-        return SendingEntry::default();
-    };
-    SendingEntry {
-        last_failed_at: read_date(entry.get("lastFailedAt")),
-        failing_since: read_date(entry.get("failingSince")),
-        last_failure: entry
-            .get("lastFailure")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|failure| !failure.is_empty())
-            .map(|failure| js_slice(failure, 500)),
-        error_code: match entry.get("errorCode") {
-            Some(Value::String(code)) => Some(code.trim().to_string()),
-            Some(Value::Number(code)) => Some(code.to_string()),
-            _ => None,
-        }
-        .filter(|code| !code.is_empty() && code.encode_utf16().count() <= 32),
-    }
-}
-
-/// A sender's status over its parts (`ProjectSenderStatus`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct SenderStatus {
-    /// Since when it has failed: its earliest failing part's.
-    pub(super) failing_since: Option<DateTime<Utc>>,
-    /// Its newest failure's words.
-    pub(super) last_failure: Option<String>,
-    /// Its newest failure's error code.
-    pub(super) error_code: Option<String>,
-    /// The parts failing.
-    pub(super) failing_parts: Vec<&'static str>,
-}
-
-/// A sender's status over `parts` (`ProjectSendingHealthUtil.getStatus`): since when it has
-/// failed, its newest failure, and the parts failing.
-pub(super) fn sender_status(health: Option<&Value>, parts: &[&'static str]) -> SenderStatus {
-    let mut failing_since: Option<DateTime<Utc>> = None;
-    let mut newest: Option<SendingEntry> = None;
-    let mut failing_parts = Vec::new();
-    for part in parts {
-        let entry = health
-            .and_then(Value::as_object)
-            .and_then(|health| health.get(*part))
-            .filter(|value| value.is_object())
-            .map(read_sending_entry)
-            .unwrap_or_default();
-        let Some(since) = entry.failing_since else {
-            continue;
-        };
-        failing_parts.push(*part);
-        if failing_since.is_none_or(|known| since < known) {
-            failing_since = Some(since);
-        }
-        let is_newer = match &newest {
-            None => true,
-            Some(known) => match (known.last_failed_at, entry.last_failed_at) {
-                (_, None) => known.last_failed_at.is_none(),
-                (None, Some(_)) => true,
-                (Some(a), Some(b)) => b >= a,
-            },
-        };
-        if is_newer {
-            newest = Some(entry);
-        }
-    }
-    let (last_failure, error_code) = newest
-        .map(|entry| (entry.last_failure, entry.error_code))
-        .unwrap_or_default();
-    SenderStatus {
-        failing_since,
-        last_failure,
-        error_code,
-        failing_parts,
-    }
-}
-
-/// Which of a Twilio config's messages fail (`getTwilioFailing`).
-pub(super) fn twilio_failing(
-    failing_parts: &[&str],
-    used_for: Option<&str>,
-) -> Option<TwilioFailing> {
-    if failing_parts.is_empty() {
-        return None;
-    }
-    let sms = failing_parts.contains(&"sms");
-    let call = failing_parts.contains(&"call");
-    if failing_parts.contains(&"account") {
-        return Some(match used_for {
-            Some("SMS only") => TwilioFailing::Sms,
-            Some("Calls only") => TwilioFailing::Calls,
-            _ => TwilioFailing::SmsAndCalls,
-        });
-    }
-    Some(if sms && call {
-        TwilioFailing::SmsAndCalls
-    } else if sms {
-        TwilioFailing::Sms
-    } else {
-        TwilioFailing::Calls
-    })
-}
 
 pub(super) async fn read_project_senders(
     pool: &PgPool,
@@ -134,20 +22,10 @@ pub(super) async fn read_project_senders(
     .map_err(failed("the project's own Twilio configs"))?;
     for row in &twilio {
         let health = json(row, "sendingHealth");
-        let status = sender_status(health.as_ref(), &["account", "sms", "call"]);
-        let failing = twilio_failing(&status.failing_parts, text(row, "usedFor").as_deref());
-        let (Some(failing), Some(since)) = (failing, status.failing_since) else {
-            continue;
-        };
-        senders.push(ProjectSenderFact {
-            id: id(row, "id"),
-            name: text(row, "name").unwrap_or_default(),
-            kind: RecordKind::ProjectCallSMSConfig,
-            failing: failing.as_str().to_string(),
-            failing_since: super::super::model::iso(since),
-            last_failure: status.last_failure,
-            error_code: status.error_code,
-        });
+        let used_for = text(row, "usedFor");
+        if let Some(failing) = FailingSender::of_account(health.as_ref(), used_for.as_deref()) {
+            senders.push(sender_fact(row, RecordKind::ProjectCallSMSConfig, failing));
+        }
     }
     let smtp = sqlx::query(
         r#"SELECT "_id"::text AS "id", "name", "sendingHealth"
@@ -160,22 +38,23 @@ pub(super) async fn read_project_senders(
     .await
     .map_err(failed("the project's own mail servers"))?;
     for row in &smtp {
-        let health = json(row, "sendingHealth");
-        let status = sender_status(health.as_ref(), &["email"]);
-        let Some(since) = status.failing_since else {
-            continue;
-        };
-        senders.push(ProjectSenderFact {
-            id: id(row, "id"),
-            name: text(row, "name").unwrap_or_default(),
-            kind: RecordKind::ProjectSmtpConfig,
-            failing: String::new(),
-            failing_since: super::super::model::iso(since),
-            last_failure: status.last_failure,
-            error_code: status.error_code,
-        });
+        if let Some(failing) = FailingSender::of_mail_server(json(row, "sendingHealth").as_ref()) {
+            senders.push(sender_fact(row, RecordKind::ProjectSmtpConfig, failing));
+        }
     }
     Ok(senders)
+}
+
+fn sender_fact(row: &PgRow, kind: RecordKind, failing: FailingSender) -> ProjectSenderFact {
+    ProjectSenderFact {
+        id: id(row, "id"),
+        name: text(row, "name").unwrap_or_default(),
+        kind,
+        failing: failing.stopped.as_str().to_string(),
+        failing_since: super::super::model::iso(failing.since),
+        last_failure: failing.said,
+        error_code: failing.code,
+    }
 }
 
 // ============================================================================

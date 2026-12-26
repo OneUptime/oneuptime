@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer as _;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::body::Bytes;
@@ -33,13 +32,6 @@ use ou_notifications::custom_channel::{
     CustomChannelPerson, CustomChannelRecord, CustomChannelReference, CustomChannelTestInput,
     MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
 };
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushClient, PushDeliveryLevel, PushEndpointOutcome};
 use ou_notifications::model_hooks::{
     only_links_made_by_sign_in, register_model_hooks, release_twilio_numbers_for_call_sms_config,
@@ -57,9 +49,8 @@ use ou_notifications::push_support::{
     PushTransportKind, SinglePushDispatchResult,
 };
 use ou_notifications::sending_health::{
-    merge_project_sending_health, record_project_sending_outcome, record_server_sending_outcome,
-    ProjectSenderType, ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
-    ServerSendingFailureScope, ServerSendingOutcome,
+    record_server_sending_outcome, ServerSendingChannel, ServerSendingFailureScope,
+    ServerSendingOutcome,
 };
 use ou_notifications::video_calls::{
     create_meeting_for_connection, failed_feed_markdown, has_fresh_access_token,
@@ -1866,44 +1857,11 @@ async fn push_support_vapid_transports_and_dead_device_pg() -> TestResult {
     Ok(())
 }
 
-#[derive(Debug)]
-struct CapturingTransport(Arc<Mutex<Vec<String>>>);
-
-#[async_trait]
-impl MailTransport for CapturingTransport {
-    fn provider_name(&self) -> &'static str {
-        "capture"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0.lock().push(message.to.clone());
-        Ok(Some("msg-id-1".into()))
-    }
-}
-
-#[derive(Debug)]
-struct CapturingTransports(Arc<Mutex<Vec<String>>>);
-
-#[async_trait]
-impl MailTransports for CapturingTransports {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(CapturingTransport(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(CapturingTransport(Arc::clone(&self.0)))
-    }
-}
-
 #[tokio::test]
 async fn sending_health_and_all_model_hooks_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
 
-    // 1. sending_health: GlobalConfig serverSendingHealth + ProjectSMTPConfig owner alert notice + re-arm!
+    // 1. sending_health: GlobalConfig serverSendingHealth. A project's own: `project_senders_pg`.
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1) ON CONFLICT ("_id") DO NOTHING"#,
     )
@@ -1932,7 +1890,6 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
     let proj_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
     let team_id = Uuid::new_v4();
-    let smtp_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'HealthP', $2)"#,
     )
@@ -1970,54 +1927,6 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
     .bind(team_id)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "ProjectSMTPConfig" ("_id", "version", "projectId", "name", "slug", "fromEmail", "fromName", "hostname", "port", "secure")
-           VALUES ($1, 1, $2, 'Main SMTP', $3, 'no-reply@hp.test', 'HP', 'smtp.hp.test', 587, FALSE)"#,
-    )
-    .bind(smtp_id)
-    .bind(proj_id)
-    .bind(format!("smtp-{}", smtp_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    let base_svc = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let sent_to = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(base_svc)),
-        Arc::new(CapturingTransports(Arc::clone(&sent_to))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://ou.test/admin".into(),
-    ));
-    let fail_proj = ProjectSendingOutcome {
-        project_id: proj_id,
-        sender_type: ProjectSenderType::SmtpConfig,
-        sender_id: smtp_id,
-        part: ProjectSendingPart::Email,
-        succeeded: false,
-        failure_reason: Some("535 Auth failed".into()),
-        error_code: Some("535".into()),
-        at: Utc::now(),
-    };
-    record_project_sending_outcome(&pool, &fail_proj, Some(&mail)).await?;
-    // Second failure does not re-send owner notice.
-    record_project_sending_outcome(&pool, &fail_proj, Some(&mail)).await?;
-    // Recovery rearms failingNoticeSentToOwners = FALSE!
-    let mut ok_proj = fail_proj.clone();
-    ok_proj.succeeded = true;
-    ok_proj.failure_reason = None;
-    record_project_sending_outcome(&pool, &ok_proj, Some(&mail)).await?;
-    let notice_flag: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("failingNoticeSentToOwners", FALSE) FROM "ProjectSMTPConfig" WHERE "_id" = $1"#,
-    )
-    .bind(smtp_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(!notice_flag);
-    let _ = merge_project_sending_health(None, &ok_proj);
 
     // 2. model_hooks: register all crate hooks + mock Zoom/Google revocation server!
     let revoke_st = Arc::new(Mutex::new(VideoMockState {

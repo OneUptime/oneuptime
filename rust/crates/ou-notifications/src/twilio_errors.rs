@@ -84,6 +84,18 @@ pub(crate) fn is_refused_by_carriers_there(code: Option<&str>) -> bool {
     code.is_some_and(|code| CARRIERS_THERE_CODES.contains(&code))
 }
 
+/// What to do about a code that Twilio refuses an account or a sending number with
+/// (`TWILIO_ERROR_CODE_ACTIONS`).
+pub(crate) fn twilio_error_code_action(code: &str) -> Option<&'static str> {
+    match code {
+        "20003" => {
+            Some("Check the Account SID and Auth Token of the Twilio account it went out on.")
+        }
+        "21606" => Some("Send from a number of the Twilio account that can send SMS."),
+        _ => None,
+    }
+}
+
 /// A provider's words without the phone numbers in them (`TwilioSendFailure.withoutPhoneNumbers`).
 pub fn without_phone_numbers(text: &str) -> String {
     let Some(pattern) = PHONE_NUMBER_IN_TEXT.as_ref() else {
@@ -123,8 +135,13 @@ pub fn describe_twilio_code(code: Option<&Value>, message: &str) -> String {
 /// Twilio's words, with its `code` behind them (`TwilioSendFailure.describeInTwilioWords`):
 /// "Authenticate (Twilio error 20003)".
 pub(crate) fn in_twilios_words(code: &str, message: &str) -> String {
-    let words = message.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    let words = without_phone_numbers(words.trim_start());
+    with_twilio_code(code, &without_phone_numbers(message))
+}
+
+/// `words` of Twilio's with its `code` behind them.
+pub(crate) fn with_twilio_code(code: &str, words: &str) -> String {
+    let words = words.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let words = words.trim_start();
     if words.is_empty() {
         format!("Twilio error {code}")
     } else {

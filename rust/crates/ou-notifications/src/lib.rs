@@ -61,6 +61,8 @@ mod phone_number_providers;
 pub mod playbook_approval;
 mod policy_phone_numbers;
 pub mod project_messaging;
+mod project_sender_notice;
+pub mod project_sending;
 #[cfg(any(test, feature = "testkit"))]
 pub mod provider_webhooks;
 pub mod public_note_approval;

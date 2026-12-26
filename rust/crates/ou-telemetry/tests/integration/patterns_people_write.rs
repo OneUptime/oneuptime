@@ -187,7 +187,7 @@ const LISTED: &[(&str, usize, &str)] = &[
     ),
     (
         "rust/crates/ou-notifications/src/whose_failure.rs",
-        1,
+        2,
         "the file's own patterns",
     ),
     (
