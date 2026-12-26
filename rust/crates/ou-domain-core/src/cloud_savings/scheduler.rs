@@ -211,6 +211,13 @@ pub fn environment_skip(readings: &environment::Readings) -> Option<SkipReason> 
     })
 }
 
+/// The first moment of the month `at` is in, in UTC.
+pub(super) fn start_of_utc_month(at: DateTime<Utc>) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(at.year(), at.month(), 1, 0, 0, 0)
+        .single()
+        .unwrap_or(at)
+}
+
 /// The hours an off-hours stop counts this month: the part of it since the 1st, ended or
 /// standing (`getCloudSavingsScheduledHoursThisMonth`).
 pub fn scheduled_hours_this_month(
@@ -218,11 +225,7 @@ pub fn scheduled_hours_this_month(
     ended_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> f64 {
-    let month_start = Utc
-        .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
-        .single()
-        .unwrap_or(now);
-    let from = applied_at.max(month_start);
+    let from = applied_at.max(start_of_utc_month(now));
     let to = ended_at.map_or(now, |ended| ended.min(now));
     let hours = (to - from).num_milliseconds() as f64 / 3_600_000.0;
     ((hours * 100.0).round() / 100.0).max(0.0)
@@ -574,9 +577,10 @@ impl Engine {
             r#"SELECT "appliedAt", "endedAt" FROM "CloudSavingsAction"
                WHERE "cloudOffHoursScheduleId" = $1 AND "deletedAt" IS NULL
                  AND "status" IN ('Applied', 'Undoing', 'Ended')
-               LIMIT 5000"#,
+                 AND ("endedAt" IS NULL OR "endedAt" > $2)"#,
         )
         .bind(schedule_id)
+        .bind(start_of_utc_month(now))
         .fetch_all(&self.pool)
         .await?;
         let mut hours = 0.0;

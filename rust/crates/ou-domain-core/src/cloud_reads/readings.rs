@@ -482,20 +482,27 @@ async fn try_write(
 ) -> Result<WriteResult, sqlx::Error> {
     let mut result = WriteResult::default();
     if !collected.is_empty() {
-        let rows = sqlx::query(
-            r#"SELECT "_id", COALESCE("resourceIdentifier", '') AS "resourceIdentifier",
-                      COALESCE("cloudProvider", '') AS "cloudProvider",
-                      COALESCE("cloudResourceType", '') AS "cloudResourceType",
-                      "cloudReadings", "cloudReadingsAt", "healthSeverity"
-               FROM "CloudResource"
-               WHERE "projectId" = $1 AND "cloudConnectionId" = $2
-                 AND "cloudResourceKind" = 'resource' AND "deletedAt" IS NULL
-               LIMIT 10000"#,
-        )
-        .bind(project_id)
-        .bind(connection_id)
-        .fetch_all(pool)
-        .await?;
+        // By their names: the connection may have thousands that are long gone.
+        let identifiers: Vec<&str> = collected.keys().map(String::as_str).collect();
+        let mut rows = Vec::with_capacity(identifiers.len());
+        for batch in identifiers.chunks(CLOUD_READINGS_WRITE_BATCH_SIZE) {
+            let found = sqlx::query(
+                r#"SELECT "_id", COALESCE("resourceIdentifier", '') AS "resourceIdentifier",
+                          COALESCE("cloudProvider", '') AS "cloudProvider",
+                          COALESCE("cloudResourceType", '') AS "cloudResourceType",
+                          "cloudReadings", "cloudReadingsAt", "healthSeverity"
+                   FROM "CloudResource"
+                   WHERE "projectId" = $1 AND "cloudConnectionId" = $2
+                     AND LOWER("resourceIdentifier") = ANY($3::text[])
+                     AND "cloudResourceKind" = 'resource' AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(connection_id)
+            .bind(batch)
+            .fetch_all(pool)
+            .await?;
+            rows.extend(found);
+        }
         let mut judged: Vec<Judged> = Vec::new();
         for row in &rows {
             let identifier: String = row.try_get("resourceIdentifier")?;
