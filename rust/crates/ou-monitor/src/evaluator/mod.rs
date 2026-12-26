@@ -553,7 +553,8 @@ fn ensure_lock_held(guard: &EvaluationLockGuard) -> Result<(), EvaluationError> 
 /// Every metric written by a device management (MDM/Esper/Intune/Workspace ONE/SOTI)
 /// connection about its devices or about its own read age (`ManagedDeviceCheckInSilence.ts`).
 /// A Metrics monitor querying ONLY these metrics treats an empty window as a connection
-/// outage (silence is not recovery), keeping open alerts/incidents open until readings return.
+/// outage (silence is not recovery), keeping open alerts/incidents open until readings return,
+/// unless the connection was read in it ([`EVERY_MANAGED_DEVICE_WAS_READ`]).
 pub const MANAGED_DEVICE_CHECK_IN_METRIC_NAMES: [&str; 6] = [
     "oneuptime.managed_device.check_in.age",
     "oneuptime.managed_device.security_patch.age",
@@ -562,6 +563,10 @@ pub const MANAGED_DEVICE_CHECK_IN_METRIC_NAMES: [&str; 6] = [
     "oneuptime.managed_device.storage.used",
     "oneuptime.managed_device.connection.read.age",
 ];
+
+/// On a check that read not one managed device: whether the connections it reads devices of were
+/// read, each device in service included.
+pub(crate) const EVERY_MANAGED_DEVICE_WAS_READ: &str = "everyManagedDeviceWasRead";
 
 /// Returns `true` when every configured metric query on `check` reads a managed-device
 /// connection metric (`ManagedDeviceCheckInSilence.readsCheckIns`).
@@ -618,7 +623,9 @@ pub fn is_managed_device_quiet_window(check: &Value) -> bool {
 /// (`MonitorResourceUtil.isSilentInfrastructureWindow`, `#14425` Finding 5,
 /// `ManagedDeviceCheckInSilence`, `#16622`): agent/collector/MDM-connection
 /// silence is NOT recovery, so open incidents/alerts must stay open and the
-/// monitor must keep its current status until data returns.
+/// monitor must keep its current status until data returns. Managed devices are
+/// not silent when their connection was read without them: they have left it, or
+/// telemetry reports them.
 pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) -> bool {
     if matches!(
         monitor_type_str,
@@ -628,7 +635,7 @@ pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) ->
         return true;
     }
     if monitor_type_str == monitor_type::METRICS && is_managed_device_quiet_window(check) {
-        return true;
+        return check.get(EVERY_MANAGED_DEVICE_WAS_READ) != Some(&Value::Bool(true));
     }
     if !is_infrastructure_monitor_type(monitor_type_str) {
         return false;
