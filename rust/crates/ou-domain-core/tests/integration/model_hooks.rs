@@ -1262,6 +1262,115 @@ async fn monitor_status_timeline_delete_hook_rechains_neighbours_and_protects_hi
     Ok(())
 }
 
+/// A status event is taken out of a history as long as a monitor gets it whose checks go back and
+/// forth: without the newest the monitor has the status before it again, without any other the
+/// event before runs on up to the next, and no time is left without a status. Of two events that
+/// start at the same moment either may go, not both.
+#[tokio::test]
+async fn a_status_event_leaves_no_hole_in_a_history_of_thousands() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let [up, down, flapping, twice] = [(); 4].map(|()| Uuid::new_v4());
+    for (status, name, priority) in [(up, "Operational", 1), (down, "Offline", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color",
+                 "isOperationalState", "priority", "version")
+               VALUES ($1, $2::uuid, $3, $3, '#000000', $4 = 1, $4, 1)"#,
+        )
+        .bind(status)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(priority)
+        .execute(&pool)
+        .await?;
+    }
+    for monitor in [flapping, twice] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+                 "currentMonitorStatusId", "version")
+               VALUES ($1, $2::uuid, 'A monitor', $1::text, 'API', $3, 1)"#,
+        )
+        .bind(monitor)
+        .bind(PROJECT)
+        .bind(down)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatusTimeline" ("projectId", "monitorId", "monitorStatusId",
+             "startsAt", "endsAt", "version")
+           SELECT $1::uuid, $2, CASE i % 2 WHEN 0 THEN $3 ELSE $4 END,
+             date_trunc('minute', now()) - i * interval '1 minute',
+             CASE WHEN i > 0 THEN date_trunc('minute', now()) - (i - 1) * interval '1 minute' END, 1
+           FROM generate_series(0, 10100) i"#,
+    )
+    .bind(PROJECT)
+    .bind(flapping)
+    .bind(down)
+    .bind(up)
+    .execute(&pool)
+    .await?;
+    let timeline =
+        ou_db_pg::metadata::find_table("MonitorStatusTimeline").ok_or("no such table")?;
+
+    for newer in [0_i64, 40, 5_000] {
+        let event: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "MonitorStatusTimeline"
+               WHERE "monitorId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "startsAt" DESC OFFSET $2 LIMIT 1"#,
+        )
+        .bind(flapping)
+        .bind(newer)
+        .fetch_one(&pool)
+        .await?;
+        let deleted = svc
+            .delete_by(timeline, ou_db_pg::DeleteBy::by_id(event, owner(ADA)))
+            .await?;
+        assert_eq!(deleted, 1);
+
+        let holes: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM (
+                 SELECT "endsAt", LEAD("startsAt") OVER (ORDER BY "startsAt") AS "next"
+                 FROM "MonitorStatusTimeline" WHERE "monitorId" = $1 AND "deletedAt" IS NULL) e
+               WHERE e."endsAt" IS DISTINCT FROM e."next""#,
+        )
+        .bind(flapping)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(holes, 0, "without the event that has {newer} newer ones");
+        let status: Uuid = sqlx::query_scalar(
+            r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(flapping)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status, up);
+    }
+
+    let events: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatusTimeline" ("projectId", "monitorId", "monitorStatusId",
+             "startsAt", "version")
+           SELECT $1::uuid, $2, s, now(), 1 FROM UNNEST($3::uuid[]) s RETURNING "_id""#,
+    )
+    .bind(PROJECT)
+    .bind(twice)
+    .bind(vec![up, down])
+    .fetch_all(&pool)
+    .await?;
+    let first = events.iter().min().ok_or("two events")?;
+    let last = events.iter().max().ok_or("two events")?;
+    let delete =
+        |event: Uuid| svc.delete_by(timeline, ou_db_pg::DeleteBy::by_id(event, owner(ADA)));
+    assert_eq!(delete(*first).await, Ok(1));
+    assert_eq!(
+        delete(*last).await,
+        Err(DbError::BadData(
+            MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string()
+        ))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_limits() -> TestResult
 {
