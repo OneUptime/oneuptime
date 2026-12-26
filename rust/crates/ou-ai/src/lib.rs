@@ -79,6 +79,7 @@ mod command_reach;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod dashboard_record_pages;
 pub mod data_security_actions;
 pub mod docs_tool_reads;
 pub(crate) mod evidence_for_viewer;

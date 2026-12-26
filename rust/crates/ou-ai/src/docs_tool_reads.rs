@@ -9,8 +9,9 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
+use unicode_normalization::UnicodeNormalization;
 
 /// Default documentation language code (`DEFAULT_DOCS_LANGUAGE`).
 pub const DEFAULT_DOCS_LANGUAGE: &str = "en";
@@ -203,16 +204,19 @@ pub enum DashboardPageKind {
 }
 
 /// One Dashboard page entry from `DashboardPages.json` (`AIDashboardPage`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardPage {
     /// English title shown in the Dashboard.
     pub title: String,
-    /// Optional translation meaning key.
+    /// The key its button is drawn by, where that is not the title.
     #[serde(default)]
     pub title_key: Option<String>,
-    /// Menu breadcrumb path (`["Project Settings", "Advanced"]`).
+    /// What fills `title_key`, where it is a template: another product's name.
     #[serde(default)]
+    pub title_values: Option<BTreeMap<String, String>>,
+    /// Menu breadcrumb path (`["Project Settings", "Advanced"]`).
+    #[serde(rename = "where", default)]
     pub where_path: Vec<String>,
     /// Extra search keywords.
     #[serde(default)]
@@ -226,40 +230,11 @@ pub struct DashboardPage {
     pub billing: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawDashboardPage {
-    title: String,
-    #[serde(default)]
-    title_key: Option<String>,
-    #[serde(rename = "where", default)]
-    where_path: Vec<String>,
-    #[serde(default)]
-    keywords: Vec<String>,
-    path: String,
-    kind: DashboardPageKind,
-    #[serde(default)]
-    billing: bool,
-}
-
-static DASHBOARD_PAGES: OnceLock<Vec<DashboardPage>> = OnceLock::new();
-
 /// Loads and caches the full embedded Dashboard page catalog (`DashboardPages.json`).
 pub fn dashboard_pages() -> &'static [DashboardPage] {
+    static DASHBOARD_PAGES: OnceLock<Vec<DashboardPage>> = OnceLock::new();
     DASHBOARD_PAGES.get_or_init(|| {
-        let raw: Vec<RawDashboardPage> =
-            serde_json::from_str(include_str!("../data/dashboard_pages.json")).unwrap_or_default();
-        raw.into_iter()
-            .map(|entry| DashboardPage {
-                title: entry.title,
-                title_key: entry.title_key,
-                where_path: entry.where_path,
-                keywords: entry.keywords,
-                path: entry.path,
-                kind: entry.kind,
-                billing: entry.billing,
-            })
-            .collect()
+        serde_json::from_str(include_str!("../data/dashboard_pages.json")).unwrap_or_default()
     })
 }
 
@@ -270,7 +245,7 @@ const ENGLISH_WORD_ENDINGS: &[&str] = &["ing", "ed", "es", "s"];
 pub fn tokenize_page_name(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    for ch in text.to_lowercase().chars() {
+    for ch in text.nfkc().collect::<String>().to_lowercase().chars() {
         if ch.is_alphanumeric() {
             current.push(ch);
         } else if !current.is_empty() {
@@ -298,130 +273,87 @@ fn push_stemmed_token(tokens: &mut Vec<String>, mut word: String) {
     tokens.push(word);
 }
 
-/// Finds the best matching Dashboard pages from the full catalog (`DashboardPageFinder.find`).
+/// How well a page fits the words of a query, or none when it has none of them. Its title counts
+/// most, then what else it is called, then where it is; a page named exactly so, or by its name
+/// and where it is, comes before every page that only mentions its words.
+pub(crate) fn page_score(
+    query: &[String],
+    title: &[String],
+    keywords: &[String],
+    place: &[String],
+) -> Option<f64> {
+    let mut score = 0.0_f64;
+    let mut matched = 0_usize;
+    for term in query {
+        let term_score = (if title.contains(term) { 4.0 } else { 0.0 })
+            + (if keywords.contains(term) { 2.0 } else { 0.0 })
+            + (if place.contains(term) { 1.5 } else { 0.0 });
+        if term_score > 0.0 {
+            matched += 1;
+            score += term_score;
+        }
+    }
+    if matched == 0 {
+        return None;
+    }
+    let mut rest_of_query = query.iter().filter(|term| !title.contains(term)).peekable();
+    let is_named_with_place = !title.is_empty()
+        && title.iter().all(|term| query.contains(term))
+        && rest_of_query.peek().is_some()
+        && rest_of_query.all(|term| place.contains(term));
+    if title == query {
+        score += 26.0;
+    } else if is_named_with_place {
+        score += 24.0;
+    }
+    // Words of the query the page has none of count against it.
+    Some(score * (matched as f64) / (query.len() as f64))
+}
+
+/// The pages of the project that fit `query` best, best first (`DashboardPageFinder.find`). With
+/// `place`, only the pages that are there: two pages may share a name in one area, and where it
+/// is says which one is meant.
 pub fn find_dashboard_pages(
     query: &str,
     place: Option<&str>,
     limit: usize,
     is_billing_enabled: bool,
-) -> Vec<DashboardPage> {
-    find_dashboard_pages_in(dashboard_pages(), query, place, limit, is_billing_enabled)
-}
-
-/// Finds the best matching Dashboard pages within an explicit slice (used by tests too).
-pub fn find_dashboard_pages_in(
-    pages: &[DashboardPage],
-    query: &str,
-    place: Option<&str>,
-    limit: usize,
-    is_billing_enabled: bool,
-) -> Vec<DashboardPage> {
-    let query_terms = tokenize_page_name(query);
-    if query_terms.is_empty() {
+) -> Vec<&'static DashboardPage> {
+    let query = tokenize_page_name(query);
+    if query.is_empty() {
         return Vec::new();
     }
-    let place_terms = place.map(tokenize_page_name);
-
-    let mut scored: Vec<(f64, &DashboardPage)> = Vec::new();
-    for (position, page) in pages.iter().enumerate() {
-        if page.billing && !is_billing_enabled {
-            continue;
-        }
-        let where_joined = page.where_path.join(" ");
-        if let Some(ref wanted_place) = place_terms {
-            if tokenize_page_name(&where_joined) != *wanted_place {
-                continue;
+    let place = place.map(tokenize_page_name);
+    let mut scored: Vec<(f64, &DashboardPage)> = dashboard_pages()
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| is_billing_enabled || !page.billing)
+        .filter_map(|(position, page)| {
+            let page_place = tokenize_page_name(&page.where_path.join(" "));
+            if place.as_ref().is_some_and(|place| page_place != *place) {
+                return None;
             }
-        }
-
-        let title_terms = tokenize_page_name(&page.title);
-        let title_set: HashSet<&str> = title_terms.iter().map(String::as_str).collect();
-        let where_terms = tokenize_page_name(&where_joined);
-        let where_set: HashSet<&str> = where_terms.iter().map(String::as_str).collect();
-        let keyword_terms = tokenize_page_name(&page.keywords.join(" "));
-        let keyword_set: HashSet<&str> = keyword_terms.iter().map(String::as_str).collect();
-
-        let mut score = 0.0_f64;
-        let mut matched = 0_usize;
-        for term in &query_terms {
-            let t = term.as_str();
-            let term_score = (if title_set.contains(t) { 4.0 } else { 0.0 })
-                + (if keyword_set.contains(t) { 2.0 } else { 0.0 })
-                + (if where_set.contains(t) { 1.5 } else { 0.0 });
-            if term_score > 0.0 {
-                matched += 1;
-                score += term_score;
-            }
-        }
-        if matched == 0 {
-            continue;
-        }
-
-        let rest_of_query: Vec<&str> = query_terms
-            .iter()
-            .map(String::as_str)
-            .filter(|t| !title_set.contains(t))
-            .collect();
-        let is_named_with_place = !title_terms.is_empty()
-            && title_terms.iter().all(|t| query_terms.contains(t))
-            && !rest_of_query.is_empty()
-            && rest_of_query.iter().all(|t| where_set.contains(t));
-
-        if title_terms == query_terms {
-            score += 26.0;
-        } else if is_named_with_place {
-            score += 24.0;
-        }
-
-        score *= (matched as f64) / (query_terms.len() as f64);
-        let kind_bonus = match page.kind {
-            DashboardPageKind::Page => 0.3,
-            DashboardPageKind::Setting => 0.2,
-            DashboardPageKind::Action => 0.1,
-        };
-        scored.push((score + kind_bonus - (position as f64) / 1_000_000.0, page));
-    }
-
+            let score = page_score(
+                &query,
+                &tokenize_page_name(&page.title),
+                &tokenize_page_name(&page.keywords.join(" ")),
+                &page_place,
+            )?;
+            // A page before a setting on it, before an action, between equal matches.
+            let kind_bonus = match page.kind {
+                DashboardPageKind::Page => 0.3,
+                DashboardPageKind::Setting => 0.2,
+                DashboardPageKind::Action => 0.1,
+            };
+            Some((score + kind_bonus - (position as f64) / 1_000_000.0, page))
+        })
+        .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored
         .into_iter()
         .take(limit.max(1))
-        .map(|(_, page)| page.clone())
+        .map(|(_, page)| page)
         .collect()
-}
-
-/// Builds a concrete Dashboard path for a specific record type & ID, if recognized.
-pub fn record_dashboard_path(
-    project_id: &str,
-    record_type: &str,
-    record_id: &str,
-) -> Option<String> {
-    let normalized = record_type.trim().to_ascii_lowercase();
-    let suffix = match normalized.as_str() {
-        "incident" => format!("incidents/{record_id}"),
-        "alert" => format!("alerts/{record_id}"),
-        "monitor" => format!("monitors/{record_id}"),
-        "service" | "telemetryservice" => format!("service/{record_id}"),
-        "statuspage" | "status_page" => format!("status-pages/{record_id}"),
-        "oncalldutypolicy" | "on_call_duty_policy" | "oncallpolicy" => {
-            format!("on-call-duty/policies/{record_id}")
-        }
-        "workflow" => format!("workflows/{record_id}"),
-        "runbook" => format!("runbooks/{record_id}"),
-        "slo" | "servicelevelobjective" => format!("slos/{record_id}"),
-        "securitycase" | "security_case" => format!("security-events/cases/{record_id}"),
-        "datastore" | "data_store" => format!("data-security/stores/{record_id}"),
-        "datasecurityissue" | "data_security_issue" => format!("data-security/issues/{record_id}"),
-        "dataasset" | "data_asset" | "datatable" => {
-            format!("data-observability/tables/{record_id}")
-        }
-        "coderepository" | "code_repository" => format!("code/repositories/{record_id}"),
-        "scheduledmaintenance" | "scheduled_maintenance" => {
-            format!("scheduled-maintenance-events/{record_id}")
-        }
-        _ => return None,
-    };
-    Some(format!("/dashboard/{project_id}/{suffix}"))
 }
 
 #[cfg(test)]
@@ -504,7 +436,3 @@ mod tests {
         assert_eq!(normalize_docs_language(Some("xx-unknown")), "en");
     }
 }
-
-#[cfg(test)]
-#[path = "docs_tool_reads_tests.rs"]
-mod coverage_tests;
