@@ -22,6 +22,8 @@ use crate::json::{items, truthy};
 use crate::retry_hints::judged_conditions;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -46,18 +48,21 @@ const LEFT_OUT: &str = r#"
     JOIN left_out ON left_out."_id" = merged."mergedIntoTelemetryExceptionId"
     WHERE merged."deletedAt" IS NULL AND merged."fingerprint" <> ''"#;
 
-/// The exceptions that were first seen in the window, and those that came back in it after they
-/// were resolved and are still open. What was merged into another is part of that one, and so is
-/// a former fingerprint of an exception.
-const NEW_AND_REGRESSED: &str = r#"
-    SELECT
-        count(*) FILTER (WHERE "firstSeenAt" >= $2 AND "firstSeenAt" < $3
-                           AND ($4 OR NOT "isResolved")),
-        count(*) FILTER (WHERE "regressedAt" >= $2 AND "regressedAt" < $3 AND NOT "isResolved")
+/// An exception that was first seen in the window.
+pub(crate) const IS_NEW: &str = r#""firstSeenAt" >= $2 AND "firstSeenAt" < $3"#;
+
+/// One that came back in it after it was resolved, and is still open.
+pub(crate) const IS_BACK: &str =
+    r#""regressedAt" >= $2 AND "regressedAt" < $3 AND NOT "isResolved""#;
+
+/// The exceptions a monitor's filters let through. What was merged into another is part of that
+/// one, and so is a former fingerprint of an exception.
+const OF_THE_MONITOR: &str = r#"
     FROM "TelemetryException"
     WHERE "projectId" = $1 AND "deletedAt" IS NULL
       AND "mergedIntoTelemetryExceptionId" IS NULL
       AND "formerFingerprintOfTelemetryExceptionId" IS NULL
+      AND ($4 OR NOT "isResolved")
       AND ($5 OR NOT "isArchived")
       AND ($6::uuid[] IS NULL OR "primaryEntityId" = ANY($6))
       AND ($7::text[] IS NULL OR "exceptionType" = ANY($7))
@@ -297,6 +302,93 @@ fn increase_percent(count: f64, usual: f64) -> f64 {
     ((count - usual) / usual * 100.0).round()
 }
 
+/// What one check of an Exceptions monitor looks at: the exceptions its filters let through, and
+/// the time they happened in.
+#[derive(Debug)]
+pub(crate) struct ExceptionWindow {
+    project_id: Uuid,
+    filters: Filters,
+    seconds: i64,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+}
+
+impl ExceptionWindow {
+    /// The window of a step's check that ends at a time.
+    pub(crate) fn of_step(project_id: Uuid, step: &Map<String, Value>, end: DateTime<Utc>) -> Self {
+        let config = step.get("exceptionMonitor").and_then(Value::as_object);
+        let seconds = extract_lookback_seconds_with_default(
+            config,
+            "lastXSecondsOfExceptions",
+            None,
+            DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
+        );
+        Self {
+            project_id,
+            filters: Filters::of(config),
+            seconds,
+            start: end - ChronoDuration::seconds(seconds),
+            end,
+        }
+    }
+
+    /// What ClickHouse asks of each time a counted exception happened in the window.
+    pub(crate) fn occurrences(&self) -> String {
+        let of_the_monitor = self.filters.of_occurrences(self.project_id);
+        format!(
+            "{of_the_monitor} AND {}",
+            between("time", self.start, self.end)
+        )
+    }
+
+    /// The exceptions the monitor leaves out, by fingerprint
+    /// (`getResolvedOrArchivedFingerprints`).
+    pub(crate) async fn left_out(&self, pool: &PgPool) -> Result<HashSet<String>, sqlx::Error> {
+        let filters = &self.filters;
+        if filters.counts_resolved && filters.counts_archived {
+            return Ok(HashSet::new());
+        }
+        let left_out: Vec<String> = sqlx::query_scalar(LEFT_OUT)
+            .bind(self.project_id)
+            .bind(!filters.counts_resolved)
+            .bind(!filters.counts_archived)
+            .bind(filters.services())
+            .fetch_all(pool)
+            .await?;
+        Ok(left_out.into_iter().collect())
+    }
+
+    /// `selected` of the monitor's exceptions, [`IS_NEW`] and [`IS_BACK`] among them, and
+    /// `narrowed`. `happened` are those of the window, by fingerprint, that are not left out.
+    pub(crate) async fn exceptions<'a>(
+        &self,
+        pool: &PgPool,
+        (selected, narrowed): (&str, &str),
+        happened: impl Iterator<Item = &'a String>,
+    ) -> Result<Vec<PgRow>, sqlx::Error> {
+        let filters = &self.filters;
+        // What a resource sent is known of what happened, not of an exception.
+        let of_resources = !filters.entity_keys.is_empty();
+        let of_resources = of_resources.then(|| happened.cloned().collect::<Vec<String>>());
+        let statement = format!("SELECT {selected} {OF_THE_MONITOR} {narrowed}");
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(self.project_id)
+            .bind(self.start)
+            .bind(self.end)
+            .bind(filters.counts_resolved)
+            .bind(filters.counts_archived)
+            .bind(filters.services())
+            .bind(&filters.kept_types)
+            .bind(&filters.left_out_types)
+            .bind(&filters.environments)
+            .bind(filters.is_unhandled_only)
+            .bind(&filters.message)
+            .bind(of_resources)
+            .fetch_all(pool)
+            .await
+    }
+}
+
 impl TelemetryMonitorEvaluator {
     /// Everything the criteria of a step judge of the exceptions of its window. A check that
     /// cannot read all of it judges nothing.
@@ -306,18 +398,10 @@ impl TelemetryMonitorEvaluator {
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let config = step.get("exceptionMonitor").and_then(Value::as_object);
-        let filters = Filters::of(config);
         let asked = Asked::by(step);
-        let seconds = extract_lookback_seconds_with_default(
-            config,
-            "lastXSecondsOfExceptions",
-            None,
-            DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
-        );
-        let start = now - ChronoDuration::seconds(seconds);
-
-        let left_out = self.left_out_exceptions(project_id, &filters).await?;
+        let window = ExceptionWindow::of_step(project_id, step, now);
+        let left_out = window.left_out(&self.pool).await?;
+        let (filters, seconds, start) = (&window.filters, window.seconds, window.start);
         let occurrences = filters.of_occurrences(project_id);
         let in_window = self.times_happened(&occurrences, start, now).await?;
         let count = counted_among(&in_window, &left_out);
@@ -327,27 +411,14 @@ impl TelemetryMonitorEvaluator {
         ];
 
         if asked.new_or_regressed {
-            // What a resource sent is known of what happened, not of an exception.
-            let of_resources = (!filters.entity_keys.is_empty()).then(|| {
-                let of_window = in_window.keys();
-                let counted = of_window.filter(|exception| !left_out.contains(*exception));
-                counted.cloned().collect::<Vec<String>>()
-            });
-            let (new, regressed): (i64, i64) = sqlx::query_as(NEW_AND_REGRESSED)
-                .bind(project_id)
-                .bind(start)
-                .bind(now)
-                .bind(filters.counts_resolved)
-                .bind(filters.counts_archived)
-                .bind(filters.services())
-                .bind(&filters.kept_types)
-                .bind(&filters.left_out_types)
-                .bind(&filters.environments)
-                .bind(filters.is_unhandled_only)
-                .bind(&filters.message)
-                .bind(of_resources)
-                .fetch_one(&self.pool)
-                .await?;
+            let selected =
+                format!("count(*) FILTER (WHERE {IS_NEW}), count(*) FILTER (WHERE {IS_BACK})");
+            let happened = in_window.keys();
+            let happened = happened.filter(|exception| !left_out.contains(*exception));
+            let counts = window.exceptions(&self.pool, (&selected, ""), happened);
+            let counts = counts.await?;
+            let counts = counts.first().ok_or(sqlx::Error::RowNotFound)?;
+            let (new, regressed): (i64, i64) = (counts.try_get(0)?, counts.try_get(1)?);
             check.push(("newExceptionCount", json!(new)));
             check.push(("regressedExceptionCount", json!(regressed)));
         }
@@ -392,25 +463,6 @@ impl TelemetryMonitorEvaluator {
         let mut check: Value = check.into_iter().collect();
         add_baselines(&mut check, EXCEPTION_BASELINES, &normal);
         Ok(check)
-    }
-
-    /// The exceptions a monitor leaves out, by fingerprint (`getResolvedOrArchivedFingerprints`).
-    async fn left_out_exceptions(
-        &self,
-        project_id: Uuid,
-        filters: &Filters,
-    ) -> Result<HashSet<String>, EvaluationError> {
-        if filters.counts_resolved && filters.counts_archived {
-            return Ok(HashSet::new());
-        }
-        let left_out: Vec<String> = sqlx::query_scalar(LEFT_OUT)
-            .bind(project_id)
-            .bind(!filters.counts_resolved)
-            .bind(!filters.counts_archived)
-            .bind(filters.services())
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(left_out.into_iter().collect())
     }
 
     /// How often each exception happened between two times, by fingerprint.

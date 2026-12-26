@@ -12,8 +12,8 @@ pub(super) struct RecordWords {
     pub(super) root_cause: String,
 }
 
-/// What the `texts` of a template can place in a record: the check, and the series the record is
-/// about. The words that name the series come with it.
+/// What the `texts` of a template can place in a record: the check, and the series or the
+/// exceptions the record is about. The words that name the series come with it.
 fn placeable(
     opening: &Opening<'_>,
     texts: &[&str],
@@ -24,6 +24,10 @@ fn placeable(
     let monitor_type = &opening.monitor.monitor_type;
     let words = SeriesWords::new(monitor_type, opening.check, labels, context);
     let mut map = storage_map(opening.monitor, opening.check, texts);
+    let exceptions = opening.resources.exceptions();
+    if let (Json::Object(entries), false) = (&mut map, exceptions.is_empty()) {
+        upsert_json_object_entry(entries, "exceptions".to_string(), Json::Array(exceptions));
+    }
     if let Some(labels) = labels {
         inject_series_labels_into_storage_map(&mut map, labels);
     }
