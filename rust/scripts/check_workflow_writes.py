@@ -16,8 +16,8 @@ statements on the tables workflows can wait for (`enableWorkflow` in the schema)
 - and is not on the list of the writes that need none,
   `rust/scripts/writes_that_start_no_workflow.txt`.
 
-An entry of the list that matches no such write any more is only pointed out: whoever takes the
-write away need not know of the list.
+An entry of the list that matches no such write any more is only pointed out, and only when
+nothing fails: whoever takes the write away need not know of the list.
 
 An entry names the file, the function, what it writes, and why no workflow starts:
 
@@ -451,8 +451,6 @@ def as_entries(writes: Sequence[Write]) -> str:
 
 def run_check(root: pathlib.Path) -> int:
     found = check(root)
-    for line in found.left_over:
-        print(f"note {line}")
     for write in found.unlisted:
         print(
             f"FAIL {write.path}:{write.line}: {write.function} writes {write.table} with SQL of "
@@ -464,13 +462,17 @@ def run_check(root: pathlib.Path) -> int:
             "\nAfter the write is committed, call announce_insert, announce_update, "
             "announce_upsert or announce_delete\n(rust/crates/ou-db-pg/src/service/"
             "direct_writes.rs). When Node starts no workflow for the write either,\nadd it to "
-            f"{LIST_PATH} with the reason.",
+            f"{LIST_PATH} with the reason:\n--unlisted prints the entries to "
+            "complete.",
             file=sys.stderr,
         )
     for error in found.errors:
         print(f"FAIL {error}", file=sys.stderr)
     if found.unlisted or found.errors:
         return 1
+    # Only beside a check that passed: a failure would drown among them.
+    for line in found.left_over:
+        print(f"note {line}")
     print(f"ok  Each of the {found.total} plain writes on tables with workflows is told of or listed.")
     return 0
 
