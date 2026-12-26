@@ -17,10 +17,12 @@ use ou_db_pg::{
     UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::public_form::FORM_SUBMISSION_BODY_MESSAGE;
 use ou_domain_platform::state::{
-    AttachmentHolder, AttachmentOwner, FormRecord, PlatformConfig, PlatformDomainState,
-    PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageDomainRecord,
-    StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberRecord, StoredFile,
+    AttachmentHolder, AttachmentOwner, FormFollowUpRecord, FormRecord, PlatformConfig,
+    PlatformDomainState, PlatformStore, ScheduledMaintenanceRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
+    StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
     escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
@@ -39,6 +41,30 @@ use uuid::Uuid;
 /// Node's one answer for a follow-up request a visitor may not open
 /// (`FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE`).
 const FOLLOW_UP_NOT_AVAILABLE: &str = "This request is not available. The link may be out of date, or you may no longer be following it.";
+
+/// An incident that somebody reported with the form and follows.
+async fn followed_incident(
+    store: &dyn PlatformStore,
+    form_id: &str,
+    project_id: &str,
+) -> TestResult<String> {
+    let record_id = Uuid::new_v4().to_string();
+    let email = "alice@acme.test".to_string();
+    let followers = BTreeMap::from([(Uuid::new_v4().to_string(), email.clone())]);
+    store
+        .create_follow_up(FormFollowUpRecord {
+            record_id: record_id.clone(),
+            record_type: "incident".to_string(),
+            form_id: form_id.to_string(),
+            project_id: project_id.to_string(),
+            submitter_email: email,
+            answers: json!({ "title": "Help" }),
+            replies: Vec::new(),
+            followers,
+        })
+        .await?;
+    Ok(record_id)
+}
 
 /// Node opens a follow-up request only for the person the credential its
 /// submission gave them, or a signed-in form session, proves. Neither is kept
@@ -599,19 +625,15 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         Method::POST,
         &format!("/api/status-page/forms/{page_id}/{form_id}/submit"),
         &[],
-        &json!({ "submitterEmail": "reporter@acme.test", "answers": { "summary": "Down" } }),
+        &json!({ "data": { "answers": {} } }),
     )
     .await?;
     assert_eq!(emb_sub.status, StatusCode::OK);
-    let rec_id = emb_sub.json()?["recordId"]
-        .as_str()
-        .ok_or("recordId missing")?
-        .to_string();
     assert_follow_ups_not_available(
         &router,
         &format!("/api/status-page/forms/{page_id}/{form_id}"),
         &[],
-        &rec_id,
+        &Uuid::new_v4().to_string(),
     )
     .await?;
 
@@ -803,21 +825,18 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         Method::POST,
         &format!("/api/form/public/{share_key}/submit"),
         &same_origin_hdrs,
-        &json!({ "submitterEmail": "alice@acme.test", "answers": { "title": "Help" } }),
+        &json!({ "data": { "answers": {} } }),
     )
     .await?;
     assert_eq!(sub1.status, StatusCode::OK);
-    let record_id = sub1.json()?["recordId"]
-        .as_str()
-        .ok_or("missing recordId")?
-        .to_string();
+    let record_id = followed_incident(store.as_ref(), &form_id, &project_id).await?;
 
     let sub2 = send_json(
         &router,
         Method::POST,
         &format!("/api/form/public/{share_key}/submit"),
         &same_origin_hdrs,
-        &json!({ "submitterEmail": "alice@acme.test", "answers": {} }),
+        &json!({ "data": { "answers": {} } }),
     )
     .await?;
     assert_eq!(sub2.status, StatusCode::TOO_MANY_REQUESTS);
@@ -934,14 +953,11 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         Method::POST,
         "/api/form/custom-domain/submit",
         &cd_hdrs,
-        &json!({ "submitterEmail": "cd@acme.test", "answers": {} }),
+        &json!({ "data": { "answers": {} } }),
     )
     .await?;
     assert_eq!(cd_sub.status, StatusCode::OK);
-    let cd_rec_id = cd_sub.json()?["recordId"]
-        .as_str()
-        .ok_or("missing cd recordId")?
-        .to_string();
+    let cd_rec_id = followed_incident(store.as_ref(), &form_id, &project_id).await?;
     for (idx, route) in ["", "/reply", "/people", "/stop"].iter().enumerate() {
         let ip = format!("203.0.113.{}", 40 + idx * 2);
         let ip2 = format!("203.0.113.{}", 41 + idx * 2);
@@ -2124,7 +2140,7 @@ async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
         ("x-forwarded-for", "203.0.113.10"),
         (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
     ];
-    let answers = json!({ "submitterEmail": "a@acme.test", "answers": { "title": "Help" } });
+    let answers = json!({ "data": { "answers": {} } });
 
     let tight = FormRateLimit::new(
         Arc::new(InMemoryRateLimitStore::new()),
@@ -2328,17 +2344,21 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{form_id}");
         assert_eq!(refused.json()?["message"], FORM_NOT_AVAILABLE, "{form_id}");
     }
-    // A submission without answers gives none.
-    let submitted = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/status-page/forms/{page_id}/{on_page}/submit"),
-        &reader,
-        &json!({}),
-    )
-    .await?;
+    // What says nothing of the answers is no submission, also of a form without questions.
+    let submit = format!("/api/status-page/forms/{page_id}/{on_page}/submit");
+    for body in [json!({}), json!({ "answers": { "note": "ok" } })] {
+        let refused = send_json(&router, Method::POST, &submit, &reader, &body).await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            refused.json()?["message"],
+            FORM_SUBMISSION_BODY_MESSAGE,
+            "{body}"
+        );
+    }
+    let empty = json!({ "data": {} });
+    let submitted = send_json(&router, Method::POST, &submit, &reader, &empty).await?;
     assert_eq!(submitted.status, StatusCode::OK);
-    assert_eq!(submitted.json()?["submitted"], true);
+    assert_eq!(submitted.json()?["reference"], "#1");
 
     // A form link or domain that names no form.
     for (uri, host) in [
