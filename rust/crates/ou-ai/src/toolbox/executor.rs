@@ -7,6 +7,7 @@ use crate::record_actions::record_action;
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -82,6 +83,8 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// The code repositories the tools list, search and read: those the run's AI rules name.
+    pub(super) code_repositories: CodeRepositoryAllowance,
     /// What reads commit history and pull/merge requests for `get_change_details` (`#16581`).
     pub(super) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
     /// Code task starter & gate state for Data Security AI fixes (`fix_data_security_issue_with_ai`).
@@ -199,6 +202,7 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            code_repositories: EVERY_CODE_REPOSITORY,
             code_commits: None,
             code_tasks: None,
             docs_tool_reader: None,
@@ -326,6 +330,24 @@ impl PgClickHouseToolExecutor {
     pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
         self.code_readers = Some(readers);
         self
+    }
+
+    /// Lists, searches and reads only `repositories`, those the AI rules of the run name
+    /// (`ToolContext.codeRepositoryAllowance`): the others are not named either.
+    #[must_use]
+    pub(crate) fn with_code_repositories(mut self, repositories: CodeRepositoryAllowance) -> Self {
+        self.code_repositories = repositories;
+        self
+    }
+
+    /// What reads the code repositories the tools may read: the readers given to this executor,
+    /// else the server's.
+    pub(super) fn repository_readers(&self) -> Option<Arc<crate::code_task::RepositoryReaders>> {
+        let readers = self
+            .code_readers
+            .clone()
+            .or_else(crate::code_reads::installed_repository_readers)?;
+        Some(Arc::new(readers.held_to(self.code_repositories.clone())))
     }
 
     /// Reads shipped commits and pull/merge requests for `get_change_details` through `commits`

@@ -8,6 +8,7 @@ mod ai_logs;
 mod approval;
 mod autonomy;
 mod chat_approvals;
+mod code_repositories;
 mod command_rounds;
 mod commands;
 mod fix_card;

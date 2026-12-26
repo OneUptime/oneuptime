@@ -544,6 +544,7 @@ mod tests {
             fix,
             wait_minutes,
             llm_provider_id: None,
+            investigation_repositories: EVERY_CODE_REPOSITORY,
             repositories: if fix == RuleFix::DoNotFix {
                 NO_CODE_REPOSITORY
             } else {

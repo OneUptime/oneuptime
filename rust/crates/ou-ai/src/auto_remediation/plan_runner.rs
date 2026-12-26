@@ -44,6 +44,7 @@ use crate::run_attempts::fail_or_requeue;
 
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
+use super::lasting_fix::repositories_of_rule;
 use super::mcp_fix_runner::{allowance_of, rule_mcp_servers};
 use super::read_audience::FixAudience;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
@@ -360,6 +361,8 @@ pub(crate) async fn execute_plan(
         mcp,
         mcp_call_tool: None,
         preferred_provider,
+        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
+            .await,
     };
     let candidate_ids: HashSet<Uuid> = candidates.iter().map(|candidate| candidate.id).collect();
     let settling = remediation.clone();

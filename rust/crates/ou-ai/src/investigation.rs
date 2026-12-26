@@ -9,7 +9,9 @@ use crate::agentic::{
     LlmCompletionBackend, NewContextSource, ObservabilityToolExecutor,
 };
 use crate::ai_context::AiContextActivity;
-use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
+use crate::ai_rules::{
+    ai_context_rules, code_repository_allowance, mcp_server_allowance, RuleEntity,
+};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
 use crate::ask_ai::tools::all_tools;
@@ -24,7 +26,7 @@ use crate::governance::{
     AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
-use crate::insight_triage::{insight_summary, keep_triage};
+use crate::insight_triage::{code_repositories_of_triage, insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
 use crate::investigation_context::{self, log_stall, RunSubject};
 use crate::investigation_coverage::{CoveredAlerts, Opening};
@@ -55,6 +57,7 @@ use crate::toolbox::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -649,6 +652,20 @@ async fn mcp_servers(
         })
 }
 
+/// The code repositories the run may read: those that the AI rules that investigate its incident
+/// or alert name, or those of the product whose problem its insight is.
+async fn code_repositories(pool: &PgPool, run: &InvestigationToRun) -> CodeRepositoryAllowance {
+    match RuleEntity::of_kind(run.subject_kind) {
+        Some(entity) => {
+            code_repository_allowance(pool, run.project_id, entity, run.subject_id).await
+        }
+        None if run.subject_kind == "insight" => {
+            code_repositories_of_triage(pool, run.project_id, run.subject_id).await
+        }
+        None => EVERY_CODE_REPOSITORY,
+    }
+}
+
 /// System persona for a security case first-look investigation. Security case triage and
 /// response routes themselves are served by `ou-domain-platform`.
 const SECURITY_CASE_PERSONA: &str = "You are OneUptime AI. A security case needs a first look: investigate it with your read tools and write a short note for the people who will work on it - what happened, the evidence for it, each factual claim carrying its [C#] citation, up to 5 causes you ruled out and why, and the next steps. If the evidence is inconclusive, say so plainly. You are read-only: never claim to have changed anything.";
@@ -742,23 +759,21 @@ pub async fn run_agentic_investigation(
 
     // The report is read by everyone who may see the incident or alert, so the project's other
     // private records are left out of what the run reads.
+    let executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        services.clickhouse.clone(),
+        ToolCallerContext {
+            project_id,
+            user_id: run.user_id,
+            ai_run_id: Some(run_id),
+            allow_mutations: false,
+            shared_report_of: Some(subject_id),
+        },
+    )
+    .with_code_repositories(code_repositories(pool, &run).await);
     let tools = Arc::new(
-        EngineTools::new(
-            Arc::clone(&activity),
-            Arc::new(PgClickHouseToolExecutor::new(
-                pool.clone(),
-                services.clickhouse.clone(),
-                ToolCallerContext {
-                    project_id,
-                    user_id: run.user_id,
-                    ai_run_id: Some(run_id),
-                    allow_mutations: false,
-                    shared_report_of: Some(subject_id),
-                },
-            )),
-            mcp,
-        )
-        .with_recorder(recorder.clone()),
+        EngineTools::new(Arc::clone(&activity), Arc::new(executor), mcp)
+            .with_recorder(recorder.clone()),
     );
     let system = with_ai_context(ai_context.as_ref(), briefing.system);
     let run_lane = AIRunLane::of_subject(subject_kind);
