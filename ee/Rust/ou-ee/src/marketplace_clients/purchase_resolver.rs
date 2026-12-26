@@ -305,10 +305,10 @@ impl HttpMarketplacePurchaseResolver {
             )
             .await
             .map_err(|err| match err {
-                OidcVerifyError::Expired => MarketplaceTokenRefusal::NotLive,
-                OidcVerifyError::Invalid(_) | OidcVerifyError::FetchFailed => {
-                    MarketplaceTokenRefusal::Failed
+                OidcVerifyError::Expired | OidcVerifyError::Invalid(_) => {
+                    MarketplaceTokenRefusal::NotLive
                 }
+                OidcVerifyError::FetchFailed => MarketplaceTokenRefusal::Failed,
             })?;
         let account_id = claims
             .get("sub")
@@ -383,15 +383,15 @@ impl MarketplacePurchaseResolver for HttpMarketplacePurchaseResolver {
         match marketplace {
             CloudMarketplaceKind::Aws => match &self.aws {
                 Some(cfg) => self.resolve_aws(cfg, token).await,
-                None => Err(MarketplaceTokenRefusal::Failed),
+                None => Err(MarketplaceTokenRefusal::NotSold),
             },
             CloudMarketplaceKind::Azure => match &self.azure {
                 Some(cfg) => self.resolve_azure(cfg, token).await,
-                None => Err(MarketplaceTokenRefusal::Failed),
+                None => Err(MarketplaceTokenRefusal::NotSold),
             },
             CloudMarketplaceKind::GoogleCloud => match &self.gcp {
                 Some(cfg) => self.resolve_gcp(cfg, token).await,
-                None => Err(MarketplaceTokenRefusal::Failed),
+                None => Err(MarketplaceTokenRefusal::NotSold),
             },
             CloudMarketplaceKind::Vercel => Err(MarketplaceTokenRefusal::Failed),
         }

@@ -2308,7 +2308,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .post_json("/api/identity/logout", json!({}), &[("cookie", &cookies)])
             .await?;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(answer["loggedOut"], true);
+        assert_eq!(answer.get("loggedOut"), None, "{answer}");
         if asks {
             let kept = kept.ok_or("the sign-in kept nothing for its sign-out")?;
             assert_eq!(

@@ -663,7 +663,7 @@ pub(super) async fn private_logout_common(
     }
     let ended = end_private_session_signed_out_of(state, kind, resource_id, headers).await;
     let answer = match ended {
-        Ok(()) => (StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response(),
+        Ok(()) => empty_success(),
         Err(error) => error.into_response(),
     };
     Ok(attach_cookies(answer, &removed))
