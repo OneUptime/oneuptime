@@ -410,3 +410,150 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
     assert!(all_computed(&pool, "TraceRecordingRule").await?);
     Ok(())
 }
+
+/// What the list of metrics says of `project`'s: the name, the description and the unit.
+async fn listed(pool: &PgPool, project: Uuid) -> Result<Vec<[String; 3]>, sqlx::Error> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT name, COALESCE(description, ''), COALESCE(unit, '') FROM "MetricType"
+           WHERE "projectId" = $1 ORDER BY name"#,
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, description, unit)| [name, description, unit])
+        .collect())
+}
+
+/// Who finds the metric of a rule in a list later reads there what was written about the rule, or
+/// else which rule writes it (#17998).
+#[tokio::test]
+async fn the_metric_of_a_rule_says_what_it_is_for_or_which_rule_writes_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_clickhouse(ch);
+    let own = project(&pool, "own").await?;
+    let target_at = last_minute();
+
+    // Over nothing a sum and a count are 0, so each of these writes points.
+    let count = json!({ "aggregationType": "Count", "unit": "lines" });
+    let of = |aggregation: &str| {
+        let source = json!({ "alias": "A", "metricName": "cpu", "aggregationType": aggregation });
+        json!({ "sources": [source], "expression": "A" })
+    };
+    let kinds = [
+        ("LogRecordingRule", LOG_RULES, "out_logs", count),
+        (
+            "MetricRecordingRule",
+            METRIC_RULES,
+            "out_metrics",
+            of("Sum"),
+        ),
+        ("TraceRecordingRule", TRACE_RULES, "out_spans", of("Count")),
+    ];
+    for (table, _, output, definition) in &kinds {
+        rule(&pool, table, own, output, definition, target_at).await?;
+    }
+
+    let by_rule = |name: &str| {
+        [
+            [
+                "out_logs".to_string(),
+                format!("Written every minute by the log recording rule \"{name}\" from the logs it matches: count."),
+                "lines".to_string(),
+            ],
+            [
+                "out_metrics".to_string(),
+                format!("Written every minute by the metric recording rule \"{name}\"."),
+                String::new(),
+            ],
+            [
+                "out_spans".to_string(),
+                format!("Written every minute by the trace recording rule \"{name}\"."),
+                String::new(),
+            ],
+        ]
+    };
+    let as_written = |description: &str| {
+        by_rule("").map(|[output, _, unit]| [output, description.to_string(), unit])
+    };
+    // It follows the rule: what is written about it, another text, and none again.
+    for (name, description, expected) in [
+        ("Failed payments", None, by_rule("Failed payments")),
+        (
+            "Failed payments",
+            Some("What the shop lost."),
+            as_written("What the shop lost."),
+        ),
+        (
+            "Failed payments",
+            Some("Payments that failed."),
+            as_written("Payments that failed."),
+        ),
+        ("Lost payments", Some(" "), by_rule("Lost payments")),
+    ] {
+        for (table, job, ..) in &kinds {
+            let sql = format!(
+                r#"UPDATE "{table}" SET name = $1, description = $2, "computedUntil" = $3"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(name)
+                .bind(description)
+                .bind(target_at - Duration::minutes(10))
+                .execute(&pool)
+                .await?;
+            run(&deps, job).await?;
+        }
+        assert_eq!(listed(&pool, own).await?, expected);
+    }
+    Ok(())
+}
+
+/// The log explorer and the logs monitors find a text in any case, whatever its letters: a rule
+/// for the same text counts the same lines (#17998).
+#[tokio::test]
+async fn a_log_rule_counts_a_text_in_any_case_whatever_its_letters() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_clickhouse(ch.clone());
+    let own = project(&pool, "own").await?;
+    let target_at = last_minute();
+
+    let texts = [
+        ("log_cyrillic", "ошибка", "ОШИБКА соединения"),
+        ("log_german", "Überlast", "Server: ÜBERLAST"),
+        ("log_french", "échec", "ÉCHEC du paiement"),
+        ("log_plain", "payment failed", "Payment FAILED"),
+    ];
+    let mut logs = Vec::new();
+    for (output, text, in_capitals) in texts {
+        for body in [text, in_capitals] {
+            logs.push((
+                own,
+                json!({ "body": body, "severityText": "Error", "attributes": {} }),
+            ));
+        }
+        let definition = json!({ "aggregationType": "Count", "filter": { "body": text } });
+        rule(
+            &pool,
+            "LogRecordingRule",
+            own,
+            output,
+            &definition,
+            target_at,
+        )
+        .await?;
+    }
+    stored(&ch, "LogItemV3", &["time"], target_at, &logs).await?;
+
+    run(&deps, LOG_RULES).await?;
+
+    let (counted, _) = written(&ch, own, "log_", target_at).await?;
+    let mut expected = texts.map(|(output, ..)| (output.to_string(), 2.0));
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(counted, expected);
+    Ok(())
+}

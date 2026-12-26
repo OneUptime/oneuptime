@@ -122,6 +122,7 @@ VALKEY_ITSELF: Dict[str, Dict[str, int]] = {
         "rust/crates/ou-telemetry-jobs/src/rum/replay_budget_metrics.rs": 1,
         "rust/crates/ou-telemetry-jobs/src/telemetry_usage/usage_metrics.rs": 1,
         "rust/crates/ou-telemetry/src/production.rs": 1,
+        "rust/crates/ou-workers/src/executors/telemetry/written_metric.rs": 1,
     },
     "locks through a `Semaphore`, which is the process's own without it": {
         "rust/crates/ou-app/src/database/mod.rs": 1,
