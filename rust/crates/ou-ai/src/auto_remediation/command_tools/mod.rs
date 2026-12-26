@@ -189,15 +189,13 @@ pub(super) struct ToolkitState {
 impl ToolkitState {
     /// The plan a person approves: the rollbacks, then what else was proposed, each once.
     fn plan(&self) -> Vec<PlanCommand> {
-        let is_rollback = |command: &PlanCommand| {
-            let mut rollbacks = self.rollbacks.iter();
-            rollbacks.any(|rollback| is_same_change(rollback, command))
-        };
-        let others = self.proposed_commands.iter();
-        let others = others.filter(|command| !is_rollback(command));
-        let mut plan: Vec<PlanCommand> = self.rollbacks.iter().chain(others).cloned().collect();
-        for (at, command) in plan.iter_mut().enumerate() {
-            command.sequence = i64::try_from(at + 1).unwrap_or(1);
+        let mut plan: Vec<PlanCommand> = Vec::new();
+        for command in self.rollbacks.iter().chain(&self.proposed_commands) {
+            if !plan.iter().any(|planned| is_same_change(planned, command)) {
+                let mut command = command.clone();
+                command.sequence = i64::try_from(plan.len() + 1).unwrap_or(1);
+                plan.push(command);
+            }
         }
         plan
     }
@@ -565,15 +563,22 @@ impl RemediationCommandToolkit {
             }
         }
 
-        let plan = {
+        let (plan, asked) = {
             let mut state = self.state.lock().await;
             state.proposed_commands = validated;
-            state.plan()
+            let asked = state.rollbacks.len() + state.proposed_commands.len();
+            (state.plan(), asked)
         };
         let count = plan.len();
         let mut summary_lines = vec![format!(
             "Recorded {count} command(s) for human approval (nothing has been executed yet):"
         )];
+        if asked > count {
+            summary_lines.push(
+                "A command that you gave more than once is in the plan once, where it came first."
+                    .to_string(),
+            );
+        }
         for cmd in &plan {
             summary_lines.push(format!(
                 "{}. [{}] `{}` (verdict: {})",
