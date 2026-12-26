@@ -23,7 +23,7 @@
 6. **Запустите и проверьте.** OneUptime запускается, только если `ENCRYPTION_SECRET` — тот ключ, которым зашифрованы его данные. Войдите, найдите свои мониторы и откройте **Состояние OneUptime** в Admin Dashboard: исправлять там нечего.
 7. **Переключите DNS и направьте зонды на новую установку.** Держите старую остановленной: две установки с одними и теми же данными обе будут оповещать вашу команду.
 
-Valkey хранит кэши, счётчики, блокировки и одобрения в рабочих процессах, на которые ещё никто не ответил: из него ничего не переносится. Сохраняйте старую установку, её тома и её резервные копии, пока новая несколько дней не проработает так, как вы ожидаете.
+Там, где работает Valkey, как в Kubernetes, он хранит кэши, счётчики, блокировки и одобрения в рабочих процессах, на которые ещё никто не ответил, и из него ничего не переносится: сначала добейтесь ответа на эти одобрения. Без него, как в Docker Compose, одобрения находятся в PostgreSQL и переносятся вместе с ним. Сохраняйте старую установку, её тома и её резервные копии, пока новая несколько дней не проработает так, как вы ожидаете.
 
 В Enterprise Edition резервные копии, которые создаёт Admin Dashboard, восстанавливаются на новой установке, в Docker Compose или в Kubernetes, поэтому они переносят установку и из Docker Compose в Helm-чарт: см. [Переехать на новый сервер](/docs/installation/backups#переехать-на-новый-сервер). Его первый шаг — первый шаг этой страницы: ключи.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Запустите базы данных нового сервера
 
-На новом сервере запустите только PostgreSQL, ClickHouse и Valkey. PostgreSQL создаёт свою базу данных с паролем из `config.env`, и база данных пуста:
+На новом сервере запустите только PostgreSQL и ClickHouse. PostgreSQL создаёт свою базу данных с паролем из `config.env`, и база данных пуста:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Восстановите ClickHouse на новом сервере
@@ -361,7 +361,7 @@ CREATE DATABASE oneuptimedb OWNER oneuptime;
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

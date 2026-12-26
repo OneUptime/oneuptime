@@ -1,6 +1,6 @@
 # 架構
 
-自架的 OneUptime 由少數幾個容器組成：每個請求都從它進入的一個 ingress、負責處理工作的一個應用程式映像檔、執行監測器檢查的探測器，以及三個資料儲存。本頁說明它們如何組合在一起、各自做什麼，以及哪些連線會跨越你的網路邊界。
+自架的 OneUptime 由少數幾個容器組成：每個請求都從它進入的一個 ingress、負責處理工作的一個應用程式映像檔、執行監測器檢查的探測器，以及資料儲存。本頁說明它們如何組合在一起、各自做什麼，以及哪些連線會跨越你的網路邊界。
 
 ```mermaid title="自架的 OneUptime"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>設定、狀態<br/>與佇列")]
             ClickHouse[("ClickHouse<br/>記錄、指標、<br/>追蹤")]
-            Valkey[("Valkey<br/>快取、計數器<br/>與鎖定")]
+            Valkey[("Valkey<br/>(選用)<br/>快取、計數器<br/>與鎖定")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## 圖中呈現了什麼
 
 - 使用者透過 **ingress** 存取 OneUptime。ingress 終止 TLS，並把每個請求路由到應用程式：Dashboard、狀態頁、API，以及接收遙測資料的每個擷取端點。
-- **應用程式** 把自己的狀態和背景工作的佇列保存在 PostgreSQL 中，把遙測資料保存在 ClickHouse 中，把快取、計數器和鎖定保存在 Valkey（Redis 7.2 的 BSD 授權分支）中。Valkey 還會傳遞即時更新。
+- **應用程式** 把自己的狀態和背景工作的佇列保存在 PostgreSQL 中，把遙測資料保存在 ClickHouse 中。在執行 Valkey（Redis 7.2 的 BSD 授權分支）的地方，它的快取、計數器和鎖定保存在 Valkey 中，Valkey 還會傳遞即時更新。Helm chart 會執行一個 Valkey。Docker Compose 只有在你啟用時才執行，否則由應用程式自己保存。
 - **探測器** 可以執行在你的叢集內（建議），也可以執行在你網路中的其他位置。它們可以監控：
   - 防火牆後方的內部/私有服務。
   - 網際網路上的外部/公開資源。
@@ -59,7 +59,7 @@ flowchart TB
 | 全域 Runner | `global-runner` | `globalRunner` | 一個[全域 Runner](/docs/runbooks/agents#全域-runner)：它會執行所有未選擇自己 Runner 的專案的 JavaScript 步驟，每個步驟都在只能存取網際網路的沙箱中執行，並在每個未選擇 Runner 的程式碼儲存庫中執行 OneUptime AI 的程式碼修正。它持有自己的金鑰，不持有伺服器的任何其他東西。Bash、SSH 與 kubectl 步驟執行在你安裝到相應位置的 [Runner](/docs/runbooks/agents) 上。 |
 | PostgreSQL | `postgres` | `postgresql`，或 `postgresOperator.cnpg` | 專案、監測器、事件、使用者以及其他所有設定與狀態。背景工作的佇列。 |
 | ClickHouse | `clickhouse` | `clickhouse`，或 `clickhouseOperator.altinity` | 記錄、指標、追蹤、例外、效能剖析與監測器記錄。 |
-| Valkey | `valkey` | `valkey` | 快取、計數器、鎖定，以及待處理的推播回執之類的短期狀態。 |
+| Valkey | `valkey` | `valkey`（預設關閉） | 快取、計數器、鎖定，以及待處理的推播回執之類的短期狀態（在執行 Valkey 的地方）。應用程式有多個副本時需要它。 |
 | ClamAV | `clamav` | `clamav`（預設關閉） | 在儲存之前掃描使用者傳送的檔案是否含有惡意軟體。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=clamav`，Helm 用 `clamav.enabled`。 |
 | SIP 語音閘道 | `sip-voice-gateway` | `sipVoiceGateway`（預設關閉） | 透過你自己的 SIP 電話系統撥打 OneUptime 的電話，語音在伺服器上產生，供無法連線電話服務商的安裝使用（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=sip-voice-gateway`，Helm 用 `sipVoiceGateway.enabled`。 |
 

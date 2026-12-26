@@ -409,6 +409,7 @@ OneUptime 18 可以監控 XCP-ng：在 Xen Orchestra 旁執行的代理程式會
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 7. **如果您的 Kubernetes 備份會把結果告訴 OneUptime，請在升級後立即變更它們所用的指令。** 從 18.8.0 起，映像檔中沒有 Node.js。在您的備份工作中，把 `node scripts/backup-check-in.js` 改為 `oneuptime backup-check-in`，後面的內容保持不變。在 Velero 的 hook 中，把 `node` 和 `/usr/src/app/scripts/backup-check-in.js` 改為 `/usr/local/bin/oneuptime` 和 `backup-check-in`。在變更之前，即使備份已經完成，備份工作也會失敗，記錄中會出現 `exec: "node": executable file not found in $PATH`。Velero 不會提示任何內容，7 天後 **伺服器初始設定** 會把您的備份顯示為過期。Chart 對 CloudNativePG 備份的回報無需變更。請參閱 [告訴 OneUptime 你的備份狀況](/docs/installation/kubernetes#告訴-oneuptime-你的備份狀況)。
 8. **如果防火牆或機器人過濾器依名稱放行您的探測器，請在升級前放行新名稱。** 從 18.8.0 起，網站監測器和 API 監測器的檢查攜帶的 `User-Agent` 是 `OneUptime-Probe/<version>`，例如 `OneUptime-Probe/18.8.0`。在 18.7 及之前，它是 `axios/<version>`。只認得舊名稱的規則會在探測器更新後立即拒絕這些檢查，即使網站正常運作，監測器也會變為離線。設定了自己的 `User-Agent` 標頭的 API 監測器會繼續傳送該標頭。
+9. **如果您用自己的資訊清單或 `docker run` 指令執行 OneUptime，並且快取名為 `redis`，請在升級前設定 `VALKEY_HOST=redis`。** 在 18.7 及之前，如果 `VALKEY_HOST` 和 `REDIS_HOST` 都未設定，OneUptime 會到 `redis` 尋找它的快取。從 18.8.0 起，這種情況下它會在沒有這類快取的情況下執行，每個副本只在自己內部保存計數器、鎖定和即時更新。使用 Docker Compose 和 Helm chart 時無需做任何事。
 
 ### 18 中的其他變更
 
@@ -994,7 +995,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 - **API 保持其形態。** 執行個體健康資料中的 `components.redis` 和 `summary.redis`、路由 `/api/admin/health/redis`，以及管理員 Query Console 中的引擎值 `redis` 都是協定鍵，而不是顯示文字。您針對它們撰寫的任何指令碼都會繼續運作。
 - **Redis 協定詞彙:** `redis-cli`、`INFO` 中的 `redis_version` 欄位，以及健康通知用於比較的已儲存記憶體基準鍵。重新命名該鍵會捨棄每個執行個體的歷史記錄。
-- **預設主機名稱仍然是 `redis`**，供手寫資訊清單和簡單的 `docker run` 設定使用。只有在 `VALKEY_HOST` 和 `REDIS_HOST` 都未設定時才會使用它，而在我們自己的 Compose 和 Helm 中不會出現這種情況。
+- **在 18.7 及之前，預設主機名稱一直是 `redis`**，供既未設定 `VALKEY_HOST` 也未設定 `REDIS_HOST` 的手寫資訊清單和簡單的 `docker run` 設定使用。從 18.8.0 起沒有預設值：請參閱 [您需要為 18 做什麼](#您需要為-18-做什麼)。
 - 內部類別名稱和 Postgres 欄位名稱，讀者看不到它們，重新命名它們需要一次遷移。
 
 ## 從 OneUptime 11 → 12 升級

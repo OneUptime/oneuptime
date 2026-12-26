@@ -1297,7 +1297,7 @@ check_pod_signals() {
         crit "$pod is Running but not Ready for $since: $probe"
         add_finding "CRIT" "pod-not-ready" "$pod" \
           "Running but not Ready for $since: $probe" \
-          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready until PostgreSQL, ClickHouse and Valkey answer them as they start, and later while PostgreSQL cannot be reached."
+          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready until PostgreSQL answers them as they start, and later while PostgreSQL cannot be reached. They do not wait for ClickHouse or Valkey: when one of those does not answer, the log and OneUptime Health name it."
         ;;
     esac
   done <<< "$signals"

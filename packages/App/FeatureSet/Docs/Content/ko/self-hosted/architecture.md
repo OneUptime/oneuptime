@@ -1,6 +1,6 @@
 # 아키텍처
 
-자체 호스팅한 OneUptime 설치는 몇 개의 컨테이너로 이루어집니다. 모든 요청이 들어오는 ingress 하나, 일을 처리하는 앱 이미지 하나, 모니터의 검사를 실행하는 프로브, 그리고 세 개의 데이터 저장소입니다. 이 페이지는 이들이 어떻게 맞물리는지, 각각 무엇을 하는지, 어떤 연결이 네트워크 경계를 넘는지 보여 줍니다.
+자체 호스팅한 OneUptime 설치는 몇 개의 컨테이너로 이루어집니다. 모든 요청이 들어오는 ingress 하나, 일을 처리하는 앱 이미지 하나, 모니터의 검사를 실행하는 프로브, 그리고 데이터 저장소입니다. 이 페이지는 이들이 어떻게 맞물리는지, 각각 무엇을 하는지, 어떤 연결이 네트워크 경계를 넘는지 보여 줍니다.
 
 ```mermaid title="자체 호스팅한 OneUptime 설치"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>구성, 상태,<br/>큐")]
             ClickHouse[("ClickHouse<br/>로그, 메트릭,<br/>트레이스")]
-            Valkey[("Valkey<br/>캐시, 카운터,<br/>잠금")]
+            Valkey[("Valkey<br/>(선택 사항)<br/>캐시, 카운터,<br/>잠금")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## 이 그림이 보여 주는 것
 
 - 사람들은 **ingress**를 통해 OneUptime에 접근합니다. ingress는 TLS를 종료하고 각 요청을 앱으로 보냅니다. Dashboard, 상태 페이지, API, 그리고 텔레메트리가 전송되는 모든 수집 엔드포인트가 그 대상입니다.
-- **앱**은 상태와 백그라운드 작업의 큐를 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시와 카운터와 잠금을 Valkey(Redis 7.2의 BSD 라이선스 포크)에 보관합니다. Valkey는 실시간 업데이트도 전달합니다.
+- **앱**은 상태와 백그라운드 작업의 큐를 PostgreSQL에, 텔레메트리를 ClickHouse에 보관합니다. 캐시와 카운터와 잠금은 Valkey(Redis 7.2의 BSD 라이선스 포크)가 실행되는 곳에서는 Valkey에 있으며, 이때 Valkey는 실시간 업데이트도 전달합니다. Helm 차트는 Valkey를 실행합니다. Docker Compose는 켰을 때만 실행하며, 그렇지 않으면 앱이 직접 보관합니다.
 - **프로브**는 클러스터 안(권장) 및/또는 네트워크의 다른 곳에서 실행할 수 있습니다. 프로브가 모니터링할 수 있는 것은 다음과 같습니다.
   - 방화벽 뒤의 내부/비공개 서비스.
   - 인터넷의 외부/공개 리소스.
@@ -59,7 +59,7 @@ flowchart TB
 | 글로벌 Runner | `global-runner` | `globalRunner` | [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)입니다. 자체 Runner를 고르지 않은 모든 프로젝트의 JavaScript 단계를 각각 인터넷에만 접근할 수 있는 샌드박스에서 실행하고, Runner를 고르지 않은 모든 코드 저장소에서 OneUptime AI의 코드 수정을 실행합니다. 자체 키를 가지며 서버의 다른 것은 아무것도 갖지 않습니다. Bash, SSH, kubectl 단계는 실행되어야 할 곳에 설치한 [Runner](/docs/runbooks/agents)에서 실행됩니다. |
 | PostgreSQL | `postgres` | `postgresql` 또는 `postgresOperator.cnpg` | 프로젝트, 모니터, 인시던트, 사용자와 그 밖의 모든 설정과 상태. 백그라운드 작업의 큐. |
 | ClickHouse | `clickhouse` | `clickhouse` 또는 `clickhouseOperator.altinity` | 로그, 메트릭, 트레이스, 예외, 프로파일, 모니터 로그. |
-| Valkey | `valkey` | `valkey` | 캐시, 카운터, 잠금, 그리고 대기 중인 푸시 수신 확인 같은 수명이 짧은 상태. |
+| Valkey | `valkey` | `valkey`(기본적으로 꺼짐) | 캐시, 카운터, 잠금, 그리고 대기 중인 푸시 수신 확인 같은 수명이 짧은 상태(Valkey가 실행되는 곳에서). 앱의 복제본이 둘 이상이면 필요합니다. |
 | ClamAV | `clamav` | `clamav`(기본값은 꺼짐) | 사람들이 보낸 파일을 저장하기 전에 악성코드가 있는지 검사합니다. 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=clamav`, Helm에서는 `clamav.enabled`입니다. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway`(기본값은 꺼짐) | OneUptime의 전화를 자체 SIP 전화 시스템을 통해 걸며, 음성은 서버에서 만듭니다. 전화 서비스 제공업체에 연결할 수 없는 설치를 위한 것입니다([에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls) 참고). 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=sip-voice-gateway`, Helm에서는 `sipVoiceGateway.enabled`입니다. |
 

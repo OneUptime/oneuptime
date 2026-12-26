@@ -23,7 +23,7 @@
 6. **起動して確認する。** OneUptime は、`ENCRYPTION_SECRET` がデータの暗号化に使われたキーであるときだけ起動します。サインインしてモニターがあることを確認し、Admin Dashboard で **OneUptime のヘルス** を開きます。直すべきものは何も表示されません。
 7. **DNS を切り替え、プローブを新しいインストールに向ける。** 古いインストールは停止したままにします。同じデータのインストールが二つあると、両方がチームを呼び出します。
 
-Valkey が保持するのは、キャッシュ、カウンター、ロックと、まだ誰も回答していないワークフローの承認です。その中のものは何も移しません。新しいインストールが数日間期待どおりに動くまで、古いインストールとそのボリューム、バックアップを残しておいてください。
+Kubernetes のように Valkey が動いている場合、Valkey が保持するのは、キャッシュ、カウンター、ロックと、まだ誰も回答していないワークフローの承認で、その中のものは何も移しません。先にそれらの承認に回答してもらってください。Docker Compose のように Valkey がない場合、承認は PostgreSQL にあり、一緒に移ります。新しいインストールが数日間期待どおりに動くまで、古いインストールとそのボリューム、バックアップを残しておいてください。
 
 Enterprise Edition では、Admin Dashboard が作るバックアップは Docker Compose でも Kubernetes でも新しいインストールに復元できるため、Docker Compose から Helm チャートへの移行にも使えます。 [新しいサーバーに移行する](/docs/installation/backups#新しいサーバーに移行する) を参照してください。その最初の手順は、このページの最初の手順と同じくキーです。
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### 新しいサーバーのデータベースを起動する
 
-新しいサーバーで、PostgreSQL、ClickHouse、Valkey だけを起動します。PostgreSQL は `config.env` のパスワードでデータベースを作成し、そのデータベースは空です:
+新しいサーバーで、PostgreSQL と ClickHouse だけを起動します。PostgreSQL は `config.env` のパスワードでデータベースを作成し、そのデータベースは空です:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### 新しいサーバーで ClickHouse を復元する
@@ -361,7 +361,7 @@ Docker Compose では PostgreSQL 15 を使ってください。`npm run backup` 
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

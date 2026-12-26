@@ -469,7 +469,7 @@ impl Datastores {
             CacheMode::InProcess { max_capacity } => {
                 tracing::info!(
                     max_capacity,
-                    "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
+                    "OneUptime runs without a Valkey, as neither VALKEY_HOST nor REDIS_HOST is set: this replica keeps its cache, counts, locks and live updates to itself. One replica needs no more. For two or more, set VALKEY_HOST, so that they share them."
                 );
                 let kept = PgKeptValues::new(postgres.clone()).sealing(seal(env), KEPT_SEALED);
                 (

@@ -23,7 +23,7 @@ Chaque déplacement suit les mêmes étapes, dans cet ordre :
 6. **Démarrer, et vérifier.** OneUptime ne démarre que si `ENCRYPTION_SECRET` est la clé avec laquelle ses données ont été chiffrées. Connectez-vous, retrouvez vos moniteurs, et ouvrez **Santé OneUptime** dans l'Admin Dashboard : rien n'y est listé à corriger.
 7. **Basculer le DNS, et faire pointer vos sondes vers la nouvelle installation.** Gardez l'ancienne arrêtée : deux installations des mêmes données alerteraient toutes deux votre équipe.
 
-Valkey contient des caches, des compteurs, des verrous et les approbations de flux de travail auxquelles personne n'a encore répondu : rien de ce qu'il contient n'est déplacé. Gardez l'ancienne installation, ses volumes et ses sauvegardes jusqu'à ce que la nouvelle ait fonctionné comme prévu pendant quelques jours.
+Là où un Valkey fonctionne, comme sur Kubernetes, il contient des caches, des compteurs, des verrous et les approbations de flux de travail auxquelles personne n'a encore répondu, et rien de ce qu'il contient n'est déplacé : faites d'abord répondre à ces approbations. Sans lui, comme sur Docker Compose, les approbations sont dans PostgreSQL et sont déplacées avec lui. Gardez l'ancienne installation, ses volumes et ses sauvegardes jusqu'à ce que la nouvelle ait fonctionné comme prévu pendant quelques jours.
 
 Sur l'édition Enterprise, les sauvegardes que fait l'Admin Dashboard se restaurent sur la nouvelle installation, sur Docker Compose ou sur Kubernetes : elles déplacent donc aussi une installation de Docker Compose vers le chart Helm. Voir [Passer sur un nouveau serveur](/docs/installation/backups#passer-sur-un-nouveau-serveur). Sa première étape est la première étape de cette page : les clés.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Démarrer les bases de données du nouveau serveur
 
-Sur le nouveau serveur, démarrez PostgreSQL, ClickHouse et Valkey seuls. PostgreSQL crée sa base de données avec le mot de passe de `config.env`, et la base de données est vide :
+Sur le nouveau serveur, démarrez PostgreSQL et ClickHouse seuls. PostgreSQL crée sa base de données avec le mot de passe de `config.env`, et la base de données est vide :
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Restaurer ClickHouse sur le nouveau serveur
@@ -361,7 +361,7 @@ Sur Docker Compose, prenez la version majeure que fait tourner votre installatio
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

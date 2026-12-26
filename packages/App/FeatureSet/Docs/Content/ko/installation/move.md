@@ -23,7 +23,7 @@
 6. **시작하고 확인하세요.** OneUptime은 `ENCRYPTION_SECRET`이 데이터를 암호화한 키일 때만 시작됩니다. 로그인해 모니터를 찾고, Admin Dashboard에서 **OneUptime 상태**를 여세요. 고쳐야 할 것이 하나도 나오지 않아야 합니다.
 7. **DNS를 바꾸고, 프로브가 새 설치를 가리키게 하세요.** 기존 설치는 멈춘 채로 두세요. 같은 데이터를 가진 두 설치가 모두 팀을 호출하게 됩니다.
 
-Valkey에는 캐시, 카운터, 잠금과 아직 아무도 답하지 않은 워크플로 승인이 들어 있으며, 그 안의 어떤 것도 옮기지 않습니다. 새 설치가 며칠 동안 예상대로 실행될 때까지 기존 설치와 그 볼륨, 백업을 남겨 두세요.
+Kubernetes처럼 Valkey가 실행되는 곳에서는 Valkey에 캐시, 카운터, 잠금과 아직 아무도 답하지 않은 워크플로 승인이 들어 있으며, 그 안의 어떤 것도 옮기지 않습니다. 먼저 그 승인들에 답을 받으세요. Docker Compose처럼 Valkey가 없으면 승인은 PostgreSQL에 있고 함께 옮겨집니다. 새 설치가 며칠 동안 예상대로 실행될 때까지 기존 설치와 그 볼륨, 백업을 남겨 두세요.
 
 엔터프라이즈 에디션에서는 Admin Dashboard가 만드는 백업이 Docker Compose든 Kubernetes든 새 설치에 복원되므로, 이 백업으로 설치를 Docker Compose에서 Helm 차트로 옮길 수도 있습니다. [새 서버로 이전](/docs/installation/backups#새-서버로-이전)을 참고하세요. 그곳의 첫 단계도 이 페이지의 첫 단계, 곧 키입니다.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### 새 서버의 데이터베이스 시작하기
 
-새 서버에서 PostgreSQL, ClickHouse, Valkey만 시작하세요. PostgreSQL은 `config.env`의 비밀번호로 데이터베이스를 만들며, 이 데이터베이스는 비어 있습니다:
+새 서버에서 PostgreSQL과 ClickHouse만 시작하세요. PostgreSQL은 `config.env`의 비밀번호로 데이터베이스를 만들며, 이 데이터베이스는 비어 있습니다:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### 새 서버에서 ClickHouse 복원하기
@@ -361,7 +361,7 @@ Docker Compose에서는 PostgreSQL 15를 쓰세요. `npm run backup`은 PostgreS
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
