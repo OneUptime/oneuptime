@@ -22,7 +22,6 @@ use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
 use ou_db_pg::{find_table, relation_id, DatabaseRequestType, InteractionProps, PgRow, PgService};
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use ou_wire::LIMIT_MAX;
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,25 +32,8 @@ const TIME_LOG: ModelPermissions =
 /// What the report draws of a person beside their id.
 const DRAWN_OF_A_PERSON: [&str; 3] = ["name", "email", "profilePictureId"];
 
-/// The range `readOnCallTimeByUserRequest` reads: when it starts and when it ends, each a
-/// moment in ISO 8601. Read here as RFC 3339, which Node's reader takes too; it also takes a
-/// time without seconds, or an offset without its colon, which are refused here.
-///
-/// `onCallDutyPolicyId`, which Node has no word for and so never sends, counts only that
-/// policy's logs: a filter of this port's own callers, kept for them.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MinutesByUserRequest {
-    #[serde(default)]
-    starts_at: Option<Value>,
-    #[serde(default)]
-    ends_at: Option<Value>,
-    #[serde(default)]
-    on_call_duty_policy_id: Option<String>,
-}
-
-/// A moment of the range, as `readOnCallTimeByUserRequest` reads one: none when it is not
-/// a date with its time and offset.
+/// A moment of the range that is asked for (`startsAt`, `endsAt`): none when it is not a date
+/// with its time and offset, as RFC 3339 writes one.
 fn range_moment(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = value?.as_str()?;
     DateTime::parse_from_rfc3339(text)
@@ -59,10 +41,12 @@ fn range_moment(value: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|at| at.with_timezone(&Utc).trunc_subsecs(3))
 }
 
+/// Counts the logs of a range, and with `onCallDutyPolicyId`, which no page of OneUptime sends,
+/// only that policy's.
 pub(super) async fn time_log_minutes_by_user(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<MinutesByUserRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let mut props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
@@ -74,9 +58,10 @@ pub(super) async fn time_log_minutes_by_user(
         DatabaseRequestType::Read,
         "You do not have permission to read this project's on-call time logs.",
     )?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
     let (Some(starts_at), Some(ends_at)) = (
-        range_moment(body.starts_at.as_ref()),
-        range_moment(body.ends_at.as_ref()),
+        range_moment(body.get("startsAt")),
+        range_moment(body.get("endsAt")),
     ) else {
         return Err(DomainError::BadData(
             "The request must say when the range starts and when it ends, as dates.".to_string(),
@@ -95,11 +80,11 @@ pub(super) async fn time_log_minutes_by_user(
             json!({ "_type": "GreaterThanOrNull", "value": iso_millis(starts_at) }),
         ),
     ]);
-    if let Some(policy) = body.on_call_duty_policy_id.as_deref() {
-        if !policy.trim().is_empty() {
-            let policy = parse_uuid(policy, "Invalid policy ID.")?;
-            query.insert("onCallDutyPolicyId".to_string(), json!(policy));
-        }
+    // Null and an empty text name no policy.
+    let policy = body.get("onCallDutyPolicyId").filter(|id| !id.is_null());
+    if let Some(policy) = policy.filter(|id| id.as_str().is_none_or(|id| !id.trim().is_empty())) {
+        let policy = parse_uuid(policy.as_str().unwrap_or_default(), "Invalid policy ID.")?;
+        query.insert("onCallDutyPolicyId".to_string(), json!(policy));
     }
 
     #[cfg(feature = "testing")]

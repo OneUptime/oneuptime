@@ -31,6 +31,15 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// A severity of `project`, for incidents and for alerts.
+fn severity_in(store: &InMemoryIncidentsStore, project: &str) -> String {
+    let severity = Uuid::new_v4().to_string();
+    for kind in ["Incident", "Alert"] {
+        store.seed_project_severity(project, kind, &severity, "Critical");
+    }
+    severity
+}
+
 #[tokio::test]
 async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_holidays_and_readiness(
 ) {
@@ -53,6 +62,7 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
     let exec_id = Uuid::new_v4().to_string();
 
     let inc_store = Arc::new(InMemoryIncidentsStore::default());
+    let severity = severity_in(&inc_store, &proj);
     let oncall_store = Arc::new(InMemoryOnCallStore::default());
     oncall_store.add_project_member(&proj, &owner);
     oncall_store.add_project_member(&proj, &member);
@@ -448,9 +458,9 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
 
     // 3. Test page preview (self, member, policy) + page-person + page-policy + result + fire-drill preview!
     for body in [
-        json!({"recordKind": "Incident"}),
-        json!({"userId": member, "recordKind": "Alert"}),
-        json!({"policyId": pol_id, "walksEscalation": true, "recordKind": "Incident"}),
+        json!({"recordKind": "Incident", "severityId": severity}),
+        json!({"userId": member, "recordKind": "Alert", "severityId": severity}),
+        json!({"policyId": pol_id, "walksEscalation": true, "recordKind": "Incident", "severityId": severity}),
     ] {
         let (st, v) = send(
             Method::POST,
@@ -463,7 +473,7 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
     let (st, pp) = send(
         Method::POST,
         "/on-call-test-page/page-person".to_string(),
-        Some(json!({"userId": owner, "recordKind": "Incident", "message": "Self test"})),
+        Some(json!({"userId": owner, "recordKind": "Incident", "severityId": severity})),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "page-person={pp}");
@@ -479,7 +489,7 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
     let (st, pf) = send(
         Method::POST,
         "/on-call-test-page/page-policy".to_string(),
-        Some(json!({"policyId": pol_id, "walksEscalation": true})),
+        Some(json!({"policyId": pol_id, "walksEscalation": true, "recordKind": "Incident", "severityId": severity})),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "page-policy={pf}");
@@ -772,6 +782,7 @@ async fn wave10_oncall_api_validation_billing_test_page_and_ladder_edges() {
     let exec_done = Uuid::new_v4().to_string();
 
     let inc_store = Arc::new(InMemoryIncidentsStore::default());
+    let severity = severity_in(&inc_store, &proj);
     let oncall_store = Arc::new(InMemoryOnCallStore::default());
     oncall_store.add_project_member(&proj, &owner);
     oncall_store.set_accepted_project_members(&proj, &[&owner]);
@@ -1144,12 +1155,13 @@ async fn wave10_oncall_api_validation_billing_test_page_and_ladder_edges() {
     }
 
     // 2. test-page preview: opt-out user, unverified multi-channel Alert preview, empty policy level, monitor preview!
-    for payload in [
+    for mut payload in [
         json!({"targetType": "person", "userId": owner, "recordKind": "Incident"}),
         json!({"targetType": "person", "userId": owner, "recordKind": "Alert"}),
         json!({"targetType": "policy", "policyId": pol_empty, "recordKind": "Incident"}),
-        json!({"targetType": "monitor", "monitorId": mon_id}),
+        json!({"targetType": "monitor", "monitorId": mon_id, "recordKind": "Incident"}),
     ] {
+        payload["severityId"] = json!(severity);
         let (st, _) = send(
             Method::POST,
             "/on-call-test-page/preview".to_string(),

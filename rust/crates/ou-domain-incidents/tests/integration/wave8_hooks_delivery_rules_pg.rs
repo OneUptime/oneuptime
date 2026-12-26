@@ -1221,13 +1221,14 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId",
              "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType",
              "isObserverPage", "onCallPolicyExecutionRepeatCount", "scheduleGapRetryCount",
-             "testPageWalksEscalation", "testPageRecordKind")
+             "testPageWalksEscalation", "testPageRecordKind", "testPageSeverityId")
            VALUES ($1, 1, $2, $3, 'Executing', 'Test page', 'Incident Created',
-                   FALSE, 0, 0, FALSE, 'Incident')"#,
+                   FALSE, 0, 0, FALSE, 'Incident', $4)"#,
     )
     .bind(run_id)
     .bind(s.project_id)
     .bind(pol_id)
+    .bind(s.inc_sev)
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -1266,14 +1267,15 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
             .await?;
     sqlx::query(
         r#"INSERT INTO "UserNotificationRule" ("_id", "version", "projectId", "userId",
-             "ruleType", "userEmailId", "userPushId", "notifyAfterMinutes")
-           VALUES ($1, 1, $2, $3, 'When incident on-call policy is executed', $4, $5, 0)"#,
+             "ruleType", "userEmailId", "userPushId", "incidentSeverityId", "notifyAfterMinutes")
+           VALUES ($1, 1, $2, $3, 'When incident on-call policy is executed', $4, $5, $6, 0)"#,
     )
     .bind(Uuid::new_v4())
     .bind(s.project_id)
     .bind(s.user_named)
     .bind(email_id)
     .bind(push_id)
+    .bind(s.inc_sev)
     .execute(&pool)
     .await?;
 

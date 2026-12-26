@@ -11,6 +11,7 @@ use super::direct_page::{
 };
 use super::*;
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
+use crate::live_notifications::test_page_facts::UNREADABLE_TEST_MESSAGE;
 use crate::live_notifications::without_rule::lines_without_rule;
 use crate::live_notifications::WAITING_FOR_LATER_RULES_MESSAGE;
 use crate::paging_feed::run_text::{
@@ -195,6 +196,7 @@ fn of_test_steps(failed: &FailedTries) -> Vec<String> {
         PAGE_SCHEDULED_MESSAGE.to_string(),
         SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
         TEST_PAGE_RULES_RAN_MESSAGE.to_string(),
+        UNREADABLE_TEST_MESSAGE.to_string(),
         failed.ending_of_page(None),
     ];
     lines.extend(lines_without_rule().1);

@@ -8,7 +8,10 @@ use crate::escalation::{
 };
 use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
+use request::{person_sent, policy_sent, TestedPage};
 use serde_json::Map;
+
+pub(super) mod request;
 
 /// Valkey/cache namespaces and windows for on-call test page rate limits
 /// (`OnCallTestPageService.ts` / `OnCallTestPage.ts`, `#16604`).
@@ -189,31 +192,6 @@ pub(super) async fn assert_target_is_project_member(
 // 8. OnCallTestPageAPI (incl. Fire Drills)
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PagePersonRequest {
-    /// Target user UUID; omitted by Dashboard for `"Send me a test page"` (`target.kind === "self"`).
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    record_kind: Option<String>,
-    #[serde(default)]
-    severity_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PagePolicyRequest {
-    #[serde(alias = "policyId")]
-    on_call_duty_policy_id: String,
-    #[serde(default)]
-    record_kind: Option<String>,
-    #[serde(default)]
-    severity_id: Option<String>,
-    #[serde(default)]
-    walks_escalation: bool,
-}
-
 /// Canonical `OnCallPageChannel` display label from a method type or column name.
 pub(super) fn canonical_page_channel(raw: &str) -> Option<&'static str> {
     let compact: String = raw
@@ -244,50 +222,6 @@ pub(super) fn can_acknowledge_test_page_channel(channel: &str) -> bool {
         channel,
         "Call" | "SMS" | "Telegram" | "Push" | "Email" | "Slack" | "Microsoft Teams" | "Mattermost"
     )
-}
-
-/// Parses `recordKind` for a test page (`"Incident"` or `"Alert"`, defaulting to `"Incident"`
-/// when omitted for legacy callers).
-pub(super) fn parse_test_page_record_kind(raw: Option<&str>) -> Result<&'static str, DomainError> {
-    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok("Incident");
-    };
-    if trimmed.eq_ignore_ascii_case("Incident") {
-        Ok("Incident")
-    } else if trimmed.eq_ignore_ascii_case("Alert") {
-        Ok("Alert")
-    } else {
-        Err(DomainError::BadData(
-            "recordKind must be Incident or Alert.".to_string(),
-        ))
-    }
-}
-
-/// Validates an optional `severityId` against the project's `IncidentSeverity` or `AlertSeverity`
-/// table (`OnCallTestPageService.readSeverity`).
-pub(super) async fn validate_test_page_severity(
-    state: &IncidentsDomainState,
-    project_id: &str,
-    record_kind: &str,
-    raw_severity_id: Option<&str>,
-) -> Result<Option<String>, DomainError> {
-    let Some(raw) = raw_severity_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let sev_id = parse_uuid(raw, "Invalid severity ID.")?;
-    let found = state
-        .incidents_store
-        .find_project_severity(project_id, record_kind, &sev_id)
-        .await?;
-    if found.is_none() {
-        let msg = if record_kind.eq_ignore_ascii_case("Alert") {
-            "Pick one of this project's alert severities."
-        } else {
-            "Pick one of this project's incident severities."
-        };
-        return Err(DomainError::BadData(msg.to_string()));
-    }
-    Ok(Some(sev_id))
 }
 
 /// Whether the caller may act on a member other than themselves - send them a test page, or
@@ -363,28 +297,19 @@ pub(super) async fn policy_to_test(
 pub(super) async fn test_page_person(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<PagePersonRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     assert_credentials_present(&props)?;
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
-    let severity_id = validate_test_page_severity(
-        &state,
-        &project_id,
-        record_kind,
-        body.severity_id.as_deref(),
-    )
-    .await?;
-    let target_uid = match body.user_id.as_deref() {
-        Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
-        None => caller_id.clone(),
-    };
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let target_uid = person_sent(&body)?.unwrap_or_else(|| caller_id.clone());
     if target_uid != caller_id {
         assert_may_act_on_member(&props, &project_id)?;
     }
+    let tested = TestedPage::read(&state, &project_id, &body).await?;
     assert_target_is_project_member(&state, &project_id, &target_uid).await?;
 
     let now = state.clock.now();
@@ -426,8 +351,8 @@ pub(super) async fn test_page_person(
         created_at: now,
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
-        test_page_record_kind: Some(record_kind.to_string()),
-        test_page_severity_id: severity_id,
+        test_page_record_kind: Some(tested.record_kind.to_string()),
+        test_page_severity_id: Some(tested.severity_id),
         started_by_user_id: Some(caller_id.clone()),
         walks_escalation: false,
         is_observer_page: false,
@@ -527,7 +452,7 @@ pub(super) async fn test_page_person(
         } else {
             "Member"
         },
-        record_kind,
+        tested.record_kind,
     );
 
     Ok(json_no_cache(&json!({
@@ -541,23 +466,18 @@ pub(super) async fn test_page_person(
 pub(super) async fn test_page_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<PagePolicyRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     assert_credentials_present(&props)?;
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
-    let severity_id = validate_test_page_severity(
-        &state,
-        &project_id,
-        record_kind,
-        body.severity_id.as_deref(),
-    )
-    .await?;
-    let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let pid = policy_sent(&body)?
+        .ok_or_else(|| DomainError::BadData("policyId is required.".to_string()))?;
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
+    let tested = TestedPage::read(&state, &project_id, &body).await?;
     claim_test_page_limits(
         &state,
         &project_id,
@@ -581,15 +501,16 @@ pub(super) async fn test_page_policy(
                 trigger_title: String::new(),
                 is_test_page: true,
             },
-            body.walks_escalation,
+            body.get("walksEscalation") == Some(&Value::Bool(true)),
             crate::escalation::TestRun {
-                record_kind: record_kind.to_string(),
-                severity_id,
+                record_kind: tested.record_kind.to_string(),
+                severity_id: Some(tested.severity_id),
                 sent_by_user_id: Some(caller_id.clone()),
             },
         )
         .await?;
-    state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", record_kind);
+    let kind = tested.record_kind;
+    state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", kind);
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,

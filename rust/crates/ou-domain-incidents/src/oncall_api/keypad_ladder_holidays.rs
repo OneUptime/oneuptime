@@ -1,6 +1,9 @@
 //! `UserOnCallLogTimelineAPI`, `PagingLadderAPI`, and `HolidayCalendarAPI`.
 
 use super::*;
+use ladder_request::{cards_kept, member_named, members_named, steps_sent};
+
+mod ladder_request;
 
 // ============================================================================
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
@@ -150,56 +153,9 @@ pub(super) async fn custom_channel_page_action(
 // 10. PagingLadderAPI
 // ============================================================================
 
-pub(super) const MAX_PAGING_LADDER_DEFAULT_MEMBERS: usize = 100;
-pub(super) const MAX_PAGING_LADDER_WAIT_MINUTES: u32 = 24 * 60;
 pub(super) const PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE: &str = "Skipped: they have verified none of the ways the default ladder uses, so their own rules stay as they are.";
 /// What an administrator reads of somebody whose ladder failed for a reason that is the server's.
 pub(super) const PAGING_LADDER_DEFAULT_FAILED_MESSAGE: &str = "The default ladder could not be applied to this member. Try again, or open their How to Reach Me.";
-pub(super) const VALID_REPEAT_MINUTES: &[u32] = &[0, 1, 2, 3, 5, 10, 15, 30];
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ApplyDefaultLadderRequest {
-    #[serde(default)]
-    user_ids: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PagingLadderApplyStepInput {
-    /// Dashboard sends `methodColumn` (`"userPushId"`, `"userSmsId"`, ...).
-    #[serde(default)]
-    method_column: Option<String>,
-    /// Legacy callers send `methodType` (`"Push"`, `"SMS"`, ...).
-    #[serde(default)]
-    method_type: Option<String>,
-    #[serde(default)]
-    method_id: Option<String>,
-    /// Dashboard sends `notifyAfterMinutes`; legacy callers send `startAfterMinutes`.
-    #[serde(default, alias = "startAfterMinutes")]
-    notify_after_minutes: Option<u32>,
-    #[serde(default)]
-    push_notification_level: Option<String>,
-    #[serde(default)]
-    repeat_every_minutes: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PagingLadderKeepCardInput {
-    rule_type: String,
-    severity_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PagingLadderApplyRequest {
-    steps: Vec<PagingLadderApplyStepInput>,
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    keep_cards: Vec<PagingLadderKeepCardInput>,
-}
 
 pub(super) fn describe_channels_sentence(channels: &[String]) -> String {
     let display: Vec<&str> = channels
@@ -497,42 +453,19 @@ fn describe_applied_default(left_out_channels: &[String], kept_channels: &[Strin
 pub(super) async fn paging_ladder_apply_default(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    body: Option<Json<ApplyDefaultLadderRequest>>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     if !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS) {
         return Err(DomainError::NotAuthorized(
-            "You do not have permission to apply the project's default ladder to members."
+            "Only a Project Admin, or someone who may edit members' notification rules, can apply the project's default ladder to members."
                 .to_string(),
         ));
     }
-
-    let req = body.map(|b| b.0).unwrap_or_default();
-    let Some(raw_ids) = req.user_ids else {
-        return Err(DomainError::BadData(
-            "Send the members to apply the default ladder to as userIds.".to_string(),
-        ));
-    };
-    if raw_ids.is_empty() {
-        return Err(DomainError::BadData(
-            "Send the members to apply the default ladder to as userIds.".to_string(),
-        ));
-    }
-    let mut target_user_ids: Vec<String> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    for raw in raw_ids {
-        let uid = parse_uuid(&raw, "userIds must be a list of project member IDs.")?;
-        if seen_ids.insert(uid.clone()) {
-            target_user_ids.push(uid);
-        }
-    }
-    if target_user_ids.len() > MAX_PAGING_LADDER_DEFAULT_MEMBERS {
-        return Err(DomainError::BadData(format!(
-            "Apply the default ladder to at most {MAX_PAGING_LADDER_DEFAULT_MEMBERS} members at a time."
-        )));
-    }
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let target_user_ids = members_named(&body)?;
 
     let default_steps = state
         .oncall_store
@@ -540,7 +473,7 @@ pub(super) async fn paging_ladder_apply_default(
         .await?;
     if default_steps.is_empty() {
         return Err(DomainError::BadData(
-            "This project has no default paging ladder yet. Set one in Project Settings, then try again."
+            "This project has no default ladder yet. Set one in Project Settings > Notifications > Notification Channels, then apply it."
                 .to_string(),
         ));
     }
@@ -582,23 +515,13 @@ pub(super) async fn paging_ladder_apply_default(
 pub(super) async fn paging_ladder_apply(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<PagingLadderApplyRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    if body.steps.is_empty() {
-        return Err(DomainError::BadData(
-            "Paging ladder must include at least one step.".to_string(),
-        ));
-    }
-    let target_uid = match body.user_id.as_deref() {
-        Some(raw) => parse_uuid(
-            raw,
-            "The member to save a ladder for is not one OneUptime knows. Open their page under Users, then save again.",
-        )?,
-        None => caller_id.clone(),
-    };
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let target_uid = member_named(&body, &caller_id)?;
     if target_uid != caller_id {
         if !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS) {
             return Err(DomainError::NotAuthorized(
@@ -616,83 +539,8 @@ pub(super) async fn paging_ladder_apply(
             )));
         }
     }
-
-    let mut save_steps: Vec<PagingLadderSaveStep> = Vec::with_capacity(body.steps.len());
-    for raw_step in body.steps {
-        let raw_channel = raw_step
-            .method_column
-            .as_deref()
-            .or(raw_step.method_type.as_deref())
-            .ok_or_else(|| {
-                DomainError::BadData(
-                    "Each step must name a methodColumn or methodType.".to_string(),
-                )
-            })?;
-        let channel = canonical_page_channel(raw_channel).ok_or_else(|| {
-            DomainError::BadData(format!("{raw_channel} is not a way OneUptime pages."))
-        })?;
-        let wait = raw_step.notify_after_minutes.unwrap_or(0);
-        if wait > MAX_PAGING_LADDER_WAIT_MINUTES {
-            return Err(DomainError::BadData(
-                "A step's wait must be a whole number of minutes from 0 to 1440 (a day)."
-                    .to_string(),
-            ));
-        }
-        if let Some(ref level) = raw_step.push_notification_level {
-            if !matches!(level.as_str(), "Critical" | "Standard") {
-                return Err(DomainError::BadData(
-                    "A push step must sound as a Critical alert or a Standard notification."
-                        .to_string(),
-                ));
-            }
-        }
-        if let Some(repeat) = raw_step.repeat_every_minutes {
-            if !VALID_REPEAT_MINUTES.contains(&repeat) {
-                return Err(DomainError::BadData(
-                    "A push step repeats every 1, 2, 3, 5, 10, 15 or 30 minutes, or not at all."
-                        .to_string(),
-                ));
-            }
-            if repeat > 0 && channel != "Push" {
-                return Err(DomainError::BadData(
-                    "Only a push step can repeat until acknowledged.".to_string(),
-                ));
-            }
-        }
-        let method_id = match raw_step.method_id.as_deref() {
-            Some(mid) if !mid.trim().is_empty() => {
-                Some(parse_uuid(mid, "Each step's methodId must be a valid ID.")?)
-            }
-            _ => None,
-        };
-        save_steps.push(PagingLadderSaveStep {
-            start_after_minutes: wait,
-            method_type: channel.to_string(),
-            method_id,
-            push_notification_level: if channel == "Push" {
-                raw_step.push_notification_level
-            } else {
-                None
-            },
-            repeat_every_minutes: if channel == "Push" {
-                raw_step.repeat_every_minutes
-            } else {
-                None
-            },
-        });
-    }
-
-    let mut keep_cards: Vec<PagingLadderKeepCard> = Vec::with_capacity(body.keep_cards.len());
-    for card in body.keep_cards {
-        let sev_id = parse_uuid(
-            &card.severity_id,
-            "Each keepCards entry needs a valid severityId.",
-        )?;
-        keep_cards.push(PagingLadderKeepCard {
-            rule_type: card.rule_type,
-            severity_id: sev_id,
-        });
-    }
+    let save_steps = steps_sent(&body)?;
+    let keep_cards = cards_kept(&body)?;
 
     let save_res = state
         .oncall_store
