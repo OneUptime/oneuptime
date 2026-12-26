@@ -105,7 +105,7 @@ OpenTelemetry Android registra tutto questo da solo. Gli attributi del dispositi
 | Sessioni | `session.id` su ogni span e log, e gli eventi `session.start` e `session.end` | **Tracce** e **Log**, cercati con `@session.id:` |
 | Cambi di rete | Un evento `network.change`, e `network.connection.type` su ogni span e log | **Log** |
 
-Crash e ANR arrivano in **Eccezioni** come non gestiti, raggruppati per stack trace, con la sessione in cui sono avvenuti. L'agente salva un crash su disco mentre l'app muore e lo invia da lì, quindi un crash avvenuto offline arriva comunque quando l'app torna a girare con una rete.
+Crash e ANR arrivano in **Eccezioni** come non gestiti, raggruppati per stack trace, con la sessione in cui sono avvenuti. L'agente salva un crash su disco mentre l'app muore e lo invia da lì, quindi un crash avvenuto offline arriva comunque quando l'app torna a girare con una rete. Un [monitor eccezioni](/docs/monitor/exceptions-monitor) conta un crash o un ANR quando arriva, a meno che non sia avvenuto più di un giorno prima, e l'avviso dice quando è avvenuto.
 
 La **Panoramica** dell'applicazione li riassume per te: **Sessioni**, **Sessioni senza crash**, **Crash**, **ANR**, **Avvii dell'app**, **Avvio a freddo (p95)** e **Frame bloccati**, e ognuno apre le eccezioni, gli span o gli eventi che conta. Finché l'app non invia avvii o frame, i loro grafici dicono cosa li attiva. Le sue **Raccomandazioni** offrono monitor per crash, ANR, avvii a freddo lenti, frame bloccati, e un'app o uno dei suoi dispositivi che smette di inviare dati.
 

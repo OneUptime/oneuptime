@@ -120,6 +120,7 @@ Via API-et er **Bare uhåndterte unntak** `unhandledOnly` og **Utelat unntakstyp
 
 - **Hvert minutt.** En unntaksmonitor sjekkes ikke av sonder, så den har ikke noe intervall å angi og ingen side **Sonder og intervall**.
 - **Forekomster, ikke unntakstyper.** Monitoren teller hver gang et samsvarende unntak oppsto innenfor **Tidsvindu**. Ett unntak som kastes 40 ganger, teller 40.
+- **Et krasj i en mobilapp teller når det kommer inn.** En app som krasjer, sender krasjet neste gang den åpnes, ofte timer senere, med tidspunktet da det skjedde. Derfor teller krasjene, ANR-ene og hengene i appen i vinduet de kommer inn i, hvert én gang, også for **Nye unntak** og andelene av øktene og installasjonene, og varselet sier når de skjedde. Det som kommer inn mer enn en dag etter at det skjedde, telles ikke, så en skuff med gamle enheter som slås på, varsler ingen.
 - **Løste og arkiverte unntak utelates.** Med mindre du slår på **Inkluder løste unntak** eller **Inkluder arkiverte unntak**, teller ikke forekomstene av et unntak du har merket som løst eller arkivert. Å merke et unntak som løst kan derfor lukke hendelsen det åpnet. Når et løst unntak oppstår igjen, blir det automatisk uløst og telles på nytt.
 - **Ingen unntak er et antall på 0.**
 - **OneUptimes eget nedetid er ikke stillhet.** Så lenge tidsvinduet inneholder tid da OneUptime selv ikke mottok data (det startet på nytt, ble oppgradert eller tok igjen et etterslep), venter sjekken: statusen endres ikke, og ingen hendelse eller varsel åpnes eller løses. Se [Når OneUptime ikke mottar data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ I tillegg til hvor mange unntak som skjedde, kan en unntaksmonitor varsle ved de
 | --- | --- |
 | **Nye unntak** | Samsvarende unntak som ses for første gang og verken er løst eller arkivert. |
 | **Unntak med regresjon** | Samsvarende unntak du har løst, som kom tilbake og fortsatt er åpne. |
-| **Økning i unntak (i %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. Et unntak som når OneUptime mer enn ti minutter etter at det skjedde, for eksempel et krasj en app sender neste gang den åpnes, telles med i det vanlige innen en time. |
+| **Økning i unntak (i %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. |
 
 Nye og tilbakevendte unntak filtreres etter tjeneste, unntakstype, miljø og melding, og også etter infrastrukturenhet: et unntak telles når en av forekomstene i vinduet kom fra en av de valgte enhetene.
 

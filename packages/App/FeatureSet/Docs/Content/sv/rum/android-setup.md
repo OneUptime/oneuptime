@@ -105,7 +105,7 @@ OpenTelemetry Android registrerar allt detta av sig självt. Enhetsattributen so
 | Sessioner | `session.id` på varje span och logg, och händelserna `session.start` och `session.end` | **Spår** och **Loggar**, sökta med `@session.id:` |
 | Nätverksändringar | En `network.change`-händelse, och `network.connection.type` på varje span och logg | **Loggar** |
 
-Krascher och ANR:er når **Undantag** som ohanterade, grupperade efter sina stackspårningar, med sessionen de inträffade i. Agenten sparar en krasch till disk medan appen dör och skickar den därifrån, så en krasch som inträffar offline kommer ändå in när appen körs igen med nätverk.
+Krascher och ANR:er når **Undantag** som ohanterade, grupperade efter sina stackspårningar, med sessionen de inträffade i. Agenten sparar en krasch till disk medan appen dör och skickar den därifrån, så en krasch som inträffar offline kommer ändå in när appen körs igen med nätverk. En [undantagsmonitor](/docs/monitor/exceptions-monitor) räknar en krasch eller en ANR när den kommer in, om den inte inträffade mer än en dag före det, och larmet säger när den inträffade.
 
 Applikationens sida **Översikt** läser av dessa åt dig: **Sessioner**, **Kraschfria sessioner**, **Krascher**, **ANR:er**, **Appstarter**, **Kallstart (p95)** och **Frusna bildrutor**, som var och en öppnar de undantag, spans eller händelser den räknar. Tills appen skickar appstarter eller bildrutor visar deras diagram vad som slår på dem. Dess sida **Rekommendationer** erbjuder monitorer för krascher, ANR:er, långsamma kallstarter, frusna bildrutor, och en app eller en av dess enheter som slutar rapportera.
 

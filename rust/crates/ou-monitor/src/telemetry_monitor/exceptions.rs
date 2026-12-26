@@ -3,9 +3,13 @@
 //!
 //! Whether an exception is resolved, archived, new or back is kept in PostgreSQL, and each time
 //! it happened in ClickHouse; the fingerprint joins the two. Once an exception is merged into
-//! another, what happens of it counts for that one, whose state alone decides.
+//! another, what happens of it counts for that one, whose state alone decides. When it counts,
+//! [`super::exception_arrivals`] says.
 
 use super::count_baselines::CountedWindow;
+use super::exception_arrivals::{
+    of_window, reported_for_another_window, CountedBy, Selected, Window,
+};
 use super::{
     json_u64, share_with_exceptions_percent, typed_text, TelemetryMonitorEvaluator,
     STORED_APP_INSTALL_SQL,
@@ -20,8 +24,9 @@ use crate::infra_scoping::{
 };
 use crate::json::{items, truthy};
 use crate::retry_hints::judged_conditions;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_analytics_api::hashed_address::HashedAddressSignal;
+use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -33,6 +38,9 @@ const DAY_SECONDS: i64 = 86_400;
 
 /// How many exceptions one statement names: ClickHouse reads statements of up to 256 KiB.
 const MAX_NAMED: usize = 3_000;
+
+/// How many exceptions the page of an alert is told by name.
+const MAX_SHOWN: usize = 20;
 
 /// The exceptions that are left out, and all that was merged into them.
 const LEFT_OUT: &str = r#"
@@ -49,8 +57,10 @@ const LEFT_OUT: &str = r#"
     JOIN left_out ON left_out."_id" = merged."mergedIntoTelemetryExceptionId"
     WHERE merged."deletedAt" IS NULL AND merged."fingerprint" <> ''"#;
 
-/// An exception that was first seen in the window.
-pub(crate) const IS_NEW: &str = r#""firstSeenAt" >= $2 AND "firstSeenAt" < $3"#;
+/// An exception that was first seen in the window, or that a mobile app's crash which counts in
+/// it was the first report of, whenever that happened.
+pub(crate) const IS_NEW: &str = r#"("firstSeenAt" >= $2 AND "firstSeenAt" < $3
+    OR "createdAt" >= $2 AND "fingerprint" = ANY($13))"#;
 
 /// One that came back in it after it was resolved, and is still open.
 pub(crate) const IS_BACK: &str =
@@ -266,17 +276,102 @@ fn between(column: &str, from: DateTime<Utc>, until: DateTime<Utc>) -> String {
     )
 }
 
-/// How often the exceptions that are not left out happened.
-fn counted_among(happened: &HashMap<String, u64>, left_out: &HashSet<String>) -> u64 {
-    let counted = happened
-        .iter()
-        .filter(|(exception, _)| !left_out.contains(*exception));
-    counted.map(|(_, times)| times).sum()
+/// How often something counts in a window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Counted {
+    times: u64,
+    /// As a mobile app's crash, ANR or hang.
+    faults: u64,
+    /// Though it happened before the window.
+    late: u64,
+    /// When the first of these happened, in milliseconds.
+    first_late_ms: Option<i64>,
+}
+
+impl Counted {
+    fn of_row(row: &Value) -> Self {
+        let number = |name: &str| json_u64(row.get(name)).unwrap_or_default();
+        let late = number("late");
+        let first = i64::try_from(number("firstMs")).ok();
+        Self {
+            times: number("times"),
+            faults: number("faults"),
+            late,
+            first_late_ms: first.filter(|_| late > 0),
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.times += other.times;
+        self.faults += other.faults;
+        self.late += other.late;
+        let first = [self.first_late_ms, other.first_late_ms];
+        self.first_late_ms = first.into_iter().flatten().min();
+    }
+}
+
+/// How often the exceptions that are not left out count.
+fn counted_among(happened: &HashMap<String, Counted>, left_out: &HashSet<String>) -> Counted {
+    let mut all = Counted::default();
+    for (exception, counted) in happened {
+        if !left_out.contains(exception) {
+            all.add(*counted);
+        }
+    }
+    all
+}
+
+/// The window of a check as its root cause names it, with when the crashes happened that count in
+/// it because a mobile app reported them in it.
+pub(crate) fn window_with_late_ones(window: String, check: &Value) -> String {
+    let first = check.get("firstLateExceptionAt").and_then(Value::as_str);
+    let first = first.and_then(|first| DateTime::parse_from_rfc3339(first).ok());
+    let Some(first) = first else {
+        return window;
+    };
+    let first = first.to_utc().format("%Y-%m-%d %H:%M:%S");
+    match json_u64(check.get("lateExceptionCount")) {
+        Some(late) if late > 1 => format!(
+            "{window}. Mobile apps reported {late} crashes, ANRs or hangs in this time that \
+             happened before it, the first at {first} UTC."
+        ),
+        _ => format!(
+            "{window}. A mobile app reported a crash, ANR or hang in this time that happened \
+             before it, at {first} UTC."
+        ),
+    }
+}
+
+/// What a check says of what counts in its window though it happened before: how often, since
+/// when, and which exceptions the page of its alert is to show. Nothing when there is none.
+fn late_ones(
+    counted: Counted,
+    in_window: &HashMap<String, Counted>,
+    left_out: &HashSet<String>,
+) -> Vec<(&'static str, Value)> {
+    let first = counted.first_late_ms;
+    let Some(first) = first.and_then(DateTime::from_timestamp_millis) else {
+        return Vec::new();
+    };
+    let first = first.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut check = vec![
+        ("lateExceptionCount", json!(counted.late)),
+        ("firstLateExceptionAt", json!(first)),
+    ];
+    let exceptions = in_window.keys();
+    let mut exceptions: Vec<&String> = exceptions
+        .filter(|exception| !left_out.contains(*exception))
+        .collect();
+    if exceptions.len() <= MAX_SHOWN {
+        exceptions.sort_unstable();
+        check.push(("countedFingerprints", json!(exceptions)));
+    }
+    check
 }
 
 /// The condition that keeps what is left out from a statement that counts no exceptions. It names
 /// those of the window only, most often none, or those that are kept when they are too many.
-fn without(left_out: &HashSet<String>, in_window: &HashMap<String, u64>) -> Option<String> {
+fn without(left_out: &HashSet<String>, in_window: &HashMap<String, Counted>) -> Option<String> {
     let of_window = in_window.keys().cloned();
     let (mut gone, kept): (Vec<String>, Vec<String>) =
         of_window.partition(|exception| left_out.contains(exception));
@@ -343,13 +438,29 @@ impl ExceptionWindow {
         })
     }
 
-    /// What ClickHouse asks of each time a counted exception happened in the window.
-    pub(crate) fn occurrences(&self) -> String {
+    /// Reads what counts in the window, as [`of_window`] does.
+    pub(crate) fn counted(&self, select: impl Fn(CountedBy<'_>) -> Selected) -> String {
         let of_the_monitor = self.filters.of_occurrences(self.project_id);
-        format!(
-            "{of_the_monitor} AND {}",
-            between("time", self.start, self.end)
-        )
+        of_window(&of_the_monitor, (self.start, self.end), select)
+    }
+
+    /// Those of some exceptions, by fingerprint, whose state says that they are new or back in
+    /// the window for a mobile app's crash that does not count in it.
+    pub(crate) async fn reported_elsewhere(
+        &self,
+        clickhouse: &ClickHouseClient,
+        fingerprints: &[String],
+    ) -> Result<HashSet<String>, ClickHouseError> {
+        let mut elsewhere = HashSet::new();
+        for named in fingerprints.chunks(MAX_NAMED) {
+            let window = (self.start, self.end);
+            let statement = reported_for_another_window(self.project_id, named, window);
+            for row in clickhouse.query_json_rows::<Value>(&statement).await? {
+                let exception = row.get("exception").and_then(Value::as_str);
+                elsewhere.extend(exception.map(str::to_string));
+            }
+        }
+        Ok(elsewhere)
     }
 
     /// The exceptions the monitor leaves out, by fingerprint
@@ -370,17 +481,26 @@ impl ExceptionWindow {
     }
 
     /// `selected` of the monitor's exceptions, [`IS_NEW`] and [`IS_BACK`] among them, and
-    /// `narrowed`. `happened` are those of the window, by fingerprint, that are not left out.
+    /// `narrowed`. `happened` are those that count in the window, by fingerprint, that are not
+    /// left out, each with whether a mobile app reported it.
     pub(crate) async fn exceptions<'a>(
         &self,
         pool: &PgPool,
         (selected, narrowed): (&str, &str),
-        happened: impl Iterator<Item = &'a String>,
+        happened: impl Iterator<Item = (&'a String, bool)>,
     ) -> Result<Vec<PgRow>, sqlx::Error> {
         let filters = &self.filters;
         // What a resource sent is known of what happened, not of an exception.
-        let of_resources = !filters.entity_keys.is_empty();
-        let of_resources = of_resources.then(|| happened.cloned().collect::<Vec<String>>());
+        let mut of_resources = (!filters.entity_keys.is_empty()).then(Vec::new);
+        let mut reported: Vec<&String> = Vec::new();
+        for (exception, is_reported) in happened {
+            if let Some(of_resources) = &mut of_resources {
+                of_resources.push(exception);
+            }
+            if is_reported {
+                reported.push(exception);
+            }
+        }
         let statement = format!("SELECT {selected} {OF_THE_MONITOR} {narrowed}");
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(self.project_id)
@@ -395,6 +515,7 @@ impl ExceptionWindow {
             .bind(filters.is_unhandled_only)
             .bind(filters.message.as_ref().map(|message| &message.texts))
             .bind(of_resources)
+            .bind(reported)
             .fetch_all(pool)
             .await
     }
@@ -414,30 +535,26 @@ impl TelemetryMonitorEvaluator {
         let left_out = window.left_out(&self.pool).await?;
         let (filters, seconds, start) = (&window.filters, window.seconds, window.start);
         let occurrences = filters.of_occurrences(project_id);
-        let in_window = self.times_happened(&occurrences, start, now).await?;
-        let count = counted_among(&in_window, &left_out);
+        let in_window = self.times_counted(&occurrences, (start, now)).await?;
+        let counted = counted_among(&in_window, &left_out);
+        let count = counted.times;
         let mut check = vec![
             ("exceptionCount", json!(count)),
             ("evaluatedAt", json!(now.to_rfc3339())),
         ];
+        check.extend(late_ones(counted, &in_window, &left_out));
 
         if asked.new_or_regressed {
-            let selected =
-                format!("count(*) FILTER (WHERE {IS_NEW}), count(*) FILTER (WHERE {IS_BACK})");
-            let happened = in_window.keys();
-            let happened = happened.filter(|exception| !left_out.contains(*exception));
-            let counts = window.exceptions(&self.pool, (&selected, ""), happened);
-            let counts = counts.await?;
-            let counts = counts.first().ok_or(sqlx::Error::RowNotFound)?;
-            let (new, regressed): (i64, i64) = (counts.try_get(0)?, counts.try_get(1)?);
+            let counts = self.new_and_back(&window, &in_window, &left_out);
+            let (new, regressed) = counts.await?;
             check.push(("newExceptionCount", json!(new)));
             check.push(("regressedExceptionCount", json!(regressed)));
         }
 
         if asked.increase {
             let day_before = start - ChronoDuration::seconds(DAY_SECONDS);
-            let happened = self.times_happened(&occurrences, day_before, start).await?;
-            let of_day = counted_among(&happened, &left_out) as f64;
+            let happened = self.times_counted(&occurrences, (day_before, start));
+            let of_day = counted_among(&happened.await?, &left_out).times as f64;
             let usual = of_day * seconds as f64 / DAY_SECONDS as f64;
             let increase = increase_percent(count as f64, usual);
             let usual = (usual * 100.0).round() / 100.0;
@@ -451,12 +568,13 @@ impl TelemetryMonitorEvaluator {
             }
             let mut of_spans = filters.of_spans(project_id);
             of_spans.push(between("startTime", start, now));
-            let mut of_exceptions = vec![occurrences.clone(), between("time", start, now)];
+            let of_spans = of_spans.join(" AND ");
+            let mut of_exceptions = vec![occurrences.clone()];
             of_exceptions.extend(without(&left_out, &in_window));
-            let all = self.distinct(reach, "SpanItemV3", &of_spans).await?;
-            let affected = self
-                .distinct(reach, "ExceptionItemV3", &of_exceptions)
-                .await?;
+            let of_exceptions = of_exceptions.join(" AND ");
+            let all = self.named_by_spans(reach, &of_spans).await?;
+            let affected = self.affected(reach, &of_exceptions, (start, now));
+            let affected = affected.await?;
             let share = share_with_exceptions_percent(affected, all);
             check.push((reach.all, json!(all)));
             check.push((reach.affected, json!(affected.min(all))));
@@ -476,38 +594,104 @@ impl TelemetryMonitorEvaluator {
         Ok(check)
     }
 
-    /// How often each exception happened between two times, by fingerprint.
-    async fn times_happened(
+    /// How often each exception counts in a window, by fingerprint.
+    async fn times_counted(
         &self,
         occurrences: &str,
-        from: DateTime<Utc>,
-        until: DateTime<Utc>,
-    ) -> Result<HashMap<String, u64>, EvaluationError> {
-        let statement = format!(
-            "SELECT fingerprint AS exception, count() AS times FROM ExceptionItemV3 \
-             WHERE {occurrences} AND {} GROUP BY exception",
-            between("time", from, until)
-        );
-        let rows = self.query_rows(&statement).await?;
-        let times = rows.iter().filter_map(|row| {
-            let exception = row.get("exception").and_then(Value::as_str)?;
-            Some((exception.to_string(), json_u64(row.get("times"))?))
+        window: Window,
+    ) -> Result<HashMap<String, Counted>, EvaluationError> {
+        let statement = of_window(occurrences, window, |by| {
+            let selected = format!(
+                "fingerprint AS exception, count() AS times, countIf({}) AS faults, \
+                 countIf(time < {}) AS late, toUnixTimestamp64Milli(min(time)) AS firstMs",
+                by.is_fault,
+                ch_ts(window.0)
+            );
+            (selected, "GROUP BY exception")
         });
-        Ok(times.collect())
+        let mut counted: HashMap<String, Counted> = HashMap::new();
+        for row in self.query_rows(&statement).await? {
+            if let Some(exception) = row.get("exception").and_then(Value::as_str) {
+                let known = counted.entry(exception.to_string()).or_default();
+                known.add(Counted::of_row(&row));
+            }
+        }
+        Ok(counted)
     }
 
-    /// How many sessions, or installs, the rows of a table name.
-    async fn distinct(
+    /// How many of the monitor's exceptions are new in its window, and how many came back in it.
+    async fn new_and_back(
         &self,
-        reach: Reach,
-        table: &str,
-        rows: &[String],
-    ) -> Result<u64, EvaluationError> {
+        window: &ExceptionWindow,
+        in_window: &HashMap<String, Counted>,
+        left_out: &HashSet<String>,
+    ) -> Result<(i64, i64), EvaluationError> {
+        // Every crash a mobile app reports is unhandled.
+        let named = |are: &str| {
+            format!(
+                r#"coalesce(array_agg("fingerprint")
+                       FILTER (WHERE {are} AND "unhandled" AND "fingerprint" <> ''), '{{}}')"#
+            )
+        };
+        let selected = format!(
+            "count(*) FILTER (WHERE {IS_NEW}), count(*) FILTER (WHERE {IS_BACK}), {}, {}",
+            named(IS_NEW),
+            named(IS_BACK)
+        );
+        let happened = in_window
+            .iter()
+            .filter(|(exception, _)| !left_out.contains(*exception))
+            .map(|(exception, counted)| (exception, counted.faults > 0));
+        let counts = window.exceptions(&self.pool, (&selected, ""), happened);
+        let counts = counts.await?;
+        let counts = counts.first().ok_or(sqlx::Error::RowNotFound)?;
+        let (new, back): (i64, i64) = (counts.try_get(0)?, counts.try_get(1)?);
+        let named_new: Vec<String> = counts.try_get(2)?;
+        let named_back: Vec<String> = counts.try_get(3)?;
+
+        let mut unexplained: Vec<String> = named_new
+            .iter()
+            .chain(&named_back)
+            .filter(|exception| !in_window.contains_key(*exception))
+            .cloned()
+            .collect();
+        unexplained.sort_unstable();
+        unexplained.dedup();
+        let elsewhere = window.reported_elsewhere(&self.clickhouse, &unexplained);
+        let elsewhere = elsewhere
+            .await
+            .map_err(|error| EvaluationError::Telemetry(error.to_string()))?;
+        let among = |named: &[String]| {
+            let named = named.iter().filter(|one| elsewhere.contains(*one));
+            i64::try_from(named.count()).unwrap_or(i64::MAX)
+        };
+        Ok((new - among(&named_new), back - among(&named_back)))
+    }
+
+    /// How many sessions, or installs, some spans name.
+    async fn named_by_spans(&self, reach: Reach, spans: &str) -> Result<u64, EvaluationError> {
         let statement = format!(
-            "SELECT uniqExactIf({named}, {named} != '') AS named FROM {table} WHERE {}",
-            rows.join(" AND "),
+            "SELECT uniqExactIf({named}, {named} != '') AS named FROM SpanItemV3 WHERE {spans}",
             named = reach.named,
         );
+        self.query_single_u64(&statement, "named").await
+    }
+
+    /// How many an exception that counts in a window happened in, or on.
+    async fn affected(
+        &self,
+        reach: Reach,
+        occurrences: &str,
+        window: Window,
+    ) -> Result<u64, EvaluationError> {
+        let parts = of_window(occurrences, window, |_| {
+            let selected = format!(
+                "uniqExactStateIf({named}, {named} != '') AS named",
+                named = reach.named
+            );
+            (selected, "")
+        });
+        let statement = format!("SELECT uniqExactMerge(named) AS named FROM ({parts})");
         self.query_single_u64(&statement, "named").await
     }
 }
@@ -624,9 +808,13 @@ mod tests {
     #[test]
     fn a_statement_names_the_fewer_of_the_kept_and_the_left_out() {
         let named = |names: std::ops::Range<usize>| names.map(|name| format!("e{name}"));
+        let once = Counted {
+            times: 1,
+            ..Counted::default()
+        };
         let window = |names| {
             named(names)
-                .map(|name| (name, 1))
+                .map(|name| (name, once))
                 .collect::<HashMap<_, _>>()
         };
         let left_out = |names| named(names).collect::<HashSet<_>>();
@@ -641,7 +829,7 @@ mod tests {
         let every = without(&left_out(0..9_000), &window(0..9_000));
         assert_eq!(every.as_deref(), Some("1 = 0"));
         assert_eq!(
-            counted_among(&window(8_999..9_005), &left_out(0..9_000)),
+            counted_among(&window(8_999..9_005), &left_out(0..9_000)).times,
             5,
             "each of the others once"
         );

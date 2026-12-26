@@ -120,6 +120,7 @@ Wenn Sie den Monitor über die API erstellen, setzen Sie `environments` im `exce
 
 - **Jede Minute.** Ein Ausnahmen-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
 - **Vorkommen, nicht Ausnahmetypen.** Der Monitor zählt jedes Mal, wenn eine passende Ausnahme innerhalb des **Zeitfenster** aufgetreten ist. Eine Ausnahme, die 40-mal geworfen wurde, zählt 40.
+- **Der Absturz einer mobilen App zählt, wenn er eintrifft.** Eine App, die abstürzt, sendet den Absturz, wenn sie das nächste Mal geöffnet wird, oft Stunden später, mit dem Zeitpunkt, zu dem er passiert ist. Deshalb zählen ihre Abstürze, ANRs und Hänger in dem Fenster, in dem sie eintreffen, jeder einmal, auch für **Neue Ausnahmen** und die Anteile der Sitzungen und der Installationen, und die Warnung sagt, wann sie passiert sind. Was mehr als einen Tag nach seinem Auftreten eintrifft, wird nicht gezählt, sodass eine Schublade alter Geräte, die eingeschaltet werden, niemanden alarmiert.
 - **Behobene und archivierte Ausnahmen werden ausgelassen.** Sofern Sie nicht **Behobene Ausnahmen einbeziehen** oder **Archivierte Ausnahmen einbeziehen** einschalten, zählen die Vorkommen einer Ausnahme, die Sie als behoben markiert oder archiviert haben, nicht. Eine Ausnahme als behoben zu markieren kann daher den Vorfall schließen, den sie eröffnet hat. Tritt eine behobene Ausnahme erneut auf, wird sie automatisch wieder auf unbehoben gesetzt und wieder gezählt.
 - **Keine Ausnahmen ergeben die Anzahl 0.**
 - **Die eigene Ausfallzeit von OneUptime ist keine Stille.** Solange das Zeitfenster Zeit enthält, in der OneUptime selbst keine Daten empfangen hat – weil es neu startete, aktualisiert wurde oder einen Rückstand aufholte –, wartet die Prüfung: Der Status ändert sich nicht, und kein Vorfall und keine Warnung wird eröffnet oder behoben. Siehe [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Neben der Anzahl der Ausnahmen kann ein Ausnahmen-Monitor bei dem alarmieren, wo
 | --- | --- |
 | **Neue Ausnahmen** | Passende Ausnahmen, die zum ersten Mal gesehen wurden und weder behoben noch archiviert sind. |
 | **Erneut aufgetretene Ausnahmen** | Passende Ausnahmen, die Sie behoben haben, die zurückkamen und noch offen sind. |
-| **Anstieg der Ausnahmen (in %)** | Wie weit die Anzahl passender Ausnahmen über der üblichen liegt: der Tag vor dem Fenster, je Fenster seiner Länge, mindestens eine. Zehn Ausnahmen nach einem ruhigen Tag ergeben 900 %. Eine Ausnahme, die OneUptime mehr als zehn Minuten nach ihrem Auftreten erreicht, etwa ein Absturz, den eine App beim nächsten Öffnen sendet, zählt innerhalb einer Stunde zur üblichen. |
+| **Anstieg der Ausnahmen (in %)** | Wie weit die Anzahl passender Ausnahmen über der üblichen liegt: der Tag vor dem Fenster, je Fenster seiner Länge, mindestens eine. Zehn Ausnahmen nach einem ruhigen Tag ergeben 900 %. |
 
 Neue und zurückgekommene Ausnahmen werden nach Dienst, Ausnahmetyp, Umgebung und Meldung gefiltert und auch nach Infrastruktur-Entität: Eine Ausnahme zählt, wenn eines ihrer Vorkommen im Fenster von einer der gewählten Entitäten kam.
 

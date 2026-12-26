@@ -246,13 +246,13 @@ Cada binário é mantido pelo UUID dele por 400 dias, então uma versão que ain
 :::
 
 > [!NOTE]
-> A Apple entrega os diagnósticos do MetricKit ao aplicativo em uma inicialização posterior, imediatamente no iOS 15 e posteriores e uma vez por dia antes disso, então uma falha ou um travamento pode chegar minutos ou um dia depois de acontecer, e é contado quando chega. "0 falhas na última hora" na Visão geral de um aplicativo iOS ainda não é uma boa notícia. Um diagnóstico traz a sessão que o reportou, não a que ele encerrou.
+> A Apple entrega os diagnósticos do MetricKit ao aplicativo em uma inicialização posterior, imediatamente no iOS 15 e posteriores e uma vez por dia antes disso, então uma falha ou um travamento pode chegar minutos ou um dia depois de acontecer. Um [monitor de exceções](/docs/monitor/exceptions-monitor) faz a contagem na chegada, a menos que tenha acontecido mais de um dia antes, e o alerta diz quando aconteceu. "0 falhas na última hora" na Visão geral de um aplicativo iOS ainda não é uma boa notícia. Um diagnóstico traz a sessão que o reportou, não a que ele encerrou.
 
 O opentelemetry-swift não registra nenhum span quando o aplicativo inicia, então os blocos **Inicializações do app** e **Inicialização a frio (p95)** ficam vazios até o seu aplicativo registrar um: um span chamado `AppStart`, com `start.type` definido como `cold`, `warm` ou `hot`, do início do processo até a primeira tela ficar pronta.
 
 ### Quando o KSCrash também reporta uma falha
 
-O opentelemetry-swift também pode reportar falhas pelo KSCrash, que envia o relatório dele como um registro de log `device.crash` na próxima vez que o aplicativo é aberto, com a hora em que o aplicativo falhou. Um aplicativo que registra os dois reporta cada falha duas vezes: o KSCrash na próxima inicialização, o MetricKit na próxima inicialização ou até um dia depois. O OneUptime conta essa falha uma vez: o primeiro relatório a chegar é a ocorrência, e o segundo é mantido ao lado dela, na mesma exceção, como evidência da mesma falha, sem ser contado em nenhum bloco, gráfico ou monitor. Nas **Ocorrências** da exceção, a ocorrência mostra **Relatado duas vezes**.
+O opentelemetry-swift também pode reportar falhas pelo KSCrash, que envia o relatório dele como um registro de log `device.crash` na próxima vez que o aplicativo é aberto, com a hora em que o aplicativo falhou. Um monitor conta a falha quando ela chega. Um aplicativo que registra os dois reporta cada falha duas vezes: o KSCrash na próxima inicialização, o MetricKit na próxima inicialização ou até um dia depois. O OneUptime conta essa falha uma vez: o primeiro relatório a chegar é a ocorrência, e o segundo é mantido ao lado dela, na mesma exceção, como evidência da mesma falha, sem ser contado em nenhum bloco, gráfico ou monitor. Nas **Ocorrências** da exceção, a ocorrência mostra **Relatado duas vezes**.
 
 Dois relatórios só são tomados por uma única falha quando tudo isto vale:
 

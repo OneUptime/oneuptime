@@ -105,7 +105,7 @@ OpenTelemetry Android registrerer alt dette av seg selv. Enhetsattributtene den 
 | Økter | `session.id` på hvert spenn og hver logg, og hendelsene `session.start` og `session.end` | **Spor** og **Logger**, søkt med `@session.id:` |
 | Nettverksendringer | En `network.change`-hendelse, og `network.connection.type` på hvert spenn og hver logg | **Logger** |
 
-Krasj og ANR-er havner i **Unntak** som uhåndterte, gruppert etter stack trace, sammen med økten de skjedde i. Agenten lagrer et krasj på disk idet appen dør, og sender det derfra, så et krasj som skjer uten nett, kommer likevel inn når appen kjører igjen med nettverk.
+Krasj og ANR-er havner i **Unntak** som uhåndterte, gruppert etter stack trace, sammen med økten de skjedde i. Agenten lagrer et krasj på disk idet appen dør, og sender det derfra, så et krasj som skjer uten nett, kommer likevel inn når appen kjører igjen med nettverk. En [unntaksmonitor](/docs/monitor/exceptions-monitor) teller et krasj eller en ANR når det kommer inn, med mindre det skjedde mer enn en dag før, og varselet sier når det skjedde.
 
 Applikasjonens side **Oversikt** leser av dette for deg: **Økter**, **Krasjfrie økter**, **Krasj**, **ANR-er**, **Appoppstarter**, **Kaldstart (p95)** og **Frosne rammer**, som hver åpner unntakene, spennene eller hendelsene den teller. Til appen sender appoppstarter eller rammer, forteller diagrammene deres hva som slår dem på. Siden **Anbefalinger** tilbyr monitorer for krasj, ANR-er, trege kaldstarter, frosne rammer, og en app eller en av enhetene dens som slutter å rapportere.
 

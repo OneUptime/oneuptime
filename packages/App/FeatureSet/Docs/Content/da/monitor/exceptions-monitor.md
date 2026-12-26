@@ -120,6 +120,7 @@ Gennem API'et er **Kun ikke-håndterede undtagelser** `unhandledOnly`, og **Udel
 
 - **Hvert minut.** En undtagelse-monitor tjekkes ikke af sonder, så den har intet interval at angive og ingen side **Sonder og interval**.
 - **Forekomster, ikke undtagelsestyper.** Monitoren tæller hver gang, en matchende undtagelse opstod inden for **Tidsvindue**. Én undtagelse, der kastes 40 gange, tæller 40.
+- **En mobilapps nedbrud tæller, når det ankommer.** En app, der går ned, sender nedbruddet, næste gang den åbnes, ofte timer senere, med det tidspunkt, hvor det skete. Derfor tæller dens nedbrud, ANR'er og hæng i det vindue, de ankommer i, hver én gang, også for **Nye undtagelser** og andelene af sessioner og installationer, og advarslen siger, hvornår de skete. Det, der ankommer mere end en dag efter, at det skete, tælles ikke, så en skuffe med gamle enheder, der tændes, advarer ingen.
 - **Løste og arkiverede undtagelser udelades.** Medmindre du slår **Inkluder løste undtagelser** eller **Inkluder arkiverede undtagelser** til, tæller forekomsterne af en undtagelse, du har markeret som løst eller arkiveret, ikke med. At markere en undtagelse som løst kan derfor lukke den hændelse, den åbnede. Når en løst undtagelse opstår igen, bliver den automatisk uløst og tælles igen.
 - **Ingen undtagelser er et antal på 0.**
 - **OneUptimes egen nedetid er ikke stilhed.** Så længe tidsvinduet rummer tid, hvor OneUptime selv ikke modtog data (det genstartede, blev opgraderet eller indhentede et efterslæb), venter tjekket: statussen ændres ikke, og ingen hændelse eller advarsel åbnes eller løses. Se [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Ud over hvor mange undtagelser der skete, kan en undtagelse-monitor advare ved d
 | --- | --- |
 | **Nye undtagelser** | Matchende undtagelser, der ses for første gang og hverken er løst eller arkiveret. |
 | **Genopståede undtagelser** | Matchende undtagelser, du har løst, som kom tilbage og stadig er åbne. |
-| **Stigning i undtagelser (i %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. En undtagelse, der når OneUptime mere end ti minutter efter, at den skete, fx et nedbrud, som en app sender, næste gang den åbnes, tæller med i det sædvanlige inden for en time. |
+| **Stigning i undtagelser (i %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. |
 
 Nye og tilbagevendte undtagelser filtreres efter tjeneste, undtagelsestype, miljø og meddelelse og også efter infrastrukturentitet: en undtagelse tæller med, når en af dens forekomster i vinduet kom fra en af de valgte entiteter.
 

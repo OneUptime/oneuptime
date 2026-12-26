@@ -246,13 +246,13 @@ Elke binary wordt 400 dagen op zijn UUID bewaard, zodat een release die maanden 
 :::
 
 > [!NOTE]
-> Apple levert de diagnoses van MetricKit pas bij een latere start aan de app, vanaf iOS 15 meteen en daarvoor één keer per dag, dus een crash of een vastloper kan minuten of een dag nadat hij gebeurde binnenkomen, en wordt geteld wanneer hij binnenkomt. «0 crashes in het afgelopen uur» op het overzicht van een iOS-app is dus nog geen goed nieuws. Een diagnose draagt de sessie die hem meldde, niet de sessie die hij beëindigde.
+> Apple levert de diagnoses van MetricKit pas bij een latere start aan de app, vanaf iOS 15 meteen en daarvoor één keer per dag, dus een crash of een vastloper kan minuten of een dag nadat hij gebeurde binnenkomen. Een [uitzonderingen-monitor](/docs/monitor/exceptions-monitor) telt hem wanneer hij binnenkomt, tenzij hij meer dan een dag eerder gebeurde, en de waarschuwing zegt wanneer hij gebeurde. «0 crashes in het afgelopen uur» op het overzicht van een iOS-app is dus nog geen goed nieuws. Een diagnose draagt de sessie die hem meldde, niet de sessie die hij beëindigde.
 
 opentelemetry-swift legt geen span vast wanneer de app start, dus de tegels **App-starts** en **Koude start (p95)** blijven leeg tot je app er zelf een vastlegt: een span met de naam `AppStart`, met `start.type` ingesteld op `cold`, `warm` of `hot`, van het starten van het proces tot het eerste scherm klaar is.
 
 ### Als KSCrash een crash ook meldt
 
-opentelemetry-swift kan crashes ook melden via KSCrash, dat zijn rapport als logrecord `device.crash` verstuurt wanneer de app de volgende keer wordt geopend, met het tijdstip waarop de app crashte. Een app die beide registreert, meldt elke crash twee keer: KSCrash bij de volgende start, MetricKit bij de volgende start of tot een dag later. OneUptime telt zo'n crash één keer: het eerste rapport dat binnenkomt is het voorval, en het tweede wordt ernaast bewaard, in dezelfde uitzondering, als bewijs van dezelfde crash, en in geen enkele tegel, grafiek of monitor geteld. In de **Voorvallen** van de uitzondering staat bij het voorval **Twee keer gemeld**.
+opentelemetry-swift kan crashes ook melden via KSCrash, dat zijn rapport als logrecord `device.crash` verstuurt wanneer de app de volgende keer wordt geopend, met het tijdstip waarop de app crashte. Een monitor telt de crash wanneer hij binnenkomt. Een app die beide registreert, meldt elke crash twee keer: KSCrash bij de volgende start, MetricKit bij de volgende start of tot een dag later. OneUptime telt zo'n crash één keer: het eerste rapport dat binnenkomt is het voorval, en het tweede wordt ernaast bewaard, in dezelfde uitzondering, als bewijs van dezelfde crash, en in geen enkele tegel, grafiek of monitor geteld. In de **Voorvallen** van de uitzondering staat bij het voorval **Twee keer gemeld**.
 
 Twee rapporten gelden alleen als één crash wanneer al het volgende klopt:
 

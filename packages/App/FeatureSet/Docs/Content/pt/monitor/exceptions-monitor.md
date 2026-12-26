@@ -120,6 +120,7 @@ Pela API, **Somente exceções não tratadas** é `unhandledOnly` e **Deixar de 
 
 - **A cada minuto.** Um monitor de exceções não é verificado por sondas, por isso não tem intervalo para configurar nem página **Sondas e intervalo**.
 - **Ocorrências, não tipos de exceção.** O monitor conta cada vez que uma exceção correspondente ocorreu dentro da **Janela de tempo**. Uma exceção lançada 40 vezes conta 40.
+- **A falha de um aplicativo móvel conta quando chega.** Um aplicativo que falha envia a falha na próxima vez que é aberto, muitas vezes horas depois, com a hora em que ela aconteceu. Por isso, as falhas, os ANRs e os travamentos dele contam na janela em que chegam, cada um uma vez, também para **Exceções novas** e para as parcelas das sessões e das instalações, e o alerta diz quando aconteceram. O que chega mais de um dia depois de acontecer não é contado, então uma gaveta de aparelhos antigos que são ligados não alerta ninguém.
 - **Exceções resolvidas e arquivadas ficam de fora.** A menos que você ative **Incluir Exceções Resolvidas** ou **Incluir Exceções Arquivadas**, as ocorrências de uma exceção que você marcou como resolvida ou arquivou não contam. Por isso, marcar uma exceção como resolvida pode fechar o incidente que ela abriu. Quando uma exceção resolvida volta a ocorrer, ela deixa de estar resolvida automaticamente e volta a ser contada.
 - **Nenhuma exceção é uma contagem de 0.**
 - **A indisponibilidade do próprio OneUptime não é silêncio.** Enquanto a janela de tempo contiver um período em que o próprio OneUptime não estava recebendo dados (estava reiniciando, sendo atualizado ou recuperando um atraso), a verificação espera: o status não muda, e nenhum incidente ou alerta é aberto ou resolvido. Veja [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Além de quantas exceções aconteceram, um monitor de exceções pode alertar s
 | --- | --- |
 | **Exceções novas** | Exceções correspondentes vistas pela primeira vez que não estão resolvidas nem arquivadas. |
 | **Exceções com regressão** | Exceções correspondentes que você resolveu, que voltaram e continuam abertas. |
-| **Aumento de exceções (em %)** | Quanto o número de exceções correspondentes está acima do habitual: o dia anterior à janela, por janela da mesma duração, no mínimo uma. Dez exceções depois de um dia calmo dão 900%. Uma exceção que chega ao OneUptime mais de dez minutos depois de acontecer, como uma falha que um app envia na próxima vez que é aberto, entra no habitual em até uma hora. |
+| **Aumento de exceções (em %)** | Quanto o número de exceções correspondentes está acima do habitual: o dia anterior à janela, por janela da mesma duração, no mínimo uma. Dez exceções depois de um dia calmo dão 900%. |
 
 Exceções novas e que voltaram são filtradas por serviço, tipo de exceção, ambiente e mensagem, e também por entidade de infraestrutura: uma exceção conta quando uma das suas ocorrências na janela veio de uma das entidades escolhidas.
 

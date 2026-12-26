@@ -2867,6 +2867,7 @@ impl TestClickHouse {
                     "CREATE TABLE ExceptionItemV3 (
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
                         time DateTime64(9), fingerprint String, exceptionType String,
+                        spanName Nullable(String),
                         message String, environment String, escaped Bool, sessionId String,
                         duplicateOf String, attributes Map(String, String),
                         entityKeys Array(String),

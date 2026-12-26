@@ -120,6 +120,7 @@ Via de API is **Alleen niet-afgehandelde uitzonderingen** `unhandledOnly` en **U
 
 - **Elke minuut.** Een uitzonderingen-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
 - **Voorvallen, geen uitzonderingstypen.** De monitor telt elke keer dat een overeenkomende uitzondering binnen het **Tijdvenster** is opgetreden. Eén uitzondering die 40 keer wordt gegooid, telt als 40.
+- **Een crash van een mobiele app telt wanneer hij binnenkomt.** Een app die crasht, verstuurt de crash wanneer hij de volgende keer wordt geopend, vaak uren later, met het tijdstip waarop de crash gebeurde. Daarom tellen de crashes, ANR's en vastlopers van de app in het venster waarin ze binnenkomen, elk één keer, ook voor **Nieuwe uitzonderingen** en de aandelen van de sessies en de installaties, en de waarschuwing zegt wanneer ze gebeurden. Wat meer dan een dag nadat het gebeurde binnenkomt, wordt niet geteld, dus een la met oude apparaten die worden aangezet, waarschuwt niemand.
 - **Opgeloste en gearchiveerde uitzonderingen worden weggelaten.** Tenzij u **Opgeloste uitzonderingen opnemen** of **Gearchiveerde uitzonderingen opnemen** inschakelt, tellen de voorvallen van een uitzondering die u als opgelost hebt gemarkeerd of hebt gearchiveerd niet mee. Een uitzondering als opgelost markeren kan dus het incident sluiten dat ze opende. Wanneer een opgeloste uitzondering opnieuw optreedt, wordt ze automatisch weer onopgelost en opnieuw geteld.
 - **Geen uitzonderingen is een aantal van 0.**
 - **De onderbreking van OneUptime zelf is geen stilte.** Zolang het tijdvenster tijd bevat waarin OneUptime zelf geen gegevens ontving (het startte opnieuw, werd geüpgraded of werkte een achterstand weg), wacht de controle: de status verandert niet, en er wordt geen incident of waarschuwing geopend of opgelost. Zie [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Naast hoeveel uitzonderingen er waren, kan een uitzonderingen-monitor waarschuwe
 | --- | --- |
 | **Nieuwe uitzonderingen** | Overeenkomende uitzonderingen die voor het eerst zijn gezien en niet opgelost of gearchiveerd zijn. |
 | **Opnieuw opgetreden uitzonderingen** | Overeenkomende uitzonderingen die u hebt opgelost, die terugkwamen en nog open zijn. |
-| **Toename van uitzonderingen (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. Een uitzondering die OneUptime meer dan tien minuten nadat ze gebeurde bereikt, zoals een crash die een app bij de volgende keer openen verstuurt, telt binnen een uur mee in het gewone. |
+| **Toename van uitzonderingen (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. |
 
 Nieuwe en teruggekomen uitzonderingen worden gefilterd op service, uitzonderingstype, omgeving en bericht, en ook op infrastructuurentiteit: een uitzondering telt mee wanneer een van haar voorvallen in het venster van een van de gekozen entiteiten kwam.
 
