@@ -29,7 +29,7 @@ flowchart TB
 
 ## 启用它们
 
-在 OneUptime 拥有 OpenTelemetry 导出器之前，什么都不会记录：没有导出器时，这些指标不产生任何开销，也不会保存在任何地方。让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。无论有没有导出器，Admin Dashboard 中 OneUptime 健康状况下的“投递”页面都会统计每个项目最近一天的消息，以及它们失败的原因。
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。无论有没有导出器，Admin Dashboard 中 OneUptime 健康状况下的“投递”页面都会统计每个项目最近一天的消息，以及它们失败的原因。
 
 :::tabs
 @tab Kubernetes

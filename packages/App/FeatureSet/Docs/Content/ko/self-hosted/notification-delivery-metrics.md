@@ -29,7 +29,7 @@ flowchart TB
 
 ## 켜기
 
-OneUptime에 OpenTelemetry 내보내기가 설정될 때까지는 아무것도 기록되지 않습니다. 내보내기가 없으면 메트릭은 비용이 들지 않고 어디에도 보관되지 않습니다. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
 
 :::tabs
 @tab Kubernetes

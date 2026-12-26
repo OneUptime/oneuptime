@@ -131,7 +131,7 @@ Prometheus 可以通过以下两种方式之一读取 OneUptime 的指标：
 - **由它抓取。** 每个 OneUptime 服务都在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的端口（在 Helm chart 中为 `metrics.prometheus`）上的 `/metrics` 处以 Prometheus 的格式提供其指标。chart 可以添加一个 ServiceMonitor、下面的警报和一个 Grafana 仪表板。这不需要 OTLP 端点。
 - **由 OneUptime 发送。** 使用 `--web.enable-otlp-receiver` 启动 Prometheus 3，并把 OneUptime 的端点设为 `http://prometheus:9090/api/v1/otlp`，标头设为 `none`，指标时间性留空。Prometheus 随后会把每个指标的单位加到其名称中，`http.server.request.duration` 会变成 `http_server_request_duration_milliseconds_bucket`，单位为 `1` 的仪表以 `_ratio` 结尾。它的 `job` 标签是服务的名称。下面的警报和仪表板读取的是抓取到的名称：要以这种方式读取，请在每个名称中加上单位。
 
-抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。
+抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 该端口从不公开。Helm chart 通过每个工作负载自己的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不会暴露它。Docker Compose 不会为它发布任何端口。
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP 请求
 
-OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。
+OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

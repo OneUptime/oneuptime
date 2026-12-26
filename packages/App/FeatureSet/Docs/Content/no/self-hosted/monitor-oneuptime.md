@@ -131,7 +131,7 @@ Prometheus leser målingene til OneUptime på én av to måter:
 - **Den skraper dem.** Hver OneUptime-tjeneste eksponerer målingene sine i Prometheus-formatet på `/metrics`, på porten som `OPENTELEMETRY_PROMETHEUS_PORT` angir (`metrics.prometheus` i Helm-chartet). Chartet kan legge til en ServiceMonitor, varslene nedenfor og et Grafana-dashbord. Dette krever ikke noe OTLP-endepunkt.
 - **OneUptime sender dem.** Start Prometheus 3 med `--web.enable-otlp-receiver`, sett OneUptimes endepunkt til `http://prometheus:9090/api/v1/otlp` og headerne til `none`, og la temporaliteten for målingene stå tom. Prometheus legger da hver målings enhet til i navnet, `http_server_request_duration_milliseconds_bucket` for `http.server.request.duration`, og en måler i `1` slutter på `_ratio`. Etiketten `job` er tjenestens navn. Varslene og dashbordet nedenfor leser de skrapede navnene: Legg til enheten i hvert navn for å lese dem på denne måten.
 
-De skrapede navnene er målingenes navn med `_` for hvert `.`. En teller slutter på `_total`, et histogram er `_bucket`, `_sum` og `_count`, og enheten er ikke med i navnet: `worker.job.count` er `worker_job_count_total`, og `http.server.request.duration` er `http_server_request_duration_bucket`. Attributtene til hver måling er etikettene dens, også med `_` for `.`. `target_info` inneholder tjenestens egne attributter, for eksempel `service_name`. Tellere og histogrammer er løpende summer, uansett hva temporaliteten for målingene sier. Hver måling beholder høyst 5 000 serier i hver tjeneste, slik OTLP-eksporten gjør.
+De skrapede navnene er målingenes navn med `_` for hvert `.`. En teller slutter på `_total`, et histogram er `_bucket`, `_sum` og `_count`, og enheten er ikke med i navnet: `worker.job.count` er `worker_job_count_total`, og `http.server.request.duration` er `http_server_request_duration_bucket`. Attributtene til hver måling er etikettene dens, også med `_` for `.`. `target_info` inneholder tjenestens egne attributter, for eksempel `service_name`. Tellere og histogrammer er løpende summer, uansett hva temporaliteten for målingene sier. Hver måling beholder høyst 5 000 serier i hver tjeneste, slik OTLP-eksporten gjør. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 Porten er aldri offentlig. Helm-chartet eksponerer den gjennom en egen ClusterIP-Service for hver workload, `<release>-<workload>-metrics`, som ingen ingress, Gateway-rute eller LoadBalancer eksponerer. Docker Compose publiserer ingen port for den.
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP-forespørsler
 
-Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen.
+Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
