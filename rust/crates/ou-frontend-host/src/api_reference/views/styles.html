@@ -258,6 +258,16 @@
       border: 1px solid rgb(var(--ou-line));
    }
 
+   /* A word that is wider than its line, as the longest field names are on a phone, breaks. */
+   #reference-content {
+      overflow-wrap: break-word;
+   }
+
+   .inline-code,
+   .model-inline-code {
+      overflow-wrap: anywhere;
+   }
+
    /* Anchor affordance on headings that have an id. */
    .heading-anchor {
       margin-inline-start: 0.5rem;
@@ -473,13 +483,19 @@
    .intro-hero__grid {
       position: absolute;
       inset-block-start: -2.25rem;
-      inset-inline: -1.5rem;
+      inset-inline: -1rem;
       height: 17rem;
       background-image: radial-gradient(rgb(9 9 11 / 0.085) 1px, transparent 1px);
       background-size: 20px 20px;
       -webkit-mask-image: radial-gradient(ellipse 85% 80% at 50% 0%, #000 35%, transparent 100%);
       mask-image: radial-gradient(ellipse 85% 80% at 50% 0%, #000 35%, transparent 100%);
       pointer-events: none;
+   }
+
+   @media (min-width: 640px) {
+      .intro-hero__grid {
+         inset-inline: -1.5rem;
+      }
    }
 
    .dark .intro-hero__grid {
@@ -490,7 +506,7 @@
       position: absolute;
       inset-block-start: -4rem;
       inset-inline-start: 8%;
-      width: min(36rem, 100%);
+      width: min(36rem, 92%);
       height: 14rem;
       border-radius: 9999px;
       background: radial-gradient(
