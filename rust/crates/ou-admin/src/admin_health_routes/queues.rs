@@ -11,6 +11,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_jobs::{queue_of, QUEUE_OF_SQL};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
@@ -149,7 +150,7 @@ pub(super) async fn collect_job_failures(state: &AdminState) -> Value {
         let failed_at: DateTime<Utc> = row.try_get("failed_at").unwrap_or(now);
         let raw_error: Option<String> = row.try_get("last_error").ok().flatten();
         let group = job_group_name(&job_name_of(&queue, &payload));
-        let key = (queue, group);
+        let key = (queue_of(&queue).to_string(), group);
 
         *kept_by_group.entry(key.clone()).or_insert(0) += 1;
 
@@ -251,16 +252,17 @@ pub(super) async fn collect_queue_failures(state: &AdminState) -> Value {
     }
 
     let waiting_by_queue: HashMap<String, i64> = if pg_table_exists(pool, "ou_jobs").await {
-        sqlx::query(
-            r#"SELECT "queue", COUNT(*) AS cnt FROM "ou_jobs" WHERE "status" = 'queued' GROUP BY "queue""#,
-        )
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {QUEUE_OF_SQL} AS "of_queue", COUNT(*) AS cnt FROM "ou_jobs"
+               WHERE "status" = 'queued' GROUP BY 1"#
+        )))
         .fetch_all(pool)
         .await
         .unwrap_or_default()
         .into_iter()
         .map(|row| {
             (
-                row.try_get::<String, _>("queue").unwrap_or_default(),
+                row.try_get::<String, _>("of_queue").unwrap_or_default(),
                 row.try_get::<i64, _>("cnt").unwrap_or(0),
             )
         })
@@ -299,7 +301,7 @@ pub(super) async fn collect_queue_failures(state: &AdminState) -> Value {
         let reason = scrubbed_first_line(raw_error.as_deref());
 
         let (total_failed, reasons_map) = by_queue
-            .entry(queue)
+            .entry(queue_of(&queue).to_string())
             .or_insert_with(|| (0, BTreeMap::new()));
         *total_failed += 1;
 
@@ -371,7 +373,8 @@ pub(crate) async fn handle_get_queue_failures(State(state): State<AdminState>) -
     json_ok(collect_queue_failures(&state).await)
 }
 
-/// Retries dead-letter jobs for `queue_name` (and optionally a single normalized `job_name`).
+/// Retries dead-letter jobs for `queue_name` and its parts (and optionally a single normalized
+/// `job_name`). Each goes back under the name it was kept under.
 pub(super) async fn retry_queue_dead_letters(
     pool: &PgPool,
     queue_name: Option<&str>,
@@ -385,14 +388,14 @@ pub(super) async fn retry_queue_dead_letters(
     let mut tx = pool.begin().await?;
     let rows = match queue_name {
         Some(q) => {
-            sqlx::query(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"
                 SELECT "id", "queue", "payload"
                 FROM "ou_job_dead_letters"
-                WHERE "queue" = $1
+                WHERE $1 IN ("queue", {QUEUE_OF_SQL})
                 FOR UPDATE
-                "#,
-            )
+                "#
+            )))
             .bind(q)
             .fetch_all(&mut *tx)
             .await?
@@ -452,7 +455,8 @@ pub(super) async fn retry_queue_dead_letters(
     Ok(requeued)
 }
 
-/// Discards dead-letter jobs for `queue_name` (and optionally a single normalized `job_name`).
+/// Discards dead-letter jobs for `queue_name` and its parts (and optionally a single normalized
+/// `job_name`).
 async fn discard_queue_dead_letters(
     pool: &PgPool,
     queue_name: &str,
@@ -462,22 +466,24 @@ async fn discard_queue_dead_letters(
         return Ok(0);
     }
     let Some(target_job) = job_name else {
-        let res = sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
-            .bind(queue_name)
-            .execute(pool)
-            .await?;
+        let res = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"DELETE FROM "ou_job_dead_letters" WHERE $1 IN ("queue", {QUEUE_OF_SQL})"#
+        )))
+        .bind(queue_name)
+        .execute(pool)
+        .await?;
         return Ok(res.rows_affected());
     };
 
     let mut tx = pool.begin().await?;
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         SELECT "id", "queue", "payload"
         FROM "ou_job_dead_letters"
-        WHERE "queue" = $1
+        WHERE $1 IN ("queue", {QUEUE_OF_SQL})
         FOR UPDATE
-        "#,
-    )
+        "#
+    )))
     .bind(queue_name)
     .fetch_all(&mut *tx)
     .await?;

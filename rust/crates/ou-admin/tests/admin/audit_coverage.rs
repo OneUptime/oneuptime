@@ -149,7 +149,7 @@ fn isolated_process_keys() -> ProcessRegistryKeys {
     }
 }
 
-fn state_with_pg(pool: PgPool, encryption: EncryptionSecrets) -> AdminState {
+pub(crate) fn state_with_pg(pool: PgPool, encryption: EncryptionSecrets) -> AdminState {
     let rl = Arc::new(InMemoryRateLimitStore::new());
     let cluster_key_auth = Arc::new(ClusterKeyAuthorization::new(
         Some(cluster_key()),
@@ -189,7 +189,7 @@ fn state_without_pg() -> AdminState {
     .with_process_registry_keys(isolated_process_keys())
 }
 
-async fn req_json(
+pub(crate) async fn req_json(
     router: &Router,
     method: Method,
     uri: &str,
@@ -386,7 +386,7 @@ impl CacheBackend for FailingCacheBackend {
     }
 }
 
-fn master_auth(
+pub(crate) fn master_auth(
     user_id: Uuid,
     session_id: Option<&str>,
 ) -> Result<(Arc<InMemoryAuthResolver>, String), Box<dyn std::error::Error + Send + Sync>> {

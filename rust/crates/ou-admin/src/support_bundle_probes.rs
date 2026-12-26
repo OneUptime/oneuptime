@@ -12,7 +12,9 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
-use ou_jobs::{PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER};
+use ou_jobs::{
+    queue_of, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_OF_SQL,
+};
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -998,8 +1000,8 @@ async fn read_queue_counts(pool: &PgPool) -> Result<HashMap<String, QueueCounts>
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    let job_rows = sqlx::query(
-        r#"SELECT "queue",
+    let job_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {QUEUE_OF_SQL} AS "of_queue",
                   COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" <= NOW()) AS waiting,
                   COUNT(*) FILTER (WHERE "status" = 'running') AS active,
                   COUNT(*) FILTER (WHERE "status" = 'completed') AS completed,
@@ -1010,18 +1012,18 @@ async fn read_queue_counts(pool: &PgPool) -> Result<HashMap<String, QueueCounts>
                              OR starts_with(COALESCE("idempotency_key", ''), 'repeat:'))
                   ) AS scheduled
            FROM "ou_jobs"
-           WHERE "queue" = ANY($1::text[])
-           GROUP BY "queue""#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[])
+           GROUP BY 1"#
+    )))
     .bind(&names)
     .fetch_all(pool)
     .await?;
-    let failed_rows = sqlx::query(
-        r#"SELECT "queue", COUNT(*) AS failed
+    let failed_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {QUEUE_OF_SQL} AS "of_queue", COUNT(*) AS failed
            FROM "ou_job_dead_letters"
-           WHERE "queue" = ANY($1::text[])
-           GROUP BY "queue""#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[])
+           GROUP BY 1"#
+    )))
     .bind(&names)
     .fetch_all(pool)
     .await?;
@@ -1032,7 +1034,7 @@ async fn read_queue_counts(pool: &PgPool) -> Result<HashMap<String, QueueCounts>
         .collect();
     for row in &job_rows {
         let entry = counts
-            .entry(row.try_get::<String, _>("queue").unwrap_or_default())
+            .entry(row.try_get::<String, _>("of_queue").unwrap_or_default())
             .or_default();
         entry.waiting = count_col(row, "waiting");
         entry.active = count_col(row, "active");
@@ -1042,7 +1044,7 @@ async fn read_queue_counts(pool: &PgPool) -> Result<HashMap<String, QueueCounts>
     }
     for row in &failed_rows {
         counts
-            .entry(row.try_get::<String, _>("queue").unwrap_or_default())
+            .entry(row.try_get::<String, _>("of_queue").unwrap_or_default())
             .or_default()
             .failed = count_col(row, "failed");
     }
@@ -1104,12 +1106,12 @@ async fn read_recent_queue_failures(
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "queue", "payload", "last_error", "failed_at"
            FROM "ou_job_dead_letters"
-           WHERE "queue" = ANY($1::text[]) AND "failed_at" >= $2
-           ORDER BY "failed_at" DESC, "id" DESC"#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[]) AND "failed_at" >= $2
+           ORDER BY "failed_at" DESC, "id" DESC"#
+    )))
     .bind(&names)
     .bind(now - ChronoDuration::hours(1))
     .fetch_all(pool)
@@ -1123,7 +1125,7 @@ async fn read_recent_queue_failures(
         let queue: String = row.try_get("queue").unwrap_or_default();
         let failed_at: DateTime<Utc> = row.try_get("failed_at").unwrap_or(now);
         let summary = summaries
-            .entry(queue.clone())
+            .entry(queue_of(&queue).to_string())
             .or_insert_with(no_recent_failures);
         let last_hour = summary["lastHour"].as_u64().unwrap_or(0) + 1;
         let last_fifteen = summary["lastFifteenMinutes"].as_u64().unwrap_or(0)
