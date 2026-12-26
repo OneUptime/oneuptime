@@ -43,6 +43,7 @@ pub(super) struct MemState {
     pub(super) project_teams: HashMap<String, HashSet<String>>,
     pub(super) project_members: HashMap<String, HashSet<String>>,
     pub(super) project_seat_limits: HashMap<String, usize>,
+    pub(super) is_billing_enabled: bool,
     pub(super) projects_managing_sign_in_with_sso: HashSet<String>,
     pub(super) resellers: HashMap<String, ResellerRecord>,
     pub(super) private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceDetails>,
@@ -238,6 +239,11 @@ impl InMemoryIdentityStore {
     /// Reads how the server sends email from `environment` first, as `PgIdentityStore` does.
     pub fn set_environment(&self, environment: EnvSource) {
         self.inner.write().environment = environment;
+    }
+
+    /// Whether the server bills its projects, and so holds them to their seat limits.
+    pub fn set_billing_enabled(&self, is_billing_enabled: bool) {
+        self.inner.write().is_billing_enabled = is_billing_enabled;
     }
 
     /// Registers a project's valid team IDs and optional seat limit.

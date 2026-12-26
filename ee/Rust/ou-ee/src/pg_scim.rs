@@ -630,12 +630,16 @@ impl PgScimStore {
         .await
     }
 
-    /// Enforces `Project.seatLimit` (`> 0`) before adding a new person to `project_id` (`#14489` #7).
+    /// Enforces `Project.seatLimit` (`> 0`) before adding a new person to `project_id` (`#14489` #7),
+    /// on a server that bills its projects.
     pub(crate) async fn assert_project_seat_available(
         &self,
         project_id: Uuid,
         user_id: Uuid,
     ) -> Result<(), ScimFailure> {
+        if !self.is_billing_enabled {
+            return Ok(());
+        }
         let already_in_project: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
                    SELECT 1 FROM "TeamMember"

@@ -414,7 +414,7 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
 /// The account's link is checked in Node's order, and each refusal ends on
 /// Node's page; only a confirmation spends it.
 async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
-    let app = App::new()?;
+    let app = App::cloud()?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 1);
     let in_an_hour = Utc::now() + Duration::hours(1);

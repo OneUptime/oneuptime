@@ -3810,6 +3810,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-auth",
+ "ou-billing",
  "ou-cache",
  "ou-config",
  "ou-crypto",

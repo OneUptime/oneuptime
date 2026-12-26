@@ -70,6 +70,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
     let pool = POSTGRES.try_with(Clone::clone).ok().flatten();
     let memory = InMemoryIdentityStore::new();
     memory.set_environment(config.environment.clone());
+    memory.set_billing_enabled(config.is_billing_enabled);
     Arc::new(TwinStore {
         memory,
         postgres: pool.map(|pool| PgIdentityStore::new(pool, config)),

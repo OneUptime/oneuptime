@@ -28,6 +28,9 @@ pub use invitation_emails::SEND_INVITATION_EMAIL_KEY;
 pub use monitor_probe_ties::*;
 pub use monitors_of_devices::*;
 pub use notification_rule_emails::*;
+pub use ou_db_pg::hooks::people_limit::{
+    TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE, TEAM_MEMBER_LIMIT_REACHED_MESSAGE,
+};
 pub use project_hooks::*;
 pub use team_and_user_hooks::*;
 pub use team_member_hooks::*;
@@ -118,16 +121,6 @@ pub const VIEW_EDIT_REFUSED_MESSAGE: &str = "You can only edit your own personal
 /// Deleting a view that is someone else's, or one shared with the project
 /// without the right to manage those.
 pub const VIEW_DELETE_REFUSED_MESSAGE: &str = "You can only delete your own personal saved views.";
-
-/// How many distinct people a Free plan project may hold (`ALLOWED_PEOPLE_IN_FREE_PLAN`).
-pub const ALLOWED_PEOPLE_IN_FREE_PLAN: usize = 1;
-
-/// Refusal when a project reaches its configured `seatLimit` (`Errors.TeamMemberService.LIMIT_REACHED`).
-pub const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user limit. You cannot invite any more users to this project. Please contact billing@oneuptime.com to increase your user limit.";
-
-/// Refusal when a Free plan project tries to invite more than one person
-/// (`Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN`).
-pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reached the user limit for the free plan. To invite more people, change the plan to Growth in Project Settings > Billing and Invoices > Billing.";
 
 /// Refusal when inviting a user who is already on the same team
 /// (`Errors.TeamMemberService.ALREADY_INVITED`). An import knows a member of the team by it, and

@@ -3,7 +3,10 @@
 use super::identity_store::ACCEPTED_INVITATION_COLUMNS;
 use super::*;
 use crate::joined_and_left::{tell_who_joined_with, MemberJoined};
+use ou_db_pg::hooks::create_limit::{self, CreateLimit};
+use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
+use sqlx::PgConnection;
 
 impl PgIdentityStore {
     pub(super) async fn pg_discover_project_providers(
@@ -402,27 +405,9 @@ impl PgIdentityStore {
             .user_projects(user_id)
             .await?
             .contains(&project.to_string());
-        if !was_member {
-            // The project's seats (`seatLimit`), counted by its people.
-            let room = sqlx::query(
-                r#"SELECT p."seatLimit", (SELECT count(DISTINCT m."userId") FROM "TeamMember" m
-                   WHERE m."projectId" = p."_id" AND m."deletedAt" IS NULL) AS "people"
-                   FROM "Project" p WHERE p."_id" = $1"#,
-            )
-            .bind(project)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed)?;
-            if let Some(row) = room {
-                let limit: Option<i32> = row.try_get("seatLimit").map_err(failed)?;
-                let people: i64 = row.try_get("people").map_err(failed)?;
-                if limit
-                    .filter(|&l| l > 0)
-                    .is_some_and(|limit| people >= i64::from(limit))
-                {
-                    return Ok(SsoTeamMembershipOutcome::NoRoom);
-                }
-            }
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if !self.has_room_for(&mut write, project, user).await? {
+            return Ok(SsoTeamMembershipOutcome::NoRoom);
         }
         let mut memberships = Vec::new();
         for team in teams.iter().filter_map(|team| id_of(team)) {
@@ -440,15 +425,18 @@ impl PgIdentityStore {
             .bind(project)
             .bind(user)
             .bind(SYSTEM_ACTOR)
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await
             .map_err(failed)?;
             if joined.rows_affected() > 0 {
-                announce_insert("TeamMember", &[membership]).await;
                 memberships.push(membership);
-                if let Some(audit) = &self.session_audit {
-                    audit.joined_a_team(membership, project, user).await;
-                }
+            }
+        }
+        write.commit().await.map_err(failed)?;
+        for &membership in &memberships {
+            announce_insert("TeamMember", &[membership]).await;
+            if let Some(audit) = &self.session_audit {
+                audit.joined_a_team(membership, project, user).await;
             }
         }
         self.milestones()
@@ -475,6 +463,47 @@ impl PgIdentityStore {
             tell_who_joined_with(&self.pool, project, user, &memberships).await;
         }
         Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    /// Whether the project's plan has room for `user`, asked under the lock that everybody added
+    /// to the project is asked under. `write` keeps the lock until the memberships are written, so
+    /// two people who come at the same moment never take one seat. A server that bills nobody
+    /// holds no project to a plan.
+    async fn has_room_for(
+        &self,
+        write: &mut PgConnection,
+        project: Uuid,
+        user: Uuid,
+    ) -> Result<bool, AuthError> {
+        if !self.is_billing_enabled {
+            return Ok(true);
+        }
+        let plan: Option<(Option<i32>, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "seatLimit", "planName", "paymentProviderPlanId" FROM "Project"
+               WHERE "_id" = $1"#,
+        )
+        .bind(project)
+        .fetch_optional(&mut *write)
+        .await
+        .map_err(failed)?;
+        let limit = plan.and_then(|(seats, name, price)| {
+            let plans = &self.subscription_plans;
+            let is_free = plans.is_on_free_plan(name.as_deref(), price.as_deref());
+            ProjectPeopleLimit::new(project, Some(user), seats.map(i64::from), is_free)
+        });
+        let Some(limit) = limit else {
+            return Ok(true);
+        };
+        let limit: Arc<dyn CreateLimit> = Arc::new(limit);
+        match create_limit::decide(&[limit], write).await {
+            Ok(()) => Ok(true),
+            Err(error) if ProjectPeopleLimit::is_refusal(&error) => Ok(false),
+            Err(error) => {
+                tracing::warn!(%error, "The people of a project could not be counted.");
+                let message = IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string();
+                Err(AuthError::ServiceUnavailable(message))
+            }
+        }
     }
 
     pub(super) async fn pg_on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {

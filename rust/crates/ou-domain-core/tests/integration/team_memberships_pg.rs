@@ -1,10 +1,15 @@
 //! What follows from who belongs to a project's teams (`TeamMemberService`): the public notes
 //! waiting for a step that names a team ask its members as they are now; what somebody may do is
-//! built again, or else dropped, before anything else is done about them; and nobody but the
-//! identity provider changes teams it manages, for as long as it can.
+//! built again, or else dropped, before anything else is done about them; nobody but the identity
+//! provider changes teams it manages, for as long as it can; and there are as many people as the
+//! project's plan has room for.
 
 use super::leaving_a_project_pg::Covering;
 use async_trait::async_trait;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::saml::SsoTeamMembershipOutcome;
+use ou_auth::store::IdentityStore;
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -16,7 +21,7 @@ use ou_db_pg::{
 use ou_domain_core::hooks::{
     register_model_hooks_with_deps, CoreHookDeps, PublicNoteApproverReconciler,
     PublicNoteApproverReconcilerRelay, SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE,
-    SCIM_PUSH_GROUPS_INVITE_MESSAGE, SEND_INVITATION_EMAIL_KEY,
+    SCIM_PUSH_GROUPS_INVITE_MESSAGE, SEND_INVITATION_EMAIL_KEY, TEAM_MEMBER_LIMIT_REACHED_MESSAGE,
 };
 use ou_schema_ir::PgTableDescriptor;
 use ou_testkit::or_skip;
@@ -24,6 +29,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -470,4 +476,82 @@ async fn push_groups_holds_a_projects_teams_only_while_scim_works() -> TestResul
         add(&service, (project, team), user(&pool).await?, true).await?;
     }
     Ok(())
+}
+
+/// People added at the same moment never share the last seat of a project's plan, whichever way
+/// each of them comes: an invitation and a first single sign-on count the same people under the
+/// same lock. Whoever is counted already, by an invitation too, joins another team of it.
+#[tokio::test]
+async fn one_free_seat_takes_one_of_many_people_added_at_once() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut config = PgServiceConfig::default();
+    register_model_hooks_with_deps(&mut config.hooks, CoreHookDeps::default())?;
+    config.rbac.is_billing_enabled = true;
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = Arc::new(PgService::new(executor, config));
+    let mut server = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, "seats");
+    server.is_billing_enabled = true;
+    let accounts = Arc::new(PgIdentityStore::new(pool.clone(), &server));
+
+    let ours = project_and_team(&pool).await?;
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Growth', "seatLimit" = 3 WHERE "_id" = $1"#)
+        .bind(ours.0)
+        .execute(&pool)
+        .await?;
+    let invited = user(&pool).await?;
+    add(&service, ours, user(&pool).await?, true).await?;
+    add(&service, ours, invited, false).await?;
+
+    let mut newcomers = JoinSet::new();
+    for number in 0..10 {
+        let person = user(&pool).await?;
+        let (service, accounts) = (Arc::clone(&service), Arc::clone(&accounts));
+        newcomers.spawn(async move {
+            if number % 2 == 0 {
+                return is_added(add(&service, ours, person, false).await);
+            }
+            let (project, team) = (ours.0.to_string(), ours.1.to_string());
+            let outcome = accounts
+                .add_user_to_project_teams(&project, &person.to_string(), &[team])
+                .await?;
+            Ok(outcome == SsoTeamMembershipOutcome::Added)
+        });
+    }
+    let mut added = 0;
+    while let Some(is_added) = newcomers.join_next().await {
+        added += u32::from(is_added??);
+    }
+    assert_eq!(added, 1);
+    assert_eq!(people(&pool, ours.0).await?, 3);
+
+    let second_team = Uuid::new_v4();
+    add_team(&pool, ours.0, second_team).await?;
+    add(&service, (ours.0, second_team), invited, false).await?;
+    let newcomer = user(&pool).await?;
+    assert!(!is_added(
+        add(&service, (ours.0, second_team), newcomer, false).await
+    )?);
+    assert_eq!(people(&pool, ours.0).await?, 3);
+    Ok(())
+}
+
+/// Whether somebody was added, or refused for want of a seat: anything else is an error.
+fn is_added(added: TestResult<Uuid>) -> TestResult<bool> {
+    let Err(error) = added else {
+        return Ok(true);
+    };
+    match error.downcast_ref::<DbError>() {
+        Some(DbError::BadData(why)) if why == TEAM_MEMBER_LIMIT_REACHED_MESSAGE => Ok(false),
+        _ => Err(error),
+    }
+}
+
+async fn people(pool: &PgPool, project: Uuid) -> TestResult<i64> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT count(DISTINCT "userId") FROM "TeamMember"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?)
 }

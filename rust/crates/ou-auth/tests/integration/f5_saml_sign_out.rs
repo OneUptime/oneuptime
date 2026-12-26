@@ -295,8 +295,8 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let status = post_form(&app, &acs, &fields).await?;
     assert_eq!(status, StatusCode::FOUND);
 
-    // seatLimit = 0 means unlimited (#14488 #12), while seatLimit = 1 with 1 existing
-    // member refuses the next newcomer with an HTML "No room in this project." page (#14488 #6).
+    // A server that bills nobody holds nobody to a plan: the next newcomer joins a project that
+    // has as many people as its row has seats.
     app.store
         .seed_project(FULL, vec![FULL_TEAM.to_string()], Some(1));
     app.store
@@ -308,7 +308,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     assert_eq!(status, StatusCode::FOUND);
     let response = STANDARD.encode(idp.response(&sp, "newcomer@example.com")?);
     let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::FOUND);
 
     // A status page's provider: refused while the status page is not set
     // up, then the person it names signs in with a code on its page.

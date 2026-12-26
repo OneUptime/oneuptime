@@ -7,6 +7,7 @@ use super::invited_name::name_unclaimed_account;
 use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
 use super::*;
 use ou_auth::joined_and_left::{joins_with, tell_who_left, Leaver, MemberJoined};
+use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_model_hooks::state_changes::in_background;
 
 /// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
@@ -325,35 +326,18 @@ pub(super) fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
     }
 }
 
-pub(super) fn is_free_plan_for_team_member(project: &PgRow, props: &InteractionProps) -> bool {
+/// Whether the Free plan's one person holds a membership in `project`: it is on that plan, and the
+/// caller is no server admin, whom no plan holds.
+fn is_held_to_free_plan(project: &PgRow, props: &InteractionProps) -> bool {
     if props.is_master_admin {
         return false;
     }
     if props.current_plan == Some(PlanType::Free) {
         return true;
     }
-    if project
-        .get("planName")
-        .and_then(Value::as_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("Free"))
-    {
-        return true;
-    }
-    if let Some(plan_id) = project
-        .get("paymentProviderPlanId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let plans = SubscriptionPlans::from_env(std::env::vars());
-        if plans
-            .by_id(plan_id)
-            .is_some_and(|p| p.name().eq_ignore_ascii_case("Free"))
-        {
-            return true;
-        }
-    }
-    false
+    let text = |column| project.get(column).and_then(Value::as_str);
+    SubscriptionPlans::from_env(std::env::vars())
+        .is_on_free_plan(text("planName"), text("paymentProviderPlanId"))
 }
 
 #[async_trait]
@@ -460,13 +444,11 @@ impl ModelHooks for TeamMemberHooks {
 
         if self.is_billing_enabled(&ctx) {
             if let Some(ref project_id) = project_id {
-                check_project_seat_limits(
-                    ctx,
-                    project_id,
-                    target_user_id.as_deref(),
-                    &create_by.props,
-                )
-                .await?;
+                let person = target_user_id.as_deref();
+                if let Some(limit) = people_limit(ctx, project_id, person, &create_by.props).await?
+                {
+                    limit.hold(ctx, &mut create_by).await?;
+                }
             }
         }
 
@@ -1468,107 +1450,34 @@ pub(super) async fn assert_teams_keep_required_member(
     Ok(())
 }
 
-async fn check_project_seat_limits(
+/// How many people the plan of the project `project_id` has room for, asked for the account
+/// `person`: none when it has room for any number.
+async fn people_limit(
     ctx: HookContext<'_>,
     project_id: &str,
-    target_user_id: Option<&str>,
+    person: Option<&str>,
     props: &InteractionProps,
-) -> Result<(), DbError> {
-    let Some(project_table) = find_table("Project") else {
-        return Ok(());
+) -> Result<Option<ProjectPeopleLimit>, DbError> {
+    let (Some(table), Ok(id)) = (find_table("Project"), Uuid::parse_str(project_id.trim())) else {
+        return Ok(None);
     };
-    let mut pq = Map::new();
-    pq.insert("_id".to_string(), Value::String(project_id.to_string()));
-    let mut pselect = Map::new();
-    pselect.insert("_id".to_string(), Value::Bool(true));
-    pselect.insert("seatLimit".to_string(), Value::Bool(true));
-    pselect.insert("planName".to_string(), Value::Bool(true));
-    pselect.insert("paymentProviderPlanId".to_string(), Value::Bool(true));
-
-    let project_opt = if let Ok(pid) = Uuid::parse_str(project_id) {
-        ctx.service
-            .find_one_by_id(
-                project_table,
-                pid,
-                Some(&pselect),
-                &InteractionProps::root(),
-            )
-            .await?
-    } else {
-        ctx.service
-            .find_by(
-                project_table,
-                pq,
-                Some(&pselect),
-                None,
-                0,
-                1,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?
-            .rows
-            .into_iter()
-            .next()
-    };
-    let Some(project) = project_opt else {
-        return Ok(());
-    };
-    let seat_limit = read_i64_field(&project, "seatLimit")
-        .filter(|&n| n > 0)
-        .and_then(|n| usize::try_from(n).ok());
-    let is_free_plan = is_free_plan_for_team_member(&project, props);
-    if seat_limit.is_none() && !is_free_plan {
-        return Ok(());
-    }
-
-    let mut mq = Map::new();
-    mq.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let mut mselect = Map::new();
-    mselect.insert("_id".to_string(), Value::Bool(true));
-    mselect.insert("userId".to_string(), Value::Bool(true));
-    let existing = ctx
+    let select: Map<String, Value> = ["_id", "seatLimit", "planName", "paymentProviderPlanId"]
+        .map(|column| (column.to_string(), Value::Bool(true)))
+        .into_iter()
+        .collect();
+    let root = InteractionProps::root();
+    let project = ctx
         .service
-        .find_by(
-            ctx.table,
-            mq,
-            Some(&mselect),
-            None,
-            0,
-            10_000,
-            &InteractionProps::root(),
-            false,
+        .find_one_by_id(table, id, Some(&select), &root)
+        .await?;
+    Ok(project.and_then(|project| {
+        ProjectPeopleLimit::new(
+            id,
+            person.and_then(|person| Uuid::parse_str(person.trim()).ok()),
+            read_i64_field(&project, "seatLimit"),
+            is_held_to_free_plan(&project, props),
         )
-        .await?
-        .rows;
-
-    let mut distinct_users: HashSet<String> = HashSet::new();
-    for row in &existing {
-        if let Some(uid) = row.get("userId").and_then(ou_db_pg::relation_id::read) {
-            distinct_users.insert(uid.to_ascii_lowercase());
-        }
-    }
-
-    let already_counted =
-        target_user_id.is_some_and(|uid| distinct_users.contains(&uid.to_ascii_lowercase()));
-
-    if !already_counted {
-        let people = distinct_users.len();
-        if seat_limit.is_some_and(|limit| people >= limit) {
-            return Err(DbError::BadData(
-                TEAM_MEMBER_LIMIT_REACHED_MESSAGE.to_string(),
-            ));
-        }
-        if is_free_plan && people >= ALLOWED_PEOPLE_IN_FREE_PLAN {
-            return Err(DbError::BadData(
-                TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE.to_string(),
-            ));
-        }
-    }
-    Ok(())
+    }))
 }
 
 /// The account of an invited person who has none.

@@ -3596,6 +3596,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "ou-billing",
  "ou-cache",
  "ou-config",
  "ou-crypto",

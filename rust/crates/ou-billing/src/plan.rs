@@ -176,6 +176,18 @@ impl SubscriptionPlans {
         })
     }
 
+    /// Whether a project is on the Free plan, whose row names its plan `plan_name` and the
+    /// price it pays `plan_id`: either of them says so.
+    pub fn is_on_free_plan(&self, plan_name: Option<&str>, plan_id: Option<&str>) -> bool {
+        let is_free = |name: &str| name.eq_ignore_ascii_case("Free");
+        plan_name.is_some_and(is_free)
+            || plan_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .and_then(|id| self.by_id(id))
+                .is_some_and(|plan| is_free(plan.name()))
+    }
+
     /// Whether `plan_id` is the monthly price of a plan priced with each
     /// customer (`isCustomPricingPlan`).
     pub fn is_custom_pricing_plan(&self, plan_id: &str) -> bool {
@@ -587,5 +599,28 @@ mod tests {
             active_monitor_limit_refusal_message(big, 2881, 1).unwrap_or_default(),
             "This project has 2,881 active monitors and its plan includes 2,500, so no more can be added until it has fewer than 2,500. All of its monitors keep running. Delete monitors you no longer need, or change the plan in Project Settings > Billing and Invoices > Billing. Manual monitors do not count towards the limit; monitors that are turned off or archived do."
         );
+    }
+
+    #[test]
+    fn a_project_is_on_the_free_plan_by_the_name_or_the_price_in_its_row() {
+        let plans = plans();
+        for (name, price, is_free) in [
+            (Some("Free"), None, true),
+            (None, Some("price_fm"), true),
+            (None, Some(" price_fy "), true),
+            (Some("Growth"), Some("price_gm"), false),
+            // Costs nothing a year, and is not the Free plan.
+            (Some("Scale"), Some("price_sy"), false),
+            (None, Some("price_unknown"), false),
+            (None, Some(""), false),
+            (None, None, false),
+        ] {
+            assert_eq!(
+                plans.is_on_free_plan(name, price),
+                is_free,
+                "{name:?} {price:?}"
+            );
+        }
+        assert!(SubscriptionPlans::default().is_on_free_plan(Some("Free"), Some("price_fm")));
     }
 }
