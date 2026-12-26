@@ -603,7 +603,7 @@ Haz clic en **Revisar resultados** en el escaneo, elige los hosts que vas a impo
 | Campo | Descripción | Obligatorio |
 | --- | --- | --- |
 | Objetivo del escaneo | Las direcciones que escanear, en [notación CIDR o de rangos de octetos](#notación-del-objetivo-del-escaneo). | Sí |
-| Sonda | La sonda que ejecuta el recorrido. Debe alcanzar el rango directamente. Un proyecto con exactamente una sonda personalizada empieza con esa. Un proyecto sin sonda propia lo ve indicado, con **Añadir una sonda** junto al campo. | Sí |
+| Sonda | La sonda que ejecuta el recorrido. Debe alcanzar el rango directamente. En OneUptime Cloud tiene que ser una sonda propia: las sondas de OneUptime en internet no ejecutan escaneos. Un proyecto con exactamente una sonda personalizada empieza con esa. Un proyecto sin sonda propia lo ve indicado, con **Añadir una sonda** junto al campo. | Sí |
 | Método de escaneo | **ICMP (ping)** hace ping a cada dirección del rango y lista lo que responde, sin credenciales: un [escaneo ICMP](#escaneos-icmp). **SNMP** también hace ping y después pregunta a cada host que responde por su nombre y su fabricante. Un escaneo nuevo empieza con **ICMP (ping)**; **Editar** lo cambia después, y el escaneo vuelve a ejecutarse. | Sí |
 | Credenciales que probar | El segundo paso de un escaneo SNMP: los conjuntos de credenciales que probar, en orden. A cada host se le pregunta con cada conjunto hasta que uno responde, así que añade un conjunto por grupo de dispositivos que compartan versión y comunidad o usuario v3. **Añadir más credenciales** añade uno. | Cuando el método es SNMP |
 

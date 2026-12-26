@@ -3,7 +3,7 @@
 //! (`DiscoveryScanRun.ts`).
 
 use super::r3_t2_network_ai_pg::{
-    build_harness, post_user, register_user, seed_project, TestHarness,
+    build_harness_of, post_user, register_user, seed_project, TestHarness,
 };
 use axum::http::StatusCode;
 use ou_db_pg::testing::{fresh_pool, store_record};
@@ -21,6 +21,7 @@ const IS_QUEUED: &str = "This scan is already queued to run. It starts when its 
 const IS_RUNNING: &str = "This scan is already running. Run it again once this run finishes.";
 const PROBE_IS_GONE: &str =
     "This scan's probe no longer exists, so the scan cannot run. Pick another probe in Edit.";
+const RUNS_NO_SCAN: &str = "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.";
 const PROBE_IS_AWAY: &str = "This scan's probe, Berlin, is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.";
 
 /// A project with discovery scans, and somebody of it who may run them.
@@ -33,9 +34,14 @@ struct Scans {
 }
 
 impl Scans {
+    /// On a self-hosted server.
     async fn of(pool: &PgPool) -> TestResult<Self> {
+        Self::on_a_server(pool, false).await
+    }
+
+    async fn on_a_server(pool: &PgPool, is_billing_enabled: bool) -> TestResult<Self> {
         let project = seed_project(pool, "Scans Co").await?;
-        let server = build_harness(pool.clone(), project).await?;
+        let server = build_harness_of(pool.clone(), project, is_billing_enabled).await?;
         let person = Uuid::new_v4();
         let may_edit = vec![UserPermission::allow("NetworkMember")];
         let jwt = register_user(&server.resolver, project, person, may_edit)?;
@@ -191,6 +197,33 @@ async fn a_scan_that_cannot_run_now_is_refused_with_the_reason() -> TestResult {
         assert!(!scans.is_told(probe).await?, "{case}");
         assert!(scans.server.audit.updates_of(scan).is_empty(), "{case}");
     }
+    Ok(())
+}
+
+/// On a server that bills its projects, the shared probes are OneUptime's, and run no scan. One
+/// that is on such a probe is not queued for it and keeps its last results, whether the probe is
+/// connected or not; one on a probe of the project's own runs again.
+#[tokio::test]
+async fn a_scan_on_a_probe_that_oneuptime_hosts_is_not_queued() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let scans = Scans::on_a_server(&pool, true).await?;
+    for hosted in [
+        json!({ "projectId": null, "isGlobalProbe": true }),
+        json!({ "projectId": null, "isGlobalProbe": true, "connectionStatus": "disconnected" }),
+        json!({ "projectId": null }),
+    ] {
+        let probe = scans.probe(hosted).await?;
+        let scan = scans.scan(probe, "Completed").await?;
+        let before = scans.stored(scan).await?;
+        let (answered, answer) = scans.run(scan).await?;
+        assert_eq!(answered, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["message"], RUNS_NO_SCAN);
+        assert_eq!(scans.stored(scan).await?, before);
+        assert!(!scans.is_told(probe).await?);
+    }
+    let own = scans.probe(json!({})).await?;
+    let (answered, answer) = scans.run(scans.scan(own, "Completed").await?).await?;
+    assert_eq!(answered, StatusCode::OK, "{answer}");
     Ok(())
 }
 

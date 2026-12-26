@@ -102,6 +102,17 @@ export const DISCOVERY_SCAN_PROBE_GONE_REFUSAL: string = translationKey(
 );
 
 /*
+ * A scan on one of the probes that OneUptime Cloud runs. Every project
+ * shares their network, so they sweep no range for any of them: such a scan
+ * would wait for ever. The same sentence refuses a new scan on such a probe
+ * and a move to one, and is what a scan that is on one says in the list. A
+ * self-hosted server's global probes are its owner's, and run scans.
+ */
+export const DISCOVERY_SCAN_HOSTED_PROBE_REFUSAL: string = translationKey(
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.",
+);
+
+/*
  * A probe that is not connected to OneUptime (Probe.connectionStatus, which
  * Workers/Jobs/Probe/UpdateConnectionStatus keeps): it would never pick the
  * run up, so the run is not queued at all. Queued, the scan would sit

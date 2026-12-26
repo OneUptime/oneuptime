@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "عملگرهای journald از OneUptime",
   "OneUptime's memory limits": "محدودیت‌های حافظهٔ OneUptime",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "پراب‌های OneUptime در سراسر جهان. آنچه را از اینترنت در دسترس است بررسی می‌کنند.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "پراب‌های OneUptime روی اینترنت اسکن کشف اجرا نمی‌کنند. یکی از پراب‌های خودتان را در شبکه‌ای که می‌خواهید اسکن کنید انتخاب کنید.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "خوانش‌های OneUptime: CPU در ۹۵٪ زمان {{p95}} یا کمتر، هرگز بیش از {{max}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "خوانش‌های OneUptime: CPU در ۹۵٪ زمان {{p95}} یا کمتر، هرگز بیش از {{max}}، حافظه حداکثر {{memory}}، به خوانش میزبان آن {{host}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "خوانش‌های OneUptime: CPU در ۹۵٪ زمان {{p95}} یا کمتر، هرگز بیش از {{max}}، حافظه حداکثر {{memory}}.",

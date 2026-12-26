@@ -603,7 +603,7 @@ Cliquez sur **Examiner les résultats** sur l'analyse, choisissez les hôtes à 
 | Champ | Description | Obligatoire |
 | --- | --- | --- |
 | Cible de l'analyse | Les adresses à analyser, en [notation CIDR ou par plages d'octets](#notation-de-la-cible-danalyse). | Oui |
-| Sonde | La sonde qui exécute le balayage. Elle doit joindre la plage directement. Un projet avec exactement une sonde personnalisée commence sur celle-ci. Un projet sans sonde à lui en est averti, avec **Ajouter une sonde** à côté du champ. | Oui |
+| Sonde | La sonde qui exécute le balayage. Elle doit joindre la plage directement. Sur OneUptime Cloud, ce doit être une de vos propres sondes : les sondes de OneUptime sur Internet n'exécutent pas d'analyses. Un projet avec exactement une sonde personnalisée commence sur celle-ci. Un projet sans sonde à lui en est averti, avec **Ajouter une sonde** à côté du champ. | Oui |
 | Méthode d'analyse | **ICMP (ping)** pingue chaque adresse de la plage et liste ce qui répond, sans identifiants : une [analyse ICMP](#analyses-icmp). **SNMP** pingue aussi, puis demande à chaque hôte qui répond son nom et son constructeur. Une nouvelle analyse commence par **ICMP (ping)** ; **Modifier** le change plus tard, et l'analyse est relancée. | Oui |
 | Identifiants à essayer | La deuxième étape d'une analyse SNMP : les jeux d'identifiants à essayer, dans l'ordre. Chaque hôte est interrogé avec chaque jeu jusqu'à ce que l'un réponde ; ajoutez donc un jeu par groupe d'équipements qui partagent une version et une communauté ou un utilisateur v3. **Ajouter d'autres identifiants** en ajoute un. | Quand la méthode est SNMP |
 

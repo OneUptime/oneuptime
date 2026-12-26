@@ -14,6 +14,7 @@ import {
   getDefaultProbeId,
   getGroupedProbeDropdownOptions,
   getProbeDropdownOptions,
+  getProbesThatScan,
   hasProjectProbe,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/ProbeOptions";
 
@@ -109,6 +110,30 @@ describe("getProbeDropdownOptions", () => {
     ])) {
       expect(typeof option.value).toBe("string");
     }
+  });
+});
+
+describe("getProbesThatScan", () => {
+  const own: Probe = probe({ id: HQ, name: "HQ Probe" });
+  const oneUptimes: Probe = probe({
+    id: GLOBAL,
+    name: "US East",
+    isGlobalProbe: true,
+  });
+
+  test("OneUptime Cloud's own probes run no scan, so only the project's are offered", () => {
+    expect(
+      getProbesThatScan([own, oneUptimes], { isOneUptimeCloud: true }),
+    ).toEqual([own]);
+    expect(getProbesThatScan([oneUptimes], { isOneUptimeCloud: true })).toEqual(
+      [],
+    );
+  });
+
+  test("a self-hosted server's own probes run scans", () => {
+    expect(
+      getProbesThatScan([own, oneUptimes], { isOneUptimeCloud: false }),
+    ).toEqual([own, oneUptimes]);
   });
 });
 

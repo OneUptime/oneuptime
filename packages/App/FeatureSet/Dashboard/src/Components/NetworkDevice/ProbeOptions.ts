@@ -107,6 +107,25 @@ export function getGroupedProbeDropdownOptions(
 }
 
 /**
+ * The probes that can run a discovery scan. OneUptime Cloud's own probes run
+ * none (the server refuses a scan on one, DiscoveryScanRun.ts says why), so
+ * the scan form lists the project's probes only. A self-hosted server's
+ * global probes are its owner's, and run scans.
+ */
+export function getProbesThatScan(
+  probes: Array<Probe>,
+  options: { isOneUptimeCloud: boolean },
+): Array<Probe> {
+  if (!options.isOneUptimeCloud) {
+    return probes;
+  }
+
+  return probes.filter((probe: Probe): boolean => {
+    return probe.isGlobalProbe !== true;
+  });
+}
+
+/**
  * The probe a form starts on: the project's one custom probe, when it has
  * exactly one. Global probes are never the default - they sit on the public
  * internet and cannot reach a private address, so a device (or a scan) left
