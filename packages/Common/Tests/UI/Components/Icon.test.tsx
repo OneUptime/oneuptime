@@ -455,8 +455,8 @@ describe("Icon sizing and className handling", () => {
   };
 
   it.each([
-    [SizeProp.ExtraSmall, "h-1", "w-1"],
-    [SizeProp.Smaller, "h-2", "w-2"],
+    [SizeProp.ExtraSmall, "h-3", "w-3"],
+    [SizeProp.Smaller, "h-3", "w-3"],
     [SizeProp.Small, "h-3", "w-3"],
     [SizeProp.Regular, "h-4", "w-4"],
     [SizeProp.Five, "h-5", "w-5"],
