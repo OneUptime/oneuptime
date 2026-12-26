@@ -4,7 +4,8 @@
 //! Nothing here is configured: it is worked out from whom the policies reach, the methods each
 //! person verified, the rules they are paged by and how their last pages went. Everything that
 //! shows readiness - the Readiness page, the chips beside a responder, the weekly digest, what
-//! an administrator reads before removing somebody's method - says what this says.
+//! an administrator reads before removing somebody's method, Home's checklist, OneUptime AI as
+//! it sets up paging - says what this says.
 
 mod deliveries;
 pub mod digest;
@@ -22,6 +23,7 @@ use crate::state::{
     ReadinessCoverageCellRecord, ReadinessMethodRecord, TeamRecord, UserReadinessProfile,
 };
 use chrono::{DateTime, Utc};
+use ou_notifications::paging_methods::Reach;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -362,6 +364,8 @@ struct Methods<'a> {
     verified: Vec<&'a ReadinessMethodRecord>,
     /// Those of them on a channel that is on.
     usable: Vec<&'a ReadinessMethodRecord>,
+    /// The usable ones whose last pages were not all lost: what a page reaches them by.
+    reaching: Vec<&'a ReadinessMethodRecord>,
     /// A sentence for each usable one none of whose last pages arrived.
     undelivered: Vec<String>,
 }
@@ -378,6 +382,11 @@ impl<'a> Methods<'a> {
             .copied()
             .filter(|method| is_channel_on(&method.method_type, settings))
             .collect();
+        let reaching = usable
+            .iter()
+            .copied()
+            .filter(|method| !facts.undelivered.contains_key(&method.method_id))
+            .collect();
         let undelivered = usable
             .iter()
             .filter_map(|method| {
@@ -393,6 +402,7 @@ impl<'a> Methods<'a> {
             all,
             verified,
             usable,
+            reaching,
             undelivered,
         }
     }
@@ -588,8 +598,7 @@ pub fn assess(
                 .iter()
                 .any(|usable| usable.method_id == method.method_id)
     };
-    let reaching = methods.usable.len() - methods.undelivered.len();
-    let status = if !is_member || reaching == 0 {
+    let status = if !is_member || methods.reaching.is_empty() {
         Status::NotReachable
     } else if !methods.undelivered.is_empty() || coverage.iter().any(Coverage::is_gap) {
         Status::PartiallyReady
@@ -662,21 +671,8 @@ pub async fn summary(
         Some(policy_id) => vec![policy_id.to_string()],
         None => policy_ids(store, project_id).await?,
     };
-    let reached = whom_they_reach(store, project_id, &policies, now).await?;
     let settings = store.get_project_readiness_settings(project_id).await?;
-    let people: Vec<String> = reached.keys().cloned().collect();
-    let mut people: Vec<PersonReadiness> = store
-        .readiness_facts(project_id, &people)
-        .await?
-        .iter()
-        .map(|facts| {
-            let (reached_via, teams) = reached
-                .get(&facts.profile.user_id.to_lowercase())
-                .map(Reached::as_said)
-                .unwrap_or_default();
-            assess(facts, &settings, reached_via, teams)
-        })
-        .collect();
+    let mut people = people_paged_by(store, project_id, &policies, &settings, now).await?;
     people.sort_by_cached_key(|person| {
         (
             person.status,
@@ -690,6 +686,74 @@ pub async fn summary(
         is_fallback_enabled: settings.is_fallback_enabled,
         people,
     })
+}
+
+/// The readiness of everybody `policies` can page.
+async fn people_paged_by(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    policies: &[String],
+    settings: &ProjectReadinessSettings,
+    now: DateTime<Utc>,
+) -> Result<Vec<PersonReadiness>, DomainError> {
+    let reached = whom_they_reach(store, project_id, policies, now).await?;
+    let people: Vec<String> = reached.keys().cloned().collect();
+    let people = store.readiness_facts(project_id, &people).await?;
+    Ok(people
+        .iter()
+        .map(|facts| {
+            let (reached_via, teams) = reached
+                .get(&facts.profile.user_id.to_lowercase())
+                .map(Reached::as_said)
+                .unwrap_or_default();
+            assess(facts, settings, reached_via, teams)
+        })
+        .collect())
+}
+
+/// Whether a page of one of `policies` reaches somebody.
+pub async fn reaches_somebody(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    policies: &[String],
+    now: DateTime<Utc>,
+) -> Result<bool, DomainError> {
+    if policies.is_empty() {
+        return Ok(false);
+    }
+    let settings = store.get_project_readiness_settings(project_id).await?;
+    let people = people_paged_by(store, project_id, policies, &settings, now).await?;
+    Ok(people
+        .iter()
+        .any(|person| person.status != Status::NotReachable))
+}
+
+/// How pages reach the member `user_id` of the project, on a policy or not. `None` for anybody
+/// who is no member: no page goes to them, whatever they set up.
+pub async fn reach_of(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    user_id: &str,
+) -> Result<Option<Reach>, DomainError> {
+    let people = store
+        .readiness_facts(project_id, &[user_id.to_string()])
+        .await?;
+    let Some(facts) = people
+        .iter()
+        .find(|facts| facts.standing == Standing::Member)
+    else {
+        return Ok(None);
+    };
+    let settings = store.get_project_readiness_settings(project_id).await?;
+    let methods = Methods::of(facts, &settings);
+    let channels = |methods: &[&ReadinessMethodRecord]| -> Vec<String> {
+        let names = methods.iter().map(|method| method.method_type.as_str());
+        distinct(names).into_iter().map(str::to_string).collect()
+    };
+    Ok(Some(Reach {
+        verified: channels(&methods.verified),
+        arriving: channels(&methods.reaching),
+    }))
 }
 
 /// The readiness of the member `user_id` of the project, on a policy or not: what is asked

@@ -522,9 +522,24 @@ async fn a_policy_pages_somebody_through_a_custom_channel_only_while_custom_chan
     .execute(pool)
     .await?;
 
+    // As the checklist asks: the policies that something runs, and of On-Call Readiness whether
+    // a page of theirs reaches somebody.
     let store = PgCoreStore::new(pool.clone());
-    let project = project.to_string();
-    assert!(store.has_policy_that_pages_someone(&project, true).await?);
-    assert!(!store.has_policy_that_pages_someone(&project, false).await?);
+    let policies = store.list_policies_that_run(&project.to_string()).await?;
+    assert_eq!(policies, [policy]);
+    let licenses: [(Arc<dyn EnterpriseFeatures>, bool); 3] = [
+        (Arc::new(CustomChannelsLicensed), true),
+        (Arc::new(LicenseWithoutCustomChannels), false),
+        (Arc::new(CommunityEditionFeatures), false),
+    ];
+    for (features, is_reached) in licenses {
+        let store = ou_domain_incidents::pg::PgOnCallStore::new(pool.clone(), String::new(), None)
+            .with_enterprise_features(Arc::clone(&features));
+        let readiness = ou_domain_incidents::readiness::DomainPagingMethods::new(Arc::new(store));
+        let reaches = ou_notifications::paging_methods::PagingMethods::reaches_somebody(
+            &readiness, project, &policies,
+        );
+        assert_eq!(reaches.await?, is_reached, "{features:?}");
+    }
     Ok(())
 }

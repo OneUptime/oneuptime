@@ -20,7 +20,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::each_once;
-use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
@@ -28,6 +27,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::warn;
+use uuid::Uuid;
 
 /// Project permissions allowed to choose goals or mark the checklist finished for the project.
 pub const WELCOME_CHECKLIST_SET_UP_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
@@ -60,14 +60,15 @@ pub const DEFAULT_WELCOME_STEPS: &[&str] = &["monitor", "on_call", "status_page"
 /// Maximum user IDs kept in `hiddenForUserIds` and `testPageAcknowledgedByUserIds`.
 pub const MAX_HIDDEN_FOR_USER_IDS: usize = 1000;
 
-/// Maximum policies checked for reachable responders when evaluating the on-call step.
-pub const MAX_POLICIES_CHECKED_FOR_RESPONDERS: usize = 5;
-
 /// Maximum active monitors scanned for operative on-call policy references.
 pub const MAX_MONITORS_READ: i64 = 50;
 
 /// Gap check key when a project has pending unaccepted team invitations (`#6938`).
 pub const WELCOME_GAP_INVITATION_NOT_ACCEPTED: &str = "invitation_not_accepted";
+
+/// The channels, by Readiness's names, that page somebody by their phone or by the app
+/// (`PHONE_OR_APP_METHOD_TYPES`).
+const PHONE_OR_APP: [&str; 4] = ["SMS", "Call", "WhatsApp", "Push"];
 
 /// Activation milestones indicating a project is already in use (`PROJECT_IN_USE_MILESTONES`).
 pub const PROJECT_IN_USE_MILESTONES: &[&str] = &[
@@ -577,6 +578,36 @@ pub struct WelcomeStepGap {
     pub finding: Option<Value>,
 }
 
+/// The checks of Setup Health that say why `step` is open although what it sets up is there,
+/// in the order they are said (`WELCOME_STEP_GAP_CHECKS`): what runs a policy before whom it
+/// reaches.
+fn checks_of_step(step: &str) -> &'static [&'static str] {
+    match step {
+        // A monitor that no probe checks never has its first result.
+        "monitor" => &["monitor_not_checked"],
+        "on_call" => &[
+            "policy_not_run",
+            "policy_has_no_escalation_rules",
+            "policy_reaches_nobody",
+            "responder_cannot_be_paged",
+        ],
+        "status_page" => &["status_page_shows_no_monitor"],
+        _ => &[],
+    }
+}
+
+/// Why `step` is open, among a project's open findings: the first finding of the first of its
+/// checks that found something (`getWelcomeStepGapFromFindings`).
+fn gap_among(step: &str, findings: &[Value]) -> Option<WelcomeStepGap> {
+    checks_of_step(step).iter().find_map(|check| {
+        let finding = findings.iter().find(|found| found["check"] == *check)?;
+        Some(WelcomeStepGap {
+            check: (*check).to_string(),
+            finding: Some(finding.clone()),
+        })
+    })
+}
+
 /// Per-step state serialized inside `WelcomeChecklistAnswer` (`WelcomeChecklistStepState`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -867,62 +898,138 @@ async fn read_off_products(state: &CoreDomainState) -> HashSet<ProductKey> {
     }
 }
 
-async fn add_gaps_and_reach(
+/// Whose checklist is answered.
+#[derive(Debug, Clone, Copy)]
+struct Caller<'a> {
+    project_id: &'a str,
+    user_id: &'a str,
+    props: &'a InteractionProps,
+}
+
+/// Whether an on-call policy that something runs reaches somebody, as On-Call Readiness says
+/// it (`hasPolicyThatPagesSomeone`): asked while one of `steps` is ticked by it. What cannot be
+/// read leaves that step open.
+async fn pages_somebody(
     state: &CoreDomainState,
     project_id: &str,
-    user_id: &str,
+    steps: &[&str],
+    reached: &HashSet<String>,
+) -> bool {
+    if !needs_on_call_rule_check(steps, reached) {
+        return false;
+    }
+    let (Some(readiness), Ok(project)) = (&state.paging_methods, Uuid::parse_str(project_id))
+    else {
+        return false;
+    };
+    let asked = async {
+        let policies = state.store.list_policies_that_run(project_id).await?;
+        let reaches = readiness.reaches_somebody(project, &policies).await?;
+        Ok::<bool, DomainError>(reaches)
+    };
+    asked.await.unwrap_or_else(|error| {
+        warn!(%error, "Could not check whether an on-call policy pages someone.");
+        false
+    })
+}
+
+/// Whether a page reaches the caller by their phone or by the app, as On-Call Readiness says
+/// it. `None` when nothing can say, and for an admin of the server who only looks into the
+/// project (`canBePagedByPhoneOrApp`).
+async fn can_be_paged_by_phone_or_app(state: &CoreDomainState, caller: Caller<'_>) -> Option<bool> {
+    let readiness = state.paging_methods.as_ref()?;
+    let project = Uuid::parse_str(caller.project_id).ok()?;
+    let user = Uuid::parse_str(caller.user_id).ok()?;
+    let reach = readiness
+        .reach_of(project, user)
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "Could not read how pages reach the person asking for the checklist.");
+            None
+        })?;
+    let is_phone_or_app = |channel: &String| PHONE_OR_APP.contains(&channel.as_str());
+    Some(reach.arriving.iter().any(is_phone_or_app))
+}
+
+/// What Setup Health finds in the project, as it lists it to the caller. Nothing when it cannot
+/// be read: the steps then give no reason (`readSetupHealthFindings`).
+async fn open_findings(state: &CoreDomainState, caller: Caller<'_>) -> Vec<Value> {
+    let (Some(setup_health), Ok(project)) =
+        (&state.setup_findings, Uuid::parse_str(caller.project_id))
+    else {
+        return Vec::new();
+    };
+    setup_health
+        .open_findings(project, caller.props)
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "Could not read the project's Setup Health for its checklist.");
+            Vec::new()
+        })
+}
+
+/// Whether somebody was invited to the project and has not accepted (`hasInvitationNotAccepted`).
+async fn has_pending_invitation(state: &CoreDomainState, project_id: &str) -> bool {
+    state
+        .store
+        .has_pending_project_invitation(project_id)
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "Could not read project invitations for welcome checklist.");
+            false
+        })
+}
+
+/// Says of each of `steps` that is left to do why it is not done although its record exists,
+/// and, once `is_on_call_done`, whether the caller's phone or the app pages them: each read
+/// only when it changes what Home draws, side by side (`addGapsAndReach`).
+async fn add_gaps_and_reach(
+    state: &CoreDomainState,
+    caller: Caller<'_>,
     steps: &mut [WelcomeChecklistStepState],
     is_on_call_done: bool,
     can_be_paged_slot: &mut Option<bool>,
 ) {
-    let has_open_team = steps
+    let is_open = |step: &WelcomeChecklistStepState| !step.is_done && step.needs_plan.is_none();
+    let has_checks = steps
         .iter()
-        .any(|s| !s.is_done && s.needs_plan.is_none() && s.step == "team");
-
-    let has_pending_invite = if has_open_team {
-        match state.store.has_pending_project_invitation(project_id).await {
-            Ok(pending) => pending,
-            Err(err) => {
-                warn!(error = %err, "Could not read project invitations for welcome checklist.");
-                false
+        .any(|step| is_open(step) && !checks_of_step(&step.step).is_empty());
+    let is_team_open = steps
+        .iter()
+        .any(|step| is_open(step) && step.step == "team");
+    let (findings, has_pending_invite, can_be_paged) = tokio::join!(
+        async {
+            if has_checks {
+                open_findings(state, caller).await
+            } else {
+                Vec::new()
             }
-        }
-    } else {
-        false
-    };
-
-    for step in steps.iter_mut() {
-        if step.is_done || step.needs_plan.is_some() {
-            continue;
-        }
-        if step.step == "team" {
-            step.gap = if has_pending_invite {
-                Some(WelcomeStepGap {
-                    check: WELCOME_GAP_INVITATION_NOT_ACCEPTED.to_string(),
-                    finding: None,
-                })
+        },
+        async { is_team_open && has_pending_invitation(state, caller.project_id).await },
+        async {
+            if is_on_call_done {
+                can_be_paged_by_phone_or_app(state, caller).await
             } else {
                 None
-            };
-        }
+            }
+        },
+    );
+    for step in steps.iter_mut().filter(|step| is_open(step)) {
+        step.gap = if step.step == "team" {
+            has_pending_invite.then(|| WelcomeStepGap {
+                check: WELCOME_GAP_INVITATION_NOT_ACCEPTED.to_string(),
+                finding: None,
+            })
+        } else {
+            gap_among(&step.step, &findings)
+        };
     }
-
-    if is_on_call_done {
-        *can_be_paged_slot = state
-            .store
-            .can_user_be_paged_by_phone_or_app(project_id, user_id)
-            .await
-            .unwrap_or_default();
-    } else {
-        *can_be_paged_slot = None;
-    }
+    *can_be_paged_slot = can_be_paged;
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn add_more_steps(
     state: &CoreDomainState,
-    project_id: &str,
-    user_id: &str,
+    caller: Caller<'_>,
     goals: Option<&[String]>,
     is_free_plan: bool,
     reached: &HashSet<String>,
@@ -930,27 +1037,15 @@ async fn add_more_steps(
     answer: &mut WelcomeChecklistAnswer,
 ) {
     let candidates = get_welcome_more_steps(goals, off_products);
-    let has_policy_that_pages_someone = if needs_on_call_rule_check(&candidates, reached) {
-        match state
-            .store
-            .has_policy_that_pages_someone(
-                project_id,
-                custom_channels_are_active(state.enterprise_features.as_ref()),
-            )
-            .await
-        {
-            Ok(v) => v,
-            Err(err) => {
-                warn!(error = %err, "Could not check on-call policy reachability.");
-                false
-            }
-        }
-    } else {
-        false
-    };
     let facts = WelcomeOutcomeFacts {
         reached,
-        has_policy_that_pages_someone,
+        has_policy_that_pages_someone: pages_somebody(
+            state,
+            caller.project_id,
+            &candidates,
+            reached,
+        )
+        .await,
         has_finished_import: false,
     };
     answer.more_steps = build_welcome_more_steps(goals, off_products, &facts, is_free_plan);
@@ -958,8 +1053,7 @@ async fn add_more_steps(
         && !answer.more_steps.iter().any(|s| s.step == "on_call");
     add_gaps_and_reach(
         state,
-        project_id,
-        user_id,
+        caller,
         &mut answer.more_steps,
         is_on_call_done,
         &mut answer.can_be_paged_by_phone_or_app,
@@ -974,6 +1068,11 @@ pub async fn build_welcome_checklist_answer(
     user_id: &str,
     props: &InteractionProps,
 ) -> Result<WelcomeChecklistAnswer, DomainError> {
+    let caller = Caller {
+        project_id,
+        user_id,
+        props,
+    };
     let row = state
         .store
         .get_project_welcome_checklist(project_id)
@@ -1051,8 +1150,7 @@ pub async fn build_welcome_checklist_answer(
             let off_products = read_off_products(state).await;
             add_more_steps(
                 state,
-                project_id,
-                user_id,
+                caller,
                 goals.as_deref(),
                 is_free_plan,
                 &reached,
@@ -1073,24 +1171,8 @@ pub async fn build_welcome_checklist_answer(
     let step_keys = get_steps_for_goals(goals.as_deref());
     let off_products = read_off_products(state).await;
 
-    let has_policy_that_pages_someone = if needs_on_call_rule_check(&step_keys, &reached) {
-        match state
-            .store
-            .has_policy_that_pages_someone(
-                project_id,
-                custom_channels_are_active(state.enterprise_features.as_ref()),
-            )
-            .await
-        {
-            Ok(v) => v,
-            Err(err) => {
-                warn!(error = %err, "Could not check whether an on-call policy pages someone.");
-                false
-            }
-        }
-    } else {
-        false
-    };
+    let has_policy_that_pages_someone =
+        pages_somebody(state, project_id, &step_keys, &reached).await;
 
     let has_finished_import = if step_keys.contains(&"import") {
         match state.store.has_finished_tool_import(project_id).await {
@@ -1132,8 +1214,7 @@ pub async fn build_welcome_checklist_answer(
         if !answer.is_hidden_for_me {
             add_more_steps(
                 state,
-                project_id,
-                user_id,
+                caller,
                 goals.as_deref(),
                 is_free_plan,
                 &reached,
@@ -1155,8 +1236,7 @@ pub async fn build_welcome_checklist_answer(
             .any(|s| s.step == "on_call" && s.is_done);
         add_gaps_and_reach(
             state,
-            project_id,
-            user_id,
+            caller,
             &mut answer.steps,
             is_on_call_done,
             &mut answer.can_be_paged_by_phone_or_app,
@@ -1320,6 +1400,7 @@ mod tests {
         CoreDomainConfig, CoreStore, InMemoryCoreStore, ProjectRecord, TeamMemberRecord,
     };
     use crate::ProjectStore;
+    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use http_body_util::BodyExt;
@@ -1327,10 +1408,11 @@ mod tests {
         AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
     };
     use ou_db_pg::{
-        PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+        DbError, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
     };
+    use ou_notifications::paging_methods::{MethodsLeft, PagingMethods, Reach};
+    use ou_notifications::setup_findings::SetupFindings;
     use tower::ServiceExt;
-    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1338,11 +1420,79 @@ mod tests {
     const OWNER_ID: &str = "22222222-2222-4222-8222-222222222222";
     const MEMBER_ID: &str = "33333333-3333-4333-8333-333333333333";
 
+    /// On-Call Readiness, by which every policy reaches somebody and everybody's phone gets a
+    /// push, and Setup Health with `findings`. Neither answers while `is_away`.
+    #[derive(Debug, Clone, Default)]
+    struct Incidents {
+        is_away: bool,
+        findings: Vec<Value>,
+    }
+
+    impl Incidents {
+        fn answer<T>(&self, answer: T) -> Result<T, DbError> {
+            if self.is_away {
+                return Err(DbError::Database("the connection was closed".to_string()));
+            }
+            Ok(answer)
+        }
+    }
+
+    #[async_trait]
+    impl PagingMethods for Incidents {
+        async fn left_without(
+            &self,
+            _project_id: Uuid,
+            _user_id: Uuid,
+            _method_id: Uuid,
+        ) -> Result<Option<MethodsLeft>, DbError> {
+            self.answer(None)
+        }
+
+        async fn reach_of(
+            &self,
+            _project_id: Uuid,
+            _user_id: Uuid,
+        ) -> Result<Option<Reach>, DbError> {
+            let push = vec!["Push".to_string()];
+            self.answer(Some(Reach {
+                verified: push.clone(),
+                arriving: push,
+            }))
+        }
+
+        async fn reaches_somebody(
+            &self,
+            _project_id: Uuid,
+            policies: &[Uuid],
+        ) -> Result<bool, DbError> {
+            self.answer(!policies.is_empty())
+        }
+    }
+
+    #[async_trait]
+    impl SetupFindings for Incidents {
+        async fn open_findings(
+            &self,
+            _project_id: Uuid,
+            _props: &InteractionProps,
+        ) -> Result<Vec<Value>, DbError> {
+            self.answer(self.findings.clone())
+        }
+    }
+
     type TestAppSetup = (Router, Arc<InMemoryCoreStore>, String, String);
 
     fn setup_app(
         billing_enabled: bool,
         plan: PlanType,
+    ) -> Result<TestAppSetup, Box<dyn std::error::Error>> {
+        setup_app_beside(billing_enabled, plan, Incidents::default())
+    }
+
+    fn setup_app_beside(
+        billing_enabled: bool,
+        plan: PlanType,
+        incidents: Incidents,
     ) -> Result<TestAppSetup, Box<dyn std::error::Error>> {
         let store = Arc::new(InMemoryCoreStore::new());
         let mut project = ProjectRecord::new(PROJECT_ID, "First Run");
@@ -1431,12 +1581,14 @@ mod tests {
             billing_enabled,
             ..CoreDomainConfig::default()
         };
-        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+        let mut state = CoreDomainState::with_in_memory_providers(
             config,
             Arc::clone(&resolver) as Arc<dyn AuthResolver>,
             Arc::clone(&store) as Arc<dyn CoreStore>,
-        ));
-        let app = build_router(state);
+        );
+        state.paging_methods = Some(Arc::new(incidents.clone()));
+        state.setup_findings = Some(Arc::new(incidents));
+        let app = build_router(Arc::new(state));
         Ok((app, store, owner_token, member_token))
     }
 
@@ -1615,7 +1767,6 @@ mod tests {
                 "second_member_joined".to_string(),
             ],
         );
-        store.set_user_phone_or_app_reachable(PROJECT_ID, OWNER_ID, true);
         let (status, body) = send_json(
             &app,
             Method::GET,
@@ -1844,7 +1995,7 @@ mod tests {
             Some(json!({"legacyCheckedAt": "2026-12-01T00:00:00Z"})),
         );
         store.set_finished_tool_import(PROJECT_ID, true);
-        store.set_policy_pages_someone(PROJECT_ID, true);
+        store.set_policies_that_run(PROJECT_ID, vec![Uuid::new_v4()]);
         store.insert_team_member(crate::state::TeamMemberRecord {
             id: "tm-pending-1".into(),
             project_id: PROJECT_ID.into(),
@@ -1939,6 +2090,98 @@ mod tests {
         });
         let extracted = extract_operative_on_call_policy_ids(&steps);
         assert_eq!(extracted, vec!["pol-1", "pol-2", "pol-3"]);
+    }
+
+    fn finding(check: &str, sentence: &str) -> Value {
+        json!({ "check": check, "sentence": sentence })
+    }
+
+    #[test]
+    fn an_open_step_says_the_first_finding_of_its_first_check() {
+        let findings = [
+            finding("channel_off", "SMS is off."),
+            finding("responder_cannot_be_paged", "Ana can't be paged."),
+            finding("policy_not_run", "Nothing runs Payments."),
+            finding("policy_not_run", "Nothing runs Checkout."),
+            finding("monitor_not_checked", "Nothing checks Website."),
+        ];
+        let said = |step: &str| gap_among(step, &findings).map(|gap| (gap.check, gap.finding));
+        assert_eq!(
+            said("on_call"),
+            Some(("policy_not_run".to_string(), Some(findings[2].clone())))
+        );
+        assert_eq!(
+            said("monitor"),
+            Some(("monitor_not_checked".to_string(), Some(findings[4].clone())))
+        );
+        for step in [
+            "status_page",
+            "team",
+            "import",
+            "telemetry",
+            "infrastructure",
+        ] {
+            assert_eq!(said(step), None, "{step}");
+        }
+    }
+
+    /// The gap of each step of `steps` that has one.
+    fn gaps(steps: &Value) -> Vec<(&str, &str)> {
+        let steps = steps.as_array().map(Vec::as_slice).unwrap_or_default();
+        steps
+            .iter()
+            .filter_map(|step| Some((step["step"].as_str()?, step["gap"]["check"].as_str()?)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_checklist_answers_without_reasons_while_setup_health_cannot_be_read() -> TestResult
+    {
+        let findings = vec![
+            finding("policy_reaches_nobody", "Payments reaches nobody."),
+            finding("status_page_shows_no_monitor", "Status shows no monitor."),
+        ];
+        let is_ticked = |answer: &Value, step: &str| {
+            let steps = answer["steps"].as_array()?;
+            steps.iter().find(|each| each["step"] == step)?["isDone"].as_bool()
+        };
+        for (is_away, said, is_on_call_ticked) in [
+            (
+                false,
+                vec![("status_page", "status_page_shows_no_monitor")],
+                true,
+            ),
+            (true, vec![], false),
+        ] {
+            let incidents = Incidents {
+                is_away,
+                findings: findings.clone(),
+            };
+            let (app, store, owner, _member) =
+                setup_app_beside(false, PlanType::Growth, incidents)?;
+            store.set_policies_that_run(PROJECT_ID, vec![Uuid::new_v4()]);
+            store.set_project_welcome_checklist(
+                PROJECT_ID,
+                Some(json!([])),
+                Some(json!({ "startedWithOutcomes": true })),
+            );
+            let (status, answer) = send_json(
+                &app,
+                Method::GET,
+                "/api/welcome-checklist",
+                Some(&owner),
+                Some(PROJECT_ID),
+                None,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(gaps(&answer["steps"]), said, "{answer}");
+            assert_eq!(is_ticked(&answer, "on_call"), Some(is_on_call_ticked));
+            assert_eq!(is_ticked(&answer, "status_page"), Some(false));
+            let pages_their_phone = if is_away { Value::Null } else { json!(true) };
+            assert_eq!(answer["canBePagedByPhoneOrApp"], pages_their_phone);
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -2036,12 +2279,16 @@ mod tests {
             gap: None,
         }];
         let mut can_be_paged = None;
-        add_gaps_and_reach(&state, &pid, &owner_id, &mut steps, true, &mut can_be_paged).await;
+        let caller = Caller {
+            project_id: &pid,
+            user_id: &owner_id,
+            props: &owner_props,
+        };
+        add_gaps_and_reach(&state, caller, &mut steps, true, &mut can_be_paged).await;
         let mut more_ans = fin_ans.clone();
         add_more_steps(
             &state,
-            &pid,
-            &owner_id,
+            caller,
             Some(&["uptime".to_string()]),
             false,
             &HashSet::new(),

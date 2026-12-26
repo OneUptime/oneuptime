@@ -13,11 +13,12 @@ pub use set_up_paging::*;
 
 use ou_db_pg::{find_table, CreateBy, DbError, PlanType, UpdateBy};
 use ou_i18n::{to_supported_language, ServerTranslator};
+use ou_notifications::paging_methods::Reach;
 use serde_json::{json, Map, Value};
+use tracing::warn;
 use uuid::Uuid;
 
 use super::invite::{read_invite_emails, INVITE_PEOPLE};
-use super::ladder::{read_usable_methods, OnCallPageChannel};
 use super::reads::{
     is_valid_email, read_as_person, read_as_person_with_select, read_member_users, row_flag,
     row_id, LIMIT_PER_PROJECT,
@@ -25,6 +26,7 @@ use super::reads::{
 use super::slo::read_names;
 use super::words::{list, plain_name, text, PluralTemplate, Sentence};
 use super::{arg_optional_number, arg_string_array, PlannedCall, SetupActionContext};
+use crate::incidents_tool_reads::installed_incidents_tool_reader;
 
 /// The `set_up_paging` tool's name (`SET_UP_PAGING_TOOL_NAME`).
 pub const SET_UP_PAGING: &str = "set_up_paging";
@@ -615,28 +617,45 @@ pub(super) async fn is_mobile_app_offered(ctx: &SetupActionContext) -> bool {
     !hidden
 }
 
-/// Inspects the caller's usable methods to warn on missing SMS/Call/Push or unreachable status
-/// (`describeReachForPerson` + `readMyReadiness`).
+/// What the caller asked to be reached by and has not set up, or that nothing reaches them, as
+/// On-Call Readiness says it. Nothing when it cannot be read (`readMyReadiness`).
 pub(super) async fn describe_my_missing_reach(
     ctx: &SetupActionContext,
     asked: &[SetupReachMethod],
 ) -> Vec<Sentence> {
-    let Some(user_id) = ctx.user_id() else {
+    let (Some(user_id), Some(readiness)) = (ctx.user_id(), installed_incidents_tool_reader())
+    else {
         return Vec::new();
     };
-    let Ok(methods) = read_usable_methods(ctx, user_id).await else {
-        return Vec::new();
+    match readiness.reach_of(ctx.project_id, user_id).await {
+        Ok(Some(reach)) => describe_missing_reach(ctx, asked, &reach).await,
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            warn!(%error, "Could not read how pages reach the person setting up paging.");
+            Vec::new()
+        }
+    }
+}
+
+/// What somebody whom pages reach by `reach` is told of what they `asked` for
+/// (`describeReachForPerson`).
+pub(super) async fn describe_missing_reach(
+    ctx: &SetupActionContext,
+    asked: &[SetupReachMethod],
+    reach: &Reach,
+) -> Vec<Sentence> {
+    let is_missing = |method: SetupReachMethod, channel: &str| {
+        asked.contains(&method) && !reach.verified.iter().any(|each| each == channel)
     };
-    let has_channel = |ch: OnCallPageChannel| methods.iter().any(|m| m.channel == ch);
 
     let mut sentences = Vec::new();
-    if asked.contains(&SetupReachMethod::Sms) && !has_channel(OnCallPageChannel::Sms) {
+    if is_missing(SetupReachMethod::Sms, "SMS") {
         sentences.push(Sentence::plain(NO_VERIFIED_PHONE_FOR_SMS));
     }
-    if asked.contains(&SetupReachMethod::Call) && !has_channel(OnCallPageChannel::Call) {
+    if is_missing(SetupReachMethod::Call, "Call") {
         sentences.push(Sentence::plain(NO_VERIFIED_PHONE_FOR_CALLS));
     }
-    if asked.contains(&SetupReachMethod::Push) && !has_channel(OnCallPageChannel::Push) {
+    if is_missing(SetupReachMethod::Push, "Push") {
         let offered = is_mobile_app_offered(ctx).await;
         sentences.push(Sentence::plain(if offered {
             NO_MOBILE_APP
@@ -645,20 +664,8 @@ pub(super) async fn describe_my_missing_reach(
         }));
     }
 
-    if sentences.is_empty() && methods.is_empty() {
-        // Also check whether a server custom notification channel reaches everyone.
-        let has_custom_channel: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                SELECT 1 FROM "CustomNotificationChannel"
-                WHERE "isEnabled" = TRUE AND "deletedAt" IS NULL
-            )"#,
-        )
-        .fetch_one(&ctx.pool)
-        .await
-        .unwrap_or(false);
-        if !has_custom_channel {
-            sentences.push(Sentence::plain(NOTHING_REACHES_YOU));
-        }
+    if sentences.is_empty() && !reach.is_reached() {
+        sentences.push(Sentence::plain(NOTHING_REACHES_YOU));
     }
 
     sentences

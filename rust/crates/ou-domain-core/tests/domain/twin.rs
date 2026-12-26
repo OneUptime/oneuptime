@@ -1457,21 +1457,10 @@ impl ProjectStore for TwinStore {
         }
     }
 
-    async fn has_policy_that_pages_someone(
-        &self,
-        project_id: &str,
-        custom_channels_are_active: bool,
-    ) -> Result<bool, DomainError> {
+    async fn list_policies_that_run(&self, project_id: &str) -> Result<Vec<Uuid>, DomainError> {
         match self.pg().await? {
-            Some(pg) => {
-                pg.has_policy_that_pages_someone(project_id, custom_channels_are_active)
-                    .await
-            }
-            None => {
-                self.memory
-                    .has_policy_that_pages_someone(project_id, custom_channels_are_active)
-                    .await
-            }
+            Some(pg) => pg.list_policies_that_run(project_id).await,
+            None => self.memory.list_policies_that_run(project_id).await,
         }
     }
 
@@ -1479,24 +1468,6 @@ impl ProjectStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.has_pending_project_invitation(project_id).await,
             None => self.memory.has_pending_project_invitation(project_id).await,
-        }
-    }
-
-    async fn can_user_be_paged_by_phone_or_app(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<Option<bool>, DomainError> {
-        match self.pg().await? {
-            Some(pg) => {
-                pg.can_user_be_paged_by_phone_or_app(project_id, user_id)
-                    .await
-            }
-            None => {
-                self.memory
-                    .can_user_be_paged_by_phone_or_app(project_id, user_id)
-                    .await
-            }
         }
     }
 }

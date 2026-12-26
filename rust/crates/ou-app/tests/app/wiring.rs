@@ -303,9 +303,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             "{part}"
         );
     }
-    // A probe's status is read from the hashes its heartbeats write in Valkey, and what the
-    // removal of a notification method costs its person is asked of On-Call Readiness.
-    for part in ["probe_status_in_valkey", "asks_readiness_of_removals"] {
+    // A probe's status is read from the hashes its heartbeats write in Valkey, what the
+    // removal of a notification method costs its person is asked of On-Call Readiness, as is
+    // whether on-call is set up, and why a step of Home's checklist is open of Setup Health.
+    for part in [
+        "probe_status_in_valkey",
+        "asks_readiness_of_removals",
+        "reads_setup_findings",
+    ] {
         assert_eq!(
             has("ou_domain_core::build_router", part),
             Some(true),

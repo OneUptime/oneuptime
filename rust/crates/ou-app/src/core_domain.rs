@@ -19,10 +19,14 @@ use ou_config::{AppConfig, ConfigWarning, EnvSource};
 use ou_domain_core::server_config::CoreLimits;
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
 use ou_domain_core::{build_router_without_webauthn, PgCoreStore, ServerSettings};
+use ou_domain_incidents::readiness::DomainPagingMethods;
+use ou_domain_incidents::setup_health::DomainSetupFindings;
+use ou_domain_incidents::state::IncidentsDomainState;
 use ou_frontend_host::acme::{AcmeOrderExecutor, PgAcmeStorage};
 use ou_frontend_host::dns01;
 use ou_frontend_host::tls::{AcmeChallengeStore, AcmeConfig, TlsError, DEFAULT_ACME_DIRECTORY_URL};
 use ou_notifications::paging_methods::PagingMethods;
+use ou_notifications::setup_findings::SetupFindings;
 use sqlx::PgPool;
 
 use crate::custom_domain_certificates::CertificateParts;
@@ -322,8 +326,9 @@ where
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
 /// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`), Code's tasks, which a
-/// saving's pull request starts (#14929), and On-Call Readiness, which says whether somebody
-/// can still be paged without a method of theirs, and says what its state was built with
+/// saving's pull request starts (#14929), and the incidents domain, whose On-Call Readiness
+/// says whether somebody can be paged and whose Setup Health says why a step of Home's
+/// checklist is still open, and says what its state was built with
 /// ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
@@ -332,7 +337,7 @@ pub fn router_with_providers<C>(
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
     code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
-    paging_methods: Option<Arc<dyn PagingMethods>>,
+    incidents: Option<&Arc<IncidentsDomainState>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
@@ -356,7 +361,13 @@ where
         Arc::new(crate::savings_code_tasks::SavingsCode(code))
             as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
     });
-    state.paging_methods = paging_methods;
+    state.paging_methods = incidents.map(|incidents| {
+        let store = Arc::clone(&incidents.oncall_store);
+        Arc::new(DomainPagingMethods::new(store)) as Arc<dyn PagingMethods>
+    });
+    state.setup_findings = incidents.map(|incidents| {
+        Arc::new(DomainSetupFindings::new(Arc::clone(incidents))) as Arc<dyn SetupFindings>
+    });
     let state = Arc::new(state);
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)
