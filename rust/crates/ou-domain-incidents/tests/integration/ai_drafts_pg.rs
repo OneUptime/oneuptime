@@ -29,6 +29,7 @@ use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::draft_context::DraftContextReader;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
@@ -43,6 +44,7 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -307,8 +309,8 @@ async fn seed(pool: &PgPool) -> TestResult {
 }
 
 /// The routes on `pool`, drafting with `llm`; Ada owns the project, and Grace may read
-/// incidents, episodes and public notes, write public notes and edit episodes, but not read
-/// internal notes.
+/// incidents, episodes with their state changes and public notes, write public notes and edit
+/// episodes, but not read internal notes or the state changes of an incident.
 struct World {
     _db: TestPgDatabase,
     pool: PgPool,
@@ -358,6 +360,7 @@ impl World {
                     "CreateIncidentPublicNote",
                     "ReadIncidentPublicNote",
                     "ReadIncidentEpisode",
+                    "ReadIncidentEpisodeStateTimeline",
                     "EditIncidentEpisode",
                 ]
                 .into_iter()
@@ -640,8 +643,8 @@ async fn incident_notes_are_written_from_what_their_writer_may_read() -> TestRes
     assert!(!data.contains("Remediation"), "{data}");
     assert!(!data.contains("# Incident Calls"), "{data}");
 
-    // Grace may write public notes but not read internal ones: her draft is written without
-    // them, and the AI log names her.
+    // Grace may write public notes but not read internal ones, nor the incident's state changes:
+    // her draft is written without them, and the AI log names her.
     let (status, body) = w
         .post(
             &format!("/incident/generate-note-from-ai/{INC_1}"),
@@ -667,10 +670,58 @@ async fn incident_notes_are_written_from_what_their_writer_may_read() -> TestRes
     assert!(data.contains(
         "# Public Notes\n\n**[Mar 5, 2026, 05:25 UTC] Ada Lovelace:**\nWe are investigating elevated errors\n\n"
     ), "{data}");
-    assert!(
-        data.contains("State changed to **Resolved** by System"),
-        "{data}"
+    assert!(!data.contains("State changed to"), "{data}");
+    Ok(())
+}
+
+/// The state changes and the calls of an incident each have a permission of their own: a draft is
+/// written from the parts that its writer may read.
+#[tokio::test]
+async fn a_draft_reads_the_parts_of_an_incident_that_its_writer_may_read() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(w.pool.clone(), None)),
+        PgServiceConfig::default(),
     );
+    let incident = uuid(INC_1)?;
+    for (roles, has_state_changes, has_calls) in [
+        (&["ReadProjectIncident"][..], false, false),
+        (
+            &["ReadProjectIncident", "ReadIncidentStateTimeline"][..],
+            true,
+            false,
+        ),
+        (
+            &["ReadProjectIncident", "ReadIncidentVideoCall"][..],
+            false,
+            true,
+        ),
+        (&["IncidentViewer"][..], true, true),
+    ] {
+        let held = UserTenantAccessPermission {
+            permissions: roles
+                .iter()
+                .map(|role| UserPermission::allow(*role))
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        };
+        let reader = InteractionProps {
+            tenant_id: Some(PROJ.to_string()),
+            user_id: Some(GRACE.to_string()),
+            user_tenant_access_permission: HashMap::from([(PROJ.to_string(), held)]),
+            ..InteractionProps::default()
+        };
+        let read = DraftContextReader::for_everyone(&w.pool, &service, &reader);
+        let data = read.incident(incident, true).await?.ok_or("no incident")?;
+        assert_eq!(data.title.as_deref(), Some("API Outage"));
+        assert_eq!(
+            (!data.state_timeline.is_empty(), !data.calls.is_empty()),
+            (has_state_changes, has_calls),
+            "{roles:?}"
+        );
+    }
     Ok(())
 }
 
