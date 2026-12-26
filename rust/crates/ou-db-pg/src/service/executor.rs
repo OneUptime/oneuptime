@@ -15,6 +15,7 @@ use crate::query::{
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
 use crate::record_memory::{bytes_of, RecordMemory};
+use crate::record_rows::RowInsert;
 use crate::rule_emptied_limits;
 use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
@@ -140,6 +141,8 @@ pub struct InsertExecRequest {
     pub compiled: CompiledSql,
     /// Full row to persist.
     pub row: PgRow,
+    /// Rows of other tables to insert after it, in the same transaction.
+    pub rows: Vec<RowInsert>,
     /// Optional M2M join rows to insert in the same transaction.
     pub m2m_writes: Vec<M2mWrite>,
     /// The job that goes with the row, queued in the same transaction.
@@ -788,6 +791,28 @@ pub(super) fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
     sqlx::AssertSqlSafe(sql)
 }
 
+/// Inserts a row that goes with the record `tx` has inserted.
+async fn insert_with_record(
+    tx: &mut TimedTransaction,
+    with_record: &RowInsert,
+) -> Result<(), DbError> {
+    let CompiledSql { sql, params } = with_record.compiled.clone();
+    let started = std::time::Instant::now();
+    let inserted = tx
+        .run(move |conn| {
+            Box::pin(async move {
+                bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .await;
+    record_pg_query_result("INSERT", DbPoolRole::Primary, started.elapsed(), &inserted);
+    let table = with_record.table.table_name;
+    inserted.map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some(table)))
+}
+
 /// A list a move holds on PostgreSQL: the transaction whose `FOR UPDATE` read locked its rows.
 struct SqlxLockedList {
     tx: TimedTransaction,
@@ -970,6 +995,9 @@ impl PgExecutor for SqlxPgExecutor {
         record_pg_query_result("INSERT", DbPoolRole::Primary, started.elapsed(), &inserted);
         inserted
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        for row in &req.rows {
+            insert_with_record(&mut tx, row).await?;
+        }
         if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
             for m2m in &req.m2m_writes {
                 let q_jt = quote_ident(&m2m.join_table)?;

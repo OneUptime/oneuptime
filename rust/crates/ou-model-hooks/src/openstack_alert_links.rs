@@ -61,27 +61,27 @@ fn alert_of(step: &Map<String, Value>) -> Option<(&'static str, String)> {
     Some((alert.as_str(), cloud.to_string()))
 }
 
-/// Links a new monitor to the others of its cloud, when it is one of the alerts. It is made
-/// either way: what goes wrong is logged.
+/// Links a new monitor to the others of its cloud, when it is one of the alerts, and leaves the
+/// links it has. It is made either way: what goes wrong is logged too.
 pub(crate) async fn link_new_monitor(
     pool: &PgPool,
     service: &PgService,
     (project, monitor): (Uuid, Uuid),
     (monitor_type, steps): (&str, &Value),
-) {
+) -> Result<(), DbError> {
     if !MONITOR_TYPES.contains(&monitor_type) {
-        return;
+        return Ok(());
     }
     let Some((alert, cloud)) = steps_in(steps).find_map(alert_of) else {
-        return;
+        return Ok(());
     };
     let linked = link(pool, service, (project, monitor), (alert, &cloud)).await;
-    if let Err(error) = linked {
+    linked.inspect_err(|error| {
         tracing::warn!(
             %project, %monitor, %error,
             "Could not link a new monitor to its cloud's others"
         );
-    }
+    })
 }
 
 async fn link(

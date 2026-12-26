@@ -781,12 +781,15 @@ pub(super) const RECOMMENDED_STATUS_PAGE_BAR_COLOR_RULES: &[(f64, &str)] = &[
     (0.0, "#7f1d1d"),
 ];
 
+/// Makes the people and teams a create form picked owners of the record. One that cannot be made
+/// one now is `left` to do; one that is an owner already stays as they are.
 pub(super) async fn attach_picked_owners(
     ctx: HookContext<'_>,
     project_id: &str,
     record_id: &str,
     picks: OwnerPicks<'_>,
     misc_data_props: &Map<String, Value>,
+    left: &ou_db_pg::StepsLeft,
 ) {
     let user_ids = dedupe_reference_ids(misc_data_props.get("ownerUsers"));
     if !user_ids.is_empty() {
@@ -816,6 +819,7 @@ pub(super) async fn attach_picked_owners(
                         error = %err,
                         "Failed to attach picked owner user"
                     );
+                    left.leave_unless_refused(&err);
                 }
             }
         }
@@ -849,6 +853,7 @@ pub(super) async fn attach_picked_owners(
                         error = %err,
                         "Failed to attach picked owner team"
                     );
+                    left.leave_unless_refused(&err);
                 }
             }
         }
@@ -1235,6 +1240,7 @@ impl ModelHooks for StatusPageHooks {
             &status_page_id,
             STATUS_PAGE_OWNER_PICKS,
             &on_create.create_by.misc_data_props,
+            &on_create.steps_left,
         )
         .await;
 

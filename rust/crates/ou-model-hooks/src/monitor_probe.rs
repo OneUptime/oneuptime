@@ -19,6 +19,7 @@ use crate::probe_pending_work;
 use crate::service_references::table_named;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::record_rows::RowWithRecord;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
@@ -67,6 +68,33 @@ fn monitor_of(row: &PgRow) -> Option<Uuid> {
 /// Returns `true` if `monitor_type` is probeable (`MonitorTypeHelper.isProbableMonitor`).
 pub fn is_probable_monitor(monitor_type: &str) -> bool {
     PROBEABLE_MONITOR_TYPES.contains(&monitor_type)
+}
+
+/// The probes `probe_ids` of a new monitor, to be written with it: due at once, as one that is
+/// added later is.
+pub(crate) fn probes_of_new_monitor(
+    project_id: &str,
+    monitor_id: &str,
+    probe_ids: Vec<String>,
+) -> Result<Vec<RowWithRecord>, DbError> {
+    let table = table_named("MonitorProbe")?;
+    let now = Utc::now().to_rfc3339();
+    let probe = |probe_id| {
+        let columns = [
+            ("projectId", json!(project_id)),
+            ("monitorId", json!(monitor_id)),
+            ("probeId", Value::String(probe_id)),
+            ("isEnabled", Value::Bool(true)),
+            ("nextPingAt", json!(now)),
+            ("lastPingAt", json!(now)),
+        ];
+        let columns = columns.map(|(column, value)| (column.to_string(), value));
+        RowWithRecord {
+            table,
+            data: Map::from_iter(columns),
+        }
+    };
+    Ok(probe_ids.into_iter().map(probe).collect())
 }
 
 /// Model hooks for `MonitorProbe`.
