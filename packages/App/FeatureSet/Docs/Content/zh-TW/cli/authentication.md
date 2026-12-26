@@ -224,8 +224,8 @@ oneuptime whoami --check
 `Error: Request failed to https://...` 表示 CLI 無法在該位址存取 OneUptime。用 `oneuptime whoami` 檢查 URL：它就是你開啟 OneUptime 時的位址，包含 `https://`，例如 `https://oneuptime.com`。
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details 該位址有回應，但不是 OneUptime 的回應
+`Error: https://... answered with a web page, not as OneUptime does.` 表示回應該命令的是別的東西：另一個網站，或是 OneUptime 前面要求先登入的代理伺服器。OneUptime 從未收到該命令，因此沒有儲存、變更或刪除任何內容，結束代碼為 `1`。用 `oneuptime whoami` 檢查 URL。如果是代理伺服器要求登入，請讓 CLI 的請求不必登入即可通過：請求中的金鑰會說明是誰傳送的。
 :::
 
 :::details 伺服器的憑證未被接受

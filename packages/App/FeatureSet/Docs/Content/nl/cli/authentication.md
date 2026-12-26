@@ -224,8 +224,8 @@ Een omgevingsvariabele of een vlag vervangt de waarde van de context. `env | gre
 `Error: Request failed to https://...` betekent dat de CLI OneUptime op dat adres niet kon bereiken. Controleer de URL met `oneuptime whoami`: het is het adres waarop je OneUptime opent, met `https://`, zoals `https://oneuptime.com`.
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details Het adres antwoordde, maar niet zoals OneUptime dat doet
+`Error: https://... answered with a web page, not as OneUptime does.` betekent dat iets anders op de opdracht antwoordde: een andere website, of een proxy vóór OneUptime die eerst om aanmelding vraagt. OneUptime heeft de opdracht nooit gezien, dus er is niets opgeslagen, gewijzigd of verwijderd, en de exitcode is `1`. Controleer de URL met `oneuptime whoami`. Vraagt een proxy om aanmelding, laat de verzoeken van de CLI dan zonder aanmelding door: de sleutel erin zegt wie ze heeft verstuurd.
 :::
 
 :::details Het certificaat van de server werd niet geaccepteerd

@@ -224,8 +224,8 @@ Eine Umgebungsvariable oder ein Flag ersetzt den Wert des Kontexts. `env | grep 
 `Error: Request failed to https://...` bedeutet, dass die CLI OneUptime unter dieser Adresse nicht erreichen konnte. Prüfen Sie die URL mit `oneuptime whoami`: Es ist die Adresse, unter der Sie OneUptime öffnen, mit `https://`, etwa `https://oneuptime.com`.
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details Die Adresse hat geantwortet, aber nicht wie OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` bedeutet, dass etwas anderes auf den Befehl geantwortet hat: eine andere Website oder ein Proxy vor OneUptime, der zuerst eine Anmeldung verlangt. OneUptime hat den Befehl nie gesehen, also wurde nichts gespeichert, geändert oder gelöscht, und der Exit-Code ist `1`. Prüfen Sie die URL mit `oneuptime whoami`. Verlangt ein Proxy eine Anmeldung, lassen Sie die Anfragen der CLI ohne sie durch: Der Schlüssel darin sagt, wer sie gesendet hat.
 :::
 
 :::details Das Zertifikat des Servers wurde nicht akzeptiert
