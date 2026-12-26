@@ -1621,7 +1621,7 @@ pub async fn read_inventory(
                 });
                 result.accounts.push(InventoryAccount {
                     account_id: project_id,
-                    name: None,
+                    ..InventoryAccount::default()
                 });
                 continue;
             }
@@ -1648,6 +1648,8 @@ pub async fn read_inventory(
         result.accounts.push(InventoryAccount {
             account_id: project_id,
             name: (!name.is_empty()).then_some(name),
+            complete,
+            types_not_listed: Vec::new(),
         });
     }
     if is_organization(settings) {

@@ -22,6 +22,8 @@
 //! - [`streamed`]: what a read leaves to a stream that delivers it;
 //! - [`collector_queues`]: the queues and topics a collector reads, which a read leaves to it;
 //! - [`resource_sync`]: the connection's resources, kept in step;
+//! - [`account_reads`]: what a read can tell of each account, for what decides that a resource
+//!   nothing was seen of is gone;
 //! - [`lanes`]: what a read does on slower beats of its own - the inventory, every resource of
 //!   the accounts with its tags, properties, relationships and endpoints ([`inventory`]), of an
 //!   Azure connection's subscriptions from Resource Graph ([`azure_inventory`]), of a Google
@@ -34,6 +36,7 @@
 //!   audit log and Service Health ([`gcp_changes`]), written once each ([`changes`]) from where
 //!   the last read stopped ([`change_window`]).
 
+pub mod account_reads;
 pub mod added_metric_readers;
 pub mod ai_change_attribution;
 pub mod aws_added;

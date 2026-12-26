@@ -28,6 +28,7 @@ use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::discovery::cloud_account_reads::account_reads_of;
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
@@ -530,6 +531,13 @@ async fn a_project_that_may_not_be_listed_says_what_to_run_and_keeps_what_it_hol
     // Nothing listed in full: nothing is gone.
     let (_, _, _, _, _, _, archived) = w.kept(&full("global/networks/vpc-1")).await?;
     assert!(!archived);
+    // Nor for the clean-up (#18849): the project's metrics are read, and its listing is the last
+    // one it answered.
+    let told = account_reads_of(pulled.state.as_object().ok_or("no read state")?);
+    let told = told.get(PROJECT).ok_or("nothing is known of the project")?;
+    assert_eq!(told.listed_at, Some(now));
+    assert_eq!(told.read_since, Some(now));
+    assert_eq!(told.read_at, Some(now + Duration::minutes(31)));
 
     *w.fake.refused.lock() = false;
     *w.fake.api_off.lock() = true;

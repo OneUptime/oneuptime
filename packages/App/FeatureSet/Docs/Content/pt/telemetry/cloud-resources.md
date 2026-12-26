@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **Reportando** significa que o provedor enviou uma métrica sobre o recurso na última hora; depois de uma hora sem nenhuma, ele mostra **Não reportando**. Alguns recursos são silenciosos por natureza, como um Key Vault que ninguém chamou ou um bucket cujas métricas de armazenamento o CloudWatch publica uma vez por dia, e voltam com o próximo ponto de dados.
 - Um recurso que não envia **nenhuma métrica por 7 dias** é arquivado automaticamente: uma instância que um grupo do Auto Scaling substituiu, um volume excluído, um bucket que não existe mais. Ele mantém os rótulos, os proprietários e o histórico em **Nuvem → Avançado → Arquivado**, e é restaurado sozinho assim que reportar de novo. Um recurso que você mesmo arquiva continua arquivado; um que você restaura enquanto está em silêncio fica na lista até reportar.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - Excluir um recurso que o provedor ainda informa não adianta: ele é descoberto de novo pelas próximas métricas. Arquive-o em vez disso.
 - A descoberta para de criar recursos quando um projeto tem **5.000** ativos (não arquivados), e registra um aviso; recursos arquivados não contam.
 

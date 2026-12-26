@@ -948,7 +948,9 @@ pub(crate) async fn refuse_while_enforcing_blocklist(
 }
 
 /// Refuses deleting a `CloudConnection` while it enforces the project's
-/// blocklist in any `SecurityBlockCloudWaf` (`CloudConnectionService.onBeforeDelete`).
+/// blocklist in any `SecurityBlockCloudWaf` (`CloudConnectionService.onBeforeDelete`), and keeps
+/// the time on its accounts: the days until their resources are archived count from here, so a
+/// connection made in its place has them to read the accounts again (#18849).
 #[derive(Debug, Default)]
 pub(super) struct CloudConnectionDeleteHooks;
 
@@ -984,6 +986,21 @@ impl ModelHooks for CloudConnectionDeleteHooks {
                 "delete this connection",
             )
             .await?;
+        }
+        if let Some(pool) = ctx.service.primary_pool() {
+            let deleted: Vec<Uuid> = connections
+                .iter()
+                .filter_map(|conn| conn.get("_id").and_then(ou_db_pg::relation_id::read))
+                .filter_map(|id| Uuid::parse_str(&id).ok())
+                .collect();
+            sqlx::query(
+                r#"UPDATE "CloudAccount" SET "updatedAt" = now()
+                   WHERE "cloudConnectionId" = ANY($1)"#,
+            )
+            .bind(&deleted)
+            .execute(pool)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
         }
         Ok(OnDelete::new(delete_by))
     }
