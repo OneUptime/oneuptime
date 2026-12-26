@@ -34,8 +34,8 @@
 
 use super::{at, failed, flag, id_of, ms_of, nonempty, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
 use crate::state::{
-    AccountChange, ApiKeyRecord, PasswordRehash, UserRecord, UserStore, UserTotpAuthenticator,
-    UserWebAuthnCredential,
+    AccountChange, ApiKeyRecord, PasswordRehash, ProfilePicture, SettingsStore, UserRecord,
+    UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -125,11 +125,8 @@ const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone",
     u."clockFormat", u."language", u."companyName",
     u."isMasterAdmin", u."isEmailVerified", u."password", u."passwordSalt", u."isPasswordGenerated",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
-    u."resetPasswordExpires", u."magicLinkToken", u."magicLinkExpires",
-    f."file" AS "pictureBytes", f."fileType" AS "pictureType"
-    FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
-        AND f."createdByUserId" = u."_id"
-    WHERE u."deletedAt" IS NULL"#;
+    u."resetPasswordExpires", u."magicLinkToken", u."magicLinkExpires"
+    FROM "User" u WHERE u."deletedAt" IS NULL"#;
 
 fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     let id: Uuid = row.try_get("_id")?;
@@ -149,8 +146,6 @@ fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     user.reset_password_expires_at_ms = ms_of(row, "resetPasswordExpires")?;
     user.magic_link_token_hash = row.try_get("magicLinkToken")?;
     user.magic_link_expires_at_ms = ms_of(row, "magicLinkExpires")?;
-    user.profile_picture_bytes = row.try_get("pictureBytes")?;
-    user.profile_picture_mime = row.try_get("pictureType")?;
     Ok((id, user))
 }
 
@@ -581,6 +576,30 @@ impl UserStore for PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(self.users_from(rows).await?.pop())
+    }
+
+    async fn profile_picture(&self, user_id: &str) -> Result<Option<ProfilePicture>, DomainError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let file: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT f."_id" FROM "User" u
+               JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
+                   AND f."createdByUserId" = u."_id"
+               WHERE u."_id" = $1 AND u."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let file = self.get_file_by_id(&file.to_string()).await?;
+        Ok(file.map(|file| ProfilePicture {
+            bytes: file.bytes,
+            mime_type: Some(file.mime_type),
+        }))
     }
 
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {

@@ -596,11 +596,17 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
         (found.id.as_str(), found.email.as_str()),
         (USER, "owner@acme.test")
     );
-    let saved = store.get_user(USER).await?.ok_or("no user")?;
-    assert_eq!(saved.profile_picture_bytes, Some(vec![0x89, 0x50]));
+    let mut saved = store.get_user(USER).await?.ok_or("no user")?;
     assert_eq!(saved.company_name.as_deref(), Some("Acme"));
     assert!(!saved.has_local_sign_in);
+    // An account is read without its picture, which is there by itself.
+    assert_eq!(saved.profile_picture_bytes, None);
+    let picture = store.profile_picture(USER).await?.ok_or("no picture")?;
+    assert_eq!(picture.bytes, [0x89, 0x50]);
+    assert_eq!(picture.mime_type.as_deref(), Some("image/png"));
     // The same picture again makes no new file; none clears it.
+    saved.profile_picture_bytes = Some(picture.bytes);
+    saved.profile_picture_mime = picture.mime_type;
     store.upsert_user(saved.clone()).await?;
     assert_eq!(
         column::<i64>(&pool, r#"SELECT COUNT(*) FROM "File""#).await?,
@@ -609,14 +615,8 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
     let mut plain = saved.clone();
     plain.profile_picture_bytes = None;
     store.upsert_user(plain).await?;
-    assert_eq!(
-        store
-            .get_user(USER)
-            .await?
-            .ok_or("no user")?
-            .profile_picture_bytes,
-        None
-    );
+    assert_eq!(store.profile_picture(USER).await?, None);
+    assert_eq!(store.profile_picture("nobody").await?, None);
 
     // Its second steps: rows of their own, which ou-auth reads and spends.
     let mut user = store.get_user(USER).await?.ok_or("no user")?;

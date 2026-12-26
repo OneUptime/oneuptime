@@ -13,6 +13,15 @@ fn forget_password(user: &mut UserRecord) {
     user.magic_link_expires_at_ms = None;
 }
 
+/// An account as it is read: its picture is read by itself.
+fn without_picture(user: &UserRecord) -> UserRecord {
+    UserRecord {
+        profile_picture_bytes: None,
+        profile_picture_mime: None,
+        ..user.clone()
+    }
+}
+
 fn remove_backup_codes(user: &mut UserRecord) {
     user.backup_code_hashes.clear();
     user.backup_codes_total_count = 0;
@@ -41,11 +50,23 @@ impl UserStore for InMemoryCoreStore {
             .read()
             .users
             .get(&user_id.to_ascii_lowercase())
-            .cloned())
+            .map(without_picture))
+    }
+
+    async fn profile_picture(&self, user_id: &str) -> Result<Option<ProfilePicture>, DomainError> {
+        let inner = self.inner.read();
+        let user = inner.users.get(&user_id.to_ascii_lowercase());
+        Ok(user.and_then(|user| {
+            Some(ProfilePicture {
+                bytes: user.profile_picture_bytes.clone()?,
+                mime_type: user.profile_picture_mime.clone(),
+            })
+        }))
     }
 
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
-        Ok(self.inner.read().users.values().cloned().collect())
+        let inner = self.inner.read();
+        Ok(inner.users.values().map(without_picture).collect())
     }
 
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
@@ -308,7 +329,7 @@ impl UserStore for InMemoryCoreStore {
             .users
             .values()
             .find(|u| u.email.trim().to_ascii_lowercase() == needle)
-            .cloned())
+            .map(without_picture))
     }
 
     async fn revoke_all_user_sessions(
