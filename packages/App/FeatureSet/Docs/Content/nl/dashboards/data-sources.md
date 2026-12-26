@@ -25,7 +25,7 @@ flowchart TB
 
 - **Een abonnement waarin het zit.** In OneUptime Cloud vereist het maken en wijzigen van gegevensbronnen het abonnement **Growth**. Er een verwijderen werkt in elk abonnement.
 - **Een machtiging om ze toe te voegen.** Projecteigenaren en Projectbeheerders kunnen gegevensbronnen toevoegen; alle anderen hebben `CreateDataSource` nodig, met `EditDataSource` en `DeleteDataSource` om ze te wijzigen en te verwijderen. Iedereen die de gegevensbronnen van het project mag lezen, leden en kijkers inbegrepen, ziet de gegevens van hun widgets.
-- **Een alleen-lezen account.** Dashboards lezen alleen. Koppel databases met een account dat alleen kan lezen, en HTTP-bronnen met een token dat alleen kan bevragen.
+- **Een alleen-lezen account.** Dashboards lezen alleen. Koppel databases met een account dat alleen kan lezen, en HTTP-bronnen met een token dat alleen kan bevragen. Maak op ClickHouse de login aan met `readonly = 2`, zodat ook de server zich aan de [limieten](#limieten) hieronder houdt. Een login met `readonly = 1` werkt ook, maar dan kan OneUptime alleen stoppen met wachten op een query, niet de query beëindigen: geef die login een eigen `max_execution_time`.
 - **Een weg naar binnen.** De API-server van OneUptime maakt verbinding met je systeem, dus die moet het kunnen bereiken: zie [Veiligheid](#veiligheid) voor de adressen die worden geweigerd.
 
 ## Ondersteunde systemen

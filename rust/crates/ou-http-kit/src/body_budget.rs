@@ -16,6 +16,8 @@ pub trait BodyMemory: Debug + Send + Sync {
 #[derive(Debug)]
 pub struct BodyBudget {
     left: AtomicUsize,
+    /// How many lines may still be read, if it is one of lines.
+    lines_left: Option<AtomicUsize>,
     memory: Option<Arc<dyn BodyMemory>>,
 }
 
@@ -24,8 +26,34 @@ impl BodyBudget {
     pub fn new(max_bytes: usize) -> Self {
         Self {
             left: AtomicUsize::new(max_bytes),
+            lines_left: None,
             memory: None,
         }
+    }
+
+    /// Has a body read no further than the end of its line `most_lines`. The rest of it is left
+    /// unread, however long it is.
+    pub(crate) fn of_lines(mut self, most_lines: usize) -> Self {
+        self.lines_left = Some(AtomicUsize::new(most_lines));
+        self
+    }
+
+    /// Whether the end of a body that is too long may be left unread.
+    pub(crate) fn is_of_lines(&self) -> bool {
+        self.lines_left.is_some()
+    }
+
+    /// Takes the lines that end in `piece`, and says where the last one that is wanted ends, if
+    /// it does.
+    pub(crate) fn end_of_lines(&self, piece: &[u8]) -> Option<usize> {
+        let lines_left = self.lines_left.as_ref()?;
+        let mut left = lines_left.load(Ordering::SeqCst);
+        let last = piece.iter().position(|byte| {
+            left = left.saturating_sub(usize::from(*byte == b'\n'));
+            left == 0
+        });
+        lines_left.store(left, Ordering::SeqCst);
+        last.map(|at| at + 1)
     }
 
     /// Has `memory` asked for each piece of a body too.
