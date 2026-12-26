@@ -160,7 +160,7 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | 项目 | 探测器如何处理 |
 | --- | --- |
-| 应答 | 在转发请求之前，返回带空 JSON 对象（`{}`）的 `200`。与 OneUptime 一样，无论之后发生什么都会返回：错误的密钥也会收到它。 服务对 URL 的检查也会收到它，而 OneUptime 本身会按服务期望的方式应答这种检查：请把 Slack、Microsoft Graph、Okta 和 Azure Event Grid 指向 OneUptime 自己的 URL。 |
+| 应答 | 在转发请求之前，返回带空 JSON 对象（`{}`）的 `200`。与 OneUptime 一样，无论之后发生什么都会返回：错误的密钥也会收到它。 服务对 URL 的检查也会收到它，而 OneUptime 本身会按服务期望的方式应答这种检查：请把 Slack、Microsoft Graph、Okta 和 Azure Event Grid 指向 OneUptime 自己的 URL。 当等待转发的请求过多时（例如无法连接 OneUptime），后续请求会收到 `503` 且不会被转发；探测器日志每分钟记录一次其数量。 |
 | 方法 | `POST` 以 `POST` 转发。`GET` 和 `HEAD` 以 `GET` 转发。其他方法会从探测器收到 `404`。 |
 | 请求头 | 除逐跳请求头（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Upgrade`）和 `Content-Encoding` 之外的全部请求头，因为探测器转发的是未压缩的请求体。探测器会添加 `OneUptime-Probe-Id`。 |
 | 请求体 | 最大 50 MB 的 JSON、表单、纯文本和 `+json` 请求体，与直接发送给 OneUptime 时相同：纯文本或 `+json` 请求体会按到达时的原样连同它的 `Content-Type` 一起转发。同样，其他请求体到达监视器时为空。 已签名请求的请求体无论是什么类型，都会逐字节原样转发，因此 OneUptime 校验签名时仍然匹配。 |

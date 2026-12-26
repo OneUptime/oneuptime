@@ -17,6 +17,7 @@ use axum::{
 use ou_runtime::{build_runtime_router, RuntimeState};
 use ou_security::request_body::read_webhook_body;
 use ou_security::{GzipRequestBody, RequestBodyLimit};
+use parking_lot::Mutex;
 use reqwest::{Client, Url};
 use serde_json::json;
 use std::sync::Arc;
@@ -61,6 +62,13 @@ const FORWARD_REFUSED: &str =
     "probe ingress forward permanently refused by OneUptime; not retrying";
 const FORWARD_RETRYABLE: &str = "probe ingress forward returned retryable HTTP error";
 const FORWARD_FAILED: &str = "probe ingress forward transport error";
+/// The docs quote this and the next one (Incoming Request Ingress, Troubleshooting).
+const FORWARD_GIVEN_UP: &str = "Probe ingress: failed to forward to";
+const NO_PROBE_ID: &str = "Probe ingress: probe ID not available, forwarding without it";
+const TURNED_AWAY: &str = "Probe ingress: too many requests wait to be forwarded to OneUptime.";
+
+/// How long the listener only counts the requests that it turns away, once it has said so.
+const TURNED_AWAY_SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// Shared state for the probe control HTTP server.
 #[derive(Debug, Clone)]
@@ -126,6 +134,9 @@ pub struct IngressState {
     pub max_body_bytes: usize,
     /// Semaphore bounding concurrent in-flight background forwards.
     pub forward_concurrency: Arc<Semaphore>,
+    /// How many requests were turned away since the log last said so. `None` when it has not
+    /// lately.
+    turned_away: Arc<Mutex<Option<u64>>>,
 }
 
 impl IngressState {
@@ -155,7 +166,32 @@ impl IngressState {
             forward_retry_base_delay: Duration::from_secs(2),
             max_body_bytes: INGRESS_MAX_BODY_BYTES,
             forward_concurrency: Arc::new(Semaphore::new(INGRESS_MAX_IN_FLIGHT_FORWARDS)),
+            turned_away: Arc::default(),
         })
+    }
+
+    /// Says that a request was turned away, as too many wait. The first is said at once, and those
+    /// after it once a minute, with how many they were.
+    fn say_turned_away(&self) {
+        let mut since = self.turned_away.lock();
+        if let Some(count) = since.as_mut() {
+            *count += 1;
+            return;
+        }
+        *since = Some(0);
+        tracing::warn!("{TURNED_AWAY} Answered with a 503 and not forwarded: 1.");
+        let turned_away = Arc::clone(&self.turned_away);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(TURNED_AWAY_SAID_EVERY).await;
+                let mut since = turned_away.lock();
+                let Some(count) = since.take().filter(|count| *count > 0) else {
+                    return;
+                };
+                *since = Some(0);
+                tracing::warn!("{TURNED_AWAY} Answered with a 503 and not forwarded: {count}.");
+            }
+        });
     }
 }
 
@@ -224,7 +260,8 @@ pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> He
 }
 
 /// Builds the optional `IncomingRequestIngress` Axum router accepting
-/// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`.
+/// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`. Other methods
+/// get a `404`, as other paths do.
 ///
 /// A body is read as OneUptime reads one that is sent there: unpacked where it came as gzip or
 /// deflate, and refused in the same words where it is too large, does not unpack, or is not the
@@ -235,15 +272,14 @@ pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
         ..RequestBodyLimit::large()
     });
     let read_body = move |request: Request, next: Next| body.handle(request, next);
+    let forwards = || {
+        get(ingress_forward_handler)
+            .post(ingress_forward_handler)
+            .fallback(|| async { StatusCode::NOT_FOUND })
+    };
     Router::new()
-        .route(
-            "/incoming-request/{secretkey}",
-            get(ingress_forward_handler).post(ingress_forward_handler),
-        )
-        .route(
-            "/heartbeat/{secretkey}",
-            get(ingress_forward_handler).post(ingress_forward_handler),
-        )
+        .route("/incoming-request/{secretkey}", forwards())
+        .route("/heartbeat/{secretkey}", forwards())
         .layer(DefaultBodyLimit::max(state.max_body_bytes))
         .route_layer(middleware::from_fn(read_body))
         .with_state(state)
@@ -284,6 +320,7 @@ async fn ingress_forward_handler(
     let more_places = u32::try_from(body.len() / BODY_BYTES_PER_PLACE).unwrap_or(u32::MAX);
     let places = more_places.saturating_add(1);
     let Ok(permit) = Arc::clone(&state.forward_concurrency).try_acquire_many_owned(places) else {
+        state.say_turned_away();
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "Ingress forward queue is saturated" })),
@@ -293,6 +330,9 @@ async fn ingress_forward_handler(
 
     let forward_url = build_ingress_forward_url(&state.oneuptime_base_url, &secret_key);
     let probe_id = state.client.probe_id();
+    if probe_id.is_none() {
+        tracing::warn!("{NO_PROBE_ID}");
+    }
     let forward_headers = build_forward_headers(&headers, probe_id.as_deref());
     let forward_method = if method == Method::POST {
         reqwest::Method::POST
@@ -351,6 +391,10 @@ async fn forward_with_retry(
             }
         }
     }
+    let attempts = state.forward_retry_limit.saturating_add(1);
+    tracing::error!(
+        "{FORWARD_GIVEN_UP} {shown_url} after {attempts} attempts, so this request is dropped"
+    );
 }
 
 #[cfg(test)]
@@ -366,7 +410,6 @@ mod tests {
     use http_body_util::BodyExt;
     use ou_config::EnvSource;
     use ou_http_kit::testing::CalledServer;
-    use parking_lot::Mutex;
     use sha2::{Digest, Sha256};
     use std::collections::VecDeque;
     use std::io::{self, Write as _};
@@ -796,6 +839,7 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(logs.count(FORWARD_RETRYABLE), 1);
         assert_eq!(logs.count("attempt=0"), 1);
+        assert_eq!(logs.count(FORWARD_GIVEN_UP), 0);
         Ok(())
     }
 
@@ -815,11 +859,58 @@ mod tests {
         assert_eq!(logs.count(FORWARD_FAILED), 2);
         // Neither the line nor the client's own words hold the monitor's key.
         assert_eq!(logs.count("url=\"http://127.0.0.1:1/forward/...8796\""), 2);
+        let given_up = "http://127.0.0.1:1/forward/...8796 after 2 attempts";
+        assert_eq!(logs.count(&format!("{FORWARD_GIVEN_UP} {given_up}")), 1);
         assert_eq!(logs.count("0f1e2d3c"), 0);
         assert_eq!(
             without_secret_key("http://a.example/in/short"),
             "http://a.example/in/..."
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn another_method_is_answered_as_a_path_that_is_not_there() -> TestResult {
+        let listener = build_incoming_request_ingress_router(ingress_state(0, Duration::ZERO)?);
+        for path in ["/heartbeat/a-key", "/incoming-request/a-key", "/else"] {
+            for method in [Method::PUT, Method::PATCH, Method::DELETE] {
+                let request = Request::builder().method(&method).uri(path);
+                let answer = listener.clone().oneshot(request.body(Body::empty())?);
+                assert_eq!(
+                    answer.await?.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {path}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// While too many requests wait, the log says so at once, and then once a minute how many more
+    /// were turned away (#18770).
+    #[tokio::test(start_paused = true)]
+    async fn requests_that_are_turned_away_are_counted_in_the_log() -> TestResult {
+        let state = ingress_state(0, Duration::ZERO)?;
+        let places = Arc::clone(&state.forward_concurrency);
+        let all = INGRESS_MAX_IN_FLIGHT_FORWARDS as u32;
+        let _held = places.acquire_many(all).await?;
+        let listener = build_incoming_request_ingress_router(state);
+        let (logs, _guard) = capture_logs();
+        let said = |count: u64| logs.count(&format!("not forwarded: {count}."));
+        for _ in 0..3 {
+            let request = Request::builder().uri("/heartbeat/a-key");
+            let answer = listener.clone().oneshot(request.body(Body::empty())?);
+            assert_eq!(answer.await?.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!((said(1), said(2)), (1, 0));
+        tokio::time::sleep(TURNED_AWAY_SAID_EVERY + Duration::from_secs(1)).await;
+        assert_eq!((said(1), said(2)), (1, 1));
+        // None in the next minute: nothing is said, and the next one is said at once again.
+        tokio::time::sleep(TURNED_AWAY_SAID_EVERY).await;
+        assert_eq!(logs.count(TURNED_AWAY), 2);
+        let request = Request::builder().uri("/heartbeat/a-key");
+        listener.oneshot(request.body(Body::empty())?).await?;
+        assert_eq!((said(1), logs.count(TURNED_AWAY)), (2, 3));
         Ok(())
     }
 

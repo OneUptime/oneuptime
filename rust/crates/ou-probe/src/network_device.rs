@@ -514,7 +514,7 @@ pub struct NetworkDeviceBatcherConfig {
     pub batch_size: usize,
     /// Periodic flush delay (`0` flushes immediately, default `500ms`).
     pub flush_interval: Duration,
-    /// Maximum queued reports (`1..=50_000`, default `1000`).
+    /// Maximum queued reports (`1..=20_000`, default `1000`).
     pub max_queue_size: usize,
     /// Maximum serialized JSON bytes per batch (default `4 MiB`).
     pub max_batch_bytes: usize,
