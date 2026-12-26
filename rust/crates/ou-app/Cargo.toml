@@ -89,6 +89,7 @@ ou-testkit.workspace = true
 ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
 reqwest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true
