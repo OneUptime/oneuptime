@@ -40,6 +40,7 @@
 //!    `UserNotificationSetting.alertByEmail` + verified `UserEmail`, rendering
 //!    `NotificationRollup.hbs`, and emailing project owners.
 
+use self::delivery_record::Channel;
 use crate::executors::incident_custom_fields::IncidentCustomFields;
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{HeldPermit, PermitRequest, Semaphore};
@@ -69,9 +70,11 @@ mod public_note_reach;
 mod reports;
 mod rollup_email;
 mod rollups;
+mod sending;
 mod skip_reasons;
 #[cfg(test)]
 mod tests;
+mod turn;
 mod webhook_body;
 
 pub use event_payload::run_subscriber_notification_job;
@@ -86,6 +89,7 @@ pub use reports::{
     STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
 pub use rollups::flush_due_email_rollups;
+pub(crate) use sending::remove_old_sendings;
 
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;
@@ -164,6 +168,25 @@ struct JobMetadata {
 }
 
 impl SubscriberNotificationJobKind {
+    /// Every one of them.
+    pub(crate) const ALL: [Self; 15] = [
+        Self::IncidentCreated,
+        Self::IncidentPostmortemPublished,
+        Self::IncidentNoteCreated,
+        Self::IncidentNoteUpdated,
+        Self::IncidentStateChanged,
+        Self::EpisodeCreated,
+        Self::EpisodeNoteCreated,
+        Self::EpisodeNoteUpdated,
+        Self::EpisodeStateChanged,
+        Self::ScheduledMaintenanceCreated,
+        Self::ScheduledMaintenanceNoteCreated,
+        Self::ScheduledMaintenanceNoteUpdated,
+        Self::ScheduledMaintenanceStateChanged,
+        Self::AnnouncementCreated,
+        Self::AnnouncementUpdated,
+    ];
+
     /// Canonical cron job name used as the per-project semaphore key prefix
     /// (`SubscriberNotificationRunLimit.takeProjectSlot`).
     pub const fn job_name(self) -> &'static str {
@@ -539,6 +562,32 @@ struct LoadedSubscriber {
     unsubscribe_token: String,
     is_added_by_team: bool,
     language: Option<String>,
+}
+
+impl LoadedSubscriber {
+    /// With no address but those on `channels`.
+    fn only_on(self, channels: &[Channel]) -> Self {
+        let on = |channel, address: Option<String>| address.filter(|_| channels.contains(&channel));
+        Self {
+            email: on(Channel::Email, self.email),
+            phone: on(Channel::Sms, self.phone),
+            slack_webhook: on(Channel::Slack, self.slack_webhook),
+            teams_webhook: on(Channel::MicrosoftTeams, self.teams_webhook),
+            webhook: on(Channel::Webhook, self.webhook),
+            ..self
+        }
+    }
+
+    /// Whether they gave an address on `channel`.
+    const fn gave(&self, channel: Channel) -> bool {
+        match channel {
+            Channel::Email => self.email.is_some(),
+            Channel::Sms => self.phone.is_some(),
+            Channel::Slack => self.slack_webhook.is_some(),
+            Channel::MicrosoftTeams => self.teams_webhook.is_some(),
+            Channel::Webhook => self.webhook.is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

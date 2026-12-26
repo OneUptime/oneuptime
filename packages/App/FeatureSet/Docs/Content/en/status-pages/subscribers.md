@@ -355,7 +355,7 @@ Every subscriber notification has a status of its own, next to what it is about.
 | Status                       | On a public note               | What it means                                                                                                     |
 | ---------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
 | **Sending Soon**             | **Notifying subscribers soon** | Queued. The job that sends it runs every minute.                                                                  |
-| **Notifications Being Sent** | **Notifying subscribers**      | The job is working through the subscribers.                                                                       |
+| **Notifications Being Sent** | **Notifying subscribers**      | The job is working through the subscribers. The message says how many were sent so far.                           |
 | **Notifications Sent**       | **Subscribers notified**       | It went out. See below for what that means.                                                                       |
 | **Failed**                   | **Notification failed**        | Not every subscriber was sent it, or the send stopped. The message says what was sent and what **Retry** does.    |
 | **Notifications skipped.**   | **Subscribers not notified**   | Nothing was sent — for example because the incident is hidden from status pages, no status page lists it, or no subscriber matched. The message says why. |
@@ -366,25 +366,25 @@ Every notification is counted message by message, whether it is about an inciden
 
 - **A message counts as sent** once the mail server or SMS provider has taken it, or once the Slack, Microsoft Teams or webhook endpoint has answered. "Sent" is as far as OneUptime can see: a mail server can still bounce an email later.
 - **A message counts as failed** when it is refused, when sending it errors, or when it gets no answer within 4 minutes. One failure makes the notification **Failed**; the other subscribers are still sent it.
-- **Every subscriber is reached.** A status page's subscribers are worked through until the last one, with 20 messages in flight at once. A notification stops starting new messages 20 minutes after it started: the status pages and subscribers it did not reach by then are listed as not sent, and it is marked **Failed**.
+- **Every subscriber is reached.** A status page's subscribers are worked through until the last one, with 20 messages in flight at once. However many there are, the notification stays **Notifications Being Sent** until each of them had a turn. It takes turns with the other notifications that wait, so it does not hold them up.
 - **The counts are recorded per status page.** The status message lists, for each status page, how many messages were sent and failed on each channel, for example `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` The **Subscriber Notification Sent** entry in the feed of the incident, episode or maintenance event lists the same counts with the subject each page's email went out with. **Notification Logs** on each status page shows every message.
 
 ### Sends that were interrupted
 
-A send whose server restarts or stops responding part-way cannot finish, and nothing else would settle it. So a notification still **Notifications Being Sent** after 40 minutes, longer than any send is allowed to take, is marked **Failed**, with a message that starts `Interrupted:` and says what **Retry** will do. This covers every notification above, scheduled maintenance and announcements included. The check runs every 5 minutes.
+A send whose server restarts or stops responding part-way goes on by itself with the subscribers who were not sent it yet. Only a message that was on its way at that moment can arrive twice. A notification that an earlier release of OneUptime was sending when it stopped is marked **Failed** after 40 minutes, with a message that starts `Interrupted:` and says what **Retry** will do.
 
 ### Retry and Resend
 
-**Retry** is offered on a notification that **Failed**. It puts the notification back in the queue, and the next run of the send job, within a minute, sends it again. On an incident, sending again after a notification went out is offered too: **Resend notification** on a public note, and **Resend** on the incident's 'created' notification, on its **Overview**. Both ask first, listing the status pages it would reach now with an "up to" count per channel. None of these is offered on a notification that was skipped, or while one is still queued or being sent. See [Incident Notes, Owners & Feed](/docs/incidents/notes-owners-and-feed#when-a-public-note-actually-reaches-subscribers).
+**Retry** is offered on a notification that **Failed**. It puts the notification back in the queue, and the next run of the send job, within a minute, sends it to the subscribers who were not sent it yet. On an incident, sending again after a notification went out is offered too: **Resend notification** on a public note, and **Resend** on the incident's 'created' notification, on its **Overview**. Both ask first, listing the status pages it would reach now with an "up to" count per channel. None of these is offered on a notification that was skipped, or while one is still queued or being sent. See [Incident Notes, Owners & Feed](/docs/incidents/notes-owners-and-feed#when-a-public-note-actually-reaches-subscribers).
 
-A notification sent again is sent as things stand when it goes out: to the status pages it reaches then, and to their subscribers then. For an incident, that means the pages added to or removed from its scope since count, and so do the people who subscribed or unsubscribed since.
+A notification sent again is sent as things stand when it goes out: to the status pages it reaches then, and to their subscribers then. For an incident, that means the pages added to or removed from its scope since count, and so do the people who subscribed or unsubscribed since. **Retry** goes on where the send stopped, so someone who subscribed since may not be sent it; **Resend** reaches them too.
 
-**Progress is kept per status page, not per subscriber.**
+**Who was sent a notification is kept for each subscriber**, for 30 days after it failed. After that, **Retry** starts over, and the status message says so.
 
-- **The incident's 'created' notification** records each status page once every one of its subscribers has been sent it, and **Retry** skips those pages. A page where a message failed, or that the send stopped part-way through, is sent it again in full, so the subscribers of that page who already got it get it a second time. To send it to every page again, use **Resend to all pages** (see [Adding status pages](/docs/status-pages/one-status-page-per-audience#adding-status-pages)).
-- **Every other notification** — a state change, a public note, a postmortem, and those of episodes, maintenance events and announcements — keeps no such record. **Retry** sends it again to every status page, including the subscribers who already got it.
+- **Retry** sends it only to the subscribers who were not sent it yet: those whose message failed, and those the send had not come to. For an incident, the pages added since are sent it too.
+- **To send it to everybody again**, for example after you corrected a template, tick **Send it to every subscriber again, including those who already got it** next to **Retry**. For the incident's 'created' notification, that is **Resend to all pages** (see [Adding status pages](/docs/status-pages/one-status-page-per-audience#adding-status-pages)). Through the API, add `"miscDataProps": {"sendNotificationToAllSubscribersAgain": true}` to the update that sets the notification's status to `Pending`.
 
-For an incident limited to specific status pages, one email or text message per person applies within each send, so a retry, which is a send of its own, can reach someone who got the first one. See [One email per person](/docs/status-pages/one-status-page-per-audience#one-email-per-person).
+For an incident limited to specific status pages, one email or text message per person applies to a notification and its retries together. See [One email per person](/docs/status-pages/one-status-page-per-audience#one-email-per-person).
 
 ## Email reports
 

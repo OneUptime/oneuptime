@@ -188,7 +188,7 @@ The checkbox only appears when ticking it would send something: at least one pag
 
 A page added later hears about what happens next: later public notes, state changes and the postmortem. It is not sent the notes and state changes that went out before it was added. If it needs to catch up, post a public note.
 
-The same record makes **Retry** on a failed 'created' notification resume where it stopped: pages that were already told are skipped. A page counts as told only when every one of its subscribers was sent the message; a page where a message failed, or that the send stopped part-way through, is sent it again in full. The record is written as each page finishes, so this holds even for a send that was interrupted. It is kept per page, not per subscriber: the subscribers of a page the send stopped part-way through who were already sent the message get it a second time.
+**Retry** on a failed 'created' notification goes on where it stopped: the pages that were already told are skipped, and on the others only the subscribers who were not sent the message yet get it. A page counts as told once every one of its subscribers was sent the message.
 
 To start over instead, for example after fixing a template or an SMTP setting, tick **Send it to every status page again, including the pages already reached** in the **Retry** confirmation: the button becomes **Resend to all pages**, the record is emptied, and every page the incident reaches now is sent it again. After a notification that went out in full, the **Subscriber Notification Status** on the incident's **Overview** offers **Resend**, which does the same. Both confirmations list the pages it would reach now, or say that it would reach nobody; the plain **Retry** confirmation lists the pages already reached as not sent again, since it skips them. Neither is offered for a notification that was skipped, or that is still queued or being sent, nor to someone who may not edit the incident.
 
@@ -214,7 +214,7 @@ For an incident limited to specific status pages, an email address or phone numb
 
 Webhook, Slack and Microsoft Teams messages are never merged. Their payloads name the status page they are for, and an integration that listens per page has to see every page.
 
-This applies within one send only. Someone subscribed on `Site 03` and `Site 05` who got the 'created' email through `Site 03` gets it again when `Site 05` is added later. An incident that is not limited to any page sends one message per subscription, as it always has.
+This applies to one send and its retries only. Someone subscribed on `Site 03` and `Site 05` who got the 'created' email through `Site 03` gets it again when `Site 05` is added later. An incident that is not limited to any page sends one message per subscription, as it always has.
 
 ## What every message carries
 
@@ -244,7 +244,7 @@ A monitor has one status, and every status page that lists the monitor shows it.
 
 - **The incident feed.** The 'created' entry of a limited incident lists the pages it is limited to. Every change to the list adds an entry listing the pages added and removed, and whether the added pages will be sent the 'created' notification.
 - **Each subscriber notification.** The **Subscriber Notification Sent** entry in the incident feed lists, under **Show details**, each page the send went to: how many messages were sent and how many failed on each channel, and the subject its email went out with. It also lists the pages it passed over and why (already told, or not showing incidents), the pages the scope left out, and whether email and SMS were sent once per address. When the send put custom field values into a message, the list ends with them, under **Custom fields sent**.
-- **The notification's status.** Each notification's status message says, for each page, how many messages were sent and how many failed on each channel, and after a failure what **Retry** will do. A send that was interrupted part-way, because its server restarted or stopped responding, is marked failed with a message that starts `Interrupted:`, rather than staying in progress. See [Checking what was sent](/docs/status-pages/subscribers#checking-what-was-sent).
+- **The notification's status.** Each notification's status message says, for each page, how many messages were sent and how many failed on each channel, and after a failure what **Retry** will do. A send whose server restarts or stops responding part-way goes on by itself with the subscribers who were not sent it yet. See [Checking what was sent](/docs/status-pages/subscribers#checking-what-was-sent).
 - **Notification Logs** on each status page show every message that page sent.
 
 See [Incident Notes, Owners & Feed](/docs/incidents/notes-owners-and-feed) for the feed itself.

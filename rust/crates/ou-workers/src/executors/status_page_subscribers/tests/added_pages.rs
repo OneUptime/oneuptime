@@ -1,11 +1,13 @@
 //! #17815: a status page that is added to an incident while its subscribers are being told that
 //! it was created.
 
+use super::sendings::{until, Webhooks};
 use super::subscribed::{merged, waiting, Subscribed, TestResult};
 use super::*;
 use crate::executors::status_page_subscribers::SubscriberNotificationJobKind::IncidentCreated;
 use crate::test_helpers::{answered, Endpoint};
 use ou_db_pg::testing::ToldWorkflows;
+use std::time::Duration;
 
 /// A second page that lists the monitor, with one subscriber and the columns of `with` on top.
 async fn partner_page(shop: &Subscribed, with: Value) -> TestResult<Uuid> {
@@ -29,21 +31,33 @@ async fn partner_page(shop: &Subscribed, with: Value) -> TestResult<Uuid> {
     Ok(page)
 }
 
-/// A new incident that is limited to the shop's page, and to `added` as well as soon as the first
-/// run tells the subscribers of the shop's page: one of them is a webhook that adds it.
-async fn incident_that_gets(shop: &Subscribed, added: Uuid) -> TestResult<Uuid> {
+/// A new incident that is limited to the shop's page.
+async fn incident_on_the_shops_page(shop: &Subscribed) -> TestResult<Uuid> {
     let limited = json!({ "isScopedToStatusPages": true });
     let incident = shop
         .incident(merged(waiting(IncidentCreated), limited))
         .await?;
     let on = json!({ "incidentId": incident, "statusPageId": shop.page });
     shop.link("IncidentStatusPage", on).await?;
+    Ok(incident)
+}
+
+/// The same, limited to `added` as well as soon as the first run tells the subscribers of the
+/// shop's page: one of them is a webhook that adds it.
+async fn incident_that_gets(shop: &Subscribed, added: Uuid) -> TestResult<Uuid> {
+    let incident = incident_on_the_shops_page(shop).await?;
     let add = format!(
         r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId")
            VALUES ('{incident}', '{added}') RETURNING TRUE"#
     );
     shop.subscriber_that_asks("subscriberWebhook", add).await?;
     Ok(incident)
+}
+
+/// The pages that were told, as an incident lists them: by their IDs.
+fn listed(mut pages: [Uuid; 2]) -> Value {
+    pages.sort_unstable();
+    json!(pages)
 }
 
 /// The pages the incident says were told, and how many it is limited to.
@@ -68,10 +82,29 @@ async fn a_page_that_is_added_meanwhile_is_told_by_the_next_run_and_nobody_twice
         return Ok(());
     };
     let added = partner_page(&shop, json!({})).await?;
-    let incident = incident_that_gets(&shop, added).await?;
+    let incident = incident_on_the_shops_page(&shop).await?;
+    let webhooks = Webhooks::new(Duration::ZERO).await?;
+    let webhook = json!({ "subscriberWebhook": format!("{}/0", webhooks.url) });
+    shop.subscriber(webhook, true).await?;
     let workflows = ToldWorkflows::install(&shop.pool);
 
-    assert_eq!(shop.told_by(IncidentCreated).await?.len(), 1);
+    // The time of the first run is up when the page is added.
+    webhooks.answer(0);
+    let deadline = JobDeadline::none();
+    let (ran, is_added) = tokio::join!(
+        run_subscriber_notification_job(&shop.deps, &deadline, IncidentCreated),
+        async {
+            until(|| async { Ok(webhooks.requests() == 1) }).await?;
+            let on = json!({ "incidentId": incident, "statusPageId": added });
+            shop.link("IncidentStatusPage", on).await?;
+            deadline.end(DeadlineReason::Timeout("its time is up".to_owned()));
+            webhooks.answer_all();
+            TestResult::Ok(())
+        }
+    );
+    is_added?;
+    assert_eq!(ran?, 1);
+    assert_eq!(shop.webhooks().await.len(), 1);
     assert_eq!(emailed(&shop).await, ["reader@example.com"]);
     let (status, message) = shop.ended(IncidentCreated, incident).await?;
     assert_eq!(status, "Pending");
@@ -97,9 +130,28 @@ async fn a_page_that_is_added_meanwhile_is_told_by_the_next_run_and_nobody_twice
         assert_eq!(emailed(&shop).await, subscribers);
         let (status, message) = shop.ended(IncidentCreated, incident).await?;
         assert_eq!(status, "Success", "{message:?}");
-        let told = json!([shop.page, added]);
+        let told = listed([shop.page, added]);
         assert_eq!(pages_of(&shop, incident).await?, (Some(told), 2));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_has_time_tells_the_added_page_itself() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let added = partner_page(&shop, json!({})).await?;
+    let incident = incident_that_gets(&shop, added).await?;
+    assert_eq!(shop.told_by(IncidentCreated).await?.len(), 1);
+    assert_eq!(
+        emailed(&shop).await,
+        ["reader@example.com", "partner@example.com"]
+    );
+    let (status, message) = shop.ended(IncidentCreated, incident).await?;
+    assert_eq!(status, "Success", "{message:?}");
+    let told = listed([shop.page, added]);
+    assert_eq!(pages_of(&shop, incident).await?, (Some(told), 2));
     Ok(())
 }
 

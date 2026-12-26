@@ -188,7 +188,7 @@ La casilla solo aparece cuando marcarla enviaría algo: al menos una página que
 
 Una página añadida más tarde recibe aviso de lo que pasa después: las notas públicas posteriores, los cambios de estado y el análisis post mortem. No se le envían las notas ni los cambios de estado que salieron antes de añadirla. Si necesita ponerse al día, publica una nota pública.
 
-El mismo registro hace que **Reintentar** en una notificación de «creado» fallida continúe donde se detuvo: se saltan las páginas que ya recibieron aviso. Una página solo cuenta como avisada cuando se envió el mensaje a todos sus suscriptores; una página en la que falló un mensaje, o en la que el envío se detuvo a mitad, lo recibe de nuevo completo. El registro se escribe a medida que termina cada página, así que esto se cumple incluso para un envío que se interrumpió. Se guarda por página, no por suscriptor: los suscriptores de una página en la que el envío se detuvo a mitad y a los que ya se envió el mensaje lo reciben por segunda vez.
+**Reintentar** en una notificación de «creado» fallida continúa donde se detuvo: se saltan las páginas que ya recibieron aviso, y en las demás solo la reciben los suscriptores a los que aún no se les envió. Una página cuenta como avisada cuando se envió el mensaje a todos sus suscriptores.
 
 Para empezar de cero, por ejemplo después de corregir una plantilla o un ajuste de SMTP, marca **Enviarla de nuevo a todas las páginas de estado, incluidas las ya alcanzadas** en la confirmación de **Reintentar**: el botón pasa a ser **Reenviar a todas las páginas**, el registro se vacía, y se vuelve a enviar a todas las páginas a las que llega ahora el incidente. Después de una notificación que salió completa, el **Estado de notificación del suscriptor** de la **Vista general** del incidente ofrece **Reenviar**, que hace lo mismo. Ambas confirmaciones listan las páginas a las que llegaría ahora, o dicen que no llegaría a nadie; la confirmación simple de **Reintentar** lista las páginas ya alcanzadas como no reenviadas, ya que se las salta. Ninguna se ofrece para una notificación que se omitió, o que todavía está en cola o enviándose, ni a quien no puede editar el incidente.
 
@@ -214,7 +214,7 @@ Para un incidente limitado a páginas de estado concretas, una dirección de cor
 
 Los mensajes de webhook, Slack y Microsoft Teams nunca se combinan. Sus cargas útiles nombran la página de estado para la que son, y una integración que escucha por página tiene que ver todas las páginas.
 
-Esto solo se aplica dentro de un envío. Alguien suscrito en `Site 03` y `Site 05` que recibió el correo de «creado» a través de `Site 03` lo vuelve a recibir cuando se añade más tarde `Site 05`. Un incidente que no está limitado a ninguna página envía un mensaje por suscripción, como siempre.
+Esto solo se aplica a un envío y a sus reintentos. Alguien suscrito en `Site 03` y `Site 05` que recibió el correo de «creado» a través de `Site 03` lo vuelve a recibir cuando se añade más tarde `Site 05`. Un incidente que no está limitado a ninguna página envía un mensaje por suscripción, como siempre.
 
 ## Lo que lleva cada mensaje
 
@@ -244,7 +244,7 @@ Un monitor tiene un solo estado, y todas las páginas de estado que incluyen el 
 
 - **La actividad del incidente.** La entrada de «creado» de un incidente limitado lista las páginas a las que está limitado. Cada cambio de la lista añade una entrada que lista las páginas añadidas y quitadas, y si se enviará a las páginas añadidas la notificación de «creado».
 - **Cada notificación a suscriptores.** La entrada **Notificación a suscriptores enviada** de la actividad del incidente lista, en **Mostrar detalles**, cada página a la que fue el envío: cuántos mensajes se enviaron y cuántos fallaron en cada canal, y el asunto con el que salió su correo. También lista las páginas que se saltó y por qué (ya avisadas, o sin mostrar incidentes), las páginas que dejó fuera el alcance, y si el correo y el SMS se enviaron una vez por dirección. Cuando el envío puso valores de campos personalizados en un mensaje, la lista termina con ellos, en **Custom fields sent**.
-- **El estado de la notificación.** El mensaje de estado de cada notificación dice, para cada página, cuántos mensajes se enviaron y cuántos fallaron en cada canal, y después de un fallo lo que hará **Reintentar**. Un envío que se interrumpió a mitad, porque su servidor se reinició o dejó de responder, se marca como fallido con un mensaje que empieza por `Interrupted:`, en lugar de quedarse en curso. Consulta [Comprobar lo que se envió](/docs/status-pages/subscribers#comprobar-lo-que-se-envió).
+- **El estado de la notificación.** El mensaje de estado de cada notificación dice, para cada página, cuántos mensajes se enviaron y cuántos fallaron en cada canal, y después de un fallo lo que hará **Reintentar**. Un envío cuyo servidor se reinicia o deja de responder a mitad de camino continúa por sí solo con los suscriptores que aún no lo recibieron. Consulta [Comprobar lo que se envió](/docs/status-pages/subscribers#comprobar-lo-que-se-envió).
 - **Registros de notificación** en cada página de estado muestra cada mensaje que envió esa página.
 
 Consulta [Notas, responsables y actividad de incidentes](/docs/incidents/notes-owners-and-feed) para la propia actividad.

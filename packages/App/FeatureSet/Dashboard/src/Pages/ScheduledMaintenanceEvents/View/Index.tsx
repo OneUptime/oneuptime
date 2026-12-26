@@ -4,7 +4,9 @@ import ChangeScheduledMaintenanceState from "../../../Components/ScheduledMainte
 import StatusPagesElement from "../../../Components/StatusPage/StatusPagesElement";
 import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import MaintenanceStatusPagesCopy from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesCopy";
-import SubscriberNotificationStatus from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
+import SubscriberNotificationStatus, {
+  ResendNotificationOptions,
+} from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -44,6 +46,7 @@ import {
 import ScheduledMaintenanceCustomField from "Common/Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import React, {
   Fragment,
   FunctionComponent,
@@ -670,31 +673,37 @@ const ScheduledMaintenanceView: FunctionComponent<
     });
   };
 
-  const handleResendNotification: () => Promise<void> =
-    async (): Promise<void> => {
-      setResendNotificationErrorState(null);
+  const handleResendNotification: (
+    options: ResendNotificationOptions,
+  ) => Promise<void> = async (
+    options: ResendNotificationOptions,
+  ): Promise<void> => {
+    setResendNotificationErrorState(null);
 
-      try {
-        // Reset the notification status to Pending so the worker can pick it up again
-        await ModelAPI.updateById({
-          id: modelId,
-          modelType: ScheduledMaintenance,
-          data: {
-            subscriberNotificationStatusOnEventScheduled:
-              StatusPageSubscriberNotificationStatus.Pending,
-            subscriberNotificationStatusMessage:
-              "Notification queued for resending",
-          },
-        });
+    try {
+      // Reset the notification status to Pending so the worker can pick it up again
+      await ModelAPI.updateById({
+        id: modelId,
+        modelType: ScheduledMaintenance,
+        data: {
+          subscriberNotificationStatusOnEventScheduled:
+            StatusPageSubscriberNotificationStatus.Pending,
+          subscriberNotificationStatusMessage:
+            "Notification queued for resending",
+        },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
+      });
 
-        refreshPage();
-      } catch (err: unknown) {
-        setResendNotificationErrorState({
-          modelId: modelIdString,
-          message: API.getFriendlyMessage(err as Exception),
-        });
-      }
-    };
+      refreshPage();
+    } catch (err: unknown) {
+      setResendNotificationErrorState({
+        modelId: modelIdString,
+        message: API.getFriendlyMessage(err as Exception),
+      });
+    }
+  };
 
   const isCurrentEventLoaded: boolean = loadedEvent?.modelId === modelIdString;
 

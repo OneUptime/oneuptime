@@ -641,6 +641,7 @@ pub fn register_model_hooks(
     )?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
+    resource_defaults::register_subscribers_told_again_hooks(registry)?;
     discovered_names::register_discovered_name_hooks(registry)?;
     unique_name::register_unique_name_hooks(registry)?;
     resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
@@ -784,6 +785,7 @@ mod tests {
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
         tables.extend(resource_feeds::resource_feed_tables());
+        tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATIONS.map(|(table, _, _)| table));
         tables.extend(discovered_names::discovered_name_tables());
         tables.extend(unique_name::UNIQUE_NAME_TABLES.map(|(table, _)| table));
         tables.extend(resource_ai_access::hooks::resource_tables());

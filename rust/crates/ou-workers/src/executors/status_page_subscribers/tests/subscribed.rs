@@ -9,7 +9,7 @@ use std::error::Error;
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 pub(super) struct Subscribed {
-    _db: TestPgDatabase,
+    db: Arc<TestPgDatabase>,
     pub(super) pool: PgPool,
     pub(super) deps: ExecutorDeps,
     pub(super) project: Uuid,
@@ -30,6 +30,15 @@ impl Subscribed {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        Self::in_database(Arc::new(db), pool).await.map(Some)
+    }
+
+    /// Another project of the same server.
+    pub(super) async fn neighbour(&self) -> TestResult<Self> {
+        Self::in_database(Arc::clone(&self.db), self.pool.clone()).await
+    }
+
+    async fn in_database(db: Arc<TestPgDatabase>, pool: PgPool) -> TestResult<Self> {
         let posted = Arc::new(TokioMutex::new(Vec::new()));
         let keep = |AxumState(posted): AxumState<Arc<TokioMutex<Vec<Value>>>>,
                     Json(body): Json<Value>| async move {
@@ -73,7 +82,7 @@ impl Subscribed {
         let mut deps = test_deps(pool.clone()).with_mail_service(mail);
         deps.env = Arc::new(env);
         let subscribed = Self {
-            _db: db,
+            db,
             deps,
             project: project.parse()?,
             page: page.parse()?,
@@ -88,7 +97,31 @@ impl Subscribed {
         subscribed.webhook_added_by_team(true).await?;
         let reader = json!({ "subscriberEmail": "reader@example.com" });
         subscribed.subscriber(reader, true).await?;
-        Ok(Some(subscribed))
+        Ok(subscribed)
+    }
+
+    /// The same, on a server with these settings too.
+    pub(super) fn with_settings(mut self, settings: &[(&str, &str)]) -> Self {
+        let mut env = EnvSource::clone(&self.deps.env);
+        for (name, value) in settings {
+            env.set(*name, *value);
+        }
+        self.deps.env = Arc::new(env);
+        self
+    }
+
+    /// The same, with `subscribers` webhooks at `address`, each at a path of its own from `/0`
+    /// on, in place of the two subscribers.
+    pub(super) async fn with_webhooks(self, address: &str, subscribers: usize) -> TestResult<Self> {
+        sqlx::query(r#"DELETE FROM "StatusPageSubscriber" WHERE "projectId" = $1"#)
+            .bind(self.project)
+            .execute(&self.pool)
+            .await?;
+        for number in 0..subscribers {
+            let webhook = json!({ "subscriberWebhook": format!("{address}/{number}") });
+            self.subscriber(webhook, true).await?;
+        }
+        Ok(self)
     }
 
     /// A subscriber with the webhook, added by the project's team or by a visitor of the page.

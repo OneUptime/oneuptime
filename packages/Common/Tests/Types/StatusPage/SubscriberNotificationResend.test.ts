@@ -199,3 +199,39 @@ describe("SubscriberNotificationResend.isPublicNoteResendRequested", () => {
     ).toBe(false);
   });
 });
+
+describe("SubscriberNotificationResend: whom Retry reaches", () => {
+  test("Retry goes on where the message says so", () => {
+    expect(
+      SubscriberNotificationResend.doesRetryGoOn(
+        `Not every subscriber was sent this notification: 2 of 40 messages failed. ${SubscriberNotificationResend.retryGoesOnMessage}`,
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    undefined,
+    null,
+    "",
+    "The SMTP relay refused.",
+    "Retry sends it again to every status page, including the subscribers who already got it.",
+  ])(
+    "and starts over where it says %j",
+    (message: string | undefined | null) => {
+      expect(SubscriberNotificationResend.doesRetryGoOn(message)).toBe(false);
+    },
+  );
+
+  test("only who asks for it has everybody sent it again", () => {
+    expect(
+      SubscriberNotificationResend.getMiscDataProps({
+        isToAllSubscribers: true,
+      }),
+    ).toEqual({ sendNotificationToAllSubscribersAgain: true });
+    expect(
+      SubscriberNotificationResend.getMiscDataProps({
+        isToAllSubscribers: false,
+      }),
+    ).toBeUndefined();
+  });
+});

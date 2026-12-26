@@ -1,12 +1,15 @@
 import StatusPagesElement from "../../Components/StatusPage/StatusPagesElement";
 import PageComponentProps from "../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
-import SubscriberNotificationStatus from "../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
+import SubscriberNotificationStatus, {
+  ResendNotificationOptions,
+} from "../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import StatusPageAnnouncement from "Common/Models/DatabaseModels/StatusPageAnnouncement";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import React, {
   Fragment,
@@ -54,51 +57,63 @@ const AnnouncementView: FunctionComponent<
     });
   }, [modelId.toString()]);
 
-  const handleResendNotification: () => Promise<void> =
-    async (): Promise<void> => {
-      try {
-        // Reset the notification status to Pending so the worker can pick it up again
-        await ModelAPI.updateById({
-          id: modelId,
-          modelType: StatusPageAnnouncement,
-          data: {
-            subscriberNotificationStatus:
-              StatusPageSubscriberNotificationStatus.Pending,
-            subscriberNotificationStatusMessage:
-              "Notification queued for resending",
-          },
-        });
+  const handleResendNotification: (
+    options: ResendNotificationOptions,
+  ) => Promise<void> = async (
+    options: ResendNotificationOptions,
+  ): Promise<void> => {
+    try {
+      // Reset the notification status to Pending so the worker can pick it up again
+      await ModelAPI.updateById({
+        id: modelId,
+        modelType: StatusPageAnnouncement,
+        data: {
+          subscriberNotificationStatus:
+            StatusPageSubscriberNotificationStatus.Pending,
+          subscriberNotificationStatusMessage:
+            "Notification queued for resending",
+        },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
+      });
 
-        // Refetch the details card so the status reads Pending.
-        setRefreshToggle((prev: boolean) => {
-          return !prev;
-        });
-      } catch {
-        // Error resending notification: handle appropriately
-      }
-    };
+      // Refetch the details card so the status reads Pending.
+      setRefreshToggle((prev: boolean) => {
+        return !prev;
+      });
+    } catch {
+      // Error resending notification: handle appropriately
+    }
+  };
 
-  const handleResendUpdateNotification: () => Promise<void> =
-    async (): Promise<void> => {
-      try {
-        await ModelAPI.updateById({
-          id: modelId,
-          modelType: StatusPageAnnouncement,
-          data: {
-            subscriberNotificationStatusOnAnnouncementUpdated:
-              StatusPageSubscriberNotificationStatus.Pending,
-            subscriberNotificationStatusMessageOnAnnouncementUpdated:
-              SubscriberUpdateNotification.resendQueuedMessage,
-          },
-        });
+  const handleResendUpdateNotification: (
+    options: ResendNotificationOptions,
+  ) => Promise<void> = async (
+    options: ResendNotificationOptions,
+  ): Promise<void> => {
+    try {
+      await ModelAPI.updateById({
+        id: modelId,
+        modelType: StatusPageAnnouncement,
+        data: {
+          subscriberNotificationStatusOnAnnouncementUpdated:
+            StatusPageSubscriberNotificationStatus.Pending,
+          subscriberNotificationStatusMessageOnAnnouncementUpdated:
+            SubscriberUpdateNotification.resendQueuedMessage,
+        },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
+      });
 
-        setRefreshToggle((prev: boolean) => {
-          return !prev;
-        });
-      } catch {
-        // Error resending notification: handle appropriately
-      }
-    };
+      setRefreshToggle((prev: boolean) => {
+        return !prev;
+      });
+    } catch {
+      // Error resending notification: handle appropriately
+    }
+  };
 
   return (
     <Fragment>

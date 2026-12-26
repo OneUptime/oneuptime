@@ -161,7 +161,10 @@ describe.each(PAGES)("$name", (page: PageCase) => {
     expect(
       source.includes(
         "onResendNotification={handleResendUpdateNotification}",
-      ) || source.includes("return handleResendUpdateNotification(item);"),
+      ) ||
+        source.includes(
+          "return handleResendUpdateNotification(item, options);",
+        ),
     ).toBe(true);
   });
 
@@ -269,7 +272,9 @@ describe("the shared notes feed", () => {
       "subscriberNotificationStatusMessageOnNoteUpdated: SubscriberUpdateNotification.resendQueuedMessage,",
     );
     expect(retry).not.toContain("subscriberNotificationStatusOnNoteCreated");
-    expect(feed).toContain('return resendNotification(note, "update");');
+    expect(feed).toContain(
+      'return resendNotification( note, "update", options, );',
+    );
   });
 
   test("keeps the original notification's retry as it was", () => {
@@ -282,7 +287,9 @@ describe("the shared notes feed", () => {
       "subscriberNotificationStatusOnNoteCreated: StatusPageSubscriberNotificationStatus.Pending,",
     );
     expect(retry).not.toContain("subscriberNotificationStatusOnNoteUpdated");
-    expect(feed).toContain('return resendNotification(note, "posted");');
+    expect(feed).toContain(
+      'return resendNotification( note, "posted", options, );',
+    );
   });
 });
 

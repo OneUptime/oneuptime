@@ -1,5 +1,4 @@
-//! Which status pages were told that an incident was created, and those that are added to it while
-//! the others are told.
+//! The status pages that are added to an incident while the others are told that it was created.
 
 use super::event_payload::load_event_payload;
 use super::pages::{pages_of_incidents, passed_over, PreparedSend};
@@ -7,33 +6,10 @@ use super::{EventNotificationPayload, SubscriberNotificationJobKind};
 use crate::cron::HandlerError;
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::Utc;
-use serde_json::json;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 /// What stands on the notification until the added pages are told.
 const ADDED_WHILE_SENDING_MESSAGE: &str = "Status pages were added to this incident while its subscribers were being sent the notification that it was created. The added pages will be sent it next.";
-
-/// Writes the pages that were told in full, beside what each of them left when it was told: one
-/// that is missing would be told again. An empty record says that nobody was told; an incident
-/// without any counts as one of a release that kept none, whose added pages are sent nothing.
-pub(super) async fn record_told_pages(pool: &PgPool, incident_id: Uuid, told_pages: &[String]) {
-    let recorded = sqlx::query(
-        r#"UPDATE "Incident" SET "statusPagesNotifiedOnCreation" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .bind(json!(told_pages))
-    .execute(pool)
-    .await;
-    if let Err(error) = recorded {
-        tracing::error!(
-            %incident_id,
-            %error,
-            "Which status pages were told of an incident could not be recorded"
-        );
-    }
-}
 
 /// Queues the notification of a new incident once more when a page that tells its subscribers of
 /// it was added while this run sent it (`requeueForStatusPagesAddedWhileSending`). The next run
