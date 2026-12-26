@@ -684,7 +684,7 @@ async fn the_feed_says_what_became_of_each_message() -> TestResult {
             (
                 &skipped,
                 said[2],
-                "#eab308",
+                "#ffbf53",
                 "not sent, this status page does not send notifications to its subscribers.",
             ),
         ] {
@@ -699,7 +699,7 @@ async fn the_feed_says_what_became_of_each_message() -> TestResult {
             assert_eq!(entry, said.replace("[LINK]", &link), "{kind:?}");
             assert_eq!(shown_in, color, "{kind:?}");
             let page = format!("**Status pages:**\n\n- **Shop status**: {counted}");
-            let is_skipped = color == "#eab308";
+            let is_skipped = color == "#ffbf53";
             let first = match (is_skipped, is_note) {
                 (true, _) => "Subscriber notifications were skipped because ",
                 (false, true) => "**Public Note:**\n\nWe are *on it*.\n\n",
