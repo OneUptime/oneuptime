@@ -1526,7 +1526,7 @@ async fn status_page_subscribers_wave4_rules_and_ack_milestone_pg() -> TestResul
     let project_str = project_id.to_string();
 
     sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'SubCo', $2)"#,
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableSmsNotifications") VALUES ($1, 1, 'SubCo', $2, true)"#,
     )
     .bind(project_id)
     .bind(format!("sub-{}", project_id.simple()))
@@ -3689,7 +3689,8 @@ async fn audit_batch6_domains_monitors_subscribers_and_team_owned_rules() -> Tes
     let root = InteractionProps::root();
     let project_id = Uuid::new_v4();
     let pid = project_id.to_string();
-    seed(&pool, &pid, "Project", json!({ "_id": pid, "name": "B6B" })).await?;
+    let project = json!({ "_id": pid, "name": "B6B", "enableSmsNotifications": true });
+    seed(&pool, &pid, "Project", project).await?;
 
     // 1. Custom domains (lists_fields_domains.rs): unverified domain, cross-kind conflict, FormDomain subdomain immutable
     let unverified_dom = seed(

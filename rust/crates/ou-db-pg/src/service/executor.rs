@@ -1,6 +1,7 @@
 //! `PgExecutor` trait, execution request types, and production `SqlxPgExecutor`.
 
 use super::*;
+use crate::hooks::create_limit::{decide, CreateLimit};
 use crate::job_with_record::JobWithRecord;
 use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::metrics::{record_pg_query_result, PgPoolWaiters};
@@ -143,6 +144,9 @@ pub struct InsertExecRequest {
     pub m2m_writes: Vec<M2mWrite>,
     /// The job that goes with the row, queued in the same transaction.
     pub job: Option<JobWithRecord>,
+    /// What the create is decided by in that transaction, before the row is written. The
+    /// in-memory executor has no transaction, and leaves it at what the hooks counted.
+    pub limits: Vec<Arc<dyn CreateLimit>>,
 }
 
 /// Metadata attached to `Update` execution.
@@ -938,6 +942,18 @@ impl PgExecutor for SqlxPgExecutor {
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
+        if !req.limits.is_empty() {
+            let limits = req.limits.clone();
+            let decided = tx
+                .run(move |conn| Box::pin(async move { Ok(decide(&limits, conn).await) }))
+                .await
+                .map_err(database_error)?;
+            if let Err(refusal) = decided {
+                // Nothing is written yet, so the connection can go back to the pool.
+                tx.rollback().await.map_err(database_error)?;
+                return Err(refusal);
+            }
+        }
         let insert_sql = req.compiled.sql.clone();
         let insert_params = req.compiled.params.clone();
         let started = std::time::Instant::now();
