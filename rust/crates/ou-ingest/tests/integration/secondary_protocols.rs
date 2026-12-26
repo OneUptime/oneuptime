@@ -3,6 +3,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
+use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
@@ -3817,9 +3818,8 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
         ]
     );
 
-    // Pyroscope: Basic credentials that are both blank are no token; a
-    // folded line whose count is not a number is skipped; a gzip profile
-    // that does not inflate is refused.
+    // Pyroscope: Basic credentials that are both blank are no token; folded text with a line whose
+    // count is not a number is refused, as is a gzip profile that does not inflate.
     let (status, _, _) = send(
         &app,
         post("/pyroscope/ingest?name=svc")
@@ -3835,11 +3835,9 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             .body(Body::from("a;b x\nc;d 2"))?,
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&answer)?,
-        json!({"samples": 1})
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let refusal = String::from_utf8_lossy(&answer);
+    assert!(refusal.contains("frame;frame;frame <value>"), "{refusal}");
     let (status, _, _) = send(
         &app,
         post("/pyroscope/ingest?name=svc")
@@ -3922,7 +3920,7 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             .rows_for_table("ProfileItemV3")
             .last()
             .map(|p| p["attributes"]["resource.service.name"].clone()),
-        Some(json!("unknown-service"))
+        Some(json!("unknown"))
     );
 
     // The queue size, when the queue cannot be read, is Node's error
@@ -4903,6 +4901,62 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
             .any(|r| r["name"] == "iot_device_up" && r["value"] == 0.0),
         "Last Will must still publish after transient Unavailable refusal: {rows:?}"
     );
+    Ok(())
+}
+
+/// What Pyroscope's older SDKs say in the address of an upload, and what they cannot send.
+#[tokio::test]
+async fn an_older_pyroscope_sdks_upload_is_stored_under_its_service_and_time() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-1", "proj-1", "srv-secret"));
+    let app = secondary::router(state);
+    let upload = |uri: &str, body: &'static [u8]| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("authorization", "Bearer srv-secret")
+            .body(Body::from(body))
+    };
+    let until = Utc::now().timestamp() - 60;
+    let (from, name) = (until - 10, "name=orders-api.cpu%7Benv%3Dprod%7D");
+    let uri = format!("/pyroscope/ingest?{name}&from={from}&until={until}&format=collapsed");
+    let (status, _, _) = send(&app, upload(&uri, b"main;handle;query 42\n")?).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // A series whose labels write the service as the older SDKs do, ran until it was pushed.
+    let push = json!({ "series": [{
+        "labels": [{ "name": "__name__", "value": "orders-api.cpu{env=prod}" }],
+        "samples": [{ "rawProfile": BASE64_STD.encode("main;handle 5") }],
+    }] });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/pyroscope/push.v1.PusherService/Push")
+        .header("authorization", "Bearer srv-secret")
+        .header("content-type", "application/json")
+        .body(Body::from(push.to_string()))?;
+    assert_eq!(send(&app, request).await?.0, StatusCode::OK);
+
+    let profiles = buffer.rows_for_table("ProfileItemV3");
+    assert_eq!(profiles.len(), 2);
+    for profile in &profiles {
+        let service = &profile["attributes"]["resource.service.name"];
+        assert_eq!(service, "orders-api");
+        assert_eq!(profile["profileType"], "samples");
+    }
+    let second = 1_000_000_000;
+    assert_eq!(profiles[0]["startTimeUnixNano"], json!(from * second));
+    assert_eq!(profiles[0]["endTimeUnixNano"], json!(until * second));
+
+    for (uri, body) in [
+        ("/pyroscope/ingest?format=jfr", &b"anything"[..]),
+        ("/pyroscope/ingest", b"FLR\0\0\x02"),
+    ] {
+        let (status, _, answer) = send(&app, upload(uri, body)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert!(answer.contains("JFR format is not supported"), "{answer}");
+    }
+    assert_eq!(buffer.rows_for_table("ProfileItemV3").len(), 2);
     Ok(())
 }
 
