@@ -228,6 +228,7 @@ Il file di esempio, una riga con ogni colonna della tabella:
 - Un evento che Azure rifiuta viene indicato in **Visualizza errore**, e lo **Stato** indica **Alcuni eventi non inviati**. OneUptime lo invia di nuovo dopo cinque minuti, poi meno spesso, per un massimo di 7 giorni; attendono fino a 200 eventi alla volta.
 - Quando Azure non risponde, o rifiuta le impostazioni o tutti gli eventi, la destinazione mantiene la sua posizione e riprova all'esecuzione successiva. Il suo **Stato** indica **In errore**, e **Visualizza errore** mostra cosa ha risposto Azure. Dopo un'ora, i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono un'email.
 - Ciò che è arrivato da più di un giorno e non è stato ancora possibile inviare non viene più inviato. **Visualizza errore** indica quanti eventi erano e quando sono arrivati.
+- Un evento che arriva più di un giorno dopo essersi verificato, ad esempio da un portatile che era offline, non viene inviato. **Visualizza errore** indica quanti erano e quando sono arrivati.
 - Un `403` significa che all'applicazione manca **Monitoring Metrics Publisher** sulla regola, e un `404` un ID non modificabile o un flusso sbagliato.
 - Gli incidenti che OneUptime ha importato da Microsoft Sentinel non gli vengono mai rimandati.
 

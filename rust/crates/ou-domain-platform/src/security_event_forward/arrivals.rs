@@ -5,7 +5,7 @@ use super::SETUP_TEST_PRODUCT_NAME;
 use crate::security_arrivals::{
     push_after_arrival_place, push_arrival_order, read_ch_date, read_page_end, ArrivalPlace,
 };
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_str, ChParamType,
     ClickHouseClient, ParamOptions, QuerySettings, Statement,
@@ -58,9 +58,14 @@ impl<'a> Arrivals<'a> {
     }
 
     fn push_project(&self, stmt: &mut Statement) {
+        self.push_project_of(stmt, ".SecurityEventItemV1");
+    }
+
+    fn push_project_of(&self, stmt: &mut Statement, table: &str) {
         stmt.push_sql(" FROM ");
         stmt.push_identifier(self.clickhouse.database());
-        stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
+        stmt.push_sql(table);
+        stmt.push_sql(" WHERE projectId = ");
         stmt.push_param(ChParamType::String, self.project_id.to_string());
     }
 
@@ -72,10 +77,17 @@ impl<'a> Arrivals<'a> {
     ) {
         self.push_project(stmt);
         stmt.push_sql(" AND time >= ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(arrived_after - LATE_EVENT_WINDOW),
-        );
+        push_time(stmt, arrived_after - LATE_EVENT_WINDOW);
+        self.push_arrival(stmt, arrived_after, arrived_until);
+    }
+
+    /// When an event arrived, and that it is one for the destination.
+    fn push_arrival(
+        &self,
+        stmt: &mut Statement,
+        arrived_after: DateTime<Utc>,
+        arrived_until: DateTime<Utc>,
+    ) {
         stmt.push_sql(" AND createdAt > ");
         stmt.push_param(
             ChParamType::DateTime,
@@ -155,20 +167,48 @@ impl<'a> Arrivals<'a> {
         arrived_until: DateTime<Utc>,
         after: Option<&ArrivalPlace>,
     ) -> Result<Option<Arrived>, String> {
-        let mut stmt =
-            Statement::from_sql("SELECT toUInt32(count()) AS arrived, min(createdAt) AS arrivedFrom, max(createdAt) AS arrivedTo");
+        let mut stmt = select_arrived();
         self.push_condition(&mut stmt, arrived_after, arrived_until);
         if let Some(after) = after {
             push_after_arrival_place(&mut stmt, &ORDER_COLUMNS, after);
         }
+        Ok(arrived_of(&self.rows(&stmt).await?))
+    }
+
+    /// The events that arrived in a time and are not sent, as they had happened more than a day
+    /// before it: none when none did.
+    pub(super) async fn came_late(
+        &self,
+        arrived_after: DateTime<Utc>,
+        arrived_until: DateTime<Utc>,
+    ) -> Result<Option<Arrived>, String> {
+        // The events are sorted by when they happened, which may be any time ago. What came late
+        // of each day is counted as it is stored: that says since when, and mostly that none did.
+        let mut stmt = Statement::from_sql(
+            "SELECT minMerge(happenedFromState) AS happenedFrom, maxMerge(arrivedToState) AS arrivedTo",
+        );
+        self.push_project_of(&mut stmt, ".SecurityEventLateArrivalV1");
+        stmt.push_sql(" AND day >= ");
+        let day = arrived_after.date_naive().and_time(NaiveTime::MIN);
+        stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(day.and_utc()),
+        );
         let rows = self.rows(&stmt).await?;
-        Ok(rows.first().and_then(|row| {
-            Some(Arrived {
-                count: row.get("arrived")?.as_u64().filter(|count| *count > 0)?,
-                from: read_ch_date(row.get("arrivedFrom"))?,
-                to: read_ch_date(row.get("arrivedTo"))?,
-            })
-        }))
+        let date = |column: &str| read_ch_date(rows.first()?.get(column));
+        let Some(happened_from) = date("happenedFrom")
+            .filter(|_| date("arrivedTo").is_some_and(|arrived_to| arrived_to > arrived_after))
+        else {
+            return Ok(None);
+        };
+        let mut stmt = select_arrived();
+        self.push_project(&mut stmt);
+        stmt.push_sql(" AND time >= ");
+        push_time(&mut stmt, happened_from);
+        stmt.push_sql(" AND time < ");
+        push_time(&mut stmt, arrived_after - LATE_EVENT_WINDOW);
+        self.push_arrival(&mut stmt, arrived_after, arrived_until);
+        Ok(arrived_of(&self.rows(&stmt).await?))
     }
 
     /// The events a SIEM refused before, those OneUptime still holds.
@@ -189,8 +229,7 @@ impl<'a> Arrivals<'a> {
             } else {
                 " OR time = "
             });
-            let happened_at = format_clickhouse_datetime64(event.happened_at);
-            stmt.push_param(ChParamType::DateTime64, happened_at);
+            push_time(&mut stmt, event.happened_at);
         }
         stmt.push_sql(") AND _id IN ");
         stmt.push_text_in_list(&ids, false);
@@ -203,6 +242,23 @@ fn select_records() -> Statement {
         "SELECT {}",
         SECURITY_EVENT_RECORD_COLUMNS.join(", ")
     ))
+}
+
+fn select_arrived() -> Statement {
+    Statement::from_sql("SELECT toUInt32(count()) AS arrived, min(createdAt) AS arrivedFrom, max(createdAt) AS arrivedTo")
+}
+
+fn arrived_of(rows: &[Value]) -> Option<Arrived> {
+    let row = rows.first()?;
+    Some(Arrived {
+        count: row.get("arrived")?.as_u64().filter(|count| *count > 0)?,
+        from: read_ch_date(row.get("arrivedFrom"))?,
+        to: read_ch_date(row.get("arrivedTo"))?,
+    })
+}
+
+fn push_time(stmt: &mut Statement, at: DateTime<Utc>) {
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(at));
 }
 
 fn record_of(row: &Value) -> SecurityEventRecord {

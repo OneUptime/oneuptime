@@ -171,6 +171,7 @@ Haz clic en **Enviar un evento de prueba**: un evento informativo va a Splunk co
 - Un evento que Splunk rechaza se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
 - Cuando Splunk no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Splunk. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
 - Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
+- Un evento que llega más de un día después de ocurrir, como el de un portátil que estuvo sin conexión, no se envía. **Ver error** indica cuántos fueron y cuándo llegaron.
 - Los notable events que OneUptime importó de Splunk nunca se le devuelven.
 
 ## Solución de problemas
