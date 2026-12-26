@@ -75,7 +75,7 @@ pub(super) async fn handle_public_follow_up_reply(
     let record = &reader.detail.record;
     if let Some(pool) = state.store.pg_pool() {
         if read_record_facts(Some(pool), &record.record_type, &record.record_id)
-            .await
+            .await?
             .is_none()
         {
             return Err(PlatformError::BadData(
@@ -137,9 +137,8 @@ pub(super) async fn handle_public_follow_up_reply(
     }
     email_message_to_others(state, form, &reader.detail, &author, &message, &files).await;
 
-    Ok(Json(
-        build_public_follow_up_view(state, form, &reader).await,
-    ))
+    let record = RecordOnPage::read_after_write(state, &reader).await;
+    Ok(Json(build_public_follow_up_view(form, &reader, record)))
 }
 
 /// Somebody who starts following a request, with a link of their own.

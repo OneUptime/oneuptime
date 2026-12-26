@@ -668,18 +668,12 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:SendAiWeeklyDigest" => {
-                let sent = if let Some(pid) = job_uuid(ctx, "projectId") {
-                    crate::security_case_ai_weekly_digest::send_for_project(&self.deps, pid, now)
-                        .await
-                        .map_err(HandlerError::Failed)?
-                } else {
-                    crate::security_case_ai_weekly_digest::send_all(&self.deps, now)
-                        .await
-                        .map_err(HandlerError::Failed)?
-                };
+                let run =
+                    crate::security_case_ai_weekly_digest::run_job(&self.deps, job_data(ctx), now);
+                let (records_processed, summary) = run.await.map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: sent,
-                    summary: format!("{name}: emailed {sent} weekly AI security case digest(s)"),
+                    records_processed,
+                    summary,
                 })
             }
             "SecurityCases:CloseSourceAlerts" => {

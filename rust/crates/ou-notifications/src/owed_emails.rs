@@ -150,6 +150,23 @@ impl MailService {
         }
     }
 
+    /// Queues `emails` together: all of them wait to be sent, or, on an error, none does. For a
+    /// notice of its own, which is written together with nothing. Where there is no queue they are
+    /// sent now.
+    pub async fn owe_all(&self, emails: &[OwedEmail]) -> Result<(), sqlx::Error> {
+        let Some(queue) = self.store().owed_emails_queue() else {
+            for email in emails {
+                self.send_or_owe(email).await;
+            }
+            return Ok(());
+        };
+        let mut write = queue.pool.begin().await?;
+        for job in emails.iter().filter_map(|email| queue.job(email)) {
+            job.queue_on(&mut write).await?;
+        }
+        write.commit().await
+    }
+
     /// Sends the email of the job `payload` is of, and answers how many went out. An error is one
     /// that passes, so the job is tried again: an email that was refused for good ends its job.
     pub async fn send_owed_email_of(&self, payload: &Value) -> Result<u64, String> {
@@ -189,4 +206,22 @@ impl MailService {
         };
         self.send(&outgoing, &options).await
     }
+}
+
+/// Sends the emails that wait in the queue of `pool` with `mail`, as the worker does, and answers
+/// how many went out.
+#[cfg(any(test, feature = "testkit"))]
+pub async fn send_queued_emails(pool: &PgPool, mail: &MailService) -> Result<u64, String> {
+    let jobs: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1 RETURNING "payload""#,
+    )
+    .bind(SEND_OWED_EMAIL_JOB)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut sent = 0;
+    for job in &jobs {
+        sent += mail.send_owed_email_of(job).await?;
+    }
+    Ok(sent)
 }

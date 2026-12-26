@@ -24,6 +24,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::owed_emails::send_queued_emails;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -35,7 +36,7 @@ use uuid::Uuid;
 const OLD_KEY: &str = "the key a server had until today";
 const NEW_KEY: &str = "the key a server has from today";
 
-fn config(key: &str, previous: Option<&str>) -> PlatformConfig {
+pub(crate) fn config(key: &str, previous: Option<&str>) -> PlatformConfig {
     PlatformConfig {
         is_billing_enabled: false,
         encryption_secret: key.to_string(),
@@ -110,7 +111,7 @@ async fn a_calendar_link_is_shown() -> TestResult {
 
 /// Every email sent through it, kept.
 #[derive(Debug, Clone, Default)]
-struct Mailbox(Arc<Mutex<Vec<EmailMessage>>>);
+pub(crate) struct Mailbox(pub(crate) Arc<Mutex<Vec<EmailMessage>>>);
 
 #[async_trait]
 impl MailTransport for Mailbox {
@@ -140,7 +141,11 @@ impl MailTransports for Mailbox {
 }
 
 /// A platform over `pool` whose emails go to `mailbox`.
-fn mailing(pool: &PgPool, config: PlatformConfig, mailbox: &Mailbox) -> PlatformDomainState {
+pub(crate) fn mailing(
+    pool: &PgPool,
+    config: PlatformConfig,
+    mailbox: &Mailbox,
+) -> PlatformDomainState {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -178,12 +183,15 @@ fn mailing(pool: &PgPool, config: PlatformConfig, mailbox: &Mailbox) -> Platform
     state
 }
 
-#[tokio::test]
-async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+/// An incident that a form's request opened and `email` follows, and the news that it is resolved.
+pub(crate) async fn a_followed_incident(
+    pool: &PgPool,
+    state: &PlatformDomainState,
+    email: &str,
+) -> TestResult<FormFollowUpStateChangeInput> {
     let [project, form, incident, investigating, resolved, severity] =
         std::array::from_fn(|_| Uuid::new_v4());
-    ensure_project(&pool, project).await?;
+    ensure_project(pool, project).await?;
     sqlx::query(
         r#"INSERT INTO "IncidentState" (
                "_id", "version", "projectId", "name", "slug", "color", "order", "isResolvedState",
@@ -194,7 +202,7 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     .bind(investigating)
     .bind(resolved)
     .bind(project)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "IncidentSeverity" (
@@ -204,7 +212,7 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     )
     .bind(severity)
     .bind(project)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "Incident" (
@@ -216,7 +224,7 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     .bind(project)
     .bind(resolved)
     .bind(severity)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "Form" (
@@ -227,25 +235,37 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     .bind(form)
     .bind(project)
     .bind(Uuid::new_v4())
-    .execute(&pool)
+    .execute(pool)
     .await?;
 
-    let mailbox = Mailbox::default();
-    let before = mailing(&pool, config(OLD_KEY, None), &mailbox);
     let follower = Uuid::new_v4().to_string();
-    before
+    state
         .store
         .create_follow_up(FormFollowUpRecord {
             record_id: incident.to_string(),
             record_type: "Incident".to_string(),
             form_id: form.to_string(),
             project_id: project.to_string(),
-            submitter_email: "ann@acme.test".to_string(),
+            submitter_email: email.to_string(),
             answers: json!([]),
             replies: Vec::new(),
-            followers: BTreeMap::from([(follower, "ann@acme.test".to_string())]),
+            followers: BTreeMap::from([(follower, email.to_string())]),
         })
         .await?;
+    Ok(FormFollowUpStateChangeInput {
+        project_id: project.to_string(),
+        record_type: "Incident".to_string(),
+        record_id: incident.to_string(),
+        state_id: resolved.to_string(),
+    })
+}
+
+#[tokio::test]
+async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Mailbox::default();
+    let before = mailing(&pool, config(OLD_KEY, None), &mailbox);
+    let told = a_followed_incident(&pool, &before, "ann@acme.test").await?;
     let stored: String =
         sqlx::query_scalar(r#"SELECT "accessToken" FROM "FormSubmissionFollower""#)
             .fetch_one(&pool)
@@ -254,16 +274,12 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     assert_ne!(token, stored);
 
     let during = mailing(&pool, config(NEW_KEY, Some(OLD_KEY)), &mailbox);
-    let told = FormFollowUpStateChangeInput {
-        project_id: project.to_string(),
-        record_type: "Incident".to_string(),
-        record_id: incident.to_string(),
-        state_id: resolved.to_string(),
-    };
     assert_eq!(
         notify_form_followers_of_state_change(&during, told.clone()).await?,
         1
     );
+    let mail = during.mail_service.clone().ok_or("a mail service")?;
+    assert_eq!(send_queued_emails(&pool, &mail).await?, 1);
     let sent = std::mem::take(&mut *mailbox.0.lock());
     let [email] = sent.as_slice() else {
         return Err(format!("one email, not {}", sent.len()).into());
@@ -277,6 +293,8 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
         notify_form_followers_of_state_change(&after, told).await?,
         0
     );
+    let mail = after.mail_service.clone().ok_or("a mail service")?;
+    assert_eq!(send_queued_emails(&pool, &mail).await?, 0);
     assert!(mailbox.0.lock().is_empty());
 
     pool.close().await;

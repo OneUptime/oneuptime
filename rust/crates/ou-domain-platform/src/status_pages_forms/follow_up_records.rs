@@ -3,7 +3,7 @@
 //! (`Common/Server/Utils/Form/FormFollowUpRecords.ts` & `FormFollowUp.ts`).
 
 use super::{
-    build_form_follow_up_url, form_available_on_plan, send_form_follow_up_email, status_page_url,
+    build_form_follow_up_url, form_available_on_plan, form_follow_up_email, status_page_url,
 };
 use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of};
@@ -13,8 +13,12 @@ use chrono::{DateTime, Utc};
 use ou_crypto::read_stored_value;
 use ou_db_pg::server_products::ProductKey;
 use ou_notifications::email_color;
+use ou_notifications::owed_emails::OwedEmail;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Exact refusal returned when a visitor tries to reply after the target record was deleted
@@ -121,86 +125,109 @@ fn format_record_reference(with_prefix: Option<String>, number: Option<i64>) -> 
     number.map(|n| format!("#{n}"))
 }
 
-async fn is_incident_state_closed(
-    pool: &PgPool,
-    project_id: Uuid,
-    state_order: Option<i32>,
-    is_resolved: bool,
-) -> bool {
-    if is_resolved {
-        return true;
-    }
-    let Some(order) = state_order else {
-        return false;
-    };
-    let min_resolved: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")::int4
-           FROM "IncidentState"
-           WHERE "projectId" = $1
-             AND "isResolvedState" = TRUE
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten();
-    min_resolved.is_some_and(|min| order >= min)
+/// Where the records of a kind, the states they go through and their changes of state are kept.
+#[derive(Debug, Clone, Copy)]
+struct RecordKind {
+    /// The records' table.
+    records: &'static str,
+    /// Its column with the state a record is in.
+    current_state: &'static str,
+    /// Its column with a record's number; the one with `WithPrefix` behind it holds the number as
+    /// the project writes it.
+    number: &'static str,
+    /// The states' table.
+    states: &'static str,
+    /// Its columns that say of a state that it ends a record.
+    ends: &'static [&'static str],
+    /// The changes' table.
+    changes: &'static str,
+    /// Its column with the record.
+    of_record: &'static str,
+    /// Its column with the new state.
+    to_state: &'static str,
 }
 
-async fn is_alert_state_closed(
-    pool: &PgPool,
-    project_id: Uuid,
-    state_order: Option<i32>,
-    is_resolved: bool,
-) -> bool {
-    if is_resolved {
-        return true;
+impl RecordKind {
+    /// The kind a form's request makes, or `None` for a name that is none.
+    fn of(record_type: &str) -> Option<Self> {
+        match canonical_follow_up_type(record_type).as_str() {
+            "Incident" => Some(Self {
+                records: "Incident",
+                current_state: "currentIncidentStateId",
+                number: "incidentNumber",
+                states: "IncidentState",
+                ends: &["isResolvedState"],
+                changes: "IncidentStateTimeline",
+                of_record: "incidentId",
+                to_state: "incidentStateId",
+            }),
+            "Alert" => Some(Self {
+                records: "Alert",
+                current_state: "currentAlertStateId",
+                number: "alertNumber",
+                states: "AlertState",
+                ends: &["isResolvedState"],
+                changes: "AlertStateTimeline",
+                of_record: "alertId",
+                to_state: "alertStateId",
+            }),
+            "ScheduledMaintenance" => Some(Self {
+                records: "ScheduledMaintenance",
+                current_state: "currentScheduledMaintenanceStateId",
+                number: "scheduledMaintenanceNumber",
+                states: "ScheduledMaintenanceState",
+                ends: &["isEndedState", "isResolvedState"],
+                changes: "ScheduledMaintenanceStateTimeline",
+                of_record: "scheduledMaintenanceId",
+                to_state: "scheduledMaintenanceStateId",
+            }),
+            _ => None,
+        }
     }
-    let Some(order) = state_order else {
-        return false;
-    };
-    let min_resolved: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")::int4
-           FROM "AlertState"
-           WHERE "projectId" = $1
-             AND "isResolvedState" = TRUE
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten();
-    min_resolved.is_some_and(|min| order >= min)
+
+    /// What is read of the state `s`. A record is over in a state that ends it and in those after
+    /// it: a project may have its own there, such as "Reviewing".
+    fn state_columns(&self) -> String {
+        let ends = |state: &str| {
+            let columns = self.ends.iter();
+            let ends: Vec<String> = columns
+                .map(|column| format!(r#"{state}."{column}" IS TRUE"#))
+                .collect();
+            ends.join(" OR ")
+        };
+        format!(
+            r#"s."name", s."color",
+               ({ends_it}) OR COALESCE(s."order" >= (
+                   SELECT MIN(e."order") FROM "{states}" e
+                   WHERE e."projectId" = s."projectId" AND ({ends_one}) AND e."deletedAt" IS NULL
+               ), FALSE) AS "isClosed""#,
+            ends_it = ends("s"),
+            ends_one = ends("e"),
+            states = self.states,
+        )
+    }
+
+    /// The state `row` holds in the `state_columns`; `None` for a state that is gone.
+    fn state_of(&self, row: &PgRow) -> Result<Option<PublicFormRequestState>, PlatformError> {
+        let Some(name) = name_in(row)? else {
+            return Ok(None);
+        };
+        let color: Option<String> = row.try_get("color").map_err(failed)?;
+        Ok(Some(PublicFormRequestState {
+            name,
+            list: self.states,
+            color: sanitize_hex_color(color.as_deref()),
+            is_closed: row.try_get("isClosed").map_err(failed)?,
+        }))
+    }
 }
 
-async fn is_maintenance_state_closed(
-    pool: &PgPool,
-    project_id: Uuid,
-    state_order: Option<i32>,
-    is_ended: bool,
-    is_resolved: bool,
-) -> bool {
-    if is_ended || is_resolved {
-        return true;
-    }
-    let Some(order) = state_order else {
-        return false;
-    };
-    let min_ended: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")::int4
-           FROM "ScheduledMaintenanceState"
-           WHERE "projectId" = $1
-             AND ("isEndedState" = TRUE OR "isResolvedState" = TRUE)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten();
-    min_ended.is_some_and(|min| order >= min)
+/// The state's name in `row`, unless it is empty.
+fn name_in(row: &PgRow) -> Result<Option<String>, PlatformError> {
+    let name: Option<String> = row.try_get("name").map_err(failed)?;
+    Ok(name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty()))
 }
 
 /// Reads the target record's current state and display reference (`FormFollowUp.readFacts`).
@@ -209,315 +236,66 @@ pub(super) async fn read_record_facts(
     pool: Option<&PgPool>,
     record_type: &str,
     record_id: &str,
-) -> Option<FormFollowUpRecordFacts> {
-    let pool = pool?;
-    let target_uuid = id_of(record_id)?;
-    match canonical_follow_up_type(record_type).as_str() {
-        "Incident" => {
-            let row = sqlx::query(
-                r#"SELECT i."projectId", i."incidentNumber", i."incidentNumberWithPrefix",
-                          s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order"::int4 AS "stateOrder", s."isResolvedState" AS "isResolved"
-                   FROM "Incident" i
-                   LEFT JOIN "IncidentState" s
-                     ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
-                   WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
-            )
-            .bind(target_uuid)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let project_id: Uuid = row.try_get("projectId").ok()?;
-            let number = row
-                .try_get::<Option<i32>, _>("incidentNumber")
-                .ok()
-                .flatten()
-                .map(i64::from);
-            let with_prefix = row
-                .try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                .ok()
-                .flatten();
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten();
-            let state_order = row.try_get::<Option<i32>, _>("stateOrder").ok().flatten();
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolved")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let state = match state_name {
-                Some(name) => Some(PublicFormRequestState {
-                    name,
-                    list: "IncidentState",
-                    color: sanitize_hex_color(state_color.as_deref()),
-                    is_closed: is_incident_state_closed(pool, project_id, state_order, is_resolved)
-                        .await,
-                }),
-                None => None,
-            };
-            Some(FormFollowUpRecordFacts {
-                state,
-                reference: format_record_reference(with_prefix, number),
-            })
-        }
-        "Alert" => {
-            let row = sqlx::query(
-                r#"SELECT a."projectId", a."alertNumber", a."alertNumberWithPrefix",
-                          s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order"::int4 AS "stateOrder", s."isResolvedState" AS "isResolved"
-                   FROM "Alert" a
-                   LEFT JOIN "AlertState" s
-                     ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
-                   WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
-            )
-            .bind(target_uuid)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let project_id: Uuid = row.try_get("projectId").ok()?;
-            let number = row
-                .try_get::<Option<i32>, _>("alertNumber")
-                .ok()
-                .flatten()
-                .map(i64::from);
-            let with_prefix = row
-                .try_get::<Option<String>, _>("alertNumberWithPrefix")
-                .ok()
-                .flatten();
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten();
-            let state_order = row.try_get::<Option<i32>, _>("stateOrder").ok().flatten();
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolved")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let state = match state_name {
-                Some(name) => Some(PublicFormRequestState {
-                    name,
-                    list: "AlertState",
-                    color: sanitize_hex_color(state_color.as_deref()),
-                    is_closed: is_alert_state_closed(pool, project_id, state_order, is_resolved)
-                        .await,
-                }),
-                None => None,
-            };
-            Some(FormFollowUpRecordFacts {
-                state,
-                reference: format_record_reference(with_prefix, number),
-            })
-        }
-        "ScheduledMaintenance" => {
-            let row = sqlx::query(
-                r#"SELECT sm."projectId", sm."scheduledMaintenanceNumber",
-                          sm."scheduledMaintenanceNumberWithPrefix",
-                          s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order"::int4 AS "stateOrder", s."isEndedState" AS "isEnded",
-                          s."isResolvedState" AS "isResolved"
-                   FROM "ScheduledMaintenance" sm
-                   LEFT JOIN "ScheduledMaintenanceState" s
-                     ON s."_id" = sm."currentScheduledMaintenanceStateId" AND s."deletedAt" IS NULL
-                   WHERE sm."_id" = $1 AND sm."deletedAt" IS NULL"#,
-            )
-            .bind(target_uuid)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let project_id: Uuid = row.try_get("projectId").ok()?;
-            let number = row
-                .try_get::<Option<i32>, _>("scheduledMaintenanceNumber")
-                .ok()
-                .flatten()
-                .map(i64::from);
-            let with_prefix = row
-                .try_get::<Option<String>, _>("scheduledMaintenanceNumberWithPrefix")
-                .ok()
-                .flatten();
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten();
-            let state_order = row.try_get::<Option<i32>, _>("stateOrder").ok().flatten();
-            let is_ended = row
-                .try_get::<Option<bool>, _>("isEnded")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolved")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let state = match state_name {
-                Some(name) => Some(PublicFormRequestState {
-                    name,
-                    list: "ScheduledMaintenanceState",
-                    color: sanitize_hex_color(state_color.as_deref()),
-                    is_closed: is_maintenance_state_closed(
-                        pool,
-                        project_id,
-                        state_order,
-                        is_ended,
-                        is_resolved,
-                    )
-                    .await,
-                }),
-                None => None,
-            };
-            Some(FormFollowUpRecordFacts {
-                state,
-                reference: format_record_reference(with_prefix, number),
-            })
-        }
-        _ => None,
-    }
+) -> Result<Option<FormFollowUpRecordFacts>, PlatformError> {
+    let kind = RecordKind::of(record_type);
+    let (Some(pool), Some(kind), Some(record)) = (pool, kind, id_of(record_id)) else {
+        return Ok(None);
+    };
+    let RecordKind {
+        records,
+        current_state,
+        number,
+        states,
+        ..
+    } = kind;
+    let sql = format!(
+        r#"SELECT r."{number}"::int8 AS "number", r."{number}WithPrefix" AS "reference", {state}
+           FROM "{records}" r
+           LEFT JOIN "{states}" s ON s."_id" = r."{current_state}" AND s."deletedAt" IS NULL
+           WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#,
+        state = kind.state_columns(),
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(record)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let reference: Option<String> = row.try_get("reference").map_err(failed)?;
+    let number: Option<i64> = row.try_get("number").map_err(failed)?;
+    Ok(Some(FormFollowUpRecordFacts {
+        state: kind.state_of(&row)?,
+        reference: format_record_reference(reference, number),
+    }))
 }
 
 /// Reads a single project state by ID for state-change notifications (`FormFollowUpRecordKind.readState`).
-pub(super) async fn read_record_state_by_id(
+async fn read_record_state_by_id(
     pool: &PgPool,
     record_type: &str,
     project_id: Uuid,
     state_id: Uuid,
-) -> Option<PublicFormRequestState> {
-    match canonical_follow_up_type(record_type).as_str() {
-        "Incident" => {
-            let row = sqlx::query(
-                r#"SELECT "name", "color", "order"::int4 AS "order", "isResolvedState"
-                   FROM "IncidentState"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(state_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()?
-                .trim()
-                .to_string();
-            if name.is_empty() {
-                return None;
-            }
-            let color = row.try_get::<Option<String>, _>("color").ok().flatten();
-            let order = row.try_get::<Option<i32>, _>("order").ok().flatten();
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolvedState")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            Some(PublicFormRequestState {
-                name,
-                list: "IncidentState",
-                color: sanitize_hex_color(color.as_deref()),
-                is_closed: is_incident_state_closed(pool, project_id, order, is_resolved).await,
-            })
-        }
-        "Alert" => {
-            let row = sqlx::query(
-                r#"SELECT "name", "color", "order"::int4 AS "order", "isResolvedState"
-                   FROM "AlertState"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(state_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()?
-                .trim()
-                .to_string();
-            if name.is_empty() {
-                return None;
-            }
-            let color = row.try_get::<Option<String>, _>("color").ok().flatten();
-            let order = row.try_get::<Option<i32>, _>("order").ok().flatten();
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolvedState")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            Some(PublicFormRequestState {
-                name,
-                list: "AlertState",
-                color: sanitize_hex_color(color.as_deref()),
-                is_closed: is_alert_state_closed(pool, project_id, order, is_resolved).await,
-            })
-        }
-        "ScheduledMaintenance" => {
-            let row = sqlx::query(
-                r#"SELECT "name", "color", "order"::int4 AS "order", "isEndedState", "isResolvedState"
-                   FROM "ScheduledMaintenanceState"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(state_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()??;
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()?
-                .trim()
-                .to_string();
-            if name.is_empty() {
-                return None;
-            }
-            let color = row.try_get::<Option<String>, _>("color").ok().flatten();
-            let order = row.try_get::<Option<i32>, _>("order").ok().flatten();
-            let is_ended = row
-                .try_get::<Option<bool>, _>("isEndedState")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            let is_resolved = row
-                .try_get::<Option<bool>, _>("isResolvedState")
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-            Some(PublicFormRequestState {
-                name,
-                list: "ScheduledMaintenanceState",
-                color: sanitize_hex_color(color.as_deref()),
-                is_closed: is_maintenance_state_closed(
-                    pool,
-                    project_id,
-                    order,
-                    is_ended,
-                    is_resolved,
-                )
-                .await,
-            })
-        }
-        _ => None,
+) -> Result<Option<PublicFormRequestState>, PlatformError> {
+    let Some(kind) = RecordKind::of(record_type) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        r#"SELECT {state} FROM "{states}" s
+           WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#,
+        state = kind.state_columns(),
+        states = kind.states,
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(state_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+    match row {
+        Some(row) => kind.state_of(&row),
+        None => Ok(None),
     }
 }
 
@@ -526,83 +304,52 @@ pub(super) async fn read_record_state_changes(
     pool: Option<&PgPool>,
     record_type: &str,
     record_id: &str,
-) -> Vec<PublicFormRequestStateChange> {
-    let Some(pool) = pool else {
-        return Vec::new();
+) -> Result<Vec<PublicFormRequestStateChange>, PlatformError> {
+    let kind = RecordKind::of(record_type);
+    let (Some(pool), Some(kind), Some(record)) = (pool, kind, id_of(record_id)) else {
+        return Ok(Vec::new());
     };
-    let Some(target_uuid) = id_of(record_id) else {
-        return Vec::new();
-    };
-    let (sql, list) = match canonical_follow_up_type(record_type).as_str() {
-        "Incident" => (
-            r#"SELECT t."_id", t."startsAt", s."name", s."color"
-               FROM "IncidentStateTimeline" t
-               LEFT JOIN "IncidentState" s
-                 ON s."_id" = t."incidentStateId" AND s."deletedAt" IS NULL
-               WHERE t."incidentId" = $1 AND t."deletedAt" IS NULL
-               ORDER BY t."startsAt" DESC, t."_id" DESC
-               LIMIT $2"#,
-            "IncidentState",
-        ),
-        "Alert" => (
-            r#"SELECT t."_id", t."startsAt", s."name", s."color"
-               FROM "AlertStateTimeline" t
-               LEFT JOIN "AlertState" s
-                 ON s."_id" = t."alertStateId" AND s."deletedAt" IS NULL
-               WHERE t."alertId" = $1 AND t."deletedAt" IS NULL
-               ORDER BY t."startsAt" DESC, t."_id" DESC
-               LIMIT $2"#,
-            "AlertState",
-        ),
-        "ScheduledMaintenance" => (
-            r#"SELECT t."_id", t."startsAt", s."name", s."color"
-               FROM "ScheduledMaintenanceStateTimeline" t
-               LEFT JOIN "ScheduledMaintenanceState" s
-                 ON s."_id" = t."scheduledMaintenanceStateId" AND s."deletedAt" IS NULL
-               WHERE t."scheduledMaintenanceId" = $1 AND t."deletedAt" IS NULL
-               ORDER BY t."startsAt" DESC, t."_id" DESC
-               LIMIT $2"#,
-            "ScheduledMaintenanceState",
-        ),
-        _ => return Vec::new(),
-    };
-
-    let Ok(rows) = sqlx::query(sql)
-        .bind(target_uuid)
+    let RecordKind {
+        states,
+        changes,
+        of_record,
+        to_state,
+        ..
+    } = kind;
+    let sql = format!(
+        r#"SELECT t."_id", t."startsAt", s."name", s."color"
+           FROM "{changes}" t
+           LEFT JOIN "{states}" s ON s."_id" = t."{to_state}" AND s."deletedAt" IS NULL
+           WHERE t."{of_record}" = $1 AND t."deletedAt" IS NULL
+           ORDER BY t."startsAt" DESC, t."_id" DESC
+           LIMIT $2"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(record)
         .bind(FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1)
         .fetch_all(pool)
         .await
-    else {
-        return Vec::new();
-    };
+        .map_err(failed)?;
 
     // Reverse newest-first rows to oldest-first and drop the oldest row (the creation state,
     // or the 101st row past the limit), matching Node's `toStateChanges`.
-    rows.into_iter()
-        .rev()
-        .skip(1)
-        .filter_map(|row| {
-            let id: Uuid = row.try_get("_id").ok()?;
-            let starts_at: DateTime<Utc> = row.try_get("startsAt").ok()?;
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()?
-                .trim()
-                .to_string();
-            if name.is_empty() {
-                return None;
-            }
-            let color = row.try_get::<Option<String>, _>("color").ok().flatten();
-            Some(PublicFormRequestStateChange {
-                id: id.to_string(),
-                changed_at: starts_at.to_rfc3339(),
-                name,
-                list,
-                color: sanitize_hex_color(color.as_deref()),
-            })
-        })
-        .collect()
+    let mut found = Vec::new();
+    for row in rows.iter().rev().skip(1) {
+        let id: Uuid = row.try_get("_id").map_err(failed)?;
+        let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").map_err(failed)?;
+        let (Some(starts_at), Some(name)) = (starts_at, name_in(row)?) else {
+            continue;
+        };
+        let color: Option<String> = row.try_get("color").map_err(failed)?;
+        found.push(PublicFormRequestStateChange {
+            id: id.to_string(),
+            changed_at: starts_at.to_rfc3339(),
+            name,
+            list: states,
+            color: sanitize_hex_color(color.as_deref()),
+        });
+    }
+    Ok(found)
 }
 
 fn extract_file_names(value: &Value) -> Vec<String> {
@@ -753,9 +500,64 @@ pub(super) fn format_title_with_reference(title: &str, reference: Option<&str>) 
     }
 }
 
-/// Resolves the follow-up URL and `isSignInRequired` flag (`FormFollowUp.getLinkWithContext`).
-/// When `status_page_id` refers to a live, non-archived status page that still attaches `form`,
-/// returns `{statusPageUrl}/requests?formId={form.id}&{request|followUp}=...`.
+/// Where the readers of a request open it: a status page.
+struct StatusPageOfRequest {
+    url: String,
+    /// Whether each of them signs in there with their own address.
+    uses_individual_sign_in: bool,
+}
+
+/// The status page a request was sent on, while it is live, not archived and still has `form`.
+async fn status_page_of_request(
+    state: &PlatformDomainState,
+    form: &FormRecord,
+    status_page_id: Option<&str>,
+) -> Result<Option<StatusPageOfRequest>, PlatformError> {
+    let Some(id) = status_page_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(page) = state.store.find_status_page(id).await? else {
+        return Ok(None);
+    };
+    let has_form = page
+        .embedded_form_ids
+        .iter()
+        .any(|attached| attached.eq_ignore_ascii_case(&form.id));
+    if page.is_archived || !has_form {
+        return Ok(None);
+    }
+    let domains = state.store.find_status_page_domains(&page.id).await?;
+    let is_master_password_only = !page.is_public && page.master_password.is_some();
+    Ok(Some(StatusPageOfRequest {
+        url: status_page_url(&state.config, &page.id, &domains),
+        uses_individual_sign_in: form.require_sign_in
+            || (!page.is_public && !is_master_password_only),
+    }))
+}
+
+/// One follower's link to a request, and whether they have to sign in to read it
+/// (`FormFollowUp.getLinkWithContext`): on its status `page`, which is
+/// `{statusPageUrl}/requests?formId={form.id}&{request|followUp}=...`, or on the form's own.
+fn follow_up_link(
+    state: &PlatformDomainState,
+    form: &FormRecord,
+    (submission_id, follower_id, access_token): (&str, &str, &str),
+    page: Option<&StatusPageOfRequest>,
+) -> (String, bool) {
+    let url = build_form_follow_up_url(
+        &state.config,
+        form,
+        submission_id,
+        follower_id,
+        access_token,
+        page.map(|page| (page.url.as_str(), page.uses_individual_sign_in)),
+    );
+    let signs_in = page.map_or(form.require_sign_in, |page| page.uses_individual_sign_in);
+    (url, signs_in)
+}
+
+/// The follow-up URL and `isSignInRequired` flag of an email that is sent once. When the status
+/// page cannot be read, it links to the form's own page.
 pub(super) async fn resolve_form_follow_up_link(
     state: &PlatformDomainState,
     form: &FormRecord,
@@ -764,51 +566,60 @@ pub(super) async fn resolve_form_follow_up_link(
     access_token: &str,
     status_page_id: Option<&str>,
 ) -> (String, bool) {
-    if let Some(sp_id) = status_page_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(Some(page)) = state.store.find_status_page(sp_id).await {
-            let is_still_attached = !page.is_archived
-                && page
-                    .embedded_form_ids
-                    .iter()
-                    .any(|attached| attached.eq_ignore_ascii_case(&form.id));
-            if is_still_attached {
-                let domains = state
-                    .store
-                    .find_status_page_domains(&page.id)
-                    .await
-                    .unwrap_or_default();
-                let base_url = status_page_url(&state.config, &page.id, &domains);
-                let is_master_password_only = !page.is_public && page.master_password.is_some();
-                let uses_individual_sign_in =
-                    form.require_sign_in || (!page.is_public && !is_master_password_only);
-                let url = build_form_follow_up_url(
-                    &state.config,
-                    form,
-                    submission_id,
-                    follower_id,
-                    access_token,
-                    Some((&base_url, uses_individual_sign_in)),
-                );
-                return (url, uses_individual_sign_in);
+    let page = match status_page_of_request(state, form, status_page_id).await {
+        Ok(page) => page,
+        Err(error) => {
+            tracing::warn!(submission_id, %error, "The status page of a form's request could not be read, so an email links to the form itself.");
+            None
+        }
+    };
+    let whose = (submission_id, follower_id, access_token);
+    follow_up_link(state, form, whose, page.as_ref())
+}
+
+/// How long the news of a new state waits before each further try, when the database does not
+/// answer.
+const TRIED_AGAIN_AFTER: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+    Duration::from_secs(900),
+];
+
+/// [`notify_form_followers_of_state_change`], which goes on in the background when what the emails
+/// say cannot be read just now, or the emails cannot be queued. Nobody was told then.
+pub async fn tell_form_followers_of_state_change(
+    state: &Arc<PlatformDomainState>,
+    input: FormFollowUpStateChangeInput,
+) {
+    let Err(error) = notify_form_followers_of_state_change(state, input.clone()).await else {
+        return;
+    };
+    tracing::warn!(?input, %error, "The followers of a form's request could not be told of its new state, and are told a little later.");
+    let state = Arc::clone(state);
+    ou_runtime::requests::spawn(async move {
+        for wait in TRIED_AGAIN_AFTER {
+            tokio::time::sleep(wait).await;
+            match notify_form_followers_of_state_change(&state, input.clone()).await {
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(?input, %error, "The followers of a form's request could still not be told of its new state.");
+                }
             }
         }
-    }
-    let url = build_form_follow_up_url(
-        &state.config,
-        form,
-        submission_id,
-        follower_id,
-        access_token,
-        None,
-    );
-    (url, form.require_sign_in)
+        tracing::error!(
+            ?input,
+            "The followers of a form's request were not told of its new state."
+        );
+    });
 }
 
 /// Emails everyone following a form submission when its target Incident, Alert, or
 /// ScheduledMaintenance moves into a new state (`FormFollowUp.tellOfStateChange`).
 ///
-/// Designed to be invoked from state-timeline `on_create` hooks (or in a background task)
-/// once a record transitions to a non-initial state. Returns the count of followers emailed.
+/// All that the emails say is read before the first is written, and they are queued together: on
+/// an error nobody is told, so the call can be made again. Returns how many followers are told.
 pub async fn notify_form_followers_of_state_change(
     state: &PlatformDomainState,
     input: FormFollowUpStateChangeInput,
@@ -816,26 +627,35 @@ pub async fn notify_form_followers_of_state_change(
     let Some(pool) = state.store.pg_pool() else {
         return Ok(0);
     };
+    let emails = emails_of_state_change(state, pool, &input).await?;
+    if let (Some(mail), false) = (&state.mail_service, emails.is_empty()) {
+        mail.owe_all(&emails).await.map_err(failed)?;
+    }
+    Ok(emails.len())
+}
+
+/// The emails that tell of `input`, one for each follower of the request.
+async fn emails_of_state_change(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    input: &FormFollowUpStateChangeInput,
+) -> Result<Vec<OwedEmail>, PlatformError> {
     let (Some(project_uuid), Some(record_uuid), Some(state_uuid)) = (
         id_of(&input.project_id),
         id_of(&input.record_id),
         id_of(&input.state_id),
     ) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
-    let canonical = canonical_follow_up_type(&input.record_type);
-    let fk_col = match canonical.as_str() {
-        "Incident" => "incidentId",
-        "Alert" => "alertId",
-        "ScheduledMaintenance" => "scheduledMaintenanceId",
-        _ => return Ok(0),
+    let Some(RecordKind { of_record, .. }) = RecordKind::of(&input.record_type) else {
+        return Ok(Vec::new());
     };
 
     let sub_sql = format!(
         r#"SELECT "_id", "projectId", "formId", "title", "answers", "statusPageId"
            FROM "FormSubmission"
            WHERE "deletedAt" IS NULL
-             AND "{fk_col}" = $1
+             AND "{of_record}" = $1
            ORDER BY "createdAt" DESC, "_id" DESC
            LIMIT 1"#
     );
@@ -845,12 +665,12 @@ pub async fn notify_form_followers_of_state_change(
         .await
         .map_err(failed)?
     else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
 
     let sub_project_id: Uuid = sub_row.try_get("projectId").map_err(failed)?;
     if sub_project_id != project_uuid {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let submission_id: Uuid = sub_row.try_get("_id").map_err(failed)?;
     let form_id: Uuid = sub_row.try_get("formId").map_err(failed)?;
@@ -867,20 +687,20 @@ pub async fn notify_form_followers_of_state_change(
         .map(|u| u.to_string());
 
     let Some(form) = state.store.get_form(&form_id.to_string()).await? else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     if !form.enable_follow_ups {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     if state
         .assert_products_on(&[ProductKey::Forms])
         .await
         .is_err()
     {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     if !form_available_on_plan(&state.config, &form) {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let follower_rows = sqlx::query(
@@ -896,22 +716,22 @@ pub async fn notify_form_followers_of_state_change(
     .await
     .map_err(failed)?;
     if follower_rows.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
-    let Some(new_state) = read_record_state_by_id(pool, &canonical, project_uuid, state_uuid).await
-    else {
-        return Ok(0);
+    let kind = &input.record_type;
+    let new_state = read_record_state_by_id(pool, kind, project_uuid, state_uuid).await?;
+    let facts = read_record_facts(Some(pool), kind, &input.record_id).await?;
+    let (Some(new_state), Some(facts)) = (new_state, facts) else {
+        return Ok(Vec::new());
     };
-    let Some(facts) = read_record_facts(Some(pool), &canonical, &input.record_id).await else {
-        return Ok(0);
-    };
+    let page = status_page_of_request(state, &form, status_page_id.as_deref()).await?;
 
     let base_title = get_request_title(&form, submission_title.as_deref(), &answers);
     let request_title = format_title_with_reference(&base_title, facts.reference.as_deref());
     let color_vars = email_color::template_variables("currentState", new_state.color.as_deref());
 
-    let mut emailed = 0usize;
+    let mut emails = Vec::new();
     for frow in follower_rows {
         let fid: Uuid = frow.try_get("_id").map_err(failed)?;
         let email = frow
@@ -934,15 +754,9 @@ pub async fn notify_form_followers_of_state_change(
             })
             .unwrap_or_default();
 
-        let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
-            state,
-            &form,
-            &submission_id.to_string(),
-            &fid.to_string(),
-            &token,
-            status_page_id.as_deref(),
-        )
-        .await;
+        let (submission_id, follower_id) = (submission_id.to_string(), fid.to_string());
+        let whose = (submission_id.as_str(), follower_id.as_str(), token.as_str());
+        let (request_url, is_sign_in_required) = follow_up_link(state, &form, whose, page.as_ref());
         if token.is_empty() && !is_sign_in_required {
             continue;
         }
@@ -964,19 +778,16 @@ pub async fn notify_form_followers_of_state_change(
             json!(if is_sign_in_required { "true" } else { "" }),
         );
 
-        send_form_follow_up_email(
-            state,
+        emails.push(form_follow_up_email(
             &form.project_id,
             &email,
             format!("Your request is now {}: {request_title}", new_state.name),
             "FormFollowUpStateChanged.hbs",
             vars,
-        )
-        .await;
-        emailed += 1;
+        ));
     }
 
-    Ok(emailed)
+    Ok(emails)
 }
 
 #[cfg(test)]
@@ -1042,11 +853,11 @@ mod tests {
                     .bind(record)
                     .execute(&pool)
                     .await?;
-                let facts = read_record_facts(Some(&pool), kind, &record.to_string()).await;
+                let facts = read_record_facts(Some(&pool), kind, &record.to_string()).await?;
                 let on_the_page = facts.and_then(|facts| facts.state).ok_or("no state")?;
                 assert_eq!(on_the_page.name, name);
                 assert_eq!(on_the_page.is_closed, is_closed, "{kind} in {name}");
-                let in_the_email = read_record_state_by_id(&pool, kind, project, state).await;
+                let in_the_email = read_record_state_by_id(&pool, kind, project, state).await?;
                 assert_eq!(in_the_email, Some(on_the_page), "{kind} in {name}");
             }
         }
