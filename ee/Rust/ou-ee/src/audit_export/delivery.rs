@@ -815,7 +815,7 @@ mod tests {
             for url in ["http://93.184.216.34/audit", near.url.as_str()] {
                 let export = to(url);
                 let sent = export.destination().deliver(&records, false).await;
-                sent.map_err(|error| error.message)?;
+                assert!(sent.is_ok(), "{url}: {sent:?}");
             }
             assert_eq!(near.take_asked().len(), 1);
             return Ok(());

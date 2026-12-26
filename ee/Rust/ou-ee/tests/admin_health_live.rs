@@ -24,8 +24,7 @@ use fake_valkey::{Info, Later};
 use fred::interfaces::KeysInterface;
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
-use ou_cache::LocalCacheBackend;
-use ou_cache::{ServerCache, ValkeyCacheBackend};
+use ou_cache::{LocalCacheBackend, ServerCache, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::admin_health::{
@@ -661,6 +660,38 @@ async fn a_valkey_that_refuses_info_is_answered_as_not_connected() -> TestResult
         valkey_stats(Some(&refusing)).await,
         valkey_stats_payload(None)
     );
+    Ok(())
+}
+
+/// A server that started while its Valkey was away has one: its page and its query console say that
+/// it is not connected, and not that the server runs without it.
+#[tokio::test]
+async fn a_valkey_that_is_away_is_answered_as_not_connected() -> TestResult {
+    let (tls, briefly) = (ValkeyTls::default(), Duration::from_millis(100));
+    let timeouts = ValkeyTimeouts {
+        command: Some(briefly),
+        ..ValkeyTimeouts::default()
+    };
+    let nowhere = "redis://127.0.0.1:1";
+    let away = ValkeyCacheBackend::connect_or_go_on(nowhere, &tls, timeouts, briefly).await?;
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let app = router(
+        closed_pool().await,
+        unreachable_clickhouse()?,
+        Some(Arc::new(away)),
+        license_provider()?,
+        false,
+        &ids,
+    );
+    let (status, page) = send(&app, "GET", "/redis", &[admin], None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page, valkey_stats_payload(None));
+    let ping = Some(json!({ "query": "PING" }));
+    let (status, answer) = send(&app, "POST", "/query/redis", &[admin], ping).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["success"], false);
+    assert_eq!(answer["error"], "Valkey is not connected on this instance.");
     Ok(())
 }
 
