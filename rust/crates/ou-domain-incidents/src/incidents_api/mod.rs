@@ -38,7 +38,7 @@ use crate::call_transcripts::reading::ReadingStart;
 use crate::call_transcripts::{
     text as transcript_text, CallTranscripts, TranscriptToSave, PROVIDER_SOURCE, UPLOAD_SOURCE,
 };
-use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
+use crate::escalation::TriggeredRecordKind;
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext, WhoIsToldResult};
 use crate::grouping::EPISODE_MEMBERS_ADDED_TOGETHER;
 use crate::hooks::{

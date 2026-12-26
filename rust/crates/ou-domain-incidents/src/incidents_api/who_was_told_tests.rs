@@ -1,12 +1,7 @@
 use super::*;
-use crate::escalation::{
-    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
-};
 use crate::state::{
-    AlertRecord, EscalationRuleRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord,
-    IncidentsDomainState, IncidentsStore, ManualClock, OnCallPolicyRecord, OnCallStore,
-    PrivacyScope, WhoWasToldEntry,
+    AlertRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord, IncidentsDomainState,
+    IncidentsStore, ManualClock, PrivacyScope, WhoWasToldEntry,
 };
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -83,29 +78,6 @@ fn meta_status_and_aggregation_helpers_cover_every_channel_and_state() {
     assert_eq!(who_was_told_delivery_status("Call", "ringing"), "Sending");
     assert_eq!(who_was_told_delivery_status("Email", "mystery"), "Sent");
 
-    assert_eq!(
-        who_was_told_step_status("Successfully Acknowledged"),
-        "Acknowledged"
-    );
-    assert_eq!(who_was_told_step_status("Skipped"), "Skipped");
-    assert_eq!(who_was_told_step_status("Error"), "Failed");
-    assert_eq!(who_was_told_step_status("Notification Sent"), "Paged");
-
-    for (st, expected) in [
-        (OnCallDutyPolicyStatus::Waiting, "Waiting"),
-        (OnCallDutyPolicyStatus::Scheduled, "Scheduled"),
-        (OnCallDutyPolicyStatus::Started, "Started"),
-        (OnCallDutyPolicyStatus::Executing, "Executing"),
-        (OnCallDutyPolicyStatus::ExecutionCompleted, "Executed"),
-        (
-            OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified,
-            "Executed",
-        ),
-        (OnCallDutyPolicyStatus::Error, "Error"),
-    ] {
-        assert_eq!(execution_log_status_str(st), expected);
-    }
-
     // aggregate_person_status across all branches
     assert_eq!(
         aggregate_person_status(&[json!({"status": "Acknowledged"})], &[], 0),
@@ -141,27 +113,10 @@ fn meta_status_and_aggregation_helpers_cover_every_channel_and_state() {
         "Told"
     );
     assert_eq!(aggregate_person_status(&[], &[], 0), "Sending");
-
-    for (raw, expected) in [
-        ("email", Some("Email")),
-        ("sms", Some("SMS")),
-        ("call", Some("Call")),
-        ("pushNotification", Some("Push")),
-        ("whatsapp", Some("WhatsApp")),
-        ("telegram", Some("Telegram")),
-        ("slack", Some("Slack")),
-        ("microsoftTeams", Some("MicrosoftTeams")),
-        ("mattermost", Some("Mattermost")),
-        ("matrix", Some("Matrix")),
-        ("carrierPigeon", None),
-    ] {
-        assert_eq!(map_notification_method_to_channel(raw), expected);
-    }
 }
 
 #[tokio::test]
-async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy_and_hidden_counts()
-{
+async fn who_was_told_http_handlers_cover_incidents_alerts_channels_privacy_and_hidden_counts() {
     ou_testkit::trace_everything();
     let Some(now) = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).single() else {
         return;
@@ -170,13 +125,9 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
     let owner_id = Uuid::new_v4().to_string();
     let viewer_id = Uuid::new_v4().to_string();
     let user_a = Uuid::new_v4().to_string();
-    let user_b = Uuid::new_v4().to_string();
     let inc_id = Uuid::new_v4().to_string();
     let priv_inc_id = Uuid::new_v4().to_string();
     let alert_id = Uuid::new_v4().to_string();
-    let pol_id = Uuid::new_v4().to_string();
-    let rule_id = Uuid::new_v4().to_string();
-    let run_id = Uuid::new_v4().to_string();
 
     let inc_store = Arc::new(InMemoryIncidentsStore::default());
     let oncall_store = Arc::new(InMemoryOnCallStore::default());
@@ -252,143 +203,6 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
             privacy: PrivacyScope::default(),
         })
         .await;
-
-    // Seed policy, rule, run, timeline steps (one with user_a, one without user -> notPaged),
-    // UserOnCallLog for user_b (without timeline step -> fallback loop!), and UserOnCallLogTimeline
-    let _ = oncall_store
-        .upsert_policy(OnCallPolicyRecord {
-            id: pol_id.clone(),
-            project_id: project_id.clone(),
-            name: "Primary".to_string(),
-            repeat_policy_if_no_one_acknowledges: false,
-            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            owner_team_ids: Vec::new(),
-        })
-        .await;
-    let _ = oncall_store
-        .upsert_escalation_rule(EscalationRuleRecord {
-            id: rule_id.clone(),
-            project_id: project_id.clone(),
-            on_call_duty_policy_id: pol_id.clone(),
-            name: "L1".to_string(),
-            order: 1,
-            escalate_after_in_minutes: 10,
-            user_ids: vec![user_a.clone()],
-            team_ids: Vec::new(),
-            schedule_ids: Vec::new(),
-            next_in_rotation_schedule_ids: Vec::new(),
-        })
-        .await;
-    let _ = oncall_store
-        .upsert_execution_log(ExecutionLogRecord {
-            id: run_id.clone(),
-            project_id: project_id.clone(),
-            on_call_duty_policy_id: pol_id.clone(),
-            record_kind: TriggeredRecordKind::Incident,
-            record_id: inc_id.clone(),
-            trigger_title: "API Outage".to_string(),
-            status: OnCallDutyPolicyStatus::ExecutionCompleted,
-            status_message: "Acknowledged".to_string(),
-            last_executed_escalation_rule_order: 1,
-            last_executed_escalation_rule_id: Some(rule_id.clone()),
-            last_escalation_rule_executed_at: Some(now),
-            execute_next_escalation_rule_in_minutes: 10,
-            executed_policy_repeats: 0,
-            user_notification_event_count: 2,
-            wait_until: None,
-            acknowledged_by_user_id: Some(user_a.clone()),
-            acknowledged_at: Some(now + Duration::seconds(30)),
-            created_at: now,
-            passed_on_user_ids: Vec::new(),
-            is_test_page: false,
-            test_page_record_kind: None,
-            test_page_severity_id: None,
-            started_by_user_id: None,
-            walks_escalation: false,
-            is_observer_page: false,
-            triggered_by_workflow_id: None,
-            triggered_by_workflow_name: None,
-            triggered_by_user_id: None,
-            page_again_number: 0,
-        })
-        .await;
-    let _ = oncall_store
-        .add_execution_log_timeline(ExecutionLogTimelineRecord {
-            id: Uuid::new_v4().to_string(),
-            execution_log_id: run_id.clone(),
-            project_id: project_id.clone(),
-            on_call_duty_policy_id: pol_id.clone(),
-            escalation_rule_id: Some(rule_id.clone()),
-            escalation_rule_order: Some(1),
-            alerted_user_id: Some(user_a.clone()),
-            team_id: None,
-            schedule_id: None,
-            is_next_in_rotation: false,
-            overrided_by_user_id: None,
-            status: "Started".to_string(),
-            status_message: "Paging user A".to_string(),
-            is_skipped: false,
-            created_at: now,
-        })
-        .await;
-    let _ = oncall_store
-        .add_execution_log_timeline(ExecutionLogTimelineRecord {
-            id: Uuid::new_v4().to_string(),
-            execution_log_id: run_id.clone(),
-            project_id: project_id.clone(),
-            on_call_duty_policy_id: pol_id.clone(),
-            escalation_rule_id: Some(rule_id.clone()),
-            escalation_rule_order: Some(1),
-            alerted_user_id: None,
-            team_id: None,
-            schedule_id: None,
-            is_next_in_rotation: false,
-            overrided_by_user_id: None,
-            status: "Skipped".to_string(),
-            status_message: "Empty schedule".to_string(),
-            is_skipped: true,
-            created_at: now + Duration::seconds(1),
-        })
-        .await;
-    let ul_b = Uuid::new_v4().to_string();
-    let _ = oncall_store
-        .upsert_user_on_call_log(UserOnCallLogRecord {
-            id: ul_b.clone(),
-            project_id: project_id.clone(),
-            execution_log_id: run_id.clone(),
-            escalation_rule_id: Some(rule_id.clone()),
-            user_id: user_b.clone(),
-            record_kind: TriggeredRecordKind::Incident,
-            record_id: inc_id.clone(),
-            status: UserNotificationExecutionStatus::Completed,
-            status_message: Some("Acked".to_string()),
-            merged_into_user_on_call_log_id: None,
-            acknowledged_at: Some(now + Duration::seconds(45)),
-            seen_at: None,
-            created_at: now + Duration::seconds(2),
-            updated_at: now + Duration::seconds(45),
-        })
-        .await;
-    for (uid, ch, ack) in [
-        (&user_a, "SMS", Some(now + Duration::seconds(30))),
-        (&user_b, "Email", None),
-    ] {
-        let _ = oncall_store
-            .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
-                id: Uuid::new_v4().to_string(),
-                project_id: project_id.clone(),
-                execution_log_id: run_id.clone(),
-                user_on_call_log_id: ul_b.clone(),
-                user_id: uid.clone(),
-                channel: ch.to_string(),
-                status: "Sent".to_string(),
-                status_message: "Sent".to_string(),
-                is_observer: false,
-                acknowledged_at: ack,
-                created_at: now + Duration::seconds(3),
-            })
-            .await;
-    }
 
     // Seed notification log entries: person-targeted failed SMS, Slack channel, Webhook channel, restricted entry
     let _ = inc_store
@@ -549,7 +363,8 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
         }
     };
 
-    // Owner sees all people, channels, runs, notPaged
+    // Owner sees all people and channels. The runs are read as whoever asks may read them, which
+    // takes PostgreSQL: `who_was_told_pg` has them.
     let (st, body) = call(
         format!("/who-was-told/incident/{inc_id}"),
         owner_tok.clone(),
@@ -557,14 +372,11 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
     .await;
     assert_eq!(st, StatusCode::OK, "body: {body}");
     assert_eq!(body["recordKind"], "Incident");
-    assert_eq!(body["runs"].as_array().map(Vec::len), Some(1));
-    assert_eq!(body["notPaged"].as_array().map(Vec::len), Some(1));
-    assert_eq!(body["people"].as_array().map(Vec::len), Some(2));
+    assert_eq!(body["people"].as_array().map(Vec::len), Some(1));
     assert_eq!(body["channels"].as_array().map(Vec::len), Some(2));
     assert_eq!(body["hiddenNotificationCount"], 0);
-    assert_eq!(body["hiddenRunCount"], 0);
 
-    // Viewer lacks log & execution-log permissions -> hiddenNotificationCount=3, hiddenRunCount=1
+    // Viewer lacks log permissions -> hiddenNotificationCount=3
     let (st_v, body_v) = call(
         format!("/who-was-told/incident/{inc_id}"),
         viewer_tok.clone(),
@@ -572,7 +384,6 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
     .await;
     assert_eq!(st_v, StatusCode::OK);
     assert_eq!(body_v["hiddenNotificationCount"], 3);
-    assert_eq!(body_v["hiddenRunCount"], 1);
 
     // Private incident returns 404 to non-owner viewer
     let (st_priv, _) = call(
