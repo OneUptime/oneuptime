@@ -85,4 +85,5 @@ reqwest.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
 url.workspace = true

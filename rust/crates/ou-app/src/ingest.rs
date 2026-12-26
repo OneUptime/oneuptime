@@ -1366,7 +1366,11 @@ pub fn secondary_router(context: &Context<'_>) -> Router {
     // A process that posts its own batches to the writers takes none.
     let forwards = TelemetryWriterSettings::from_env(context.env, &mut Vec::new()).is_some();
     state.shedding.set_writer_forwarding_enabled(forwards);
-    secondary::router(writer.hold(state))
+    let state = writer.hold(state);
+    match context.mqtt_broker {
+        Some(broker) => secondary::router_with_mqtt(state, Arc::clone(broker)),
+        None => secondary::router(state),
+    }
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and

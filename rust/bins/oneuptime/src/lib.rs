@@ -251,6 +251,7 @@ async fn build_stateless_docs_server(
         log_levels: &log_levels,
         migrations: None,
         incoming_request_stores: None,
+        mqtt_broker: None,
     });
     for missing in &mounts.not_mounted {
         if missing

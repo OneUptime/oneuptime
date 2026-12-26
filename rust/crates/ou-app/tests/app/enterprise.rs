@@ -323,6 +323,7 @@ impl Parts {
             log_levels: &self.log_levels,
             migrations: None,
             incoming_request_stores: None,
+            mqtt_broker: None,
         }
     }
 
