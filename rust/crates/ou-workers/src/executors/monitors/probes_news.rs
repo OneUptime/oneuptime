@@ -6,15 +6,19 @@
 //!
 //! `Probe:TellOwnersOfTheMonitorsItWasGiven`: the monitors that OneUptime gave to a probe.
 //!
-//! Where a probe itself connects or disconnects, `Probe:UpdateConnectionStatus` tells of all its
-//! monitors.
+//! Where a probe itself connects or disconnects, `Probe:TellOwnersItConnectedOrDisconnected`
+//! tells of all its monitors.
 
-use super::affected_monitors::{tell_owners_of_monitors, EVENT_PROBE_STATUS_OF_MONITORS_CHANGED};
+use super::affected_monitors::{
+    monitors_that_say_so, start_telling_owners_of_monitors, EVENT_PROBE_STATUS_OF_MONITORS_CHANGED,
+};
+use super::connection_news::{all_told, change_id_of};
 use super::owner_notices::{probes_status_email, requests, send, Notice, ToldMonitor};
 use super::probe_status::ProbeFlipCandidate;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::build_whatsapp_payload;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::user_notifications::UserNotificationService;
 use ou_model_hooks::probe_flags::{ProbesNews, TELL_OWNERS_OF_PROBES_JOB};
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::Value;
@@ -59,24 +63,18 @@ pub(super) async fn tell_owners_of_given_monitors(
         .flatten()
         .filter_map(|id| Uuid::parse_str(id.as_str()?).ok())
         .collect();
-    let Some(probe) = read_probe(deps, probe_id).await.map_err(failed)? else {
+    let probe = ProbeFlipCandidate::read(&deps.pool, probe_id).await;
+    let Some(probe) = probe.map_err(failed)? else {
         return Ok(0);
     };
-    // Only what is so by now: a monitor may have been changed since it was given to the probe.
-    let affected: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "Monitor"
-           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
-             AND NOT COALESCE("isNoProbeEnabledOnThisMonitor", false)
-             AND COALESCE("isAllProbesDisconnectedFromThisMonitor", false) = $2"#,
-    )
-    .bind(&given)
-    .bind(probe.is_disconnected())
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    tell_owners_of_monitors(deps, &probe, &affected)
+    let affected = monitors_that_say_so(&deps.pool, &probe, &given)
         .await
         .map_err(failed)?;
+    let service = UserNotificationService::from_executor_deps(deps);
+    let change = change_id_of(data);
+    let being_told =
+        start_telling_owners_of_monitors(deps, &service, &probe, change, &affected).await;
+    all_told(&probe, being_told).await?;
     Ok(u64::try_from(affected.len()).unwrap_or(u64::MAX))
 }
 
@@ -85,38 +83,6 @@ fn id_in(data: &Value, key: &str) -> Result<Uuid, HandlerError> {
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
         .ok_or_else(|| HandlerError::Failed(format!("The job has no {key}.")))
-}
-
-/// The probe as it is now; none when it was deleted, or was never heard from.
-async fn read_probe(
-    deps: &ExecutorDeps,
-    probe_id: Uuid,
-) -> Result<Option<ProbeFlipCandidate>, sqlx::Error> {
-    let probe: Option<(Option<Uuid>, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "projectId", "name", "connectionStatus" FROM "Probe"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(probe_id)
-    .fetch_optional(&deps.pool)
-    .await?;
-    let Some((project_id, name, status)) = probe else {
-        return Ok(None);
-    };
-    let new_status = match status.as_deref() {
-        Some("connected") => "connected",
-        Some("disconnected") => "disconnected",
-        _ => return Ok(None),
-    };
-    Ok(Some(ProbeFlipCandidate {
-        id: probe_id,
-        project_id,
-        name: name.unwrap_or_default(),
-        description: String::new(),
-        previous_status: None,
-        last_alive: None,
-        is_global_probe: true,
-        new_status,
-    }))
 }
 
 fn notice(monitor: &ToldMonitor, news: ProbesNews) -> Notice {

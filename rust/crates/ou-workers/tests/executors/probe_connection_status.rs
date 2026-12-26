@@ -1,27 +1,36 @@
 //! `Probe:UpdateConnectionStatus` run as the worker runs it on a database with the schema a new
 //! installation has: when a probe stops answering, and when it answers again, each of its
-//! monitors says whether anything checks it still, and the people it belongs to are told.
+//! monitors says whether anything checks it still, and the people it belongs to are told, each of
+//! them once, also when something fails on the way (#17768).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::global_probes_behind::{DevicePollCapacity, DevicePollCapacitySource};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_jobs::PgJobQueue;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::email::EmailMessage;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::monitors::{tell_owners_of_waiting_devices, DevicePollsBehind};
 use ou_workers::node_dates::dates_in_timezones;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
+use serde_json::Value;
 use sqlx::PgPool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, has_been_up, mail_to, run_job, server_email, Mailbox, TestResult};
+use super::fixtures::{
+    deps, has_been_up, mail_to, run_job, run_job_failing, run_waiting_jobs, server_email, Mailbox,
+    TestResult,
+};
+use super::no_probe_can_check;
 use super::probe_major_release::{owned_by, person, probe, team};
 
 const JOB: &str = "Probe:UpdateConnectionStatus";
+/// The job that tells people what [`JOB`] found.
+const NOTICE: &str = "Probe:TellOwnersItConnectedOrDisconnected";
 const MONITORS_OF_A_PROBE: &str = "Send monitor notification when probe status changes";
 const PROBE_STATUS: &str =
     "Send probe status changed notification when I am the owner of the probe";
@@ -167,6 +176,34 @@ impl Lab {
             .into_iter()
             .map(|message| (message.subject, message.html))
             .collect()
+    }
+
+    /// The subjects of [`Self::emails_to`].
+    fn subjects_to(&self, email: &str) -> Vec<String> {
+        let emails = self.emails_to(email).into_iter();
+        emails.map(|(subject, _)| subject).collect()
+    }
+
+    /// Ada owns the probe `alpha`, and Ben the monitor that it alone checks: the probe.
+    async fn alpha_of_ada_and_ben(&self) -> Result<Uuid, sqlx::Error> {
+        let (pool, project) = (&self.pool, self.project);
+        let ada = person(pool, project, self.members, "ada@example.com").await?;
+        let ben = person(pool, project, self.members, "ben@example.com").await?;
+        self.is_told_of(ada, PROBE_STATUS).await?;
+        self.is_told_of(ben, MONITORS_OF_A_PROBE).await?;
+        let alpha = probe(pool, project, "alpha", None).await?;
+        owned_by(pool, project, alpha, ada).await?;
+        let shop = self.monitor("shop", &[(alpha, true)]).await?;
+        self.is_owned_by(shop, ben).await?;
+        Ok(alpha)
+    }
+
+    /// The job looks at the probes, and tells people of those it finds changed.
+    async fn looks_and_tells(&self) -> TestResult {
+        run_job(&self.deps, JOB, JobDeadline::none()).await?;
+        let (_, failed) = run_waiting_jobs(&self.deps, NOTICE).await?;
+        assert!(failed.is_empty(), "{failed:?}");
+        Ok(())
     }
 }
 
@@ -335,7 +372,7 @@ async fn people_get_one_message_about_all_their_monitors_of_a_probe() -> TestRes
     }
 
     lab.goes_silent(alpha).await?;
-    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    lab.looks_and_tells().await?;
     let to_ada = lab.emails_to("ada@example.com");
     assert_eq!(to_ada.len(), 1, "{to_ada:?}");
     let (subject, text) = &to_ada[0];
@@ -370,23 +407,17 @@ async fn people_get_one_message_about_all_their_monitors_of_a_probe() -> TestRes
     );
 
     // Nothing changed since: nobody is told again.
-    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    lab.looks_and_tells().await?;
     assert!(lab.mailbox.sent.lock().is_empty());
 
     lab.answers(alpha).await?;
-    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
-    let subjects = |email: &str| -> Vec<String> {
-        lab.emails_to(email)
-            .into_iter()
-            .map(|(subject, _)| subject)
-            .collect()
-    };
+    lab.looks_and_tells().await?;
     assert_eq!(
-        subjects("ada@example.com"),
+        lab.subjects_to("ada@example.com"),
         ["[Probe Connected] alpha: 2 monitors being monitored again"]
     );
     assert_eq!(
-        subjects("ben@example.com"),
+        lab.subjects_to("ben@example.com"),
         ["[Probe Connected] alpha: 1 monitor being monitored again"]
     );
     Ok(())
@@ -418,7 +449,7 @@ async fn a_probes_owners_are_led_to_its_page_and_read_since_when() -> TestResult
             .bind(alpha)
             .fetch_one(&lab.pool)
             .await?;
-    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    lab.looks_and_tells().await?;
 
     let page = format!(
         "https://app.example.com/dashboard/{}/monitors/settings/probes/{alpha}",
@@ -440,6 +471,167 @@ async fn a_probes_owners_are_led_to_its_page_and_read_since_when() -> TestResult
             assert!(text.contains(date), "{date} is not in {text}");
         }
     }
+    Ok(())
+}
+
+/// The owners of the probe cannot be read, and later the mail server is away: whoever could not
+/// be told is told by the next try, and nobody twice.
+#[tokio::test]
+async fn whoever_could_not_be_told_is_told_by_the_next_try() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let alpha = lab.alpha_of_ada_and_ben().await?;
+    let tries = || run_waiting_jobs(&lab.deps, NOTICE);
+    let rename = |from: &str, to: &str| {
+        sqlx::AssertSqlSafe(format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#))
+    };
+
+    lab.goes_silent(alpha).await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    sqlx::query(rename("ProbeOwnerUser", "NotReadable"))
+        .execute(&lab.pool)
+        .await?;
+    let (told, failed) = tries().await?;
+    assert_eq!((told, failed.len()), (0, 1), "{failed:?}");
+    assert_eq!(
+        lab.subjects_to("ben@example.com"),
+        ["[Probe Disconnected] alpha: 1 monitor not being monitored"]
+    );
+    sqlx::query(rename("NotReadable", "ProbeOwnerUser"))
+        .execute(&lab.pool)
+        .await?;
+    assert_eq!(tries().await?, (1, Vec::new()));
+    assert_eq!(
+        lab.subjects_to("ada@example.com"),
+        ["[Probe Disconnected] alpha"]
+    );
+    assert!(lab.mailbox.sent.lock().is_empty(), "Ben was told already");
+
+    lab.answers(alpha).await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    lab.mailbox.is_away.store(true, Ordering::Relaxed);
+    let (told, failed) = tries().await?;
+    assert_eq!((told, failed.len()), (0, 1), "{failed:?}");
+    lab.mailbox.is_away.store(false, Ordering::Relaxed);
+    assert_eq!(tries().await?, (1, Vec::new()));
+    assert_eq!(
+        lab.subjects_to("ada@example.com"),
+        ["[Probe Connected] alpha"]
+    );
+    assert_eq!(
+        lab.subjects_to("ben@example.com"),
+        ["[Probe Connected] alpha: 1 monitor being monitored again"]
+    );
+    assert_eq!(tries().await?, (0, Vec::new()));
+    Ok(())
+}
+
+/// The probe answers again before anybody heard that it did not: nobody is told any more that it
+/// is disconnected.
+#[tokio::test]
+async fn a_probe_that_is_back_before_anybody_heard_is_not_called_disconnected() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let alpha = lab.alpha_of_ada_and_ben().await?;
+
+    lab.goes_silent(alpha).await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    let gone: Value =
+        sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1"#)
+            .bind(NOTICE)
+            .fetch_one(&lab.pool)
+            .await?;
+    assert_eq!(
+        gone["backoffDelayInMs"], 60_000,
+        "tried again a minute later"
+    );
+
+    lab.answers(alpha).await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    assert_eq!(
+        run_waiting_jobs(&lab.deps, NOTICE).await?,
+        (1, Vec::new()),
+        "the older notice waits no more"
+    );
+    assert_eq!(
+        lab.subjects_to("ada@example.com"),
+        ["[Probe Connected] alpha"]
+    );
+    assert_eq!(
+        lab.subjects_to("ben@example.com"),
+        ["[Probe Connected] alpha: 1 monitor being monitored again"]
+    );
+
+    // A worker that had begun with it finds that it is not so any more.
+    let begun = EnqueueJob::new("Worker", gone);
+    assert_eq!(no_probe_can_check::run(&lab.deps, begun).await?, 0);
+    assert!(lab.mailbox.sent.lock().is_empty());
+    Ok(())
+}
+
+/// What the database does not take of one probe is left for the next run, all of it: the probe's
+/// status, its monitors' marks and the notice. The other probe's is written and told.
+#[tokio::test]
+async fn a_probe_that_cannot_be_written_holds_up_no_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let alpha = lab.alpha_of_ada_and_ben().await?;
+    let cem = person(&lab.pool, lab.project, lab.members, "cem@example.com").await?;
+    lab.is_told_of(cem, PROBE_STATUS).await?;
+    let beta = probe(&lab.pool, lab.project, "beta", None).await?;
+    owned_by(&lab.pool, lab.project, beta, cem).await?;
+    lab.monitor("blog", &[(beta, true)]).await?;
+    for statement in [
+        format!(
+            r#"CREATE FUNCTION fail_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                   IF NEW."payload" -> 'data' ->> 'probeId' = '{alpha}' THEN
+                       RAISE EXCEPTION 'the test fails this notice';
+                   END IF;
+                   RETURN NEW;
+               END $$"#
+        ),
+        r#"CREATE TRIGGER fail_notice BEFORE INSERT ON "ou_jobs"
+           FOR EACH ROW EXECUTE FUNCTION fail_notice()"#
+            .to_string(),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&lab.pool)
+            .await?;
+    }
+
+    lab.goes_silent(alpha).await?;
+    lab.goes_silent(beta).await?;
+    let failure = run_job_failing(&lab.deps, JOB).await?.to_string();
+    assert!(failure.contains(&alpha.to_string()), "{failure}");
+    assert_eq!(lab.not_monitored().await?, ["blog"]);
+    let status: String =
+        sqlx::query_scalar(r#"SELECT "connectionStatus" FROM "Probe" WHERE _id = $1"#)
+            .bind(alpha)
+            .fetch_one(&lab.pool)
+            .await?;
+    assert_eq!(status, "connected");
+    assert_eq!(run_waiting_jobs(&lab.deps, NOTICE).await?, (1, Vec::new()));
+    assert_eq!(
+        lab.subjects_to("cem@example.com"),
+        ["[Probe Disconnected] beta"]
+    );
+    assert!(lab.mailbox.sent.lock().is_empty());
+
+    sqlx::query(r#"DROP TRIGGER fail_notice ON "ou_jobs""#)
+        .execute(&lab.pool)
+        .await?;
+    lab.looks_and_tells().await?;
+    assert_eq!(lab.not_monitored().await?, ["blog", "shop"]);
+    assert_eq!(
+        lab.subjects_to("ada@example.com"),
+        ["[Probe Disconnected] alpha"]
+    );
+    assert_eq!(
+        lab.subjects_to("ben@example.com"),
+        ["[Probe Disconnected] alpha: 1 monitor not being monitored"]
+    );
+    assert!(lab.mailbox.sent.lock().is_empty());
     Ok(())
 }
 

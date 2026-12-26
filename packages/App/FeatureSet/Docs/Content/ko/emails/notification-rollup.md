@@ -83,6 +83,8 @@ flowchart TB
 
 시간당 상한은 타이머가 아니라 데이터베이스가 보장하므로, 몇 시간씩 이어지는 폭주에서도 지켜집니다.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## 나만 요약 끄기
 
 묶어서 받기를 원하는 사람도 있지만, 도착하는 알림을 하나씩 정리하거나 받은편지함을 그런 처리를 하는 도구에 넘기는 사람도 있으며, 요약 이메일은 그런 흐름을 깨뜨립니다. 그래서 요약은 사람별, 프로젝트별로 끌 수 있습니다.

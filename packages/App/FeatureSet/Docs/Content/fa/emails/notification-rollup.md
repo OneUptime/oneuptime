@@ -83,6 +83,8 @@ flowchart TB
 
 سقف ساعتی را پایگاه داده اعمال می‌کند، نه یک زمان‌سنج، پس حتی در طوفانی که ساعت‌ها طول بکشد هم پابرجا می‌ماند.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## خاموش کردن تجمیع برای خودتان
 
 برخی دسته‌بندی را می‌خواهند. برخی دیگر هر اعلان را همان لحظهٔ رسیدن بایگانی می‌کنند، یا صندوق را به ابزاری می‌سپارند که این کار را می‌کند، و ایمیل تجمیعی این روند را به هم می‌زند. برای همین تجمیع را می‌توان برای هر نفر و در هر پروژه خاموش کرد.

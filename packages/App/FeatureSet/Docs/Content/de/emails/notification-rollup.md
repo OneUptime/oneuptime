@@ -83,6 +83,8 @@ Betroffen sind nur E-Mails. SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Tele
 
 Die stündliche Obergrenze setzt die Datenbank durch, nicht ein Timer, daher hält sie auch bei einem Sturm, der stundenlang dauert.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Die Zusammenfassung für sich selbst ausschalten
 
 Manche möchten die Bündelung. Andere legen jede Benachrichtigung ab, sobald sie eintrifft, oder lassen das Postfach von etwas verarbeiten, das genau das tut — und dafür ist eine Zusammenfassungs-E-Mail hinderlich. Deshalb lässt sich die Zusammenfassung ausschalten, pro Person und pro Projekt.

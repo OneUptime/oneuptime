@@ -83,6 +83,8 @@ flowchart TB
 
 每小時上限由資料庫而非計時器保證，因此即使通知風暴持續數小時也依然有效。
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## 為自己關閉彙總
 
 有些人喜歡合併寄送，也有人習慣在每則通知送達時立即歸檔，或把信箱交給會這樣處理的工具，而彙總郵件會打亂這種做法。因此彙總可以依人、依專案關閉。
