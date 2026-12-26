@@ -20,7 +20,8 @@ use ou_db_pg::metadata::{
     is_replaced_on_create, is_server_owned_on_create, SYSTEM_SERVER_OWNED_COLUMNS,
 };
 use ou_db_pg::rbac::{
-    answer_of_create, effective_column_permissions, effective_relation_permissions,
+    answer_of_create, answer_of_create_to_administrator, effective_column_permissions,
+    effective_relation_permissions,
 };
 use ou_db_pg::{
     DatabaseRequestType, InMemoryPgExecutor, PgRow, PgServiceConfig, PlanType,
@@ -469,6 +470,51 @@ fn the_answer_of_a_create_holds_no_column_nobody_may_read() {
         ("CodeRepository", "secretToken"),
     ] {
         assert!(taken_out.contains(&secret), "{secret:?} is answered");
+    }
+}
+
+/// An administrator of the installation is also answered every switch, and what a record holds
+/// that only administrators create (#20030), but no secret and no code or salt OneUptime made.
+#[test]
+fn an_administrator_is_answered_what_only_they_may_read_but_no_secret() {
+    let mut besides = BTreeSet::new();
+    for table in pg_tables() {
+        let columns = table.columns().iter().map(|column| column.name);
+        let record: Map<String, Value> = columns
+            .map(|name| (name.to_string(), json!(KEPT)))
+            .collect();
+        let to_others = answer_of_create(table, record.clone());
+        let answer = answer_of_create_to_administrator(table, record);
+        for column in table.columns() {
+            let is_answered = answer.contains_key(column.name);
+            if to_others.contains_key(column.name) {
+                assert!(is_answered, "{}.{}", table.table_name, column.name);
+            } else if is_answered {
+                let is_secret = column.is_kept_secret();
+                assert!(!is_secret, "{}.{}", table.table_name, column.name);
+                besides.insert((table.table_name, column.name));
+            }
+        }
+    }
+    for theirs in [
+        ("AIAgent", "isGlobalAIAgent"),
+        ("GlobalOIDC", "clientId"),
+        ("GlobalSSO", "createdAt"),
+        ("GlobalSSO", "name"),
+        ("LlmProvider", "isGlobalLlm"),
+        ("Probe", "isGlobalProbe"),
+        ("ResellerPlan", "name"),
+    ] {
+        assert!(besides.contains(&theirs), "{theirs:?} is left out");
+    }
+    for nobodys in [
+        ("GlobalOIDC", "clientSecret"),
+        ("StatusPageDomain", "cnameVerificationToken"),
+        ("User", "passwordSalt"),
+        ("UserSMS", "verificationCode"),
+        ("WorkflowVariable", "content"),
+    ] {
+        assert!(!besides.contains(&nobodys), "{nobodys:?} is answered");
     }
 }
 

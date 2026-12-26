@@ -107,10 +107,15 @@ async fn a_record_of_every_kind_is_answered_as_it_is_read_a_moment_later() -> Te
             continue;
         }
         let read = DatabaseRequestType::Read;
+        // The master key reads, and is answered, also what no permission lets anybody read, but
+        // for secrets.
         let select: Map<String, Value> = table
             .columns()
             .iter()
-            .filter(|column| !effective_column_permissions(table, column, read).is_empty())
+            .filter(|column| {
+                !effective_column_permissions(table, column, read).is_empty()
+                    || (answer.get(column.name).is_some() && !column.is_kept_secret())
+            })
             .map(|column| (column.name.to_string(), json!(true)))
             .collect();
         let uri = format!("{path}/{}/get-item", answer["_id"].as_str().ok_or("no id")?);
@@ -133,7 +138,7 @@ async fn a_record_of_every_kind_is_answered_as_it_is_read_a_moment_later() -> Te
             .collect();
         assert!(
             told.is_empty(),
-            "{name} answers {told:?}, which nobody reads"
+            "{name} answers {told:?}, which are secrets"
         );
         answered += 1;
     }
