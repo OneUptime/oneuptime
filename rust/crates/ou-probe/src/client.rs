@@ -6,6 +6,7 @@
 //!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
 
 use crate::config::ProbeConfig;
+use crate::openstack::types::OpenStackCollectionReport;
 use crate::outbound_proxy::ProbeProxy;
 use crate::recent_problems::{
     run_connectivity_self_test, what_it_means, ProbeRecentLogLevel, ProbeRecentProblemsTracker,
@@ -713,16 +714,17 @@ impl ProbeApiClient {
     pub async fn post_authenticated_json_with_options(
         &self,
         route: &str,
-        extra: Value,
+        extra: impl Serialize,
         allow_gzip: bool,
         always_gzip: bool,
         timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
-        let payload = AuthenticatedPayload {
+        // A large report is not held as well while it is sent.
+        let json_bytes = serde_json::to_vec(&AuthenticatedPayload {
             auth: self.auth_body()?,
             payload: extra,
-        };
-        let json_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
+        })
+        .map_err(json_error)?;
         self.post_json_with_options(route, json_bytes, allow_gzip, always_gzip, timeout)
             .await
     }
@@ -1112,7 +1114,7 @@ impl ProbeApiClient {
     /// gzip-compressed with at least a 5-minute upload timeout (`REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_openstack_collection(
         &self,
-        report: Value,
+        report: OpenStackCollectionReport,
     ) -> Result<Value, ProbeClientError> {
         let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
