@@ -1,7 +1,11 @@
-//! The matcher's joins (Node's `ThreatIntelIndicatorService.findIndicatorMatchesAcrossFeed`,
-//! `findOwnValueMatches`, `findRangeMatches`): the security events of a window whose observables
-//! carry one of a feed's active indicators, a group per indicator.
+//! The matcher's reads (Node's `ThreatIntelIndicatorService.findIndicatorMatches`,
+//! `findWindowObservables`, `findOwnValueMatches`, `findRangeMatches`): the security events of a
+//! window whose observables carry one of a feed's active indicators, a group per indicator.
 //!
+//! - What the window's events name is read first (#12239). They name nothing: nothing of the feed
+//!   is read. Otherwise those values, and the ranges their addresses are in, are looked up among
+//!   the feed's indicators, and the window is joined against the ones found alone. A window that
+//!   names more than a check looks up is joined against the whole feed: the same matches.
 //! - The exact join pairs each observable, written as indicators are kept (an address the one
 //!   way, anything else in lower case), with the feed's active values.
 //! - The range join pairs each of an event's addresses with the lengths the feed's ranges have,
@@ -17,6 +21,7 @@
 
 use super::indicator_rows::INDICATOR_TABLE;
 use super::indicator_types::{IPV4_ADDRESS, IPV6_ADDRESS};
+use super::range_lengths::{self, RangePrefixLengths};
 use super::range_sql::{
     address_family_sql, canonical_observable_sql, range_network_sql, stored_range_address_sql,
     stored_range_family_sql, stored_range_length_sql, RANGE_OBSERVABLE_PARAMETER,
@@ -24,14 +29,15 @@ use super::range_sql::{
 };
 use crate::security_data_hooks::network_address_block::canonical_address;
 use crate::security_threat_intel_lookup::{
-    IPV4_RANGE_MIN_PREFIX_LENGTH, IPV6_RANGE_MIN_PREFIX_LENGTH,
+    active_by_own_values, chunk_lookup_values, IPV4_RANGE_MIN_PREFIX_LENGTH,
+    IPV6_RANGE_MIN_PREFIX_LENGTH, LOOKUP_VALUES_MAX_BYTES,
 };
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The events table.
@@ -40,10 +46,15 @@ const EVENT_TABLE: &str = "SecurityEventItemV1";
 pub const DETECTION_FINDING_CLASS_UID: i64 = 2004;
 /// The addresses a range's match keeps of those its events named (`RANGE_ADDRESSES_PER_MATCH`).
 pub const RANGE_ADDRESSES_PER_MATCH: usize = 20;
-/// How long a join may run (`maxExecutionTimeInSeconds: 60`).
+/// How long a join, or the read of a window, may run (`maxExecutionTimeInSeconds: 60`).
 const JOIN_SECONDS: u32 = 60;
-/// The range lengths read of a feed, at most.
-const RANGE_LENGTHS_LIMIT: u32 = 300;
+/// The most values that a check looks up among its feed's indicators
+/// (`MATCH_WINDOW_MAX_LOOKUP_VALUES`): what its window's events name, and the ranges that their
+/// addresses are in. One that names more - a catch-up after a time away, a flood - is joined
+/// against the whole feed.
+pub const WINDOW_LOOKUP_VALUES: usize = 50_000;
+/// The most bytes of them (`MATCH_WINDOW_MAX_LOOKUP_BYTES`): as many as sixteen lookups take.
+const WINDOW_LOOKUP_BYTES: usize = 16 * LOOKUP_VALUES_MAX_BYTES;
 
 /// One indicator the events of a window matched (`IndicatorMatchGroup`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,21 +79,15 @@ pub struct IndicatorMatchGroup {
     pub range_addresses: Option<Vec<String>>,
 }
 
-/// The range lengths a feed's ranges have, by family, the longest first
-/// (`IndicatorRangePrefixLengths`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FeedRangeLengths {
-    /// IPv4's.
-    pub v4: Vec<u32>,
-    /// IPv6's.
-    pub v6: Vec<u32>,
-}
-
-impl FeedRangeLengths {
-    /// Whether the feed holds a range at all.
-    pub fn is_empty(&self) -> bool {
-        self.v4.is_empty() && self.v6.is_empty()
-    }
+/// What the events of a window name (`WindowObservables`).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WindowObservables {
+    /// Each value once, written as indicators are kept.
+    values: BTreeSet<String>,
+    /// Those the range join reads as an address.
+    addresses: BTreeSet<String>,
+    /// Whether there are more than a check looks up: these are not all.
+    are_too_many: bool,
 }
 
 fn settings(seconds: u32) -> QuerySettings {
@@ -150,13 +155,14 @@ fn match_group_of(row: &Value) -> IndicatorMatchGroup {
     }
 }
 
-/// `appendPerIdentityActiveSubquery`: each identity of the feed's rows that `where_sql` keeps,
-/// resolved to its latest version, active at `now`.
+/// `appendPerIdentityActiveSubquery`: each identity of the feed's rows that `extra_where` keeps,
+/// and of `values` alone where they are given, resolved to its latest version, active at `now`.
 fn push_active_identities(
     statement: &mut Statement,
     ch: &ClickHouseClient,
     (project_id, feed_id): (Uuid, Uuid),
     extra_where: &str,
+    values: Option<&[String]>,
     now: DateTime<Utc>,
 ) {
     statement.push_sql(
@@ -175,6 +181,11 @@ fn push_active_identities(
     statement.push_sql(" AND feedId = ");
     statement.push_param(ChParamType::String, feed_id.to_string());
     statement.push_sql(extra_where);
+    if let Some(values) = values {
+        // Kept out of ClickHouse's records, as whatever an event names is (#11623).
+        statement.push_sql(" AND indicatorValue IN ");
+        statement.push_text_in_list(values, true);
+    }
     statement.push_sql(
         " GROUP BY indicatorValue, stixId HAVING revokedLatest = false AND validFromLatest <= ",
     );
@@ -198,11 +209,61 @@ fn push_window(
     statement.push_sql(&format!(" AND e.classUid != {DETECTION_FINDING_CLASS_UID}"));
 }
 
-/// `findOwnValueMatches`: events whose observables are one of the feed's active values.
+/// `findWindowObservables`: what the events of the window name, as the joins read it - findings
+/// left out, each value written as indicators are kept, and an address where the range join
+/// reads one. No more than tell that a check does not look them all up.
+async fn window_observables(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> Result<WindowObservables, String> {
+    // One more than asked for tells a window that names more, and the count of all that were
+    // there before the bytes were cut tells one that was.
+    let mut statement = Statement::from_sql(format!(
+        "SELECT windowObservable, windowIsAddress, windowCount FROM (SELECT windowObservable, windowIsAddress, \
+         sum(length(windowObservable)) OVER (ORDER BY windowObservable ASC, windowIsAddress ASC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS windowBytesBefore, \
+         count() OVER () AS windowCount FROM (SELECT DISTINCT {} AS windowObservable, {} != 0 AS windowIsAddress FROM ",
+        canonical_observable_sql("observableInWindow"),
+        address_family_sql("observableInWindow"),
+    ));
+    statement.push_identifier(ch.database());
+    statement.push_sql(&format!(
+        ".{EVENT_TABLE} AS e ARRAY JOIN e.observables AS observableInWindow"
+    ));
+    push_window(&mut statement, project_id, window);
+    statement.push_sql(&format!(
+        " LIMIT {})) WHERE windowBytesBefore <= {WINDOW_LOOKUP_BYTES}",
+        WINDOW_LOOKUP_VALUES + 1
+    ));
+    let rows = ch
+        .query_statement_json_values(&statement, &settings(JOIN_SECONDS))
+        .await
+        .map_err(|error| format!("What the events name could not be read: {error}"))?;
+    let mut named = WindowObservables::default();
+    let mut there_are: usize = 0;
+    for row in &rows {
+        there_are = there_are.max(number_of(row, "windowCount") as usize);
+        let value = text_of(row, "windowObservable");
+        // An empty observable is never an indicator.
+        if value.is_empty() {
+            continue;
+        }
+        if number_of(row, "windowIsAddress") == 1.0 {
+            named.addresses.insert(value.clone());
+        }
+        named.values.insert(value);
+    }
+    named.are_too_many = there_are > WINDOW_LOOKUP_VALUES || rows.len() < there_are;
+    Ok(named)
+}
+
+/// `findOwnValueMatches`: events whose observables are one of the feed's active values, of
+/// `values` alone where they are given.
 async fn own_value_matches(
     ch: &ClickHouseClient,
     ids: (Uuid, Uuid),
     window: (DateTime<Utc>, DateTime<Utc>),
+    values: Option<&[String]>,
     max_groups: usize,
 ) -> Result<Vec<IndicatorMatchGroup>, String> {
     let mut statement = Statement::from_sql(
@@ -220,7 +281,7 @@ async fn own_value_matches(
          argMax(indicatorNameLatest, confidenceLatest) AS indicatorName, \
          max(confidenceLatest) AS confidence FROM ("
     ));
-    push_active_identities(&mut statement, ch, ids, "", window.1);
+    push_active_identities(&mut statement, ch, ids, "", values, window.1);
     statement.push_sql(&format!(
         ") GROUP BY indicatorValue) AS i ON {} = i.indicatorValue",
         canonical_observable_sql("matchedObservable")
@@ -236,61 +297,14 @@ async fn own_value_matches(
     Ok(rows.iter().map(match_group_of).collect())
 }
 
-/// `getFeedRangePrefixLengths` (`findRangePrefixLengths` of one feed): the lengths the feed's
-/// ranges have, the widest a feed may name and narrower, read over every stored row.
-///
-/// # Errors
-///
-/// When ClickHouse cannot be read.
-pub async fn feed_range_lengths(
-    ch: &ClickHouseClient,
-    (project_id, feed_id): (Uuid, Uuid),
-) -> Result<FeedRangeLengths, String> {
-    let mut statement = Statement::from_sql(format!(
-        "SELECT DISTINCT indicatorType AS rangeType, {} AS rangeLength FROM ",
-        stored_range_length_sql("indicatorValue")
-    ));
-    statement.push_identifier(ch.database());
-    statement.push_sql(&format!(".{INDICATOR_TABLE} WHERE projectId = "));
-    statement.push_param(ChParamType::String, project_id.to_string());
-    statement.push_sql(" AND feedId = ");
-    statement.push_param(ChParamType::String, feed_id.to_string());
-    statement.push_sql(&format!(
-        " AND indicatorType IN ('{IPV4_ADDRESS}', '{IPV6_ADDRESS}') AND position(indicatorValue, '/') > 0 LIMIT {RANGE_LENGTHS_LIMIT}"
-    ));
-    let rows = ch
-        .query_statement_json_values(&statement, &settings(30))
-        .await
-        .map_err(|error| format!("The feed's ranges could not be read: {error}"))?;
-    let mut lengths = FeedRangeLengths::default();
-    for row in &rows {
-        let length = number_of(row, "rangeLength");
-        if length.fract() != 0.0 || length < 0.0 {
-            continue;
-        }
-        let length = length as u32;
-        let (list, min, max) = match text_of(row, "rangeType").as_str() {
-            IPV4_ADDRESS => (&mut lengths.v4, IPV4_RANGE_MIN_PREFIX_LENGTH, 32),
-            IPV6_ADDRESS => (&mut lengths.v6, IPV6_RANGE_MIN_PREFIX_LENGTH, 128),
-            _ => continue,
-        };
-        if length < min || length >= max || list.contains(&length) {
-            continue;
-        }
-        list.push(length);
-    }
-    lengths.v4.sort_unstable_by(|a, b| b.cmp(a));
-    lengths.v6.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(lengths)
-}
-
-/// `findRangeMatches`: the events with an address inside one of the feed's active ranges, a group
-/// per range.
+/// `findRangeMatches`: the events with an address inside one of the feed's active ranges, of
+/// `ranges` alone where they are given, a group per range.
 async fn range_matches(
     ch: &ClickHouseClient,
     ids: (Uuid, Uuid),
     window: (DateTime<Utc>, DateTime<Utc>),
-    lengths: &FeedRangeLengths,
+    lengths: &RangePrefixLengths,
+    ranges: Option<&[String]>,
     max_groups: usize,
 ) -> Result<Vec<IndicatorMatchGroup>, String> {
     // The code's own numbers, written into the text: (family, length) pairs.
@@ -335,6 +349,7 @@ async fn range_matches(
         &format!(
             " AND indicatorType IN ('{IPV4_ADDRESS}', '{IPV6_ADDRESS}') AND position(indicatorValue, '/') > 0"
         ),
+        ranges,
         window.1,
     );
     // Only ranges a feed may name: a stored one too broad to match never does.
@@ -403,8 +418,37 @@ pub fn merge_match_groups(
     groups
 }
 
-/// `findIndicatorMatchesAcrossFeed`: the window's events joined against every active indicator
-/// of the feed.
+/// The ranges of these lengths that the window's addresses are in, each once; no more than tell
+/// that a check does not look them all up (`getWindowRangeCandidates`).
+fn window_ranges(addresses: &BTreeSet<String>, lengths: &RangePrefixLengths) -> BTreeSet<String> {
+    let mut ranges = BTreeSet::new();
+    for address in addresses {
+        if ranges.len() > WINDOW_LOOKUP_VALUES {
+            break;
+        }
+        ranges.extend(lengths.candidates(address));
+    }
+    ranges
+}
+
+/// Whether a check looks these values up, or joins its window against the whole feed
+/// (`isWithinMatchLookupBounds`).
+fn are_looked_up(values: &[String]) -> bool {
+    values.len() <= WINDOW_LOOKUP_VALUES
+        && values.iter().map(String::len).sum::<usize>() <= WINDOW_LOOKUP_BYTES
+}
+
+/// What a join's side of the feed is narrowed to: the values found, or nothing where they take
+/// more than one lookup, each of which would be a join of the window of its own
+/// (`getJoinRestriction`).
+fn join_restriction(found: &[String]) -> Option<&[String]> {
+    let lookups = chunk_lookup_values(found, LOOKUP_VALUES_MAX_BYTES);
+    (lookups.len() <= 1).then_some(found)
+}
+
+/// `findIndicatorMatches`: what the window's events matched of the feed's active indicators, the
+/// most matched first. What the events name is looked up; a window that names more than a check
+/// looks up is joined against the whole feed ([`find_indicator_matches_across_feed`]).
 ///
 /// # Errors
 ///
@@ -415,11 +459,119 @@ pub async fn find_indicator_matches(
     window: (DateTime<Utc>, DateTime<Utc>),
     max_groups: usize,
 ) -> Result<Vec<IndicatorMatchGroup>, String> {
-    let exact = own_value_matches(ch, ids, window, max_groups).await?;
-    let lengths = feed_range_lengths(ch, ids).await?;
+    let (project_id, feed_id) = ids;
+    let named = window_observables(ch, project_id, window).await?;
+    if named.are_too_many {
+        return find_indicator_matches_across_feed(ch, ids, window, max_groups).await;
+    }
+    if named.values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let project = project_id.to_string();
+    let lengths = if named.addresses.is_empty() {
+        RangePrefixLengths::default()
+    } else {
+        range_lengths::installed()
+            .of(ch, &project, Some(feed_id))
+            .await?
+    };
+    let ranges = window_ranges(&named.addresses, &lengths);
+    // In their order, each once: a lookup reads its own stretch of the feed.
+    let asked: Vec<String> = named.values.union(&ranges).cloned().collect();
+    if !are_looked_up(&asked) {
+        return find_indicator_matches_across_feed(ch, ids, window, max_groups).await;
+    }
+    let found: HashSet<String> =
+        active_by_own_values(ch, &project, Some(feed_id), &asked, window.1)
+            .await?
+            .into_iter()
+            .map(|indicator| indicator.indicator_value)
+            .collect();
+    let of_the_feed = |named: BTreeSet<String>| -> Vec<String> {
+        named
+            .into_iter()
+            .filter(|value| found.contains(value))
+            .collect()
+    };
+    let (values, ranges) = (of_the_feed(named.values), of_the_feed(ranges));
+    let exact = if values.is_empty() {
+        Vec::new()
+    } else {
+        own_value_matches(ch, ids, window, join_restriction(&values), max_groups).await?
+    };
+    let in_ranges = if ranges.is_empty() {
+        Vec::new()
+    } else {
+        let ranges = join_restriction(&ranges);
+        range_matches(ch, ids, window, &lengths, ranges, max_groups).await?
+    };
+    Ok(merge_match_groups(exact, in_ranges, max_groups))
+}
+
+/// `findIndicatorMatchesAcrossFeed`: the window's events joined against every active indicator
+/// of the feed.
+///
+/// # Errors
+///
+/// When ClickHouse cannot be read.
+pub async fn find_indicator_matches_across_feed(
+    ch: &ClickHouseClient,
+    ids: (Uuid, Uuid),
+    window: (DateTime<Utc>, DateTime<Utc>),
+    max_groups: usize,
+) -> Result<Vec<IndicatorMatchGroup>, String> {
+    let exact = own_value_matches(ch, ids, window, None, max_groups).await?;
+    let lengths = range_lengths::installed()
+        .of(ch, &ids.0.to_string(), Some(ids.1))
+        .await?;
     if lengths.is_empty() {
         return Ok(exact);
     }
-    let ranges = range_matches(ch, ids, window, &lengths, max_groups).await?;
+    let ranges = range_matches(ch, ids, window, &lengths, None, max_groups).await?;
     Ok(merge_match_groups(exact, ranges, max_groups))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_looks_up_the_ranges_its_windows_addresses_are_in() {
+        let addresses: BTreeSet<String> = ["198.51.100.7", "198.51.100.9", "2001:db8::7"]
+            .map(str::to_string)
+            .into();
+        let lengths = RangePrefixLengths {
+            v4: vec![28, 24],
+            v6: vec![32],
+        };
+        let ranges: Vec<String> = window_ranges(&addresses, &lengths).into_iter().collect();
+        assert_eq!(
+            ranges,
+            ["198.51.100.0/24", "198.51.100.0/28", "2001:db8::/32"]
+        );
+        assert!(window_ranges(&addresses, &RangePrefixLengths::default()).is_empty());
+
+        // Of a window with more of them, no more than tell that they are not looked up.
+        let lengths = RangePrefixLengths {
+            v4: (8..32).collect(),
+            v6: Vec::new(),
+        };
+        let addresses: BTreeSet<String> = (0..10_000_u32)
+            .map(|n| format!("198.{}.{}.0", 16 + n / 256, n % 256))
+            .collect();
+        let ranges = window_ranges(&addresses, &lengths);
+        assert!((WINDOW_LOOKUP_VALUES + 1..WINDOW_LOOKUP_VALUES + 50).contains(&ranges.len()));
+    }
+
+    #[test]
+    fn a_check_looks_up_so_many_values_and_so_many_bytes_of_them() {
+        let values = |count: usize, length: usize| vec!["a".repeat(length); count];
+        assert!(are_looked_up(&values(WINDOW_LOOKUP_VALUES, 10)));
+        assert!(!are_looked_up(&values(WINDOW_LOOKUP_VALUES + 1, 10)));
+        assert!(are_looked_up(&values(1024, 1024)));
+        assert!(!are_looked_up(&values(1025, 1024)));
+        // One lookup's values narrow a join, and not more.
+        assert!(join_restriction(&values(60, 1024)).is_some());
+        assert!(join_restriction(&values(70, 1024)).is_none());
+    }
 }
