@@ -35,8 +35,8 @@ use crate::rules::{
     load_state_definitions, on_incident_state_changed_sla, AlertIncidentRuleResult,
     ReminderRecordKind, RuleLocks,
 };
-use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
-use crate::sla_breach_notice::{self, MissedDeadline, SlaBreachType, TELL_OWNERS_OF_BREACH_JOB};
+use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
+use crate::sla_breach_notice::{self, MissedDeadline, TELL_OWNERS_OF_BREACH_JOB};
 use crate::sla_note_reminder;
 use crate::state::{is_acknowledged_among, is_resolved_among, StateDefinition};
 use async_trait::async_trait;
@@ -339,10 +339,11 @@ const LATE_RESOLUTION_IS_NEWS_FOR: ChronoDuration = ChronoDuration::hours(24);
 
 /// Moves an SLA on from the status it was read in, and queues the notice of the deadline it
 /// `missed` in the same transaction: the incident shows it at once, and its owners are told
-/// whatever happens to the server next. `false` when another run was first, or it was resolved.
+/// whatever happens to the server next. `false` when another run was first, or it was resolved, or
+/// moved from the rule it was read with to another, by which its deadlines are others.
 async fn move_sla_on(
     deps: &ExecutorDeps,
-    sla_id: Uuid,
+    (sla_id, rule_id): (Uuid, Option<Uuid>),
     (from, to): (&str, &str),
     missed: Option<MissedDeadline>,
 ) -> Result<bool, sqlx::Error> {
@@ -350,11 +351,13 @@ async fn move_sla_on(
     let moved = sqlx::query(
         r#"UPDATE "IncidentSla"
            SET "status" = $3, "updatedAt" = NOW(), "version" = "version" + 1
-           WHERE "_id" = $1 AND "status" = $2 AND "resolvedAt" IS NULL AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "status" = $2 AND "resolvedAt" IS NULL AND "deletedAt" IS NULL
+             AND "incidentSlaRuleId" IS NOT DISTINCT FROM $4"#,
     )
     .bind(sla_id)
     .bind(from)
     .bind(to)
+    .bind(rule_id)
     .execute(&mut *tx)
     .await?;
     if moved.rows_affected() == 0 {
@@ -487,25 +490,10 @@ pub async fn check_sla_breaches(
                 let is_old_news = sla_rec.status == IncidentSlaStatus::ResponseBreached
                     && resolution_deadline
                         .is_some_and(|deadline| now - deadline > LATE_RESOLUTION_IS_NEWS_FOR);
-                let to_tell = check.breach_type.filter(|_| !is_old_news);
-                let missed = to_tell.map(|breach_type| {
-                    let (breach_type, deadline) = match breach_type {
-                        IncidentSlaBreachType::Response => {
-                            (SlaBreachType::Response, response_deadline)
-                        }
-                        IncidentSlaBreachType::Resolution => {
-                            (SlaBreachType::Resolution, resolution_deadline)
-                        }
-                    };
-                    MissedDeadline {
-                        incident_sla_id: sla_id,
-                        breach_type,
-                        deadline,
-                        found_at: now,
-                    }
-                });
+                let missed = (check.breach_type.filter(|_| !is_old_news))
+                    .map(|missed| MissedDeadline::new(sla_id, &sla_rec, missed, now));
                 let new_status = sla_status_str(check.new_status);
-                move_sla_on(deps, sla_id, (&status_raw, new_status), missed)
+                move_sla_on(deps, (sla_id, rule_id), (&status_raw, new_status), missed)
                     .await
                     .map_err(|e| e.to_string())
             }
