@@ -10,8 +10,13 @@ import {
   CUSTOM_FIELD_VARIABLE_KEY_FORMAT,
   generateCustomFieldVariableKey,
   getCustomFieldVariableKeyBase,
+  getSecondCustomFieldVariableKeys,
 } from "../../Types/CustomField/CustomFieldVariableKey";
+import { getMeasurementKeyFromName } from "../../Types/Measurement/MeasurementKey";
+import { getOutputMetricNameFromRuleName } from "../../Types/Metrics/RecordingRuleOutputMetricName";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * The one place a name becomes a key (Utils/KeyFromName): what the form
@@ -393,6 +398,65 @@ describe("makeUniqueKeyFromName", () => {
         format: HYPHEN,
       }),
     ).toBe("thing-2");
+  });
+});
+
+/*
+ * A record made over the API gets the key that its form would have shown: the
+ * server is held to the same list (key_from_name.rs in ou-db-pg).
+ */
+interface KeysOfName {
+  name: string;
+  customField: string;
+  measurement: string;
+  recordingRule: string;
+}
+
+interface CustomFieldsOfProject {
+  about: string;
+  fields: Array<{ name: string; variableKey: string }>;
+  secondKeys: Record<string, string>;
+}
+
+const SHARED_WITH_THE_SERVER: {
+  names: Array<KeysOfName>;
+  projects: Array<CustomFieldsOfProject>;
+} = JSON.parse(
+  fs.readFileSync(
+    path.resolve(
+      __dirname,
+      "../../../..",
+      "rust/crates/ou-db-pg/tests/fixtures/keys_from_names.json",
+    ),
+    "utf8",
+  ),
+);
+
+describe("the keys that the server makes as well", () => {
+  test("a name becomes the same key on both sides", () => {
+    expect(SHARED_WITH_THE_SERVER.names.length).toBeGreaterThan(40);
+
+    for (const keys of SHARED_WITH_THE_SERVER.names) {
+      expect({
+        name: keys.name,
+        customField: getCustomFieldVariableKeyBase(keys.name),
+        measurement: getMeasurementKeyFromName(keys.name),
+        recordingRule: getOutputMetricNameFromRuleName(keys.name),
+      }).toEqual(keys);
+    }
+  });
+
+  test("a field saved with gaps in its key answers to its name as well", () => {
+    expect(SHARED_WITH_THE_SERVER.projects.length).toBeGreaterThan(5);
+
+    for (const project of SHARED_WITH_THE_SERVER.projects) {
+      expect({
+        ...project,
+        secondKeys: Object.fromEntries(
+          getSecondCustomFieldVariableKeys(project.fields),
+        ),
+      }).toEqual(project);
+    }
   });
 });
 

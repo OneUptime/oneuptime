@@ -12,6 +12,7 @@ use super::workspace_rule_updates::{
 };
 use super::*;
 use crate::workspace_condition_ids::{check_records_named, names_records};
+use ou_db_pg::key_from_name::{second_custom_field_keys, CUSTOM_FIELD_KEY};
 
 // ============================================================================
 // Numbered-list append order hooks + OnCallDutyPolicyScheduleLayer defaults
@@ -102,58 +103,6 @@ impl ModelHooks for NumberedListAppendHooks {
 // ============================================================================
 // IncidentCustomFieldHooks
 // ============================================================================
-
-/// Converts a custom field's display name into its base template `variableKey`
-/// matching `CustomFieldVariableKey.makeKeyFromName` (`snake_case`, ASCII
-/// lowercase alphanumeric runs joined by single `_`, max 64 chars, fallback `"field"`).
-pub fn make_custom_field_variable_key(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_sep = true;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep {
-            out.push('_');
-            prev_sep = true;
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    let truncated = if trimmed.len() > CUSTOM_FIELD_KEY_MAX_LEN {
-        trimmed[..CUSTOM_FIELD_KEY_MAX_LEN].trim_end_matches('_')
-    } else {
-        trimmed
-    };
-    if truncated.is_empty() {
-        "field".to_string()
-    } else {
-        truncated.to_string()
-    }
-}
-
-/// Deduplicates `base` against `existing` using `_2`, `_3`, ... suffixes within
-/// `CUSTOM_FIELD_KEY_MAX_LEN` (`makeUniqueKey`).
-pub fn make_unique_variable_key(base: &str, existing: &HashSet<String>) -> String {
-    if !existing.contains(base) {
-        return base.to_string();
-    }
-    let mut suffix: usize = 2;
-    loop {
-        let suffix_str = format!("_{suffix}");
-        let max_base = CUSTOM_FIELD_KEY_MAX_LEN.saturating_sub(suffix_str.len());
-        let stem = if base.len() > max_base {
-            base[..max_base].trim_end_matches('_')
-        } else {
-            base
-        };
-        let stem = if stem.is_empty() { "field" } else { stem };
-        let candidate = format!("{stem}{suffix_str}");
-        if !existing.contains(&candidate) {
-            return candidate;
-        }
-        suffix += 1;
-    }
-}
 
 /// Why several custom fields cannot be renamed by one update (`IncidentCustomFieldService`).
 pub const CUSTOM_FIELDS_RENAMED_TOGETHER_REFUSAL: &str = "Incident custom fields can only be renamed one at a time. Update a single field to change its name.";
@@ -265,13 +214,14 @@ impl ModelHooks for IncidentCustomFieldHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let name = extract_str(create_by.data.get("name")).unwrap_or_default();
-        let base = make_custom_field_variable_key(&name);
 
-        let mut existing: HashSet<String> = HashSet::new();
+        // The keys that a template finds another field by.
+        let mut taken: HashSet<String> = HashSet::new();
         if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
             let mut q = Map::new();
             q.insert("projectId".to_string(), Value::String(pid));
             let mut select = Map::new();
+            select.insert("name".to_string(), Value::Bool(true));
             select.insert("variableKey".to_string(), Value::Bool(true));
             let rows = ctx
                 .service
@@ -287,16 +237,16 @@ impl ModelHooks for IncidentCustomFieldHooks {
                 )
                 .await?
                 .rows;
-            for row in rows {
-                if let Some(k) = row.get("variableKey").and_then(Value::as_str) {
-                    if !k.is_empty() {
-                        existing.insert(k.to_string());
-                    }
-                }
-            }
+            let fields = rows.iter().filter_map(|row| {
+                let key = row.get("variableKey").and_then(Value::as_str)?;
+                let name = row.get("name").and_then(Value::as_str);
+                (!key.is_empty()).then_some((name.unwrap_or_default(), key))
+            });
+            taken.extend(fields.clone().map(|(_, key)| key.to_string()));
+            taken.extend(second_custom_field_keys(fields).into_values());
         }
 
-        let key = make_unique_variable_key(&base, &existing);
+        let key = CUSTOM_FIELD_KEY.unused_key_from(&name, &taken);
         create_by
             .data
             .insert("variableKey".to_string(), Value::String(key));
