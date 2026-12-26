@@ -13,6 +13,7 @@
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
 
 use crate::js::{self, JsonValue, View};
+use crate::json_tolerant::parse_tolerant;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
@@ -240,7 +241,8 @@ impl TemplateEngine {
                 if !has_placeholder_braces(&template) {
                     return Ok(value.into());
                 }
-                let rendered = render_template(storage, &template, true, empty_values, room)?;
+                let rendered =
+                    render_template(storage, &template, Document::Json, empty_values, room)?;
                 room.take_value_of(&rendered)?;
                 Ok(js_json::parse(&rendered).unwrap_or(JsValue::String(rendered)))
             }
@@ -294,8 +296,39 @@ impl TemplateEngine {
         if !is_read {
             return Ok(JsValue::String(text));
         }
-        crate::json_tolerant::parse_tolerant(&text)
+        parse_tolerant(&text)
             .map_err(|reason| UnusableArgument::Unreadable(UnreadableJsonArgument { reason, text }))
+    }
+
+    /// An argument that is text and that its step reads as JSON itself, such as the headers of a
+    /// request. Where a list or an object is written in it, a value between quotes stays the text
+    /// of its string. A value that no quotes stand around goes in as it is where that gives JSON,
+    /// such as more items of a list, and as JSON where it does not. Any other argument is
+    /// [`TemplateEngine::render_value`] of one that is not JSON.
+    ///
+    /// # Errors
+    /// Why the step cannot have the argument.
+    pub(crate) fn render_json_text(
+        storage: &JsObject,
+        value: &Value,
+        mut empty_values: Option<&mut EmptyValueOptions>,
+        room: &TextRoom,
+    ) -> Result<JsValue, UnusableArgument> {
+        let template = match value {
+            Value::String(text) if has_placeholder_braces(text) && is_written_as_json(text) => text,
+            _ => return Self::render_value(storage, value, false, empty_values, room),
+        };
+        let mut filled = |document| {
+            let empty_values = empty_values.as_deref_mut();
+            let text = render_template(storage, template, document, empty_values, room)?;
+            room.take_value_of(&text)?;
+            Ok::<_, TextTooLong>(text)
+        };
+        let mut text = filled(Document::JsonOfText)?;
+        if parse_tolerant(&text).is_err() {
+            text = filled(Document::Json)?;
+        }
+        Ok(JsValue::String(text))
     }
 
     fn replace_in_text(
@@ -322,7 +355,12 @@ impl TemplateEngine {
                 )
             });
         let Some(found) = whole else {
-            return render_template(storage, template, is_json, empty_values, room)
+            let document = if is_json {
+                Document::Json
+            } else {
+                Document::Text
+            };
+            return render_template(storage, template, document, empty_values, room)
                 .map(JsValue::String);
         };
         let value = match is_json {
@@ -371,6 +409,24 @@ fn holds_json(text: &str) -> bool {
     js::js_trim(text).starts_with(['{', '['])
 }
 
+/// Whether text is written as a list or an object of JSON: it reads as one with a number for each
+/// of its placeholders, and each loop once around.
+fn is_written_as_json(text: &str) -> bool {
+    let mut example = String::with_capacity(text.len());
+    let mut position = 0;
+    for placeholder in placeholders(text) {
+        example.push_str(&text[position..placeholder.start]);
+        let inner = js::js_trim(placeholder.inner);
+        if !inner.starts_with("#each") && inner != "/each" {
+            example.push('1');
+        }
+        position = placeholder.end;
+    }
+    example.push_str(&text[position..]);
+    let read = parse_tolerant(&example);
+    matches!(read, Ok(JsValue::Array(_) | JsValue::Object(_)))
+}
+
 /// Takes the room `value` needs once it is written as text or as JSON.
 fn make_room_for(value: &JsValue, room: &TextRoom) -> Result<(), TextTooLong> {
     match value {
@@ -380,6 +436,17 @@ fn make_room_for(value: &JsValue, room: &TextRoom) -> Result<(), TextTooLong> {
     }
 }
 
+/// What a template is, which says how a value is written into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Document {
+    /// Text.
+    Text,
+    /// JSON: a value inside a string as its text, any other as JSON.
+    Json,
+    /// JSON, but a value outside of a string is written as in text.
+    JsonOfText,
+}
+
 /// The template rendered in one walk (`replaceValueInPlace` past its
 /// single-placeholder case): its `{{#each}}` blocks expanded and its other
 /// placeholders filled from `storage`, values written for where they stand
@@ -387,14 +454,14 @@ fn make_room_for(value: &JsValue, room: &TextRoom) -> Result<(), TextTooLong> {
 fn render_template(
     storage: &JsObject,
     template: &str,
-    is_json_document: bool,
+    document: Document,
     empty_values: Option<&mut EmptyValueOptions>,
     room: &TextRoom,
 ) -> Result<String, TextTooLong> {
     room.take(template.len())?;
     let empty_as_blank = empty_values.is_some();
     let mut render = Render {
-        is_json_document,
+        is_json_document: document != Document::Text,
         empty_as_blank,
         empty_values,
         room,
@@ -409,7 +476,7 @@ fn render_template(
     let rendered = render.render_each_loops(template, &scope, &mut budget, 0)?;
     // Nothing is left where a name could not be looked up: it is not one that names nothing.
     room.look_through(0)?;
-    rendered.fill(empty_as_blank, room)
+    rendered.fill(document, empty_as_blank, room)
 }
 
 /// What the names in a loop's body are read in (`EachLoopScope`).
@@ -740,8 +807,13 @@ impl<'a> Rendered<'a> {
     /// The text, each slot's value written for where it stands
     /// (`JSONValueSlots.fill`): inside a string literal as escaped text,
     /// null as nothing with `empty_as_blank`; in a comment not at all;
-    /// anywhere else as JSON.
-    fn fill(self, empty_as_blank: bool, room: &TextRoom) -> Result<String, TextTooLong> {
+    /// anywhere else as JSON, or as text in a [`Document::JsonOfText`].
+    fn fill(
+        self,
+        document: Document,
+        empty_as_blank: bool,
+        room: &TextRoom,
+    ) -> Result<String, TextTooLong> {
         let mut output = String::new();
         let mut state = JsonTextState::default();
         let mut read_up_to = 0;
@@ -751,6 +823,10 @@ impl<'a> Rendered<'a> {
                 Piece::Slot(value) => {
                     state.read(&output[read_up_to..]);
                     match state.place {
+                        JsonPlace::Value if document == Document::JsonOfText => {
+                            let text = write_value_as_text(value.value(), empty_as_blank, room)?;
+                            output.push_str(&text);
+                        }
                         JsonPlace::Value => {
                             output.push_str(&write_value_as_bare_json(value.value(), room)?);
                         }
@@ -2260,6 +2336,96 @@ mod tests {
             for (template, expected) in cases {
                 assert_eq!(read_filled(template, text), Ok(expected), "{template}");
             }
+        }
+    }
+
+    /// What a step reads of a setting that it reads as JSON itself, once `x` is filled in; the text
+    /// of one that is no JSON.
+    fn read_by_its_step(template: &str, x: &Value) -> Result<Value, UnusableArgument> {
+        let data = object(&json!({ "x": x, "list": [{ "x": x }, { "x": "b" }] }));
+        let mut empty = EmptyValueOptions::default();
+        let setting = json!(template);
+        let filled =
+            TemplateEngine::render_json_text(&data, &setting, Some(&mut empty), &room())?.into();
+        Ok(match &filled {
+            Value::String(text) => parse_tolerant(text).map_or(filled, Value::from),
+            _ => filled,
+        })
+    }
+
+    // The headers of a request, the items of a loop and the like, saved as text.
+    #[test]
+    fn a_setting_that_its_step_reads_as_json_keeps_a_value_in_its_quotes() {
+        for x in [
+            "Disk \"db-1\" is full",
+            "a\", \"b",
+            "C:\\temp\\",
+            "one\ntwo\t\u{1b}",
+            "it's",
+        ] {
+            for (template, read) in [
+                (
+                    r#"{"X-Title": "{{x}}", "n": 1}"#,
+                    json!({ "X-Title": x, "n": 1 }),
+                ),
+                (
+                    r#" ["{{x}}", "Down: {{x}}."]"#,
+                    json!([x, format!("Down: {x}.")]),
+                ),
+                ("{ title: '{{x}}', } // {{x}}", json!({ "title": x })),
+                (
+                    r#"[{{#each list}}{"x": "{{x}}"},{{/each}}]"#,
+                    json!([{ "x": x }, { "x": "b" }]),
+                ),
+                // A value that no quotes stand around, where the text gives no JSON.
+                (r#"{"x": {{x}}}"#, json!({ "x": x })),
+            ] {
+                assert_eq!(
+                    read_by_its_step(template, &json!(x)),
+                    Ok(read),
+                    "{template}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_outside_of_quotes_goes_into_such_a_setting_as_before() {
+        for (template, x, read) in [
+            // What gives JSON as it is: more items, no item, and JSON of its own.
+            ("[{{x}}]", json!(r#""a", "b""#), json!(["a", "b"])),
+            ("[{{x}}]", json!("1, 2"), json!([1, 2])),
+            ("[{{x}}]", json!(""), json!([])),
+            ("[{{x}}]", Value::Null, json!([])),
+            ("[{{x}}]", json!(r#"{"a": 1}"#), json!([{ "a": 1 }])),
+            ("[{{x}}]", json!([1, "a"]), json!([[1, "a"]])),
+            (
+                r#"{"a": 1, {{x}}}"#,
+                json!(r#""b": 2"#),
+                json!({ "a": 1, "b": 2 }),
+            ),
+            // What gives none: as JSON.
+            ("[{{x}}]", json!("web-1"), json!(["web-1"])),
+            (r#"{"a": {{x}}}"#, Value::Null, json!({ "a": null })),
+            // One reference is its value, and a text that is no JSON stays text.
+            ("{{x}}", json!(["a"]), json!(["a"])),
+            ("{{x}}, b", json!("say \"a\""), json!("say \"a\", b")),
+            (
+                "[{{x}}] is down",
+                json!("\"db\""),
+                json!("[\"db\"] is down"),
+            ),
+            (
+                r#"["{{x}}"] is down"#,
+                json!("\"db\""),
+                json!(r#"[""db""] is down"#),
+            ),
+        ] {
+            assert_eq!(
+                read_by_its_step(template, &x),
+                Ok(read),
+                "{template} with {x}"
+            );
         }
     }
 
