@@ -353,9 +353,12 @@ pub(super) fn finalize_sample(
     let mut locations: Vec<LocationFindings> = Vec::new();
     let mut shadow_counts = ShadowCounts::new();
     let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
-    let neighbours: Vec<&str> = sample.location_kinds.keys().map(String::as_str).collect();
+    let fields = sample.collector.fields();
+    // In the order in which the scan met them: OneUptime AI is told of the first ones.
+    let neighbours: Vec<String> = fields.iter().map(|field| field.path.to_string()).collect();
+    let neighbours: Vec<&str> = neighbours.iter().map(String::as_str).collect();
 
-    for field in sample.collector.fields() {
+    for field in fields {
         let path = field.path.to_string();
         let location_kind = sample
             .location_kinds
