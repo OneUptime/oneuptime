@@ -18,7 +18,8 @@ use ou_auth::message_limits::MessageLimits;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{
-    build_identity_router, IdentityAppState, IdentityStore, SamlProviderConfig, UserRecord,
+    build_identity_router, IdentityAppState, IdentityStore, PrivateResourceConfig,
+    PrivateResourceKind, SamlProviderConfig, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, SamlServiceProvider, SAML2_ASSERTION_NS, SAML_BEARER_METHOD,
@@ -317,6 +318,74 @@ impl App {
             .seed_saml_provider(saml_provider(PROVIDER, idp, &[TEAM]));
     }
 
+    /// A SAML provider of each kind a server has, on and set up to believe `idp`: `PROJECT`'s, the
+    /// server's own, and a status page's, a dashboard's and a form's, in that order.
+    pub fn seed_saml_of_every_kind(&self, idp: &Idp) -> Vec<SamlPlace> {
+        self.seed_project_saml(idp, 10);
+        let global = Uuid::new_v4().to_string();
+        let mut places = vec![
+            SamlPlace {
+                provider: PROVIDER.to_string(),
+                owner: Some(PROJECT.to_string()),
+                acs: format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}"),
+                sp: SamlServiceProvider::for_project_sso(
+                    HttpProtocol::Https,
+                    HOST,
+                    PROJECT,
+                    PROVIDER,
+                ),
+            },
+            SamlPlace {
+                provider: global.clone(),
+                owner: None,
+                acs: format!("/api/identity/global-idp-login/{global}"),
+                sp: SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &global),
+            },
+        ];
+        let made_for: [(PrivateResourceKind, &str, MadeFor); 3] = [
+            (
+                PrivateResourceKind::StatusPage,
+                "status-page",
+                SamlServiceProvider::for_status_page_sso,
+            ),
+            (
+                PrivateResourceKind::Dashboard,
+                "dashboard",
+                SamlServiceProvider::for_dashboard_sso,
+            ),
+            (
+                PrivateResourceKind::Form,
+                "form",
+                SamlServiceProvider::for_form_sso,
+            ),
+        ];
+        for (kind, path, made_for) in made_for {
+            let (resource, provider) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+            self.store.seed_private_resource(PrivateResourceConfig {
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource.clone(),
+                require_sign_in: true,
+                allow_password_sign_in: false,
+                public_url: format!("https://{path}.example.com/"),
+                name: "Private Page".to_string(),
+                allow_magic_link_sign_in: true,
+            });
+            places.push(SamlPlace {
+                acs: format!("/api/identity/{path}-idp-login/{resource}/{provider}"),
+                sp: made_for(HttpProtocol::Https, HOST, &resource, &provider),
+                owner: Some(resource),
+                provider,
+            });
+        }
+        for place in places.iter().skip(1) {
+            let mut provider = saml_provider(&place.provider, idp, &[]);
+            provider.owner_id = place.owner.clone();
+            self.store.seed_saml_provider(provider);
+        }
+        places
+    }
+
     /// Signs in through `PROJECT`'s provider as `email`.
     pub async fn saml_sign_in(
         &self,
@@ -331,6 +400,21 @@ impl App {
         )
         .await
     }
+}
+
+/// Whom a SAML answer is made for, by the kind of its provider, its owner and its ID.
+type MadeFor = fn(HttpProtocol, &str, &str, &str) -> SamlServiceProvider;
+
+/// Where one SAML provider sends a person back to.
+pub struct SamlPlace {
+    /// The provider's ID.
+    pub provider: String,
+    /// The project, status page, dashboard or form it belongs to; none for the server's own.
+    pub owner: Option<String>,
+    /// Where its answers are posted.
+    pub acs: String,
+    /// Whom its answers are made for.
+    pub sp: SamlServiceProvider,
 }
 
 /// `PROJECT`'s enabled SAML provider `id`, adding newcomers to `teams`.

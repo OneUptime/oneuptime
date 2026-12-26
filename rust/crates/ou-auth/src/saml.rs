@@ -10,7 +10,9 @@ use crate::oidc::is_valid_email;
 use crate::passkeys::ChallengeStore;
 use crate::xml_dsig::{parse_xml_strict, verify_xml_signature, XmlElement, XmlNode, XMLDSIG_NS};
 use crate::{AuthError, HttpProtocol};
-use base64::engine::general_purpose::STANDARD;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::DeflateEncoder;
@@ -890,6 +892,31 @@ fn read_attribute(
     Ok(String::new())
 }
 
+/// Base64 whose sender may leave its padding out.
+const BASE64_OF_A_MESSAGE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
+
+/// Reads the base64 of a message, or of its signature, as identity providers write it: in one
+/// line, or wrapped in lines of a length of their own, which the standard lets them do (SAML
+/// Bindings 3.5.4); with its padding or without; and in the alphabet of addresses too. `None`
+/// for anything else.
+pub(crate) fn decode_message_base64(text: &str) -> Option<Vec<u8>> {
+    let in_one_line: String = text
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    BASE64_OF_A_MESSAGE.decode(in_one_line).ok()
+}
+
 /// The longest name an account holds (Node's `ColumnLength.Name`).
 const SAML_NAME_MAX_LENGTH: usize = 50;
 
@@ -1691,6 +1718,31 @@ mod tests {
     use chrono::TimeZone;
     use flate2::write::DeflateEncoder;
     use std::io::Write;
+
+    /// The bytes of a message are read whichever way its base64 is written, and nothing is made
+    /// up for a text that is none.
+    #[test]
+    fn base64_of_a_message_is_read_in_every_way_it_is_written() {
+        let bytes = [0xfb_u8, 0xff, 0xbf, 0x3e, 0x3f, 0x01, 0x02];
+        for text in [
+            "+/+/Pj8BAg==",
+            "+/+/Pj8BAg",
+            "-_-_Pj8BAg==",
+            "-_-_Pj8BAg",
+            "+/+/\r\nPj8B\r\nAg==\r\n",
+            "\t+/+/\n\tPj8B\n\tAg==",
+            " +/+/ Pj8BAg ",
+        ] {
+            assert_eq!(
+                decode_message_base64(text),
+                Some(bytes.to_vec()),
+                "{text:?}"
+            );
+        }
+        for text in ["not base64!", "+/+/P", "=", "+/+/Pj8BAg==+/+/"] {
+            assert_eq!(decode_message_base64(text), None, "{text:?}");
+        }
+    }
 
     struct TestIdp {
         kp: RsaKeyPair,
