@@ -519,12 +519,45 @@ describe("what the search bar typed reaches every panel", () => {
     expect(update.indexOf("applyLogsFacetFiltersToQuery(")).toBeLessThan(
       update.indexOf("preserveBaseAttributesInTypedFilter("),
     );
-    expect(update).toContain("appliedFacetFilters");
+    /*
+     * The chips come from the ref, not from the render the handler was made
+     * in: Enter in the search bar can put a chip on and submit what was typed
+     * before it in one go, and the search has to hold both.
+     */
+    expect(update).toContain("appliedFacetFiltersRef.current");
+    expect(handler).not.toMatch(/\bappliedFacetFilters\b/);
 
-    const deps: string = dependencyList(handler);
+    expect(dependencyList(handler)).toContain("logQueryAttributes");
+  });
 
-    expect(deps).toContain("logQueryAttributes");
-    expect(deps).toContain("appliedFacetFilters");
+  test("a typed search reads the newest chips: every render and every chip edit hands them over", () => {
+    expect(LOGS_VIEWER).toContain(
+      "appliedFacetFiltersRef.current = appliedFacetFilters;",
+    );
+
+    const edits: Array<{ marker: string; chips: string }> = [
+      {
+        marker:
+          "const chooseFacetValue: ( facetKey: string, value: string, state: FacetChoiceState, ) => void = useCallback(",
+        chips: "nextFilters",
+      },
+      {
+        marker:
+          "const handleRemoveFilter: (facetKey: string, value: string) => void = useCallback(",
+        chips: "nextFilters",
+      },
+      {
+        marker: "const handleClearAllFilters: () => void = useCallback(",
+        chips: "new Map()",
+      },
+    ];
+
+    for (const { marker, chips } of edits) {
+      const edit: string = blockAfter(LOGS_VIEWER, marker, "(", ")");
+
+      expect(edit).toContain(`appliedFacetFiltersRef.current = ${chips};`);
+      expect(edit).toContain(`setAppliedFacetFilters(${chips});`);
+    }
   });
 });
 

@@ -7,7 +7,7 @@ export interface LogsFilterCardProps {
   toolbar: ReactNode;
   searchQuery: string;
   onSearchQueryChange: (query: string) => void;
-  onSearchSubmit: () => void;
+  onSearchSubmit: (search?: string) => void;
   valueSuggestions?: Record<string, Array<string>> | undefined;
   onFieldValueSelect?:
     | ((fieldKey: string, value: string) => boolean | void)

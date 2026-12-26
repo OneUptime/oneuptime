@@ -2690,8 +2690,8 @@ const MetricsViewer: FunctionComponent<Props> = (
         // Search
         searchValue={searchValue}
         onSearchChange={setSearchValue}
-        onSearchSubmit={() => {
-          setSubmittedSearch(searchValue);
+        onSearchSubmit={(search: string = searchValue) => {
+          setSubmittedSearch(search);
           setPage(1);
         }}
         searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"

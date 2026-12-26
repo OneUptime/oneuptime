@@ -388,9 +388,52 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
 }
 
 /// Filters on a map of attributes (`append_attribute_filters`), and what
-/// Node's `AttributeFilterStatement` reads with them.
+/// Node's `AttributeFilterStatement` reads with them. Node had no answer for
+/// several conditions on one attribute, the first ones here (#18819).
 fn attribute_filters() -> Vec<(&'static str, Value, Answer)> {
     vec![
+        (
+            "a range",
+            json!({"http.status": [
+                {"_type": "GreaterThan", "value": 200},
+                {"_type": "LessThanOrEqual", "value": 499},
+            ]}),
+            reads(&["l2"]),
+        ),
+        (
+            "a pattern with two sides",
+            json!({"k8s.pod": [
+                {"_type": "Wildcard", "value": ["api-*"]},
+                {"_type": "Wildcard", "value": ["*-1"]},
+            ]}),
+            reads(&["l1", "l6"]),
+        ),
+        (
+            "a value left out of a range",
+            json!({"http.status": [
+                {"_type": "GreaterThanOrEqual", "value": 200},
+                {"_type": "NotEqual", "value": "404"},
+            ]}),
+            reads(&["l1", "l5"]),
+        ),
+        (
+            "a value and a range that ends before it",
+            json!({"http.status": [
+                {"_type": "EqualTo", "value": "500"},
+                {"_type": "LessThan", "value": 500},
+            ]}),
+            reads(&[]),
+        ),
+        (
+            "a list of values, any of which a row may have",
+            json!({"http.status": ["404", 200]}),
+            reads(&["l2", "l5"]),
+        ),
+        (
+            "a value among operators",
+            json!({"http.status": [{"_type": "GreaterThan", "value": 200}, "404"]}),
+            refuses("Invalid value in the attribute filter for \"http.status\""),
+        ),
         (
             "NotEqual a blank",
             json!({"k8s.pod": {"_type": "NotEqual", "value": ""}}),
