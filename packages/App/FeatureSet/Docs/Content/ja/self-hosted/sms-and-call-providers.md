@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | 該当なし | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard は、サーバー自身のプロバイダーについてこれらの報告を読み取ります。プロバイダーが受け付けたにもかかわらず、1 時間以内に 3 つ以上の番号への SMS が 5 件配信されなかった場合、同じ番号からの SMS が配信されるまで、SMS が失敗中と表示されます。接続できなかった通話も同じように数えます。Twilio ではエラーコードも考慮されます。[配信とコールバックを別々にテストする](/docs/self-hosted/twilio-integration#4-配信とコールバックを別々にテストする) をご覧ください。
+
 ## 次のステップ
 
 :::cards

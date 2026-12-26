@@ -14,9 +14,6 @@ use ou_notifications::credentials_checks::{
     CredentialsCheckOutcome, CredentialsCheckResult, CredentialsCheckTargets,
 };
 use ou_notifications::messaging_push::WHATSAPP_GRAPH_API_VERSION;
-use ou_notifications::sending_health::{
-    merge_server_sending_health, ServerSendingChannel, ServerSendingOutcome,
-};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -214,58 +211,6 @@ fn what_a_check_found_is_kept_apart_from_the_sends() -> TestResult {
         Some(500)
     );
     Ok(())
-}
-
-#[test]
-fn a_send_that_goes_out_ends_a_refusal_and_nothing_else_of_a_check() {
-    let health = json!({
-        "sms": {
-            "credentialsCheckedAt": "2026-12-17T09:00:00.000Z",
-            "credentialsProblem": "Twilio error 20003: Twilio did not accept the account's credentials.",
-            "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
-            "credentialsUnchecked": "Twilio could not be reached.",
-        },
-        "call": {
-            "credentialsCheckedAt": "2026-12-17T09:00:00.000Z",
-            "credentialsUnchecked": "Twilio could not be reached.",
-        },
-    });
-    // A failed send leaves the refusal as it was.
-    let failed = merge_server_sending_health(
-        Some(health),
-        &ServerSendingOutcome::failure(ServerSendingChannel::Sms, "Twilio error 20003", None),
-    );
-    assert_eq!(
-        failed["sms"]["credentialsFailingSince"],
-        "2026-12-16T09:00:00.000Z"
-    );
-    // A send that goes out: the credentials work, and the next check is due at once.
-    let sent = merge_server_sending_health(
-        Some(failed),
-        &ServerSendingOutcome::success(ServerSendingChannel::Sms),
-    );
-    assert_eq!(sent["sms"]["status"], "working");
-    for key in [
-        "credentialsCheckedAt",
-        "credentialsProblem",
-        "credentialsFailingSince",
-        "credentialsUnchecked",
-    ] {
-        assert!(sent["sms"].get(key).is_none(), "{key}");
-    }
-    // Without a refusal, a send leaves what the last check said.
-    let call = merge_server_sending_health(
-        Some(sent),
-        &ServerSendingOutcome::success(ServerSendingChannel::Call),
-    );
-    assert_eq!(
-        call["call"]["credentialsCheckedAt"],
-        "2026-12-17T09:00:00.000Z"
-    );
-    assert_eq!(
-        call["call"]["credentialsUnchecked"],
-        "Twilio could not be reached."
-    );
 }
 
 #[tokio::test]

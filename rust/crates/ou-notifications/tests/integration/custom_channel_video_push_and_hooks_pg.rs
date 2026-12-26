@@ -57,9 +57,9 @@ use ou_notifications::push_support::{
     PushTransportKind, SinglePushDispatchResult,
 };
 use ou_notifications::sending_health::{
-    merge_project_sending_health, merge_server_sending_health, record_project_sending_outcome,
-    record_server_sending_outcome, ProjectSenderType, ProjectSendingOutcome, ProjectSendingPart,
-    ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
+    merge_project_sending_health, record_project_sending_outcome, record_server_sending_outcome,
+    ProjectSenderType, ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
+    ServerSendingFailureScope, ServerSendingOutcome,
 };
 use ou_notifications::video_calls::{
     create_meeting_for_connection, failed_feed_markdown, has_fresh_access_token,
@@ -1928,10 +1928,6 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
     record_server_sending_outcome(&pool, &rec_ref).await?;
     rec_ref.succeeded = true;
     record_server_sending_outcome(&pool, &rec_ref).await?;
-    let _ = merge_server_sending_health(
-        None,
-        &ServerSendingOutcome::success(ServerSendingChannel::Call),
-    );
 
     let proj_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();

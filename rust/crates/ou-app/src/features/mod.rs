@@ -39,6 +39,7 @@ use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{PgMcpAuditStore, RouterApiClient};
 use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
 use ou_notifications::router::EmailEventSecrets;
+use ou_notifications::sending_health::forget_what_other_settings_showed;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
@@ -228,6 +229,9 @@ pub struct Started {
     background: Arc<Mutex<BackgroundHandles>>,
     /// One-time boot synchronization of custom role permission copies (`#14487`).
     custom_roles_synced: OnceCell<()>,
+    /// What the server's channels learned with settings it no longer sends with, forgotten once
+    /// (#17970).
+    sending_health_is_of_these_settings: OnceCell<()>,
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
@@ -264,6 +268,18 @@ impl Composition {
                     tracing::warn!(
                         error = %err,
                         "startup custom role permission sync failed; continuing boot"
+                    );
+                }
+            })
+            .await;
+        self.started
+            .sending_health_is_of_these_settings
+            .get_or_init(|| async {
+                let pool = &self.datastores.postgres;
+                if let Err(error) = forget_what_other_settings_showed(pool, &self.env).await {
+                    tracing::warn!(
+                        %error,
+                        "Could not forget what the server's channels learned with other settings; the check of its credentials does it."
                     );
                 }
             })

@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP 语音网关 | 不适用 | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard 会读取服务器自身提供商的这些报告。如果一小时内有五条发往三个或更多号码的短信在提供商接受后仍未送达，它会显示短信发送失败，直到从同一号码发出的短信被送达。无法接通的电话也按同样方式计算。对于 Twilio，错误代码也会计入判断：请参阅[分别测试发送和回调](/docs/self-hosted/twilio-integration#4-分别测试发送和回调)。
+
 ## 后续步骤
 
 :::cards
