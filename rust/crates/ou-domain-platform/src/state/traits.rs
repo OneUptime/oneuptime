@@ -13,6 +13,7 @@ use ou_config::js_json::JsValue;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::ReadCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -691,6 +692,12 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()>;
 
     // -- Topology (`/api/telemetry/topology/*`) -----------------------------
+    /// This store, with a Topology of the inventory items that meet `read`, a condition on
+    /// `InventoryItem`, and of no other; `None` for a store that cannot keep to one.
+    fn topology_for(&self, _read: ReadCondition) -> Option<Arc<dyn PlatformStore>> {
+        None
+    }
+
     /// Computes the Service Map payload (`POST /telemetry/topology/service-map`).
     async fn topology_service_map(
         &self,

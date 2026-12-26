@@ -38,7 +38,7 @@ use crate::record_privacy::{
 };
 use crate::relation_id;
 use crate::service::{unhooked_root, PgRow, PgService};
-use crate::{extract_uuid, operational_wildcard_for, ScopePredicate};
+use crate::{extract_uuid, operational_wildcard_for, ScopePredicate, ScopedQueryBranch};
 use ou_schema_ir::{pg_tables, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -722,6 +722,16 @@ impl PgService {
         if privacy_filter(listed, props).is_some() {
             return Ok(false);
         }
+        Ok(self.scope_of_read(listed, props)?.is_none())
+    }
+
+    /// What the caller's read of `listed` is held to; `None` where it reaches every record of it
+    /// in the project. Refused when they may read none.
+    pub(crate) fn scope_of_read(
+        &self,
+        listed: &PgTableDescriptor,
+        props: &InteractionProps,
+    ) -> Result<Option<Vec<ScopedQueryBranch>>, DbError> {
         let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
         let scope = self.rbac().check_query_permissions(
             listed,
@@ -732,13 +742,20 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        Ok(scope.branches.iter().all(|branch| {
+        let mut branches = scope.branches;
+        for branch in &mut branches {
+            branch
+                .scope_predicates
+                .extend(privacy_filter(listed, props));
+        }
+        let is_whole = branches.iter().all(|branch| {
             branch.scope_predicates.is_empty()
                 && branch
                     .query
                     .keys()
                     .all(|column| Some(column.as_str()) == listed.tenant_column)
-        }))
+        });
+        Ok((!is_whole).then_some(branches))
     }
 
     /// The ids of the records of `listed` that `find` finds.

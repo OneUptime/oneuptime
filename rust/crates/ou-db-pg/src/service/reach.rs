@@ -2,21 +2,64 @@
 //! its own: the ones that the table's list finds for them. Such a statement keeps to the project
 //! itself.
 
+use super::executor::push_compiled;
 use super::{unhooked_root, PgService};
 use crate::hooks::FindBy;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::{compile_branches_where, CompiledSql, ParamBinder};
 use crate::rbac::RbacEngine;
-use crate::{operational_wildcard_for, ScopePredicate};
+use crate::{operational_wildcard_for, ScopePredicate, ScopedQueryBranch};
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
+use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
 use uuid::Uuid;
 
 /// How many records are asked about by their ids at a time.
 const IDS_AT_ONCE: u32 = 1_000;
 
+/// What a caller's read of a table is held to, for a statement that reads many rows of it itself:
+/// a row that meets it is one that the table's list finds for them.
+#[derive(Debug, Clone)]
+pub struct ReadCondition {
+    table: &'static PgTableDescriptor,
+    branches: Vec<ScopedQueryBranch>,
+    props: InteractionProps,
+}
+
+impl ReadCondition {
+    /// Adds the condition to `statement`, on the row it names `alias`. Which deleted rows it
+    /// reads stays the statement's own to say.
+    pub fn push(&self, statement: &mut QueryBuilder<Postgres>, alias: &str) -> Result<(), DbError> {
+        let mut binder = ParamBinder::new();
+        let (table, branches, props) = (self.table, &self.branches, &self.props);
+        let sql = compile_branches_where(table, alias, branches, props, true, &mut binder)?;
+        let condition = CompiledSql {
+            sql: format!("({sql})"),
+            params: binder.into_params(),
+        };
+        push_compiled(statement, &condition)
+    }
+}
+
 impl PgService {
+    /// The condition under which the caller reads a record of `table`; `None` where they read
+    /// every one of the project. Refused when they may read none. It takes no read to tell.
+    pub fn read_condition(
+        &self,
+        table: &'static PgTableDescriptor,
+        props: &InteractionProps,
+    ) -> Result<Option<ReadCondition>, DbError> {
+        Ok(self
+            .scope_of_read(table, props)?
+            .map(|branches| ReadCondition {
+                table,
+                branches,
+                props: props.clone(),
+            }))
+    }
+
     /// The ids of the project's records of `table` that the caller reads; `None` for every one,
     /// of which none is read then.
     pub async fn ids_read(
