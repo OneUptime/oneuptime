@@ -1,6 +1,7 @@
 //! Live PostgreSQL, server API, `RunbookJobExecutor`, `RunnerOtlpExporter`,
 //! `RunnerIngestClient`, and `RunnerRuntime` behavioral coverage tests for `ou-runbook`.
 
+use crate::registration_key_pg_tests::{ingestion_keys, seed_ingestion_key};
 use async_trait::async_trait;
 use axum::{
     body::Body,
@@ -162,28 +163,6 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             .with_encryption_secrets(ENC_SECRET, Some(PREV_ENC_SECRET.to_string())),
     );
     let now = Utc::now();
-
-    // 1. TelemetryIngestionKey: encrypted-at-rest fallback with PREVIOUS encryption key rotation!
-    let rotated_key_plain = "cov-rotated-ingest-token-secret";
-    let rotated_key_cipher = encrypt(rotated_key_plain, PREV_ENC_SECRET);
-    sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "isEnabled")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'Rotated Key', $3, true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(&rotated_key_cipher)
-    .execute(&pool)
-    .await?;
-    let resolved_rot = store
-        .resolve_telemetry_ingest_project(rotated_key_plain, now)
-        .await?;
-    assert_eq!(resolved_rot, Some(project_id));
-    assert!(store
-        .resolve_telemetry_ingest_project("totally-wrong-token", now)
-        .await?
-        .is_none());
 
     // 2. CloudAccount key: invalid prefix, missing account, expired pending, valid current!
     assert!(store
@@ -686,18 +665,8 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     pg_jobs.ensure_schema().await?;
 
     let project_id = seed_project(&pool, true).await?;
-    let ingest_key = "cov-pg-ingest-key-999";
-    sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'API Key', $3, $4, true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(ingest_key)
-    .bind(sha256_hex(ingest_key))
-    .execute(&pool)
-    .await?;
+    let (_, ingest_key) = seed_ingestion_key(&pool, project_id, ENC_SECRET).await?;
+    let ingest_key = ingest_key.as_str();
 
     let store =
         Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(ENC_SECRET, None));
@@ -742,6 +711,9 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         format!("cov-rl-{}:", Uuid::new_v4().simple()),
         Arc::new(LocalCacheBackend::new(64)),
     );
+    pg_state
+        .server_state()
+        .set_ingestion_keys(ingestion_keys(&pool, ENC_SECRET, None));
     let router = pg_state.router();
 
     // 1. Kubernetes AI Agent full PG lifecycle
@@ -1812,16 +1784,12 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     assert_eq!(st_ouca_res, StatusCode::OK);
 
     // Per-key `requestsPerMinuteLimit = 1` triggers 429 on 2nd registration!
-    let limited_key = "cov-limited-ingest-key-rpm-1";
+    let (limited_id, limited_key) = seed_ingestion_key(&pool, project_id, ENC_SECRET).await?;
+    let limited_key = limited_key.as_str();
     sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled", "requestsPerMinuteLimit")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'RPM1 Key', $3, $4, true, 1)"#,
+        r#"UPDATE "TelemetryIngestionKey" SET "requestsPerMinuteLimit" = 1 WHERE "_id" = $1"#,
     )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(limited_key)
-    .bind(sha256_hex(limited_key))
+    .bind(limited_id)
     .execute(&pool)
     .await?;
     let (st_rpm1, _) = send_json(

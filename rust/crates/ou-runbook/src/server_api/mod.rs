@@ -28,7 +28,7 @@ use crate::pg_store::{
 };
 use axum::{
     extract::DefaultBodyLimit,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::from_fn,
     response::Response,
     routing::post,
@@ -47,6 +47,11 @@ use ou_security::{
     count_client_request, seconds_until_window_end, window_index_for, ClientCounterSpec,
     FixedCounterSpec, InMemoryRateLimitStore, RateLimitStore, WrongComponentKeyLimit,
     RATE_LIMIT_TTL_MULTIPLIER,
+};
+use ou_telemetry::auth::{
+    authorize_before_body, extract_ingestion_token, AuthRefusal, InMemoryQueueShedder, KeyLookup,
+    RpmDecision, RpmRateLimiter, TelemetryIngestSurface, INVALID_INGESTION_TOKEN_MESSAGE,
+    MISSING_INGESTION_TOKEN_MESSAGE, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -95,9 +100,6 @@ pub(crate) const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
 pub const DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE: u64 = 30;
 /// What an agent is told whose account's own key is wrong, or works no longer.
 pub(super) const CLOUD_AI_AGENT_KEY_REFUSED_MESSAGE: &str = "This Cloud AI agent key is not the cloud account's: it was replaced by a newer one, revoked by Reset agent, never connected within a day of being made, or its account was removed. Run the agent's setup command again: Change on the account's AI agent page in OneUptime shows it.";
-/// What a key past its requests a minute is told (`TelemetryIngest`'s `TooManyRequestsException`).
-pub(super) const INGESTION_KEY_LIMIT_MESSAGE: &str =
-    "Too many telemetry requests for this ingestion key. Please retry later.";
 /// The most AI agents of one kind, and the most in-cluster Runners, a project holds, and the most
 /// of them made in an hour (`MAX_KUBERNETES_AI_AGENTS_PER_PROJECT`,
 /// `MAX_RESOURCE_AI_AGENTS_PER_PROJECT`, `MAX_KUBERNETES_AGENT_RUNNERS_PER_PROJECT`,
@@ -390,60 +392,36 @@ impl std::fmt::Debug for ExternalMcpServerConfig {
     }
 }
 
-/// Which agent a registration mints (`TelemetryIngestSurface`'s identity registration surfaces):
-/// each takes a project-wide server ingestion key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegistrationSurface {
-    /// The Kubernetes agent's Runner.
-    KubernetesAgentRunner,
-    /// The Kubernetes AI agent.
-    KubernetesAiAgent,
-    /// An infrastructure (resource or host) AI agent.
-    ResourceAiAgent,
+/// The requests a minute of a registration's ingestion key, counted as those of a cloud
+/// account's own key are.
+#[async_trait::async_trait]
+impl RpmRateLimiter for RunbookServerState {
+    async fn consume(&self, ingestion_key_id: &str, limit_per_minute: u64) -> RpmDecision {
+        let Ok(key_id) = Uuid::parse_str(ingestion_key_id) else {
+            return RpmDecision::CounterUnavailable;
+        };
+        match self
+            .consume_registration_budget(key_id, limit_per_minute, Utc::now())
+            .await
+        {
+            Ok(()) => RpmDecision::Allowed,
+            Err(retry_after_seconds) => RpmDecision::RateLimited {
+                retry_after_seconds,
+                first_in_window: false,
+            },
+        }
+    }
 }
 
-impl RegistrationSurface {
-    /// The surface's name in a refusal (`getIngestSurfaceReadableName`).
-    pub(super) fn readable_name(self) -> &'static str {
-        match self {
-            Self::KubernetesAgentRunner => "Kubernetes agent Runner registration",
-            Self::KubernetesAiAgent => "Kubernetes AI agent registration",
-            Self::ResourceAiAgent => "infrastructure AI agent registration",
-        }
+/// The ingest's refusal of a registration's ingestion key, as these routes answer one.
+fn ingestion_key_refused(refusal: &AuthRefusal) -> Response {
+    let mut answer = json_error(refusal.status, &refusal.message);
+    if let Some(seconds) = refusal.retry_after_seconds {
+        answer
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
     }
-
-    /// Why `key` may not register this agent, if it may not (`TelemetryIngest`): a browser key,
-    /// which stands in public web pages, a mobile key, which a mobile app's SDK sends, and a key
-    /// pinned to one service are refused, in Node's words.
-    pub fn refusal_of(
-        self,
-        key_type: Option<&str>,
-        pinned_service_name: Option<&str>,
-    ) -> Option<String> {
-        let name = self.readable_name();
-        match key_type {
-            Some("Browser") => {
-                return Some(format!(
-                    "A browser ingestion key cannot be used for {name}. Use a server ingestion key."
-                ))
-            }
-            Some("Mobile") => {
-                return Some(format!(
-                    "A mobile ingestion key cannot be used for {name}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
-                ))
-            }
-            _ => {}
-        }
-        pinned_service_name.filter(|pinned| !pinned.trim().is_empty())?;
-        Some(match self {
-            Self::ResourceAiAgent => format!(
-                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {name}: that grants access to your infrastructure, not to one service's telemetry. Use an unpinned server ingestion key for the AI agent."
-            ),
-            _ => format!(
-                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {name}: that grants access to a Kubernetes cluster, not to one service's telemetry. Use an unpinned server ingestion key for the Kubernetes agent."
-            ),
-        })
-    }
+    answer
 }
 
 /// What an agent registers with.
@@ -572,6 +550,9 @@ pub struct RunbookServerState {
     pub(super) external_mcp_servers: RwLock<HashMap<Uuid, ExternalMcpServerConfig>>,
     /// Telemetry ingestion keys for agent registration.
     pub(super) telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
+    /// Where the ingestion key of a registration is looked up: as the ingest looks up its own,
+    /// once the server hands it over.
+    pub(super) ingestion_keys: RwLock<Option<Arc<dyn KeyLookup>>>,
     /// In-memory Cloud AI Agent (`ouca_`) keys for unit tests without PostgreSQL.
     pub(super) cloud_ai_agent_keys: RwLock<Vec<(String, CloudAiAgentAuthResult)>>,
     /// The cache every replica shares. The log level a master admin raised for the global Runner
@@ -663,6 +644,7 @@ impl RunbookServerState {
             resource_ai_agents: RwLock::new(HashMap::new()),
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),
+            ingestion_keys: RwLock::new(None),
             cloud_ai_agent_keys: RwLock::new(Vec::new()),
             shared_cache: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
@@ -733,6 +715,17 @@ impl RunbookServerState {
     /// Where the different wrong Runner keys each client sent are counted.
     pub fn wrong_component_keys(&self) -> Arc<WrongComponentKeyLimit> {
         Arc::clone(&self.wrong_keys.read())
+    }
+
+    /// Has the ingestion key of a registration looked up in `keys`, the ingest's own look-up: by
+    /// its hash, with what it remembers, and with the project's blocking and billing.
+    pub fn set_ingestion_keys(&self, keys: Arc<dyn KeyLookup>) {
+        *self.ingestion_keys.write() = Some(keys);
+    }
+
+    /// Whether the ingestion key of a registration is looked up as the ingest looks up its own.
+    pub fn looks_up_ingestion_keys(&self) -> bool {
+        self.ingestion_keys.read().is_some()
     }
 
     /// Serves a Database Agent's Data Observability conversation with `desk`.
@@ -1008,40 +1001,24 @@ impl RunbookServerState {
         self.legacy_agents_seen.read().clone()
     }
 
-    /// Resolves registration credentials presented in `x-oneuptime-token`,
-    /// `x-oneuptime-service-token`, or `x-oneuptime-ingestion-key`, accepting both
-    /// telemetry ingestion keys (including `ou_crypto`-encrypted keys) and `ouca_`
-    /// Cloud AI Agent keys (`#14470` #1/#2).
+    /// What a registration presents in `x-oneuptime-token`, `x-oneuptime-service-token` or
+    /// `x-oneuptime-ingestion-key`: the key of a cloud account's own agent (`ouca_`), else a
+    /// telemetry ingestion key, which the ingest's own check finds, holds to its type, its limit
+    /// and its project's standing, and refuses in the same words ([`authorize_before_body`]).
     pub(super) async fn resolve_registration_auth(
         &self,
         headers: &HeaderMap,
-        surface: RegistrationSurface,
+        surface: TelemetryIngestSurface,
     ) -> Result<RegistrationAuth, Response> {
-        let presented = [
-            "x-oneuptime-token",
-            "x-oneuptime-service-token",
-            "x-oneuptime-ingestion-key",
-        ]
-        .iter()
-        .find_map(|name| {
-            headers
-                .get(*name)
-                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-                .filter(|value| !value.is_empty())
-        })
-        .ok_or_else(|| {
-            json_error(
-                StatusCode::UNAUTHORIZED,
-                "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
-            )
-        })?;
+        let presented = extract_ingestion_token(headers)
+            .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, MISSING_INGESTION_TOKEN_MESSAGE))?;
 
         let unread = |error| storage_failed(&error, "Failed to check the ingestion token.");
         // Check `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key first when formatted as one.
         // It registers its account's Cloud AI agent and nothing else: it is never an ingestion
         // key, so no other registration takes it (Node's ResourceAiAgentRegistrationAuthorization).
         if parse_cloud_ai_agent_key(&presented).is_some() {
-            if surface != RegistrationSurface::ResourceAiAgent {
+            if surface != TelemetryIngestSurface::ResourceAiAgent {
                 return Err(json_error(
                     StatusCode::UNAUTHORIZED,
                     "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
@@ -1092,43 +1069,38 @@ impl RunbookServerState {
         {
             return Ok(RegistrationAuth::with_ingestion_key(project_id, None));
         }
-        if let Some(ref store) = self.pg_store {
-            let key = store
-                .resolve_telemetry_ingest_key(&presented, Utc::now())
-                .await
-                .map_err(unread)?;
-            if let Some(key) = key {
-                if let Some(refusal) =
-                    surface.refusal_of(key.key_type.as_deref(), key.pinned_service_name.as_deref())
-                {
-                    return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, &refusal));
-                }
-                // The key's requests a minute (`getEffectiveRequestsPerMinuteLimit`): its own
-                // limit, else a registration route's default.
-                let limit = key
-                    .requests_per_minute_limit
-                    .and_then(|limit| u64::try_from(limit).ok())
-                    .filter(|limit| *limit > 0)
-                    .unwrap_or(DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE);
-                if let Some(key_id) = key.id {
-                    if let Err(retry_after) = self
-                        .consume_registration_budget(key_id, limit, Utc::now())
-                        .await
-                    {
-                        return Err(json_error_with_retry_after(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            error_body(INGESTION_KEY_LIMIT_MESSAGE),
-                            retry_after,
-                        ));
-                    }
-                }
-                return Ok(RegistrationAuth::with_ingestion_key(key.project_id, key.id));
+        let keys = self.ingestion_keys.read().clone();
+        let Some(keys) = keys else {
+            if self.pg_store.is_none() {
+                return Err(json_error(
+                    StatusCode::UNAUTHORIZED,
+                    INVALID_INGESTION_TOKEN_MESSAGE,
+                ));
             }
-        }
-        Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
-        ))
+            tracing::error!(
+                "an agent could not register: this server was given no look-up of ingestion keys"
+            );
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            ));
+        };
+        // A registration waits in no queue, so nothing sheds it.
+        let queues = InMemoryQueueShedder::new();
+        let policy =
+            authorize_before_body(headers, surface, keys.as_ref(), self, &queues, Utc::now())
+                .await
+                .map_err(|refusal| ingestion_key_refused(&refusal))?
+                .policy;
+        let project_id = Uuid::parse_str(&policy.project_id).map_err(|error| {
+            tracing::error!(%error, "an agent could not register: its ingestion key names no project");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            )
+        })?;
+        let key_id = Uuid::parse_str(&policy.ingestion_key_id).ok();
+        Ok(RegistrationAuth::with_ingestion_key(project_id, key_id))
     }
 
     /// The project whose telemetry ingestion key a registration presents,
@@ -1139,7 +1111,7 @@ impl RunbookServerState {
         &self,
         headers: &HeaderMap,
     ) -> Result<Uuid, Response> {
-        self.resolve_registration_auth(headers, RegistrationSurface::KubernetesAgentRunner)
+        self.resolve_registration_auth(headers, TelemetryIngestSurface::KubernetesAgentRunner)
             .await
             .map(|auth| auth.project_id)
     }

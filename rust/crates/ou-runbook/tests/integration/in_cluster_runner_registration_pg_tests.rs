@@ -3,6 +3,7 @@
 //! (`tests/fixtures/in_cluster_runner_registrations.json`, recorded from
 //! `KubernetesClusterAiAccessService.registerKubernetesAgentRunner` at 18.8.0).
 
+use super::registration_key_pg_tests::ingestion_keys;
 use axum::{
     body::Body,
     http::{header, HeaderMap, Method, Request, StatusCode},
@@ -62,6 +63,9 @@ impl Server {
             "registrations:",
             Arc::new(LocalCacheBackend::new(64)),
         );
+        state
+            .server_state()
+            .set_ingestion_keys(ingestion_keys(pool, "test-secret", None));
         Self {
             router: state.router(),
             state,
