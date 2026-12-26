@@ -87,6 +87,16 @@ pub(super) fn register(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
+    let target_hooks = |kind| EscalationRuleTargetHooks {
+        kind,
+        postgres: deps.postgres.clone(),
+        feeds: deps.feeds(),
+        cache: deps.cache.clone(),
+        teller: deps.schedule_change_teller.clone(),
+        dashboard_url: deps.dashboard_url.clone(),
+        encryption_secret: deps.encryption_secret.clone(),
+        previous_encryption_secret: deps.previous_encryption_secret.clone(),
+    };
     registry.register(
         "OnCallDutyPolicy",
         Arc::new(PolicyHooks {
@@ -106,6 +116,7 @@ pub(super) fn register(
         "OnCallDutyPolicySchedule",
         Arc::new(ScheduleHooks {
             postgres: deps.postgres.clone(),
+            schedules: target_hooks(RuleTargetKind::Schedule),
         }),
     )?;
     registry.register(
@@ -128,19 +139,7 @@ pub(super) fn register(
             RuleTargetKind::Schedule,
         ),
     ] {
-        registry.register(
-            tbl,
-            Arc::new(EscalationRuleTargetHooks {
-                kind: target_kind,
-                postgres: deps.postgres.clone(),
-                feeds: deps.feeds(),
-                cache: deps.cache.clone(),
-                teller: deps.schedule_change_teller.clone(),
-                dashboard_url: deps.dashboard_url.clone(),
-                encryption_secret: deps.encryption_secret.clone(),
-                previous_encryption_secret: deps.previous_encryption_secret.clone(),
-            }),
-        )?;
+        registry.register(tbl, Arc::new(target_hooks(target_kind)))?;
     }
     for (tbl, rule_col, method_kind) in [
         (

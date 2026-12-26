@@ -229,13 +229,100 @@ async fn create_as(
         .ok_or_else(|| DbError::Database(format!("The new {name} has no id.")))
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct ScheduleTimezoneChangeCarryForward {
-    pub(super) entries: Vec<(Uuid, Tz, Tz)>,
+/// A schedule that is given another time zone.
+#[derive(Debug, Clone, Copy)]
+struct TimezoneMove {
+    schedule: Uuid,
+    project: Uuid,
+    from: Tz,
+    to: Tz,
+}
+
+/// The schedules that an update moves to another time zone.
+struct TimezoneMoves(Vec<TimezoneMove>);
+
+impl TimezoneMove {
+    /// The move of `schedule` to `to`, unless it stands there, or in no zone there is.
+    fn of(schedule: &PgRow, to: Tz) -> Option<Self> {
+        let id = |column: &str| Uuid::parse_str(&schedule.get(column).and_then(read_id)?).ok();
+        let from: Tz = schedule.get("timezone")?.as_str()?.trim().parse().ok()?;
+        (from != to).then_some(Self {
+            schedule: id("_id")?,
+            project: id("projectId")?,
+            from,
+            to,
+        })
+    }
+
+    /// What is written to `layer`, a row of the schedule, for each of its times to read on the
+    /// clock as before.
+    fn of_layer(&self, layer: &PgRow) -> Map<String, Value> {
+        let mut moved = Map::new();
+        for column in ["startsAt", "handOffTime"] {
+            if let Some(at) = layer.get(column).and_then(moment_of) {
+                let at = move_moment_to_timezone(at, self.from, self.to);
+                let at = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+                moved.insert(column.to_string(), json!(at));
+            }
+        }
+        if let Some(hours) = layer.get("restrictionTimes") {
+            let hours = move_restriction_times_json_to_timezone(hours, self.from, self.to);
+            moved.insert("restrictionTimes".to_string(), hours);
+        }
+        moved
+    }
+
+    /// Moves the schedule's layers. The hooks of a layer are left out: they judge the hours a
+    /// person writes, and would tell the people of each layer while the next is still on the old
+    /// clock. A layer that cannot be moved keeps no other from it.
+    async fn move_layers(&self, ctx: HookContext<'_>) -> Result<(), DbError> {
+        let mut props = InteractionProps::root();
+        props.ignore_hooks = true;
+        let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
+        let of_schedule = json!(self.schedule.to_string());
+        let layers = ctx
+            .service
+            .find_by(
+                layer_table,
+                object([("onCallDutyPolicyScheduleId", of_schedule)]),
+                Some(&columns(&[
+                    "_id",
+                    "startsAt",
+                    "handOffTime",
+                    "restrictionTimes",
+                ])),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &props,
+                false,
+            )
+            .await?;
+        for layer in layers.rows {
+            let id = layer.get("_id").and_then(read_id);
+            let Some(id) = id.and_then(|id| Uuid::parse_str(&id).ok()) else {
+                continue;
+            };
+            let moved = self.of_layer(&layer);
+            if moved.is_empty() {
+                continue;
+            }
+            if let Err(error) = ctx
+                .service
+                .update_one_by_id(layer_table, id, moved, None, &props)
+                .await
+            {
+                error!(layer_id = %id, %error, "Could not move a layer of an on-call schedule to the schedule's new time zone");
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct ScheduleHooks {
     pub(super) postgres: Option<PgPool>,
+    /// What works out again who is on call in a schedule.
+    pub(super) schedules: EscalationRuleTargetHooks,
 }
 
 /// The on-call user groups that followed the schedules a delete takes away.
@@ -267,143 +354,53 @@ impl ModelHooks for ScheduleHooks {
         Ok(created)
     }
 
-    /// Detects `timezone` changes before update so `on_update_success` can move every saved
-    /// layer's wall-clock times (`startsAt`, `handOffTime`, `restrictionTimes`) cleanly into
-    /// the new timezone (`#14417` Finding 5, `A4-T2-09`).
+    /// The schedules that the update moves to another time zone, read while they stand in the old
+    /// one.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let Some(new_tz_str) = update_by
-            .data
-            .get("timezone")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let written = update_by.data.get("timezone").and_then(Value::as_str);
+        let Some(Ok(to)) = written.map(|zone| zone.trim().parse::<Tz>()) else {
             return Ok(OnUpdate::new(update_by));
         };
-        let Ok(new_tz) = new_tz_str.parse::<Tz>() else {
-            return Ok(OnUpdate::new(update_by));
-        };
-
-        let select = object([("_id", json!(true)), ("timezone", json!(true))]);
-        let existing = ctx
+        let select = columns(&["_id", "projectId", "timezone"]);
+        let moves: Vec<TimezoneMove> = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-
-        let mut entries: Vec<(Uuid, Tz, Tz)> = Vec::new();
-        for row in existing {
-            let Some(id_str) = row.get("_id").and_then(read_id) else {
-                continue;
-            };
-            let Ok(sched_uuid) = Uuid::parse_str(&id_str) else {
-                continue;
-            };
-            let Some(old_tz_str) = row.get("timezone").and_then(Value::as_str).map(str::trim)
-            else {
-                continue;
-            };
-            let Ok(old_tz) = old_tz_str.parse::<Tz>() else {
-                continue;
-            };
-            if old_tz != new_tz {
-                entries.push((sched_uuid, old_tz, new_tz));
-            }
-        }
-        if entries.is_empty() {
+            .await?
+            .iter()
+            .filter_map(|schedule| TimezoneMove::of(schedule, to))
+            .collect();
+        if moves.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(ScheduleTimezoneChangeCarryForward { entries }),
+            CarryForward::new(TimezoneMoves(moves)),
         ))
     }
 
+    /// The layers of a schedule in another time zone move with it: a 09:00 hand-off stays at
+    /// 09:00. Once all of them have, who is on call is worked out, and whoever comes or goes is
+    /// told; the hand-off job makes up for a server that stops before it.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(carried) = on_update
-            .carry_forward
-            .get::<ScheduleTimezoneChangeCarryForward>()
-            .cloned()
-        else {
+        let Some(TimezoneMoves(moves)) = on_update.carry_forward.take::<TimezoneMoves>() else {
             return Ok(());
         };
-        let root = InteractionProps::root();
-        let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
-        let select = object([
-            ("_id", json!(true)),
-            ("startsAt", json!(true)),
-            ("handOffTime", json!(true)),
-            ("restrictionTimes", json!(true)),
-        ]);
-
-        for (sched_uuid, old_tz, new_tz) in carried.entries {
+        for moved in moves {
+            let sched_uuid = moved.schedule;
             if !updated_ids.contains(&sched_uuid) {
                 continue;
             }
-            let layers = ctx
-                .service
-                .find_by(
-                    layer_table,
-                    object([("onCallDutyPolicyScheduleId", json!(sched_uuid.to_string()))]),
-                    Some(&select),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &root,
-                    false,
-                )
-                .await?;
-            for layer in layers.rows {
-                let Some(layer_id) = layer
-                    .get("_id")
-                    .and_then(read_id)
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-                else {
-                    continue;
-                };
-                let mut patch = Map::new();
-                if let Some(starts_at) = layer.get("startsAt").and_then(moment_of) {
-                    let moved = move_moment_to_timezone(starts_at, old_tz, new_tz);
-                    patch.insert(
-                        "startsAt".to_string(),
-                        json!(moved.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    );
-                }
-                if let Some(handoff) = layer.get("handOffTime").and_then(moment_of) {
-                    let moved = move_moment_to_timezone(handoff, old_tz, new_tz);
-                    patch.insert(
-                        "handOffTime".to_string(),
-                        json!(moved.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    );
-                }
-                if let Some(rt) = layer.get("restrictionTimes") {
-                    let moved_rt = move_restriction_times_json_to_timezone(rt, old_tz, new_tz);
-                    patch.insert("restrictionTimes".to_string(), moved_rt);
-                }
-                if !patch.is_empty() {
-                    if let Err(err) = ctx
-                        .service
-                        .update_one_by_id(layer_table, layer_id, patch, None, &root)
-                        .await
-                    {
-                        tracing::error!(
-                            layer_id = %layer_id,
-                            error = %err,
-                            "Failed adjusting schedule layer timezone after schedule timezone change"
-                        );
-                    }
-                }
+            if let Err(error) = moved.move_layers(ctx).await {
+                error!(schedule_id = %sched_uuid, %error, "Could not read the layers of an on-call schedule to move them to its new time zone");
             }
             if let Some(ref pool) = self.postgres {
                 if let Err(err) = sqlx::query(
@@ -421,6 +418,9 @@ impl ModelHooks for ScheduleHooks {
                         "Failed marking schedule rosterRefreshDueAt after timezone update"
                     );
                 }
+                self.schedules
+                    .refresh_schedule_on_attachment_change(pool, moved.project, sched_uuid)
+                    .await;
             }
         }
         Ok(())
