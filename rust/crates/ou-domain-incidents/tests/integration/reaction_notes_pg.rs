@@ -3,7 +3,8 @@
 //! 📣 on a message - or on a reply - in the channel of an incident or an alert saves the
 //! message as a note by the person who reacted, once, and says so in its thread; somebody who
 //! may not add the note, or whose account is not connected, is told there and nothing is
-//! saved; and a public reaction on a private incident saves a private note.
+//! saved; a public reaction on a private incident saves a private note; and the channels take
+//! turns, so a job without time for all of them leaves none out for good.
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHoo
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::executors::workspace_reaction_notes::sync_reaction_notes;
 use parking_lot::Mutex;
@@ -41,6 +42,8 @@ const ALERT_CHANNEL: &str = "19:alert@thread.tacv2";
 struct Teams {
     messages: Vec<(String, Value)>,
     said: Vec<(String, Value)>,
+    /// A job's deadline, which passes as the next channel is read.
+    deadline: Option<JobDeadline>,
 }
 
 type Fake = Arc<Mutex<Teams>>;
@@ -50,7 +53,10 @@ async fn graph(
     Path(path): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Json<Value> {
-    let teams = teams.lock();
+    let mut teams = teams.lock();
+    if let Some(deadline) = teams.deadline.take() {
+        deadline.end(DeadlineReason::Timeout("The time is up.".to_string()));
+    }
     let messages: Vec<&Value> = teams
         .messages
         .iter()
@@ -92,11 +98,14 @@ async fn start(teams: &Fake) -> TestResult<String> {
     Ok(base)
 }
 
+#[derive(Clone)]
 struct World {
     pool: PgPool,
     service: Arc<PgService>,
     deps: ExecutorDeps,
     teams: Fake,
+    /// Where the fake of Microsoft Teams answers.
+    base: String,
     project: Uuid,
     incident: Uuid,
     alert: Uuid,
@@ -106,8 +115,21 @@ struct World {
 }
 
 impl World {
+    /// The same installation, in another project.
+    async fn in_another_project(&self, channel: &str) -> TestResult<Self> {
+        let channels = [("Incident", channel)];
+        let (project, records) =
+            connected_project(&self.pool, &self.service, &self.base, &channels).await?;
+        Ok(Self {
+            project,
+            incident: records[0],
+            alert: Uuid::nil(),
+            ..self.clone()
+        })
+    }
+
     async fn person(&self, name: &str, permission: &str) -> TestResult<Uuid> {
-        let (id, team) = (Uuid::new_v4(), Uuid::new_v4());
+        let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "version")
                VALUES ($1, $2, $3, $4, TRUE, 1)"#,
@@ -118,12 +140,19 @@ impl World {
         .bind(id.simple().to_string())
         .execute(&self.pool)
         .await?;
+        self.join(id, permission).await?;
+        Ok(id)
+    }
+
+    /// Makes a person a member of the project, in a team of their own.
+    async fn join(&self, user: Uuid, permission: &str) -> TestResult {
+        let team = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#,
         )
         .bind(team)
         .bind(self.project)
-        .bind(format!("{name}'s team"))
+        .bind(format!("Team {}", team.simple()))
         .bind(team.simple().to_string())
         .execute(&self.pool)
         .await?;
@@ -134,7 +163,7 @@ impl World {
         .bind(Uuid::new_v4())
         .bind(self.project)
         .bind(team)
-        .bind(id)
+        .bind(user)
         .execute(&self.pool)
         .await?;
         sqlx::query(
@@ -147,7 +176,7 @@ impl World {
         .bind(permission)
         .execute(&self.pool)
         .await?;
-        Ok(id)
+        Ok(())
     }
 
     /// Connects a person's Microsoft Teams account, `aad`.
@@ -235,6 +264,96 @@ fn message(id: &str, html: &str, posted: DateTime<Utc>, reactions: &[Value]) -> 
     })
 }
 
+/// A project connected to Microsoft Teams, with an open record of each kind in its channel.
+async fn connected_project(
+    pool: &PgPool,
+    service: &PgService,
+    base: &str,
+    channels: &[(&str, &str)],
+) -> TestResult<(Uuid, Vec<Uuid>)> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Acme', $2, 1)"#,
+    )
+    .bind(project)
+    .bind(project.simple().to_string())
+    .execute(pool)
+    .await?;
+    let mut records = Vec::new();
+    for &(kind, channel) in channels {
+        let lower = kind.to_lowercase();
+        let (state, severity, record) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (table, id) in [("State", state), ("Severity", severity)] {
+            // An alert's state has no slug.
+            let slug = if (kind, table) == ("Alert", "State") {
+                ""
+            } else {
+                r#", "slug""#
+            };
+            let sql = format!(
+                r#"INSERT INTO "{kind}{table}" ("_id", "projectId", "name", "color", "order", "version"{slug})
+                   VALUES ($1, $2, 'Open', '#000000', 1, 1{value})"#,
+                value = if slug.is_empty() { "" } else { ", $3" },
+            );
+            let mut insert = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).bind(project);
+            if !slug.is_empty() {
+                insert = insert.bind(id.simple().to_string());
+            }
+            insert.execute(pool).await?;
+        }
+        let sql = format!(
+            r#"INSERT INTO "{kind}" ("_id", "projectId", "title", "description", "{lower}Number",
+                   "{lower}NumberWithPrefix", "{lower}SeverityId", "current{kind}StateId",
+                   "postUpdatesToWorkspaceChannels", "createdAt", "updatedAt", "version"{slug})
+               VALUES ($1, $2, 'Checkout is down', '', 7, '{prefix}-7', $3, $4, $5, NOW(), NOW(), 1{own})"#,
+            prefix = if kind == "Incident" { "INC" } else { "ALT" },
+            // Only an incident has a slug.
+            slug = if kind == "Incident" {
+                r#", "slug""#
+            } else {
+                ""
+            },
+            own = if kind == "Incident" {
+                format!(", 'checkout-{}'", record.simple())
+            } else {
+                String::new()
+            },
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(record)
+            .bind(project)
+            .bind(severity)
+            .bind(state)
+            .bind(json!([{
+                "id": channel, "name": lower, "workspaceType": "MicrosoftTeams", "teamId": TEAM,
+                "notificationRuleId": Uuid::new_v4().to_string()
+            }]))
+            .execute(pool)
+            .await?;
+        records.push(record);
+    }
+    let mut connection = Map::new();
+    connection.insert("projectId".into(), json!(project.to_string()));
+    connection.insert("workspaceType".into(), json!("MicrosoftTeams"));
+    connection.insert("workspaceProjectId".into(), json!("acme-tenant"));
+    connection.insert("authToken".into(), json!("old.graph.token"));
+    connection.insert(
+        "miscData".into(),
+        json!({ "botId": "app-1", "installedTeams": { "t": {
+            "graphTeamId": TEAM, "teamsThreadId": "19:team", "name": "Ops", "serviceUrl": base
+        }}}),
+    );
+    service
+        .create(
+            find_table("WorkspaceProjectAuthToken").ok_or("the table")?,
+            connection,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok((project, records))
+}
+
 /// A project connected to Microsoft Teams, with an open incident and an open alert, each with
 /// its own channel.
 async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
@@ -259,89 +378,11 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
             ..PgServiceConfig::default()
         },
     ));
-    let project = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Acme', $2, 1)"#,
-    )
-    .bind(project)
-    .bind(project.simple().to_string())
-    .execute(&pool)
-    .await?;
-    let mut records = Vec::new();
-    for (kind, channel) in [("Incident", INCIDENT_CHANNEL), ("Alert", ALERT_CHANNEL)] {
-        let lower = kind.to_lowercase();
-        let (state, severity, record) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        for (table, id) in [("State", state), ("Severity", severity)] {
-            // An alert's state has no slug.
-            let slug = if (kind, table) == ("Alert", "State") {
-                ""
-            } else {
-                r#", "slug""#
-            };
-            let sql = format!(
-                r#"INSERT INTO "{kind}{table}" ("_id", "projectId", "name", "color", "order", "version"{slug})
-                   VALUES ($1, $2, 'Open', '#000000', 1, 1{value})"#,
-                value = if slug.is_empty() { "" } else { ", $3" },
-            );
-            let mut insert = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).bind(project);
-            if !slug.is_empty() {
-                insert = insert.bind(id.simple().to_string());
-            }
-            insert.execute(&pool).await?;
-        }
-        let sql = format!(
-            r#"INSERT INTO "{kind}" ("_id", "projectId", "title", "description", "{lower}Number",
-                   "{lower}NumberWithPrefix", "{lower}SeverityId", "current{kind}StateId",
-                   "postUpdatesToWorkspaceChannels", "createdAt", "updatedAt", "version"{slug})
-               VALUES ($1, $2, 'Checkout is down', '', 7, '{prefix}-7', $3, $4, $5, NOW(), NOW(), 1{own})"#,
-            prefix = if kind == "Incident" { "INC" } else { "ALT" },
-            // Only an incident has a slug.
-            slug = if kind == "Incident" {
-                r#", "slug""#
-            } else {
-                ""
-            },
-            own = if kind == "Incident" {
-                ", 'checkout'"
-            } else {
-                ""
-            },
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(record)
-            .bind(project)
-            .bind(severity)
-            .bind(state)
-            .bind(json!([{
-                "id": channel, "name": lower, "workspaceType": "MicrosoftTeams", "teamId": TEAM,
-                "notificationRuleId": Uuid::new_v4().to_string()
-            }]))
-            .execute(&pool)
-            .await?;
-        records.push(record);
-    }
-    let mut connection = Map::new();
-    connection.insert("projectId".into(), json!(project.to_string()));
-    connection.insert("workspaceType".into(), json!("MicrosoftTeams"));
-    connection.insert("workspaceProjectId".into(), json!("acme-tenant"));
-    connection.insert("authToken".into(), json!("old.graph.token"));
-    connection.insert(
-        "miscData".into(),
-        json!({ "botId": "app-1", "installedTeams": { "t": {
-            "graphTeamId": TEAM, "teamsThreadId": "19:team", "name": "Ops", "serviceUrl": base
-        }}}),
-    );
-    service
-        .create(
-            find_table("WorkspaceProjectAuthToken").ok_or("the table")?,
-            connection,
-            &InteractionProps::root(),
-            Vec::new(),
-        )
-        .await?;
+    let channels = [("Incident", INCIDENT_CHANNEL), ("Alert", ALERT_CHANNEL)];
+    let (project, records) = connected_project(&pool, &service, &base, &channels).await?;
     let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
     client.sign_in_origin_override = Some(base.clone());
-    client.graph_origin_override = Some(base);
+    client.graph_origin_override = Some(base.clone());
     let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
         .with_teams_client(client)
         .with_teams_app(TeamsAppCredentials {
@@ -358,6 +399,7 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         service,
         deps,
         teams,
+        base,
         project,
         incident: records[0],
         alert: records[1],
@@ -643,6 +685,49 @@ async fn a_megaphone_on_a_private_incident_saves_a_private_note_and_says_so() ->
         "{said:?}"
     );
     assert_ne!(w.alert, w.incident);
+    Ok(())
+}
+
+/// A run that is out of time leaves the channels it did not read to the next, of the project it
+/// stopped in and of all the others.
+#[tokio::test]
+async fn the_channels_of_every_project_have_their_turn() -> TestResult {
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let mut worlds = vec![w.clone()];
+    let mut channels = vec![INCIDENT_CHANNEL, ALERT_CHANNEL];
+    for channel in ["19:second@thread.tacv2", "19:third@thread.tacv2"] {
+        let other = w.in_another_project(channel).await?;
+        other.join(w.ada, "ProjectMember").await?;
+        other.link(w.ada, "aad-ada").await?;
+        worlds.push(other);
+        channels.push(channel);
+    }
+    let now = Utc::now();
+    let pin = |channel: &str, id: &str| {
+        let pinned = [reaction("📌", "aad-ada", "Ada", now)];
+        w.post(channel, message(id, "<p>Rolling back</p>", now, &pinned));
+    };
+    for channel in &channels {
+        pin(channel, "100");
+    }
+
+    // Each run has time for one of the four channels.
+    for run in 1..=channels.len() {
+        let deadline = JobDeadline::none();
+        w.teams.lock().deadline = Some(deadline.clone());
+        let saved = sync_reaction_notes(&w.deps, &deadline).await?;
+        assert_eq!(saved, 1, "run {run}");
+    }
+    for world in &worlds {
+        assert_eq!(world.notes("IncidentInternalNote").await?.len(), 1);
+    }
+    assert_eq!(w.notes("AlertInternalNote").await?.len(), 1);
+
+    // One with time for all of them reads each once.
+    for channel in &channels {
+        pin(channel, "101");
+    }
+    assert_eq!(w.run().await?, 4);
     Ok(())
 }
 
