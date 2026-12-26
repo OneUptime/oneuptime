@@ -1287,30 +1287,14 @@ impl StripeApi<'_> {
             if is_trialing(sub, request.now) {
                 continue;
             }
-            let metered_items: Vec<(&str, &str)> = list_data(&sub["items"])
-                .iter()
-                .filter(|item| item["price"]["recurring"]["usage_type"].as_str() == Some("metered"))
-                .filter_map(|item| Some((id_of(&item["id"])?, id_of(&item["price"]["id"])?)))
-                .collect();
-            if metered_items.is_empty() {
+            let items = items_clearing_accrued_usage(sub);
+            if items.is_empty() {
                 continue;
             }
-            let mut owned: Vec<(String, String)> = Vec::new();
-            let mut idx = 0usize;
-            for (item_id, _) in &metered_items {
-                owned.push((format!("items[{idx}][id]"), (*item_id).to_string()));
-                owned.push((format!("items[{idx}][deleted]"), "true".to_string()));
-                owned.push((format!("items[{idx}][clear_usage]"), "true".to_string()));
-                idx += 1;
-            }
-            for (_, price_id) in &metered_items {
-                owned.push((format!("items[{idx}][price]"), (*price_id).to_string()));
-                idx += 1;
-            }
-            owned.push(("proration_behavior".to_string(), "none".to_string()));
-            let params: Vec<(&str, &str)> = owned
+            let params: Vec<(&str, &str)> = items
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
+                .chain([("proration_behavior", "none")])
                 .collect();
             self.write(
                 "clear the usage accrued before extending the trial",
@@ -1608,6 +1592,35 @@ fn is_trialing(subscription: &Value, now: DateTime<Utc>) -> bool {
         || subscription["trial_end"]
             .as_i64()
             .is_some_and(|end| end != 0 && end > now.timestamp())
+}
+
+/// The changes of its items that clear what `subscription` has used in its current billing period
+/// (Node's `getItemsClearingAccruedUsage`): the item of each usage price is deleted with its usage,
+/// and the price put back on a new one with the tax rates and the metadata the old one had. Empty
+/// when it has no usage price.
+fn items_clearing_accrued_usage(subscription: &Value) -> Vec<(String, String)> {
+    let metered: Vec<(&str, &str, &Value)> = list_data(&subscription["items"])
+        .iter()
+        .filter(|item| item["price"]["recurring"]["usage_type"].as_str() == Some("metered"))
+        .filter_map(|item| Some((id_of(&item["id"])?, id_of(&item["price"])?, item)))
+        .collect();
+    let mut changes: Vec<(String, String)> = Vec::new();
+    for (n, (item_id, _, _)) in metered.iter().enumerate() {
+        changes.push((format!("items[{n}][id]"), item_id.to_string()));
+        changes.push((format!("items[{n}][deleted]"), "true".to_string()));
+        changes.push((format!("items[{n}][clear_usage]"), "true".to_string()));
+    }
+    for (n, (_, price_id, item)) in (metered.len()..).zip(&metered) {
+        changes.push((format!("items[{n}][price]"), price_id.to_string()));
+        let tax_rates = item["tax_rates"].as_array().into_iter().flatten();
+        for (m, tax_rate) in tax_rates.filter_map(id_of).enumerate() {
+            changes.push((format!("items[{n}][tax_rates][{m}]"), tax_rate.to_string()));
+        }
+        for (key, value) in item["metadata"].as_object().into_iter().flatten() {
+            changes.push((format!("items[{n}][metadata][{key}]"), text(value)));
+        }
+    }
+    changes
 }
 
 /// A payment method, as Node's `getPaymentMethods` writes one.

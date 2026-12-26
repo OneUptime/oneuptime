@@ -10,14 +10,14 @@ mod stripe;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_billing::{
-    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, InvoiceCharge,
-    LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice, MeteredPlanReportOptions,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, ProductType,
-    ServerMeteredPlan, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionPlan, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage, Trial,
-    CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
-    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
-    UNEXPECTED_INVOICE_DISCOUNT,
+    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, ExtendTrialRequest,
+    InvoiceCharge, LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice,
+    MeteredPlanReportOptions, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer,
+    PaymentMethod, ProductType, ServerMeteredPlan, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlan, SubscriptionStatus, SubscriptionStatusEntry,
+    SubscriptionStatusPage, Trial, CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED,
+    MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
+    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
 };
 use ou_ee::billing::{
     StripeBillingProvider, DEFAULT_STRIPE_INVOICE_FOOTER, NO_PAYMENT_METHODS_MESSAGE,
@@ -1728,6 +1728,81 @@ async fn a_trial_is_a_trial_only_while_it_is_ahead() -> TestResult {
         assert!(call
             .form()
             .contains(&("trial_end".to_string(), "now".to_string())));
+    }
+    Ok(())
+}
+
+/// The trial of a customer who already pays is extended without billing the usage of the period
+/// they are in: each usage price goes and comes back without it. It comes back with the tax rates
+/// and the metadata set on it, so later invoices charge the tax they charged before (#18595).
+#[tokio::test]
+async fn a_longer_trial_keeps_the_tax_rates_and_metadata_of_each_usage_price() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+    let price = |id: &str, usage: &str| json!({"id": id, "recurring": {"usage_type": usage}});
+    let vat = json!({"id": "txr_vat", "object": "tax_rate", "percentage": 20.0});
+    let usage = json!([
+        {
+            "id": "si_logs",
+            "price": price("price_logs", "metered"),
+            "tax_rates": [vat, {"id": "txr_city"}],
+            "metadata": {"costCentre": "observability"},
+        },
+        {"id": "si_traces", "price": price("price_traces", "metered"), "tax_rates": [], "metadata": {}},
+        {"id": "si_seats", "price": price("price_seats", "licensed"), "tax_rates": [vat], "metadata": {}},
+    ]);
+    mock.on(
+        "GET /subscriptions/sub_1",
+        vec![subscription("active", usage, Value::Null)],
+    );
+    let now = Utc::now();
+    let trial_ends_at = now + TimeDelta::days(30);
+    stripe
+        .extend_trial_to_date(ExtendTrialRequest {
+            subscription_id: "sub_plan",
+            metered_subscription_id: Some("sub_1"),
+            trial_ends_at,
+            now,
+        })
+        .await?;
+
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(|call| call.route()).collect::<Vec<_>>(),
+        [
+            "GET /subscriptions/sub_plan",
+            "GET /subscriptions/sub_1",
+            "POST /subscriptions/sub_1",
+            "POST /subscriptions/sub_1",
+            "POST /subscriptions/sub_plan",
+        ]
+    );
+    assert_eq!(
+        calls[2].form(),
+        pairs(&[
+            ("items[0][id]", "si_logs"),
+            ("items[0][deleted]", "true"),
+            ("items[0][clear_usage]", "true"),
+            ("items[1][id]", "si_traces"),
+            ("items[1][deleted]", "true"),
+            ("items[1][clear_usage]", "true"),
+            ("items[2][price]", "price_logs"),
+            ("items[2][tax_rates][0]", "txr_vat"),
+            ("items[2][tax_rates][1]", "txr_city"),
+            ("items[2][metadata][costCentre]", "observability"),
+            ("items[3][price]", "price_traces"),
+            ("proration_behavior", "none"),
+        ])
+    );
+    let trial_end = trial_ends_at.timestamp().to_string();
+    for moved in &calls[3..] {
+        assert_eq!(
+            moved.form(),
+            pairs(&[
+                ("trial_end", trial_end.as_str()),
+                ("proration_behavior", "none"),
+            ])
+        );
     }
     Ok(())
 }
