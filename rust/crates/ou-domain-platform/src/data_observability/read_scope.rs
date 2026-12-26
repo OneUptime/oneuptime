@@ -57,6 +57,19 @@ pub(crate) fn any_of(ids: impl IntoIterator<Item = Uuid>) -> Value {
     json!({ "_type": "Includes", "value": ids })
 }
 
+/// The page of a list a request asks for: how many to leave out before it, and how many it holds -
+/// `default` when the request does not say, and `max` at most.
+pub(crate) fn page_asked_for(body: &Value, default: usize, max: usize) -> (usize, usize) {
+    let whole = |name: &str| {
+        body.get(name)
+            .and_then(Value::as_f64)
+            .filter(|value| value.fract() == 0.0 && *value > 0.0)
+            .map(|value| value as usize)
+    };
+    let limit = whole("limit").map_or(default, |limit| limit.min(max));
+    (whole("skip").unwrap_or(0), limit)
+}
+
 /// Whether `error` says that the caller may not, rather than that something failed.
 pub(crate) fn is_refusal(error: &DbError) -> bool {
     matches!(

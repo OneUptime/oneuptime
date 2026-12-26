@@ -12,7 +12,7 @@ use crate::data_observability::database_agent_state::{
     agent_state_for_store, read_agents_by_server,
 };
 use crate::data_observability::read_scope::{
-    any_of, db, iso, query, table, DatabaseReach, ReadScope,
+    any_of, db, iso, page_asked_for, query, table, DatabaseReach, ReadScope,
 };
 use crate::data_observability::skipped_tables::skipped_tables_for_page;
 use chrono::{DateTime, Duration, Utc};
@@ -28,6 +28,8 @@ use uuid::Uuid;
 
 /// The most stores of each list read.
 const MAX_STORES: i64 = 500;
+/// The most buckets one page of Storage Paths holds, and how many it holds when not asked.
+const MAX_BUCKETS: usize = 500;
 /// The most stores read for the suggestions.
 const MAX_STORES_READ: i64 = 1_000;
 /// The most databases suggested at once.
@@ -442,42 +444,70 @@ async fn of_readable_stores<T>(
         .collect())
 }
 
-/// The buckets of the project the caller reads, with the paths of each that are watched
-/// (`storage-paths`).
+/// The buckets of the project the caller reads by name, those whose name holds the text `body`
+/// asks for, with the paths of each that are watched (`storage-paths`): a page of them, and how
+/// many there are.
 pub async fn storage_paths(
     pool: &PgPool,
     project_id: Uuid,
     databases: &DatabaseReach<'_>,
-) -> Result<Vec<Value>, DbError> {
-    let buckets = read_storage_paths(pool, project_id).await.map_err(db)?;
-    of_readable_stores(databases, buckets).await
+    body: &Value,
+) -> Result<Value, DbError> {
+    let search = match body.get("search") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.trim()).filter(|text| !text.is_empty()),
+        Some(_) => return Err(DbError::BadData("Give the search as a text.".to_string())),
+    };
+    let found = buckets_by_name(pool, project_id, search)
+        .await
+        .map_err(db)?;
+    let found = found.into_iter().map(|id| (id, id)).collect();
+    let readable = of_readable_stores(databases, found).await?;
+    let (skip, limit) = page_asked_for(body, MAX_BUCKETS, MAX_BUCKETS);
+    let page: Vec<Uuid> = readable.iter().skip(skip).take(limit).copied().collect();
+    let stores = read_storage_paths(pool, &page).await.map_err(db)?;
+    Ok(json!({ "stores": stores, "count": readable.len() }))
 }
 
-async fn read_storage_paths(
+/// The project's buckets in the order of their names, those whose name holds `search`, if one is
+/// given.
+async fn buckets_by_name(
     pool: &PgPool,
     project_id: Uuid,
-) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    search: Option<&str>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let kinds: Vec<String> = OBJECT_STORE_KINDS.iter().map(|k| k.to_string()).collect();
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataStore"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = false
+             AND "kind" = ANY($2)
+             AND ($3::text IS NULL OR strpos(lower("name"), lower($3)) > 0)
+           ORDER BY "name" ASC, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(&kinds)
+    .bind(search)
+    .fetch_all(pool)
+    .await
+}
+
+/// These buckets by name, with the paths of each that are watched.
+async fn read_storage_paths(pool: &PgPool, buckets: &[Uuid]) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "kind", "watchedPaths", "tableHealthStatus",
                   "tableHealthMessage", "tableHealthCollectedAt"
            FROM "DataStore"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = false
-             AND "kind" = ANY($2)
-           ORDER BY "name" ASC, "_id" ASC
-           LIMIT $3"#,
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY "name" ASC, "_id" ASC"#,
     )
-    .bind(project_id)
-    .bind(&kinds)
-    .bind(MAX_STORES)
+    .bind(buckets)
     .fetch_all(pool)
     .await?;
     rows.iter()
         .map(|row| {
             let text = |column: &str| row.try_get::<Option<String>, _>(column);
-            let id: Uuid = row.try_get("_id")?;
-            let bucket = json!({
-                "dataStoreId": id.to_string(),
+            Ok(json!({
+                "dataStoreId": row.try_get::<Uuid, _>("_id")?.to_string(),
                 "name": text("name")?.unwrap_or_default(),
                 "kind": text("kind")?.unwrap_or_default(),
                 "watchedPaths": text("watchedPaths")?.unwrap_or_default(),
@@ -486,8 +516,7 @@ async fn read_storage_paths(
                 "collectedAt": row
                     .try_get::<Option<DateTime<Utc>>, _>("tableHealthCollectedAt")?
                     .map(iso),
-            });
-            Ok((id, bucket))
+            }))
         })
         .collect()
 }
