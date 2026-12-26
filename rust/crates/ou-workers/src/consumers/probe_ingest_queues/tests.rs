@@ -687,7 +687,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         }))
         .await?;
 
-    // 7. OpenStackChecks (api by checkId + lifecycle by cloudId).
+    // 7. OpenStackChecks (what the checks of the API found).
     let os_check_id = Uuid::new_v4();
     seed_row(
         &pool,
@@ -706,15 +706,23 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
     os_checks
         .process_payload(&json!({
             "probeId": probe_id,
-            "report": { "openStackCloudCheckId": os_check_id, "kind": "api", "succeeded": true, "durationMs": 42, "runs": [] }
+            "report": {
+                "openStackCloudCheckId": os_check_id, "settingsVersion": 1, "kind": "api",
+                "api": {
+                    "startedAt": Utc::now(), "durationInMs": 500, "regionNames": ["north"],
+                    "token": { "status": "Passed", "durationInMs": 500 },
+                    "services": [], "certificates": [], "warnings": []
+                }
+            }
         }))
         .await?;
-    os_checks
-        .process_payload(&json!({
-            "probeId": probe_id,
-            "report": { "openStackCloudId": os_cloud_id, "kind": "lifecycle", "succeeded": false, "errorMessage": "quota exceeded", "runs": [{ "step": "boot" }] }
-        }))
-        .await?;
+    let is_kept: bool = sqlx::query_scalar(
+        r#"SELECT "apiCheckResult" IS NOT NULL FROM "OpenStackCloudCheck" WHERE "_id" = $1"#,
+    )
+    .bind(os_check_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_kept);
 
     Ok(())
 }
