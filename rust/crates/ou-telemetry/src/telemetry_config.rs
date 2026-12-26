@@ -816,6 +816,8 @@ struct PipelineCacheInner<T> {
     kind: TelemetryConfigKind,
     versions: Arc<TelemetryConfigVersions>,
     reads_only_its_kind: fn(&T) -> bool,
+    bytes_of: fn(&T) -> usize,
+    most_bytes: usize,
     clock: Arc<dyn CacheClock>,
     state: Mutex<ConfigCacheState<T>>,
 }
@@ -860,6 +862,8 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
                 kind,
                 versions,
                 reads_only_its_kind,
+                bytes_of: |_| 0,
+                most_bytes: usize::MAX,
                 clock,
                 state: Mutex::new(ConfigCacheState {
                     cache: TtlCache::new(max_entries),
@@ -874,6 +878,16 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
                 }),
             }),
         }
+    }
+
+    /// The same cache, still empty, that keeps `most_bytes` of all projects' at most, as
+    /// `bytes_of` counts them.
+    pub fn up_to(mut self, most_bytes: usize, bytes_of: fn(&T) -> usize) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.bytes_of = bytes_of;
+            inner.most_bytes = most_bytes;
+        }
+        self
     }
 
     /// `key`'s configuration: what was kept, while it holds, else what
@@ -1124,6 +1138,16 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
                 .map(|(_, oldest)| oldest)
                 .unwrap_or_default();
             state.last_read.remove(&oldest);
+        }
+        // The ones read longest ago make room, and are read again for their next batch.
+        let bytes_of = |last: &LastConfigRead<T>| (inner.bytes_of)(&last.value);
+        let mut kept: usize = state.last_read.values().map(bytes_of).sum();
+        while kept > inner.most_bytes {
+            let Some((_, oldest)) = state.last_read_order.pop_first() else {
+                break;
+            };
+            kept -= state.last_read.remove(&oldest).as_ref().map_or(0, bytes_of);
+            state.cache.delete(&oldest);
         }
     }
 

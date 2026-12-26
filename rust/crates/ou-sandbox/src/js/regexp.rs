@@ -21,8 +21,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 /// Maximum number of compiled regex patterns cached across regex literal evaluations, and how much
 /// memory they may take together.
-const REGEX_CACHE_CAP: usize = 512;
-const REGEX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const REGEX_CACHE_CAP: usize = 4_096;
+const REGEX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 /// How much memory `regex-automata` may take for the groups of an expression while a text is
 /// matched. Those of an expression that could take more are read another way (`ManyGroups`).
@@ -206,10 +206,21 @@ impl CompiledMatcher {
 struct CompiledRegexCache {
     compiled: HashMap<(String, String), Arc<CompiledMatcher>>,
     bytes: usize,
+    /// Those that somebody holds, cached or not: however many hold one, it is in memory once.
+    in_use: HashMap<(String, String), Weak<CompiledMatcher>>,
 }
 
 impl CompiledRegexCache {
+    fn get(&self, key: &(String, String)) -> Option<Arc<CompiledMatcher>> {
+        let in_use = || self.in_use.get(key).and_then(Weak::upgrade);
+        self.compiled.get(key).cloned().or_else(in_use)
+    }
+
     fn keep(&mut self, key: (String, String), matcher: Arc<CompiledMatcher>) {
+        if self.in_use.len() == self.in_use.capacity() {
+            self.in_use.retain(|_, held| held.strong_count() > 0);
+        }
+        self.in_use.insert(key.clone(), Arc::downgrade(&matcher));
         let bytes = matcher.size(&key.0);
         if self.compiled.len() >= REGEX_CACHE_CAP || self.bytes + bytes > REGEX_CACHE_BYTES {
             self.compiled.clear();
@@ -315,6 +326,11 @@ impl JsRegExp {
         Ok(Arc::new(compiled))
     }
 
+    /// About how much memory the compiled expression takes.
+    pub fn compiled_bytes(&self) -> usize {
+        self.matcher.size(self.source.as_str())
+    }
+
     /// Compiles a JavaScript regular expression from `pattern` and `flags`.
     pub fn compile(pattern: &str, raw_flags: &str) -> Result<Arc<Self>, SandboxError> {
         Self::compiled(pattern, raw_flags).map(Arc::new)
@@ -383,11 +399,7 @@ impl JsRegExp {
         };
 
         let cache_key = (source.clone(), flags.clone());
-        let cached = compiled_regex_cache()
-            .lock()
-            .compiled
-            .get(&cache_key)
-            .cloned();
+        let cached = compiled_regex_cache().lock().get(&cache_key);
         let matcher = if let Some(m) = cached {
             m
         } else {
@@ -905,6 +917,22 @@ mod tests {
         Ok(groups
             .filter_map(|(place, group)| Some((place, group?)))
             .collect())
+    }
+
+    #[test]
+    fn an_expression_that_somebody_holds_is_in_memory_once() -> TestResult {
+        let mut cache = CompiledRegexCache::default();
+        let key = |pattern: &str| (pattern.to_string(), String::new());
+        for pattern in ["held", "let go"] {
+            let matcher = Arc::new(compile_matcher(pattern, "")?);
+            cache.keep(key(pattern), matcher);
+        }
+        let held = cache.get(&key("held")).ok_or("it is cached")?;
+        cache.compiled.clear();
+        let again = cache.get(&key("held")).ok_or("it is held")?;
+        assert!(Arc::ptr_eq(&held, &again));
+        assert!(cache.get(&key("let go")).is_none());
+        Ok(())
     }
 
     #[test]

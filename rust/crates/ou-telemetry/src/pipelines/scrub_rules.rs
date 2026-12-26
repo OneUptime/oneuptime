@@ -2,6 +2,7 @@
 
 use super::room_for_rules::RoomForRules;
 use super::*;
+use crate::project_rules::HeldRules;
 use crate::scrub_pattern_of_data_type::detectors_of_scrub_pattern;
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::text_readings::find_detector_ranges;
@@ -95,6 +96,16 @@ pub struct ScrubRule {
     pub attribute_keys: Vec<String>,
     /// Evaluation sort order ascending.
     pub sort_order: i32,
+}
+
+impl ScrubRule {
+    /// About how much memory it takes.
+    fn bytes(&self) -> usize {
+        let texts = [&self.id, &self.name].into_iter();
+        let texts = texts.chain(&self.custom_regex).chain(&self.attribute_keys);
+        let texts: usize = texts.map(|text| size_of::<String>() + text.len()).sum();
+        size_of::<Self>() + texts
+    }
 }
 
 /// Fail-closed rule loader trait: returning `Err` aborts ingestion with HTTP `503`.
@@ -355,6 +366,8 @@ pub struct CompiledScrubRule {
     /// A Phone Number or SSN rule read as it was before #11030: its own pattern's matches alone,
     /// without what Data Security finds ([`with_own_phone_and_ssn_patterns`]).
     pub own_pattern_only: bool,
+    /// The memory that the batch has for its rules.
+    _memory: HeldRules,
 }
 
 /// A rule's keys, compiled once for every attribute a record holds
@@ -451,10 +464,42 @@ pub(super) fn builtin_scrub_regexes() -> &'static BuiltInScrubRegexes {
     })
 }
 
+/// How much memory the own patterns of a project's rules may take in all, in MB.
+const MAX_OWN_PATTERNS_MB: usize = 64;
+
+/// What a rule takes of a batch for each of its bytes: copied and with its keys to compare, and
+/// both again as it read before #11030.
+const COPIES_OF_A_RULE: usize = 6;
+
+/// A project's rules, compiled for a batch that has the memory for them.
+///
+/// # Errors
+/// When other batches hold it: this one is not stored without its rules.
+pub(super) fn compile_for_a_batch(
+    rules: Vec<ScrubRule>,
+    project_id: &str,
+    signal: &str,
+) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
+    let bytes: usize = rules.iter().map(ScrubRule::bytes).sum();
+    let memory = HeldRules::at_once(COPIES_OF_A_RULE * bytes).map_err(|refused| {
+        ScrubRulesUnreadableError {
+            project_id: project_id.to_string(),
+            signal: signal.to_string(),
+            reason: refused.to_string(),
+        }
+    })?;
+    let mut compiled = compile_scrub_rules(rules);
+    for rule in &mut compiled {
+        rule._memory = memory.clone();
+    }
+    Ok(compiled)
+}
+
 /// Compiles a list of `ScrubRule`s into linear-time `CompiledScrubRule`s sorted by `sort_order`.
 pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> {
     rules.sort_by_key(|r| r.sort_order);
     let builtins = builtin_scrub_regexes();
+    let mut room_for_patterns = MAX_OWN_PATTERNS_MB * 1024 * 1024;
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
         // A Sensitive Attribute Keys rule reads every key: it names none.
@@ -486,7 +531,8 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                     continue;
                 }
                 number_detectors = detectors_of_scrub_pattern(pattern);
-                (None, OwnScrubPattern::of_rule(pattern, &rule.id))
+                let own = OwnScrubPattern::of_rule(pattern, &rule.id, &mut room_for_patterns);
+                (None, own)
             }
         };
 
@@ -497,6 +543,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             own_pattern,
             number_detectors,
             own_pattern_only: false,
+            _memory: HeldRules::default(),
         });
     }
     out
@@ -555,17 +602,40 @@ pub struct OwnScrubPattern {
 
 impl OwnScrubPattern {
     /// The pattern of the rule `rule_id`; none for one that cannot be run, which the log says once.
-    fn of_rule(pattern: &str, rule_id: &str) -> Option<Self> {
-        match linear_regexp(pattern, "g") {
+    fn of_rule(pattern: &str, rule_id: &str, room: &mut usize) -> Option<Self> {
+        match Self::compiled(pattern, room) {
             Ok(regex) => Some(Self {
                 regex,
                 overruns: AtomicU32::new(0),
             }),
-            Err(refusal) => {
-                say_a_pattern_cannot_run(pattern, rule_id, &refusal);
+            Err(reason) => {
+                say_a_pattern_cannot_run(pattern, rule_id, &reason);
                 None
             }
         }
+    }
+
+    /// `pattern`, in the `room` that all of its project's have, or why it cannot be run. Once one
+    /// does not fit, none is compiled after it.
+    fn compiled(pattern: &str, room: &mut usize) -> Result<Arc<JsRegExp>, String> {
+        let no_room = || {
+            format!(
+                "does not fit in the {MAX_OWN_PATTERNS_MB} MB of memory that the patterns of a \
+                 project's rules may take."
+            )
+        };
+        if *room == 0 {
+            return Err(no_room());
+        }
+        let regex = linear_regexp(pattern, "g").map_err(|refusal| match refusal {
+            LinearRefusal::Syntax(reason) => {
+                format!("is not a valid regular expression ({reason}).")
+            }
+            LinearRefusal::Problem(reason) => describe_pattern_problem_reason(reason).to_string(),
+        })?;
+        let left = room.checked_sub(regex.compiled_bytes());
+        *room = left.unwrap_or(0);
+        left.map(|_| regex).ok_or_else(no_room)
     }
 
     /// Every match in `text`; none told when finding them takes too long, when they are more than
@@ -585,7 +655,7 @@ impl OwnScrubPattern {
 
 /// Says in the log, once for each pattern of a rule, that it cannot be run and what the rule does
 /// instead. The pattern itself is not logged: it can hold what the rule is there to hide.
-fn say_a_pattern_cannot_run(pattern: &str, rule_id: &str, refusal: &LinearRefusal) {
+fn say_a_pattern_cannot_run(pattern: &str, rule_id: &str, reason: &str) {
     static SAID: Mutex<BTreeSet<(String, String)>> = parking_lot::const_mutex(BTreeSet::new());
     {
         let mut said = SAID.lock();
@@ -596,12 +666,6 @@ fn say_a_pattern_cannot_run(pattern: &str, rule_id: &str, refusal: &LinearRefusa
             return;
         }
     }
-    let reason = match refusal {
-        LinearRefusal::Syntax(reason) => {
-            format!("is not a valid regular expression ({reason}).")
-        }
-        LinearRefusal::Problem(reason) => describe_pattern_problem_reason(*reason).to_string(),
-    };
     tracing::error!(
         scrub_rule_id = rule_id,
         "A scrub rule's custom pattern {reason} Until it is edited, the rule hides every value it reads whole."
