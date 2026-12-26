@@ -86,7 +86,8 @@ pub(crate) async fn readable_services(
     }
 }
 
-/// The analytics caller `props` describe, its permission rows in the project included.
+/// The analytics caller `props` describe, its permission rows in the project included, held to
+/// the plan of the project: a server with billing says it with every request, any other never.
 fn caller_from_props(props: &InteractionProps) -> CallerContext {
     let mut caller = CallerContext {
         tenant_id: props.normalized_tenant_id(),
@@ -96,6 +97,9 @@ fn caller_from_props(props: &InteractionProps) -> CallerContext {
         is_root: props.is_root,
         is_master_admin: props.is_master_admin,
         can_write: !props.is_read_only_credential,
+        is_billing_enabled: props.current_plan.is_some(),
+        current_plan: props.current_plan,
+        is_subscription_unpaid: props.is_subscription_unpaid,
         ..CallerContext::default()
     };
     let Some(tenant) = caller.tenant_id.clone() else {
@@ -167,7 +171,7 @@ impl ResourceScopeStore for NoResources {
 
 #[cfg(test)]
 mod tests {
-    use ou_db_pg::{PermissionScope, ReadAudience, UserTenantAccessPermission};
+    use ou_db_pg::{PermissionScope, PlanType, ReadAudience, UserTenantAccessPermission};
 
     use super::*;
 
@@ -220,6 +224,41 @@ mod tests {
         assert!(service_filter_of(None, &owner, "NoSuchTable", None)
             .await
             .is_err());
+        Ok(())
+    }
+
+    /// Recorded sessions are read on the plans that open them, whatever the person may read. No
+    /// plan holds the other telemetry, a server without billing, or OneUptime itself.
+    #[tokio::test]
+    async fn recorded_sessions_are_read_on_a_plan_that_opens_them() -> TestResult {
+        let on = |plan: Option<PlanType>| InteractionProps {
+            current_plan: plan,
+            ..member(vec![UserPermission::allow("ProjectOwner")])
+        };
+        for (plan, reads_sessions) in [
+            (Some(PlanType::Free), false),
+            (Some(PlanType::Growth), true),
+            (Some(PlanType::Enterprise), true),
+            (None, true),
+        ] {
+            let asked = service_filter_of(None, &on(plan), "RumSessionV1", None).await;
+            match asked {
+                Ok(_) => assert!(reads_sessions, "{plan:?}"),
+                Err(AnalyticsApiError::Refused(code, _)) => {
+                    assert_eq!(code, ExceptionCode::PaymentRequiredException);
+                    assert!(!reads_sessions, "{plan:?}");
+                }
+                Err(other) => return Err(other.into()),
+            }
+            for table in ["LogItemV3", "SpanItemV3", "ExceptionItemV3", "MetricItemV3"] {
+                service_filter_of(None, &on(plan), table, None).await?;
+            }
+        }
+        let root = InteractionProps {
+            current_plan: Some(PlanType::Free),
+            ..InteractionProps::root()
+        };
+        service_filter_of(None, &root, "RumSessionV1", None).await?;
         Ok(())
     }
 

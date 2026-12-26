@@ -54473,6 +54473,7 @@
   "This project's plan and usage are billed on your {{marketplace}} bill, at the prices on oneuptime.com/pricing. You can change the plan here; the purchase itself is managed on {{marketplace}}.": "이 프로젝트의 요금제와 사용량은 oneuptime.com/pricing의 가격으로 {{marketplace}} 청구서에 청구됩니다. 요금제는 여기에서 변경할 수 있으며, 구매 자체는 {{marketplace}}에서 관리합니다.",
   "This project's plan does not include calendar feeds, so a link generated here would always show an empty calendar.": "이 프로젝트의 요금제에는 캘린더 피드가 포함되어 있지 않아 여기서 생성한 링크는 항상 빈 캘린더를 표시합니다.",
   "This project's plan does not include session replay, so nothing is recorded.": "이 프로젝트의 요금제에는 세션 리플레이가 포함되어 있지 않아 아무것도 녹화되지 않습니다.",
+  "This project's plan does not include session replay, so the recorded sessions it was found in cannot be shown.": "이 프로젝트의 요금제에는 세션 리플레이가 포함되어 있지 않아, 이것이 발견된 녹화된 세션을 표시할 수 없습니다.",
   "This project's plan does not include this, so nothing new can be added here.": "이 프로젝트의 요금제에는 이 기능이 포함되어 있지 않으므로 여기에 새 항목을 추가할 수 없습니다.",
   "This project's plan includes {{limit}} active monitors, and the project has no room left for this one. Delete monitors you no longer need, or change the plan, to bring it over.": "이 프로젝트의 요금제에는 활성 모니터 {{limit}}개가 포함되며, 이 모니터를 추가할 여유가 없습니다. 가져오려면 더 이상 필요 없는 모니터를 삭제하거나 요금제를 변경하세요.",
   "This project's subscription is unpaid, so AI cannot run.": "이 프로젝트의 구독이 미결제 상태여서 AI를 실행할 수 없습니다.",
