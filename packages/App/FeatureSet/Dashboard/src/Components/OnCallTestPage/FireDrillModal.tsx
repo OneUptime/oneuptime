@@ -276,6 +276,23 @@ export function getFireDrillBlockerSentence(
 }
 
 /*
+ * For a policy that only the episode pages which the failure opens (#20121):
+ * whose page its test is, and which of each person's rules it goes by.
+ */
+export function getPagedByEpisodeWords(
+  policy: OnCallFireDrillPolicy,
+): string | null {
+  switch (policy.recordKind) {
+    case OnCallTestPageRecordKind.IncidentEpisode:
+      return FIRE_DRILL_WORDS.pagedByIncidentEpisode;
+    case OnCallTestPageRecordKind.AlertEpisode:
+      return FIRE_DRILL_WORDS.pagedByAlertEpisode;
+    default:
+      return null;
+  }
+}
+
+/*
  * One policy the drill pages: its name, and who its first level pages now
  * - or, walking every level, each level its walk reaches (#9385).
  */
@@ -288,6 +305,7 @@ const FireDrillPolicyBlock: FunctionComponent<{
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const policy: OnCallFireDrillPolicy = props.policy;
+  const pagedByEpisode: string | null = getPagedByEpisodeWords(policy);
 
   const getWho: () => ReactElement = (): ReactElement => {
     if (!policy.mayTest || !policy.preview) {
@@ -320,6 +338,16 @@ const FireDrillPolicyBlock: FunctionComponent<{
       >
         {getFireDrillPolicyName(translator, policy)}
       </h4>
+      {pagedByEpisode ? (
+        <p
+          className="mt-0.5 text-sm text-gray-500"
+          data-testid="fire-drill-policy-episode"
+        >
+          {translator.translateText(pagedByEpisode)}
+        </p>
+      ) : (
+        <></>
+      )}
       {getWho()}
     </li>
   );

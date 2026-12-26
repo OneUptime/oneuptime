@@ -1,5 +1,6 @@
 //! Wave 4 data models (on-call duty policies, schedules, escalations, readiness, paging ladders).
 
+use crate::escalation::TestedKind;
 use crate::schedule_math::{HolidayDates, LayerConfig, RestrictionTimes, UserOverrideRecord};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -560,19 +561,14 @@ impl TestPageUserPagingRules {
     /// coverage and the methods that their readiness has. A rule stands for every method.
     pub(crate) fn of_readiness(
         profile: &UserReadinessProfile,
-        record_kind: &str,
+        kind: TestedKind,
         severity_id: Option<&str>,
     ) -> Self {
-        let rule_type = if record_kind.eq_ignore_ascii_case("Alert") {
-            "When alert on-call policy is executed"
-        } else {
-            "When incident on-call policy is executed"
-        };
         let mut cells: Vec<&ReadinessCoverageCellRecord> = profile
             .coverage
             .iter()
             .filter(|cell| {
-                cell.rule_type.eq_ignore_ascii_case(rule_type)
+                cell.rule_type.eq_ignore_ascii_case(kind.rule_type())
                     && severity_id.is_none_or(|severity| {
                         cell.severity_id
                             .as_deref()

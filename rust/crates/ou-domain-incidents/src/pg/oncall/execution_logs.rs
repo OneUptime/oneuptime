@@ -87,8 +87,8 @@ impl PgOnCallStore {
             .next())
     }
 
-    /// Writes the run as Node keeps it: the record it was started for (a test page stands in
-    /// for an incident: `testPageRecordKind`), its repeats counted from one
+    /// Writes the run as Node keeps it: the record it was started for (a test page has what it
+    /// stands in for instead: `testPageRecordKind`), its repeats counted from one
     /// (`onCallPolicyExecutionRepeatCount`), when a run held for working hours starts
     /// paging (`pagingStartsAt`), and the workflow whose step started it - written once, as
     /// the run is created (`onCreatePermitted`).

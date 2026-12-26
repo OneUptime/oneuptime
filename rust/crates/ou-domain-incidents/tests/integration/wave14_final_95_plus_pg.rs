@@ -58,7 +58,7 @@ use ou_domain_incidents::domain_jobs::{
     auto_resolve_episodes, check_sla_breaches, declare_incidents_when_wait_is_up,
     resolve_inactive_episodes, schedule_recurring_maintenance_events, send_sla_note_reminders,
 };
-use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::escalation::{TestedKind, TriggeredRecordKind};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_ai::CallSummaryV1;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -2493,7 +2493,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
         .list_user_paging_rules_for_severity(
             &s.project_id.to_string(),
             &s.user1.to_string(),
-            "Incident",
+            TestedKind::Incident,
             Some(&s.inc_sev_high.to_string()),
         )
         .await?;

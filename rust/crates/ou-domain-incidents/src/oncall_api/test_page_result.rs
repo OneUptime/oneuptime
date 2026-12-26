@@ -8,7 +8,7 @@
 
 use super::test_page_line::{Fix, LineCode, LineNames};
 use super::*;
-use crate::escalation::TEST_PAGE_ANSWER_MINUTES;
+use crate::escalation::{TestedKind, TEST_PAGE_ANSWER_MINUTES};
 use crate::incidents_api::who_was_told::log_status::{Delivery, LogKind, StatusLine};
 use crate::incidents_api::{assert_record_readable_via_pg, TableAccess};
 use crate::paging_feed::channels::OnCallPageChannel;
@@ -60,7 +60,7 @@ struct TestPageResult {
     #[serde(flatten)]
     summary: TestPageSummary,
     kind: &'static str,
-    record_kind: String,
+    record_kind: TestedKind,
     /// Empty once the severity is gone.
     severity_name: String,
     walks_escalation: bool,
@@ -294,18 +294,14 @@ pub(super) async fn severity_name_of(
     };
     let name = state
         .incidents_store
-        .find_project_severity(&run.project_id, record_kind_of(run), severity)
+        .find_project_severity(&run.project_id, tested_kind_of(run).records(), severity)
         .await?;
     Ok(name.unwrap_or_default())
 }
 
-/// What `run` stands in for: `Incident` or `Alert`.
-pub(super) fn record_kind_of(run: &ExecutionLogRecord) -> &str {
-    run.test_page_record_kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|kind| !kind.is_empty())
-        .unwrap_or("Incident")
+/// What `run` stands in for.
+pub(super) fn tested_kind_of(run: &ExecutionLogRecord) -> TestedKind {
+    TestedKind::of_run(run.test_page_record_kind.as_deref())
 }
 
 /// `GET /on-call-test-page/result/:executionLogId`: what became of a test page, for a
@@ -355,7 +351,7 @@ pub(crate) async fn read_test_page_result(
     let result = TestPageResult {
         summary: TestPageSummary::of(state, &run, &messages, &names.people).await?,
         kind: kind_of(&run, &lines),
-        record_kind: record_kind_of(&run).to_string(),
+        record_kind: tested_kind_of(&run),
         severity_name: severity_name_of(state, &run).await?,
         walks_escalation: run.walks_escalation,
         status_message_code: LineCode::of_run(&run.status_message),

@@ -1,11 +1,11 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
-use super::test_page_result::{names_of_people, record_kind_of, severity_name_of, TestPageSummary};
+use super::test_page_result::{names_of_people, severity_name_of, tested_kind_of, TestPageSummary};
 use super::*;
 use crate::call_keypad::record_acknowledgement;
 use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
 use crate::escalation::{
-    page_not_sent_message, TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_SENT_TO_ONE_MESSAGE,
+    page_not_sent_message, TestRun, TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_SENT_TO_ONE_MESSAGE,
 };
 use crate::fire_drill::{fire_drill_failure_record, fire_drill_policy_too_soon_message};
 use crate::state::DispatchPageOutcome;
@@ -353,7 +353,7 @@ pub(super) async fn test_page_person(
         created_at: now,
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
-        test_page_record_kind: Some(tested.record_kind.to_string()),
+        test_page_record_kind: Some(tested.kind.as_str().to_string()),
         test_page_severity_id: Some(tested.severity_id),
         started_by_user_id: Some(caller_id.clone()),
         walks_escalation: false,
@@ -454,7 +454,7 @@ pub(super) async fn test_page_person(
         } else {
             "Member"
         },
-        tested.record_kind,
+        tested.kind.as_str(),
     );
 
     Ok(json_no_cache(&json!({
@@ -504,14 +504,14 @@ pub(super) async fn test_page_policy(
                 is_test_page: true,
             },
             body.get("walksEscalation") == Some(&Value::Bool(true)),
-            crate::escalation::TestRun {
-                record_kind: tested.record_kind.to_string(),
+            TestRun {
+                kind: tested.kind,
                 severity_id: Some(tested.severity_id),
                 sent_by_user_id: Some(caller_id.clone()),
             },
         )
         .await?;
-    let kind = tested.record_kind;
+    let kind = tested.kind.as_str();
     state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", kind);
 
     Ok(json_no_cache(&json!({
@@ -622,61 +622,46 @@ pub(super) async fn fire_drill_preview(
         .map(|p| (p.id.to_lowercase(), p))
         .collect();
     let mut allowed_policy_ids: HashSet<String> = HashSet::new();
-    for pol_ref in failure.event.policies_to_test() {
+    for PolicyToTest { policy, .. } in failure.event.policies_to_test() {
         if policy_to_test(
             &state,
             &props,
             &project_id,
-            &pol_ref.id,
+            &policy.id,
             ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
         )
         .await
         .is_ok()
         {
-            allowed_policy_ids.insert(pol_ref.id.to_lowercase());
+            allowed_policy_ids.insert(policy.id.to_lowercase());
         }
     }
     let annotated = fire_drill_policies(failure.event, &mut |pid| {
         allowed_policy_ids.contains(&pid.to_lowercase())
     });
 
-    let test = TestPreview::read(
-        &state,
-        &project_id,
-        &caller_id,
-        failure.event.kind.as_str(),
-        Some(severity_id.as_str()),
-    )
-    .await?;
+    let test =
+        TestPreview::read(&state, &project_id, &caller_id, Some(severity_id.as_str())).await?;
     let mut policy_previews = Vec::with_capacity(annotated.len());
     let mut total_first_channels: Vec<String> = Vec::new();
     let mut total_walk_channels: Vec<String> = Vec::new();
     for entry in annotated {
-        if !entry.may_test {
-            policy_previews.push(json!({
-                "policyId": entry.policy_id,
-                "policyName": entry.policy_name,
-                "mayTest": false,
-            }));
-            continue;
-        }
-        let Some(pol) = project_policies.get(&entry.policy_id.to_lowercase()) else {
-            policy_previews.push(json!({
-                "policyId": entry.policy_id,
-                "policyName": entry.policy_name,
-                "mayTest": false,
-            }));
-            continue;
-        };
-        let preview = test.policy(pol).await?;
-        total_first_channels.extend(preview.first_channels);
-        total_walk_channels.extend(preview.walk_channels);
-        policy_previews.push(json!({
+        let policy = project_policies
+            .get(&entry.policy_id.to_lowercase())
+            .filter(|_| entry.may_test);
+        let mut shown = json!({
             "policyId": entry.policy_id,
             "policyName": entry.policy_name,
-            "mayTest": true,
-            "preview": preview.shown,
-        }));
+            "recordKind": entry.record_kind,
+            "mayTest": policy.is_some(),
+        });
+        if let Some(policy) = policy {
+            let preview = test.policy(policy, entry.record_kind).await?;
+            total_first_channels.extend(preview.first_channels);
+            total_walk_channels.extend(preview.walk_channels);
+            shown["preview"] = preview.shown;
+        }
+        policy_previews.push(shown);
     }
 
     let events: Vec<_> = failures.iter().map(fire_drill_event).collect();
@@ -725,13 +710,13 @@ pub(super) async fn fire_drill_start(
     // is refused the rest.
     let to_test = failure.event.policies_to_test();
     let mut policies = Vec::with_capacity(to_test.len());
-    for pol_ref in &to_test {
+    for PolicyToTest { policy, .. } in &to_test {
         policies.push(
             policy_to_test(
                 &state,
                 &props,
                 &project_id,
-                &pol_ref.id,
+                &policy.id,
                 ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
             )
             .await?,
@@ -740,7 +725,7 @@ pub(super) async fn fire_drill_start(
 
     let too_soon: Vec<String> = to_test
         .iter()
-        .map(|policy| {
+        .map(|PolicyToTest { policy, .. }| {
             fire_drill_policy_too_soon_message(&policy.name, POLICY_LIMIT_INTERVAL_SECS as f64)
         })
         .collect();
@@ -758,7 +743,7 @@ pub(super) async fn fire_drill_start(
 
     let mut exec_ids = Vec::with_capacity(policies.len());
     let mut runs = Vec::with_capacity(policies.len());
-    for pol in policies {
+    for (pol, PolicyToTest { kind, .. }) in policies.into_iter().zip(to_test) {
         let (log, _) = state
             .escalation_engine
             .start_test_execution_with_options(
@@ -771,23 +756,18 @@ pub(super) async fn fire_drill_start(
                     is_test_page: true,
                 },
                 walks_escalation,
-                crate::escalation::TestRun {
-                    record_kind: failure.event.kind.as_str().to_string(),
+                TestRun {
+                    kind,
                     severity_id: Some(severity_id.clone()),
                     sent_by_user_id: Some(caller_id.clone()),
                 },
             )
             .await?;
-        state.notify_test_page_sent(
-            &project_id,
-            &log.id,
-            &caller_id,
-            "Policy",
-            failure.event.kind.as_str(),
-        );
+        state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", kind.as_str());
         runs.push(json!({
             "policyId": pol.id,
             "policyName": pol.name,
+            "recordKind": kind,
             "executionLogId": log.id,
         }));
         exec_ids.push(log.id);
@@ -876,7 +856,8 @@ pub(super) async fn fire_drill_last(
         .unwrap_or_default();
     let mut failure = json!({ "criteriaName": last.criteria_name });
     if let Some(first) = tests.first() {
-        failure["recordKind"] = json!(record_kind_of(first));
+        // The first may have tested a policy that only the episode of the failure pages.
+        failure["recordKind"] = json!(tested_kind_of(first).records());
         failure["severityName"] = json!(severity_name_of(&state, first).await?);
     }
     if let Some(minutes) = last.declared_after_minutes {

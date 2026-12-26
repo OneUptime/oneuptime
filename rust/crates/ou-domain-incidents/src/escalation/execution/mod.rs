@@ -245,7 +245,7 @@ impl EscalationEngine {
         let test = test.filter(|_| req.is_test_page);
         let (test_page_record_kind, test_page_severity_id, started_by_user_id) = match test {
             Some(test) => (
-                Some(test.record_kind),
+                Some(test.kind.as_str().to_string()),
                 test.severity_id,
                 test.sent_by_user_id,
             ),

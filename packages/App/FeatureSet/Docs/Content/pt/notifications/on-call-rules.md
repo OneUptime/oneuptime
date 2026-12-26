@@ -72,7 +72,7 @@ Clique no momento de uma etapa, por exemplo **Na hora**, e escolha outro, até u
 Clique em **Salvar alterações**, que aparece assim que algo muda. As mesmas regras são gravadas em cada cartão de cada aba: as regras que você adicionaria à mão em cada cartão.
 :::
 
-**Teste suas chamadas**, no pé da página, envia a você uma chamada de teste por elas.
+**Teste suas chamadas**, no pé da página, envia a você uma chamada de teste por elas. Em **Gravidade**, escolha quais delas testar: as de incidentes, episódios de incidente, alertas ou episódios de alerta de uma gravidade.
 
 Quando o seu servidor não consegue enviar e-mails, SMS ou chamadas telefônicas agora, uma etapa desse tipo aparece marcada com **Não enviado agora**, e a página diz uma única vez quem pode configurá-lo.
 

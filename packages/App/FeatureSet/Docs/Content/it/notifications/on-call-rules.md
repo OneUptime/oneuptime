@@ -72,7 +72,7 @@ Fai clic sul momento di un passaggio, ad esempio **Subito**, e scegline un altro
 Fai clic su **Salva modifiche**, che compare appena qualcosa cambia. Scrive le stesse regole in ogni scheda di ogni tab: le regole che aggiungeresti a mano a ogni scheda.
 :::
 
-**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse.
+**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse. In **Gravità**, scegli quali testare: quelle per gli incidenti, gli episodi di incidente, gli avvisi o gli episodi di avviso di una gravità.
 
 Quando il vostro server al momento non può inviare e-mail, SMS o chiamate telefoniche, un passaggio di quel tipo è segnato con **Non inviato al momento**, e la pagina dice una sola volta chi può configurarlo.
 

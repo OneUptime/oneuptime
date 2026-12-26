@@ -13,7 +13,7 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_f
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::escalation::{
-    EscalationEngine, StartExecutionRequest, TriggeredRecordKind,
+    EscalationEngine, StartExecutionRequest, TestedKind, TriggeredRecordKind,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
@@ -501,7 +501,7 @@ async fn a_page_without_a_rule_goes_to_every_device_and_address() -> TestResult 
         .list_user_paging_rules_for_severity(
             &project,
             &person,
-            "Incident",
+            TestedKind::Incident,
             Some(&minor.to_string()),
         )
         .await?;

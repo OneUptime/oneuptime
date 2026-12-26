@@ -72,7 +72,7 @@ Klikk på tidspunktet til et trinn, for eksempel **Med en gang**, og velg et ann
 Klikk på **Lagre endringer**, som vises så snart noe er endret. Det skriver de samme reglene i hvert kort på hver fane: reglene du ville lagt til hvert kort for hånd.
 :::
 
-**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem.
+**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem. Under **Alvorlighetsgrad** velger du hvilke av dem du vil teste: reglene for hendelser, hendelsesepisoder, varsler eller varselepisoder med en bestemt alvorlighetsgrad.
 
 Når serveren din ikke kan sende e-post, SMS eller telefonanrop akkurat nå, er et trinn av den typen merket **Sendes ikke akkurat nå**, og siden sier én gang hvem som kan sette det opp.
 

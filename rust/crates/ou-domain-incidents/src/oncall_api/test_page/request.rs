@@ -3,6 +3,7 @@
 //! known who asks.
 
 use super::*;
+use crate::escalation::TestedKind;
 
 /// What `body` holds under `field`: nothing where it is null or an empty text.
 fn sent<'a>(body: &'a Value, field: &str) -> Option<&'a Value> {
@@ -27,13 +28,12 @@ pub(in crate::oncall_api) fn person_sent(body: &Value) -> Result<Option<String>,
         .transpose()
 }
 
-/// The page that a test stands in for. Whom it reaches, and how, depends on the severity: people
-/// have rules for each.
+/// The page that a test stands in for. Whom it reaches, and how, depends on its kind and its
+/// severity: people have rules for each.
 #[derive(Debug)]
 pub(in crate::oncall_api) struct TestedPage {
-    /// `"Incident"` or `"Alert"`.
-    pub(in crate::oncall_api) record_kind: &'static str,
-    /// One of the project's severities of that kind.
+    pub(in crate::oncall_api) kind: TestedKind,
+    /// One of the project's severities of incidents, or of alerts, as the kind has them.
     pub(in crate::oncall_api) severity_id: String,
 }
 
@@ -44,31 +44,24 @@ impl TestedPage {
         project_id: &str,
         body: &Value,
     ) -> Result<Self, DomainError> {
-        let kind = body.get("recordKind").and_then(Value::as_str);
-        let kind = kind.unwrap_or_default().trim();
-        let (record_kind, no_severity) = if kind.eq_ignore_ascii_case("Incident") {
-            (
-                "Incident",
-                "Pick one of this project's incident severities.",
-            )
-        } else if kind.eq_ignore_ascii_case("Alert") {
-            ("Alert", "Pick one of this project's alert severities.")
-        } else {
-            return Err(DomainError::BadData(
-                "Say which kind of page to test: an Incident or an Alert.".to_string(),
-            ));
-        };
+        let named = body.get("recordKind").and_then(Value::as_str);
+        let kind = named.and_then(TestedKind::read).ok_or_else(|| {
+            DomainError::BadData(format!(
+                "Say which kind of page to test, as recordKind: {}.",
+                TestedKind::ALL.map(TestedKind::as_str).join(", ")
+            ))
+        })?;
         let severity_id = read_object_id(body.get("severityId"), "severityId")?;
         let severity = state
             .incidents_store
-            .find_project_severity(project_id, record_kind, &severity_id)
+            .find_project_severity(project_id, kind.records(), &severity_id)
             .await?;
         if severity.is_none() {
-            return Err(DomainError::BadData(no_severity.to_string()));
+            let of = kind.records().to_lowercase();
+            return Err(DomainError::BadData(format!(
+                "Pick one of this project's {of} severities."
+            )));
         }
-        Ok(Self {
-            record_kind,
-            severity_id,
-        })
+        Ok(Self { kind, severity_id })
     }
 }

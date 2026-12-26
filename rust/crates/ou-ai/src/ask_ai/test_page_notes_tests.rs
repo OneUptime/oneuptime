@@ -208,6 +208,18 @@ async fn a_test_page_that_reached_nobody_says_so() {
 }
 
 #[tokio::test]
+async fn a_test_page_says_that_it_stands_in_for_the_page_of_an_episode() {
+    for (kind, said) in [
+        ("IncidentEpisode", "Incident episode"),
+        ("AlertEpisode", "Alert episode"),
+    ] {
+        let note = note_of(&json!({ "recordKind": kind, "severityName": "High" })).await;
+        let says = format!("| standsInFor={said} of severity High");
+        assert!(note.contains(&says), "{note}");
+    }
+}
+
+#[tokio::test]
 async fn one_the_person_may_not_read_is_only_said_to_have_been_sent() {
     let refused = TestPages::default();
     let sent = vec![answer("Completed", Some(TEST_PAGE))];

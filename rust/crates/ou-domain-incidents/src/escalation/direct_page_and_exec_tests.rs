@@ -483,7 +483,7 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
             },
             true,
             TestRun {
-                record_kind: "Alert".to_string(),
+                kind: TestedKind::Alert,
                 severity_id: Some(Uuid::new_v4().to_string()),
                 sent_by_user_id: Some(ack_user.clone()),
             },
@@ -720,7 +720,7 @@ async fn execution_engine_covers_undelivered_level_fallback_empty_level_and_give
             },
             true,
             TestRun {
-                record_kind: "Incident".to_string(),
+                kind: TestedKind::Incident,
                 severity_id: None,
                 sent_by_user_id: None,
             },
