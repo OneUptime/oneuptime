@@ -29,6 +29,7 @@ use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::discovery::cloud_account_reads::account_reads_of;
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
@@ -596,6 +597,11 @@ async fn an_organizations_accounts_are_each_inventoried_through_their_own_role()
             "{state}"
         );
     }
+    // The clean-up (#18849) can tell something of those alone that were read.
+    let told = account_reads_of(state.as_object().ok_or("no read state")?);
+    let read: Vec<&str> = told.keys().map(String::as_str).collect();
+    assert_eq!(read, [MANAGEMENT, MEMBER], "{told:?}");
+    assert!(told.values().all(|told| told.read_at == Some(now)));
     // The inventory asked the role that is not there yet again, as Node's did, and says
     // nothing of it: the read already did. So did the read of what changed.
     assert_eq!(

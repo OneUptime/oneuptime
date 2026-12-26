@@ -9,6 +9,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_core::hooks::register_model_hooks;
+use ou_model_hooks::resource_rules::testing::seed;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -183,7 +184,23 @@ async fn a_connection_that_enforces_the_blocklist_keeps_its_setting_and_stays() 
         .await?;
     set(aws, role("off")).await?;
     assert_eq!(setting(&pool, aws).await?.as_deref(), Some("off"));
+
+    // Its accounts keep when it went: the days until their resources are archived count from
+    // then (#18849).
+    let account = json!({
+        "name": "Prod", "provider": "aws", "accountId": "111111111111", "cloudConnectionId": aws,
+        "updatedAt": "2026-01-01T00:00:00Z",
+    });
+    seed(&pool, &project.to_string(), "CloudAccount", account).await?;
     delete(aws).await?;
     assert_eq!(setting(&pool, aws).await?, None);
+    let went: (Option<Uuid>, bool) = sqlx::query_as(
+        r#"SELECT "cloudConnectionId", "updatedAt" > now() - interval '1 minute'
+           FROM "CloudAccount" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(went, (None, true));
     Ok(())
 }

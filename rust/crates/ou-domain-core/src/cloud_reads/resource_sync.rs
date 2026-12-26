@@ -587,7 +587,7 @@ async fn find_existing_linked(
 ///   marked listed, together with every other such row, a thousand rows a statement;
 /// - a listed resource it does not hold is found or made - with its tags already on it, so label
 ///   and owner rules can match them - and linked, as a read's resources are; one another
-///   connection holds is that connection's to list, and is left to it;
+///   connection holds is that connection's to write, and is only marked listed;
 /// - a resource of a type the inventory listed in full for its account and Region, which the
 ///   listing no longer has, is gone from the cloud and is archived. A type listed only in part,
 ///   or a Region the listing did not read, says nothing about what is missing from it.
@@ -620,8 +620,9 @@ pub async fn sync_inventory(
     }
 
     // What the connection's live rows lack (`sortUnknown`): a row of its own (archived, or
-    // linked since its rows were read) is held; one another connection holds is left to it; one
-    // no connection holds is linked first - it takes nothing from the budget - then new ones.
+    // linked since its rows were read) is held; one another connection holds is alive as well,
+    // and is left to it but for that; one no connection holds is linked first - it takes nothing
+    // from the budget - then new ones.
     let existing = find_existing_linked(
         pool,
         project_id,
@@ -633,6 +634,7 @@ pub async fn sync_inventory(
     .await?;
     let mut unheld: Vec<(&InventoryItem, Option<Uuid>)> = Vec::new();
     let mut made: Vec<(&InventoryItem, Option<Uuid>)> = Vec::new();
+    let mut unchanged: Vec<Uuid> = Vec::new();
     for (identifier, item) in &unknown {
         match existing.get(identifier) {
             None => made.push((item, None)),
@@ -640,13 +642,12 @@ pub async fn sync_inventory(
             Some((row, Some(holder))) if *holder == connection_id => {
                 linked_by_identifier.insert(identifier.clone(), row.clone());
             }
-            Some(_) => {}
+            Some((row, Some(_))) => unchanged.push(row.id),
         }
     }
     let to_add: Vec<(&InventoryItem, Option<Uuid>)> = unheld.into_iter().chain(made).collect();
 
     let project_key = project_id.to_string();
-    let mut unchanged: Vec<Uuid> = Vec::new();
     for (identifier, item) in &listed {
         // Another connection's, or one to add (below).
         let Some(row) = linked_by_identifier.get(identifier) else {
@@ -951,7 +952,8 @@ mod tests {
         assert_eq!(si2.archived_resources, 0);
         assert_eq!(si2.resource_count, 1);
 
-        // 4. Re-discover r2 through sync_inventory (already owned archived row -> linked_by_identifier branch) + new r4
+        // 4. Re-discover r2 through sync_inventory (already owned archived row -> linked_by_identifier branch) + new r4,
+        // and list r3, which conn2 holds
         let r4 = make_res("i-004").ok_or("r4")?;
         let si3 = sync_inventory(
             &pool,
@@ -974,12 +976,32 @@ mod tests {
                     relationships: Vec::new(),
                     endpoints: Vec::new(),
                 },
+                InventoryItem {
+                    resource: r3.clone(),
+                    display_name: Some("web-3".into()),
+                    tags: BTreeMap::from([("env".into(), "prod".into())]),
+                    properties: Map::new(),
+                    relationships: Vec::new(),
+                    endpoints: Vec::new(),
+                },
             ],
             &[],
             now,
         )
         .await?;
         assert_eq!(si3.new_resources, 1);
+        // A resource that is listed is alive, whichever connection holds it (#18849): it stays
+        // conn2's, with what conn2 wrote of it.
+        let listed_for_conn2: (Option<Uuid>, bool, bool) = sqlx::query_as(
+            r#"SELECT "cloudConnectionId", "inventoriedAt" IS NOT NULL AND "lastSeenAt" IS NOT NULL,
+                      "cloudTags" IS NULL
+               FROM "CloudResource" WHERE "projectId" = $1 AND "resourceIdentifier" = $2"#,
+        )
+        .bind(pid)
+        .bind(r3.identifier())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(listed_for_conn2, (Some(conn2), true, true));
 
         // 5. sync archives r4 when only r1 is discovered & account completely listed
         let held = load_linked(&pool, pid, conn1)

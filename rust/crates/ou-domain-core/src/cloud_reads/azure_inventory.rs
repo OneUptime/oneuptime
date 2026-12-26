@@ -1624,6 +1624,12 @@ async fn list_inventory(
             .map(|id| InventoryAccount {
                 account_id: id.clone(),
                 name: names.get(&id.to_lowercase()).cloned(),
+                complete: in_full.contains(id),
+                types_not_listed: if subnets.1 {
+                    Vec::new()
+                } else {
+                    vec![AZURE_SUBNET_TYPE.to_string()]
+                },
             })
             .collect(),
         items,

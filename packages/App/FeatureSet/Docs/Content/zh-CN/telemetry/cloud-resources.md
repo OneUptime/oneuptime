@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **正在上报** 表示提供商在过去一小时内发送过关于该资源的指标；一小时没有指标后会显示 **未上报**。有些资源天生就很安静，例如没人调用过的 Key Vault，或者 CloudWatch 每天只发布一次存储指标的存储桶，它们会在下一个数据点到来时恢复。
 - **连续 7 天没有指标** 的资源会被自动归档：例如被 Auto Scaling 组替换的实例、已删除的卷、已经不存在的存储桶。它会在 **云 → 高级 → 已归档** 下保留其标签、所有者和历史记录，并在再次上报时自动恢复。你自己归档的资源会一直保持归档；在它安静期间恢复的资源会留在列表中，直到它上报。
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - 删除一个提供商仍在上报的资源并不会生效：它会根据下一批指标再次被发现。请改为归档它。
 - 当一个项目拥有 **5,000** 个在线（未归档）资源时，发现过程会停止创建资源并记录警告；已归档的资源不计入在内。
 

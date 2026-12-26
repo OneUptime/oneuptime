@@ -331,8 +331,18 @@ async fn a_silent_record_is_archived_unless_somebody_saved_its_label() -> TestRe
         sqlx::query(sqlx::AssertSqlSafe(days_pass))
             .execute(&pool)
             .await?;
+        if table == "CloudResource" {
+            // Their collector went on, with another one: they are gone, and not only it (#18849).
+            let bucket = json!({
+                "name": "invoices", "resourceIdentifier": "invoices",
+                "cloudResourceKind": "resource", "lastSeenAt": now,
+            });
+            testing::seed(&pool, PROJECT, table, bucket).await?;
+        }
         database_cleanup::run(&deps(&pool), records.clean_up).await?;
-        let archived = format!(r#"SELECT "isArchived" FROM "{table}" ORDER BY "_id" = $1"#);
+        let archived = format!(
+            r#"SELECT "isArchived" FROM "{table}" WHERE "name" <> 'invoices' ORDER BY "_id" = $1"#
+        );
         let archived: Vec<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(archived))
             .bind(saved)
             .fetch_all(&pool)

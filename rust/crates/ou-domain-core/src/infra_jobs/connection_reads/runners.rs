@@ -448,6 +448,15 @@ pub(super) async fn read_resources_connection(
     warnings.extend(changes.warnings.iter().cloned());
 
     keep_read_accounts(pool, reading, connection, &read, &synced, &inventory, now).await;
+    // Once what it saw of them is written: what this read can tell of each account.
+    let provider = lane.provider;
+    if let Err(error) = account_reads::keep(&mut state, provider, &settings, &read, &inventory, now)
+    {
+        tracing::error!(
+            "Cloud connection {}: what its read can tell of its accounts could not be kept: {error}",
+            connection.connection_id
+        );
+    }
 
     // What the accounts cost, on its own slower beat, once the accounts are known.
     let costs = read_costs(

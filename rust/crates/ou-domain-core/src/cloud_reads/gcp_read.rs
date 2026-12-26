@@ -57,7 +57,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Calls asked at once (`CONCURRENCY`).
 const CONCURRENCY: usize = 6;
@@ -933,6 +933,8 @@ struct GcpReadCollector<'a> {
     found_resources: &'a mut HashSet<String>,
     groups: &'a mut Groups,
     reported: &'a mut HashSet<String>,
+    /// The projects that gave an answer.
+    accounts_read: &'a mut BTreeSet<String>,
     warnings: &'a mut Vec<String>,
 }
 
@@ -980,6 +982,7 @@ fn fold_gcp_metric_passes(
             }
         };
         succeeded += 1;
+        out.accounts_read.insert(project_id.clone());
         if added.is_none() {
             for entry in &series {
                 found_by_type
@@ -1209,6 +1212,7 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
     let mut found_resources: HashSet<String> = HashSet::new();
     let mut groups = Groups::default();
     let mut reported: HashSet<String> = HashSet::new();
+    let mut accounts_read: BTreeSet<String> = BTreeSet::new();
     if let Some(window) = window {
         let mut types_by_project: HashMap<String, HashSet<String>> = projects
             .iter()
@@ -1304,6 +1308,7 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
             found_resources: &mut found_resources,
             groups: &mut groups,
             reported: &mut reported,
+            accounts_read: &mut accounts_read,
             warnings: &mut warnings,
         };
         let (found_by_type, read_whole) = fold_gcp_metric_passes(passes, &mut collector)?;
@@ -1358,9 +1363,11 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
     if spent {
         warnings.push(GCP_BUDGET_SPENT_WARNING.to_string());
         reported.clear();
+        accounts_read.clear();
     }
     Ok(CloudReadResult {
         accounts: projects,
+        accounts_read: accounts_read.into_iter().collect(),
         resources,
         completely_listed_accounts: Vec::new(),
         payloads: build_metrics_payloads(&groups),

@@ -5,6 +5,7 @@
 //! Cloud's front ends each protect an address; a source that cannot be read refuses the block,
 //! and the feed serves nothing new, rather than risk cutting the project's own site off.
 
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -17,6 +18,8 @@ use ou_domain_platform::state::{
     BlocklistFeedEntry, PlatformConfig, PlatformStore, SecurityBlocklistFeedRecord,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_telemetry_jobs::liveness_sweeps::cleanup_stale_cloud_resources;
+use ou_workers::{execution::JobDeadline, ExecutorDeps};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -251,6 +254,43 @@ fn feed(entries: &[&str]) -> SecurityBlocklistFeedRecord {
         fetch_count: 0,
         last_fetched_at: None,
     }
+}
+
+#[tokio::test]
+async fn the_addresses_of_a_cloud_account_that_cannot_be_read_stay_protected() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    // A gateway of an account whose connection last read and listed it eight days ago.
+    let gateway = format!(
+        r#"INSERT INTO "CloudConnection" ("version", "projectId", "name", "provider", "secrets",
+               "pullState")
+           VALUES (1, '{PROJECT}', 'Main', 'aws', '{{}}', jsonb_build_object('accountReads',
+               jsonb_build_object('111122223333', jsonb_build_object(
+                   'readSince', now() - interval '60 days', 'readAt', now() - interval '8 days',
+                   'listedAt', now() - interval '8 days'))));
+           INSERT INTO "CloudResource" ("version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudResourceType",
+               "cloudEndpoints", "cloudConnectionId", "lastSeenAt", "inventoriedAt")
+           SELECT 1, "projectId", 'egress', 'egress', 'egress', 'resource', 'aws', '111122223333',
+               'AWS::EC2::NatGateway', '["203.0.113.200"]', "_id", now() - interval '8 days',
+               now() - interval '8 days'
+           FROM "CloudConnection""#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(gateway))
+        .execute(&pool)
+        .await?;
+    let service = Arc::new(service(&pool)?);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache);
+    cleanup_stale_cloud_resources(&deps, &JobDeadline::none()).await?;
+    let answer = block(&service, "203.0.113.200", &oneuptime()).await;
+    assert!(
+        answer.starts_with("203.0.113.200 is the address of") && answer.contains("egress"),
+        "{answer}"
+    );
+    Ok(())
 }
 
 #[tokio::test]

@@ -106,6 +106,8 @@ ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-tls = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
+# The clean-up that archives cloud resources, whose stores and addresses a test looks at after it.
+ou-telemetry-jobs = { version = "18.8.0", path = "../ou-telemetry-jobs" }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

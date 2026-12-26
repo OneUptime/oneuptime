@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **報告中** は、プロバイダーが直近 1 時間以内にそのリソースのメトリクスを送ったことを意味します。メトリクスがないまま 1 時間たつと **報告なし** になります。誰も呼び出していない Key Vault や、CloudWatch がストレージのメトリクスを 1 日 1 回しか公開しないバケットのように、もともと静かなリソースもあり、次のデータポイントで戻ってきます。
 - **7 日間メトリクスを送らない** リソースは自動でアーカイブされます。Auto Scaling グループに置き換えられたインスタンス、削除されたボリューム、なくなったバケットなどです。ラベル、所有者、履歴は **クラウド → 詳細 → アーカイブ済み** に残り、再び報告されるとすぐに自動で復元されます。自分でアーカイブしたリソースはアーカイブされたままです。静かな間に復元したリソースは、報告されるまで一覧に残ります。
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - プロバイダーがまだ報告しているリソースを削除しても、元に戻ります。次のメトリクスから再び検出されるからです。代わりにアーカイブしてください。
 - プロジェクトがアーカイブされていない稼働中のリソースを **5,000** 個持つと、検出は新しいリソースの作成を止めて警告をログに出します。アーカイブ済みのリソースは数えません。
 

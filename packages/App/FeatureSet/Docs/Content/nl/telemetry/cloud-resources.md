@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **Rapporteert** betekent dat de provider in het afgelopen uur een metriek over de resource heeft gestuurd; na een uur zonder metriek staat er **Rapporteert niet**. Sommige resources zijn van nature stil, zoals een Key Vault die niemand aanriep of een bucket waarvan CloudWatch de opslagmetrieken eens per dag publiceert, en die komen terug met hun volgende datapunt.
 - Een resource die **7 dagen geen metriek** stuurt, wordt automatisch gearchiveerd: een instantie die een Auto Scaling-groep heeft vervangen, een verwijderd volume, een bucket die weg is. Hij behoudt zijn labels, eigenaren en geschiedenis onder **Cloud → Geavanceerd → Gearchiveerd**, en wordt vanzelf hersteld zodra hij weer rapporteert. Een resource die je zelf archiveert, blijft gearchiveerd; een resource die je herstelt terwijl hij stil is, blijft in de lijst tot hij rapporteert.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - Een resource verwijderen die de provider nog meldt, houdt geen stand: hij wordt opnieuw ontdekt uit zijn volgende metrieken. Archiveer hem in plaats daarvan.
 - Ontdekking stopt met het aanmaken van resources als een project **5.000** live (niet gearchiveerde) resources heeft, en logt een waarschuwing; gearchiveerde resources tellen niet mee.
 

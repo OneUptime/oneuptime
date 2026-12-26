@@ -655,10 +655,12 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
     let spent = budget.is_spent();
     if spent {
         warnings.push("This read stopped at its limit and carries on within a minute.".to_string());
+        completely_listed_accounts.clear();
     }
     let reported: HashSet<String> = HashSet::new();
     Ok(CloudReadResult {
         accounts,
+        accounts_read: completely_listed_accounts.clone(),
         resources: found
             .into_values()
             .map(|(resource, _)| DiscoveredResource {
@@ -666,11 +668,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
                 display_name: None,
             })
             .collect(),
-        completely_listed_accounts: if spent {
-            Vec::new()
-        } else {
-            completely_listed_accounts
-        },
+        completely_listed_accounts,
         payloads: build_metrics_payloads(&groups),
         points_written: count_points(&groups),
         reported,

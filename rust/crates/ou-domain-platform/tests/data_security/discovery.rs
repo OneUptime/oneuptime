@@ -3,12 +3,16 @@
 //! is - and the projects the schedules queue.
 
 use crate::support::{at, texts, Harness, TestResult};
+use chrono::Utc;
 use ou_domain_platform::data_security::access::AccessEntry;
 use ou_domain_platform::data_security::discovery::{
     discover_project, record_cloud_reads, CloudStoreRead, DiscoveryResult,
 };
+use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::data_security::kinds::kind;
 use ou_domain_platform::data_security::schedules::{discovery_projects, evaluation_projects};
+use ou_telemetry_jobs::liveness_sweeps::cleanup_stale_cloud_resources;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -191,6 +195,84 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
     assert_eq!(
         h.read(FEED).await?.last().map(|item| item["type"].clone()),
         Some(json!("DataStoreRestored"))
+    );
+    Ok(())
+}
+
+/// A bucket with card numbers in it that anyone can read, with its open issue and alert, of an
+/// AWS account whose connection last read and listed it eight days ago.
+async fn bucket_of_an_account_that_cannot_be_read(h: &Harness) -> TestResult {
+    h.run(&[
+        r#"INSERT INTO "DataSecuritySetting" ("version", "projectId", "raiseAlertsForCriticalIssues")
+           VALUES (1, '{project}', true)"#,
+        r#"INSERT INTO "CloudConnection" ("version", "projectId", "name", "provider", "secrets",
+               "pullState")
+           VALUES (1, '{project}', 'Main', 'aws', '{}', jsonb_build_object('accountReads',
+               jsonb_build_object('111122223333', jsonb_build_object(
+                   'readSince', now() - interval '60 days', 'readAt', now() - interval '8 days',
+                   'listedAt', now() - interval '8 days'))))"#,
+        r#"INSERT INTO "CloudResource" ("version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudRegion", "cloudAccountId",
+               "cloudResourceType", "providerResourceId", "cloudConnectionId", "lastSeenAt",
+               "inventoriedAt")
+           SELECT 1, "projectId", 'invoices', 'invoices', 'invoices', 'resource', 'aws',
+               'us-east-1', '111122223333', 'AWS::S3::Bucket', 'arn:aws:s3:::invoices', "_id",
+               now() - interval '8 days', now() - interval '8 days'
+           FROM "CloudConnection""#,
+    ])
+    .await?;
+    discover_project(&h.deps, h.project, Utc::now()).await?;
+    h.run(&[
+        r#"UPDATE "DataStore" SET "environment" = 'Production', "configurationReadAt" = now(),
+               "posture" = '{"readAt": "2026-12-17T07:00:00.000Z", "publicRead": true,
+                   "publicReason": "its bucket policy allows everyone", "blockPublicAccess": false}'"#,
+        r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId", "findingKey",
+               "dataTypeId", "location", "confidence", "matchCount", "lastSeenAt")
+           SELECT 1, "projectId", "_id", 'a', 'credit-card-number', 'invoices.csv', 'High', 12, now()
+           FROM "DataStore""#,
+    ])
+    .await?;
+    evaluate_project(&h.deps, h.project, Utc::now()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_whose_account_cannot_be_read_stays_with_its_issues_and_alerts() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket_of_an_account_that_cannot_be_read(&h).await?;
+    let standing = async || -> TestResult<Vec<Value>> {
+        cleanup_stale_cloud_resources(&h.deps, &JobDeadline::none()).await?;
+        discover_project(&h.deps, h.project, Utc::now()).await?;
+        h.read(
+            r#"SELECT store."isArchived" AS "archived", issue."status", issue."resolution",
+                      state."name" AS "alert"
+               FROM "DataSecurityIssue" issue
+               JOIN "DataStore" store ON store."_id" = issue."dataStoreId"
+               JOIN "Alert" alert ON alert."_id" = issue."alertId"
+               JOIN "AlertState" state ON state."_id" = alert."currentAlertStateId"
+               WHERE issue."checkId" = 'public-read'"#,
+        )
+        .await
+    };
+    assert_eq!(
+        standing().await?,
+        [json!({ "archived": false, "status": "Open", "resolution": null, "alert": "Identified" })]
+    );
+
+    // The account can be read again, and its listing does not have the bucket.
+    h.run(&[
+        r#"UPDATE "CloudConnection" SET "pullState" = jsonb_set("pullState",
+               array['accountReads', '111122223333', 'listedAt'], to_jsonb(now()))"#,
+    ])
+    .await?;
+    assert_eq!(
+        standing().await?,
+        [json!({
+            "archived": true, "status": "Resolved", "resolution": "StoreArchived",
+            "alert": "Resolved",
+        })]
     );
     Ok(())
 }
