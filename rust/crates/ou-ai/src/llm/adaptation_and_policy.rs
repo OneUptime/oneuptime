@@ -638,10 +638,9 @@ pub fn build_llm_ssrf_policy_for_deployment(
     extra_allowlist: Vec<AllowlistEntry>,
 ) -> SsrfPolicy {
     SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: is_global_provider || !block_private_addresses,
         allowlist: extra_allowlist,
-        opaque_errors: block_private_addresses,
+        ..SsrfPolicy::egress(block_private_addresses)
     }
 }
 

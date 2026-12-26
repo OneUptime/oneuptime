@@ -351,14 +351,12 @@ impl EnterpriseJobExecutor {
                         .set_mailer(Some(Arc::clone(mailer)));
                 }
                 let is_billing_enabled = crate::server::is_billing_enabled(&self.ctx.env);
-                let from_env = PgGovernanceStore::audit_export_ssrf_policy_from_env(
-                    &self.ctx.env,
-                    is_billing_enabled,
-                );
                 let ssrf_policy = SsrfPolicy {
-                    allow_private_networks: from_env.allow_private_networks,
-                    opaque_errors: from_env.opaque_errors,
-                    ..self.ctx.governance_store.webhook_ssrf_policy()
+                    allowlist: self.ctx.governance_store.webhook_ssrf_policy().allowlist,
+                    ..PgGovernanceStore::audit_export_ssrf_policy_from_env(
+                        &self.ctx.env,
+                        is_billing_enabled,
+                    )
                 };
                 self.ctx
                     .governance_store

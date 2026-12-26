@@ -219,12 +219,7 @@ impl WebhookDnsResolver for StaticWebhookDnsResolver {
 
 /// Default strict public-only SSRF policy for agent event webhooks.
 pub fn default_webhook_ssrf_policy() -> SsrfPolicy {
-    SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
-        allow_private_networks: false,
-        allowlist: Vec::new(),
-        opaque_errors: false,
-    }
+    SsrfPolicy::default()
 }
 
 /// Validates an outbound agent event webhook URL via real DNS resolution and [`SsrfPolicy`],
@@ -1975,10 +1970,9 @@ mod tests {
         drop(dead_listener);
 
         let ssrf = SsrfPolicy {
-            allowed_protocols: vec!["http".to_string(), "https".to_string()],
             allow_private_networks: true,
             allowlist: vec![AllowlistEntry::ExactHost("hook.test".to_string())],
-            opaque_errors: false,
+            ..SsrfPolicy::default()
         };
         let dns = Arc::new(
             StaticWebhookDnsResolver::new()

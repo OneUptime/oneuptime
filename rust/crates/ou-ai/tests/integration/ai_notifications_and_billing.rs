@@ -472,10 +472,9 @@ async fn http_operator_slack_sender_posts_to_webhook_and_enforces_ssrf_by_defaul
 
     // Loopback-allowed policy (test seam) delivers the exact JSON payload.
     let loopback_sender = HttpOperatorSlackSender::new(None).with_ssrf_policy(SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: true,
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-        opaque_errors: false,
+        ..SsrfPolicy::default()
     });
     loopback_sender
         .post_operator_slack(OperatorSlackMessage {

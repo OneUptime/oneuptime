@@ -23,9 +23,8 @@ use chrono::Utc;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use ou_config::js_json;
 use ou_http_kit::{
-    causes, classify_ip, given_up_after, header_texts, is_forbidden_hostname, is_private_hostname,
-    most_telling, pinned_client_direct, trusting_process_roots, unanswered_reason, AddressTier,
-    NotConnected, SsrfError, SsrfPolicy,
+    causes, classify_ip, given_up_after, header_texts, most_telling, pinned_client_direct,
+    trusting_process_roots, unanswered_reason, AddressTier, NotConnected, SsrfError, SsrfPolicy,
 };
 use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;

@@ -506,10 +506,9 @@ impl ConnectorTransport for GuardedTransport {
                 .finish(),
         });
         let policy = SsrfPolicy {
-            allow_private_networks: !self.block_private_addresses,
             allowlist: self.allowlist.clone(),
             opaque_errors: true,
-            ..SsrfPolicy::default()
+            ..SsrfPolicy::egress(self.block_private_addresses)
         };
         let retry = RetryConfig {
             max_attempts: 1,

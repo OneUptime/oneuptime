@@ -9,6 +9,37 @@ use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
+/// `#17558`: a site on the machine that runs the probe's container, by the name that Docker gives
+/// this machine, is checked where private addresses may be, and refused with the setting that
+/// allows them elsewhere.
+#[tokio::test]
+async fn a_target_on_the_machine_that_runs_the_containers_is_a_private_one() {
+    // Where Docker Desktop has it.
+    let address = IpAddr::from([192, 168, 65, 254]);
+    let resolver = StaticResolver {
+        result: Ok(vec![SocketAddr::new(address, 3000)]),
+        delay_ms: 0,
+    };
+    let check = async |blocks_private: bool| {
+        validate_target_host(
+            "host.docker.internal",
+            3000,
+            &SsrfPolicy::egress(blocks_private),
+            Some(" HINT"),
+            MONITOR_TARGET_LABEL,
+            &resolver,
+            Duration::from_secs(1),
+        )
+        .await
+    };
+    assert_eq!(check(false).await, TargetHostCheck::Allowed(vec![address]));
+    let refused = check(true).await;
+    assert!(
+        matches!(&refused, TargetHostCheck::Refused(why) if why.ends_with(" HINT")),
+        "{refused:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 2. The client's certificate and key
 // ---------------------------------------------------------------------------

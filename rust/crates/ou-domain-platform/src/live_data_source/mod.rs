@@ -170,11 +170,7 @@ impl LiveDataSourceExecutor {
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
-        let ssrf_policy = SsrfPolicy {
-            allow_private_networks: !block_private,
-            opaque_errors: block_private,
-            ..SsrfPolicy::default()
-        };
+        let ssrf_policy = SsrfPolicy::egress(block_private);
 
         let ch_config = config.clickhouse.clone().or_else(|| {
             let has_ch_env = env.get_non_empty("CLICKHOUSE_HOST").is_some()
