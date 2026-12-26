@@ -17,6 +17,7 @@ pub mod alert;
 pub mod answer;
 pub mod expand;
 pub mod graph;
+pub(crate) mod investigated_alert;
 pub mod map;
 pub mod map_choice;
 #[cfg(test)]

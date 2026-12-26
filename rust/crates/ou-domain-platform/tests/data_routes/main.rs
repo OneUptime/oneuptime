@@ -10,6 +10,7 @@ mod ai_input;
 mod ai_limits_unread;
 mod ai_proposals;
 mod alert_explanation;
+mod alert_investigation;
 mod alerts;
 mod bi;
 mod check_from_sentence;

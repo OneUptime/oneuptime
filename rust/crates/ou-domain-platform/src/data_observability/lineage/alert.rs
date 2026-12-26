@@ -914,8 +914,9 @@ pub async fn read_alert_lineage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_observability::lineage::memory::{hours_ago, now, p, t, uuid, MemoryGraph};
-    use parking_lot::Mutex;
+    use crate::data_observability::lineage::memory::{
+        hours_ago, now, p, t, uuid, MemoryAlerts, MemoryGraph,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -929,90 +930,6 @@ mod tests {
 
     fn pn(index: u32) -> String {
         pipeline_node_id(&p(index).to_string())
-    }
-
-    /// Data alerts in memory, some the reader may not see, every read written down.
-    #[derive(Default)]
-    struct MemoryAlerts {
-        rows: Vec<AlertRow>,
-        hidden: HashSet<Uuid>,
-        columns: HashMap<Uuid, String>,
-        reads: Mutex<Vec<String>>,
-    }
-
-    impl MemoryAlerts {
-        fn on_table(&mut self, id: Uuid, table: u32, cause: Option<Uuid>) {
-            self.rows.push(AlertRow {
-                alert_id: id,
-                data_asset_id: Some(t(table)),
-                data_pipeline_id: None,
-                data_store_id: Some(uuid(5, 1)),
-                cause_alert_id: cause,
-            });
-        }
-
-        fn on_pipeline(&mut self, id: Uuid, pipeline: u32, cause: Option<Uuid>) {
-            self.rows.push(AlertRow {
-                alert_id: id,
-                data_asset_id: None,
-                data_pipeline_id: Some(p(pipeline)),
-                data_store_id: None,
-                cause_alert_id: cause,
-            });
-        }
-
-        fn on_store(&mut self, id: Uuid, cause: Option<Uuid>) {
-            self.rows.push(AlertRow {
-                alert_id: id,
-                data_asset_id: None,
-                data_pipeline_id: None,
-                data_store_id: Some(uuid(5, 1)),
-                cause_alert_id: cause,
-            });
-        }
-
-        fn is_seen(&self, id: Uuid) -> bool {
-            !self.hidden.contains(&id) && self.rows.iter().any(|row| row.alert_id == id)
-        }
-
-        fn row(&self, id: Uuid) -> Option<AlertRow> {
-            self.rows.iter().find(|row| row.alert_id == id).cloned()
-        }
-    }
-
-    #[async_trait]
-    impl AlertRowReader for MemoryAlerts {
-        async fn read_alert(&self, alert_id: Uuid) -> Result<Option<AlertRow>, DbError> {
-            self.reads.lock().push(format!("alert:{alert_id}"));
-            let row = self.row(alert_id).filter(|_| self.is_seen(alert_id));
-            // The alert it is a consequence of: theirs to see too.
-            Ok(row.filter(|row| row.cause_alert_id.is_none_or(|cause| self.is_seen(cause))))
-        }
-
-        async fn read_subject(&self, alert_id: Uuid) -> Result<Option<AlertRow>, DbError> {
-            self.reads.lock().push(format!("subject:{alert_id}"));
-            Ok(self.row(alert_id).filter(|_| self.is_seen(alert_id)))
-        }
-
-        async fn read_consequences(
-            &self,
-            alert_id: Uuid,
-            limit: usize,
-        ) -> Result<(Vec<AlertRow>, usize), DbError> {
-            self.reads.lock().push(format!("consequences:{alert_id}"));
-            let rows: Vec<AlertRow> = self
-                .rows
-                .iter()
-                .filter(|row| row.cause_alert_id == Some(alert_id) && self.is_seen(row.alert_id))
-                .cloned()
-                .collect();
-            let total = rows.len();
-            Ok((rows.into_iter().take(limit).collect(), total))
-        }
-
-        async fn read_check_column(&self, alert_id: Uuid) -> Result<Option<String>, DbError> {
-            Ok(self.columns.get(&alert_id).cloned())
-        }
     }
 
     async fn answer_for(

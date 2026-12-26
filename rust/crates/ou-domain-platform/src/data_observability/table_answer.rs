@@ -311,6 +311,19 @@ pub async fn answer_about_tables(
     Ok(answers)
 }
 
+/// What is known of the table `id`, in a few sentences, as `scope` reads what is next to it; none
+/// when it is gone. The table itself is told whoever may read it: the caller names it.
+pub(crate) async fn table_in_words(
+    service: &PgService,
+    pool: &PgPool,
+    scope: &ReadScope<'_>,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<String>, DbError> {
+    let answer = answer_about(service, pool, scope, id, now).await?;
+    Ok(answer.map(|answer| answer.in_words(now)))
+}
+
 async fn answer_about(
     service: &PgService,
     pool: &PgPool,
