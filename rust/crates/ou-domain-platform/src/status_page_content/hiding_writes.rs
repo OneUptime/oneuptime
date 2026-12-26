@@ -124,6 +124,7 @@ mod tests {
             table_name: find_table(table).map_or("", |table| table.table_name),
             project_ids: vec![PROJECT.to_string()],
             columns: columns.to_vec(),
+            are_deleted: false,
         })
     }
 

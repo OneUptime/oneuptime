@@ -11,7 +11,8 @@
 //! 2. Resources naming a service (`pinned_service_name`, `service.name`,
 //!    `x-oneuptime-service-name`, or Docker/Podman container name) are filed
 //!    under their `Service` row (`OpenTelemetry`), behind L1 + shared L2 caches
-//!    (`service-resolution`).
+//!    (`service-resolution`). A row that is deleted or renamed is looked for again
+//!    ([`TelemetryConfigVersions::names_generation`]).
 //! 3. Others are filed under the first of the resources their attributes name that can own
 //!    telemetry ([`crate::discovery::discover`]), inheriting that resource's retention
 //!    overrides. Every resource they name is kept, whoever owns them.
@@ -37,6 +38,7 @@ use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::retention_edition::RetentionOverrides;
+use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -130,6 +132,8 @@ const RUM_CLIENT_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How often a service is marked as seen while its telemetry arrives (`LAST_SEEN_THROTTLE_SECONDS`).
+const SERVICE_SEEN_WINDOW: Duration = Duration::from_secs(60);
 const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
 /// `HOST_PROXMOX_LINK_CACHE_NAMESPACE`: a host linked to its Proxmox guest's cluster, or
 /// found linked already, is not looked at again for a day. A miss is not remembered: the
@@ -146,8 +150,11 @@ const HOST_OPENSTACK_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60
 const MAX_LABEL_NAME_LENGTH: usize = 100;
 /// How many labels a resource may give a project. People write them by hand, a few for an agent.
 pub const MAX_LABELS_OF_A_RESOURCE: usize = 100;
-/// How long a resolution is kept, in this process and in the shared cache.
+/// How long a resolution is kept in the shared cache.
 pub const SERVICE_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long this process goes by a resolution before it asks the shared cache again: that a row is
+/// gone may have been noticed on another server (`DISCOVERED_RESOURCE_ID_L1_TTL_IN_MS`).
+const RESOLUTION_MEMO_TTL: Duration = Duration::from_secs(60);
 /// How many resolutions this process keeps.
 pub const SERVICE_RESOLUTION_CACHE_MAX_ENTRIES: u64 = 20_000;
 /// The namespace of the shared cache's Docker container names, by container id.
@@ -462,6 +469,26 @@ pub enum NonServiceResourceKind {
 }
 
 impl NonServiceResourceKind {
+    /// Every kind.
+    const ALL: [Self; 16] = [
+        Self::Host,
+        Self::DockerHost,
+        Self::PodmanHost,
+        Self::KubernetesCluster,
+        Self::RumApplication,
+        Self::ProxmoxCluster,
+        Self::OpenStackCloud,
+        Self::VMwareVCenter,
+        Self::CephCluster,
+        Self::StorageArray,
+        Self::XcpNgPool,
+        Self::DockerSwarmCluster,
+        Self::ServerlessFunction,
+        Self::CloudResource,
+        Self::IoTFleet,
+        Self::DatabaseServer,
+    ];
+
     /// `ServiceType` string stored in `primaryEntityType`.
     pub fn entity_type(self) -> &'static str {
         match self {
@@ -565,6 +592,26 @@ impl NonServiceResourceKind {
             label_column,
         }
     }
+}
+
+/// The table of the services.
+pub(crate) const SERVICE_TABLE: &str = "Service";
+
+/// The tables of the services and other resources that telemetry is filed under by name.
+pub(crate) fn named_tables() -> impl Iterator<Item = &'static str> {
+    let resources = NonServiceResourceKind::ALL.map(|kind| kind.table().table);
+    std::iter::once(SERVICE_TABLE).chain(resources)
+}
+
+/// Whether telemetry finds the rows of `table` by the name in their `column`.
+pub(crate) fn finds_rows_by(table: &str, column: &str) -> bool {
+    if table == SERVICE_TABLE {
+        return matches!(column, "telemetryServiceName" | "name");
+    }
+    NonServiceResourceKind::ALL.into_iter().any(|kind| {
+        let resources = kind.table();
+        resources.table == table && resources.identity == column
+    })
 }
 
 /// How long a discovered column may be: the operating system's description is the one long
@@ -795,13 +842,15 @@ pub trait TelemetryServiceStore: Send + Sync {
     /// Best-effort fenced maintenance for a resolved `Service` row: updates `lastSeenAt` and
     /// the columns its resource fills (`facts`; one it does not say keeps its value), and
     /// promotes `oneuptime.label.*` attributes into project `Label` / `ServiceLabel` rows.
+    /// Whether the row is still there: a service deleted while its id was remembered is not.
     async fn touch_service_maintenance(
         &self,
         _project_id: &str,
         _service_id: &str,
         _facts: &[(&'static str, String)],
         _labels: &[String],
-    ) {
+    ) -> bool {
+        true
     }
 
     /// Best-effort fenced maintenance for a resolved non-service resource row: that it was

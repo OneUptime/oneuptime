@@ -1029,6 +1029,7 @@ async fn a_write_of_a_table_ingest_reads_says_whose_configuration_changed() -> T
         table_name,
         project_ids: project_ids.iter().map(ToString::to_string).collect(),
         columns: columns.to_vec(),
+        are_deleted: false,
     };
     let tables = KINDS
         .iter()
@@ -1126,6 +1127,7 @@ async fn a_service_that_is_added_renamed_or_deleted_has_the_scrub_rules_read_aga
             table_name: "Service",
             project_ids: vec!["p-1".to_string()],
             columns: columns.to_vec(),
+            are_deleted: false,
         };
         versions.rows_written(written).await;
         for (kind, before) in KINDS.into_iter().zip(before) {
@@ -1141,6 +1143,71 @@ async fn a_service_that_is_added_renamed_or_deleted_has_the_scrub_rules_read_aga
             );
         }
     }
+    Ok(())
+}
+
+/// Telemetry finds the service or other resource it is filed under by its name (#20399). One that is
+/// deleted or renamed begins another generation of its project's names, on every server; one that is
+/// added, or changed otherwise, does not.
+#[tokio::test]
+async fn a_deleted_or_renamed_resource_begins_a_generation_of_names() -> TestResult {
+    let (valkey, clock) = (TestValkey::new(), ManualClock::new());
+    let here = versions_on(&valkey, &clock);
+    let elsewhere = versions_on(&valkey, &clock);
+    for (table, name) in [
+        ("Service", "name"),
+        ("Service", "telemetryServiceName"),
+        ("Host", "hostIdentifier"),
+        ("KubernetesCluster", "clusterIdentifier"),
+        ("CloudResource", "resourceIdentifier"),
+        ("IoTFleet", "name"),
+    ] {
+        let written = |project_ids: &[&str], columns: &[&'static str], are_deleted| RowsWritten {
+            table_name: table,
+            project_ids: project_ids.iter().map(ToString::to_string).collect(),
+            columns: columns.to_vec(),
+            are_deleted,
+        };
+        let mut before = here.names_generation(table, "p-1").await;
+        let unnamed: [&[&'static str]; 2] = [&[], &["lastSeenAt", "description"]];
+        for unnamed in unnamed {
+            here.rows_written(written(&["P-1"], unnamed, false)).await;
+            assert_eq!(here.names_generation(table, "p-1").await, before, "{table}");
+        }
+        let of_another = here.names_generation(table, "p-2").await;
+        let renamed = written(&["P-1"], &["lastSeenAt", name], false);
+        let deleted = written(&["P-1"], &[], true);
+        for write in [renamed, deleted] {
+            here.rows_written(write).await;
+            let now = here.names_generation(table, "p-1").await;
+            assert_ne!(now, before, "{table}");
+            clock.advance(Duration::from_secs(60));
+            assert_eq!(elsewhere.names_generation(table, "p-1").await, now);
+            before = now;
+        }
+        assert_eq!(here.names_generation(table, "p-2").await, of_another);
+
+        // Deleted in projects nobody named: every project's.
+        here.rows_written(written(&[], &[], true)).await;
+        assert_ne!(here.names_generation(table, "p-1").await, before);
+        assert_ne!(here.names_generation(table, "p-2").await, of_another);
+    }
+
+    // While Valkey does not answer, what is remembered stays good, and what is deleted on this
+    // server still counts here.
+    let before = here.names_generation("Host", "p-1").await;
+    valkey.refuse_reads_of(Some(GENERATION_KEYS));
+    valkey.refuse_writes(true);
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(here.names_generation("Host", "p-1").await, before);
+    let deleted = RowsWritten {
+        table_name: "Host",
+        project_ids: vec!["p-1".to_string()],
+        columns: Vec::new(),
+        are_deleted: true,
+    };
+    here.rows_written(deleted).await;
+    assert_ne!(here.names_generation("Host", "p-1").await, before);
     Ok(())
 }
 

@@ -361,7 +361,7 @@ impl PgService {
         };
         if !ids.is_empty() {
             let projects = [project_id.to_string()];
-            boxed(|| self.tell_of_written_rows(table, &projects, Vec::new())).await;
+            boxed(|| self.tell_of_deleted_rows(table, &projects)).await;
         }
         let delete = DatabaseRequestType::Delete;
         for id in ids {
@@ -800,15 +800,16 @@ mod tests {
     /// also of a table that starts no workflows - and of a row that is gone, nothing.
     #[tokio::test]
     async fn what_listens_to_a_tables_writes_hears_of_these_too() -> TestResult {
-        /// The table, the projects and the columns.
-        type Write = (String, Vec<String>, Vec<String>);
+        /// The table, the projects, the columns, and whether the rows were deleted.
+        type Write = (String, Vec<String>, Vec<String>, bool);
         #[derive(Default)]
         struct Heard(Mutex<Vec<Write>>);
         #[async_trait]
         impl WrittenRowsListener for Heard {
             async fn rows_written(&self, written: RowsWritten<'_>) {
                 let columns = written.columns.iter().map(ToString::to_string).collect();
-                (self.0.lock()).push((written.table_name.to_owned(), written.project_ids, columns));
+                let table = written.table_name.to_owned();
+                (self.0.lock()).push((table, written.project_ids, columns, written.are_deleted));
             }
         }
         let heard = Arc::new(Heard::default());
@@ -839,15 +840,20 @@ mod tests {
         service.announce_delete("Monitor", &monitors, project).await;
         service.announce_delete("Monitor", &[], project).await;
 
-        let write = |table: &str, columns: &[&str]| {
+        let write = |table: &str, columns: &[&str], are_deleted| {
             let columns: Vec<String> = columns.iter().map(ToString::to_string).collect();
-            (table.to_owned(), vec![PROJECT.to_owned()], columns)
+            (
+                table.to_owned(),
+                vec![PROJECT.to_owned()],
+                columns,
+                are_deleted,
+            )
         };
         let expected = [
-            write("Monitor", &[]),
-            write("Monitor", &["name"]),
-            write("LogScrubRule", &["name"]),
-            write("Monitor", &[]),
+            write("Monitor", &[], false),
+            write("Monitor", &["name"], false),
+            write("LogScrubRule", &["name"], false),
+            write("Monitor", &[], true),
         ];
         assert_eq!(*heard.0.lock(), expected);
         Ok(())

@@ -550,12 +550,12 @@ impl PgTelemetryServiceStore {
         }
     }
 
-    /// Marks a service as seen now, with what its resource says of it.
+    /// Marks a service as seen now, with what its resource says of it. Whether it is still there.
     async fn write_service_seen(
         &self,
         service_id: &str,
         facts: &[(&'static str, String)],
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<bool, sqlx::Error> {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"UPDATE "Service" SET "lastSeenAt" = CURRENT_TIMESTAMP"#,
         );
@@ -568,7 +568,8 @@ impl PgTelemetryServiceStore {
             .push(r#" WHERE "_id" = "#)
             .push_bind(service_id)
             .push(r#"::uuid AND "deletedAt" IS NULL"#);
-        query.build().execute(&self.pool).await.map(|_| ())
+        let written = query.build().execute(&self.pool).await?;
+        Ok(written.rows_affected() > 0)
     }
 
     pub(super) async fn ensure_label_ids(
@@ -960,7 +961,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         service_id: &str,
         facts: &[(&'static str, String)],
         labels: &[String],
-    ) {
+    ) -> bool {
         let mut seen = self.write_service_seen(service_id, facts).await;
         if let (Err(err), false) = (&seen, facts.is_empty()) {
             // A value Postgres refuses never keeps the service from being seen.
@@ -971,11 +972,17 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             );
             seen = self.write_service_seen(service_id, &[]).await;
         }
-        if let Err(err) = seen {
-            tracing::warn!(service_id, error = %err, "a service was not marked as seen");
+        match seen {
+            // Deleted while its id was remembered: the caller finds it again.
+            Ok(false) => return false,
+            Ok(true) => {}
+            Err(err) => {
+                tracing::warn!(service_id, error = %err, "a service was not marked as seen");
+            }
         }
         self.attach_labels(project_id, ("Service", "serviceId"), service_id, labels)
             .await;
+        true
     }
 
     async fn touch_resource_maintenance(
