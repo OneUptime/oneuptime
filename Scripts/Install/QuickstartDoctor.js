@@ -14,8 +14,9 @@
  *   docker compose -f compose.quickstart.yml run --rm doctor
  *
  * It checks each datastore by its name there - PostgreSQL at postgres:5432,
- * Valkey at valkey:6379, ClickHouse's /ping at clickhouse:8123, or where
- * .env points them - asks the app whether it is ready (/status/ready), and
+ * ClickHouse's /ping at clickhouse:8123, or where .env points them, and
+ * Valkey only when .env names one, as the app keeps its cache itself
+ * otherwise - asks the app whether it is ready (/status/ready), and
  * asks OneUptime what it sees of itself (POST /api/admin/health/doctor, as
  * npm run doctor and diagnose.sh do), with the cluster key init-secrets
  * wrote to the server-secrets volume, which it gets read-only. It prints
@@ -134,17 +135,22 @@ const secretOf = (name) => {
   }
 };
 
-// The datastores, where the app reaches them: by name on the quickstart's network, or where .env points.
+/*
+ * The datastores, where the app reaches them: by name on the quickstart's
+ * network, or where .env points. The app has a Valkey only when .env names
+ * one.
+ */
 const datastoresOf = (env) => {
+  const valkeyHost = env.VALKEY_HOST || env.REDIS_HOST;
+
   return {
     postgres: {
       host: env.DATABASE_HOST || "postgres",
       port: Number(env.DATABASE_PORT) || 5432,
     },
-    valkey: {
-      host: env.VALKEY_HOST || "valkey",
-      port: Number(env.VALKEY_PORT) || 6379,
-    },
+    valkey: valkeyHost
+      ? { host: valkeyHost, port: Number(env.VALKEY_PORT) || 6379 }
+      : null,
     clickhouse: {
       host: env.CLICKHOUSE_HOST || "clickhouse",
       port: Number(env.CLICKHOUSE_PORT) || 8123,
@@ -307,7 +313,15 @@ const datastoreFindingsOf = (stores, answers) => {
     );
   }
 
-  if (answers.valkey.error) {
+  if (!stores.valkey) {
+    findings.push(
+      finding(
+        { id: "valkey-not-used", component: "valkey" },
+        "ok",
+        "OneUptime runs without Valkey and keeps its cache itself.",
+      ),
+    );
+  } else if (answers.valkey.error) {
     findings.push(
       finding(
         { id: "valkey", component: "valkey" },
@@ -763,7 +777,9 @@ const run = async (argv, given) => {
     : null;
   const [postgres, valkey, clickhouse, ready, containers] = await Promise.all([
     connect(stores.postgres.host, stores.postgres.port),
-    connect(stores.valkey.host, stores.valkey.port, "PING\r\n"),
+    stores.valkey
+      ? connect(stores.valkey.host, stores.valkey.port, "PING\r\n")
+      : null,
     get({
       host: stores.clickhouse.host,
       port: stores.clickhouse.port,
