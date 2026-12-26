@@ -14,9 +14,8 @@ use uuid::Uuid;
 /// that is switched on pages nobody.
 const LATEST_ARRIVAL_DAYS: i64 = 1;
 
-/// What was found in a log, in SQL: it has no span's name. An exception of a span without a name
-/// reads as one too, and counts as the others of spans do.
-const OF_A_LOG: &str = "ifNull(spanName, '') = ''";
+/// What was found in a span, in SQL: what was found in a log has no span's name. An exception of a
+/// span without a name reads as one of a log, and counts as the others of spans do.
 const OF_A_SPAN: &str = "ifNull(spanName, '') != ''";
 
 /// A time, from its first moment up to and without its last.
@@ -25,7 +24,8 @@ pub(crate) type Window = (DateTime<Utc>, DateTime<Utc>);
 /// How the rows of a part of the table count, in SQL.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CountedBy<'a> {
-    /// Whether one is a mobile app's crash, ANR or hang.
+    /// Whether one is a mobile app's crash, ANR or hang. It is not asked of a span's exception
+    /// that arrived in the window it happened in.
     pub(crate) is_fault: &'a str,
     /// The second one counts at.
     pub(crate) second: &'a str,
@@ -81,8 +81,10 @@ pub(crate) fn of_weeks(
     counted(filters, windows, &format!("({near})"), select)
 }
 
-/// Every report of a mobile app's crash is a log, and only of what was found in a log the
-/// attributes are read, which are most of what is stored of the others.
+/// Only the attributes tell a mobile app's crash, and they are most of what is stored of an
+/// exception. So they are not read of a span's exception that arrived in the window it happened
+/// in, as almost all do: that one counts there, whatever it is. OpenTelemetry's SDKs report a
+/// crash as a log. Sentry's do it as an error, which is kept as a span's exception.
 fn counted(
     filters: &str,
     windows: &[Window],
@@ -96,25 +98,26 @@ fn counted(
         let (selected, grouped) = select(counted);
         format!("SELECT {selected} FROM ExceptionItemV3 WHERE {filters} AND {condition} {grouped}")
     };
+    let too_late = came_too_late();
+    let in_its_window = format!("({OF_A_SPAN} AND {happened} AND {arrived} AND NOT {too_late})");
     let of_spans = part(
         CountedBy {
             is_fault: "false",
             second: "toUnixTimestamp(time)",
         },
-        format!("{OF_A_SPAN} AND {happened}"),
+        in_its_window.clone(),
     );
-    let of_logs = part(
+    let others = part(
         CountedBy {
             is_fault: &is_fault,
             second: &format!("if({is_fault}, toUnixTimestamp(createdAt), toUnixTimestamp(time))"),
         },
         format!(
-            "{OF_A_LOG} AND {near} AND ({happened} OR {arrived}) \
-             AND if({is_fault}, {arrived} AND NOT {}, {happened})",
-            came_too_late()
+            "NOT {in_its_window} AND {near} AND ({happened} OR {arrived}) \
+             AND if({is_fault}, {arrived} AND NOT {too_late}, {happened})"
         ),
     );
-    format!("{of_spans} UNION ALL {of_logs}")
+    format!("{of_spans} UNION ALL {others}")
 }
 
 /// Whether a mobile app's crash arrived too late to count.
@@ -131,7 +134,7 @@ pub(crate) fn reported_for_another_window(
 ) -> String {
     format!(
         "SELECT DISTINCT fingerprint AS exception FROM ExceptionItemV3 \
-         WHERE projectId = {} AND fingerprint IN ({}) AND {OF_A_LOG} \
+         WHERE projectId = {} AND fingerprint IN ({}) \
          AND createdAt >= {} AND (createdAt >= {} OR {}) AND {}",
         ch_quote(&project_id.to_string()),
         ch_in_list(fingerprints),

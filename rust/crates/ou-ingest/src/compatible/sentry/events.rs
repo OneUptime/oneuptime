@@ -13,6 +13,9 @@ use crate::otlp_fields::{
     MAX_FIELD_LEVELS,
 };
 use ou_telemetry::otlp_codec::{OtlpSpan, OtlpSpanEvent};
+use ou_telemetry::stack_trace_parser::{
+    APP_CRASH_EVENT_NAME, DEVICE_ANR_EVENT_NAME, LOG_EVENT_NAME_ATTRIBUTE,
+};
 
 /// The exceptions that are told of a chain, the last ones.
 const MAX_EXCEPTIONS: usize = 10;
@@ -33,6 +36,12 @@ const CONTEXT_FIELDS: [(&str, &str, &str); 8] = [
     ("device", "model", "device.model"),
     ("device", "manufacturer", "device.manufacturer"),
 ];
+
+/// The systems of the devices that mobile apps run on, as their SDKs name them.
+const MOBILE_SYSTEMS: [&str; 6] = ["android", "ios", "ipados", "tvos", "visionos", "watchos"];
+
+/// The mechanisms by which Sentry's Android SDK learns of an ANR.
+const ANR_MECHANISMS: [&str; 3] = ["ANR", "AppExitInfo", "HistoricalAppExitInfo"];
 
 impl Translation {
     pub(super) fn event(
@@ -113,6 +122,10 @@ impl Translation {
             (
                 "sentry.mechanism.type",
                 string_of(&raised["mechanism"]["type"]),
+            ),
+            (
+                LOG_EVENT_NAME_ATTRIBUTE,
+                mobile_app_fault(event, raised, is_handled),
             ),
         ])
         .collect();
@@ -236,6 +249,23 @@ pub(super) fn trace_of(event: &Value) -> (String, String) {
 fn span_id_of(event_id: &str) -> String {
     let (first, last) = event_id.split_at(16);
     normalize_hex_id(last, 16).unwrap_or_else(|| first.to_string())
+}
+
+/// What OpenTelemetry's SDKs name an event that ended a mobile app, a crash or an ANR, "" for any
+/// other. The app sends it when it is opened again, with the time it happened, and an Exceptions
+/// monitor knows by this name that it counts when it arrives.
+fn mobile_app_fault(event: &Value, raised: &Value, is_handled: Option<bool>) -> &'static str {
+    let system = string_of(&event["contexts"]["os"]["name"]);
+    let mut systems = MOBILE_SYSTEMS.iter();
+    let is_mobile = systems.any(|name| name.eq_ignore_ascii_case(system));
+    let ended_the_app = string_of(&event["level"]) == "fatal" && is_handled != Some(true);
+    if !is_mobile || !ended_the_app {
+        ""
+    } else if ANR_MECHANISMS.contains(&string_of(&raised["mechanism"]["type"])) {
+        DEVICE_ANR_EVENT_NAME
+    } else {
+        APP_CRASH_EVENT_NAME
+    }
 }
 
 /// An event's exceptions, each the cause of the next and the last the one that was raised: a

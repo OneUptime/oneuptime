@@ -626,11 +626,10 @@ impl TelemetryMonitorEvaluator {
         in_window: &HashMap<String, Counted>,
         left_out: &HashSet<String>,
     ) -> Result<(i64, i64), EvaluationError> {
-        // Every crash a mobile app reports is unhandled.
         let named = |are: &str| {
             format!(
                 r#"coalesce(array_agg("fingerprint")
-                       FILTER (WHERE {are} AND "unhandled" AND "fingerprint" <> ''), '{{}}')"#
+                       FILTER (WHERE {are} AND "fingerprint" <> ''), '{{}}')"#
             )
         };
         let selected = format!(
