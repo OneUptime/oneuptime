@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_model_hooks::resource_ai_access::readiness;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -31,10 +32,6 @@ pub(crate) const RESTRICTED_GAP_NEXT_STEP: &str =
 pub(crate) const RESTRICTED_PROJECT_GAP_NEXT_STEP: &str =
     "Ask a Project Owner or Project Admin to change this in Project Settings (AI Features, AI Credits or LLM Providers).";
 
-/// Next step shown for `ai_balance_insufficient` (`AI_BALANCE_INSUFFICIENT_NEXT_STEP`).
-pub(crate) const AI_BALANCE_INSUFFICIENT_NEXT_STEP: &str =
-    "A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.";
-
 const PROJECT_LEVEL_GAP_CODES: &[&str] = &[
     "project_ai_disabled",
     "project_auto_remediation_disabled",
@@ -47,7 +44,7 @@ const PROJECT_LEVEL_GAP_CODES: &[&str] = &[
 /// (`getRestrictedGapNextStep`).
 pub(crate) fn restricted_gap_next_step(code: &str) -> &'static str {
     if code == "ai_balance_insufficient" {
-        return AI_BALANCE_INSUFFICIENT_NEXT_STEP;
+        return readiness::ADD_CREDITS;
     }
     if PROJECT_LEVEL_GAP_CODES.contains(&code) {
         RESTRICTED_PROJECT_GAP_NEXT_STEP
@@ -338,7 +335,7 @@ mod tests {
                     code: "ai_balance_insufficient",
                     title: "Out of credits".to_string(),
                     description: "Credits empty".to_string(),
-                    next_step: AI_BALANCE_INSUFFICIENT_NEXT_STEP.to_string(),
+                    next_step: readiness::ADD_CREDITS.to_string(),
                     blocks: GapBlocks::Investigation,
                 },
             ],
@@ -404,7 +401,7 @@ mod tests {
         );
         assert_eq!(
             restricted["gaps"][2]["nextStep"],
-            json!(AI_BALANCE_INSUFFICIENT_NEXT_STEP)
+            json!(readiness::ADD_CREDITS)
         );
     }
 }

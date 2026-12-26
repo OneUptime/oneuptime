@@ -10,12 +10,13 @@ use ou_ai::auto_remediation::chat_message::refresh_kept_messages;
 use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::suggestion::Subject;
 use ou_ai::auto_remediation::target_access::{
-    get_clusters_for_subject, get_project_gates, get_resource_statuses_for_subject,
-    get_resources_for_subject, get_status_for_cluster, get_status_for_resource, AiAccessGap,
-    ProjectAiGates, TargetRemediationMode,
+    get_cluster_statuses_for_subject, get_clusters_for_subject, get_project_gates,
+    get_resource_statuses_for_subject, get_resources_for_subject, get_status_for_cluster,
+    get_status_for_resource, AiAccessGap, ProjectAiGates, TargetRemediationMode,
 };
 use ou_db_pg::testing::RecordedChannels;
-use sqlx::PgPool;
+use ou_model_hooks::resource_ai_access::{cluster_steps, readiness};
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -92,6 +93,116 @@ async fn seed_incident_and_alert(
     .await?;
 
     Ok((inc_id, alert_id))
+}
+
+/// What keeps OneUptime AI from a cluster of an incident comes with what a person does about it,
+/// in the words of the cluster's AI agent page (#20485).
+#[tokio::test]
+async fn what_an_incidents_clusters_lack_comes_with_the_steps_of_their_page_live_pg() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project, runner, alone, silent, told, old] = std::array::from_fn(|_| Uuid::new_v4());
+    // `alone` has no agent, that of `silent` is offline and that of `told` was given its
+    // settings where it is installed; `old` has the Runner of an older chart.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", version, name, slug, "enableAi")
+           VALUES ('{project}', 1, 'Shop', 'shop-{project}', FALSE);
+           INSERT INTO "Runner" ("_id", version, "projectId", name, slug, key, "connectionStatus", "lastAlive", "canRunAiCommands", "hostInfo")
+           VALUES ('{runner}', 1, '{project}', 'kubernetes-agent/old', 'old', '{runner}', 'disconnected', now(), FALSE,
+                   '{{"kubernetes": {{"inCluster": true, "clusterIdentifier": "old", "allowWrites": false}}}}');
+           INSERT INTO "KubernetesCluster" ("_id", version, "projectId", name, slug, "clusterIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "aiAccessRunnerId")
+           VALUES ('{alone}', 1, '{project}', 'alone', 'alone', 'alone', 'Disabled', FALSE, NULL),
+                  ('{silent}', 1, '{project}', 'silent', 'silent', 'silent', 'Automatic', TRUE, NULL),
+                  ('{told}', 1, '{project}', 'told', 'told', 'told', 'Disabled', FALSE, NULL),
+                  ('{old}', 1, '{project}', 'old', 'old', 'old', 'Automatic', TRUE, '{runner}');
+           INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt", posture)
+           VALUES (1, '{project}', '{silent}', 'disconnected', now(),
+                   '{{"inCluster": true, "allowWrites": false, "podNamespace": "monitoring"}}'),
+                  (1, '{project}', '{told}', 'connected', now(),
+                   '{{"inCluster": true, "allowWrites": true, "aiSettings": {{"isConfigured": true}}}}');"#
+    )))
+    .execute(&pool)
+    .await?;
+    let (incident, _) = seed_incident_and_alert(&pool, project).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+           SELECT $1, "_id" FROM "KubernetesCluster""#,
+    )
+    .bind(incident)
+    .execute(&pool)
+    .await?;
+
+    let version = cluster_steps::running_version();
+    let not_connected = cluster_steps::install_the_agent(version);
+    let offline = cluster_steps::check_the_agent(Some("monitoring"));
+    let expected = [
+        (
+            alone,
+            vec![
+                ("ai_agent_not_connected", not_connected),
+                (
+                    "investigation_disabled",
+                    cluster_steps::turn_on_investigation(false),
+                ),
+                ("remediation_disabled", cluster_steps::turn_on_fixes(false)),
+            ],
+        ),
+        (
+            silent,
+            vec![
+                ("ai_agent_offline", offline),
+                (
+                    "remediation_write_access_missing",
+                    cluster_steps::let_the_agent_make_changes(),
+                ),
+            ],
+        ),
+        (
+            told,
+            vec![
+                (
+                    "investigation_disabled",
+                    cluster_steps::turn_on_investigation(true),
+                ),
+                ("remediation_disabled", cluster_steps::turn_on_fixes(true)),
+            ],
+        ),
+        (
+            old,
+            vec![
+                ("runner_offline", cluster_steps::replace_the_runner(version)),
+                (
+                    "runner_ai_commands_disabled",
+                    cluster_steps::choose_the_runner_again(),
+                ),
+                (
+                    "remediation_write_access_missing",
+                    cluster_steps::let_the_runner_make_changes(),
+                ),
+            ],
+        ),
+    ];
+    let statuses =
+        get_cluster_statuses_for_subject(&pool, project, Subject::Incident(incident), None).await?;
+    assert_eq!(statuses.len(), expected.len());
+    for (cluster, mut steps) in expected {
+        // The project lacks these on every one of them.
+        steps.push(("project_ai_disabled", readiness::TURN_AI_ON.to_string()));
+        steps.push((
+            "llm_provider_missing",
+            readiness::ADD_A_PROVIDER.to_string(),
+        ));
+        let mut its = statuses
+            .iter()
+            .filter(|status| status.cluster_id == cluster);
+        let gaps = &its.next().ok_or("no status of a cluster")?.gaps;
+        let told: Vec<_> = gaps
+            .iter()
+            .map(|gap| (gap.code, gap.next_step.clone()))
+            .collect();
+        assert_eq!(told, steps);
+    }
+    Ok(())
 }
 
 #[tokio::test]

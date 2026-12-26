@@ -5,6 +5,7 @@
 use super::*;
 use crate::cluster_behind_a_runner::{cluster_with_a_runner, sent_to};
 use crate::commands_of_a_run::{cluster, play_agents, prints, Does, PODS};
+use ou_model_hooks::resource_ai_access::cluster_steps;
 
 /// The fixture of the chat.
 async fn chat(pool: PgPool) -> Result<Fixture, Failure> {
@@ -170,5 +171,31 @@ async fn a_cluster_with_only_a_runner_in_it_is_read_through_that_in_a_conversati
     let pods = told_for(&f.llm, "call-run_kubectl");
     assert!(pods.contains(PODS), "{pods}");
     assert_eq!(sent_to(&f.pool).await?, [(Some(runner), None)]);
+    Ok(())
+}
+
+/// Nothing reads a cluster without an agent, and OneUptime AI can say how to install it (#20485).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_about_a_cluster_without_an_agent_is_told_how_to_install_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = chat(pool).await?;
+    let prod = cluster(&f.pool, f.project, "prod").await?;
+    sqlx::query(r#"DELETE FROM "KubernetesAiAgent""#)
+        .execute(&f.pool)
+        .await?;
+    let script = vec![Reply::Answer("Its Kubernetes AI agent is not connected.")];
+    ask_on_its_page(&f, prod, script).await?;
+
+    let calls = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    let told = &calls[0].messages[0].content;
+    let step = cluster_steps::install_the_agent(cluster_steps::running_version());
+    let line = format!("- Cluster \"prod\": The Kubernetes AI agent is not connected. {step}");
+    assert!(told.contains(&line), "{told}");
+    for command in [
+        "helm upgrade kubernetes-agent oneuptime/kubernetes-agent",
+        "kubectl logs -n <namespace> -l component=ai-agent --tail=100",
+    ] {
+        assert!(step.contains(command), "{step}");
+    }
     Ok(())
 }

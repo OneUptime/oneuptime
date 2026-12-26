@@ -34,6 +34,13 @@ pub const AGENT_CANNOT_REACH: &str = "ai_agent_unreachable_resource";
 /// The code of a cloud account no connection reads.
 pub const CONNECTION_MISSING: &str = "cloud_connection_missing";
 
+/// What a person does about AI that is off in the project.
+pub const TURN_AI_ON: &str = "Enable AI under Project Settings → AI → AI Features.";
+/// What a person does in a project that has no provider to ask.
+pub const ADD_A_PROVIDER: &str = "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits).";
+/// What a person does in a project whose AI credits are used up.
+pub const ADD_CREDITS: &str = "A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.";
+
 /// Whether an agent is online: it says that it is connected, and it reported lately. One that
 /// never reported is not.
 pub fn is_online(
@@ -215,21 +222,21 @@ pub fn gaps(resource: &Resource<'_>, now: DateTime<Utc>) -> Vec<Gap> {
         gaps.push(Gap::of_both(
             "ai_disabled_for_project",
             "AI is disabled for this project",
-            "Enable AI under Project Settings → AI → AI Features.",
+            TURN_AI_ON,
         ));
     }
     if !resource.project.has_llm_provider {
         gaps.push(Gap::of_both(
             "llm_provider_missing",
             "No LLM provider is configured",
-            "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits).",
+            ADD_A_PROVIDER,
         ));
     }
     if resource.project.is_out_of_credits {
         gaps.push(Gap::of_both(
             "ai_balance_insufficient",
             "The project is out of AI credits",
-            "A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.",
+            ADD_CREDITS,
         ));
     }
     gaps

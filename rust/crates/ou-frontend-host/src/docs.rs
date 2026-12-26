@@ -14,6 +14,7 @@ use axum::Router;
 use flate2::read::GzDecoder;
 use moka::future::Cache as FutureCache;
 use ou_cache::record_moka_eviction;
+use ou_config::published_release;
 use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -483,39 +484,6 @@ fn release_numbers(version: &str) -> Option<(&str, &str)> {
     is_release.then(|| (numbers[0], plain))
 }
 
-/// Common's ProbeImage.getTag, the version read as VersionUtil.parse reads it: a release's
-/// three numbers (`18.3.0` for `v18.3.0` or `18.3.0+5`), `None` - the image's `release` tag
-/// - for a pre-release, for no version, or for the development version 1.0.0.
-fn release_image_tag(version: &str) -> Option<String> {
-    // VersionUtil.normalize: trimmed, its first 100 characters, a leading v or V off.
-    let bounded = js_prefix(version.trim_matches(is_js_space), 100);
-    let normalized = bounded.strip_prefix(['v', 'V']).unwrap_or(bounded);
-    // versionRegex: three numbers of 1 to 10 digits, a pre-release, a build.
-    let (core, build) = normalized
-        .split_once('+')
-        .map_or((normalized, None), |(core, build)| (core, Some(build)));
-    let identifiers = |text: &str| {
-        text.split('.')
-            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    };
-    let numbers: Vec<&str> = core.split('.').collect();
-    let is_release = !core.contains('-')
-        && build.is_none_or(identifiers)
-        && numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|n| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
-    let tag = numbers
-        .iter()
-        .map(|n| match n.trim_start_matches('0') {
-            "" => "0",
-            digits => digits,
-        })
-        .collect::<Vec<_>>()
-        .join(".");
-    (is_release && tag != "1.0.0").then_some(tag)
-}
-
 /// Placeholders.ts's getIpWhitelistMarkdown: each address of the comma-separated list as a
 /// Markdown list item, `- No IP addresses configured.` when it names none.
 fn ip_whitelist_markdown(list: &str) -> String {
@@ -559,7 +527,8 @@ impl DocsPlaceholderContext {
             |(major, plain)| format!(">= {major}.0, <= {plain}"),
         );
         let cp_version = release.map_or_else(|| "v<version>".to_string(), |(_, p)| format!("v{p}"));
-        let tag = release_image_tag(&self.app_version);
+        // What is no release has no images and no chart of its own, and takes the newest.
+        let tag = published_release(&self.app_version);
         let chart_flag = tag
             .as_ref()
             .map_or_else(String::new, |t| format!(" --version {t}"));

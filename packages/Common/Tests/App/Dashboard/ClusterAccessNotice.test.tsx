@@ -961,6 +961,41 @@ describe("ClusterAccessNotice", () => {
     );
   });
 
+  test("shows the commands of a step as they are typed, and the count under them", () => {
+    const step: string =
+      "Install the Kubernetes AI agent:\n\nhelm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --set aiAgent.enabled=true\n\nAlready installed? Check its logs: kubectl logs -l component=ai-agent";
+    render(
+      <ClusterAccessNotice
+        clusterAccess={[
+          unreachable({
+            gaps: [
+              {
+                code: "ai_agent_not_connected",
+                title: "The Kubernetes AI agent is not connected",
+                description: "No agent has connected for this cluster yet.",
+                nextStep: step,
+                blocks: "both",
+              },
+              INVESTIGATION_DISABLED_GAP,
+            ],
+          }),
+        ]}
+        isRunFinished={false}
+      />,
+    );
+
+    const whatToDo: HTMLElement = screen.getByTestId(
+      "cluster-access-what-to-do",
+    );
+    expect(whatToDo.textContent).toBe(step);
+    expect(whatToDo).toHaveClass("whitespace-pre-wrap", "break-words");
+    // English, whatever the page's language.
+    expect(whatToDo).toHaveAttribute("dir", "auto");
+    const more: Element | null = whatToDo.nextElementSibling;
+    expect(more).toHaveTextContent("(1 more to fix on the cluster's");
+    expect(more).toHaveClass("block");
+  });
+
   /*
    * The cluster's AI page is now three: AI → Insights, AI → Logs and
    * AI → Agent. The notice's links go where access is fixed — the AI agent
