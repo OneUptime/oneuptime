@@ -8,7 +8,9 @@ use crate::batcher::{is_retryable_client_error, MAX_QUEUED_BYTES, NETWORK_DEVICE
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::monitors::network_path::DEFAULT_MAX_HOPS;
-use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
+use crate::monitors::snmp::{
+    poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest, GLOBAL_SNMP_INVENTORY_CACHE,
+};
 use crate::monitors::MonitorExecutor;
 use crate::unreadable;
 use crate::wire::{PingFallback, SnmpMonitorResponse};
@@ -161,20 +163,7 @@ pub async fn poll_network_device(
         cfg.get_chunk_size = executor.snmp_get_chunk_size();
         cfg.collect_transceivers = device.collect_transceivers || cfg.collect_transceivers;
         cfg.collect_endpoints = device.collect_endpoints || cfg.collect_endpoints;
-        let ctx = cfg
-            .v3_auth
-            .as_ref()
-            .map(|a| a.context_name.as_str())
-            .unwrap_or("");
-        let target_host = if cfg.hostname.trim().is_empty() {
-            device.hostname.as_deref().unwrap_or("").trim()
-        } else {
-            cfg.hostname.trim()
-        };
-        cfg.inventory_cache_key = Some(format!(
-            "{}:{}:{}:{}",
-            device.network_device_id, target_host, cfg.port, ctx
-        ));
+        cfg.inventory_cache_key = Some(inventory_cache_key(device, &cfg));
         cfg
     });
     let host = device
@@ -210,23 +199,20 @@ pub async fn poll_network_device(
         match &host_check {
             Ok(approved_ips) => {
                 executor
-                    .check_device_reachability_pinned(&host, approved_ips, ping_timeout)
+                    .check_polled_device(&host, approved_ips, ping_timeout)
                     .await
             }
-            Err(refusal) => (
-                DeviceReachabilityCheck {
-                    is_online: false,
-                    avg_rtt_ms: None,
-                    packet_loss_percent: Some(100.0),
-                    failure_cause: Some(refusal.failure_cause.clone()),
-                    resolved_host: None,
-                    resolved_address: None,
-                    packets_sent: Some(0),
-                    packets_received: Some(0),
-                    ping_fallback: None,
-                },
-                None,
-            ),
+            Err(refusal) => DeviceReachabilityCheck {
+                is_online: false,
+                avg_rtt_ms: None,
+                packet_loss_percent: Some(100.0),
+                failure_cause: Some(refusal.failure_cause.clone()),
+                resolved_host: None,
+                resolved_address: None,
+                packets_sent: Some(0),
+                packets_received: Some(0),
+                ping_fallback: None,
+            },
         }
     };
     let snmp_fut = async {
@@ -262,7 +248,7 @@ pub async fn poll_network_device(
         Some(poll_snmp_monitor(&cfg).await)
     };
 
-    let ((ping_response, _), snmp_response) = tokio::join!(ping_fut, snmp_fut);
+    let (ping_response, snmp_response) = tokio::join!(ping_fut, snmp_fut);
 
     let is_online = ping_response.is_online || snmp_response.as_ref().is_some_and(|s| s.is_online);
     Some(NetworkDevicePollReport {
@@ -273,6 +259,29 @@ pub async fn poll_network_device(
         snmp_response,
         monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
     })
+}
+
+/// What is kept of `device` between its polls is kept under this name.
+fn inventory_cache_key(device: &DevicePollConfig, config: &SnmpPollConfig) -> String {
+    let context = config.v3_auth.as_ref();
+    let context = context.map_or("", |auth| auth.context_name.as_str());
+    let host = match config.hostname.trim() {
+        "" => device.hostname.as_deref().unwrap_or("").trim(),
+        host => host,
+    };
+    format!(
+        "{}:{host}:{}:{context}",
+        device.network_device_id, config.port
+    )
+}
+
+/// Has the next poll of `device` read again what it is and what it is cabled to. What its last
+/// one read did not reach OneUptime, which would wait an hour for it.
+pub(crate) fn read_inventory_again(device: &DevicePollConfig) {
+    if let Some(config) = &device.snmp_monitor {
+        let config = SnmpPollConfig::from_json(config);
+        GLOBAL_SNMP_INVENTORY_CACHE.forget(&inventory_cache_key(device, &config));
+    }
 }
 
 fn resolve_poll_mode(device: &DevicePollConfig, snmp_cfg: Option<&SnmpPollConfig>) -> &'static str {
