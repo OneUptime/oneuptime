@@ -1,9 +1,11 @@
 use super::*;
 use crate::monitors::dns_domain::domain_lookup::{
-    extract_whois_referral, month_name_to_number, parse_whois_domain_status_line,
-    query_whois_with_referrals_with_resolver, rdap_bootstrap_cache, resolve_rdap_service_urls,
-    resolve_whois_server_with_resolver, whois_has_registration_data, whois_is_not_registered,
-    WhoisPortPolicy,
+    month_name_to_number, parse_whois_domain_status_line, rdap_bootstrap_cache,
+    resolve_rdap_service_urls, resolve_whois_server_with_resolver,
+};
+use crate::monitors::dns_domain::whois::{
+    extract_whois_referral, query_whois_with_referrals_with_resolver, whois_has_registration_data,
+    whois_is_not_registered, WhoisPortPolicy,
 };
 use crate::monitors::network::HostResolver;
 use crate::outbound_proxy::ProbeProxy;
@@ -363,7 +365,7 @@ async fn live_rdap_bootstrap_redirects_whois_referrals_and_fallback_cover_all_pa
     assert!(!io_rdap_only.is_online);
     assert!(io_rdap_only
         .failure_cause
-        .contains("does not publish an RDAP service"));
+        .contains("No RDAP service is published for .io"));
 
     // Auto: RDAP 500 transient error -> falls back to WHOIS -> ONLINE!
     let transient_fb = lookup_domain(
@@ -569,15 +571,29 @@ async fn domain_lookup_d4_covers_whois_timeouts_not_registered_empty_data_and_mo
         }
     });
 
+    // IANA, which names the server above as the registry's.
+    let iana = TcpListener::bind("127.0.0.1:0").await?;
+    let iana_spec = iana.local_addr()?.to_string();
+    let iana_srv = tokio::spawn(async move {
+        while let Ok((mut s, _)) = iana.accept().await {
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(format!("refer: 127.0.0.1:{wp}\r\n").as_bytes())
+                .await;
+            let _ = s.shutdown().await;
+        }
+    });
+
     let policy = allow_loopback_policy();
     let res = MockDnsHostResolver(Ok(vec![format!("127.0.0.1:{wp}").parse()?]));
     let nr_err = query_whois_with_referrals_with_resolver(
         "free.example",
-        &format!("127.0.0.1:{wp}"),
+        &iana_spec,
         Duration::from_secs(2),
         &policy,
         None,
-        WhoisPortPolicy::AllowEphemeralInitial,
+        WhoisPortPolicy::AllowEphemeralAll,
         &res,
     )
     .await
@@ -589,11 +605,11 @@ async fn domain_lookup_d4_covers_whois_timeouts_not_registered_empty_data_and_mo
     *mode.lock() = "empty".to_string();
     let empty_err = query_whois_with_referrals_with_resolver(
         "nodata.example",
-        &format!("127.0.0.1:{wp}"),
+        &iana_spec,
         Duration::from_secs(2),
         &policy,
         None,
-        WhoisPortPolicy::AllowEphemeralInitial,
+        WhoisPortPolicy::AllowEphemeralAll,
         &res,
     )
     .await
@@ -605,11 +621,11 @@ async fn domain_lookup_d4_covers_whois_timeouts_not_registered_empty_data_and_mo
     *mode.lock() = "timeout".to_string();
     let to_err = query_whois_with_referrals_with_resolver(
         "slow.example",
-        &format!("127.0.0.1:{wp}"),
+        &iana_spec,
         Duration::from_millis(120),
         &policy,
         None,
-        WhoisPortPolicy::AllowEphemeralInitial,
+        WhoisPortPolicy::AllowEphemeralAll,
         &res,
     )
     .await
@@ -677,6 +693,7 @@ async fn domain_lookup_d4_covers_whois_timeouts_not_registered_empty_data_and_mo
     .await;
 
     w_srv.abort();
+    iana_srv.abort();
     bad_boot_srv.abort();
     Ok(())
 }

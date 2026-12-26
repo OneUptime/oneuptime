@@ -1,6 +1,12 @@
-//! Domain normalization, RDAP/WHOIS parsing, RDAP bootstrap cache, and WHOIS referrals.
+//! Domain normalization, RDAP parsing, the RDAP bootstrap cache, and the lookup of a domain by
+//! RDAP and WHOIS.
 
+use super::whois::{
+    query_whois_with_referrals_with_policy, whois_has_registration_data, whois_is_not_registered,
+    WhoisPortPolicy,
+};
 use super::*;
+use chrono::TimeDelta;
 
 // ---------------------------------------------------------------------------
 
@@ -116,17 +122,6 @@ pub(super) const SPELLED_OUT_STATUS_PHRASES: &[&str] = &[
     "ok",
 ];
 
-/// Statuses that mean "there is no registration here" (`DomainRecord.ts`).
-pub(super) const NOT_REGISTERED_STATUSES: &[&str] = &[
-    "free",
-    "available",
-    "notregistered",
-    "noobjectfound",
-    "nomatch",
-    "notfound",
-    "nonexistent",
-];
-
 /// Strips any `http://...` or `https://...` URL tokens from a WHOIS/RDAP status string.
 pub(super) fn strip_http_urls(input: &str) -> String {
     input
@@ -168,7 +163,9 @@ pub fn normalize_domain_status(value: &str) -> String {
 }
 
 pub(super) fn split_whois_status_piece(piece: &str) -> Vec<String> {
-    let mut remaining: String = piece.split_whitespace().collect::<Vec<_>>().join(" ");
+    // What follows a dash explains the state before it: `ok - Normal state.` (.kz).
+    let state = piece.split_once(" - ").map_or(piece, |(state, _)| state);
+    let mut remaining: String = state.split_whitespace().collect::<Vec<_>>().join(" ");
     if remaining.is_empty() {
         return Vec::new();
     }
@@ -193,17 +190,22 @@ pub(super) fn split_whois_status_piece(piece: &str) -> Vec<String> {
     if remaining.is_empty() {
         return found;
     }
-    let tokens: Vec<&str> = remaining.split(' ').collect();
-    let is_spelled_out = tokens.len() > 1
-        && tokens
-            .iter()
-            .all(|tok| !tok.is_empty() && tok.bytes().all(|b| b.is_ascii_lowercase()));
-    if is_spelled_out {
-        found.push(remaining);
+    if remaining.split(' ').all(is_status_code) {
+        found.extend(remaining.split(' ').map(ToString::to_string));
     } else {
-        found.extend(tokens.into_iter().map(ToString::to_string));
+        // A state in words of the registry's own is one state: `NOT AVAILABLE` (.be) says that
+        // the domain is taken.
+        found.push(remaining);
     }
     found
+}
+
+/// Whether `word` is a state by itself: a code of EPP (`clientHold`), or one of
+/// [`SPELLED_OUT_STATUS_PHRASES`].
+fn is_status_code(word: &str) -> bool {
+    let is_epp = word.starts_with(|c: char| c.is_ascii_lowercase())
+        && word.contains(|c: char| c.is_ascii_uppercase());
+    is_epp || SPELLED_OUT_STATUS_PHRASES.contains(&word.to_ascii_lowercase().as_str())
 }
 
 /// Parses a WHOIS `Domain Status:` / `Status:` / `State:` value into normalized EPP status names.
@@ -215,7 +217,8 @@ pub(super) fn parse_whois_domain_status_line(value: &str) -> Vec<String> {
         let mut current = String::new();
         for tok in segment.split_whitespace() {
             let lower = tok.to_ascii_lowercase();
-            if lower.starts_with("http://") || lower.starts_with("https://") {
+            // `pendingDelete / redemptionPeriod` (.it)
+            if tok == "/" || lower.starts_with("http://") || lower.starts_with("https://") {
                 if !current.trim().is_empty() {
                     pieces.push(std::mem::take(&mut current));
                 }
@@ -235,8 +238,12 @@ pub(super) fn parse_whois_domain_status_line(value: &str) -> Vec<String> {
         if !current.trim().is_empty() {
             pieces.push(current);
         }
-        for piece in pieces {
-            for phrase in split_whois_status_piece(&piece) {
+        // The day in `Connected (2027/03/31)` (.co.jp) is no state.
+        for piece in pieces
+            .iter()
+            .filter(|piece| normalize_domain_date(piece).is_none())
+        {
+            for phrase in split_whois_status_piece(piece) {
                 let norm = normalize_domain_status(&phrase);
                 if !norm.is_empty() && !out.contains(&norm) {
                     out.push(norm);
@@ -293,13 +300,35 @@ pub(super) fn format_utc_iso(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
+/// Hours from UTC of a zone that a registry names behind a time: `UTC`, `(JST)`, `CLST`,
+/// `(GMT+0:00)`, `(UTC+8)`.
+fn zone_offset(zone: &str) -> Option<TimeDelta> {
+    let zone = zone.trim_matches(['(', ')']).to_ascii_uppercase();
+    let hours = match zone.as_str() {
+        "JST" | "KST" => 9,
+        "CLT" => -4,
+        "CLST" => -3,
+        _ => {
+            let offset = zone
+                .strip_prefix("UTC")
+                .or_else(|| zone.strip_prefix("GMT"))
+                .or_else(|| zone.strip_prefix('Z'))?;
+            let hours = offset.strip_suffix(":00").unwrap_or(offset);
+            if hours.is_empty() {
+                0
+            } else {
+                hours.parse().ok()?
+            }
+        }
+    };
+    TimeDelta::try_hours(hours)
+}
+
 /// Normalizes RDAP and WHOIS registry date strings into ISO 8601 UTC (`DomainRecord.ts:normalizeDate`).
 /// Returns `None` when unparseable so invalid strings are dropped rather than poisoning expiry criteria.
 pub fn normalize_domain_date(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    // `2027-Aug-25.` (.tr)
+    let trimmed = raw.trim().trim_end_matches('.');
     // Strip trailing record id (`"19960424 #7137"` from registro.br).
     let cleaned = match trimmed.rfind(" #") {
         Some(idx) if !trimmed[idx + 2..].contains(char::is_whitespace) => trimmed[..idx].trim(),
@@ -317,73 +346,75 @@ pub fn normalize_domain_date(raw: &str) -> Option<String> {
     if let Ok(dt) = DateTime::parse_from_rfc2822(cleaned) {
         return Some(format_utc_iso(dt.with_timezone(&Utc)));
     }
-    // 3. Space-separated ISO-ish dates with optional timezone (`"2027-02-14 12:30:00 UTC"`, `"2027-02-14 12:30:00+0000"`).
+    // 3. Space-separated ISO-ish dates with optional timezone (`"2027-02-14 12:30:00 UTC"`,
+    //    `"2027-02-14 12:30:00+0000"`, `"2027-02-14 12:30:00+02"`).
     for fmt in [
-        "%Y-%m-%d %H:%M:%S %z",
-        "%Y-%m-%d %H:%M:%S%z",
-        "%Y-%m-%dT%H:%M:%S%z",
-        "%Y-%m-%d %H:%M:%S%.f%z",
-        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f %#z",
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%dT%H:%M:%S%.f%#z",
     ] {
         if let Ok(dt) = DateTime::parse_from_str(cleaned, fmt) {
             return Some(format_utc_iso(dt.with_timezone(&Utc)));
         }
     }
-    // Strip trailing ` UTC` / ` GMT` / ` Z` / `Z` for naive UTC formats.
-    let without_tz = cleaned
-        .strip_suffix(" UTC")
-        .or_else(|| cleaned.strip_suffix(" utc"))
-        .or_else(|| cleaned.strip_suffix(" GMT"))
-        .or_else(|| cleaned.strip_suffix(" gmt"))
-        .or_else(|| cleaned.strip_suffix(" Z"))
-        .or_else(|| cleaned.strip_suffix('Z'))
-        .or_else(|| cleaned.strip_suffix('z'))
-        .unwrap_or(cleaned)
-        .trim();
+    // A time without a zone is taken as UTC.
+    let (local, offset) = cleaned
+        .rsplit_once(' ')
+        .and_then(|(time, zone)| Some((time.trim(), zone_offset(zone)?)))
+        .unwrap_or((
+            cleaned.trim_end_matches(['Z', 'z']).trim(),
+            TimeDelta::zero(),
+        ));
+    let utc = parse_local_date_time(local)?.checked_sub_signed(offset)?;
+    Some(format_utc_iso(utc.and_utc()))
+}
 
+/// Reads a date, with or without a time, in one of the forms registries write.
+fn parse_local_date_time(written: &str) -> Option<NaiveDateTime> {
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%d %H:%M",
         "%Y.%m.%d %H:%M:%S",
         "%Y/%m/%d %H:%M:%S",
-        "%d-%b-%Y %H:%M:%S",
+        "%Y%m%d %H:%M:%S",
         "%d-%B-%Y %H:%M:%S",
-        "%d %b %Y %H:%M:%S",
-        "%b %d %H:%M:%S %Y",
-        "%a %b %d %H:%M:%S %Y",
+        "%d %B %Y %H:%M:%S",
+        "%B %d %H:%M:%S %Y",
+        "%a %B %d %H:%M:%S %Y",
     ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(without_tz, fmt) {
-            return Some(format_utc_iso(ndt.and_utc()));
+        if let Ok(time) = NaiveDateTime::parse_from_str(written, fmt) {
+            return Some(time);
         }
     }
-
+    let midnight = NaiveTime::default();
     for fmt in [
-        "%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%d-%b-%Y", "%d-%B-%Y", "%d %b %Y", "%b %d %Y",
+        "%Y-%m-%d",
+        "%Y.%m.%d",
+        "%Y. %m. %d",
+        "%Y/%m/%d",
+        "%Y-%B-%d",
+        "%d-%B-%Y",
+        "%d %B %Y",
+        "%B %d %Y",
+        "%a %B %d %Y",
     ] {
-        if let Ok(nd) = NaiveDate::parse_from_str(without_tz, fmt) {
-            if let Some(ndt) = nd.and_hms_opt(0, 0, 0) {
-                return Some(format_utc_iso(ndt.and_utc()));
-            }
+        if let Ok(day) = NaiveDate::parse_from_str(written, fmt) {
+            return Some(day.and_time(midnight));
         }
     }
 
-    // 4. Compact YYYYMMDD (`19960424`, registro.br).
-    if without_tz.len() == 8 && without_tz.bytes().all(|b| b.is_ascii_digit()) {
-        let y: i32 = without_tz[0..4].parse().ok()?;
-        let m: u32 = without_tz[4..6].parse().ok()?;
-        let d: u32 = without_tz[6..8].parse().ok()?;
-        let nd = NaiveDate::from_ymd_opt(y, m, d)?;
-        let ndt = nd.and_hms_opt(0, 0, 0)?;
-        return Some(format_utc_iso(ndt.and_utc()));
+    // Compact YYYYMMDD (`19960424`, registro.br).
+    if written.len() == 8 && written.bytes().all(|b| b.is_ascii_digit()) {
+        return NaiveDate::parse_from_str(written, "%Y%m%d")
+            .ok()
+            .map(|day| day.and_time(midnight));
     }
 
-    // 5. Day-first with 4-digit year (`16-11-2035`, `31.8.2027 00:00:00`, `14/02/2027 12:30`).
-    let (date_part, time_part) = match without_tz.split_once([' ', 'T']) {
-        Some((dp, tp)) => (dp.trim(), Some(tp.trim())),
-        None => (without_tz, None),
+    // Day-first with 4-digit year (`16-11-2035`, `31.8.2027 00:00:00`, `14/02/2027 12:30`).
+    let (date_part, time_part) = match written.split_once([' ', 'T']) {
+        Some((date, time)) => (date.trim(), Some(time.trim())),
+        None => (written, None),
     };
     for sep in ['-', '.', '/'] {
         let parts: Vec<&str> = date_part.split(sep).collect();
@@ -394,16 +425,21 @@ pub fn normalize_domain_date(raw: &str) -> Option<String> {
                 .ok()
                 .or_else(|| month_name_to_number(parts[1]))?;
             let year: i32 = parts[2].parse().ok()?;
-            let nd = NaiveDate::from_ymd_opt(year, month, day)?;
             let time = match time_part {
-                Some(tp) if !tp.is_empty() => parse_hms(tp)?,
-                _ => NaiveTime::from_hms_opt(0, 0, 0)?,
+                Some(time) if !time.is_empty() => parse_hms(time)?,
+                _ => midnight,
             };
-            return Some(format_utc_iso(NaiveDateTime::new(nd, time).and_utc()));
+            return Some(NaiveDate::from_ymd_opt(year, month, day)?.and_time(time));
         }
     }
 
-    None
+    // `30th April 2003 at 00:00:00.000` (.gg, .je)
+    let (date, time) = written.split_once(" at ")?;
+    let digits = date.find(|c: char| !c.is_ascii_digit())?;
+    let (day, month_and_year) = (&date[..digits], date.get(digits + 2..)?);
+    let day = format!("{day}{month_and_year}");
+    let day = NaiveDate::parse_from_str(&day, "%d %B %Y").ok()?;
+    Some(day.and_time(parse_hms(time)?))
 }
 
 /// Parses an RFC 9083 RDAP domain JSON response into `DomainMonitorResponse`.
@@ -549,124 +585,6 @@ pub fn parse_rdap_json(
 pub(super) fn looks_like_ip_glue(value: &str) -> bool {
     value.contains(':')
         || (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-}
-
-/// Parses plain-text WHOIS output into `DomainMonitorResponse` (`WhoisLookup.ts` + `DomainRecord.ts`).
-pub fn parse_whois_text(
-    domain_name: &str,
-    raw_text: &str,
-    response_time_in_ms: f64,
-) -> DomainMonitorResponse {
-    let mut registrar = None;
-    let mut registrar_url = None;
-    let mut created_date = None;
-    let mut updated_date = None;
-    let mut expires_date = None;
-    let mut name_servers = Vec::new();
-    let mut dnssec = None;
-    let mut domain_status = Vec::new();
-
-    for line in raw_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('%') || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = raw_key
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase();
-        let val = raw_val.trim();
-        if val.is_empty() {
-            continue;
-        }
-        match key.as_str() {
-            "registrar" | "registrar name" | "sponsoring registrar" if registrar.is_none() => {
-                registrar = Some(val.to_string());
-            }
-            "registrar url" | "referral url" if registrar_url.is_none() => {
-                registrar_url = Some(val.to_string());
-            }
-            "creation date"
-            | "created date"
-            | "created"
-            | "created on"
-            | "registered"
-            | "registration time"
-            | "domain registration date"
-                if created_date.is_none() =>
-            {
-                created_date = normalize_domain_date(val);
-            }
-            "updated date" | "last updated" | "last modified" | "changed"
-                if updated_date.is_none() =>
-            {
-                updated_date = normalize_domain_date(val);
-            }
-            "registrar registration expiration date"
-            | "registry expiry date"
-            | "expiration date"
-            | "expires date"
-            | "expires"
-            | "expires on"
-            | "expiry date"
-            | "expiration time"
-            | "paid-till"
-            | "renewal date"
-            | "valid until"
-                if expires_date.is_none() =>
-            {
-                expires_date = normalize_domain_date(val);
-            }
-            "name server" | "name servers" | "nameservers" | "nserver" => {
-                for tok in val.split(|c: char| c.is_whitespace() || c == ',') {
-                    let ns = normalize_domain(tok);
-                    if !ns.is_empty() && !looks_like_ip_glue(&ns) && !name_servers.contains(&ns) {
-                        name_servers.push(ns);
-                    }
-                }
-            }
-            "dnssec" if dnssec.is_none() => dnssec = Some(val.to_string()),
-            "domain status" | "status" | "state" => {
-                for code in parse_whois_domain_status_line(val) {
-                    if !domain_status.contains(&code) {
-                        domain_status.push(code);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    DomainMonitorResponse {
-        is_online: true,
-        response_time_in_ms,
-        failure_cause: String::new(),
-        domain_name: normalize_domain(domain_name),
-        registrar,
-        registrar_url,
-        created_date,
-        updated_date,
-        expires_date,
-        name_servers: if name_servers.is_empty() {
-            None
-        } else {
-            Some(name_servers)
-        },
-        dnssec,
-        domain_status: if domain_status.is_empty() {
-            None
-        } else {
-            Some(domain_status)
-        },
-        is_timeout: Some(false),
-        probe_attempts: None,
-        total_attempts: Some(1),
-        lookup_method: Some(DomainLookupMethod::Whois),
-    }
 }
 
 /// Parses an RFC 9224 IANA RDAP DNS bootstrap document (`RdapBootstrap.ts`) into a suffix ->
@@ -861,6 +779,22 @@ pub(super) fn lookup_in_bootstrap_registry(
     }
 }
 
+/// RDAP services that IANA's list leaves out, of registries whose WHOIS server turns every
+/// question away ("Requests of this client are not permitted").
+const UNLISTED_RDAP_SERVICES: &[(&str, &str)] = &[
+    ("ch", "https://rdap.nic.ch/"),
+    ("li", "https://rdap.nic.li/"),
+];
+
+/// The RDAP services of the registry of `tld` that IANA's list leaves out.
+pub(super) fn unlisted_rdap_services(tld: &str) -> Vec<String> {
+    UNLISTED_RDAP_SERVICES
+        .iter()
+        .filter(|(ending, _)| *ending == tld)
+        .map(|(_, url)| (*url).to_string())
+        .collect()
+}
+
 /// Why a domain's registration could not be read (`DomainLookupError`): what happened,
 /// whether it ran out of time, and whether it may be the probe's network's doing (a registry
 /// that answered the domain does not exist has shown the network works).
@@ -929,12 +863,23 @@ pub(super) async fn query_rdap_url_with_policy(
         private_network_hint,
     )
     .await?;
+    if status == http::StatusCode::NOT_FOUND {
+        return Err(DomainLookupFailure {
+            message: format!(
+                "The registry's RDAP service reports that this domain is not registered (HTTP 404 from {rdap_url})."
+            ),
+            is_timeout: false,
+            is_retryable: false,
+        });
+    }
     if !status.is_success() {
         return Err(DomainLookupFailure {
-            message: format!("RDAP returned HTTP {status}"),
+            message: format!(
+                "RDAP server returned HTTP {} for {rdap_url}.",
+                status.as_u16()
+            ),
             is_timeout: false,
-            // The registry answered that the domain is not registered.
-            is_retryable: status != http::StatusCode::NOT_FOUND,
+            is_retryable: true,
         });
     }
     let json: Value = serde_json::from_slice(&body).map_err(|e| DomainLookupFailure {
@@ -942,11 +887,19 @@ pub(super) async fn query_rdap_url_with_policy(
         is_timeout: false,
         is_retryable: true,
     })?;
-    Ok(parse_rdap_json(
-        domain_name,
-        &json,
-        start.elapsed().as_secs_f64() * 1000.0,
-    ))
+    let record = parse_rdap_json(domain_name, &json, start.elapsed().as_secs_f64() * 1000.0);
+    let names_a_domain = ["ldhName", "unicodeName"]
+        .iter()
+        .any(|key| json.get(key).and_then(Value::as_str).is_some());
+    if whois_is_not_registered(&record) || !(names_a_domain || whois_has_registration_data(&record))
+    {
+        return Err(DomainLookupFailure {
+            message: format!("RDAP server at {rdap_url} answered without any registration data."),
+            is_timeout: false,
+            is_retryable: true,
+        });
+    }
+    Ok(record)
 }
 
 /// Whether `message` is a deterministic SSRF / WHOIS-port / redirect / size-limit policy refusal
@@ -1096,19 +1049,25 @@ pub(super) async fn query_rdap_for_domain(
     )
     .await;
 
-    if !bootstrap.is_registry_available {
+    let tld = domain_name.rsplit('.').next().unwrap_or(domain_name);
+    let service_urls = if bootstrap.service_urls.is_empty() {
+        unlisted_rdap_services(tld)
+    } else {
+        bootstrap.service_urls
+    };
+    if service_urls.is_empty() && !bootstrap.is_registry_available {
         return RdapLookupOutcome::TransientError(DomainLookupFailure {
-            message: format!("Could not reach the IANA RDAP bootstrap registry ({bootstrap_url})."),
+            message: format!(
+                "Could not read the IANA RDAP bootstrap registry at {bootstrap_url}, so the RDAP service for .{tld} is unknown."
+            ),
             is_timeout: false,
             is_retryable: true,
         });
     }
-
-    if bootstrap.service_urls.is_empty() {
-        let tld = domain_name.rsplit('.').next().unwrap_or(domain_name);
+    if service_urls.is_empty() {
         return RdapLookupOutcome::UnsupportedTld(DomainLookupFailure {
             message: format!(
-                "The .{tld} registry does not publish an RDAP service. Switch this monitor's lookup method to Auto or WHOIS."
+                "No RDAP service is published for .{tld} in the IANA RDAP bootstrap registry. Use the WHOIS or Auto lookup method for this domain."
             ),
             is_timeout: false,
             is_retryable: false,
@@ -1120,7 +1079,7 @@ pub(super) async fn query_rdap_for_domain(
         is_timeout: false,
         is_retryable: true,
     };
-    for base in &bootstrap.service_urls {
+    for base in &service_urls {
         let url = format!("{base}domain/{domain_name}");
         match query_rdap_url_with_policy(
             domain_name,
@@ -1229,34 +1188,6 @@ pub(super) async fn lookup_domain_once(
                     }
                 }
             }
-        }
-    }
-}
-
-/// Controls which TCP ports WHOIS lookups may connect to.
-/// Production code strictly permits TCP port 43 only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum WhoisPortPolicy {
-    /// Strictly permit TCP port 43 only (production default).
-    #[default]
-    OnlyPort43,
-    /// Test-only: allow an ephemeral local port on the initial configured mock WHOIS server,
-    /// while still enforcing TCP port 43 on every referral returned by that server.
-    #[cfg(test)]
-    AllowEphemeralInitial,
-    /// Test-only: allow ephemeral local ports on both initial and referral mock WHOIS servers.
-    #[cfg(test)]
-    AllowEphemeralAll,
-}
-
-impl WhoisPortPolicy {
-    fn allows_non_standard_port(self, _hop: usize) -> bool {
-        match self {
-            Self::OnlyPort43 => false,
-            #[cfg(test)]
-            Self::AllowEphemeralInitial => _hop == 0,
-            #[cfg(test)]
-            Self::AllowEphemeralAll => true,
         }
     }
 }
@@ -1513,57 +1444,14 @@ async fn fetch_rdap_bytes(
 pub(super) const WHOIS_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Maps an I/O error of WHOIS exchange `step` (`connect`, `write`, `read`) to a failure cause.
-pub(super) fn whois_io_error(step: &'static str) -> impl FnOnce(std::io::Error) -> String {
+fn whois_io_error(step: &'static str) -> impl FnOnce(std::io::Error) -> String {
     move |e| format!("WHOIS {step} failed: {e}")
 }
 
-/// Queries a WHOIS TCP server (`host:port`, normally port 43) for `domain_name`.
-pub async fn query_whois_server(
-    domain_name: &str,
-    server: SocketAddr,
-    timeout: Duration,
-) -> Result<DomainMonitorResponse, String> {
-    let start = Instant::now();
-    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(server))
-        .await
-        .map_err(|_| format!("WHOIS connect to {server} timed out"))?
-        .map_err(whois_io_error("connect"))?;
-
-    let query = format!("{}\r\n", normalize_domain(domain_name));
-    stream
-        .write_all(query.as_bytes())
-        .await
-        .map_err(whois_io_error("write"))?;
-
-    let mut raw = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => {
-                raw.extend_from_slice(&chunk[..n]);
-                if raw.len() >= WHOIS_MAX_RESPONSE_BYTES {
-                    break;
-                }
-            }
-            Ok(Err(e)) => return Err(whois_io_error("read")(e)),
-            Err(_) => return Err("WHOIS read timed out".to_string()),
-        }
-    }
-
-    let text = String::from_utf8_lossy(&raw);
-    Ok(parse_whois_text(
-        domain_name,
-        &text,
-        start.elapsed().as_secs_f64() * 1000.0,
-    ))
-}
-
-/// Sends a single raw WHOIS TCP query across one or more pinned addresses (falling back across
+/// Sends one WHOIS question across one or more pinned addresses (falling back across
 /// addresses on connect failure, e.g. IPv6 -> IPv4) and returns the UTF-8 response text.
 pub(super) async fn query_whois_raw(
-    domain_name: &str,
+    question: &str,
     servers: &[SocketAddr],
     timeout: Duration,
 ) -> Result<String, DomainLookupFailure> {
@@ -1592,7 +1480,7 @@ pub(super) async fn query_whois_raw(
             is_retryable: true,
         })?;
 
-    let query = format!("{}\r\n", normalize_domain(domain_name));
+    let query = format!("{question}\r\n");
     tokio::time::timeout_at(deadline, stream.write_all(query.as_bytes()))
         .await
         .map_err(|_| DomainLookupFailure {
@@ -1754,194 +1642,4 @@ pub(super) async fn resolve_whois_server_with_resolver(
             is_retryable: true,
         }),
     }
-}
-
-/// Extracts a WHOIS referral server (`refer:`, `whois:`, `registrar whois server:`).
-pub(super) fn extract_whois_referral(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('%') || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = raw_key.trim().to_ascii_lowercase();
-        if matches!(
-            key.as_str(),
-            "refer" | "whois" | "whois server" | "registrar whois server"
-        ) {
-            let candidate = raw_val
-                .trim()
-                .trim_start_matches("whois://")
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_end_matches('/');
-            if !candidate.is_empty() {
-                return Some(candidate.to_string());
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn whois_has_registration_data(rec: &DomainMonitorResponse) -> bool {
-    rec.registrar.is_some()
-        || rec.created_date.is_some()
-        || rec.updated_date.is_some()
-        || rec.expires_date.is_some()
-        || rec.name_servers.as_ref().is_some_and(|ns| !ns.is_empty())
-        || rec.domain_status.as_ref().is_some_and(|st| !st.is_empty())
-}
-
-pub(super) fn whois_is_not_registered(rec: &DomainMonitorResponse) -> bool {
-    let Some(statuses) = rec.domain_status.as_ref() else {
-        return false;
-    };
-    if statuses.is_empty() {
-        return false;
-    }
-    let joined: String = statuses
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .collect();
-    if NOT_REGISTERED_STATUSES.contains(&joined.as_str()) {
-        return true;
-    }
-    statuses.iter().any(|s| {
-        let lower = s.trim().to_ascii_lowercase();
-        NOT_REGISTERED_STATUSES.contains(&lower.as_str())
-    })
-}
-
-/// Performs a WHOIS lookup starting at `initial_server`, following up to
-/// [`MAX_WHOIS_REFERRALS`] referral hops on TCP port 43 under the default strict [`SsrfPolicy`],
-/// and validating that registration data was returned (`WhoisLookup.lookup`).
-pub async fn query_whois_with_referrals(
-    domain_name: &str,
-    initial_server: &str,
-    timeout: Duration,
-) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    let policy = SsrfPolicy::default();
-    query_whois_with_referrals_with_policy(
-        domain_name,
-        initial_server,
-        timeout,
-        &policy,
-        None,
-        WhoisPortPolicy::OnlyPort43,
-    )
-    .await
-}
-
-pub(super) async fn query_whois_with_referrals_with_policy(
-    domain_name: &str,
-    initial_server: &str,
-    timeout: Duration,
-    ssrf_policy: &SsrfPolicy,
-    private_network_hint: Option<&str>,
-    port_policy: WhoisPortPolicy,
-) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    let lookup = query_whois_with_referrals_with_resolver(
-        domain_name,
-        initial_server,
-        timeout,
-        ssrf_policy,
-        private_network_hint,
-        port_policy,
-        &SystemResolver,
-    );
-    unreadable::attempt("The WHOIS server", lookup).await
-}
-
-pub(super) async fn query_whois_with_referrals_with_resolver(
-    domain_name: &str,
-    initial_server: &str,
-    timeout: Duration,
-    ssrf_policy: &SsrfPolicy,
-    private_network_hint: Option<&str>,
-    port_policy: WhoisPortPolicy,
-    resolver: &dyn HostResolver,
-) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    let started = Instant::now();
-    let deadline = Instant::now() + timeout;
-    let mut visited = BTreeSet::new();
-    let mut current_spec = initial_server.to_string();
-    let mut hop_texts = Vec::new();
-
-    for hop in 0..=MAX_WHOIS_REFERRALS {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(DomainLookupFailure {
-                message: "WHOIS lookup timed out".to_string(),
-                is_timeout: true,
-                is_retryable: true,
-            });
-        }
-        let key = current_spec.to_ascii_lowercase();
-        if !visited.insert(key) {
-            break;
-        }
-        let addrs = resolve_whois_server_with_resolver(
-            &current_spec,
-            remaining,
-            ssrf_policy,
-            private_network_hint,
-            port_policy.allows_non_standard_port(hop),
-            resolver,
-        )
-        .await?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(DomainLookupFailure {
-                message: "WHOIS lookup timed out".to_string(),
-                is_timeout: true,
-                is_retryable: true,
-            });
-        }
-        let text = query_whois_raw(domain_name, &addrs, remaining).await?;
-        let referral = extract_whois_referral(&text);
-        hop_texts.push(text);
-        if hop < MAX_WHOIS_REFERRALS {
-            if let Some(next_server) = referral {
-                if !visited.contains(&next_server.to_ascii_lowercase()) {
-                    current_spec = next_server;
-                    continue;
-                }
-            }
-        }
-        break;
-    }
-
-    // Parse from most specific (final referral hop) back to earlier hops so registrar/registry
-    // fields win over IANA headers.
-    let merged_text = hop_texts.into_iter().rev().collect::<Vec<_>>().join("\n");
-    let record = parse_whois_text(
-        domain_name,
-        &merged_text,
-        started.elapsed().as_secs_f64() * 1000.0,
-    );
-    if whois_is_not_registered(&record) {
-        let statuses = record.domain_status.unwrap_or_default().join(", ");
-        return Err(DomainLookupFailure {
-            message: format!(
-                "The WHOIS server for {domain_name} reports that this domain is not registered (status: {statuses})."
-            ),
-            is_timeout: false,
-            is_retryable: false,
-        });
-    }
-    if !whois_has_registration_data(&record) {
-        return Err(DomainLookupFailure {
-            message: format!(
-                "The WHOIS server for {domain_name} answered without any registration data. The TLD's WHOIS service may be unavailable, rate limiting, or no longer supported - try the RDAP or Auto lookup method."
-            ),
-            is_timeout: false,
-            is_retryable: true,
-        });
-    }
-    Ok(record)
 }

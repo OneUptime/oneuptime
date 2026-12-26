@@ -39,7 +39,7 @@ Geïnternationaliseerde domeinnamen worden in beide vormen geaccepteerd: `münch
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS, poort 443 | Het RDAP-bootstrapregister van IANA, dat zegt waar de RDAP-server van elk TLD staat. Eén keer opgehaald en 24 uur in de cache gehouden. |
 | De RDAP-servers van de registries | HTTPS, poort 443 | RDAP-opzoekingen. |
-| WHOIS-servers | TCP, poort 43 | WHOIS-opzoekingen. |
+| `whois.iana.org` en de WHOIS-servers van de registries | TCP, poort 43 | WHOIS-opzoekingen. IANA vermeldt welke server voor een TLD antwoordt. |
 
 RDAP-verzoeken volgen de instellingen `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` van de sonde. WHOIS loopt via een ruwe socket en doet dat niet. Als een sonde `data.iana.org` niet kan bereiken, valt **Automatisch** terug op WHOIS en probeert het IANA na vijf minuten opnieuw.
 
@@ -96,7 +96,7 @@ Registratiegegevens kunnen via twee protocollen worden gelezen, en welk protocol
 
 **RDAP** ([RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)) is de door ICANN verplichte opvolger van WHOIS. De gezaghebbende server van elk TLD wordt gevonden via het [bootstrapregister van IANA](https://www.rfc-editor.org/rfc/rfc9224), zodat hij klopt als registries verhuizen. Elk gTLD publiceert er een. Wanneer de RDAP-server van het TLD zegt dat het domein niet is geregistreerd, neemt **Automatisch** dat als antwoord en vraagt het WHOIS niet.
 
-**WHOIS** heeft geen vergelijkbaar ontdekkingsmechanisme — clients leveren een vaste koppeling van TLD naar WHOIS-host mee, en die koppelingen verouderen. Elk TLD van Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` en zo'n 290 andere) is nog gekoppeld aan een buiten gebruik gestelde host die nu elke query beantwoordt met de letterlijke tekst `TLD is not supported.` in plaats van een registratie. WHOIS blijft de enige optie voor de vele ccTLD's die helemaal geen RDAP-dienst publiceren, zoals `.io`, `.co`, `.de`, `.ch` en `.jp`.
+**WHOIS**-servers worden via IANA gevonden: de sonde vraagt `whois.iana.org` welke server voor het TLD antwoordt, en vraagt het daarna aan die server. Een registry die zijn WHOIS-server heeft uitgezet, heeft er daar geen: `.app`, `.dev`, `.uk` en elk TLD van Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` en zo'n 290 andere) zijn alleen via RDAP te lezen. Omgekeerd blijft WHOIS de enige optie voor de vele ccTLD's die helemaal geen RDAP-dienst publiceren, zoals `.io`, `.co`, `.de`, `.eu` en `.jp`.
 
 ## Bewakingscriteria
 
@@ -163,11 +163,15 @@ Monitoren die zijn gemaakt voordat OneUptime deze waarschuwing toevoegde, hebben
 ## Problemen oplossen
 
 :::details De WHOIS-server "answered without any registration data"
-De WHOIS-host van het TLD is buiten gebruik, remt de sonde af, of heeft een korte storing. Een buiten gebruik gestelde host, zoals de host die nog voor de TLD's van Identity Digital is ingesteld, antwoordt elke keer `TLD is not supported.`. Blijft de fout bestaan met **Opzoekmethode** op **WHOIS**, schakel dan over naar **Automatisch**, zodat de sonde de RDAP-dienst van het TLD leest waar die bestaat.
+De WHOIS-server van de registry wijst de sonde af, beperkt hoe vaak die mag vragen, of heeft een korte storing. Blijft de fout bestaan met **Opzoekmethode** op **WHOIS**, schakel dan over naar **Automatisch**, zodat de sonde de RDAP-dienst van het TLD leest waar die bestaat.
 :::
 
 :::details De controle mislukt met "No RDAP service is published"
 De monitor gebruikt **RDAP**, en het TLD publiceert geen RDAP-dienst, zoals veel ccTLD's. Zet **Opzoekmethode** op **Automatisch**, dat op WHOIS terugvalt.
+:::
+
+:::details De controle mislukt met "No WHOIS server is published"
+De registry heeft geen WHOIS-server, of heeft die uitgezet. Staat **Opzoekmethode** op **WHOIS**, schakel dan over naar **Automatisch**, zodat de sonde de RDAP-dienst van het TLD leest. Staat die al op **Automatisch**, dan publiceert het TLD geen van beide, zoals `.gr`, en kunnen de registraties niet worden gemonitord.
 :::
 
 :::details Het domein wordt als niet geregistreerd gemeld
