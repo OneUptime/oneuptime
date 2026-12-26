@@ -14,6 +14,8 @@ mod put_off_check;
 #[allow(dead_code)]
 #[path = "support/stripe.rs"]
 mod stripe;
+#[path = "support/waiting_statements.rs"]
+mod waiting_statements;
 
 use access_checks::AccessChecks;
 use axum::body::Body;
@@ -24,14 +26,15 @@ use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use logged::Logged;
 use ou_billing::{BillingProvider, BillingSettings, SubscriptionPlans};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
 use ou_ee::billing::{
-    build_pg_billing_router, PgBillingApiState, PgBillingStore, StripeBillingProvider,
-    NO_PAYMENT_METHODS_MESSAGE,
+    build_pg_billing_router, EnterpriseBillingProvider, PgBillingApiState, PgBillingStore,
+    StripeBillingProvider, NO_PAYMENT_METHODS_MESSAGE,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
@@ -48,6 +51,7 @@ use std::time::Duration;
 use stripe::{list, made_for, pairs, refusal, reply, Call, MockStripe};
 use tower::ServiceExt;
 use uuid::Uuid;
+use waiting_statements::until_statements_wait;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -72,6 +76,11 @@ struct World {
 
 impl World {
     async fn on(pool: PgPool) -> TestResult<Self> {
+        Self::taking_turns_by(pool, Semaphore::in_process()).await
+    }
+
+    /// The same, where the changes of how a project is billed wait for each other in `turns`.
+    async fn taking_turns_by(pool: PgPool, turns: Semaphore) -> TestResult<Self> {
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let [project, purchase] = [(); 2].map(|()| Uuid::new_v4());
         sqlx::query(
@@ -115,8 +124,11 @@ impl World {
         .await?;
 
         let stripe = MockStripe::default();
-        let provider = StripeBillingProvider::new("sk_test_acme", Some(stripe.serve().await?))?;
-        let provider: Arc<dyn BillingProvider> = Arc::new(provider.with_retry_scale_ms(1));
+        let calls = StripeBillingProvider::new("sk_test_acme", Some(stripe.serve().await?))?;
+        let calls = Arc::new(calls.with_retry_scale_ms(1));
+        let url = "https://oneuptime.test";
+        let provider = EnterpriseBillingProvider::new(calls, pool.clone(), None, url);
+        let provider: Arc<dyn BillingProvider> = Arc::new(provider);
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
         let (access, plans) = AccessChecks::over(&pool);
         let notices = SubscriptionNotices {
@@ -142,7 +154,8 @@ impl World {
             ),
         ]))
         .with_billing_settings(BillingSettings::new(true, "sk_test_acme", ""))
-        .with_dashboard_url("https://oneuptime.test");
+        .with_semaphore(Arc::new(turns))
+        .with_dashboard_url(url);
         let mut hooks = PgHookRegistry::new();
         let runtime = BillingHookRuntime {
             is_billing_enabled: true,
@@ -278,15 +291,23 @@ async fn a_project_whose_purchase_has_ended_is_paid_by_card() -> TestResult {
     assert_eq!(world.pay_by_card("price_growth_y").await?, no_card);
     assert!(world.stripe.take_calls().is_empty());
 
-    // Two people open the form at the same moment.
+    // Two people open the form at the same moment: the project is no customer yet for either.
     let customer = reply(200, json!({ "id": "cus_acme" }));
     world.stripe.on("POST /customers", vec![customer]);
     let secret = reply(200, json!({ "client_secret": "seti_secret" }));
     let intents = vec![secret; 2];
     world.stripe.on("POST /setup_intents", intents);
-    let (first, second) = tokio::try_join!(world.add_a_card(), world.add_a_card())?;
+    let mut elsewhere = world.pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "MarketplaceSubscription""#)
+        .execute(&mut *elsewhere)
+        .await?;
+    let (first, second, went) = tokio::join!(world.add_a_card(), world.add_a_card(), async {
+        until_statements_wait(&world.pool, 2).await?;
+        TestResult::Ok(elsewhere.commit().await?)
+    });
+    went?;
     let ready = (StatusCode::OK, json!({ "setupIntent": "seti_secret" }));
-    assert_eq!((&first, &second), (&ready, &ready));
+    assert_eq!((&first?, &second?), (&ready, &ready));
     let asked = world.asked_of_stripe();
     let made = asked.iter().filter(|call| call.path == "/customers");
     let made: Vec<_> = made.flat_map(Call::form).take(3).collect();
@@ -643,5 +664,72 @@ async fn nothing_is_subscribed_while_the_project_cannot_be_read() -> TestResult 
         assert!(!answer.to_string().contains(column), "{answer}");
     }
     assert!(world.stripe.calls().is_empty());
+    Ok(())
+}
+
+/// A project becomes Stripe's customer with its first card. Where Stripe refuses it, or it cannot
+/// be written, the answer says that the server ran into a problem, and the log says why. No card
+/// is asked for then. The next try goes through.
+#[tokio::test]
+async fn a_card_is_asked_for_once_the_project_is_a_customer() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let (logged, _guard) = Logged::start();
+    let project = |change: &str| world.change(format!(r#"ALTER TABLE "Project" {change}"#));
+    let customer = reply(200, json!({ "id": "cus_acme" }));
+    let invalid = refusal(400, "invalid_request_error", None, "Invalid email address");
+    for (made, why) in [
+        (invalid, "Invalid email address"),
+        (customer.clone(), "violates check constraint"),
+    ] {
+        world.stripe.on("POST /customers", vec![made]);
+        project(r#"ADD CONSTRAINT "not_now" CHECK ("paymentProviderCustomerId" IS NULL)"#).await?;
+        let (status, answer) = world.add_a_card().await?;
+        project(r#"DROP CONSTRAINT "not_now""#).await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+        assert!(!answer.to_string().contains(why), "{answer}");
+        assert_eq!(logged.with(why).len(), 1, "{:?}", logged.with(""));
+    }
+
+    world.stripe.on("POST /customers", vec![customer]);
+    let secret = reply(200, json!({ "client_secret": "seti_secret" }));
+    world.stripe.on("POST /setup_intents", vec![secret]);
+    let ready = (StatusCode::OK, json!({ "setupIntent": "seti_secret" }));
+    assert_eq!(world.add_a_card().await?, ready);
+    let asked: Vec<String> = world.asked_of_stripe().iter().map(Call::route).collect();
+    let customer = "POST /customers";
+    assert_eq!(asked, [customer, customer, customer, "POST /setup_intents"]);
+    let row = world.row().await?;
+    assert_eq!(row["paymentProviderCustomerId"], json!("cus_acme"));
+    Ok(())
+}
+
+/// How a project is billed is changed by one request at a time. While Valkey cannot say whose turn
+/// it is, nothing is asked of Stripe, and the answer says that the server ran into a problem.
+#[tokio::test]
+async fn nothing_is_asked_of_stripe_before_it_is_the_requests_turn() -> TestResult {
+    use fred::interfaces::ClientLike;
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = Duration::from_millis(300);
+        })
+        .build()?;
+    valkey.init().await?;
+    valkey.quit().await?;
+    let world = World::taking_turns_by(pool, Semaphore::new(valkey)).await?;
+    for (status, answer) in [
+        world.add_a_card().await?,
+        world.pay_by_card("price_growth_m").await?,
+    ] {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    }
+    assert!(world.stripe.calls().is_empty());
+    let row = world.row().await?;
+    assert_eq!(row["paymentProviderCustomerId"], Value::Null);
+    assert_eq!(row["billingMarketplace"], json!("AWS"));
     Ok(())
 }
