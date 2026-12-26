@@ -165,7 +165,7 @@ En la factura, cada recurso tiene una línea para sus usuarios, sus monitores ac
 | Eliminas el proyecto en OneUptime | El recurso también se elimina en Vercel. |
 
 > [!CAUTION]
-> Eliminar un proyecto elimina para siempre sus monitores, su página de estado, sus incidentes y su telemetría. Exporta antes todo lo que quieras conservar.
+> Eliminar un proyecto elimina para siempre sus monitores, su página de estado y sus incidentes, y su telemetría en el plazo de un día. Exporta antes todo lo que quieras conservar.
 
 ## OneUptime autoalojado
 

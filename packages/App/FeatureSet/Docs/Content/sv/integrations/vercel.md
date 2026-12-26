@@ -165,7 +165,7 @@ På fakturan har varje resurs en rad för sina användare, sina aktiva monitorer
 | Tar bort projektet i OneUptime | Resursen tas också bort i Vercel. |
 
 > [!CAUTION]
-> Att ta bort ett projekt tar bort dess monitorer, statussida, incidenter och telemetri för gott. Exportera först allt som du vill behålla.
+> Att ta bort ett projekt tar bort dess monitorer, statussida och incidenter för gott, och dess telemetri inom ett dygn. Exportera först allt som du vill behålla.
 
 ## Självhostad OneUptime
 

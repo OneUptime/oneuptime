@@ -1,6 +1,7 @@
 //! Every job of the crate's, as the server puts them on its executors.
 
 use crate::common::{deps, TestResult};
+use ou_telemetry_jobs::deleted_projects::DELETE_TELEMETRY_OF_DELETED_PROJECTS;
 use ou_telemetry_jobs::entity_jobs::{COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB};
 use ou_telemetry_jobs::liveness_sweeps::{
     CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
@@ -28,6 +29,7 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
         COMPUTE_SERVICE_DEPENDENCIES_JOB,
         DATABASE_SERVER_CLEANUP_JOB,
         DELETE_OLD_TELEMETRY_USAGE,
+        DELETE_TELEMETRY_OF_DELETED_PROJECTS,
         DISCOVER_CONTAINER_DATABASES_JOB,
         MEASUREMENT_BACKFILL_JOB,
         MERGE_BACK_SPLITS_JOB_NAME,

@@ -181,7 +181,7 @@ Para deixar de pagar por assentos, mude o projeto para o plano gratuito. No cart
 - **O uso continua a ser cobrado.** O pagamento conforme o uso continua no plano gratuito: a telemetria que seus serviços enviam, e cada monitor que não é um monitor manual. Pare de enviar telemetria e exclua os monitores de que não precisa mais para parar também essas cobranças.
 - **Dúvidas sobre a sua fatura?** Clique em **Falar com o suporte** no mesmo cartão para escrever para support@oneuptime.com.
 
-Excluir o projeto para toda a cobrança, e remove tudo o que há nele para sempre: veja [Excluir o projeto](/docs/configuration/project-settings#excluir-o-projeto). Um projeto comprado por um revendedor é cancelado com o revendedor, e um comprado por um marketplace de nuvem, no marketplace.
+Excluir o projeto para toda a cobrança, e remove tudo o que há nele para sempre, a telemetria em até um dia: veja [Excluir o projeto](/docs/configuration/project-settings#excluir-o-projeto). Um projeto comprado por um revendedor é cancelado com o revendedor, e um comprado por um marketplace de nuvem, no marketplace.
 
 ## Solução de problemas
 

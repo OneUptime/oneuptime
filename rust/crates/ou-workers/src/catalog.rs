@@ -1,4 +1,4 @@
-//! The typed catalog of the 353 Community Edition worker jobs, and the
+//! The typed catalog of the 354 Community Edition worker jobs, and the
 //! registry of the Rust executors that run them.
 //!
 //! The catalog names every job of `packages/App/FeatureSet/Workers/Jobs/**`
@@ -34,7 +34,7 @@ use std::sync::{Arc, OnceLock};
 mod catalog_data;
 
 /// Exact count of core OneUptime worker jobs.
-pub const CORE_JOB_COUNT: usize = 353;
+pub const CORE_JOB_COUNT: usize = 354;
 
 /// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
 pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 20;
@@ -338,7 +338,7 @@ pub const SUBSCRIBER_NOTIFICATION_JOBS: [&str; 15] = [
     "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers",
 ];
 
-/// Returns all **353** core OneUptime worker job descriptors.
+/// Returns all **354** core OneUptime worker job descriptors.
 pub fn core_job_catalog() -> &'static [JobSpec] {
     static CATALOG: OnceLock<Vec<JobSpec>> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -355,7 +355,7 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
     })
 }
 
-/// Returns all core jobs in the Community catalog (`353` jobs). Enterprise jobs
+/// Returns all core jobs in the Community catalog (`354` jobs). Enterprise jobs
 /// are owned by `ee/Rust/ou-ee` and attached via
 /// [`DomainExecutorRegistry::register_extra_jobs`].
 pub fn all_jobs(_ee_enabled: bool) -> Vec<&'static JobSpec> {
@@ -566,7 +566,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// through the project's AI (`ou_domain_platform::data_security::ai::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
-/// publishes it as metrics, erases the session recordings people ask to have erased, publishes
+/// publishes it as metrics, erases the session recordings people ask to have erased, deletes the
+/// telemetry of deleted projects, publishes
 /// the session replay budgets, works out the values of the measurements projects define,
 /// merges back the exceptions a failed lookup split before #11027 and finds the databases
 /// running in Kubernetes, Docker and Podman (`ou_telemetry_jobs::container_databases`), and
@@ -663,6 +664,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:OrderSSL",
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
+    "HardDelete:DeleteTelemetryOfDeletedProjects",
     "Host:ExpireConnectionTests",
     "IncidentEpisode:AutoResolve",
     "IncidentEpisode:ResolveInactiveEpisodes",
@@ -978,7 +980,7 @@ impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
 /// Summary returned by [`register_catalog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRegistrationSummary {
-    /// Total catalog specs registered (`353` core or `353 + 21 = 374` with EE,
+    /// Total catalog specs registered (`354` core or `354 + 21 = 375` with EE,
     /// less the [`Self::unported`] ones).
     pub catalog_jobs_registered: usize,
     /// Number of recurring cron jobs actively scheduled on this process.
@@ -1078,7 +1080,7 @@ pub(crate) fn partly_ported_words(partly: &[&'static NotPortedJob]) -> String {
     )
 }
 
-/// Registers the OneUptime worker job catalog (353 core + 21 EE when `ee_enabled`,
+/// Registers the OneUptime worker job catalog (354 core + 21 EE when `ee_enabled`,
 /// or 19 Community placeholders when `!ee_enabled`) into `dictionary`, but for
 /// the jobs this server does not run ([`DomainExecutorRegistry::runs`]): those
 /// are listed in the summary's `unported`, neither scheduled nor taken.

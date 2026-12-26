@@ -7,6 +7,7 @@ mod common;
 mod container_databases;
 mod database_cleanup;
 mod database_discovery;
+mod deleted_projects;
 mod exception_source_billing;
 mod measurement_backfill;
 mod merge_back_splits;

@@ -257,6 +257,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_420_000,
+            name: "WriteDownDeletedProjects".to_string(),
+            sql: include_str!("../migrations/1809358420000-WriteDownDeletedProjects.sql")
+                .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

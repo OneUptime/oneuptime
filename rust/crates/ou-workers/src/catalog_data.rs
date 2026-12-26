@@ -1,4 +1,4 @@
-//! Auto-generated exact OneUptime job catalog data (353 core + 21 enterprise jobs).
+//! Auto-generated exact OneUptime job catalog data (354 core + 21 enterprise jobs).
 //! Kept separate from `catalog.rs` for readability; included via `mod catalog_data;`.
 //!
 //! # Why this file exceeds 2,000 lines (`#14410`)
@@ -11,7 +11,7 @@
 use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::queues::QueueName;
 
-pub(crate) static CORE_JOBS: [JobSpec; 354] = [
+pub(crate) static CORE_JOBS: [JobSpec; 355] = [
     JobSpec {
         name: "AI:EvaluateAdaptiveAutonomy",
         domain: JobDomain::Ai,
@@ -1354,6 +1354,20 @@ pub(crate) static CORE_JOBS: [JobSpec; 354] = [
         },
         queue: QueueName::Worker,
         timeout_ms: 1800000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+    JobSpec {
+        name: "HardDelete:DeleteTelemetryOfDeletedProjects",
+        domain: JobDomain::Maintenance,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        // The run's 40 minutes, then the 10 it waits for the partition it is at.
+        timeout_ms: 3300000,
         allow_overlap: false,
         is_enterprise: false,
     },

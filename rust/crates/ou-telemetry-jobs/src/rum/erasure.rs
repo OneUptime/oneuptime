@@ -323,6 +323,23 @@ pub(crate) fn build_erasure_clickhouse_clients(
     Ok((primary, ddl, ddl_setting))
 }
 
+/// The cluster whose servers a deletion is asked of, by its name.
+pub(crate) fn clickhouse_cluster_name(env: &EnvSource) -> Result<String, String> {
+    let cluster = env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
+    if cluster
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        Ok(cluster)
+    } else {
+        Err(format!(
+            "CLICKHOUSE_CLUSTER_NAME must be letters, digits, '_', '-' and '.', not {cluster:?}"
+        ))
+    }
+}
+
 /// The erasure's stores.
 #[derive(Clone, Copy)]
 struct ErasureStore<'a> {
@@ -1109,18 +1126,7 @@ pub async fn process_pending_erasure_requests(
     let Some(clickhouse) = deps.clickhouse.as_ref() else {
         return Err("ClickHouse database name is not configured".to_string());
     };
-    let cluster = deps
-        .env
-        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
-        .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
-    if !cluster
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-    {
-        return Err(format!(
-            "CLICKHOUSE_CLUSTER_NAME must be letters, digits, '_', '-' and '.', not {cluster:?}"
-        ));
-    }
+    let cluster = clickhouse_cluster_name(&deps.env)?;
     let (primary_clickhouse, ddl_clickhouse, ddl_task_timeout_secs) =
         build_erasure_clickhouse_clients(clickhouse, &deps.env)?;
     let blob_store = deps.effective_blob_store()?;

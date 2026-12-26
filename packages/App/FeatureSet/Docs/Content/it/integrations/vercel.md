@@ -165,7 +165,7 @@ Sulla fattura, ogni risorsa ha una riga per i suoi utenti, i suoi monitor attivi
 | Elimini il progetto in OneUptime | La risorsa viene eliminata anche in Vercel. |
 
 > [!CAUTION]
-> Eliminare un progetto ne elimina per sempre i monitor, la pagina di stato, gli incidenti e la telemetria. Esporta prima tutto ciò che vuoi conservare.
+> Eliminare un progetto ne elimina per sempre i monitor, la pagina di stato e gli incidenti, e la telemetria entro un giorno. Esporta prima tutto ciò che vuoi conservare.
 
 ## OneUptime self-hosted
 

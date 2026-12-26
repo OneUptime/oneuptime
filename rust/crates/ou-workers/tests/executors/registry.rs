@@ -192,13 +192,13 @@ impl Internet {
 /// Every `run_on_startup` core job completes cleanly on an empty baseline
 /// PostgreSQL database, within [`STARTUP_JOB_LIMIT`], with ZERO outbound
 /// internet calls (every client of this process is sent to a stand-in for
-/// the internet, which notes what each asks), and all 353 core jobs execute
+/// the internet, which notes what each asks), and all 354 core jobs execute
 /// against the live baseline schema without SQL errors or `NoRustExecutor`
 /// fallbacks, but those not run that refuse, naming their issue. The update
 /// check, which asks GitHub on startup as Node's did, is switched off here
 /// (`DISABLE_UPDATE_CHECK`); `update_check.rs` runs it against a stand-in.
 #[tokio::test]
-async fn all_353_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
+async fn all_354_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
     // Before anything here makes a client.
     let internet = Internet::stand_in().await?;
     ou_testkit::trace_everything();
