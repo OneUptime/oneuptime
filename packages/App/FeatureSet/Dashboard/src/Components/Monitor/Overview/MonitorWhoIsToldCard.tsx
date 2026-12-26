@@ -17,6 +17,7 @@ import {
   ADMIN_DASHBOARD_FIX_WORDS,
   EPISODE_WORDS,
   FALLBACK_CHANNELS_NOTE,
+  HIDDEN_OWNERS,
   LABEL_RULES_NOTE,
   OWNER_NOT_EMAILED_WORDS,
   PRIVATE_WORDS,
@@ -474,6 +475,14 @@ const PolicyBlock: FunctionComponent<{ policy: WhoIsToldPolicy }> = (props: {
 
 function ownersText(owners: WhoIsToldOwners, translator: Translator): string {
   const names: Array<string> = [...owners.userNames, ...owners.teamNames];
+
+  // Owners the reader can't see are told too (#20117): never "Nobody" then.
+  if (owners.hasHiddenOwners) {
+    const hidden: string =
+      names.length > 0 ? HIDDEN_OWNERS.afterNames : HIDDEN_OWNERS.alone;
+
+    names.push(translator.translateText(hidden) || hidden);
+  }
 
   if (names.length > 0) {
     return formatList(names, translator);

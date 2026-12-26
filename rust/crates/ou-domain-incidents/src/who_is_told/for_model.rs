@@ -55,7 +55,8 @@ fn owners_words(source: &str) -> &'static str {
 }
 
 /// "the owners added by owner rules (Dana Reyes, team Platform)", with whom the page reaches
-/// first and so is not emailed as an owner too (`describeOwners`, #8860).
+/// first and so is not emailed as an owner too (`describeOwners`, #8860), and that others are
+/// told whom the person may not see.
 fn describe_owners(owners: &Value) -> String {
     let named: Vec<String> = list(owners, "userNames")
         .iter()
@@ -66,6 +67,10 @@ fn describe_owners(owners: &Value) -> String {
                 .iter()
                 .filter_map(Value::as_str)
                 .map(|team| format!("team {team}")),
+        )
+        .chain(
+            flag(owners, "hasHiddenOwners")
+                .then(|| "owners of a resource the person may not read".to_string()),
         )
         .collect();
     let source = text(owners, "source");
@@ -887,6 +892,19 @@ mod tests {
                 "- Cy Diaz opted out of pages of this severity.",
             ]
             .join("\n")
+        );
+    }
+
+    #[test]
+    fn owners_the_person_may_not_see_are_told_of_without_a_name() {
+        let owners = |names: Value| json!({ "source": "Named", "userNames": names, "teamNames": [], "hasHiddenOwners": true });
+        assert_eq!(
+            describe_owners(&owners(json!(["Dana Reyes"]))),
+            "its owners (Dana Reyes, owners of a resource the person may not read)"
+        );
+        assert_eq!(
+            describe_owners(&owners(json!([]))),
+            "its owners (owners of a resource the person may not read)"
         );
     }
 

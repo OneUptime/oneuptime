@@ -504,7 +504,8 @@ fn serialize_owner_not_reached(
 /// (`getWhoIsToldOwnersAsTold`, #8860). The email leaves out each owner a page has reached by the
 /// time it is sent, so one whom a policy pages as the record opens, by something that goes out now,
 /// is said to be paged and not to be emailed; a team stays while the email reaches a member of it.
-/// Whom a policy pages that the reader may not read is not said.
+/// Whom a policy pages that the reader may not read is not said, nor who the owners are that come
+/// from a resource they may not read: only that the email reaches others.
 fn serialize_emailed(
     emailed: &EmailedOwners,
     policies: &[Policy],
@@ -562,6 +563,10 @@ fn serialize_emailed(
     obj.insert("source".to_string(), json!(emailed.source.as_str()));
     obj.insert("userNames".to_string(), json!(user_names));
     obj.insert("teamNames".to_string(), json!(team_names));
+    let mut others = emailed.hidden_recipients.iter();
+    if others.any(|id| !is_paged(id)) {
+        obj.insert("hasHiddenOwners".to_string(), json!(true));
+    }
     let paged_owners: Vec<Value> = recipients
         .iter()
         .filter(|(id, _)| is_paged(id))

@@ -219,7 +219,7 @@ flowchart TB
 
 답은 길어야 1분 전의 것이며, **다시 확인** 버튼으로 다시 계산합니다. 다시 확인에 실패하면 카드는 마지막 답을 유지하고 그 아래에 이유를 표시합니다.
 
-카드는 읽을 수 있는 것만 이름으로 표시합니다. 볼 수 없는 온콜 정책, 규칙, 상태 페이지, 모니터 그룹은 이름 없이 자리만 유지하며, 볼 수 없게 될 비공개 인시던트나 경고는 열린다는 것과 비공개라는 것만 표시합니다.
+카드는 읽을 수 있는 것만 이름으로 표시합니다. 볼 수 없는 온콜 정책, 규칙, 상태 페이지, 모니터 그룹은 이름 없이 자리만 유지하며, 볼 수 없게 될 비공개 인시던트나 경고는 열린다는 것과 비공개라는 것만 표시합니다. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## 인시던트나 경고가 확인에서 보관하는 내용
 

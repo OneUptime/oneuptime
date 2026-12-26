@@ -28,11 +28,12 @@ use super::paging::{Paging, PagingRule};
 use super::plans::{
     are_same_rules, label_plan, privacy_rules_that_apply, with_added_labels, LabelPlan,
 };
+use super::reader::CardReader;
 use super::record_rules::{
     first_matching_rule, matching_on_call_rules, matching_rules, owners_making_rule_match,
     read_enabled_rules, DraftRecord, InheritSource, RecordRule, RuleEngine, RuleMonitor,
 };
-use super::resources::{labels_of, RecordResources, ResourcesRead};
+use super::resources::{labels_of, resource_table, RecordResources, ResourcesRead};
 use crate::grouping::NamedAfter;
 use crate::readiness::PersonReadiness;
 use crate::state::{DomainError, IncidentsDomainState};
@@ -182,9 +183,9 @@ struct Resolve<'a> {
     owners: OwnersReached,
     /// What each monitor's records are about besides the monitor, read once per monitor.
     resources: ResourcesRead,
-    /// Whether this is a monitor's card, which also says what made a rule match: nothing asks
-    /// that of a chain's breaks.
-    is_card: bool,
+    /// Who a monitor's card is for. A card also says who the owners are and what made a rule
+    /// match: nothing asks that of a chain's breaks, which have no reader.
+    reader: Option<CardReader>,
     /// Who creates the monitor, for one that is not created yet: they own it once it is.
     new_monitor_creator: Option<&'a str>,
 }
@@ -205,6 +206,8 @@ struct Opening<'a> {
     is_private: bool,
     /// Who it names as owners, and what named them.
     named_owners: NamedOwners,
+    /// Those of them that the card's reader may be told of, when that is not all of them.
+    shown_owners: Option<NamedOwners>,
     /// Whether the owners of the network device its monitor's step watches own it too.
     with_device_owners: bool,
     /// The policies it names: its criteria's.
@@ -223,6 +226,8 @@ struct DeclaredFrom<'a> {
     is_private: bool,
     /// Who owns it.
     owner_ids: &'a OwnerIds,
+    /// Those of them that the card's reader may be told of, when that is not all of them.
+    shown_owner_ids: Option<&'a OwnerIds>,
 }
 
 /// What a monitor's rules read of it (`MonitorRuleCriteriaCache`).
@@ -274,42 +279,103 @@ async fn resources_for(
         .await
 }
 
-/// Who a matched owner rule's inherited sources are owned by (`InheritedOwnersCache.read`):
-/// the monitor's owners, and the owners of the hosts, Kubernetes clusters, Docker and Podman
-/// hosts and services what opens is about - each source's resources' together. A source the
-/// record has no resource of is left out. A monitor not created yet is `creator`'s
-/// (`getPendingOwners`).
-async fn inherited_owners(
-    owners: &mut OwnersReached,
+/// The resources that the matched owner rules inherit owners from, each source's together: the
+/// monitor, and the hosts, Kubernetes clusters, Docker and Podman hosts and services what opens is
+/// about. A source the record has no resource of is left out.
+async fn inherited_from(
     resources: &mut ResourcesRead,
     pool: &PgPool,
     project: Uuid,
     matched: &[&RecordRule],
     monitor: &MonitorOfChain,
-    creator: Option<&str>,
-) -> Result<HashMap<InheritSource, OwnerIdLists>, DomainError> {
+) -> Vec<(InheritSource, Vec<String>)> {
     let sources = inherit_sources(matched);
     let about = resources_for(resources, pool, project, &sources, monitor).await;
-    let mut inherited = HashMap::new();
-    for source in sources {
-        if let (InheritSource::Monitors, Some(creator)) = (source, creator) {
-            let theirs = OwnerIdLists {
-                user_ids: vec![creator.to_string()],
-                team_ids: Vec::new(),
+    sources
+        .into_iter()
+        .map(|source| match source {
+            InheritSource::Monitors => (source, vec![monitor.id.clone()]),
+            _ => (source, about.ids(source).to_vec()),
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect()
+}
+
+/// What gives a record its owners.
+struct OwnedBy<'a> {
+    /// Whom it names.
+    named: &'a NamedOwners,
+    /// The network device its monitor's step watches, when the device's owners own it too.
+    device_id: Option<&'a str>,
+    /// The owner rules that match it.
+    rules: &'a [&'a RecordRule],
+    /// What those inherit owners from.
+    inherited: Vec<(InheritSource, Vec<String>)>,
+    /// Whose the monitor will be, when it is not created yet (`getPendingOwners`).
+    creator: Option<&'a str>,
+}
+
+impl<'a> OwnedBy<'a> {
+    /// Who owns it, each source's resources' owners read together (`InheritedOwnersCache.read`).
+    async fn read(
+        &self,
+        pool: &PgPool,
+        project: Uuid,
+        owners: &mut OwnersReached,
+    ) -> Result<EventOwners, DomainError> {
+        let mut inherited = HashMap::new();
+        for (source, ids) in &self.inherited {
+            let theirs = match (source, self.creator) {
+                (InheritSource::Monitors, Some(creator)) => OwnerIdLists {
+                    user_ids: vec![creator.to_string()],
+                    team_ids: Vec::new(),
+                },
+                _ => owners.owners_of(pool, *source, ids).await?,
             };
-            inherited.insert(source, theirs);
-            continue;
+            inherited.insert(*source, theirs);
         }
-        let ids: Vec<String> = match source {
-            InheritSource::Monitors => vec![monitor.id.clone()],
-            _ => about.ids(source).to_vec(),
+        let additions = owner_rule_additions(self.rules, &inherited);
+        let device = match self.device_id {
+            Some(id) => Some((id, owners.device_owners(pool, project, id).await?)),
+            None => None,
         };
-        if ids.is_empty() {
-            continue;
-        }
-        inherited.insert(source, owners.owners_of(pool, source, &ids).await?);
+        event_owners(pool, project, owners, self.named, device, &additions).await
     }
-    Ok(inherited)
+
+    /// The same without the resources that a card's reader may not read, and with `named`, whom
+    /// it names that they may be told of. `None` when they may read all of it.
+    async fn shown_to(
+        &self,
+        reader: &mut CardReader,
+        named: Option<&'a NamedOwners>,
+    ) -> Result<Option<Self>, DomainError> {
+        let mut is_whole = named.is_none();
+        let device_id = match self.device_id {
+            Some(id) if !id.is_empty() => {
+                let device = [id.to_string()];
+                let may_read = !reader.readable("NetworkDevice", &device).await?.is_empty();
+                is_whole &= may_read;
+                may_read.then_some(id)
+            }
+            none => none,
+        };
+        let mut inherited = Vec::with_capacity(self.inherited.len());
+        for (source, ids) in &self.inherited {
+            // Who is shown a monitor's card may read the monitor.
+            let readable = match resource_table(*source) {
+                Some(table) => reader.readable(table, ids).await?,
+                None => ids.clone(),
+            };
+            is_whole &= readable.len() == ids.len();
+            inherited.push((*source, readable));
+        }
+        Ok((!is_whole).then_some(Self {
+            named: named.unwrap_or(self.named),
+            device_id,
+            inherited,
+            ..*self
+        }))
+    }
 }
 
 /// The labels a matched label rule's inherited sources hold (`readInheritedLabels`): the
@@ -359,7 +425,7 @@ impl<'a> Resolve<'a> {
             .await?,
             owners: OwnersReached::default(),
             resources: ResourcesRead::default(),
-            is_card: false,
+            reader: None,
             new_monitor_creator: None,
         })
     }
@@ -405,36 +471,29 @@ impl<'a> Resolve<'a> {
         let is_private = opening.is_private || !privacy_rules.is_empty();
         // 2. Owner rules, and who it is owned by.
         let owner_matched = matching_rules(&rules.owners, &record);
-        let inherited = inherited_owners(
-            &mut self.owners,
-            &mut self.resources,
-            self.pool,
-            project,
-            &owner_matched,
-            monitor,
-            self.new_monitor_creator,
-        )
-        .await?;
-        let additions = owner_rule_additions(&owner_matched, &inherited);
         let device_id = device_id_for_monitor(monitor.monitor_steps.as_ref(), step_id);
-        let device = if opening.with_device_owners {
-            let device_owners = self
-                .owners
-                .device_owners(self.pool, project, &device_id)
-                .await?;
-            Some((device_id.as_str(), device_owners))
-        } else {
-            None
+        let owned_by = OwnedBy {
+            named: &opening.named_owners,
+            device_id: opening.with_device_owners.then_some(device_id.as_str()),
+            rules: &owner_matched,
+            inherited: inherited_from(
+                &mut self.resources,
+                self.pool,
+                project,
+                &owner_matched,
+                monitor,
+            )
+            .await,
+            creator: self.new_monitor_creator,
         };
-        let owners = event_owners(
-            self.pool,
-            project,
-            &mut self.owners,
-            &opening.named_owners,
-            device,
-            &additions,
-        )
-        .await?;
+        let mut owners = owned_by.read(self.pool, project, &mut self.owners).await?;
+        if let Some(reader) = self.reader.as_mut() {
+            let shown = owned_by.shown_to(reader, opening.shown_owners.as_ref());
+            if let Some(shown) = shown.await? {
+                let shown = shown.read(self.pool, project, &mut self.owners).await?;
+                owners = owners.shown_as(shown);
+            }
+        }
         // 3. Label rules: their labels are the record's when its on-call rules match.
         let label_matched = matching_rules(&rules.labels, &record);
         let planned = match inherited_labels(
@@ -474,7 +533,7 @@ impl<'a> Resolve<'a> {
         };
         let matched = matching_on_call_rules(&rules.on_call, &labelled);
         let (mut label_rules, mut owner_matches) = (Vec::new(), Vec::new());
-        if self.is_card {
+        if self.reader.is_some() {
             if labels.len() > had.len() {
                 let unlabelled = DraftRecord {
                     label_ids: had,
@@ -489,7 +548,10 @@ impl<'a> Resolve<'a> {
                 }
             }
             for rule in &matched {
-                let owner_ids = owners_making_rule_match(rule, asked_owners.unwrap_or_default());
+                let owner_ids = owners.shown_among(owners_making_rule_match(
+                    rule,
+                    asked_owners.unwrap_or_default(),
+                ));
                 if !owner_ids.is_empty() {
                     owner_matches.push(OwnerMatch {
                         rule_id: rule.id.clone(),
@@ -544,6 +606,7 @@ impl<'a> Resolve<'a> {
             severity_name,
             shows_on_status_pages: opening.shows_on_status_pages,
             label_ids: labels,
+            shown_owner_ids: owners.shown_ids,
             emailed: owners.emailed,
             owner_rules: owners.owner_rules,
             on_call_rules: paging.rules,
@@ -602,7 +665,7 @@ impl<'a> Resolve<'a> {
         let mut episode = unlabelled.clone();
         let adding = add_rule_labels(kind, &mut episode, &rules.episode_labels);
         let matched = matching_episode_rules(kind, &episode, &rules.episode_on_call);
-        let label_rules = if self.is_card && !adding.is_empty() {
+        let label_rules = if self.reader.is_some() && !adding.is_empty() {
             let before = matching_episode_rules(kind, &unlabelled, &rules.episode_on_call);
             let changes_nothing = are_same_rules(
                 before.iter().map(|rule| &rule.id),
@@ -697,10 +760,10 @@ impl<'a> Resolve<'a> {
         };
         let declaring = Rule::from(rule);
         let wait_in_minutes = rule.declare_after_in_minutes;
-        let copied = if alert.is_private {
-            alert.owner_ids.clone()
-        } else {
-            OwnerIds::default()
+        let copied = |owners: &OwnerIds| NamedOwners {
+            user_ids: owners.user_ids.clone(),
+            team_ids: owners.team_ids.clone(),
+            added_by: None,
         };
         let title = declared_title(alert.title);
         let opening = Opening {
@@ -712,10 +775,15 @@ impl<'a> Resolve<'a> {
             severity,
             label_ids: alert.label_ids,
             is_private: alert.is_private,
-            named_owners: NamedOwners {
-                user_ids: copied.user_ids,
-                team_ids: copied.team_ids,
-                added_by: None,
+            named_owners: if alert.is_private {
+                copied(alert.owner_ids)
+            } else {
+                NamedOwners::default()
+            },
+            shown_owners: if alert.is_private {
+                alert.shown_owner_ids.map(copied)
+            } else {
+                None
             },
             with_device_owners: false,
             named_policy_ids: &[],
@@ -761,6 +829,7 @@ impl<'a> Resolve<'a> {
                 team_ids: template.owner_team_ids.clone(),
                 added_by: Some(OwnerAddedBy::Criteria),
             },
+            shown_owners: None,
             with_device_owners: true,
             named_policy_ids: &template.on_call_policy_ids,
         };
@@ -773,6 +842,7 @@ impl<'a> Resolve<'a> {
                 label_ids: &opened.label_ids,
                 is_private: opened.event.is_private,
                 owner_ids: &opened.event.owner_ids,
+                shown_owner_ids: opened.shown_owner_ids.as_ref(),
             };
             if let Some(declared) = self.declaration(monitor, step_id, alert).await? {
                 opened.event.declares = Some(Declaration {
@@ -906,6 +976,8 @@ pub(crate) struct ResolvedCardEvent {
     pub(crate) severity_name: String,
     pub(crate) shows_on_status_pages: bool,
     pub(crate) label_ids: Vec<String>,
+    /// Its owners that the reader may be told of, when that is not all of them.
+    pub(crate) shown_owner_ids: Option<OwnerIds>,
     /// Whom its Created email goes to.
     pub(crate) emailed: EmailedOwners,
     /// The owner rules that add somebody the email reaches.
@@ -933,6 +1005,7 @@ impl ResolvedCardEvent {
             user_ids: Vec::new(),
             team_ids: Vec::new(),
             recipients: Vec::new(),
+            hidden_recipients: Vec::new(),
         };
         self.owner_rules.clear();
         self.on_call_rules.clear();
@@ -961,8 +1034,8 @@ pub(crate) struct ResolvedMonitorCard {
     pub(crate) chain: WhoIsToldResult,
 }
 
-/// Resolves one monitor's card (`WhoIsToldService.getForMonitor`, `getForDraft`): a saved monitor,
-/// or one that `new_monitor_creator` is about to create.
+/// Resolves one monitor's card for its reader (`WhoIsToldService.getForMonitor`, `getForDraft`): a
+/// saved monitor, or one that `new_monitor_creator` is about to create.
 pub(crate) async fn resolve_monitor_card(
     pool: &PgPool,
     state: &IncidentsDomainState,
@@ -970,11 +1043,12 @@ pub(crate) async fn resolve_monitor_card(
     project: Uuid,
     monitor: &MonitorOfChain,
     new_monitor_creator: Option<&str>,
+    reader: CardReader,
 ) -> Result<ResolvedMonitorCard, DomainError> {
     let context = read_project_context(pool, state, server, project).await?;
     let mut resolve = Resolve::read(pool, state, server, &context).await?;
     resolve.paging = resolve.paging.telling_when();
-    resolve.is_card = true;
+    resolve.reader = Some(reader);
     resolve.new_monitor_creator = new_monitor_creator;
     resolve.monitor(monitor).await
 }

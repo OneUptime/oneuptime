@@ -151,6 +151,11 @@ fn label_table(source: InheritSource) -> Option<(&'static str, &'static str, &'s
     })
 }
 
+/// The table of a source's resources; none for the monitor, which a resolve holds itself.
+pub fn resource_table(source: InheritSource) -> Option<&'static str> {
+    label_table(source).map(|(_, _, resource_table)| resource_table)
+}
+
 /// The labels of a source's resources, each resource's in turn (`readInheritedLabels`, one
 /// `findOneById` with its labels per resource): a resource that is gone has none. Whether each
 /// is the project's own is the plan's to say.

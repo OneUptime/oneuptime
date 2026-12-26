@@ -219,7 +219,7 @@ Los propietarios que no reciben correo aparecen después de las interrupciones, 
 
 La respuesta tiene como mucho un minuto, y **Volver a comprobar** la vuelve a calcular. Si una nueva comprobación falla, la tarjeta conserva la última respuesta y explica debajo por qué.
 
-La tarjeta solo nombra lo que puedes leer. Una política de guardia, una regla, una página de estado o un grupo de monitores que no puedes ver conserva su lugar sin su nombre, y un incidente o una alerta privados que no podrás ver solo dicen que se abren y que son privados.
+La tarjeta solo nombra lo que puedes leer. Una política de guardia, una regla, una página de estado o un grupo de monitores que no puedes ver conserva su lugar sin su nombre, y un incidente o una alerta privados que no podrás ver solo dicen que se abren y que son privados. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## Qué conserva un incidente o una alerta de la comprobación
 

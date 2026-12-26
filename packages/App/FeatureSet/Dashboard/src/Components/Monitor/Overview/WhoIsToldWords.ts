@@ -147,6 +147,19 @@ const OWNER_SENTENCES: Readonly<
 };
 
 /*
+ * OWNERS THE READER CAN'T SEE (#20117): the Created email also goes to
+ * owners of a network device, host, cluster or service that the reader may
+ * not read. They are said after the owners that are named: "It emails its
+ * owners (Ben Ito and owners you can't see)." With nobody named, the
+ * sentence that names nobody says it, and the chain's Emails row says these
+ * words alone.
+ */
+export const HIDDEN_OWNERS: Readonly<{ alone: string; afterNames: string }> = {
+  alone: translationKey("Owners you can't see"),
+  afterNames: translationKey("owners you can't see"),
+};
+
+/*
  * AN OWNER THE PAGE REACHES FIRST (#8860). The owners' Created email leaves
  * out everyone the record's on-call page reached already (#7987), so an
  * owner a policy's first level pages at once is told once, by the page:
@@ -766,18 +779,25 @@ function getOwnersSentence(
 
   return translator.translateTemplate(sentences.named, {
     names: composedValue((sentence: Translator): string => {
-      return more > 0
-        ? nameList(
-            [
-              ...names,
-              sentence.translatePlural(
-                { one: "{{count}} more", other: "{{count}} more" },
-                more,
-              ),
-            ],
-            sentence,
-          )
-        : nameList(names, sentence);
+      const listed: Array<string> = [...names];
+
+      if (more > 0) {
+        listed.push(
+          sentence.translatePlural(
+            { one: "{{count}} more", other: "{{count}} more" },
+            more,
+          ),
+        );
+      }
+
+      if (owners.hasHiddenOwners) {
+        listed.push(
+          sentence.translateText(HIDDEN_OWNERS.afterNames) ||
+            HIDDEN_OWNERS.afterNames,
+        );
+      }
+
+      return nameList(listed, sentence);
     }),
   });
 }
@@ -840,7 +860,8 @@ export function getOwnersSentences(
 ): Array<string> {
   const paged: string | null = getPagedOwnersSentence(owners, translator);
   const isAnybodyStillEmailed: boolean =
-    owners.userNames.length + owners.teamNames.length > 0;
+    owners.userNames.length + owners.teamNames.length > 0 ||
+    Boolean(owners.hasHiddenOwners);
 
   if (!paged) {
     return [getOwnersSentence(owners, translator)];

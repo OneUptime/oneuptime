@@ -219,7 +219,7 @@ Os proprietários que não recebem e-mail são listados depois das interrupçõe
 
 A resposta tem no máximo um minuto, e **Verificar de novo** a calcula de novo. Quando uma nova verificação falha, o cartão mantém a última resposta e diz abaixo por quê.
 
-O cartão nomeia apenas o que você pode ler. Uma política de plantão, uma regra, uma página de status ou um grupo de monitores que você não pode ver mantém seu lugar sem o nome, e um incidente ou alerta privado que você não poderá ver diz apenas que é aberto e que é privado.
+O cartão nomeia apenas o que você pode ler. Uma política de plantão, uma regra, uma página de status ou um grupo de monitores que você não pode ver mantém seu lugar sem o nome, e um incidente ou alerta privado que você não poderá ver diz apenas que é aberto e que é privado. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## O que um incidente ou alerta guarda da verificação
 
