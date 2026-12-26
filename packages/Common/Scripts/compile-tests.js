@@ -1,377 +1,150 @@
 #!/usr/bin/env node
 
 /*
- * `npm run compile-tests`: type-check every Common test file - the program
- * ../tsconfig.tests.json describes - in parts, one tsc process per part, one
- * after another. Run by the compile-common job of the Compile workflow.
+ * `npm run compile-tests`: type-checks every Common test, the program of
+ * ../tsconfig.tests.json, in parts, one tsc after another. The compile-common
+ * job of the Compile workflow runs it. Given tests, it checks only those:
  *
- * Why parts. One tsc program keeps every file it has parsed, and every type
- * it has built, until it exits, so its heap grows with the program, and this
- * program grows by the day: on 2026-10-05 (018fce020f) it was 14,863 files
- * and 4.9 million lines of TypeScript, 2.7 million of them the 4,554 test
- * files themselves. Checked as one program it needed 8.57 GB of live heap at
- * the end of the check - 99.8% of the 8 GiB heap it was given - and ran out
- * of memory there ("Reached heap limit"). On 2026-09-30, 3,697 test
- * files earlier, it had needed 7.26 GB. No file was to blame: the costliest
- * one built 1.5% of the program's types, and parsing and binding alone held
- * 4.76 GB. Raising the heap only moves that wall, and not far: the GitHub
- * runner has 16 GB, and the program was gaining close to 0.3 GB a day.
+ *   npm run compile-tests -- Tests/UI/Some.test.tsx Tests/Types/Other.test.ts
  *
- * Split, each part holds only the sources its own tests reach. On the same
- * commit, at the end of their checks:
- *   - ../tsconfig.tests.app.json (Tests/App, 10,364 files): 4.62 GB live;
- *   - ../tsconfig.tests.ui.json (Tests/UI, 7,864 files): 3.07 GB live;
- *   - ../tsconfig.tests.rest.json (everything else, 9,771 files): 5.07 GB.
- * Tests/App and Tests/UI are parts of their own because that is where the
- * growth is: checked together, the two went from 4.36 GB to 5.45 GB between
- * 2026-09-30 and 2026-10-05, the rest from 4.69 GB to 5.07 GB. The parts take
- * longer than the single program did - about 5 minutes against 3m20s on a
- * developer machine - because each checks the Common sources its tests share
- * with the others'. When a part nears its heap again, split it the same way:
- * add a tsconfig.tests.<name>.json, list it in PARTS, and exclude its
- * directory from tsconfig.tests.rest.json.
+ * Why parts. tsc keeps every file it has read, and every type it has built,
+ * until it exits, and the tests as one program need more than the 8 GiB heap
+ * a tsc gets here, on a machine of 16 GB. But every part reads and checks
+ * the sources its tests share with the others' again, which is most of its
+ * time, so few large parts are done sooner than many small ones.
  *
- * On 2026-10-27 the rest did: 13,818 files needed 10.6 GB, and its check
- * ran out of its 8 GiB heap on master. Most of its tests were Tests/Server's,
- * which became two parts of its own. Memory used, with a heap large enough
- * that nothing is collected early:
- *   - ../tsconfig.tests.server.json (Tests/Server but its Utils, 10,040
- *     files): 5.38 GB;
- *   - ../tsconfig.tests.server-utils.json (Tests/Server/Utils, 8,804 files):
- *     4.71 GB;
- *   - ../tsconfig.tests.rest.json (what was left, 9,613 files): 4.26 GB.
- * On 2026-11-15 the server part used 6.94 GiB of its 8 GiB heap (87%), and
- * its services' tests left it (#8631). As one part they used 6.09 GiB
- * (76%), so they are two by name, as the Dashboard tests are, and
- * ../tsconfig.tests.server-services.json is the whole folder, for editors
- * and ESLint. Measured as above (tsc --extendedDiagnostics, "Memory used"):
- *   - ../tsconfig.tests.server.json (Tests/Server but its Utils and
- *     Services, 11,044 files): 5.09 GiB;
- *   - ../tsconfig.tests.server-services-a-m.json (9,720 files): 4.59 GiB;
- *   - ../tsconfig.tests.server-services-n-z.json (9,984 files): 4.71 GiB.
- * Later that day server-utils (Tests/Server/Utils, 12,474 files) used 6.79
- * GiB (85%) (#8664). Its AI folder, the largest, left the rest at 6.30 GiB
- * (79%), so the AI tests are a part of their own and the rest is two by
- * name; ../tsconfig.tests.server-utils.json is the whole folder, for
- * editors and ESLint. Measured the same way:
- *   - ../tsconfig.tests.server-utils-ai.json (Tests/Server/Utils/AI, 9,433
- *     files): 4.62 GiB;
- *   - ../tsconfig.tests.server-utils-a-o.json (10,404 files): 4.84 GiB;
- *   - ../tsconfig.tests.server-utils-p-z.json (10,311 files): 5.23 GiB.
- * Tests/App, at 8.84 GB the same way (13,990 files), was split the same day,
- * by name, because nearly all of it is one directory (Tests/App/Dashboard,
- * some 1,650 tests): tsconfig.tests.app-dashboard-a-m.json (Dashboard
- * tests A to M, 12,069 files): 5.67 GB; ../tsconfig.tests.app-rest.json
- * (every other App test, 12,053 files): 7.19 GB. The two share most of the
- * Dashboard sources, which is why halving the tests did not halve the
- * memory. tsconfig.tests.app.json stays the whole of Tests/App, the program
- * editors and ESLint use for it.
+ * So the tests are cut, in the order of their paths, into as few parts as
+ * hold at most FILES_PER_PART each. Nobody draws the lines, a test cannot be
+ * left out, and the parts become more as the tests do. FILES_PER_PART says
+ * what it was measured at.
  *
- * On 2026-11-15 (Tests/App/Dashboard at 2,573 tests) the App rest ran out of
- * its 8 GiB heap, with only Common installed as in the compile-common job,
- * and the A-to-M part used 7.49 GiB of it. Halving the rest was not enough
- * either: its Dashboard tests N to Z alone used 7.81 GiB. So the Dashboard
- * tests are five parts by name, and the App rest is every other App test:
- *   - ../tsconfig.tests.app-dashboard-a-d.json (13,526 files): 6.16 GiB;
- *   - ../tsconfig.tests.app-dashboard-e-l.json (12,586 files): 5.44 GiB;
- *   - ../tsconfig.tests.app-dashboard-m-o.json (12,517 files): 5.52 GiB;
- *   - ../tsconfig.tests.app-dashboard-p-r.json (12,031 files): 5.97 GiB;
- *   - ../tsconfig.tests.app-dashboard-s-z.json (13,142 files): 5.91 GiB;
- *   - ../tsconfig.tests.app-rest.json (10,317 files): 4.65 GiB.
- * Each takes about two minutes here. When one nears its heap, draw its
- * letters across two parts the same way.
+ * Every part runs even when an earlier one fails, so one run reports every
+ * error. After each, and in a table at the end, this prints how much of its
+ * heap the part used, which tsc's --diagnostics says: a part past WARN_AT of
+ * it gets a warning, and one that ran out of it is reported as that and not
+ * as a type error, each by name (as GitHub annotations in CI). The answer to
+ * both is a smaller FILES_PER_PART.
  *
- * Later on 2026-11-15 (#8760) the A-to-D part used 6.45 GiB (81%) and the
- * S-to-Z one 6.34 GiB (79%), measured as the server parts are. A to C as
- * one part still used 6.27 GiB (78%): most of a part is the Dashboard
- * sources its tests share, so A is a part of its own. Now:
- *   - ../tsconfig.tests.app-dashboard-a.json (12,516 files): 5.03 GiB;
- *   - ../tsconfig.tests.app-dashboard-b-c.json (11,408 files): 4.94 GiB;
- *   - ../tsconfig.tests.app-dashboard-d.json (11,498 files): 4.93 GiB;
- *   - ../tsconfig.tests.app-dashboard-s.json (11,958 files): 5.25 GiB;
- *   - ../tsconfig.tests.app-dashboard-t-z.json (12,207 files): 5.14 GiB.
- * The next day (#8776) the other three followed: E to L used 5.68 GiB
- * (71%), M to O 5.87 GiB (73%) and P to R 6.39 GiB (80%). Now:
- *   - ../tsconfig.tests.app-dashboard-e-h.json (11,512 files): 5.10 GiB;
- *   - ../tsconfig.tests.app-dashboard-i-l.json (12,196 files): 4.95 GiB;
- *   - ../tsconfig.tests.app-dashboard-m.json (11,672 files): 4.80 GiB;
- *   - ../tsconfig.tests.app-dashboard-n-o.json (11,358 files): 5.16 GiB;
- *   - ../tsconfig.tests.app-dashboard-p.json (11,115 files): 5.50 GiB, the
- *     most of any Dashboard part for its 130 tests: the next to split;
- *   - ../tsconfig.tests.app-dashboard-q-r.json (11,382 files): 4.94 GiB.
- *
- * On 2026-11-30 (#11104) the rest passed 85% of its 8 GiB heap (6.87 GiB,
- * 86% on 2026-11-24). Tests/Types (1,605 tests, over half of rest) became a
- * part of its own, with Tests/Types/tsconfig.json extending it for editors
- * and typed ESLint. Measured with tsc --diagnostics ("Memory used"):
- *   - ../tsconfig.tests.types.json (Tests/Types, 12,739 files): 5.83 GiB (73%);
- *   - ../tsconfig.tests.rest.json (what was left, 13,343 files): 5.96 GiB (75%).
- *
- * On 2026-12-04 (#12701) the server part (Tests/Server but its Utils and
- * Services) used 7.31 GiB of its heap (91%, 15,090 files; 88% in CI the day
- * before), once a Postgres suite of Home's owner filter brought the
- * Dashboard's Home sources into it. Tests/Server/API (672 tests, most of them
- * Postgres suites) left it. As one part the folder used 6.35 to 6.77 GiB
- * (79% to 85%) in two runs, so it is two parts by name, as the services' and
- * utils' tests are, and ../tsconfig.tests.server-api.json is the whole
- * folder, for editors and ESLint (Tests/Server/API/tsconfig.json extends
- * it). Measured the same way:
- *   - ../tsconfig.tests.server-api-a-o.json (12,308 files): 5.85 GiB (73%);
- *   - ../tsconfig.tests.server-api-p-z.json (12,974 files): 5.89 GiB (74%);
- *   - ../tsconfig.tests.server.json (what was left, 12,067 files):
- *     5.44 GiB (68%).
- *
- * On 2026-12-10 (#13529) ten parts used 85% to 94% of their heap, here as
- * in CI, and in CI all but four of the other thirteen more than 75%. Read
- * after a full collection (node --expose-gc, so tsc's "Memory used" is what
- * is live), nearly all of it was live: the Dashboard's P part 7.41 GiB of
- * its 7.51, Tests/UI 7.35 of 7.43. So every part past 75% here was split by
- * name, those outside Tests/App/Dashboard to 75% or under: Tests/UI (93%)
- * into its Components folder by name and the rest of it, with
- * ../tsconfig.tests.ui.json the whole folder, for editors and ESLint;
- * Tests/Server/Utils A to O (90%) and P to Z (92%) into six parts;
- * Tests/Server/Services A to M (74%, 80% in CI) and N to Z (80%, 83% in CI)
- * into three; Tests/Types (79%) into two, with ../tsconfig.tests.types.json
- * the whole folder; and the rest (82%, 84% in CI) gave Tests/Utils a part
- * of its own, which Tests/Utils/tsconfig.json extends. Measured as above:
- *   - ../tsconfig.tests.ui-components-a-s.json (6,682 files): 3.77 GiB (47%);
- *   - ../tsconfig.tests.ui-components-t-z.json (12,181 files): 5.35 GiB (67%);
- *   - ../tsconfig.tests.ui-rest.json (13,205 files): 6.02 GiB (75%);
- *   - ../tsconfig.tests.server-utils-a-g.json (11,759 files): 5.74 GiB (72%);
- *   - ../tsconfig.tests.server-utils-h-m.json (11,011 files): 5.25 GiB (66%);
- *   - ../tsconfig.tests.server-utils-n-o.json (11,601 files): 5.00 GiB (62%);
- *   - ../tsconfig.tests.server-utils-p-s.json (11,900 files): 5.94 GiB (74%);
- *   - ../tsconfig.tests.server-utils-t.json (12,209 files): 5.45 GiB (68%);
- *   - ../tsconfig.tests.server-utils-u-z.json (11,089 files): 5.04 GiB (63%);
- *   - ../tsconfig.tests.server-services-a-l.json
- *     (11,464 files): 5.78 GiB (72%);
- *   - ../tsconfig.tests.server-services-m-q.json
- *     (12,035 files): 5.53 GiB (69%);
- *   - ../tsconfig.tests.server-services-r-z.json
- *     (12,313 files): 5.83 GiB (73%);
- *   - ../tsconfig.tests.types-a-m.json (12,600 files): 5.52 GiB (69%);
- *   - ../tsconfig.tests.types-n-z.json (12,255 files): 5.23 GiB (65%);
- *   - ../tsconfig.tests.utils.json (13,061 files): 5.94 GiB (74%);
- *   - ../tsconfig.tests.rest.json (12,524 files): 5.32 GiB (66%).
- * The Dashboard's parts went as low as names take them at a sensible number
- * of parts, 80%. Most of a part is what its tests share: a test that reaches
- * Common/Server - 76 of the 3,410 do, most to hold a page to what the server
- * does - brings in 11,394 files and 4.54 GiB (57%) on its own, nearly every
- * name range holds one, and the source it brings in grew from 98 MB on
- * 2026-11-17 to 130 MB. Each product's pages add their own: the 195 tests
- * whose names start with Se used 81% by themselves, the 246 with Da 83%. So
- * the Dashboard is twenty-two parts, drawn as finely as three letters where
- * a family needs it:
- *   - ../tsconfig.tests.app-dashboard-a-aq.json (13,591 files): 5.95 GiB (74%);
- *   - ../tsconfig.tests.app-dashboard-ar-b.json (14,760 files): 6.05 GiB (76%);
- *   - ../tsconfig.tests.app-dashboard-c-cn.json (13,121 files): 6.11 GiB (76%);
- *   - ../tsconfig.tests.app-dashboard-co-cq.json
- *     (13,179 files): 5.80 GiB (72%);
- *   - ../tsconfig.tests.app-dashboard-cr-das.json
- *     (7,042 files): 4.03 GiB (50%);
- *   - ../tsconfig.tests.app-dashboard-dat-dz.json
- *     (14,098 files): 6.24 GiB (78%);
- *   - ../tsconfig.tests.app-dashboard-e.json (13,496 files): 5.81 GiB (73%);
- *   - ../tsconfig.tests.app-dashboard-f-h.json (13,549 files): 5.84 GiB (73%);
- *   - ../tsconfig.tests.app-dashboard-i-in.json (13,851 files): 5.94 GiB (74%);
- *   - ../tsconfig.tests.app-dashboard-io-md.json
- *     (14,664 files): 6.07 GiB (76%);
- *   - ../tsconfig.tests.app-dashboard-me-mn.json
- *     (13,519 files): 6.09 GiB (76%);
- *   - ../tsconfig.tests.app-dashboard-mo-mt.json
- *     (13,889 files): 6.13 GiB (77%);
- *   - ../tsconfig.tests.app-dashboard-mu-n.json (13,397 files): 6.13 GiB (77%);
- *   - ../tsconfig.tests.app-dashboard-o-ph.json (14,012 files): 6.42 GiB (80%);
- *   - ../tsconfig.tests.app-dashboard-pi-pz.json (7,404 files): 4.81 GiB (60%);
- *   - ../tsconfig.tests.app-dashboard-q-rn.json (14,132 files): 6.37 GiB (80%);
- *   - ../tsconfig.tests.app-dashboard-ro-seb.json
- *     (13,068 files): 6.01 GiB (75%);
- *   - ../tsconfig.tests.app-dashboard-sec-ses.json
- *     (13,682 files): 6.06 GiB (76%);
- *   - ../tsconfig.tests.app-dashboard-set-st.json
- *     (13,883 files): 6.14 GiB (77%);
- *   - ../tsconfig.tests.app-dashboard-su-tg.json
- *     (13,635 files): 6.24 GiB (78%);
- *   - ../tsconfig.tests.app-dashboard-th-tz.json
- *     (12,444 files): 5.09 GiB (64%);
- *   - ../tsconfig.tests.app-dashboard-u-z.json (13,890 files): 6.35 GiB (79%).
- * When they near the warning again, finer lines by name will buy little:
- * what the parts share has to shrink, or be checked once.
- *
- * Nothing goes unchecked:
- *   - every part extends tsconfig.tests.json and changes only which files it
- *     includes, so a test is held to the same rules in whichever part it is;
- *   - before any part runs, this checks that the parts between them hold
- *     every root file of tsconfig.tests.json, so a part edited, renamed or
- *     dropped from PARTS cannot quietly stop a test from being checked (a
- *     file in two parts costs time, never correctness);
- *   - every part runs even when an earlier one fails, so one run reports
- *     every error, as the single program did, and the exit code is non-zero
- *     if any part failed.
- *
- * tsconfig.tests.json itself stays the whole program, which the parts must
- * cover. Editors and ESLint's typed linting use the parts too, since
- * 2026-10-27: the tsconfig.json in Tests/App, Tests/UI, Tests/Server,
- * Tests/Server/Utils and Tests (the rest) each extend one, because ESLint
- * linting the whole program in one process ran out of its 12 GB heap. A part
- * added here gets a tsconfig.json of its own in its directory, the same way
- * (Tests/Scripts/LintTestPrograms.test.ts checks it).
- *
- * How close each part is to its heap. The first sign of a part outgrowing
- * its heap used to be a red Compile job with an out-of-memory trace and no
- * type errors, and finding which part, and how close the others were, took
- * a 25-minute run (#8404). So every part runs with tsc's --diagnostics, and
- * after it this prints the "Memory used" tsc reports - its heap at the end
- * of the check, which is when a tsc program is largest - next to the
- * part's result, and a table of every part at the end:
- *   - a part past WARN_AT (85%) of HEAP_MB gets a warning (a GitHub
- *     ::warning:: annotation in CI) naming it and saying to split it, the
- *     way the paragraphs above did, before it runs out;
- *   - a part killed by a signal is reported as having run out of memory
- *     (SIGABRT is V8 reaching its heap limit, SIGKILL most likely the
- *     runner's kernel out of memory), not as type errors, and by name (a
- *     ::error:: annotation in CI).
- * Tests/Scripts/CompileTestsReport.test.ts runs it with a stub tsc.
- *
- * Arguments are passed on to every tsc run, e.g.
- * `npm run compile-tests -- --extendedDiagnostics` (which reports "Memory
- * used" too, so --diagnostics is then not added).
+ * Any other argument goes to every tsc, as in
+ * `npm run compile-tests -- --extendedDiagnostics`.
  */
 
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
 const ts = require("typescript");
 
 const COMMON_DIRECTORY = path.resolve(__dirname, "..");
-const WHOLE_PROGRAM = "tsconfig.tests.json";
-const PARTS = [
-  "tsconfig.tests.app-dashboard-a-aq.json",
-  "tsconfig.tests.app-dashboard-ar-b.json",
-  "tsconfig.tests.app-dashboard-c-cn.json",
-  "tsconfig.tests.app-dashboard-co-cq.json",
-  "tsconfig.tests.app-dashboard-cr-das.json",
-  "tsconfig.tests.app-dashboard-dat-dz.json",
-  "tsconfig.tests.app-dashboard-e.json",
-  "tsconfig.tests.app-dashboard-f-h.json",
-  "tsconfig.tests.app-dashboard-i-in.json",
-  "tsconfig.tests.app-dashboard-io-md.json",
-  "tsconfig.tests.app-dashboard-me-mn.json",
-  "tsconfig.tests.app-dashboard-mo-mt.json",
-  "tsconfig.tests.app-dashboard-mu-n.json",
-  "tsconfig.tests.app-dashboard-o-ph.json",
-  "tsconfig.tests.app-dashboard-pi-pz.json",
-  "tsconfig.tests.app-dashboard-q-rn.json",
-  "tsconfig.tests.app-dashboard-ro-seb.json",
-  "tsconfig.tests.app-dashboard-sec-ses.json",
-  "tsconfig.tests.app-dashboard-set-st.json",
-  "tsconfig.tests.app-dashboard-su-tg.json",
-  "tsconfig.tests.app-dashboard-th-tz.json",
-  "tsconfig.tests.app-dashboard-u-z.json",
-  "tsconfig.tests.app-rest.json",
-  "tsconfig.tests.ui-components-a-s.json",
-  "tsconfig.tests.ui-components-t-z.json",
-  "tsconfig.tests.ui-rest.json",
-  "tsconfig.tests.types-a-m.json",
-  "tsconfig.tests.types-n-z.json",
-  "tsconfig.tests.utils.json",
-  "tsconfig.tests.rest.json",
-];
-/*
- * Per part. Node's default heap (about 4 GB) is too small for the larger
- * parts. On 2026-10-27 Tests/App as one part (13,990 files) used 7.64 GB of
- * these 8 GiB, so it is two (see above).
- */
+const WHOLE_PROGRAM = path.join(COMMON_DIRECTORY, "tsconfig.tests.json");
+const TESTS_DIRECTORY = path.join(COMMON_DIRECTORY, "Tests") + path.sep;
+// jest runs it before every test file, so the global types it brings in belong to every part.
+const JEST_SETUP = path.join(TESTS_DIRECTORY, "jest.setup.ts");
+const FILES_PER_PART = Number(process.env.FILES_PER_PART) || 700;
+// A part's heap. Node's own default, about 4 GB, is too small.
 const HEAP_MB = 8192;
-// The share of HEAP_MB past which a part is warned about: time to split it.
+// The share of HEAP_MB past which a part is warned about.
 const WARN_AT = 0.85;
-const TSC = path.join(
-  COMMON_DIRECTORY,
-  "node_modules",
-  "typescript",
-  "bin",
-  "tsc",
-);
+const TSC = require.resolve("typescript/bin/tsc");
 
-const formatHost = {
-  getCanonicalFileName: (fileName) => {
-    return fileName;
-  },
-  getCurrentDirectory: () => {
-    return COMMON_DIRECTORY;
-  },
-  getNewLine: () => {
-    return "\n";
-  },
-};
-
-// The root files of a tsconfig, as tsc would read them: what "include" matches.
-const readRootFiles = (configName) => {
-  const diagnostics = [];
+// The files a tsconfig names, as tsc reads them.
+const rootFilesOf = (config) => {
+  const problems = [];
   const parsed = ts.getParsedCommandLineOfConfigFile(
-    path.join(COMMON_DIRECTORY, configName),
+    config,
     {},
     {
       ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-        diagnostics.push(diagnostic);
+      onUnRecoverableConfigFileDiagnostic: (problem) => {
+        problems.push(problem);
       },
     },
   );
 
-  if (parsed) {
-    diagnostics.push(...parsed.errors);
-  }
+  problems.push(...(parsed ? parsed.errors : []));
 
-  if (!parsed || diagnostics.length > 0) {
-    console.error(
-      `compile-tests: could not read ${configName}:\n` +
-        ts.formatDiagnostics(diagnostics, formatHost),
+  if (problems.length > 0) {
+    throw new Error(
+      `could not read ${config}: ${problems
+        .map((problem) => {
+          return ts.flattenDiagnosticMessageText(problem.messageText, "\n");
+        })
+        .join("\n")}`,
     );
-    process.exit(1);
   }
 
-  return parsed.fileNames.map((fileName) => {
-    return path.resolve(COMMON_DIRECTORY, fileName);
+  return parsed.fileNames.map((file) => {
+    return path.resolve(file);
   });
 };
 
-// Every root file of the whole program must be in one of the parts.
-const checkPartsCoverTheProgram = () => {
-  const coveredFiles = new Set();
+// Cuts a list, in its order, into as few parts as hold at most `most` each, all of the same size but for one.
+const cut = (list, most) => {
+  const count = Math.ceil(list.length / most);
 
-  for (const part of PARTS) {
-    for (const fileName of readRootFiles(part)) {
-      coveredFiles.add(fileName);
-    }
-  }
-
-  const uncheckedFiles = readRootFiles(WHOLE_PROGRAM).filter((fileName) => {
-    return !coveredFiles.has(fileName);
-  });
-
-  if (uncheckedFiles.length > 0) {
-    const shown = uncheckedFiles.slice(0, 20).map((fileName) => {
-      return `  ${path.relative(COMMON_DIRECTORY, fileName)}`;
-    });
-
-    if (uncheckedFiles.length > shown.length) {
-      shown.push(`  ... and ${uncheckedFiles.length - shown.length} more`);
-    }
-
-    console.error(
-      `compile-tests: ${uncheckedFiles.length} file(s) of ${WHOLE_PROGRAM} are in none of its parts (${PARTS.join(", ")}), so nothing would type-check them:\n` +
-        shown.join("\n") +
-        `\nInclude them in one of the parts (see Scripts/compile-tests.js).`,
+  return Array.from({ length: count }, (_, index) => {
+    return list.slice(
+      Math.floor((index * list.length) / count),
+      Math.floor(((index + 1) * list.length) / count),
     );
-    process.exit(1);
-  }
+  });
 };
 
 /*
- * ---------------------------------------------------------------------------
- * Each part's memory, read from tsc and reported.
- * ---------------------------------------------------------------------------
+ * The parts of the whole program, or of the tests named: each with a name
+ * and its files. What is no test (Common's global types, jest's setup) is in
+ * every part.
  */
+const partsOf = (rootFiles, { named = [], most = FILES_PER_PART } = {}) => {
+  const isTest = (file) => {
+    return file.startsWith(TESTS_DIRECTORY) && file !== JEST_SETUP;
+  };
+  const inEveryPart = rootFiles.filter((file) => {
+    return !isTest(file);
+  });
+  const tests = rootFiles.filter(isTest).sort();
+  const unknown = named.filter((file) => {
+    return !tests.includes(file);
+  });
+
+  if (unknown.length > 0) {
+    throw new Error(
+      `no Common test: ${unknown.join(", ")}. Name tests by their paths, from packages/Common.`,
+    );
+  }
+
+  const parts = cut(named.length > 0 ? named : tests, most);
+
+  return parts.map((files, index) => {
+    const [first, last] = [files[0], files[files.length - 1]].map((file) => {
+      return path.relative(COMMON_DIRECTORY, file);
+    });
+
+    return {
+      name: `part ${index + 1} of ${parts.length}`,
+      holds:
+        files.length === 1
+          ? first
+          : `${files.length} files, ${first} to ${last}`,
+      files: [...files, ...inEveryPart],
+    };
+  });
+};
+
+/*
+ * Writes a part's tsconfig, which changes nothing of the whole program's but
+ * which files it holds, so a test is held to the same rules in any part.
+ */
+const writeProject = (directory, { name, files }) => {
+  const project = path.join(directory, `${name.replace(/ /g, "-")}.json`);
+
+  fs.writeFileSync(
+    project,
+    JSON.stringify({ extends: WHOLE_PROGRAM, files, include: [] }),
+  );
+
+  return project;
+};
 
 /*
  * tsc's --diagnostics line "Memory used:  6123456K": its heap in use when the
@@ -428,7 +201,7 @@ const runPart = ({ part, tsc, heapMb, args, cwd, env, stdout }) => {
         `--max-old-space-size=${heapMb}`,
         tsc,
         "-p",
-        part,
+        part.project,
         ...(reportsStatistics(args) ? [] : ["--diagnostics"]),
         ...args,
       ],
@@ -462,7 +235,8 @@ const runPart = ({ part, tsc, heapMb, args, cwd, env, stdout }) => {
  * the part. Returns the lines and whether the part failed.
  */
 const reportPart = (result, { heapMb, warnAt, annotate }) => {
-  const { part, status, signal, error, memoryUsed } = result;
+  const { status, signal, error, memoryUsed } = result;
+  const part = result.part.name;
   const heap = heapOf(heapMb);
   const lines = [];
   const say = (level, title, message) => {
@@ -477,7 +251,7 @@ const reportPart = (result, { heapMb, warnAt, annotate }) => {
       ? "tsc did not say how much memory it used"
       : `it used ${gibibytes(memoryUsed)} of its ${heap} heap (${percentOf(memoryUsed, heapMb)}%)`;
   const splitIt =
-    "split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS";
+    "lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js";
   /*
    * V8 aborts (SIGABRT, or 134 through a shell) when it reaches its heap
    * limit; the kernel kills (SIGKILL) a process when the runner runs out.
@@ -540,7 +314,7 @@ const memoryTable = (results, { heapMb }) => {
   const width = Math.max(
     0,
     ...results.map((result) => {
-      return result.part.length;
+      return result.part.name.length;
     }),
   );
 
@@ -552,7 +326,7 @@ const memoryTable = (results, { heapMb }) => {
           ? "not reported"
           : `${gibibytes(result.memoryUsed).padStart(9)} ${`${percentOf(result.memoryUsed, heapMb)}%`.padStart(4)}`;
 
-      return `  ${result.part.padEnd(width)}  ${memory}`;
+      return `  ${result.part.name.padEnd(width)}  ${memory}`;
     }),
   ];
 };
@@ -578,7 +352,7 @@ const runParts = async ({
   const failedParts = [];
 
   for (const part of parts) {
-    log(`compile-tests: type-checking ${part}`);
+    log(`compile-tests: type-checking ${part.name}: ${part.holds}`);
 
     const result = await runPart({
       part,
@@ -597,7 +371,7 @@ const runParts = async ({
     });
 
     if (report.failed) {
-      failedParts.push(part);
+      failedParts.push(part.name);
     }
   }
 
@@ -613,30 +387,55 @@ const runParts = async ({
 };
 
 const main = async () => {
-  checkPartsCoverTheProgram();
-
-  const { failed } = await runParts({
-    parts: PARTS,
-    args: process.argv.slice(2),
+  const given = process.argv.slice(2);
+  const isTest = (argument) => {
+    return /\.tsx?$/.test(argument);
+  };
+  const parts = partsOf(rootFilesOf(WHOLE_PROGRAM), {
+    named: given.filter(isTest).map((file) => {
+      return path.resolve(file);
+    }),
   });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "compile-tests-"));
 
-  if (failed) {
-    process.exit(1);
+  try {
+    const { failed } = await runParts({
+      parts: parts.map((part) => {
+        return { ...part, project: writeProject(directory, part) };
+      }),
+      args: given.filter((argument) => {
+        return !isTest(argument);
+      }),
+    });
+
+    if (failed) {
+      process.exitCode = 1;
+    } else {
+      console.log("compile-tests: every part type-checks");
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
-
-  console.log(`compile-tests: every part of ${WHOLE_PROGRAM} type-checks`);
 };
 
 module.exports = {
+  FILES_PER_PART,
   HEAP_MB,
-  PARTS,
   WARN_AT,
+  WHOLE_PROGRAM,
+  cut,
   memoryTable,
   memoryUsedOf,
+  partsOf,
   reportPart,
+  rootFilesOf,
   runParts,
+  writeProject,
 };
 
 if (require.main === module) {
-  main();
+  main().catch((error) => {
+    console.error(`compile-tests: ${error.message}`);
+    process.exitCode = 1;
+  });
 }
