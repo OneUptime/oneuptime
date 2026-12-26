@@ -781,6 +781,23 @@ export interface DataObservabilityAiAppTable {
   lastChangedAt: string | null;
 }
 
+// The Storage Paths page: the buckets whose name holds a text, every one when it is left out.
+export interface DataObservabilityStoragePathsRequest {
+  search?: string | undefined;
+  skip?: number | undefined;
+  limit?: number | undefined;
+}
+
+export interface DataObservabilityStoragePathsResponse {
+  // This page of the buckets that match, by name.
+  stores: Array<DataObservabilityStoragePathStore>;
+  // How many match.
+  count: number;
+}
+
+// How many buckets the Storage Paths page shows at a time.
+export const DEFAULT_DATA_OBSERVABILITY_STORAGE_PATHS_PAGE: number = 25;
+
 // A bucket a cloud connection found, and which of its paths are watched like tables.
 export interface DataObservabilityStoragePathStore {
   dataStoreId: string;

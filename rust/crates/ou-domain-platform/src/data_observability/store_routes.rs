@@ -381,13 +381,11 @@ route!(
 );
 
 route!(
-    /// `POST /data-observability/storage-paths`.
+    /// `POST /data-observability/storage-paths`: the buckets whose name holds a text, a page at a
+    /// time.
     list_storage_paths,
     DO_READ,
-    |call| {
-        let stores = storage_paths(&call.pool, call.project_id, &call.databases()).await?;
-        Ok(json!({ "stores": stores }))
-    }
+    |call| { storage_paths(&call.pool, call.project_id, &call.databases(), &call.body).await }
 );
 
 route!(
