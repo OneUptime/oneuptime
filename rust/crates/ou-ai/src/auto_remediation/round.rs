@@ -7,6 +7,9 @@ use ou_model_hooks::js;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::agent_command::{
+    INFRASTRUCTURE_RESULT_UNKNOWN_EVENT_PREFIX, KUBECTL_RESULT_UNKNOWN_EVENT_PREFIX,
+};
 use crate::store::{AiRunEventRecord, AiRunRecord};
 
 use super::command_plan::CommandPlan;
@@ -40,8 +43,6 @@ pub const MAX_ROUND_MCP_NAME_LENGTH: usize = 120;
 const RUN_KUBECTL_TOOL_NAME: &str = "run_kubectl";
 const RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME: &str = "run_infrastructure_command";
 const CALL_MCP_TOOL_TOOL_NAME: &str = "call_mcp_tool";
-const KUBECTL_RESULT_UNKNOWN_EVENT_PREFIX: &str = "kubectl result unknown:";
-const INFRASTRUCTURE_RESULT_UNKNOWN_EVENT_PREFIX: &str = "infrastructure command result unknown:";
 const MCP_CALL_NOT_RUN_ENDING: &str = " (not run)";
 
 const LIFECYCLE_EVENT_TYPES: [&str; 4] =
@@ -569,7 +570,12 @@ pub fn get_round_checks(
         }
 
         if event.event_type == "ToolCallCompleted" {
-            let status = if tool_name == RUN_KUBECTL_TOOL_NAME && row_count == Some(0) {
+            // A command ran: 1 is one that succeeded, 0 one that ended with an error.
+            let is_command = matches!(
+                tool_name,
+                RUN_KUBECTL_TOOL_NAME | RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME
+            );
+            let status = if is_command && row_count == Some(0) {
                 RoundCheckStatus::Failed
             } else {
                 RoundCheckStatus::Ran

@@ -20,13 +20,13 @@ use super::super::suggestion::SuggestionStatus;
 use super::super::target_access::{
     get_status_for_cluster, get_status_for_resource, TargetRemediationMode,
 };
+use super::outcome::Outcome;
 use super::rollback_rules::{
     kubectl_rollback_out_of_scope, refuse_kubectl_rollback, refuse_resource_rollback,
     refuse_shell_rollback, resource_rollback_out_of_scope,
 };
 use super::*;
 use crate::investigation_engine::RunToolOutcome;
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use chrono::Utc;
 use ou_kubectl_policy::kubectl_policy::KubectlCommandTier;
 use ou_kubectl_policy::kubectl_write_scope::{
@@ -966,6 +966,10 @@ impl RemediationCommandToolkit {
         mut cmd: PlanCommand,
         gitops_inspection: Option<git_ops_inspector::Inspection>,
     ) -> RunToolOutcome {
+        let now_ms = Utc::now().timestamp_millis();
+        if let Some(refused) = Outcome::of(&self.run_shared, &cmd).not_now(now_ms) {
+            return refused;
+        }
         // Acquire the slot of the cluster or resource target to serialize breaker + hold + enqueue.
         let mut slot_lock = match self.acquire_target_slot_and_check_guards(&cmd).await {
             Ok(lock) => lock,
@@ -1121,7 +1125,8 @@ impl RemediationCommandToolkit {
                     true,
                 )
                 .await;
-                return tool_error(message);
+                return Outcome::of(&self.run_shared, &cmd)
+                    .unknown("Waiting for its result failed");
             }
         };
 
@@ -1146,9 +1151,7 @@ impl RemediationCommandToolkit {
         };
 
         // Update persisted PlanCommand outcome.
-        let (final_succeeded, llm_output, error_message) = {
-            let mut state = self.state.lock().await;
-            let entry = &mut state.executed_commands[cmd_index];
+        if let Some(entry) = self.state.lock().await.executed_commands.get_mut(cmd_index) {
             let run = entry
                 .execution
                 .get_or_insert_with(|| CommandRun::new(CommandRunStatus::Running));
@@ -1159,22 +1162,7 @@ impl RemediationCommandToolkit {
             if let Some(undo_cmd) = cloud_undo {
                 entry.rollback_command = Some(undo_cmd);
             }
-            let raw_output = run.output.clone().unwrap_or_default();
-            let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-                &raw_output,
-                RedactionOptions::default(),
-            )
-            .text;
-            let clipped = if js::length(&redacted) > MAX_LLM_OUTPUT_CHARS {
-                format!(
-                    "{}\n... [truncated]",
-                    js::slice(&redacted, MAX_LLM_OUTPUT_CHARS)
-                )
-            } else {
-                redacted
-            };
-            (job.succeeded(), clipped, run.error_message.clone())
-        };
+        }
 
         self.persist_executed_plan_logged(
             PlanExecutionStatus::Running,
@@ -1183,54 +1171,7 @@ impl RemediationCommandToolkit {
         )
         .await;
 
-        if final_succeeded {
-            RunToolOutcome {
-                success: true,
-                text: format!(
-                    "Command #{} SUCCEEDED (exitCode={:?}): `{}`\nOutput:\n{}",
-                    cmd.sequence,
-                    job.exit_code,
-                    cmd.command,
-                    if llm_output.is_empty() {
-                        "(no output)"
-                    } else {
-                        &llm_output
-                    }
-                ),
-                error_message: None,
-                row_count: 1,
-                citation_label: Some(format!("Executed command #{}", cmd.sequence)),
-            }
-        } else {
-            let ran_note = match ran {
-                Ran::Never => "The command NEVER started on the target.",
-                Ran::Unknown => {
-                    "Whether the command ran is UNKNOWN (agent took the job but did not report back). Inspect target state before trying anything else."
-                }
-                Ran::InPart => {
-                    "The command started and was interrupted before completing. Inspect target state before trying anything else."
-                }
-                Ran::ToItsEnd => "The command exited with a non-zero status.",
-            };
-            RunToolOutcome {
-                success: false,
-                text: format!(
-                    "Command #{} FAILED: `{}`\n{}\nError: {}\nOutput:\n{}",
-                    cmd.sequence,
-                    cmd.command,
-                    ran_note,
-                    error_message.as_deref().unwrap_or("unknown error"),
-                    if llm_output.is_empty() {
-                        "(no output)"
-                    } else {
-                        &llm_output
-                    }
-                ),
-                error_message,
-                row_count: 0,
-                citation_label: Some(format!("Failed command #{}", cmd.sequence)),
-            }
-        }
+        Outcome::of(&self.run_shared, &cmd).ended(&job)
     }
 
     pub(super) async fn persist_executed_plan(

@@ -1,4 +1,4 @@
-//! Complete OneUptime AI tool metadata catalog (106 catalog tools + 7 run-only tools).
+//! Complete OneUptime AI tool metadata catalog (106 catalog tools + 8 run-only tools).
 
 use super::*;
 use crate::code_changes::actions::{CommitCodeToBranch, OpenCodePullRequest};
@@ -460,20 +460,59 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
 }
 
 fn run_only_tools() -> Vec<AiToolMetadata> {
+    let rationale = json!({
+        "type": "string",
+        "description": "One sentence on what you expect this command to tell you \u{2014} shown to humans on the timeline."
+    });
+    let timeout = json!({
+        "type": "integer",
+        "description": format!(
+            "Timeout in milliseconds (default {DEFAULT_AI_COMMAND_TIMEOUT_MS}, max {MAX_AI_COMMAND_TIMEOUT_MS}). Shortened automatically when the investigation's time limit is close."
+        )
+    });
     vec![
-        run_only_tool("run_kubectl", "Run one read-only kubectl command on a connected Kubernetes cluster via its Kubernetes AI Agent.", false, false, json!({
-            "clusterId": {"type": "string"},
-            "command": {"type": "string"},
-            "rationale": {"type": "string"},
-            "timeoutInMs": {"type": "integer"}
+        run_only_tool("run_kubectl", "Run ONE read-only kubectl command on a linked cluster and get its output. Allowed: get, describe, logs, events, top, rollout status/history, api-resources, explain, auth can-i, cluster-info. Anything that changes the cluster (delete, scale, patch, apply, exec, ...) is refused here \u{2014} this is an investigation. Reading Secrets is refused too, and credential-looking values (Secret data, passwords, tokens, keys) are redacted from every output before you see it, so do not spend commands on them. Always pass -n <namespace> for namespaced objects. Output is never cut off: a long output shows its first page and tells you how to read the rest with read_tool_output. Run as many commands as the investigation needs.", false, false, json!({
+            "clusterId": {
+                "type": "string",
+                "description": "The clusterId of the linked cluster to inspect (from the context or list_command_targets)."
+            },
+            "command": {
+                "type": "string",
+                "description": "The kubectl command, e.g. \"kubectl describe pod web-7d9f-abc -n web\" or \"kubectl get events -n web --sort-by=.lastTimestamp\". One line, no shell operators."
+            },
+            "rationale": rationale,
+            "timeoutInMs": timeout
         }), &["clusterId", "command", "rationale"]),
-        run_only_tool("run_infrastructure_command", "Run one read-only diagnostic command on a connected infrastructure resource via its Resource AI Agent.", false, false, json!({
-            "resourceId": {"type": "string"},
-            "resourceType": {"type": "string"},
-            "command": {"type": "string"},
-            "rationale": {"type": "string"},
-            "timeoutInMs": {"type": "integer"}
+        run_only_tool("run_infrastructure_command", "Run ONE read-only command on a linked infrastructure resource through its AI agent and get its output. list_command_targets names the resources and the programs each one runs. One command per call, written as the program followed by its arguments \u{2014} never a shell line: pipes, redirects, ;, &&, $( ) and sudo are refused. Anything that changes a resource is refused here \u{2014} this is an investigation \u{2014} and so is anything that would read credentials; credential-looking values (passwords, tokens, keys, connection strings) are redacted from every output before you see it, so do not spend commands on them. Output is never cut off: a long output shows its first page and tells you how to read the rest with read_tool_output. Run as many commands as the investigation needs.", false, false, json!({
+            "resourceId": {
+                "type": "string",
+                "description": "The resourceId of the linked resource to inspect (from the context or list_command_targets)."
+            },
+            "resourceType": {
+                "type": "string",
+                "description": "Its resourceType, as list_command_targets names it."
+            },
+            "command": {
+                "type": "string",
+                "description": "The command, starting with one of the resource's programs, e.g. \"docker ps -a\", \"docker logs --tail 100 web\", \"systemctl status nginx --no-pager\", \"pvesh get /cluster/resources\", \"ceph health detail\", \"openstack compute service list\", \"xo-cli rest get vms fields=name_label,power_state\" or \"db sessions --limit 20\". One line, no shell operators."
+            },
+            "rationale": rationale,
+            "timeoutInMs": timeout
         }), &["resourceId", "command", "rationale"]),
+        run_only_tool("read_tool_output", "Read more of a long command output. When a command's output is longer than one page, you are shown its first 40,000 characters and an outputId; call this with that outputId and an offset to read the rest. Nothing is ever cut off \u{2014} read further whenever the part you need was not in the first page (for example the Capacity, Allocatable and Conditions sections of kubectl describe node, or the end of a log). A negative offset reads from the end (e.g. -8000 for the last 8000 characters).", false, false, json!({
+            "outputId": {
+                "type": "string",
+                "description": "The outputId named at the end of a long output, e.g. \"out-2\"."
+            },
+            "offset": {
+                "type": "integer",
+                "description": "Character offset to start reading from. Use the offset the output's note gives to continue; negative counts back from the end."
+            },
+            "length": {
+                "type": "integer",
+                "description": "How many characters to read (default 40000, max 60000)."
+            }
+        }), &["outputId"]),
         run_only_tool("roll_back_change", "Synthesize and schedule a rollback of a recorded deployment ChangeEventV1.", true, false, json!({
             "changeId": {"type": "string"},
             "reason": {"type": "string"}
@@ -497,7 +536,7 @@ fn run_only_tools() -> Vec<AiToolMetadata> {
     ]
 }
 
-/// Builds the complete metadata catalog of all 106 toolbox tools + 7 run-only tools (113 total).
+/// Builds the complete metadata catalog of all 106 toolbox tools + 8 run-only tools (114 total).
 pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
     let mut tools = observability_and_ops_read_tools();
     tools.extend(security_data_and_telemetry_read_tools());
@@ -506,7 +545,7 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
     tools
 }
 
-/// Returns `LLMToolDefinition`s for the requested slices of the unified 113-tool registry.
+/// Returns `LLMToolDefinition`s for the requested slices of the unified 114-tool registry.
 pub fn build_full_toolbox_definitions(
     include_mutations: bool,
     include_run_only: bool,

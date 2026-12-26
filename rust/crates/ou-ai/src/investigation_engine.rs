@@ -10,7 +10,7 @@
 //! redacted first; a citation the run never minted is taken off the report.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
 use crate::investigation_recording::{InvestigationRecorder, RecordedToolOutcome};
 use crate::investigation_report::{
-    derive_citation_target, humanize_tool_name, is_command_tool, ReportCitation,
+    derive_citation_target, humanize_tool_name, InfrastructureCalls, ReportCitation,
 };
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolDefinition, LlmError,
@@ -43,6 +43,7 @@ use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::flatten_summary;
 use crate::run_readers::RunReaders;
+use crate::run_shared::RunShared;
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
@@ -269,8 +270,10 @@ pub(crate) struct EngineTools {
     /// The run's own tools.
     run_tools: Vec<Arc<dyn RunTool>>,
     citations: Mutex<Vec<ReportCitation>>,
-    /// The commands that did not run, or ended in an error.
-    failed_commands: AtomicU64,
+    /// The calls that asked for something on the infrastructure.
+    on_infrastructure: Mutex<InfrastructureCalls>,
+    /// What the run's tools share.
+    run_shared: Arc<RunShared>,
     /// Collects every tool call outcome when this run is sampled for replay (`#14717`).
     recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
     /// Told every answer the model reads.
@@ -279,29 +282,28 @@ pub(crate) struct EngineTools {
 
 impl EngineTools {
     /// The tools of the run whose activity this is. They read the project for its `readers`: no
-    /// run has tools without them.
+    /// run has tools without them. Its commands look at what `reach` holds, and are counted as
+    /// the run's. With the run's own tools they share `run_shared`.
     pub(crate) fn new(
         activity: Arc<RunActivity>,
         readers: &RunReaders,
+        reach: CommandReach,
+        run_shared: Arc<RunShared>,
         mcp: Option<McpRunToolkit>,
     ) -> Self {
+        let inner = readers.tools_of_run(activity.run_id, reach, Arc::clone(&run_shared));
+        let mcp = mcp.map(|mcp| mcp.sharing(Some(&run_shared)));
         Self {
             activity,
-            inner: readers.tools(),
+            inner,
             mcp,
             run_tools: Vec::new(),
             citations: Mutex::new(Vec::new()),
-            failed_commands: AtomicU64::new(0),
+            on_infrastructure: Mutex::default(),
+            run_shared,
             recorder: None,
             result_reader: None,
         }
-    }
-
-    /// The same, with read-only commands on what `reach` holds, counted as the run's.
-    #[must_use]
-    pub(crate) fn with_commands(mut self, readers: &RunReaders, reach: Arc<CommandReach>) -> Self {
-        self.inner = readers.tools_with_commands(self.activity.run_id, reach);
-        self
     }
 
     /// The same, each answer told to `reader` before the model reads it.
@@ -333,10 +335,9 @@ impl EngineTools {
         self.citations.lock().clone()
     }
 
-    /// Of `tool_call_count` calls, those a report counts: a command that did not run is no query
-    /// of the project's telemetry.
-    pub(crate) fn calls_to_count(&self, tool_call_count: u64) -> u64 {
-        tool_call_count.saturating_sub(self.failed_commands.load(Ordering::Relaxed))
+    /// The calls so far that asked for something on the infrastructure.
+    pub(crate) fn on_infrastructure(&self) -> InfrastructureCalls {
+        *self.on_infrastructure.lock()
     }
 
     /// The run's own tools as the loop offers them: beside the read tools, each its own.
@@ -354,6 +355,7 @@ impl EngineTools {
 
     /// Writes the start of a call to the activity.
     async fn started(&self, tool_name: &str, tool_arguments: &Value) {
+        self.on_infrastructure.lock().count(tool_name);
         self.activity
             .emit(ActivityEvent {
                 event_type: "ToolCallStarted",
@@ -392,9 +394,6 @@ impl EngineTools {
                         .unwrap_or_else(|| outcome.text.clone()),
                     Err(error) => error.clone(),
                 };
-                if is_command_tool(tool_name) {
-                    self.failed_commands.fetch_add(1, Ordering::Relaxed);
-                }
                 self.activity
                     .emit(ActivityEvent {
                         event_type: "ToolCallFailed",
@@ -448,9 +447,9 @@ impl EngineTools {
         // Redacted before it is cut, so a cut never leaves half a secret.
         let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
-        let (label, target) = match outcome.details {
-            Some(details) => (details.label, details.target),
-            None => (humanize_tool_name(tool_name), None),
+        let (label, target, was_cut) = match outcome.details {
+            Some(details) => (details.label, details.target, details.is_truncated),
+            None => (humanize_tool_name(tool_name), None, false),
         };
         let citation_id = {
             let mut citations = self.citations.lock();
@@ -463,7 +462,7 @@ impl EngineTools {
             });
             id
         };
-        let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
+        let (text, is_cut) = fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
         let citation_target = target.or_else(|| derive_citation_target(tool_name, arguments));
         let mut summary = json!({
             "rowCount": row_count,
@@ -491,7 +490,7 @@ impl EngineTools {
                 row_count: Some(row_count),
                 citation_label: Some(label),
                 citation_target,
-                is_truncated: Some(is_truncated),
+                is_truncated: Some(is_cut || was_cut),
                 duration_ms: Some(duration_in_ms),
             });
         }
@@ -530,6 +529,10 @@ impl ObservabilityToolExecutor for EngineTools {
         };
         self.ended(tool_name, arguments, &tool_arguments, started, executed)
             .await
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        Some(&self.run_shared)
     }
 }
 

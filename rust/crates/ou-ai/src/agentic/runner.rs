@@ -14,8 +14,9 @@ use crate::llm::{
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
+use crate::run_shared::RunShared;
 use crate::tool_answers::redact_tool_answer;
-use crate::tool_frame::without_citation;
+use crate::tool_frame::{answers_in_pages, without_citation};
 use async_trait::async_trait;
 use ou_runtime::app_metrics::automation;
 use serde::{Deserialize, Serialize};
@@ -117,6 +118,12 @@ pub trait ObservabilityToolExecutor: Send + Sync + std::fmt::Debug {
         _props: ou_db_pg::InteractionProps,
         _project_id: uuid::Uuid,
     ) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        None
+    }
+
+    /// What these tools share with the others of their run, which is told when the run's time is
+    /// up; none for tools that share nothing.
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
         None
     }
 }
@@ -688,9 +695,19 @@ pub(super) fn cap_tool_result_text(text: String) -> String {
     )
 }
 
-/// What the model is shown of a toolbox tool's outcome, as a step's loop shows it: a result
-/// redacted, capped and framed as data; a failure's words redacted and capped. For a call run
-/// outside the loop - an action a person approved, run as the paused step resumes.
+/// What the tool `tool_name` answered, `text`, held to what the model is shown of one result; a
+/// page of a longer answer is shown whole.
+fn capped_answer(tool_name: &str, text: String) -> String {
+    if answers_in_pages(tool_name) {
+        text
+    } else {
+        cap_tool_result_text(text)
+    }
+}
+
+/// What the model is shown of the outcome of the toolbox tool `tool_name`, as a step's loop shows
+/// it: a result redacted, capped and framed as data; a failure's words redacted and capped. For a
+/// call run outside the loop - an action a person approved, run as the paused step resumes.
 pub(crate) fn toolbox_result_for_model(tool_name: &str, outcome: ToolExecutionOutcome) -> String {
     if !outcome.success {
         let redacted =
@@ -700,7 +717,7 @@ pub(crate) fn toolbox_result_for_model(tool_name: &str, outcome: ToolExecutionOu
     let redacted = redact_tool_answer(tool_name, &outcome.text);
     frame_untrusted_tool_result(
         "observability_tool_result",
-        &cap_tool_result_text(redacted.text),
+        &capped_answer(tool_name, redacted.text),
     )
 }
 
@@ -1114,6 +1131,9 @@ impl StepRun<'_> {
     ) -> Result<AgenticStepRunResult, LlmError> {
         let request = self.request;
         let bounds = RunBounds::of(request, self.started_at_ms);
+        if let Some(shared) = self.runner.observability.run_shared() {
+            shared.ends_at(bounds.deadline_at_ms);
+        }
         let limits = &bounds.limits;
         let definitions = tools.definitions();
         let mut loop_detector = AgentLoopDetector::new();
@@ -1468,7 +1488,7 @@ impl StepRun<'_> {
             outcome.text
         };
         self.tally.redaction_count += outcome.details.map_or(0, |details| details.redaction_count);
-        let framed = frame_untrusted_tool_result(frame_label, &cap_tool_result_text(clean));
+        let framed = frame_untrusted_tool_result(frame_label, &capped_answer(name, clean));
         self.tally
             .tool_executions
             .push(AgenticStepToolExecutionSummary {

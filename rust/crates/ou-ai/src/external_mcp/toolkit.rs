@@ -29,17 +29,20 @@ use super::limits::MAX_EXTERNAL_MCP_TOOL_DESCRIPTION_CHARS;
 use super::settings::read_tool_call_timeout_ms;
 use super::store::{ExternalMcpServerStore, StoredMcpServer};
 use super::tool::{mcp_tool_fingerprint, McpToolDescription};
-use crate::agentic::{ToolExecutionOutcome, CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME};
+use crate::agentic::{ReadDetails, ToolExecutionOutcome, CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME};
 use crate::ask_ai::actions::{READ_ONLY_SUMMARY, READ_ONLY_TOLD_MODEL};
 use crate::ask_ai::page_context::{collapse_white_space, utf16_prefix};
 use crate::auto_remediation::approval::RUNBOOK_RUN_PERMISSIONS;
 use crate::external_mcp_tools::{
     external_mcp_tool_read_only_status, ExternalMcpServerTool, ExternalMcpToolReadOnlyStatus,
 };
+use crate::governance::{PagedToolOutput, READ_TOOL_OUTPUT_TOOL_NAME};
 use crate::llm::LLMToolDefinition;
 use crate::prompt_text::field as prompt_field;
+use crate::run_shared::RunShared;
 use crate::setup_actions::words::{text as sentence_text, CardWords, Sentence};
 use crate::setup_actions::{permission_titles, ActionOutcome, ActionResult, Prepared, ToolRefusal};
+use crate::tool_answers::redact_tool_answer;
 
 /// The tool that says what the servers offer (`LIST_MCP_TOOLS_TOOL_NAME`).
 pub const LIST_MCP_TOOLS: &str = "list_mcp_tools";
@@ -266,6 +269,8 @@ pub struct McpRunToolkit {
     servers: Vec<RunServer>,
     /// For a fix: what becomes of a call that may change something.
     change_handler: Option<Arc<dyn McpChangeHandler>>,
+    /// What its tools share with the others of the run.
+    run_shared: Arc<RunShared>,
 }
 
 /// The servers a conversation may use for the person asking, and what its prompt says of them
@@ -279,12 +284,14 @@ pub struct AnswerMcpServers {
 }
 
 /// The project's servers for one answer to a person (`ChatMcpAccess.buildForTurn` and
-/// `buildForChatAppAnswer`). A lookup that fails leaves the answer to OneUptime's own data.
+/// `buildForChatAppAnswer`), whose tools share `shared` with the answer's others, when those
+/// share something. A lookup that fails leaves the answer to OneUptime's own data.
 pub async fn servers_for_answer(
     access: &ExternalMcpAccess,
     project_id: Uuid,
     may_use: bool,
     purpose: McpPurpose,
+    shared: Option<&Arc<RunShared>>,
 ) -> AnswerMcpServers {
     let built = McpRunToolkit::for_run(
         access.clone(),
@@ -301,7 +308,7 @@ pub async fn servers_for_answer(
         },
         Ok(Some(toolkit)) => AnswerMcpServers {
             instructions: Some(toolkit.addendum()),
-            toolkit: Some(Arc::new(toolkit)),
+            toolkit: Some(Arc::new(toolkit.sharing(shared))),
         },
         Err(error) => {
             tracing::error!(%project_id, "AI: could not offer the project's external MCP servers in an answer; it answers from OneUptime's data only: {error}");
@@ -317,6 +324,16 @@ fn failed(text: String) -> ToolExecutionOutcome {
         row_count: None,
         error_message: Some(text),
         details: None,
+    }
+}
+
+/// The citation `label` of an answer `redaction_count` things were hidden from.
+fn cited(label: String, redaction_count: usize) -> ReadDetails {
+    ReadDetails {
+        label,
+        target: None,
+        redaction_count,
+        is_truncated: false,
     }
 }
 
@@ -553,7 +570,23 @@ impl McpRunToolkit {
             purpose,
             servers,
             change_handler: None,
+            run_shared: Arc::default(),
         }))
+    }
+
+    /// The toolkit, whose tools share `shared` with the others of the run, when those share
+    /// something.
+    #[must_use]
+    pub(crate) fn sharing(mut self, shared: Option<&Arc<RunShared>>) -> Self {
+        if let Some(shared) = shared {
+            self.run_shared = Arc::clone(shared);
+        }
+        self
+    }
+
+    /// What its tools share.
+    pub(crate) const fn run_shared(&self) -> &Arc<RunShared> {
+        &self.run_shared
     }
 
     /// The toolkit, for a fix whose changes `handler` decides.
@@ -692,9 +725,13 @@ impl McpRunToolkit {
         }
     }
 
-    /// Whether `tool_name` is one of the toolkit's.
+    /// Whether `tool_name` is one of the toolkit's. It reads on in the run's long outputs too: in
+    /// those of its own tools, and in the others'.
     pub fn is_tool(tool_name: &str) -> bool {
-        matches!(tool_name, LIST_MCP_TOOLS | CALL_MCP_TOOL)
+        matches!(
+            tool_name,
+            LIST_MCP_TOOLS | CALL_MCP_TOOL | READ_TOOL_OUTPUT_TOOL_NAME
+        )
     }
 
     /// Runs one of the toolkit's tools.
@@ -703,6 +740,10 @@ impl McpRunToolkit {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> ToolExecutionOutcome {
+        // What was read already is read on in, whatever has changed since.
+        if tool_name == READ_TOOL_OUTPUT_TOOL_NAME {
+            return self.run_shared.read_output(arguments);
+        }
         if let Err(why) = self.refuse_while_ai_is_off().await {
             return failed(why);
         }
@@ -809,13 +850,30 @@ impl McpRunToolkit {
                 }
             }
         }
+        let label = match requested.and_then(|name| self.find(name)) {
+            Some(server) => format!("Tools of MCP server {}", server.label),
+            None => "Tools of the external MCP servers".to_string(),
+        };
+        let (paged, redaction_count) = self.page(LIST_MCP_TOOLS, &label, &sections.join("\n\n"));
         ToolExecutionOutcome {
             success: true,
-            text: sections.join("\n\n"),
+            text: paged.text,
             row_count: Some(count),
             error_message: None,
-            details: None,
+            details: Some(cited(label, redaction_count)),
         }
+    }
+
+    /// The first page of what `tool_name` answered, kept to be read on in under `label`; and how
+    /// many secrets and personal details were hidden from all of it, first, so that no page ends
+    /// in the middle of one.
+    fn page(&self, tool_name: &str, label: &str, text: &str) -> (PagedToolOutput, usize) {
+        let redacted = redact_tool_answer(tool_name, text);
+        let paged = self
+            .run_shared
+            .outputs()
+            .paginate(label, &redacted.text, None);
+        (paged, redacted.redaction_count)
     }
 
     /// One server's section of the list.
@@ -995,23 +1053,43 @@ impl McpRunToolkit {
     }
 
     /// Sends one call (`send`): whether the tool said it failed, with its answer; or why no
-    /// answer came.
+    /// answer came, in the time that is left of the run.
     async fn send(
         &self,
         server: &RunServer,
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<(bool, String), String> {
+        let left_ms = self
+            .run_shared
+            .remaining_ms(chrono::Utc::now().timestamp_millis());
         call_server_tool(
             &self.access,
             &server.server,
             tool_name,
             arguments,
             None,
-            None,
+            Some(u64::try_from(left_ms).unwrap_or(0)),
             usize::MAX,
         )
         .await
+    }
+
+    /// What the tool `tool_name` of `server` answered, as the model reads it: the first page,
+    /// framed as the server's data; with the words it is cited by.
+    fn answered(
+        &self,
+        tool_name: &str,
+        server: &str,
+        is_error: bool,
+        text: &str,
+    ) -> (String, ReadDetails) {
+        let label = format!("{server} \u{b7} {tool_name}");
+        let (paged, redaction_count) = self.page(CALL_MCP_TOOL, &label, text);
+        (
+            answer_as_data(tool_name, server, is_error, &paged.text),
+            cited(label, redaction_count),
+        )
     }
 
     /// `call_mcp_tool` (`callTool`): one tool that only reads, called with the arguments its
@@ -1052,7 +1130,7 @@ impl McpRunToolkit {
                         text,
                         row_count: Some(0),
                         error_message: None,
-                        details: None,
+                        details: Some(cited(format!("{label} \u{b7} {tool_name} (not run)"), 0)),
                     }
                 }
                 McpChangeDecision::Run(number) => ticket = Some((handler, number)),
@@ -1073,13 +1151,16 @@ impl McpRunToolkit {
             handler.finished(number, outcome).await;
         }
         match answered {
-            Ok((is_error, text)) => ToolExecutionOutcome {
-                success: true,
-                text: answer_as_data(tool_name, label, is_error, &text),
-                row_count: Some(usize::from(!is_error)),
-                error_message: None,
-                details: None,
-            },
+            Ok((is_error, text)) => {
+                let (text, details) = self.answered(tool_name, label, is_error, &text);
+                ToolExecutionOutcome {
+                    success: true,
+                    text,
+                    row_count: Some(usize::from(!is_error)),
+                    error_message: None,
+                    details: Some(details),
+                }
+            }
             Err(why) => failed(call_failure(tool_name, label, &why)),
         }
     }
@@ -1189,7 +1270,7 @@ impl McpRunToolkit {
         let taken = arguments_taken(&to_value(&tool.description.input_schema), &asked.arguments);
         match self.send(asked.server, name, &taken).await {
             Ok((is_error, text)) => {
-                let text = answer_as_data(name, label, is_error, &text);
+                let (text, _) = self.answered(name, label, is_error, &text);
                 ActionOutcome {
                     text_for_llm: text.clone(),
                     result: Some(ActionResult {

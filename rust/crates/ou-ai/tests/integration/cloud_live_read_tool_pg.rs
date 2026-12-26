@@ -116,16 +116,23 @@ async fn a_cloud_accounts_reads_are_read_live_and_framed_as_the_clouds_data() ->
         error_message: Some("The cloud connection that reads \"Shop\" (shop-prod-123) is turned off, so it cannot be read live. Turn the connection on to read it.".to_string()),
         ..CloudLiveReadOutcome::default()
     };
-    let failed = run(format!("cloud describe {SERVICE}")).await;
+    let failed = run(format!("cloud describe {SERVICE}")).await?;
+    assert!(!failed.success && failed.details.is_none(), "{failed:?}");
     assert_eq!(
-        failed.err().as_deref(),
-        Some("The live read could not run on Google Cloud project \"Shop\": The cloud connection that reads \"Shop\" (shop-prod-123) is turned off, so it cannot be read live. Turn the connection on to read it. Nothing from it is evidence. Continue with OneUptime's stored copy (query_cloud_resource) and telemetry.")
+        failed.text,
+        "The live read could not run on Google Cloud project \"Shop\": The cloud connection that reads \"Shop\" (shop-prod-123) is turned off, so it cannot be read live. Turn the connection on to read it. Nothing from it is evidence. Continue with OneUptime's stored copy (query_cloud_resource) and telemetry."
+    );
+    // The run's activity, which more people read, says only that it could not run.
+    assert_eq!(
+        failed.error_message.as_deref(),
+        Some("A live read of Google Cloud project \"Shop\" could not run.")
     );
 
     // A command the agent runs is queued for it, never read here.
     let before = reader.asked.lock().len();
-    let agent = run("cloud whoami".to_string()).await;
-    assert!(agent.is_err(), "no agent is connected: {agent:?}");
+    let agent = run("cloud whoami".to_string()).await?;
+    assert!(!agent.success, "no agent is connected: {agent:?}");
+    assert!(agent.text.contains(" need no agent."), "{agent:?}");
     assert_eq!(reader.asked.lock().len(), before);
 
     // An account whose AI investigation is off is not read.
@@ -133,11 +140,9 @@ async fn a_cloud_accounts_reads_are_read_live_and_framed_as_the_clouds_data() ->
         .bind(account_id)
         .execute(&pool)
         .await?;
-    let off = run(format!("cloud describe {SERVICE}")).await;
+    let off = run(format!("cloud describe {SERVICE}")).await?;
     assert!(
-        off.as_ref()
-            .err()
-            .is_some_and(|e| e.contains("AI investigation is turned off for")),
+        !off.success && off.text.contains("AI investigation is turned off for"),
         "{off:?}"
     );
     assert_eq!(reader.asked.lock().len(), before);

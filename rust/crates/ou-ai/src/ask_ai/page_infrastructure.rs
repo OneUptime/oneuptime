@@ -23,6 +23,7 @@ use crate::auto_remediation::target_access::{
     get_resource_statuses_for_subject, get_status_for_cluster, get_status_for_resource,
     ClusterAiAccessStatus, ResourceAiAccessStatus,
 };
+use crate::run_shared::READ_ON_IN_OUTPUTS;
 use crate::toolbox::ai_resource_type_table;
 
 use super::page_context::PageContext;
@@ -147,6 +148,7 @@ pub fn build_page_infrastructure_instructions(
                 cloud.name, cloud.provider_resource_id
             ));
         }
+        lines.push(READ_ON_IN_OUTPUTS.to_string());
         lines.push(
             "- Commands here are strictly read-only. Never claim you modified infrastructure through a command tool."
                 .to_string(),

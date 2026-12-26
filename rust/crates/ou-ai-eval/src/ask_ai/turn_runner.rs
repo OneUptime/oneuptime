@@ -1108,7 +1108,7 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
                     row_count: out.row_count,
                     target: out.citation_target,
                 });
-                let (fitted, _) = fit_to_frame(&out.text_for_llm, &cid, out.row_count);
+                let (fitted, _) = fit_to_frame(&tc.name, &out.text_for_llm, &cid, out.row_count);
                 tool_result_messages.push(LLMMessage {
                     role: MessageRole::Tool,
                     content: frame(&cid, out.row_count, &fitted),

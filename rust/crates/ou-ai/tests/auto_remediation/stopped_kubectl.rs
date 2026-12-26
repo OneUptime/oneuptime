@@ -144,22 +144,24 @@ async fn registered(world: &World, cluster: Uuid) -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_that_the_agent_had_to_end_is_told_as_one_that_started() -> TestResult {
     let goes_on = "The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.";
-    for (change, limit_ms, told) in [
+    for (change, limit_ms, why, printed) in [
         (
             "echo deployment.apps/checkout restarted",
             3_000,
-            format!("Error: Killed (timeout 3000ms). {goes_on}\nOutput:\n[stdout]\ndeployment.apps/checkout restarted"),
+            format!("Killed (timeout 3000ms). {goes_on}"),
+            "[stdout]\ndeployment.apps/checkout restarted",
         ),
         (
             ":",
             1_000,
-            format!("Error: Killed (timeout 1000ms). {goes_on}\nOutput:\n(no output)"),
+            format!("Killed (timeout 1000ms). {goes_on}"),
+            "(no output)",
         ),
         (
             "kill -9 $$",
             60_000,
-            "Error: Killed (by a signal): kubectl did not come to its end.\nOutput:\n(no output)"
-                .to_string(),
+            "Killed (by a signal): kubectl did not come to its end.".to_string(),
+            "(no output)",
         ),
     ] {
         let world = ou_testkit::or_skip!(World::new().await?);
@@ -208,9 +210,12 @@ async fn a_change_that_the_agent_had_to_end_is_told_as_one_that_started() -> Tes
 
         // What OneUptime AI reads.
         let answers = model.tool_answers();
-        let started = format!("Command #1 FAILED: `{RESTART}`\nThe command started and was interrupted before completing. Inspect target state before trying anything else.\n{told}");
+        let started = format!("{RESTART}\nFAILED (exit code: n/a, error: {why}).\n<tool_result source=\"untrusted_cluster_output\">\n{printed}\n");
+        let in_part = "\nThe command did not finish (its Kubernetes AI agent stopped it before it reported an exit code), so it MAY have changed the cluster. ";
         assert!(
-            answers.iter().any(|answer| answer.starts_with(&started)),
+            answers
+                .iter()
+                .any(|answer| answer.contains(&started) && answer.contains(in_part)),
             "{answers:#?}"
         );
 
