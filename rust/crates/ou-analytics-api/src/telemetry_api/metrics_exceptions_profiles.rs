@@ -32,8 +32,9 @@ pub(super) async fn metrics_has_exemplars(
     append_common_where(&mut stmt, SIG_METRIC, &req)?;
     stmt.push_sql(" AND isNotNull(traceId) AND traceId != ''");
     if !names.is_empty() {
+        let stored: Vec<String> = names.iter().map(|name| stored_metric_name(name)).collect();
         stmt.push_sql(" AND name IN ");
-        stmt.push_text_array_param(&names, ParamOptions::plain());
+        stmt.push_text_array_param(&stored, ParamOptions::plain());
     }
     stmt.push_sql(" LIMIT 200");
 
@@ -57,7 +58,7 @@ pub(super) async fn metrics_has_exemplars(
         }
     } else {
         for n in names {
-            let has = found.contains(&n);
+            let has = found.contains(&stored_metric_name(&n));
             map.insert(n, Value::Bool(has));
         }
     }

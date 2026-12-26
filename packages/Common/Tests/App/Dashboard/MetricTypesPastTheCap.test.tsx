@@ -105,7 +105,8 @@ describe("the metric names a page's queries hold", () => {
             },
           },
         },
-        { arguments: { columns: [{ metricName: "http.server.duration" }] } },
+        // Named with capitals: it is stored without.
+        { arguments: { columns: [{ metricName: "HTTP.Server.Duration" }] } },
         // Not a metric: left out.
         { arguments: { metricName: "  " } },
       ],

@@ -78,6 +78,7 @@ pub(super) use ou_db_ch::{
     FindRequest, ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator,
     MAX_WILDCARD_PATTERNS,
 };
+pub(super) use ou_model_hooks::metric_name::stored_metric_name;
 pub(super) use ou_schema_ir::ChTableDescriptor;
 pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
 pub(super) use ou_wire::copy_safe_json_value;
@@ -1445,8 +1446,15 @@ pub(super) fn append_exception_filters(
     }
 }
 
+/// The metrics that `body` names, each by the name it is stored under.
+pub(super) fn metric_names_of(body: &Map<String, Value>) -> Vec<String> {
+    let names = extract_opt_string_vec(body, "metricNames").unwrap_or_default();
+    names.iter().map(|name| stored_metric_name(name)).collect()
+}
+
 pub(super) fn append_metric_filters(stmt: &mut Statement, body: &Map<String, Value>) {
-    if let Some(names) = extract_opt_string_vec(body, "metricNames").filter(|v| !v.is_empty()) {
+    let names = metric_names_of(body);
+    if !names.is_empty() {
         stmt.push_sql(" AND name IN ");
         stmt.push_text_array_param(&names, ParamOptions::plain());
     }
