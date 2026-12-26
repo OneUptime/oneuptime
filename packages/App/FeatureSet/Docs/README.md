@@ -383,6 +383,11 @@ page with no translation is served in English.
 - Keep as written: code, commands, file names, URLs, environment variables,
   API fields, `{{PLACEHOLDERS}}`, the callout markers (`[!NOTE]`), component
   names (`:::steps`, `@tab`) and Mermaid node ids and keywords.
+- Give each line the facts of the English line in its place: the same numbers,
+  the same code, the same products (OpenStack, BigQuery) and as many names in
+  bold. Write a number as the language does: `۳۰`, `10.000`, `1万`, `18:00`
+  for 6 PM, and up to twelve also in words. A line that is not translated yet
+  holds the English line word for word.
 - Name dashboard screens and buttons exactly as the dashboard shows them in
   that language — the strings are in
   `../Dashboard/src/Locales/<language>.json`. Several tests check this.
@@ -451,8 +456,9 @@ npm run i18n:validate
 
 Every page, in every language, keeps these rules. `npm run i18n:validate`
 checks the nav, the titles, the components, and that a translation keeps its
-English page's shape; `DocsLinksResolve` checks the links of the English pages,
-and `npm run docs:check-anchors` the links within every page.
+English page's shape and the facts of each line; `DocsLinksResolve` checks the
+links of the English pages, and `npm run docs:check-anchors` the links within
+every page.
 
 - the nav and the files agree, and each page has one title, on its first
   line;
@@ -471,11 +477,15 @@ and `npm run docs:check-anchors` the links within every page.
 - every English page is translated, and each translation keeps its English
   page's shape: the same heading levels, code languages, components (with
   their tabs and steps), callouts, `{{PLACEHOLDERS}}`, linked pages and
-  images.
+  images;
+- each translated line gives the numbers, the code and the products of its
+  English line, and as many names in bold. The check
+  (`Scripts/I18n/DocsFacts.js`) names the line and what differs: look in the
+  code which of the two is true, since the English line can be the wrong one.
 
 So a change to an English page's shape (a section, a code sample, a
-component, a link to another page) is made in its translations in the same
-change.
+component, a link to another page) or to a fact on it (a number, a setting, a
+product) is made in its translations in the same change.
 
 ### Tests of a page's facts
 

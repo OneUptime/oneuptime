@@ -1,7 +1,8 @@
 /*
- * A translated docs page's lines, each with the English it says, for the
- * suites that hold a translation's words to what its English line names
- * (OneAlertWordPerLanguage, OneWordInSentencesPerThing).
+ * A translated docs page's lines, each with the English it says, for what
+ * holds a translation to its English line: its words to what the line names
+ * (OneAlertWordPerLanguage, OneWordInSentencesPerThing), and its numbers,
+ * code and products to the line's own (Scripts/I18n/DocsFacts.js).
  *
  * A translation keeps its English page's lines, so a line says what the
  * English line in its place says. The English upgrade guide is the exception:
