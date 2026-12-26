@@ -2,8 +2,9 @@
 //! reaches them and what they can do (`Types/OnCallDutyPolicy/OnCallPageWords.ts`,
 //! `OnCallPersonPage.ts`, `OnCallObserverPage.ts`, `OnCallAcknowledgementTimeout.ts`). Its push
 //! message is here, its email in [`email`], its message in a chat in [`chat`], its text message in
-//! [`sms`].
+//! [`sms`], its call in [`call`].
 
+pub(crate) mod call;
 pub(crate) mod chat;
 pub(crate) mod email;
 pub(crate) mod sms;

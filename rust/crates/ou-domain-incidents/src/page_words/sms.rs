@@ -49,7 +49,7 @@ fn written(text: &str, in_gsm7: bool) -> String {
 
 /// "Critical incident": the severity and the kind of record, which is not said twice where the
 /// severity's name ends with it ("Critical Incident").
-fn severity_and_kind(severity: &str, kind: PendingRecordKind) -> String {
+pub(super) fn severity_and_kind(severity: &str, kind: PendingRecordKind) -> String {
     let noun = kind.noun();
     if severity.is_empty() {
         let mut letters = noun.chars();

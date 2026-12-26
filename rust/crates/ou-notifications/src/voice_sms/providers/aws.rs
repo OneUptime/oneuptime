@@ -12,7 +12,8 @@ use crate::aws_sts::{
 };
 use crate::email_settings::is_aws_region;
 use crate::voice_sms::{
-    build_polly_ssml, resolve_polly_voice_id, ProviderOwner, TelephonyError, PATH_SEGMENT,
+    build_polly_ssml, resolve_polly_voice_id, AlternativeProviderConfig, ProviderOwner,
+    TelephonyError, PATH_SEGMENT,
 };
 
 const END_USER_MESSAGING: &str = "sms-voice";
@@ -148,6 +149,19 @@ fn signed(
     Request::to(&format!("https://{host}/"), headers, Some(body))
 }
 
+/// The voice the settings choose for calls.
+fn chosen_voice(config: &AlternativeProviderConfig) -> Option<String> {
+    config.saved.first_setting(&["voiceId", "callVoice"])
+}
+
+/// Whether Polly reads out a call in `language`: it has a voice for it, and the settings choose
+/// no other.
+pub(super) fn has_voice_for(config: &AlternativeProviderConfig, language: &str) -> bool {
+    let theirs = resolve_polly_voice_id(None, Some(language));
+    let is_chosen = chosen_voice(config).is_none_or(|voice| voice.eq_ignore_ascii_case(&theirs));
+    is_chosen && theirs != resolve_polly_voice_id(None, None)
+}
+
 /// An SMS or a call through AWS End User Messaging. Its reports come by way of the configuration
 /// set, and name the message's log in their context.
 pub(super) async fn end_user_messaging(
@@ -168,7 +182,7 @@ pub(super) async fn end_user_messaging(
                 "AWS End User Messaging: Origination Identity (phone number or pool ARN) is required for voice calls.",
             ));
         };
-        let voice = message.setting("voiceId").or_else(|| message.voice());
+        let voice = chosen_voice(message.config);
         let body = object([
             ("DestinationPhoneNumber", Some(json!(message.to))),
             ("OriginationIdentity", Some(json!(sender))),

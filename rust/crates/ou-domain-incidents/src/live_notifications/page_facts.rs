@@ -2,6 +2,7 @@
 //! it comes, who asked for it, and what its email lists.
 
 use super::{LiveNotificationDispatcher, LoadedPageRow, PageContent};
+use crate::page_words::call::{CallMessage, PageCall};
 use crate::page_words::email::{EmailRecord, EpisodeMember};
 use crate::page_words::{AskedFor, PageWords, PagedAgain};
 use crate::policy_runs::execute_pending::PendingRecordKind;
@@ -61,7 +62,32 @@ fn record_of(page: &LoadedPageRow) -> Option<(PendingRecordKind, Uuid)> {
     .find_map(|(kind, id)| id.map(|id| (kind, id)))
 }
 
+/// What OneUptime calls the severities of a kind of record.
+const fn severities_of(kind: PendingRecordKind) -> DefaultNames {
+    match kind {
+        PendingRecordKind::Incident | PendingRecordKind::IncidentEpisode => {
+            DefaultNames::IncidentSeverities
+        }
+        PendingRecordKind::Alert | PendingRecordKind::AlertEpisode => DefaultNames::AlertSeverities,
+    }
+}
+
+/// The table of the incidents or alerts that an episode of this kind holds, and the column of
+/// their memberships that names it. None for a kind that holds no others.
+const fn members_of(kind: PendingRecordKind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        PendingRecordKind::Incident | PendingRecordKind::Alert => None,
+        PendingRecordKind::IncidentEpisode => Some(("Incident", "incidentEpisodeId")),
+        PendingRecordKind::AlertEpisode => Some(("Alert", "alertEpisodeId")),
+    }
+}
+
 impl PageFacts {
+    /// The language of the person.
+    pub(super) fn language(&self) -> &'static str {
+        self.translator.language()
+    }
+
     pub(super) fn words<'a>(&'a self, content: &'a PageContent) -> PageWords<'a> {
         PageWords {
             translator: self.translator,
@@ -74,6 +100,22 @@ impl PageFacts {
             asked_for: self.asked_for.as_ref(),
             is_observer: self.is_observer,
         }
+    }
+
+    /// What the call says in the translator's language, which who places it decides.
+    pub(super) fn call(
+        &self,
+        content: &PageContent,
+        translator: ServerTranslator,
+        own: &CallMessage<'_>,
+    ) -> PageCall {
+        let severity = severities_of(self.kind).in_language(&content.severity_name, &translator);
+        let words = PageWords {
+            translator,
+            severity: &severity,
+            ..self.words(content)
+        };
+        words.call(own)
     }
 
     pub(super) fn email_record<'a>(
@@ -179,19 +221,11 @@ impl LiveNotificationDispatcher {
 
         let language = load_user_language(&self.pool, page.user_id).await;
         let translator = ServerTranslator::for_reader(language.as_deref());
-        let severities = match kind {
-            PendingRecordKind::Incident | PendingRecordKind::IncidentEpisode => {
-                DefaultNames::IncidentSeverities
-            }
-            PendingRecordKind::Alert | PendingRecordKind::AlertEpisode => {
-                DefaultNames::AlertSeverities
-            }
-        };
         Ok(Some(PageFacts {
             kind,
             record_id,
             translator,
-            severity: severities.in_language(&content.severity_name, &translator),
+            severity: severities_of(kind).in_language(&content.severity_name, &translator),
             state: DefaultNames::IncidentStates.in_language(&content.state_name, &translator),
             again,
             asked_for,
@@ -207,25 +241,11 @@ impl LiveNotificationDispatcher {
         facts: &PageFacts,
     ) -> EmailFacts {
         let record_id = facts.record_id;
-        let (table, members_of) = match facts.kind {
-            PendingRecordKind::Incident => ("Incident", None),
-            PendingRecordKind::Alert => ("Alert", None),
-            PendingRecordKind::IncidentEpisode => ("Incident", Some("incidentEpisodeId")),
-            PendingRecordKind::AlertEpisode => ("Alert", Some("alertEpisodeId")),
-        };
-        let records = match members_of {
-            None => vec![record_id],
-            Some(episode_column) => {
-                let read = self
-                    .episode_member_ids(table, episode_column, record_id)
-                    .await;
-                match read {
-                    Ok(ids) => ids,
-                    Err(error) => {
-                        not_read("incidents or alerts", record_id, &error);
-                        return EmailFacts::default();
-                    }
-                }
+        let records = match self.records_in(facts).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                not_read("incidents or alerts", record_id, &error);
+                return EmailFacts::default();
             }
         };
         let resources = match self.resource_names(page, facts.kind, &records).await {
@@ -235,12 +255,12 @@ impl LiveNotificationDispatcher {
                 None
             }
         };
-        if members_of.is_none() {
+        let Some((table, _)) = members_of(facts.kind) else {
             return EmailFacts {
                 resources,
                 ..EmailFacts::default()
             };
-        }
+        };
         let listed = records.get(..MOST_MEMBERS_LISTED).unwrap_or(&records);
         let members = match self.episode_members(page, table, listed).await {
             Ok(members) => members,
@@ -253,6 +273,28 @@ impl LiveNotificationDispatcher {
             resources,
             members,
             member_count: records.len(),
+        }
+    }
+
+    /// The names of all that the record of `facts` affects, in one line.
+    pub(super) async fn read_resources(
+        &self,
+        page: &LoadedPageRow,
+        facts: &PageFacts,
+    ) -> Result<String, sqlx::Error> {
+        let records = self.records_in(facts).await?;
+        let names = self.resource_names(page, facts.kind, &records).await?;
+        Ok(in_one_line(names))
+    }
+
+    /// The incident or alert that `facts` are of, or all that the episode holds.
+    async fn records_in(&self, facts: &PageFacts) -> Result<Vec<Uuid>, sqlx::Error> {
+        match members_of(facts.kind) {
+            None => Ok(vec![facts.record_id]),
+            Some((table, episode_column)) => {
+                self.episode_member_ids(table, episode_column, facts.record_id)
+                    .await
+            }
         }
     }
 

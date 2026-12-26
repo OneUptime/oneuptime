@@ -868,18 +868,30 @@ impl ChannelDispatcher {
             .map(|url| with_provider_config(&url, is_projects));
         let voicemail = self.twilio_call_amd_callback_url(call_log_id, callback_token, about);
         delivery.set_provider(DeliveryProvider::Twilio);
-        twilio
+        let (sid, said) = twilio
             .client(self.twilio_base_url.clone())
-            .make_call(
-                to_number,
-                &call.steps,
-                call.language,
-                call.voice,
-                callback.as_deref(),
-                voicemail.as_deref(),
-            )
+            .place(to_number, call, callback.as_deref(), voicemail.as_deref())
             .await
-            .map_err(|error| failed_with(delivery, &error))
+            .map_err(|error| failed_with(delivery, &error))?;
+        if said.plain != call.plain && !about.is_sensitive {
+            self.log_other_words(call_log_id, said).await;
+        }
+        Ok(sid)
+    }
+
+    /// Twilio did not take the call in the words that are logged, and says it in these.
+    async fn log_other_words(&self, call_log_id: Option<Uuid>, said: &SpokenCall) {
+        let Some(id) = call_log_id.filter(|id| !id.is_nil()) else {
+            return;
+        };
+        let logged = sqlx::query(r#"UPDATE "CallLog" SET "callData" = $2 WHERE "_id" = $1"#)
+            .bind(id)
+            .bind(call_data_of(said))
+            .execute(&self.pool)
+            .await;
+        if let Err(error) = logged {
+            tracing::warn!(%error, call_log_id = %id, "Could not log the words a call was placed with");
+        }
     }
 
     async fn finalize_call_dispatch_outcome(
