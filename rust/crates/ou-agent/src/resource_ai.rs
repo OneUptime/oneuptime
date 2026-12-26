@@ -1,6 +1,6 @@
 //! Unified Resource AI & Host AI agent collector, `PrepareGuard`,
-//! resource command policy for all 13 `AiResourceType` variants, Proxmox
-//! guest power-task OTLP poller, and Data Observability poll/result loop.
+//! resource command policy for all 13 `AiResourceType` variants, and Data
+//! Observability poll/result loop.
 //!
 //! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
 
@@ -11,12 +11,10 @@ use crate::data_observability::{
 };
 use crate::database_identity::{resolve_database_identity, DatabaseIdentity};
 use crate::framework::{build_http_client_with_proxy, AgentError, Collector, CollectorContext};
-use crate::otlp::OtlpExporter;
-use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
 use crate::redact::is_credential_key;
 use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ou_command_redaction::redact_resource_command_output;
 use ou_config::EnvSource;
 use ou_database_agent::reader::collect_database;
@@ -31,7 +29,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 mod agent;
@@ -79,15 +77,6 @@ pub const OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV: &str =
 /// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`).
 pub const XO_READ_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_READ_TOKEN";
 pub const XO_WRITE_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_WRITE_TOKEN";
-
-/// Window (seconds) for attributing a local `root@pam` Proxmox stop to HA.
-pub const PROXMOX_HA_REQUEST_WINDOW_SECONDS: i64 = 600;
-
-/// Maximum stopped guests inspected per Proxmox guest power-task poll round.
-pub const PROXMOX_MAX_GUESTS_PER_ROUND: usize = 100;
-
-/// Maximum concurrent `/nodes/{node}/tasks` queries per poll round.
-pub const PROXMOX_TASK_CONCURRENCY: usize = 4;
 
 /// Default Data Observability backoff when server reports `api_missing`.
 pub const DATA_OBS_API_MISSING_BACKOFF: Duration = Duration::from_secs(300);

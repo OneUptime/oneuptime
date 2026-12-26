@@ -309,6 +309,36 @@ impl PveRuntime {
         })
     }
 
+    /// Sends a read to one node after another until one answers, each within `limit`: the
+    /// answer, and the address it is from. A read changes nothing, so a node that gives no
+    /// answer moves it on, whatever became of the call there.
+    pub(super) async fn read(
+        &self,
+        connection: &PveConnection,
+        trust: &Trust,
+        request: &ProxmoxApiRequest,
+        limit: Duration,
+    ) -> Result<(DirectResponse, String), String> {
+        let nodes = self.nodes_in_turn(connection);
+        let mut why = String::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let is_last = index + 1 == nodes.len();
+            let mut outgoing = self.outgoing(connection, trust, request, node, limit);
+            outgoing.connect_timeout = (!is_last).then_some(CONNECT_ATTEMPT_LIMIT);
+            let endpoint = node.endpoint();
+            let address = format!("{endpoint}{}", outgoing.path);
+            debug!(%address, "Reading from the Proxmox VE API");
+            match (self.transport)(outgoing).await {
+                Ok(response) => {
+                    *self.answered_last.lock() = Some(endpoint);
+                    return Ok((response, address));
+                }
+                Err(error) => why = error.message,
+            }
+        }
+        Err(format!("no node's Proxmox VE API answered: {why}"))
+    }
+
     fn outgoing(
         &self,
         connection: &PveConnection,
