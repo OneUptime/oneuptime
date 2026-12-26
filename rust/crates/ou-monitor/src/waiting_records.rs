@@ -40,12 +40,11 @@ impl WaitingRecords {
 
     /// Has `runtime` write them.
     pub fn register(self, runtime: &WorkerRuntime) {
-        let policy = QueueName::MonitorIngest.policy();
-        let timeout_ms = u64::try_from(policy.lock_duration.as_millis()).ok();
         let name = WAITING_RECORDS_QUEUE;
+        // The time any job has: a list is worked at for JOB_WORKS_FOR, then queued again.
         runtime
             .dictionary()
-            .register_handler(name, timeout_ms, Arc::new(self));
+            .register_handler(name, None, Arc::new(self));
         runtime.also_work_raw_queue(name, QueueName::MonitorIngest, name);
     }
 
