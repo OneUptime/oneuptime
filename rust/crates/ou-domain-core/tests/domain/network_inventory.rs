@@ -1077,37 +1077,26 @@ async fn a_refresh_answers_the_devices_status() -> TestResult {
     Ok(())
 }
 
-/// The monitors watching a device are the ones naming it, in any case; the
-/// untied ones are every monitor of the project that names no device.
+/// Which monitors a device's page names is in `device_monitors_pg.rs`. With none to name it is told
+/// so in the same words, and another project's device is no device.
 #[tokio::test]
-async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> TestResult {
+async fn a_device_without_monitors_names_none() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    seed_monitors(&fx);
-    let watching = fx
-        .post(&format!(
-            "/api/network-device/{DEVICE_CORE}/watching-monitors"
-        ))
-        .by_member()
-        .send()
-        .await?;
-    watching.assert_ok();
-    assert_eq!(
-        watching.json,
-        json!({ "monitors": [{ "id": MONITOR_CORE, "name": "Core switch ping" }] })
-    );
-    for target in [DEVICE_CORE, DEVICE_LOBBY] {
-        let untied = fx
-            .post(&format!("/api/network-device/{target}/untied-monitors"))
+    for (route, nothing) in [
+        ("watching-monitors", json!({ "monitorIds": [] })),
+        (
+            "untied-monitors",
+            json!({ "monitors": [], "hasMore": false }),
+        ),
+    ] {
+        let answer = fx
+            .post(&format!("/api/network-device/{DEVICE_CORE}/{route}"))
             .by_member()
             .send()
             .await?;
-        assert_eq!(
-            untied.json,
-            json!({ "monitors": [{ "id": MONITOR_UNTIED, "name": "Website" }] })
-        );
-    }
-    for route in ["watching-monitors", "untied-monitors"] {
+        answer.assert_ok();
+        assert_eq!(answer.json, nothing);
         fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/{route}"))
             .by_owner()
             .send()
