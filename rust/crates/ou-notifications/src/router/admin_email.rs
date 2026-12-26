@@ -1,8 +1,10 @@
 //! The master admin's email routes (`Notification/API/BroadcastEmail.ts`): a broadcast
 //! sent first to one address to see it (`/send-test`), and the broadcast to every user
-//! (`/send-to-all-users`), which goes on in the background. Node mounts them at
+//! (`/send-to-all-users`), which is written down and sent by a job
+//! ([`crate::emails_to_all_users`]). Node mounts them at
 //! `/broadcast-email`, `/api/notification/broadcast-email` and `/api/admin/email`,
-//! each behind `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`.
+//! each behind `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`. How far each
+//! broadcast has come is read at `/api/admin/email/sent-to-all-users`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,22 +16,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_base_api::{extract_user_access_token, AuthResolver};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::DbError;
 use ou_wire::ExceptionCode;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::answers;
+use super::auth::require_master_admin;
 use super::NotificationRouterState;
 use crate::email_address::new_email;
-use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
+use crate::email_service::{EmailSendError, EmailSendOptions, MailService};
 use crate::email_settings::{js_text, js_truthy};
-use crate::email_templates::EmailEnvelope;
-
-/// The template a broadcast is written with (`EmailTemplateType.SimpleMessage`).
-pub const SIMPLE_MESSAGE_TEMPLATE: &str = "SimpleMessage.hbs";
-
-/// How many users a broadcast reads at a time (`BATCH_SIZE`).
-pub const BROADCAST_BATCH_SIZE: u32 = 100;
+use crate::emails_to_all_users::{announcement_email, EmailsToAllUsers};
 
 /// What a request without a session is told (`NotAuthenticatedException`).
 pub const ACCESS_TOKEN_REQUIRED_MESSAGE: &str = "Unauthorized: Access token is required.";
@@ -48,6 +46,10 @@ pub const MASTER_ADMIN_ONLY_MESSAGE: &str =
 /// What the broadcast to every user answers once it has started.
 pub const BROADCAST_STARTED_MESSAGE: &str =
     "Broadcast email job has been started. Emails will be sent in the background.";
+
+/// What it is refused with while the server cannot send any email.
+pub const NO_EMAIL_TO_ALL_USERS_MESSAGE: &str =
+    "This server has no email set up, so nobody was emailed. Set it up in the Admin Dashboard, under Settings > Emails.";
 
 /// A request's session, as Node's `UserMiddleware.readRequestSession` reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,55 +132,6 @@ impl RequestSessions for AuthResolverSessions {
     }
 }
 
-/// Every user's address, a page at a time: `UserService.findBy` as root, selecting the
-/// email, in the order the database keeps them.
-#[async_trait]
-pub trait UserEmails: Send + Sync + fmt::Debug {
-    /// The addresses of the `limit` users after the first `skip`, `None` for one with
-    /// no address.
-    async fn page(&self, skip: u64, limit: u32) -> Result<Vec<Option<String>>, DbError>;
-}
-
-/// Every user's address on PostgreSQL, through the server's [`PgService`].
-#[derive(Debug, Clone)]
-pub struct PgUserEmails {
-    service: Arc<PgService>,
-}
-
-impl PgUserEmails {
-    /// The users read through `service`, as OneUptime itself (root).
-    pub fn new(service: Arc<PgService>) -> Self {
-        Self { service }
-    }
-}
-
-#[async_trait]
-impl UserEmails for PgUserEmails {
-    async fn page(&self, skip: u64, limit: u32) -> Result<Vec<Option<String>>, DbError> {
-        let missing = DbError::Database("No table is named User.".to_string());
-        let mut select = Map::new();
-        select.insert("email".to_string(), Value::Bool(true));
-        let found = self
-            .service
-            .find_by(
-                find_table("User").ok_or(missing)?,
-                Map::new(),
-                Some(&select),
-                None,
-                skip,
-                limit,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
-        Ok(found
-            .rows
-            .iter()
-            .map(|row| row.get("email").and_then(Value::as_str).map(str::to_string))
-            .collect())
-    }
-}
-
 /// `isAuthorizedMasterAdminMiddleware`: nothing, for a master admin; else its answer.
 pub(crate) async fn master_admin_answer(
     state: &NotificationRouterState,
@@ -218,33 +171,14 @@ pub(crate) async fn master_admin_answer(
     }
 }
 
-/// A broadcast's subject and its message as HTML, or what Node refuses the body with.
+/// A broadcast's subject and its message in Markdown, or what Node refuses the body with.
 fn broadcast(body: &Value) -> Result<(String, String), EmailSendError> {
     let field = |name: &str| body.get(name).filter(|value| js_truthy(value)).map(js_text);
     let subject = field("subject")
         .ok_or_else(|| EmailSendError::BadData("Subject is required".to_string()))?;
     let message = field("message")
         .ok_or_else(|| EmailSendError::BadData("Message is required".to_string()))?;
-    Ok((subject, ou_markdown::render_email_markdown(&message)))
-}
-
-/// The broadcast to `to_email` (`EmailTemplateType.SimpleMessage`, its subject literal).
-fn broadcast_email(to_email: String, subject: &str, html: &str) -> OutgoingEmail {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), Value::String(subject.to_string()));
-    vars.insert("message".to_string(), Value::String(html.to_string()));
-    OutgoingEmail {
-        to_email,
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-            vars,
-            body: Some(String::new()),
-            language: None,
-        },
-        ..OutgoingEmail::default()
-    }
+    Ok((subject, message))
 }
 
 /// The mail service, or the plain `Error` a server without one throws.
@@ -282,7 +216,7 @@ pub(crate) async fn handle_send_test(
         return refused;
     }
     let sent = async {
-        let (subject, html) = broadcast(&body)?;
+        let (subject, message) = broadcast(&body)?;
         let test_email = body.get("testEmail").filter(|value| js_truthy(value));
         if test_email.is_none() {
             return Err(EmailSendError::BadData(
@@ -290,9 +224,10 @@ pub(crate) async fn handle_send_test(
             ));
         }
         let to = new_email(test_email).map_err(EmailSendError::BadData)?;
+        let html = ou_markdown::render_email_markdown(&message);
         mail_service(&state)?
             .send(
-                &broadcast_email(to, &subject, &html),
+                &announcement_email(to, &subject, &html),
                 &EmailSendOptions::default(),
             )
             .await
@@ -304,8 +239,18 @@ pub(crate) async fn handle_send_test(
     }
 }
 
-/// `POST /send-to-all-users`: answers once the broadcast has started, and sends it to
-/// every user with an address in the background.
+/// Where the broadcasts to every user are written down.
+fn emails_to_all_users(
+    state: &NotificationRouterState,
+) -> Result<&EmailsToAllUsers, EmailSendError> {
+    let emails = state.emails_to_all_users.as_ref();
+    emails.ok_or_else(|| {
+        EmailSendError::Failed("The emails to all users are not kept anywhere.".to_string())
+    })
+}
+
+/// `POST /send-to-all-users`: answers once the broadcast is written down, with everybody it goes
+/// to and the job that sends it.
 pub(crate) async fn handle_send_to_all_users(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -317,84 +262,49 @@ pub(crate) async fn handle_send_to_all_users(
         Ok(body) => body,
         Err(answer) => return answer,
     };
-    if let Some(refused) = master_admin_answer(&state, &headers, &request_id).await {
-        return refused;
-    }
-    let started = broadcast(&body).and_then(|(subject, html)| {
-        let service = mail_service(&state)?;
-        let users = state.user_emails.clone().ok_or_else(|| {
-            EmailSendError::Failed("The users' addresses cannot be read.".to_string())
-        })?;
-        Ok((service, users, subject, html))
-    });
-    match started {
-        Ok((service, users, subject, html)) => {
-            ou_runtime::requests::spawn(async move {
-                send_to_every_user(&service, users.as_ref(), &subject, &html).await;
-            });
-            (
-                StatusCode::OK,
-                Json(json!({ "message": BROADCAST_STARTED_MESSAGE })),
-            )
-                .into_response()
+    let admin = match require_master_admin(&state, &headers, &request_id).await {
+        Ok(admin) => admin,
+        Err(refused) => return refused,
+    };
+    let written = async {
+        let (subject, message) = broadcast(&body)?;
+        let emails = emails_to_all_users(&state)?;
+        if !mail_service(&state)?.is_server_email_configured().await? {
+            let refused = NO_EMAIL_TO_ALL_USERS_MESSAGE.to_string();
+            return Err(EmailSendError::BadData(refused));
         }
+        let admin = admin.user_id.and_then(|id| Uuid::parse_str(&id).ok());
+        emails.write_down(&subject, &message, admin).await?;
+        Ok(())
+    }
+    .await;
+    match written {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "message": BROADCAST_STARTED_MESSAGE })),
+        )
+            .into_response(),
         Err(error) => failure_answer(&error, &request_id),
     }
 }
 
-/// What a broadcast to every user did (`sendBroadcastEmailsInBackground`'s counts).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BroadcastCounts {
-    /// The users read.
-    pub total_users: usize,
-    /// The emails that went.
-    pub sent: usize,
-    /// The emails that did not.
-    pub errors: usize,
-}
-
-/// Sends the broadcast to every user with an address, a page at a time, as
-/// `sendBroadcastEmailsInBackground` does: a failure is counted and logged, and a page
-/// that cannot be read ends it.
-pub async fn send_to_every_user(
-    service: &MailService,
-    users: &dyn UserEmails,
-    subject: &str,
-    html: &str,
-) -> BroadcastCounts {
-    let mut counts = BroadcastCounts::default();
-    let mut skip = 0u64;
-    loop {
-        let page = match users.page(skip, BROADCAST_BATCH_SIZE).await {
-            Ok(page) => page,
-            Err(error) => {
-                tracing::error!("Broadcast email background job failed: {error}");
-                return counts;
-            }
-        };
-        counts.total_users += page.len();
-        for address in page.iter().flatten() {
-            let email = broadcast_email(address.clone(), subject, html);
-            match service.send(&email, &EmailSendOptions::default()).await {
-                Ok(()) => counts.sent += 1,
-                Err(error) => {
-                    counts.errors += 1;
-                    tracing::error!("Failed to send broadcast email to {address}: {error}");
-                }
-            }
-        }
-        if page.len() < BROADCAST_BATCH_SIZE as usize {
-            break;
-        }
-        skip += page.len() as u64;
+/// `GET /sent-to-all-users`: the newest broadcasts to every user, and how far each has come.
+pub(crate) async fn handle_sent_to_all_users(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Some(refused) = master_admin_answer(&state, &headers, &request_id).await {
+        return refused;
     }
-    tracing::info!(
-        "Broadcast email completed. Total users: {}, Sent: {}, Errors: {}",
-        counts.total_users,
-        counts.sent,
-        counts.errors
-    );
-    counts
+    let newest = match emails_to_all_users(&state) {
+        Ok(emails) => emails.newest().await.map_err(EmailSendError::from),
+        Err(error) => Err(error),
+    };
+    match newest {
+        Ok(emails) => (StatusCode::OK, Json(json!({ "emails": emails }))).into_response(),
+        Err(error) => failure_answer(&error, &request_id),
+    }
 }
 
 #[cfg(test)]
