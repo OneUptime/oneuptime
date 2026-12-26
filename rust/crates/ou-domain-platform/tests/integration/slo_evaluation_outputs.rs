@@ -13,6 +13,7 @@
 //!   Objective rules that pick each change, received by a Slack of the test's own; and the
 //!   owners' email, received by a mailbox of the test's own.
 
+use crate::common::stored_jobs::StoredJobs;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -26,7 +27,7 @@ use ou_db_ch::{
     wire_value_to_f64, ChParamType, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
     ClusterTarget, QuerySettings, Statement,
 };
-use ou_db_pg::testing::ToldWorkflows;
+use ou_db_pg::testing::{Outage, ToldWorkflows};
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     RecordingRealtimeEmitter, SqlxPgExecutor,
@@ -35,6 +36,9 @@ use ou_domain_incidents::hooks::{
     register_model_hooks as register_record_hooks, IncidentsHookDeps,
 };
 use ou_domain_platform::public_dashboard::get_slo_history_metric_name;
+use ou_domain_platform::security_data_hooks::slo_left_open::{
+    queue_what_was_left_open, CLOSE_LEFT_OPEN_JOB,
+};
 use ou_domain_platform::security_data_hooks::{
     register_model_hooks as register_platform_hooks, SecurityDataHookDeps,
 };
@@ -2930,6 +2934,294 @@ async fn a_deleted_rule_and_a_deleted_slo() -> TestResult {
             .as_deref(),
         Some("Auto-resolved because the Service Level Objective was disabled or deleted.")
     );
+    Ok(())
+}
+
+/// What of the database does not answer right after an SLO, a rule or a tier was changed: the
+/// project's states cannot be read, or no record can be moved into another.
+async fn outage_after(pool: &PgPool, changed: &str, of_reads: bool) -> TestResult<Outage> {
+    Ok(if of_reads {
+        Outage::of_reads(pool, changed, &["AlertState", "IncidentState"]).await?
+    } else {
+        Outage::of_writes(pool, &["AlertStateTimeline", "IncidentStateTimeline"]).await?
+    })
+}
+
+/// Runs the one job that a change left behind.
+async fn run_what_was_left(jobs: &StoredJobs) -> TestResult {
+    let ended = jobs.run(CLOSE_LEFT_OPEN_JOB).await?;
+    match ended.as_slice() {
+        [Ok(_)] => Ok(()),
+        _ => Err(format!("one job that does it: {ended:?}").into()),
+    }
+}
+
+impl RaisedRecords {
+    /// The rule's alert, its incident, and the tier's alert.
+    fn records(&self) -> [(&'static str, Uuid); 3] {
+        [
+            ("Alert", self.rule_alert),
+            ("Incident", self.rule_incident),
+            ("Alert", self.tier_alert),
+        ]
+    }
+
+    /// Why each of [`Self::records`] is resolved, or that it is not.
+    async fn resolved(&self) -> TestResult<Vec<Option<String>>> {
+        let mut causes = Vec::new();
+        for (kind, record) in self.records() {
+            causes.push(resolved_with(&self.deps.pool, kind, record).await?);
+        }
+        Ok(causes)
+    }
+
+    /// Has a person resolve the `kind` record, or opens it again. A timeline takes no move back up
+    /// the project's states, so one that is open again is written as it stands.
+    async fn move_by_hand(&self, kind: &str, record: Uuid, to_resolved: bool) -> TestResult {
+        let state: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{kind}State" WHERE "projectId" = $1 AND "isResolvedState" = $2"#
+        )))
+        .bind(self.project_id)
+        .bind(to_resolved)
+        .fetch_one(&self.deps.pool)
+        .await?;
+        if !to_resolved {
+            let opened =
+                format!(r#"UPDATE "{kind}" SET "current{kind}StateId" = $2 WHERE "_id" = $1"#);
+            sqlx::query(sqlx::AssertSqlSafe(opened))
+                .bind(record)
+                .bind(state)
+                .execute(&self.deps.pool)
+                .await?;
+            return Ok(());
+        }
+        let timeline = format!("{kind}StateTimeline");
+        let its_id = kind.to_lowercase();
+        self.deps
+            .service
+            .create(
+                find_table(&timeline).ok_or("the timeline")?,
+                object(json!({
+                    "projectId": self.project_id.to_string(),
+                    (format!("{its_id}Id")): record.to_string(),
+                    (format!("{its_id}StateId")): state.to_string(),
+                    "rootCause": "By hand."
+                }))?,
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// Whoever archives, disables or deletes an SLO, or disables or deletes a rule, while the database
+/// fails sees that it worked, and what was open is resolved once the database answers again, with
+/// the words it has when it is resolved at once. The rule and the tier forget they had it open.
+#[test]
+fn what_an_slo_left_open_is_closed_once_the_database_answers() -> TestResult {
+    on_a_deep_stack(what_an_slo_left_open)
+}
+
+async fn what_an_slo_left_open() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let jobs = StoredJobs::new(&deps_with_slo_hooks(&pool, &ch).await?).await?;
+    let (slo, rule) = ("ServiceLevelObjective", "ServiceLevelObjectiveBurnRateRule");
+    let archived = "Auto-resolved because the Service Level Objective was archived.";
+    let off = "Auto-resolved because the Service Level Objective was disabled or deleted.";
+    let rule_deleted = "Auto-resolved because the SLO burn rate rule that created it was deleted.";
+    let alert_off =
+        "Alert auto-resolved because the SLO burn rate rule that created it was disabled.";
+    let incident_off =
+        "Incident auto-resolved because the SLO burn rate rule that declared it was disabled.";
+    // What is changed - deleted, where nothing is written - and why its rule's alert and incident
+    // and its tier's alert are resolved.
+    let changes = [
+        (
+            slo,
+            Some(json!({ "isArchived": true })),
+            [Some(archived); 3],
+        ),
+        (slo, Some(json!({ "isEnabled": false })), [Some(off); 3]),
+        (slo, None, [Some(off); 3]),
+        (
+            rule,
+            Some(json!({ "isEnabled": false })),
+            [Some(alert_off), Some(incident_off), None],
+        ),
+        (rule, None, [Some(rule_deleted), Some(rule_deleted), None]),
+    ];
+    for (table, writes, why) in changes {
+        for of_reads in [true, false] {
+            let what = format!("{table}, {writes:?}, reads fail: {of_reads}");
+            let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+            let id = if table == slo {
+                raised.slo_id
+            } else {
+                raised.rule_id
+            };
+
+            let outage = outage_after(&pool, table, of_reads).await?;
+            match &writes {
+                Some(data) => {
+                    update_through_the_api(&raised.deps, table, id, data.clone()).await?;
+                }
+                None => delete_through_the_api(&raised.deps, table, id).await?,
+            }
+            outage.end(&pool).await?;
+            assert_eq!(raised.resolved().await?, [None, None, None], "{what}");
+
+            run_what_was_left(&jobs).await?;
+            assert_eq!(
+                raised.resolved().await?,
+                why.map(|why| why.map(str::to_string)),
+                "{what}"
+            );
+            if writes.is_some() {
+                assert_eq!(
+                    rule_stamps(&pool, raised.rule_id).await?,
+                    [None; 4],
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    // Nothing is left behind by a change after which all of it was done at once.
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    update_through_the_api(
+        &raised.deps,
+        slo,
+        raised.slo_id,
+        json!({ "isArchived": true }),
+    )
+    .await?;
+    assert_eq!(
+        raised.resolved().await?,
+        [(); 3].map(|()| Some(archived.to_string()))
+    );
+    assert!(jobs.run(CLOSE_LEFT_OPEN_JOB).await?.is_empty());
+    Ok(())
+}
+
+/// What the job finds changed since is left as it is: what an SLO raises that is evaluated again,
+/// an alert that somebody opened again, and an incident that somebody resolved.
+#[test]
+fn what_became_of_an_slo_s_records_meanwhile_stays() -> TestResult {
+    on_a_deep_stack(what_became_of_an_slo_s_records)
+}
+
+async fn what_became_of_an_slo_s_records() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let slo = "ServiceLevelObjective";
+
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    let stamps = rule_stamps(&pool, raised.rule_id).await?;
+    let jobs = StoredJobs::new(&raised.deps).await?;
+    let outage = outage_after(&pool, slo, false).await?;
+    for is_archived in [true, false] {
+        let data = json!({ "isArchived": is_archived });
+        update_through_the_api(&raised.deps, slo, raised.slo_id, data).await?;
+    }
+    outage.end(&pool).await?;
+    run_what_was_left(&jobs).await?;
+    assert_eq!(raised.resolved().await?, [None, None, None]);
+    assert_eq!(rule_stamps(&pool, raised.rule_id).await?, stamps);
+
+    let outage = outage_after(&pool, slo, false).await?;
+    update_through_the_api(
+        &raised.deps,
+        slo,
+        raised.slo_id,
+        json!({ "isArchived": true }),
+    )
+    .await?;
+    outage.end(&pool).await?;
+    for (kind, record, to_resolved) in [
+        ("Alert", raised.rule_alert, true),
+        ("Alert", raised.rule_alert, false),
+        ("Incident", raised.rule_incident, true),
+    ] {
+        raised.move_by_hand(kind, record, to_resolved).await?;
+    }
+    run_what_was_left(&jobs).await?;
+    let archived = "Auto-resolved because the Service Level Objective was archived.";
+    assert_eq!(
+        raised.resolved().await?,
+        [None, Some("By hand."), Some(archived)].map(|why| why.map(str::to_string))
+    );
+    Ok(())
+}
+
+/// A server before left open what an SLO, a rule or a tier had raised when the database failed
+/// right after the change. Once after an upgrade that is closed, in the words the change would have
+/// given it; what is raised still, and what somebody opened again, stays.
+#[test]
+fn what_servers_before_left_open_of_slos_is_closed_after_an_upgrade() -> TestResult {
+    on_a_deep_stack(what_servers_before_left_open_of_slos)
+}
+
+async fn what_servers_before_left_open_of_slos() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let archived = "Auto-resolved because the Service Level Objective was archived.";
+    let deleted = "Auto-resolved because the SLO burn rate rule that created it was deleted.";
+    let no_alerts =
+        "Alert auto-resolved because the error budget policy tier that raised it no longer raises alerts.";
+    let mut slos = Vec::new();
+    for _ in 0..4 {
+        slos.push(raise_by_a_rule_and_a_tier(&pool, &ch).await?);
+    }
+    let [archived_slo, lost_rule, on, opened_again] = slos.as_slice() else {
+        return Err("four SLOs".into());
+    };
+    // Written round the hooks, as a change whose records could not be resolved leaves them.
+    for (sql, id) in [
+        (
+            r#"UPDATE "ServiceLevelObjective" SET "isArchived" = true WHERE "_id" = $1"#,
+            archived_slo.slo_id,
+        ),
+        (
+            r#"UPDATE "ServiceLevelObjective" SET "isArchived" = true WHERE "_id" = $1"#,
+            opened_again.slo_id,
+        ),
+        (
+            r#"DELETE FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
+            lost_rule.rule_id,
+        ),
+        (
+            r#"UPDATE "ServiceLevelObjectiveErrorBudgetPolicyTier" SET "shouldCreateAlert" = false
+               WHERE "_id" = $1"#,
+            lost_rule.tier_id,
+        ),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await?;
+    }
+    for to_resolved in [true, false] {
+        opened_again
+            .move_by_hand("Alert", opened_again.rule_alert, to_resolved)
+            .await?;
+    }
+
+    // A second time, as after an upgrade that was interrupted, changes nothing more.
+    let jobs = StoredJobs::new(&on.deps).await?;
+    for _ in 0..2 {
+        let projects = queue_what_was_left_open(&pool).await?;
+        let ended = jobs.run(CLOSE_LEFT_OPEN_JOB).await?;
+        assert!(ended.iter().all(Result::is_ok), "{ended:?}");
+        assert_eq!(ended.len(), projects);
+        for (of, why) in [
+            (archived_slo, [Some(archived); 3]),
+            (lost_rule, [Some(deleted), Some(deleted), Some(no_alerts)]),
+            (on, [None; 3]),
+            (opened_again, [None, Some(archived), Some(archived)]),
+        ] {
+            assert_eq!(of.resolved().await?, why.map(|why| why.map(str::to_string)));
+        }
+    }
+    assert_eq!(rule_stamps(&pool, archived_slo.rule_id).await?, [None; 4]);
     Ok(())
 }
 

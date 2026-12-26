@@ -821,13 +821,18 @@ async fn release_host(pool: &PgPool, item: &Item, delete_it: bool) -> Result<(),
     Ok(())
 }
 
-/// `releaseDevices`: the hosts of devices that are deleted, let go.
-pub async fn release_devices(pool: &PgPool, devices: &[&StoredDevice]) -> Result<(), sqlx::Error> {
+/// `releaseDevices`: the hosts of devices that are deleted, let go. Answers those devices whose
+/// host could not be: once a device is gone, nothing says which host was its own.
+pub async fn release_devices(
+    pool: &PgPool,
+    devices: &[&StoredDevice],
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let ids: Vec<Uuid> = devices
         .iter()
         .filter_map(|device| device.inventory_item_id)
         .collect();
     let items = items_by_id(pool, &ids).await?;
+    let mut kept = Vec::new();
     for item in &items {
         let Some(device) = devices
             .iter()
@@ -842,21 +847,27 @@ pub async fn release_devices(pool: &PgPool, devices: &[&StoredDevice]) -> Result
                 "Managed device {}: its host in Inventory could not be let go: {error}",
                 device.id
             );
+            kept.push(device.id);
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// `releaseConnection`: lets go of the hosts of all of a connection's devices, before the
-/// devices are deleted with it.
-pub async fn release_connection(pool: &PgPool, owner: Owner) -> Result<(), sqlx::Error> {
-    let devices = super::sync::load_devices(pool, owner).await?;
+/// devices are deleted with it. Fails when one could not be.
+pub async fn release_connection(pool: &PgPool, owner: Owner) -> Result<(), String> {
+    let unread = |error: sqlx::Error| error.to_string();
+    let devices = super::sync::load_devices(pool, owner).await;
+    let devices = devices.map_err(unread)?;
     let hosts: Vec<&StoredDevice> = devices
         .iter()
         .filter(|device| device.inventory_item_id.is_some())
         .collect();
     for page in hosts.chunks(PAGE) {
-        release_devices(pool, page).await?;
+        let kept = release_devices(pool, page).await.map_err(unread)?;
+        if !kept.is_empty() {
+            return Err(format!("{} of them could not be written", kept.len()));
+        }
     }
     Ok(())
 }
@@ -864,6 +875,7 @@ pub async fn release_connection(pool: &PgPool, owner: Owner) -> Result<(), sqlx:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::testing::Outage;
 
     fn device(number: u128) -> StoredDevice {
         StoredDevice {
@@ -1123,8 +1135,17 @@ mod tests {
         assert_eq!(written.display_name, "Till 1 Updated");
         dev1.inventory_attributes = Some(written.to_json());
 
+        // A device whose host cannot be let go is named.
+        let outage = Outage::of_writes(&pool, &["InventoryItem"]).await?;
+        let mut kept = release_devices(&pool, &[&dev1, &dev2]).await?;
+        kept.sort_unstable();
+        let mut both = [dev1.id, dev2.id];
+        both.sort_unstable();
+        assert_eq!(kept, both);
+        outage.end(&pool).await?;
+
         // Exercise release_devices (reverts to discovered) and release_host(delete_it=true)
-        release_devices(&pool, &[&dev1, &dev2]).await?;
+        assert!(release_devices(&pool, &[&dev1, &dev2]).await?.is_empty());
         let remaining = items_by_id(&pool, &[item_delete, item_keep]).await?;
         assert!(remaining
             .iter()

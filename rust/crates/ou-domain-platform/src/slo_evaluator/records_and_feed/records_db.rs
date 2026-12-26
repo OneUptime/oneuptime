@@ -16,6 +16,8 @@ pub(crate) struct SloRecordsDb<'a> {
     pub(crate) service: &'a PgService,
     /// The primary database.
     pub(crate) pool: &'a PgPool,
+    /// Leaves out what was resolved at that moment or later, and is open: somebody opened it again.
+    pub(crate) not_resolved_since: Option<DateTime<Utc>>,
 }
 
 impl<'a> SloRecordsDb<'a> {
@@ -24,6 +26,7 @@ impl<'a> SloRecordsDb<'a> {
         Self {
             service: &deps.service,
             pool: &deps.pool,
+            not_resolved_since: None,
         }
     }
 }
@@ -105,20 +108,46 @@ pub(in super::super) async fn open_slo_records(
     }
     let kind = output.kind();
     let sql = format!(
-        r#"SELECT "_id" FROM "{}"
-           WHERE "projectId" = $1 AND "seriesFingerprint" = $2 AND "{}" = ANY($3)
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
+        r#"SELECT r."_id" FROM "{}" r
+           WHERE r."projectId" = $1 AND r."seriesFingerprint" = $2 AND r."{}" = ANY($3)
+             AND r."deletedAt" IS NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM "{}" t
+                 WHERE t."{}" = r."_id" AND t."createdAt" >= $4 AND t."{}" <> ALL($3))
+           ORDER BY r."createdAt" ASC, r."_id" ASC"#,
         kind.table(),
-        kind.current_state_column()
+        kind.current_state_column(),
+        kind.timeline_table(),
+        kind.timeline_record_column(),
+        kind.timeline_state_column()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(fingerprint)
         .bind(unresolved)
+        .bind(db.not_resolved_since)
         .fetch_all(db.pool)
         .await
         .map_err(|err| format!("Failed to read the open SLO {}s: {err}", output.noun()))
+}
+
+/// The series of SLOs that have a record of `output` open, each with its project.
+pub(crate) async fn open_slo_series(
+    pool: &PgPool,
+    output: SloOutput,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let kind = output.kind();
+    let sql = format!(
+        r#"SELECT DISTINCT r."projectId", r."seriesFingerprint" FROM "{}" r
+           JOIN "{}" s ON s."_id" = r."{}" AND NOT s."isResolvedState"
+           WHERE r."seriesFingerprint" LIKE 'slo:%' AND r."deletedAt" IS NULL"#,
+        kind.table(),
+        output.state_table(),
+        kind.current_state_column()
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
 }
 
 /// The one open record of `output` a source may have, found by its fingerprint

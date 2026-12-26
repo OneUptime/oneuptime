@@ -14,6 +14,7 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_workers::executors::telemetry::{
     build_gauge_metric_row_full, ensure_metric_type_catalog_entries,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -395,7 +396,8 @@ pub enum ReadWent {
 
 /// A connection, as its alert's readings tell of it
 /// (`DeviceManagementConnectionReadingInput`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadConnection {
     /// Whose it is.
     pub owner: Owner,
