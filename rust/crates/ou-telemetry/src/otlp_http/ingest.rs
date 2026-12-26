@@ -357,7 +357,7 @@ impl OtlpIngestService {
             cfg.security_events_reads_logs,
         );
         let extract_exceptions = is_log_exception_extraction_enabled();
-        let snapshot_dedup = k8s_snapshot_dedup_cache();
+        let mut snapshots = k8s_snapshot_dedup_cache().of_a_request();
         let mut log_inventory = LogInventoryBatch::new();
         let mut openstack_events = EventBuffer::new();
         // Whether a record of the batch is an OpenStack service's, which gives the project its
@@ -408,7 +408,7 @@ impl OtlpIngestService {
                     }
 
                     if let Some(body) = row.body.as_deref() {
-                        if snapshot_dedup.should_skip_unchanged(project_id, &row.attributes, body) {
+                        if snapshots.should_skip_unchanged(project_id, &row.attributes, body) {
                             stats.dropped_rows += 1;
                             continue;
                         }
@@ -548,6 +548,7 @@ impl OtlpIngestService {
         }
 
         rows.finish(&sidecars).await?;
+        snapshots.stored();
         // Once the logs are stored, a project's first OpenStack logs give it OpenStack's default
         // drop filters and scrub rules (`OpenStackLogDefaults.ensureForProject`).
         if holds_openstack_records {
