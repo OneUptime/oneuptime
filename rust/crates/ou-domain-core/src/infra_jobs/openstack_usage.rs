@@ -22,6 +22,7 @@
 
 use super::openstack_budgets::{evaluate_cloud_budgets, BudgetCloud};
 use super::openstack_capacity::{read_capacity_rows, read_instances_on_hosts};
+use crate::cloud_budgets::alerts::OPENSTACK_BUDGETS;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_openstack::js::{iso, parse_int};
 use ou_openstack::price_list::{read_price_list_text, PriceList};
@@ -136,12 +137,14 @@ pub fn now_to_the_millisecond() -> DateTime<Utc> {
 }
 
 /// `OpenStack:RefreshUsage`: every cloud that is reporting, from just after where the last run
-/// stopped, until `deadline`. `now` is asked once a cloud, as Node asked it.
+/// stopped, until `deadline`. `now` is asked once a cloud, as Node asked it. The alerts of budgets
+/// that are gone or off are resolved first: no reading comes to them.
 pub async fn run_openstack_refresh_usage(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
     now: impl Fn() -> DateTime<Utc>,
 ) -> Result<UsageRun, sqlx::Error> {
+    OPENSTACK_BUDGETS.resolve_unchecked_alerts(deps, None).await;
     let clouds: Vec<ReportingCloud> = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "usageReadAt", "spendSnapshot",
                   "priceList"::text AS "priceList"

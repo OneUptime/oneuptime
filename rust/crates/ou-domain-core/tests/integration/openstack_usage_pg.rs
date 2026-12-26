@@ -725,6 +725,66 @@ async fn a_budget_alerts_once_a_month_on_the_cloud_and_resolves_when_it_is_over(
     Ok(())
 }
 
+/// No reading comes to a budget that is deleted or turned off, so the run resolves what it raised.
+#[tokio::test]
+async fn the_alerts_of_a_budget_that_is_deleted_or_turned_off_are_resolved() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 30, 23, 0, 0)
+        .single()
+        .ok_or("a time")?;
+    let prices = json!({ "vcpuHour": 0.1, "memoryGbHour": 0.01 });
+    let cloud = seed_cloud(&pool, "east", "connected", prices).await?;
+    seed_inventory(&pool, cloud, start).await?;
+    let kept = seed_budget(&pool, cloud, "Kept", Some("p1"), 0.1).await?;
+    let deleted = seed_budget(&pool, cloud, "Deleted", Some("p1"), 0.1).await?;
+    let off = seed_budget(&pool, cloud, "Off", Some("p1"), 0.1).await?;
+    // Each is first on course to be passed, and then passed.
+    run_at(&deps, start).await?;
+    run_at(&deps, start + Duration::minutes(15)).await?;
+    for (sql, budget) in [
+        (r#"DELETE FROM "OpenStackBudget" WHERE "_id" = $1"#, deleted),
+        (
+            r#"UPDATE "OpenStackBudget" SET "isEnabled" = FALSE WHERE "_id" = $1"#,
+            off,
+        ),
+    ] {
+        sqlx::query(sql).bind(budget).execute(&pool).await?;
+    }
+    run_at(&deps, start + Duration::minutes(30)).await?;
+
+    let over = |what: &str| {
+        Some(format!(
+            "Resolved by OneUptime: the budget that raised this alert was {what}."
+        ))
+    };
+    for (budget, why) in [
+        (kept, None),
+        (deleted, over("deleted")),
+        (off, over("turned off")),
+    ] {
+        let resolved: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT t."rootCause" FROM "Alert" a
+               LEFT JOIN "AlertStateTimeline" t
+                 ON t."alertId" = a."_id" AND t."alertStateId" = $2
+               WHERE a."seriesFingerprint" LIKE 'openstack-budget:' || $1 || ':%'"#,
+        )
+        .bind(budget.to_string())
+        .bind(cloud.resolved_state)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(resolved, [why.clone(), why], "{budget}");
+    }
+    let told: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "alertState" FROM "OpenStackBudget" WHERE "_id" = $1"#)
+            .bind(off)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(told, None);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_worker_runs_the_job_itself() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);

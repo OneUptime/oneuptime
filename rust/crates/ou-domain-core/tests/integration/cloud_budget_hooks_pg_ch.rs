@@ -6,8 +6,8 @@
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::{
-    find_table, testing::fresh_pool, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, testing::fresh_pool, DeleteBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
 use ou_domain_core::cloud_budgets::hooks::{
@@ -289,5 +289,10 @@ async fn a_budget_is_checked_and_tidied_as_it_is_written_and_measured_right_afte
         false,
         "only the budget the run names is checked"
     );
+
+    // Its delete queues one more, which resolves the alerts that it raised.
+    service.delete_by(table, DeleteBy::by_id(id, root)).await?;
+    let queued = queued_for(&pool, id).await?;
+    assert_eq!(queued.len(), 3, "{queued:?}");
     Ok(())
 }

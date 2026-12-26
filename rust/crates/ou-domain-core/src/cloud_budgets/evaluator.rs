@@ -13,7 +13,9 @@
 //! A budget whose costs cannot be read is not written: what it spent stays as the last check
 //! left it, and the run fails, naming it. The other budgets are still checked.
 
-use super::alerts::{create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert};
+use super::alerts::{
+    create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert, CLOUD_BUDGETS,
+};
 use super::budget::{
     check_window, find_unusual_days, is_notice_only, project_window, read_fiscal_year_start_month,
     read_unusual_day_rule, BudgetPeriod, BudgetScope, CheckWindow, PlanSplit, UnusualDayRule,
@@ -1217,7 +1219,8 @@ impl<'a> Evaluator<'a> {
         .bind(check.period_spent)
         .bind(check.period_projected)
         .bind(now)
-        .bind(decision.state.to_json());
+        // One that is off tells nobody, so it has nothing told to remember.
+        .bind(budget.is_enabled.then(|| decision.state.to_json()));
         write_and_resolve(self.deps, write, &over).await?;
         for (delivery, facts) in &notices {
             tell(self.deps, delivery, facts).await;
@@ -1250,14 +1253,16 @@ pub struct RunReport {
     pub failed: Vec<(Uuid, BudgetFailure)>,
 }
 
-/// `evaluateAll`: the notices a stopped run left, then each enabled budget, from just after
-/// the one the last run started last, until `deadline` passes (`JobRotation`).
+/// `evaluateAll`: the notices a stopped run left and the alerts of budgets that are not checked
+/// any more, then each enabled budget, from just after the one the last run started last, until
+/// `deadline` passes (`JobRotation`).
 pub async fn evaluate_all(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
 ) -> Result<RunReport, sqlx::Error> {
     let mut evaluator = Evaluator::new(deps);
     evaluator.resume_notices().await;
+    CLOUD_BUDGETS.resolve_unchecked_alerts(deps, None).await;
     let budgets = evaluator.enabled_budgets().await?;
     let cursor = if budgets.is_empty() {
         None
@@ -1367,7 +1372,7 @@ fn queued_budget(payload: &serde_json::Value) -> Option<Uuid> {
 }
 
 /// `evaluateBudgetById`: one budget, right after it was saved - compared with what its scope
-/// costs, its alerts raised and resolved as the hourly check would.
+/// costs, its alerts raised and resolved as the hourly check would - or right after it was deleted.
 pub async fn evaluate_budget_by_id(
     deps: &ExecutorDeps,
     budget_id: Uuid,
@@ -1376,6 +1381,12 @@ pub async fn evaluate_budget_by_id(
     let budget = evaluator.budget(budget_id).await.map_err(|err| {
         HandlerError::Failed(format!("Cloud budget {budget_id} could not be read: {err}"))
     })?;
+    let is_gone_or_off = budget.as_ref().is_none_or(|budget| !budget.is_enabled);
+    if is_gone_or_off {
+        CLOUD_BUDGETS
+            .resolve_unchecked_alerts(deps, Some(budget_id))
+            .await;
+    }
     let Some(budget) = budget else {
         return Ok(JobExecutionResult {
             records_processed: 0,

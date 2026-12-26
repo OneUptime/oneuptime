@@ -611,7 +611,7 @@ Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetz
 
 ### Budgets
 
-Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
+Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Wird ein Budget ausgeschaltet oder gelöscht, werden seine Warnungen ebenfalls aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
 
 ### Was sich zurückholen ließe
 

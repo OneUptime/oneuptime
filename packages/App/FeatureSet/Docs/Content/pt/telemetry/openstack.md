@@ -611,7 +611,7 @@ Se a nuvem executa o [CloudKitty](https://github.com/openstack/cloudkitty), o qu
 
 ### Orçamentos
 
-Um orçamento diz quanto um projeto, ou uma nuvem inteira, pode custar em um mês, na moeda dos seus preços. Como nos [orçamentos de uma nuvem conectada](/docs/telemetry/cloud-costs), ele gera um alerta na primeira vez em um mês que a estimativa passa cada fração dele (80% e 100%, a menos que você diga outra coisa), e um quando manter o que está retido agora o ultrapassaria antes do fim do mês. Um mês novo começa do zero, e os alertas do mês passado são resolvidos. Um orçamento só alerta: não interrompe nada. Sem preços nem CloudKitty não há nada a comparar, então ele fica quieto e a linha dele diz que não foi verificado.
+Um orçamento diz quanto um projeto, ou uma nuvem inteira, pode custar em um mês, na moeda dos seus preços. Como nos [orçamentos de uma nuvem conectada](/docs/telemetry/cloud-costs), ele gera um alerta na primeira vez em um mês que a estimativa passa cada fração dele (80% e 100%, a menos que você diga outra coisa), e um quando manter o que está retido agora o ultrapassaria antes do fim do mês. Um mês novo começa do zero, e os alertas do mês passado são resolvidos. Desativar ou excluir um orçamento também resolve os alertas dele. Um orçamento só alerta: não interrompe nada. Sem preços nem CloudKitty não há nada a comparar, então ele fica quieto e a linha dele diz que não foi verificado.
 
 ### O que poderia ser recuperado
 

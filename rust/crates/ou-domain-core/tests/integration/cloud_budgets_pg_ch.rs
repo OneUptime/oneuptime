@@ -7,6 +7,8 @@
 //!   100% with people who may read the budget, a notice told to them;
 //! - an alert of a window that is over is resolved, also when that fails at first, and the alerts
 //!   of a commitment as well (#20127);
+//! - the alerts of a budget that is deleted, turned off or has lost its cost group are resolved
+//!   (#20301);
 //! - a filter naming an App Platforms environment or app counts that environment's or app's
 //!   costs (#14582), and a cost group's budget what the group is charged, its share of a
 //!   shared group included (#14581);
@@ -78,11 +80,19 @@ async fn run_job(
     deps: &ExecutorDeps,
     job_name: &str,
 ) -> TestResult<Result<JobExecutionResult, HandlerError>> {
+    run_job_with(deps, job_name, json!({})).await
+}
+
+async fn run_job_with(
+    deps: &ExecutorDeps,
+    job_name: &str,
+    payload: Value,
+) -> TestResult<Result<JobExecutionResult, HandlerError>> {
     let (stub, mut registry) = WorkerRuntime::default_in_memory_executors();
     ou_workers::register_executors(&mut registry, deps);
     ou_domain_core::register_executors(&mut registry, deps);
     let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
-    let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
+    let ctx = WorkerJobContext::new(job_name, spec.queue, payload, JobDeadline::none());
     let result = registry.resolve(spec).execute(spec, &ctx).await;
     assert_eq!(stub.execution_count(job_name), 0, "{job_name} ran the stub");
     Ok(result)
@@ -234,6 +244,21 @@ async fn seed_account(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// An account of `project_id` whose cloud says that it cost 150 dollars this month.
+async fn seed_account_of_150_dollars(pool: &PgPool, project_id: Uuid) -> TestResult {
+    let account = seed_account(pool, project_id, "web", "111111111111").await?;
+    let summary = json!({
+        "state": "reading", "currency": "USD", "monthToDate": 150, "projectedMonth": 150,
+        "readAt": Utc::now().to_rfc3339(),
+    });
+    sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "_id" = $1"#)
+        .bind(account)
+        .bind(summary)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// A budget as a person saves it; what is not set is left as the column's default.
@@ -1072,7 +1097,6 @@ async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestRes
         .await?
         .to_string()),
     );
-    data.insert("seriesFingerprint".to_string(), json!("cloud-budget:old"));
     let created = deps
         .service
         .create_with(
@@ -1084,12 +1108,13 @@ async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestRes
     let alert: Uuid = alert.ok_or("the alert's id")?.parse()?;
     let today = Utc::now().date_naive();
     let last_month = first_of_month(first_of_month(today)? - Duration::days(1))?;
+    let last_month = last_month.format("%Y-%m").to_string();
     let budget = seed_budget(
         &deps.pool,
         project.id,
         &NewBudget {
             alert_state: Some(json!({
-                "month": last_month.format("%Y-%m").to_string(),
+                "month": last_month,
                 "thresholds": [100],
                 "projection": false,
                 "anomalies": [],
@@ -1099,6 +1124,11 @@ async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestRes
         },
     )
     .await?;
+    sqlx::query(r#"UPDATE "Alert" SET "seriesFingerprint" = $2 WHERE "_id" = $1"#)
+        .bind(alert)
+        .bind(format!("cloud-budget:{budget}:{last_month}:threshold-100"))
+        .execute(&deps.pool)
+        .await?;
     Ok((budget, alert))
 }
 
@@ -1172,16 +1202,7 @@ async fn an_alert_of_a_window_that_is_over_is_resolved_also_when_that_fails_at_f
 async fn a_budget_names_the_alert_it_raised_also_when_its_check_was_not_written() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let project = seed_project(&pool, "This month").await?;
-    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
-    let summary = json!({
-        "state": "reading", "currency": "USD", "monthToDate": 150, "projectedMonth": 150,
-        "readAt": Utc::now().to_rfc3339(),
-    });
-    sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "_id" = $1"#)
-        .bind(account)
-        .bind(summary)
-        .execute(&pool)
-        .await?;
+    seed_account_of_150_dollars(&pool, project.id).await?;
     let budget = NewBudget::new("Summary", "allAccounts", 100.0);
     let budget = seed_budget(&pool, project.id, &budget).await?;
     let deps = deps_for(&pool, None).await?;
@@ -1207,6 +1228,91 @@ async fn a_budget_names_the_alert_it_raised_also_when_its_check_was_not_written(
         alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
         1
     );
+    Ok(())
+}
+
+/// No check comes to a budget that is deleted or turned off, nor to one whose cost group is
+/// deleted, so what it raised is over: the run that follows its write resolves it, and the hourly
+/// one what that left open.
+#[tokio::test]
+async fn the_alerts_of_a_budget_that_is_deleted_or_turned_off_are_resolved() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "This month").await?;
+    seed_account_of_150_dollars(&pool, project.id).await?;
+    let deps = deps_for(&pool, None).await?;
+    let mut raised = Vec::new();
+    for name in ["Kept", "Deleted", "Off", "Of a cost group"] {
+        let budget = NewBudget::new(name, "allAccounts", 100.0);
+        raised.push(seed_budget(&pool, project.id, &budget).await?);
+    }
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    let mut open = Vec::new();
+    for budget in &raised {
+        let alerts = alerts_of(&pool, project.id, &format!("cloud-budget:{budget}:")).await?;
+        let [(alert, _)] = alerts.as_slice() else {
+            return Err(format!("one alert is raised, not {alerts:?}").into());
+        };
+        open.push((*budget, *alert));
+    }
+    let [kept, deleted, off, of_group] = open[..] else {
+        return Err("four budgets".into());
+    };
+
+    for (sql, budget) in [
+        (r#"DELETE FROM "CloudBudget" WHERE "_id" = $1"#, deleted.0),
+        (
+            r#"UPDATE "CloudBudget" SET "isEnabled" = FALSE WHERE "_id" = $1"#,
+            off.0,
+        ),
+        // As the delete of its cost group leaves it.
+        (
+            r#"UPDATE "CloudBudget" SET "scope" = 'costGroup' WHERE "_id" = $1"#,
+            of_group.0,
+        ),
+    ] {
+        sqlx::query(sql).bind(budget).execute(&pool).await?;
+    }
+    let outage = Outage::of_writes(&pool, &["AlertStateTimeline"]).await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    for (_, alert) in &open {
+        assert_eq!(why_resolved(&pool, &project, *alert).await?, None);
+    }
+    outage.end(&pool).await?;
+
+    // The run of one budget resolves its own alerts alone.
+    let of = |(budget, _): (Uuid, Uuid)| json!({ "data": { "cloudBudgetId": budget.to_string() } });
+    let why = |(_, alert): (Uuid, Uuid)| why_resolved(&pool, &project, alert);
+    run_job_with(&deps, EVALUATE_BUDGETS_JOB, of(deleted)).await??;
+    let words = "Resolved by OneUptime: the budget that raised this alert was deleted.";
+    assert_eq!(why(deleted).await?.as_deref(), Some(words));
+    assert_eq!(why(off).await?, None);
+    run_job_with(&deps, EVALUATE_BUDGETS_JOB, of(off)).await??;
+    let words = "Resolved by OneUptime: the budget that raised this alert was turned off.";
+    assert_eq!(why(off).await?.as_deref(), Some(words));
+    // It is compared with what its scope costs all the same, and has told nobody of it.
+    let figures = written(&pool, off.0).await?;
+    assert!(close(figures.spent_this_month, 150.0), "{figures:?}");
+    assert_eq!(figures.alert_state, None);
+
+    // The hourly run resolves the rest, and leaves the alert of the budget that is checked.
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    let words =
+        "Resolved by OneUptime: the cost group that this alert's budget counted was deleted.";
+    assert_eq!(why(of_group).await?.as_deref(), Some(words));
+    assert_eq!(why(kept).await?, None);
+
+    // Turned on again, it says anew what is so.
+    sqlx::query(r#"UPDATE "CloudBudget" SET "isEnabled" = TRUE WHERE "_id" = $1"#)
+        .bind(off.0)
+        .execute(&pool)
+        .await?;
+    run_job_with(&deps, EVALUATE_BUDGETS_JOB, of(off)).await??;
+    let alerts = alerts_of(&pool, project.id, &format!("cloud-budget:{}:", off.0)).await?;
+    let mut new = alerts.iter().filter(|(alert, _)| *alert != off.1);
+    let (Some((new, _)), None) = (new.next(), new.next()) else {
+        return Err(format!("one new alert is raised, not {alerts:?}").into());
+    };
+    assert_eq!(why((off.0, *new)).await?, None);
     Ok(())
 }
 

@@ -4,7 +4,9 @@
 //! timeline entry of the project's resolved state.
 //!
 //! What names an alert forgets it once it is over, so the job that resolves it is queued with that
-//! write ([`write_and_resolve`]), and comes again until the alert is resolved.
+//! write ([`write_and_resolve`]), and comes again until the alert is resolved. The alerts of a
+//! budget that is deleted or turned off, which no check of it resolves, are looked for by what they
+//! are known by ([`Budgets::resolve_unchecked_alerts`]).
 
 use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
@@ -327,6 +329,112 @@ pub(crate) async fn keep_open(
         taken_back.map_err(|err| DbError::Database(err.to_string()))?;
     }
     Ok(open)
+}
+
+const BUDGET_DELETED: &str =
+    "Resolved by OneUptime: the budget that raised this alert was deleted.";
+const BUDGET_TURNED_OFF: &str =
+    "Resolved by OneUptime: the budget that raised this alert was turned off.";
+const COST_GROUP_DELETED: &str =
+    "Resolved by OneUptime: the cost group that this alert's budget counted was deleted.";
+
+/// Budgets of one kind: their table, and what their alerts' fingerprints begin with.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Budgets {
+    table: &'static str,
+    fingerprint: &'static str,
+    /// Whether the budget `b` has nothing left to count, in SQL.
+    counts_nothing: &'static str,
+}
+
+/// The budgets of connected clouds. One of a cost group stays when the group is deleted.
+pub(crate) const CLOUD_BUDGETS: Budgets = Budgets {
+    table: "CloudBudget",
+    fingerprint: "cloud-budget",
+    counts_nothing: r#"b."scope" = 'costGroup' AND b."cloudCostGroupId" IS NULL"#,
+};
+
+/// The budgets of OpenStack clouds and their projects.
+pub(crate) const OPENSTACK_BUDGETS: Budgets = Budgets {
+    table: "OpenStackBudget",
+    fingerprint: "openstack-budget",
+    counts_nothing: "FALSE",
+};
+
+impl Budgets {
+    /// Resolves the open alerts of the budgets that are not checked any more, as they are deleted,
+    /// turned off or have nothing left to count: of all of them, or of `budget_id`. Such a budget
+    /// forgets what it told, so it starts anew once it is checked again. What fails is logged; the
+    /// next run finds the alert again, as it is still open then.
+    pub(crate) async fn resolve_unchecked_alerts(
+        self,
+        deps: &ExecutorDeps,
+        budget_id: Option<Uuid>,
+    ) {
+        if let Err(err) = self.try_resolve_unchecked_alerts(deps, budget_id).await {
+            let table = self.table;
+            tracing::error!("The alerts of each {table} that is gone or off are left open: {err}");
+        }
+    }
+
+    async fn try_resolve_unchecked_alerts(
+        self,
+        deps: &ExecutorDeps,
+        budget_id: Option<Uuid>,
+    ) -> Result<(), sqlx::Error> {
+        let Self {
+            table,
+            fingerprint,
+            counts_nothing,
+        } = self;
+        let forget = format!(
+            r#"UPDATE "{table}" b
+               SET "alertState" = NULL, "updatedAt" = NOW(), "version" = b."version" + 1
+               WHERE b."alertState" IS NOT NULL AND (NOT b."isEnabled" OR ({counts_nothing}))
+                 AND ($1::uuid IS NULL OR b."_id" = $1)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(forget))
+            .bind(budget_id)
+            .execute(&deps.pool)
+            .await?;
+        let unchecked = format!(
+            r#"SELECT a."_id", a."projectId", b."_id" IS NULL, b."isEnabled" IS NOT TRUE
+               FROM "AlertState" s
+               JOIN "Alert" a ON a."currentAlertStateId" = s."_id" AND a."deletedAt" IS NULL
+               LEFT JOIN "{table}" b
+                 ON b."_id"::text = split_part(a."seriesFingerprint", ':', 2)
+                AND b."deletedAt" IS NULL
+               WHERE s."isResolvedState" IS NOT TRUE
+                 AND split_part(a."seriesFingerprint", ':', 1) = $1
+                 AND ($2::text IS NULL OR split_part(a."seriesFingerprint", ':', 2) = $2)
+                 AND (b."isEnabled" IS NOT TRUE OR ({counts_nothing}))"#
+        );
+        let unchecked: Vec<(Uuid, Uuid, bool, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(unchecked))
+                .bind(fingerprint)
+                .bind(budget_id.map(|id| id.to_string()))
+                .fetch_all(&deps.pool)
+                .await?;
+        for (alert_id, project_id, is_gone, is_off) in unchecked {
+            let root_cause = match (is_gone, is_off) {
+                (true, _) => BUDGET_DELETED,
+                (_, true) => BUDGET_TURNED_OFF,
+                _ => COST_GROUP_DELETED,
+            };
+            let over = OverAlert {
+                project_id,
+                alert_id,
+                root_cause: root_cause.to_string(),
+            };
+            if let Err(err) = over.resolve(deps).await {
+                tracing::error!(
+                    alert_id = %alert_id,
+                    "Alert {alert_id} could not be resolved, and is tried again by the next run: {err}"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
