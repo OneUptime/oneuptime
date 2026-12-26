@@ -44,6 +44,7 @@ mod network_device_polls;
 mod openstack_machines;
 mod openstack_parents;
 mod points_of_monitors;
+mod probe_result_order;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;
