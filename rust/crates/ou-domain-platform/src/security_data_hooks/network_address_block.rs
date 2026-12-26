@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv6Addr};
 pub const MAX_NETWORK_ADDRESS_BLOCK_TEXT_LENGTH: usize = 100;
 
 /// An address's family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AddressFamily {
     /// IPv4: two groups of 16 bits, 32 bits in all.
     V4,
@@ -29,8 +29,10 @@ impl AddressFamily {
     }
 }
 
-/// An address or a subnet (Node's `NetworkAddressBlock`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An address or a subnet (Node's `NetworkAddressBlock`). In order, IPv4 comes before IPv6, then
+/// the lower first address, and a subnet before what is in it
+/// (`compareSecurityBlocklistFeedBlocks`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NetworkAddressBlock {
     /// Its family.
     pub family: AddressFamily,
