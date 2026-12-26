@@ -514,6 +514,55 @@ async fn a_dashboard_made_from_a_template_has_the_template_s_widgets() -> TestRe
 }
 
 #[tokio::test]
+async fn a_dashboard_is_refused_an_order_that_its_widget_does_not_have() -> TestResult {
+    const REFUSAL: &str = "dashboardViewConfig.components[1].arguments.sort must be one of name:asc, name:desc, namespace:asc, namespace:desc, phase:asc, phase:desc, cluster:asc or cluster:desc, or left out for the widget's own order (namespace:asc).";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool, true).await?;
+    let tbl = table("Dashboard")?;
+    let props = owner_props(h.user_id, h.project_id, Some(PlanType::Growth));
+    let sorted_by = |sort: &str| {
+        json!({
+            "components": [
+                { "componentType": "Text", "arguments": { "text": "Pods" } },
+                { "componentType": "KubernetesPodList", "arguments": { "sort": sort } },
+            ],
+        })
+    };
+    let create = async |layout: Value| {
+        let dashboard = row(json!({
+            "projectId": h.project_id.to_string(),
+            "name": "Pods",
+            "dashboardViewConfig": layout,
+        }));
+        h.service.create(tbl, dashboard, &props, vec![]).await
+    };
+
+    // A pod has a phase, not a status.
+    assert_eq!(
+        create(sorted_by("status:desc")).await.err(),
+        Some(DbError::BadData(REFUSAL.to_string()))
+    );
+    let made = create(sorted_by("phase:desc")).await?.record;
+    assert_eq!(
+        made.get("dashboardViewConfig"),
+        Some(&sorted_by("phase:desc"))
+    );
+
+    let id = Uuid::parse_str(made.get("_id").and_then(Value::as_str).ok_or("no id")?)?;
+    let update = async |layout: Value| {
+        let changed = row(json!({ "dashboardViewConfig": layout }));
+        let update = UpdateBy::by_id(id, changed, props.clone());
+        h.service.update_by(tbl, update).await
+    };
+    assert_eq!(
+        update(sorted_by("status:desc")).await.err(),
+        Some(DbError::BadData(REFUSAL.to_string()))
+    );
+    update(sorted_by("name:desc")).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn dashboard_defaults_envelope_preservation_validation_and_free_plan_limit() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let h = build_harness(&pool, true).await?;

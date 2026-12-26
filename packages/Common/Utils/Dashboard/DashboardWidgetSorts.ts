@@ -27,10 +27,11 @@ import {
  * database orders the whole list by each (issue #5082).
  *
  * One registry, read by the widget in the browser (its headers, its query,
- * the Sort choice in its settings) and by the server for a public
- * dashboard (PublicDashboardResourceListPolicy), so a column a header
- * offers is always one the server orders by, and a public request can name
- * nothing else.
+ * the Sort choice in its settings) and, out of the copy that
+ * RustDashboardWidgetSorts.test.ts keeps the same, by the server: when a
+ * dashboard is saved, and for a public dashboard's lists, so a column a
+ * header offers is always one the server orders by, and a public request
+ * can name nothing else.
  *
  * Sorting happens where the rows are: a widget shows at most its Max Rows,
  * and sorting only the rows it fetched would show "the worst of the newest
