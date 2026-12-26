@@ -9,9 +9,9 @@ mod service_and_k8s_queries;
 mod tests;
 
 pub(crate) use global_probe_follow_up::{
-    bare_host, devices_at, follow_probes_of, monitor_checked_host, probes_of, seen_from_probes,
-    tie_after_address_change, tie_new_monitor, AmbiguousAddress, MonitorBeforeWrite,
-    SeenFromProbes, AUTOMATIC_TIE,
+    bare_host, dashboard_url_of, devices_at, follow_probes_of, monitor_checked_host, probes_of,
+    seen_from_probes, tie_after_address_change, tie_new_monitor, AmbiguousAddress,
+    MonitorBeforeWrite, SeenFromProbes, AUTOMATIC_TIE,
 };
 pub use groups_probes_captures::*;
 use monitors_templates::*;
