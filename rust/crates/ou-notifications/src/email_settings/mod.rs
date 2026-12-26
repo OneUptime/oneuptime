@@ -1,14 +1,12 @@
-//! The server's email settings, and the mail server an email is sent with, read as
-//! Node's notification service reads them: the `GLOBAL_EMAIL_` environment variables
-//! once `GLOBAL_EMAIL_SERVER_TYPE` is set (`Common/Types/Email/ServerEmailEnvironment.ts`),
-//! else the saved `GlobalConfig` row (`FeatureSet/Notification/Config.ts`); and a
-//! project's own mail server, from what its sender posts (`MailService.getEmailServer`)
-//! or from its `ProjectSmtpConfig` row (`ProjectSmtpConfigService.toEmailServer`).
+//! The mail server an email is sent with, read as Node's notification service reads it: the
+//! server's own, from the `GLOBAL_EMAIL_` environment variables or the saved `GlobalConfig` row
+//! (`ou_auth::server_email`, `FeatureSet/Notification/Config.ts`); and a project's own, from what
+//! its sender posts (`MailService.getEmailServer`) or from its `ProjectSmtpConfig` row
+//! (`ProjectSmtpConfigService.toEmailServer`).
 //!
 //! Everything here is a pure reading of settings already loaded.
 
 mod email_server;
-pub(crate) mod environment;
 #[cfg(test)]
 mod tests;
 
@@ -19,30 +17,29 @@ pub use email_server::{
     SMTP_CONFIG_NOT_VALID_MESSAGE,
 };
 pub(crate) use email_server::{js_text, js_truthy};
-pub use environment::{
+pub(crate) use ou_auth::server_email::{either_of, listed, secret, server_email_environment};
+pub use ou_auth::server_email::{
     is_aws_region, is_mailgun_domain, is_valid_email, read_server_email_environment,
-    server_email_environment_answer, ServerEmailEnvironmentReading,
-    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+    server_email_environment_answer, EmailServerType, ServerEmailEnvironmentReading,
+    ServerEmailSettings, AMAZON_SES_ACCESS_KEY, AMAZON_SES_SERVER_IAM_ROLE,
+    OAUTH_CLIENT_CREDENTIALS, OAUTH_JWT_BEARER, SERVER_EMAIL_ENVIRONMENT_PROBLEM,
+    SERVER_EMAIL_ENVIRONMENT_VARIABLES, SMTP_AUTH_NONE, SMTP_AUTH_OAUTH,
+    SMTP_AUTH_USERNAME_AND_PASSWORD,
 };
-pub(crate) use environment::{listed, server_email_environment};
+pub use ou_auth::server_sending::email_set_up_problem;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ou_auth::server_sending::{email_config_problem, ServerEmailConfig};
-use ou_auth::set_up_problems::EMAIL_NOT_SET_UP;
-use ou_config::EnvSource;
 use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::email_address::is_valid_email_address;
 use crate::email_providers::MailgunRegion;
 use crate::handlebars::{is_js_space, js_number_to_string};
 use crate::installation_brand::installation_brand;
 use ou_db_pg::typed_values::{
-    hostname_from_text, is_valid_hostname, is_valid_port, port_from_text, refused_value,
-    url_from_string,
+    hostname_from_text, is_valid_hostname, is_valid_port, port_from_text, url_from_string,
 };
 
 /// What everyone but the server's admin reads while the server's email is not set up
@@ -50,86 +47,9 @@ use ou_db_pg::typed_values::{
 /// caller. What exactly is missing goes to the server's log.
 pub const SERVER_EMAIL_NOT_SET_UP_MESSAGE: &str = "This server has no email set up, so this email was not sent. Ask your server's admin to set up email.";
 
-/// What comes before what is wrong with the `GLOBAL_EMAIL_` environment variables
-/// (`SERVER_EMAIL_ENVIRONMENT_PROBLEM`).
-pub const SERVER_EMAIL_ENVIRONMENT_PROBLEM: &str =
-    "The email settings set by environment variables cannot send:";
-
 // ============================================================================
 // The kinds Node's settings name
 // ============================================================================
-
-/// How the server sends its own email (`GlobalConfig`'s `EmailServerType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum EmailServerType {
-    /// `Custom SMTP`: a mail server, or Microsoft Graph.
-    CustomSmtp,
-    /// `Sendgrid`.
-    Sendgrid,
-    /// `Amazon SES`.
-    AmazonSes,
-    /// `Mailgun`.
-    Mailgun,
-    /// `Postmark`.
-    Postmark,
-    /// `Resend`.
-    Resend,
-}
-
-impl EmailServerType {
-    /// Every type, in the order `GLOBAL_EMAIL_SERVER_TYPE` lists them
-    /// (`SERVER_EMAIL_SERVER_TYPE_VALUES`).
-    pub const ALL: [Self; 6] = [
-        Self::CustomSmtp,
-        Self::Sendgrid,
-        Self::AmazonSes,
-        Self::Mailgun,
-        Self::Postmark,
-        Self::Resend,
-    ];
-
-    /// As the `emailServerType` column keeps it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CustomSmtp => "Custom SMTP",
-            Self::Sendgrid => "Sendgrid",
-            Self::AmazonSes => "Amazon SES",
-            Self::Mailgun => "Mailgun",
-            Self::Postmark => "Postmark",
-            Self::Resend => "Resend",
-        }
-    }
-
-    /// As `GLOBAL_EMAIL_SERVER_TYPE` writes it.
-    pub fn environment_value(self) -> &'static str {
-        match self {
-            Self::CustomSmtp => "custom-smtp",
-            Self::Sendgrid => "sendgrid",
-            Self::AmazonSes => "amazon-ses",
-            Self::Mailgun => "mailgun",
-            Self::Postmark => "postmark",
-            Self::Resend => "resend",
-        }
-    }
-
-    /// The type a saved column names, written exactly as Node writes it.
-    pub fn from_saved(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
-    }
-
-    /// The transport of a provider with an HTTP API of its own that the server sends
-    /// through with settings of their own (`MailService.getGlobalProviderTransport`):
-    /// none for Custom SMTP and SendGrid, which have paths of their own.
-    pub fn provider_transport(self) -> Option<MailTransportType> {
-        match self {
-            Self::AmazonSes => Some(MailTransportType::AmazonSes),
-            Self::Mailgun => Some(MailTransportType::Mailgun),
-            Self::Postmark => Some(MailTransportType::Postmark),
-            Self::Resend => Some(MailTransportType::Resend),
-            Self::CustomSmtp | Self::Sendgrid => None,
-        }
-    }
-}
 
 /// How an email leaves (`MailTransportType`): SMTP unless a server says otherwise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -197,181 +117,22 @@ impl MailTransportType {
             .unwrap_or(Self::Smtp)
     }
 
+    /// The transport of a provider with an HTTP API of its own that the server sends
+    /// through with settings of their own (`MailService.getGlobalProviderTransport`):
+    /// none for Custom SMTP and SendGrid, which have paths of their own.
+    pub fn of_server_type(server_type: EmailServerType) -> Option<Self> {
+        match server_type {
+            EmailServerType::AmazonSes => Some(Self::AmazonSes),
+            EmailServerType::Mailgun => Some(Self::Mailgun),
+            EmailServerType::Postmark => Some(Self::Postmark),
+            EmailServerType::Resend => Some(Self::Resend),
+            EmailServerType::CustomSmtp | EmailServerType::Sendgrid => None,
+        }
+    }
+
     /// Whether it is a provider sent with its own key alone (`isApiKeyMailTransport`).
     pub fn is_api_key(self) -> bool {
         !matches!(self, Self::Smtp | Self::MicrosoftGraph)
-    }
-}
-
-/// `SMTPAuthenticationType`'s values, as Node writes them.
-pub const SMTP_AUTH_USERNAME_AND_PASSWORD: &str = "Username and Password";
-/// `SMTPAuthenticationType.OAuth`.
-pub const SMTP_AUTH_OAUTH: &str = "OAuth";
-/// `SMTPAuthenticationType.None`.
-pub const SMTP_AUTH_NONE: &str = "None";
-
-/// `OAuthProviderType.ClientCredentials`.
-pub const OAUTH_CLIENT_CREDENTIALS: &str = "Client Credentials";
-/// `OAuthProviderType.JWTBearer`.
-pub const OAUTH_JWT_BEARER: &str = "JWT Bearer";
-
-/// `AmazonSesAuthenticationType.AccessKey`.
-pub const AMAZON_SES_ACCESS_KEY: &str = "Access Key";
-/// `AmazonSesAuthenticationType.ServerIamRole`.
-pub const AMAZON_SES_SERVER_IAM_ROLE: &str = "Server IAM Role";
-
-// ============================================================================
-// The server's settings (`ServerEmailSettings`: GlobalConfig's email columns)
-// ============================================================================
-
-/// The server's email settings: the email columns of the `GlobalConfig` row, or what
-/// the `GLOBAL_EMAIL_` variables set in their place (`ServerEmailSettings`). Each is
-/// as stored; `None` where nothing is.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct ServerEmailSettings {
-    pub email_server_type: Option<String>,
-    pub is_smtp_secure: Option<bool>,
-    pub smtp_transport_type: Option<String>,
-    pub smtp_auth_type: Option<String>,
-    pub smtp_host: Option<String>,
-    pub smtp_port: Option<u16>,
-    pub smtp_username: Option<String>,
-    pub smtp_password: Option<String>,
-    pub smtp_from_email: Option<String>,
-    pub smtp_from_name: Option<String>,
-    pub smtp_client_id: Option<String>,
-    pub smtp_client_secret: Option<String>,
-    pub smtp_token_url: Option<String>,
-    pub smtp_scope: Option<String>,
-    pub smtp_oauth_provider_type: Option<String>,
-    pub sendgrid_api_key: Option<String>,
-    pub sendgrid_from_email: Option<String>,
-    pub sendgrid_from_name: Option<String>,
-    pub amazon_ses_authentication_type: Option<String>,
-    pub amazon_ses_access_key_id: Option<String>,
-    pub amazon_ses_secret_access_key: Option<String>,
-    pub amazon_ses_region: Option<String>,
-    pub amazon_ses_from_email: Option<String>,
-    pub amazon_ses_from_name: Option<String>,
-    pub mailgun_api_key: Option<String>,
-    pub mailgun_domain: Option<String>,
-    pub mailgun_region: Option<String>,
-    pub mailgun_from_email: Option<String>,
-    pub mailgun_from_name: Option<String>,
-    pub postmark_server_token: Option<String>,
-    pub postmark_from_email: Option<String>,
-    pub postmark_from_name: Option<String>,
-    pub resend_api_key: Option<String>,
-    pub resend_from_email: Option<String>,
-    pub resend_from_name: Option<String>,
-}
-
-/// A secret's place in a `Debug` line: whether it is set, never what it is.
-fn secret(value: &Option<String>) -> &'static str {
-    if value.is_some() {
-        "<redacted>"
-    } else {
-        "<none>"
-    }
-}
-
-impl fmt::Debug for ServerEmailSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServerEmailSettings")
-            .field("email_server_type", &self.email_server_type)
-            .field("is_smtp_secure", &self.is_smtp_secure)
-            .field("smtp_transport_type", &self.smtp_transport_type)
-            .field("smtp_auth_type", &self.smtp_auth_type)
-            .field("smtp_host", &self.smtp_host)
-            .field("smtp_port", &self.smtp_port)
-            .field("smtp_username", &self.smtp_username)
-            .field("smtp_password", &secret(&self.smtp_password))
-            .field("smtp_from_email", &self.smtp_from_email)
-            .field("smtp_from_name", &self.smtp_from_name)
-            .field("smtp_client_id", &self.smtp_client_id)
-            .field("smtp_client_secret", &secret(&self.smtp_client_secret))
-            .field("smtp_token_url", &self.smtp_token_url)
-            .field("smtp_scope", &self.smtp_scope)
-            .field("smtp_oauth_provider_type", &self.smtp_oauth_provider_type)
-            .field("sendgrid_api_key", &secret(&self.sendgrid_api_key))
-            .field("sendgrid_from_email", &self.sendgrid_from_email)
-            .field("sendgrid_from_name", &self.sendgrid_from_name)
-            .field(
-                "amazon_ses_authentication_type",
-                &self.amazon_ses_authentication_type,
-            )
-            .field("amazon_ses_access_key_id", &self.amazon_ses_access_key_id)
-            .field(
-                "amazon_ses_secret_access_key",
-                &secret(&self.amazon_ses_secret_access_key),
-            )
-            .field("amazon_ses_region", &self.amazon_ses_region)
-            .field("amazon_ses_from_email", &self.amazon_ses_from_email)
-            .field("amazon_ses_from_name", &self.amazon_ses_from_name)
-            .field("mailgun_api_key", &secret(&self.mailgun_api_key))
-            .field("mailgun_domain", &self.mailgun_domain)
-            .field("mailgun_region", &self.mailgun_region)
-            .field("mailgun_from_email", &self.mailgun_from_email)
-            .field("mailgun_from_name", &self.mailgun_from_name)
-            .field(
-                "postmark_server_token",
-                &secret(&self.postmark_server_token),
-            )
-            .field("postmark_from_email", &self.postmark_from_email)
-            .field("postmark_from_name", &self.postmark_from_name)
-            .field("resend_api_key", &secret(&self.resend_api_key))
-            .field("resend_from_email", &self.resend_from_email)
-            .field("resend_from_name", &self.resend_from_name)
-            .finish()
-    }
-}
-
-impl ServerEmailSettings {
-    /// The email columns of a `GlobalConfig` row as the database hands them over,
-    /// the port a number and `isSMTPSecure` a boolean; a column that holds nothing,
-    /// or what its type cannot be, is `None`.
-    pub fn from_saved_row(row: &Map<String, Value>) -> Self {
-        let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_string);
-        Self {
-            email_server_type: text("emailServerType"),
-            is_smtp_secure: row.get("isSMTPSecure").and_then(Value::as_bool),
-            smtp_transport_type: text("smtpTransportType"),
-            smtp_auth_type: text("smtpAuthType"),
-            smtp_host: text("smtpHost"),
-            smtp_port: row
-                .get("smtpPort")
-                .and_then(Value::as_u64)
-                .and_then(|port| u16::try_from(port).ok()),
-            smtp_username: text("smtpUsername"),
-            smtp_password: text("smtpPassword"),
-            smtp_from_email: text("smtpFromEmail"),
-            smtp_from_name: text("smtpFromName"),
-            smtp_client_id: text("smtpClientId"),
-            smtp_client_secret: text("smtpClientSecret"),
-            smtp_token_url: text("smtpTokenUrl"),
-            smtp_scope: text("smtpScope"),
-            smtp_oauth_provider_type: text("smtpOAuthProviderType"),
-            sendgrid_api_key: text("sendgridApiKey"),
-            sendgrid_from_email: text("sendgridFromEmail"),
-            sendgrid_from_name: text("sendgridFromName"),
-            amazon_ses_authentication_type: text("amazonSesAuthenticationType"),
-            amazon_ses_access_key_id: text("amazonSesAccessKeyId"),
-            amazon_ses_secret_access_key: text("amazonSesSecretAccessKey"),
-            amazon_ses_region: text("amazonSesRegion"),
-            amazon_ses_from_email: text("amazonSesFromEmail"),
-            amazon_ses_from_name: text("amazonSesFromName"),
-            mailgun_api_key: text("mailgunApiKey"),
-            mailgun_domain: text("mailgunDomain"),
-            mailgun_region: text("mailgunRegion"),
-            mailgun_from_email: text("mailgunFromEmail"),
-            mailgun_from_name: text("mailgunFromName"),
-            postmark_server_token: text("postmarkServerToken"),
-            postmark_from_email: text("postmarkFromEmail"),
-            postmark_from_name: text("postmarkFromName"),
-            resend_api_key: text("resendApiKey"),
-            resend_from_email: text("resendFromEmail"),
-            resend_from_name: text("resendFromName"),
-        }
     }
 }
 
@@ -439,57 +200,6 @@ impl ServerEmailSettingsRead {
         }
         let settings = self.settings.as_ref().map(ServerEmailConfig::from);
         email_config_problem(&settings.unwrap_or_default())
-    }
-}
-
-/// What is missing before the server can send email (`ServerChannelSetup.getEmailSetUpProblem`):
-/// what is wrong with the `GLOBAL_EMAIL_` variables, by their names, once they are the settings,
-/// else what `saved` lacks, as Settings > Emails names it. `None` when nothing is.
-pub fn email_set_up_problem(saved: Option<&ServerEmailConfig>, env: &EnvSource) -> Option<String> {
-    let environment = server_email_environment(env);
-    if environment.is_set {
-        return environment.problem();
-    }
-    match saved {
-        Some(saved) => email_config_problem(saved),
-        None => Some(EMAIL_NOT_SET_UP.to_owned()),
-    }
-}
-
-impl From<&ServerEmailSettings> for ServerEmailConfig {
-    fn from(settings: &ServerEmailSettings) -> Self {
-        let settings = settings.clone();
-        Self {
-            email_server_type: settings.email_server_type,
-            smtp_transport_type: settings.smtp_transport_type,
-            smtp_auth_type: settings.smtp_auth_type,
-            smtp_host: settings.smtp_host,
-            smtp_port: settings.smtp_port.map(i32::from),
-            smtp_username: settings.smtp_username,
-            smtp_password: settings.smtp_password,
-            smtp_from_email: settings.smtp_from_email,
-            smtp_from_name: settings.smtp_from_name,
-            smtp_client_id: settings.smtp_client_id,
-            smtp_client_secret: settings.smtp_client_secret,
-            smtp_token_url: settings.smtp_token_url,
-            smtp_scope: settings.smtp_scope,
-            sendgrid_api_key: settings.sendgrid_api_key,
-            sendgrid_from_email: settings.sendgrid_from_email,
-            sendgrid_from_name: settings.sendgrid_from_name,
-            amazon_ses_authentication_type: settings.amazon_ses_authentication_type,
-            amazon_ses_access_key_id: settings.amazon_ses_access_key_id,
-            amazon_ses_secret_access_key: settings.amazon_ses_secret_access_key,
-            amazon_ses_region: settings.amazon_ses_region,
-            amazon_ses_from_email: settings.amazon_ses_from_email,
-            mailgun_api_key: settings.mailgun_api_key,
-            mailgun_domain: settings.mailgun_domain,
-            mailgun_from_email: settings.mailgun_from_email,
-            postmark_server_token: settings.postmark_server_token,
-            postmark_from_email: settings.postmark_from_email,
-            resend_api_key: settings.resend_api_key,
-            resend_from_email: settings.resend_from_email,
-            server_sending_health: None,
-        }
     }
 }
 

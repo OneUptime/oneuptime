@@ -97,7 +97,7 @@ impl HealthNetworkSettings {
                 })
             }
             other => {
-                let transport = other.provider_transport()?;
+                let transport = MailTransportType::of_server_type(other)?;
                 let server = global_email_provider_server(&read, transport, "").ok()?;
                 Some(match other {
                     EmailServerType::AmazonSes => NetworkEmailSettings::AmazonSes {

@@ -34,11 +34,11 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_auth::server_sending::{can_send_email_publicly, email_config_from_env, ServerEmailConfig};
+use ou_auth::server_email::server_email_environment;
+use ou_auth::server_sending::{can_send_email_publicly, email_set_up_problem, ServerEmailConfig};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{parse_server_products_settings, ProductKey};
 use ou_db_pg::AccessChange;
-use ou_notifications::email_settings::email_set_up_problem;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -82,11 +82,13 @@ pub(crate) fn email_sent_through(
     row: Option<&ServerEmailConfig>,
     env: &EnvSource,
 ) -> Option<String> {
-    match email_config_from_env(env) {
-        Some(Ok(config)) => config.sent_through(),
-        Some(Err(_)) => None,
-        None => row?.sent_through(),
+    let environment = server_email_environment(env);
+    if !environment.is_set {
+        return row?.sent_through();
     }
+    let settings = environment.settings.as_ref();
+    let usable = settings.filter(|_| environment.is_usable())?;
+    ServerEmailConfig::from(usable).sent_through()
 }
 
 /// Says in `config` where the server's SMS and calls stand: what takes them, what is missing
@@ -806,21 +808,19 @@ mod tests {
             .as_deref(),
             Some("Microsoft Graph")
         );
-        // The GLOBAL_EMAIL_ settings say, once they are set.
-        let from_env = EnvSource::from_pairs([
+        // The GLOBAL_EMAIL_ settings say, once they are set, and none takes the email while one of
+        // them is missing.
+        let saved = row(|row| row.smtp_host = Some("smtp.example.com".to_string()));
+        let mut from_env = EnvSource::from_pairs([
             ("GLOBAL_EMAIL_SERVER_TYPE", "SMTP"),
             ("GLOBAL_EMAIL_SMTP_HOST", "mail.internal"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+            ("GLOBAL_EMAIL_FROM_EMAIL", "alerts@example.com"),
         ]);
-        assert_eq!(
-            email_sent_through(
-                Some(&row(
-                    |row| row.smtp_host = Some("smtp.example.com".to_string())
-                )),
-                &from_env
-            )
-            .as_deref(),
-            Some("mail.internal")
-        );
+        assert_eq!(email_sent_through(Some(&saved), &from_env), None);
+        from_env.set("GLOBAL_EMAIL_FROM_NAME", "OneUptime");
+        let sent_through = email_sent_through(Some(&saved), &from_env);
+        assert_eq!(sent_through.as_deref(), Some("mail.internal"));
     }
 
     #[tokio::test]

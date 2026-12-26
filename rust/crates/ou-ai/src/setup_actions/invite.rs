@@ -5,14 +5,13 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use ou_config::EnvSource;
 use ou_db_pg::grant_ceiling::{
     can_grant_every_permission_in, may_give_team_permission_in, team_rows,
 };
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, CreateBy, PlanType};
+use ou_notifications::sending_settings::can_send_email;
 use serde_json::{json, Map, Value};
-use sqlx::Row as _;
 use uuid::Uuid;
 
 use super::cards::{ActionCard, LinePart};
@@ -319,244 +318,13 @@ async fn read_addresses_in_project(
     Ok(in_project)
 }
 
-/// Whether this server can send invitation email publicly (`ServerSendingStatus.canSendEmailPublicly`);
-/// defaults to `true` when unreadable.
+/// Whether the server can send the invitation by email (`ServerSendingStatus.canSendEmailPublicly`):
+/// as if it could while that cannot be read.
 async fn can_send_invitation_email(ctx: &SetupActionContext) -> bool {
-    let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
-    let row = match sqlx::query(
-        r#"SELECT
-            "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost", "smtpPort",
-            "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
-            "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
-            "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
-            "amazonSesAuthenticationType", "amazonSesAccessKeyId", "amazonSesSecretAccessKey",
-            "amazonSesRegion", "amazonSesFromEmail",
-            "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
-            "postmarkServerToken", "postmarkFromEmail",
-            "resendApiKey", "resendFromEmail",
-            "serverSendingHealth"
-           FROM "GlobalConfig"
-           WHERE "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .fetch_optional(&ctx.pool)
-    .await
-    {
-        Ok(row) => row,
-        Err(_) => return true,
-    };
-
-    let has_env_override = env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE").is_some();
-    let is_set_up = if has_env_override {
-        env_email_is_set_up(&env)
-    } else if let Some(ref row) = row {
-        db_email_is_set_up(row)
-    } else {
-        false
-    };
-    if !is_set_up {
-        return false;
-    }
-    let health: Option<Value> = row
-        .as_ref()
-        .and_then(|r| r.try_get::<Option<Value>, _>("serverSendingHealth").ok())
-        .flatten();
-    !health
-        .as_ref()
-        .and_then(|health| health.get("email"))
-        .is_some_and(has_only_ever_failed)
-}
-
-/// Whether what the server remembers of its email says that it fails, and that nothing it sent
-/// ever went out (`ServerSendingStatusUtil.canSendPublicly`). It fails while its sends are
-/// refused, while what it sent is not delivered, and while the provider refuses its credentials.
-fn has_only_ever_failed(email: &Value) -> bool {
-    let says = |key: &str| {
-        email
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
-    };
-    let is_failing = ["failingSince", "deliveryFailingSince", "credentialsProblem"]
-        .into_iter()
-        .any(says);
-    // `lastSucceededAt` is what a server that came from Node has: `lastWorkedAt` is a copy that
-    // this server writes beside it with each send that goes out.
-    is_failing && !says("lastSucceededAt") && !says("lastWorkedAt")
-}
-
-fn row_non_empty(row: &sqlx::postgres::PgRow, col: &str) -> bool {
-    row.try_get::<Option<String>, _>(col)
-        .ok()
-        .flatten()
-        .is_some_and(|s| !s.trim().is_empty())
-}
-
-fn row_str(row: &sqlx::postgres::PgRow, col: &str) -> Option<String> {
-    row.try_get::<Option<String>, _>(col)
-        .ok()
-        .flatten()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn env_email_is_set_up(env: &EnvSource) -> bool {
-    let Some(raw_type) = env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE") else {
-        return false;
-    };
-    let from_email = env.get_non_empty("GLOBAL_EMAIL_FROM_EMAIL");
-    let from_name = env.get_non_empty("GLOBAL_EMAIL_FROM_NAME");
-    match raw_type.trim().to_ascii_lowercase().as_str() {
-        "sendgrid" => {
-            env.get_non_empty("GLOBAL_EMAIL_SENDGRID_API_KEY").is_some()
-                && from_email.is_some()
-                && from_name.is_some()
-        }
-        "amazon ses" | "amazon_ses" | "amazon-ses" | "ses" => {
-            let uses_iam = env
-                .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE")
-                .is_some_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "server iam role"
-                            | "server_iam_role"
-                            | "server-iam-role"
-                            | "iam"
-                            | "iam_role"
-                    )
-                });
-            let creds_ok = uses_iam
-                || (env
-                    .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID")
-                    .is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY")
-                        .is_some());
-            creds_ok
-                && env
-                    .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_REGION")
-                    .is_some()
-                && from_email.is_some()
-        }
-        "mailgun" => {
-            env.get_non_empty("GLOBAL_EMAIL_MAILGUN_API_KEY").is_some()
-                && env.get_non_empty("GLOBAL_EMAIL_MAILGUN_DOMAIN").is_some()
-                && from_email.is_some()
-        }
-        "postmark" => {
-            env.get_non_empty("GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN")
-                .is_some()
-                && from_email.is_some()
-        }
-        "resend" => {
-            env.get_non_empty("GLOBAL_EMAIL_RESEND_API_KEY").is_some() && from_email.is_some()
-        }
-        "custom smtp" | "smtp" | "custom_smtp" | "custom-smtp" => {
-            let is_graph = env
-                .get_non_empty("GLOBAL_EMAIL_SMTP_TRANSPORT")
-                .is_some_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "microsoft graph" | "microsoft_graph" | "microsoft-graph" | "graph"
-                    )
-                });
-            if from_email.is_none() || from_name.is_none() {
-                return false;
-            }
-            if is_graph {
-                return env
-                    .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID")
-                    .is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET")
-                        .is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL")
-                        .is_some()
-                    && env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE").is_some();
-            }
-            let port_ok = env
-                .get_non_empty("GLOBAL_EMAIL_SMTP_PORT")
-                .and_then(|p| p.trim().parse::<i32>().ok())
-                .is_some_and(|p| (1..=65535).contains(&p));
-            if env.get_non_empty("GLOBAL_EMAIL_SMTP_HOST").is_none() || !port_ok {
-                return false;
-            }
-            let is_oauth = env
-                .get_non_empty("GLOBAL_EMAIL_SMTP_AUTH_TYPE")
-                .is_some_and(|v| {
-                    matches!(v.trim().to_ascii_lowercase().as_str(), "oauth" | "oauth2")
-                });
-            if is_oauth {
-                return env.get_non_empty("GLOBAL_EMAIL_SMTP_USERNAME").is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID")
-                        .is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET")
-                        .is_some()
-                    && env
-                        .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL")
-                        .is_some()
-                    && env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE").is_some();
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
-fn db_email_is_set_up(row: &sqlx::postgres::PgRow) -> bool {
-    let server_type = row_str(row, "emailServerType").unwrap_or_else(|| "Custom SMTP".to_string());
-    match server_type.as_str() {
-        "Sendgrid" => {
-            row_non_empty(row, "sendgridApiKey")
-                && row_non_empty(row, "sendgridFromEmail")
-                && row_non_empty(row, "sendgridFromName")
-        }
-        "Amazon SES" => {
-            let uses_iam = row_str(row, "amazonSesAuthenticationType")
-                .is_some_and(|v| v.eq_ignore_ascii_case("Server IAM Role"));
-            (uses_iam
-                || (row_non_empty(row, "amazonSesAccessKeyId")
-                    && row_non_empty(row, "amazonSesSecretAccessKey")))
-                && row_non_empty(row, "amazonSesRegion")
-                && row_non_empty(row, "amazonSesFromEmail")
-        }
-        "Mailgun" => {
-            row_non_empty(row, "mailgunApiKey")
-                && row_non_empty(row, "mailgunDomain")
-                && row_non_empty(row, "mailgunFromEmail")
-        }
-        "Postmark" => {
-            row_non_empty(row, "postmarkServerToken") && row_non_empty(row, "postmarkFromEmail")
-        }
-        "Resend" => row_non_empty(row, "resendApiKey") && row_non_empty(row, "resendFromEmail"),
-        _ => {
-            let is_graph = row_str(row, "smtpTransportType")
-                .is_some_and(|v| v.eq_ignore_ascii_case("Microsoft Graph"));
-            if !row_non_empty(row, "smtpFromEmail") || !row_non_empty(row, "smtpFromName") {
-                return false;
-            }
-            if is_graph {
-                return row_non_empty(row, "smtpClientId")
-                    && row_non_empty(row, "smtpClientSecret")
-                    && row_non_empty(row, "smtpTokenUrl")
-                    && row_non_empty(row, "smtpScope");
-            }
-            let smtp_port = row.try_get::<Option<i32>, _>("smtpPort").ok().flatten();
-            if !row_non_empty(row, "smtpHost") || smtp_port.is_none_or(|p| p <= 0) {
-                return false;
-            }
-            let is_oauth =
-                row_str(row, "smtpAuthType").is_some_and(|v| v.eq_ignore_ascii_case("OAuth"));
-            if is_oauth {
-                return row_non_empty(row, "smtpUsername")
-                    && row_non_empty(row, "smtpClientId")
-                    && row_non_empty(row, "smtpClientSecret")
-                    && row_non_empty(row, "smtpTokenUrl")
-                    && row_non_empty(row, "smtpScope");
-            }
+    match can_send_email(&ctx.pool).await {
+        Ok(can_send) => can_send,
+        Err(error) => {
+            tracing::warn!("Could not read whether the server can send email: {error}");
             true
         }
     }

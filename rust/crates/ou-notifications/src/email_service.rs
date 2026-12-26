@@ -1152,7 +1152,7 @@ impl MailService {
                     && !config.from_email.is_empty()
                     && !config.from_name.is_empty()
             }),
-            Some(other) => match other.provider_transport() {
+            Some(other) => match MailTransportType::of_server_type(other) {
                 Some(transport) => global_email_provider_server(&read, transport, admin).is_ok(),
                 None => global_smtp_config(&read, admin).ok().flatten().is_some(),
             },
@@ -1406,7 +1406,7 @@ impl MailService {
                     is_server_settings: true,
                 });
             }
-            (None, Some(other)) => match other.provider_transport() {
+            (None, Some(other)) => match MailTransportType::of_server_type(other) {
                 Some(transport) => global_email_provider_server(read, transport, admin)
                     .map_err(|_| not_set_up())?,
                 // Custom SMTP: SendGrid, the other type without a provider transport, has

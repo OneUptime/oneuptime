@@ -6,6 +6,7 @@
 //! known to be unconfigured (`is_email_known_not_set_up`), matching Node's
 //! `ServerSendingStatus.ts`, `ServerChannelSetup.ts`, and `ServerEmailSettings.ts`.
 
+use crate::server_email::{is_aws_region, is_mailgun_domain, server_email_environment};
 use crate::set_up_problems::{email_setting_not_set, AWS_REGION, EMAIL_NOT_SET_UP, MAILGUN_DOMAIN};
 use crate::AuthError;
 use async_trait::async_trait;
@@ -157,135 +158,24 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Validates an AWS region code (e.g. `us-east-1`, `eu-central-1`, `us-gov-west-1`).
-fn is_valid_aws_region(region: &str) -> bool {
-    let lower = region.trim().to_ascii_lowercase();
-    let parts: Vec<&str> = lower.split('-').collect();
-    if parts.len() < 3 || parts.len() > 4 {
-        return false;
+/// What is missing before the server can send email (`ServerChannelSetup.getEmailSetUpProblem`):
+/// what is wrong with the `GLOBAL_EMAIL_` variables, by their names, once they are the settings,
+/// else what `saved` lacks, as Settings > Emails names it. `None` when nothing is.
+pub fn email_set_up_problem(saved: Option<&ServerEmailConfig>, env: &EnvSource) -> Option<String> {
+    let environment = server_email_environment(env);
+    if environment.is_set {
+        return environment.problem();
     }
-    let last = parts.last().copied().unwrap_or_default();
-    !last.is_empty()
-        && last.chars().all(|c| c.is_ascii_digit())
-        && parts[..parts.len() - 1]
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()))
-}
-
-/// Validates a Mailgun sending domain (matching `isMailgunDomain`).
-fn is_valid_mailgun_domain(domain: &str) -> bool {
-    let trimmed = domain.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.len() > 253 || trimmed.contains("://") || trimmed.contains('/')
-    {
-        return false;
+    match saved {
+        Some(saved) => email_config_problem(saved),
+        None => Some(EMAIL_NOT_SET_UP.to_owned()),
     }
-    let labels: Vec<&str> = trimmed.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
-}
-
-/// Reads `GLOBAL_EMAIL_*` environment variables when `GLOBAL_EMAIL_SERVER_TYPE`
-/// is set (`ServerEmailEnvironment.read`). Returns `None` when not set.
-pub fn email_config_from_env(env: &EnvSource) -> Option<Result<ServerEmailConfig, String>> {
-    let raw_type = env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE")?;
-    let canonical_type = match raw_type.trim().to_ascii_lowercase().as_str() {
-        "custom smtp" | "smtp" | "custom_smtp" | "custom-smtp" => "Custom SMTP",
-        "sendgrid" => "Sendgrid",
-        "amazon ses" | "amazon_ses" | "amazon-ses" | "ses" => "Amazon SES",
-        "mailgun" => "Mailgun",
-        "postmark" => "Postmark",
-        "resend" => "Resend",
-        _ => {
-            return Some(Err(format!(
-                "GLOBAL_EMAIL_SERVER_TYPE has an unrecognized value: {raw_type}"
-            )));
-        }
-    };
-
-    let from_email = env.get_non_empty("GLOBAL_EMAIL_FROM_EMAIL");
-    let from_name = env.get_non_empty("GLOBAL_EMAIL_FROM_NAME");
-    let smtp_port = match env.get_non_empty("GLOBAL_EMAIL_SMTP_PORT") {
-        Some(raw) => match raw.trim().parse::<i32>() {
-            Ok(port) if (1..=65535).contains(&port) => Some(port),
-            _ => {
-                return Some(Err(
-                    "GLOBAL_EMAIL_SMTP_PORT must be a port number between 1 and 65535.".to_string(),
-                ));
-            }
-        },
-        None => None,
-    };
-    let smtp_transport_type = env.get_non_empty("GLOBAL_EMAIL_SMTP_TRANSPORT").map(|v| {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "microsoft graph" | "microsoft_graph" | "microsoft-graph" | "graph" => {
-                "Microsoft Graph".to_string()
-            }
-            _ => "SMTP".to_string(),
-        }
-    });
-    let smtp_auth_type = env.get_non_empty("GLOBAL_EMAIL_SMTP_AUTH_TYPE").map(|v| {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "oauth" | "oauth2" => "OAuth".to_string(),
-            "none" => "None".to_string(),
-            _ => "Username and Password".to_string(),
-        }
-    });
-    let ses_auth = env
-        .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE")
-        .map(|v| match v.trim().to_ascii_lowercase().as_str() {
-            "server iam role" | "server_iam_role" | "server-iam-role" | "iam" | "iam_role" => {
-                "Server IAM Role".to_string()
-            }
-            _ => "Access Key".to_string(),
-        });
-
-    Some(Ok(ServerEmailConfig {
-        email_server_type: Some(canonical_type.to_string()),
-        smtp_transport_type,
-        smtp_auth_type,
-        smtp_host: env.get_non_empty("GLOBAL_EMAIL_SMTP_HOST"),
-        smtp_port,
-        smtp_username: env.get_non_empty("GLOBAL_EMAIL_SMTP_USERNAME"),
-        smtp_password: env.get_non_empty("GLOBAL_EMAIL_SMTP_PASSWORD"),
-        smtp_from_email: from_email.clone(),
-        smtp_from_name: from_name.clone(),
-        smtp_client_id: env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID"),
-        smtp_client_secret: env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET"),
-        smtp_token_url: env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL"),
-        smtp_scope: env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE"),
-        sendgrid_api_key: env.get_non_empty("GLOBAL_EMAIL_SENDGRID_API_KEY"),
-        sendgrid_from_email: from_email.clone(),
-        sendgrid_from_name: from_name,
-        amazon_ses_authentication_type: ses_auth,
-        amazon_ses_access_key_id: env.get_non_empty("GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID"),
-        amazon_ses_secret_access_key: env
-            .get_non_empty("GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY"),
-        amazon_ses_region: env.get_non_empty("GLOBAL_EMAIL_AMAZON_SES_REGION"),
-        amazon_ses_from_email: from_email.clone(),
-        mailgun_api_key: env.get_non_empty("GLOBAL_EMAIL_MAILGUN_API_KEY"),
-        mailgun_domain: env.get_non_empty("GLOBAL_EMAIL_MAILGUN_DOMAIN"),
-        mailgun_from_email: from_email.clone(),
-        postmark_server_token: env.get_non_empty("GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN"),
-        postmark_from_email: from_email.clone(),
-        resend_api_key: env.get_non_empty("GLOBAL_EMAIL_RESEND_API_KEY"),
-        resend_from_email: from_email,
-        server_sending_health: None,
-    }))
 }
 
 /// Whether the server's email is set up, with no setting missing: by the `GLOBAL_EMAIL_`
 /// variables, once `GLOBAL_EMAIL_SERVER_TYPE` is set, else by what is saved, `row`.
 pub fn is_email_set_up(row: Option<&ServerEmailConfig>, env: &EnvSource) -> bool {
-    match email_config_from_env(env) {
-        Some(set) => set.is_ok_and(|set| email_config_problem(&set).is_none()),
-        None => row.is_some_and(|saved| email_config_problem(saved).is_none()),
-    }
+    email_set_up_problem(row, env).is_none()
 }
 
 /// What `saved`, the settings saved under Settings > Emails, lacks before it can send an email, as
@@ -305,7 +195,7 @@ pub fn email_config_problem(saved: &ServerEmailConfig) -> Option<String> {
             let uses_iam_role = non_empty(saved.amazon_ses_authentication_type.as_deref())
                 .is_some_and(|v| v.eq_ignore_ascii_case("Server IAM Role"));
             let region = saved.amazon_ses_region.clone();
-            let region = region.filter(|region| is_valid_aws_region(region));
+            let region = region.filter(|region| is_aws_region(region));
             let mut needed = Vec::new();
             if !uses_iam_role {
                 needed.push((&saved.amazon_ses_access_key_id, "Access Key ID"));
@@ -317,7 +207,7 @@ pub fn email_config_problem(saved: &ServerEmailConfig) -> Option<String> {
         }
         "Mailgun" => {
             let domain = saved.mailgun_domain.clone();
-            let domain = domain.filter(|domain| is_valid_mailgun_domain(domain));
+            let domain = domain.filter(|domain| is_mailgun_domain(domain));
             first_not_set(
                 "Mailgun",
                 &[
@@ -463,6 +353,7 @@ pub fn is_email_known_not_set_up(row: Option<&ServerEmailConfig>, env: &EnvSourc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server_email::SERVER_EMAIL_ENVIRONMENT_PROBLEM;
     use crate::set_up_problems::set_up_problem_words;
     use serde_json::json;
 
@@ -606,59 +497,140 @@ mod tests {
         assert!(can_send_email_publicly(Some(&graph), &env));
     }
 
+    /// Email is set up by the `GLOBAL_EMAIL_` variables when the server sends with them, however
+    /// they are spelled, and is not when something is wrong with them: what is saved counts for
+    /// nothing then.
     #[test]
-    fn env_parsing_covers_all_providers_and_health_states() {
-        // Env aliases, invalid server type, invalid ports, transport/auth/SES auth variants.
-        for (raw, expected) in [
-            ("smtp", "Custom SMTP"),
-            ("sendgrid", "Sendgrid"),
-            ("ses", "Amazon SES"),
-            ("mailgun", "Mailgun"),
-            ("postmark", "Postmark"),
-        ] {
-            let env = EnvSource::from_pairs([
-                ("GLOBAL_EMAIL_SERVER_TYPE", raw),
-                ("GLOBAL_EMAIL_SMTP_PORT", "587"),
-                ("GLOBAL_EMAIL_SMTP_TRANSPORT", "graph"),
-                ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "oauth"),
-                ("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE", "iam"),
-            ]);
-            let cfg = email_config_from_env(&env);
-            assert!(
-                matches!(cfg, Some(Ok(ref c)) if c.email_server_type.as_deref() == Some(expected))
-            );
-        }
-        let env_none_auth = EnvSource::from_pairs([
-            ("GLOBAL_EMAIL_SERVER_TYPE", "custom_smtp"),
-            ("GLOBAL_EMAIL_SMTP_TRANSPORT", "smtp"),
-            ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "none"),
-            ("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE", "access_key"),
-        ]);
-        assert!(matches!(
-            email_config_from_env(&env_none_auth),
-            Some(Ok(ref c))
-                if c.smtp_transport_type.as_deref() == Some("SMTP")
-                    && c.smtp_auth_type.as_deref() == Some("None")
-                    && c.amazon_ses_authentication_type.as_deref() == Some("Access Key")
-        ));
-        let env_default_auth = EnvSource::from_pairs([
+    fn the_variables_set_email_up_when_the_server_sends_with_them() {
+        type Variables<'a> = &'a [(&'a str, &'a str)];
+        type Values<'a> = &'a [&'a str];
+        let from = [
+            ("GLOBAL_EMAIL_FROM_EMAIL", "alerts@example.com"),
+            ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+        ];
+        let smtp = [
             ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
-            ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "password"),
-        ]);
-        assert!(matches!(
-            email_config_from_env(&env_default_auth),
-            Some(Ok(ref c)) if c.smtp_auth_type.as_deref() == Some("Username and Password")
-        ));
+            ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ];
+        let graph = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_SMTP_TRANSPORT", "microsoft-graph"),
+            ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID", "client"),
+            ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET", "secret"),
+            (
+                "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+                "https://login.example.com/token",
+            ),
+            ("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE", "mail.send"),
+        ];
+        let ses = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "amazon-ses"),
+            ("GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID", "AKIA"),
+            ("GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY", "secret"),
+            ("GLOBAL_EMAIL_AMAZON_SES_REGION", "eu-west-1"),
+        ];
+        let mailgun = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "mailgun"),
+            ("GLOBAL_EMAIL_MAILGUN_API_KEY", "key-1"),
+            ("GLOBAL_EMAIL_MAILGUN_DOMAIN", "mg.example.com"),
+        ];
+        // Settings that send, one variable of them, what it can hold, and what it cannot.
+        let cases: [(Variables<'_>, &str, Values<'_>, Values<'_>); 11] = [
+            (
+                &smtp,
+                "GLOBAL_EMAIL_SERVER_TYPE",
+                &["custom-smtp", "Custom SMTP", "CUSTOM_SMTP", " smtp "],
+                &["mail", "ses"],
+            ),
+            (
+                &smtp,
+                "GLOBAL_EMAIL_SMTP_HOST",
+                &["mail.internal", "10.0.0.8"],
+                &["", "smtp.example.com:587", "https://smtp.example.com"],
+            ),
+            (
+                &smtp,
+                "GLOBAL_EMAIL_SMTP_PORT",
+                &["25", " 465 "],
+                &["", "0", "70000", "+587"],
+            ),
+            (
+                &smtp,
+                "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+                &["", "true", "False"],
+                &["yes"],
+            ),
+            (
+                &smtp,
+                "GLOBAL_EMAIL_FROM_EMAIL",
+                &["Alerts@Example.com"],
+                &["", "alerts"],
+            ),
+            (
+                &graph,
+                "GLOBAL_EMAIL_SMTP_TRANSPORT",
+                &["Microsoft Graph", "microsoft_graph", "MicrosoftGraph"],
+                &["graph"],
+            ),
+            (
+                &graph,
+                "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+                &["https://login.example.com/oauth2/v2.0/token"],
+                &["", "login.example.com/token"],
+            ),
+            (
+                &ses,
+                "GLOBAL_EMAIL_SERVER_TYPE",
+                &["Amazon SES", "amazon_ses", "AmazonSES"],
+                &["ses"],
+            ),
+            (
+                &ses,
+                "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
+                &["", "Access Key", "Server IAM Role", "server_iam_role"],
+                &["iam", "role"],
+            ),
+            (
+                &ses,
+                "GLOBAL_EMAIL_AMAZON_SES_REGION",
+                &["US-East-1", "us-gov-west-1"],
+                &["", "Frankfurt", "us-east-100"],
+            ),
+            (
+                &mailgun,
+                "GLOBAL_EMAIL_MAILGUN_DOMAIN",
+                &["MG.example.com"],
+                &["", "example", "https://mg.example.com", "10.0.0.1"],
+            ),
+        ];
+        let saved = ServerEmailConfig {
+            email_server_type: Some("Resend".to_string()),
+            resend_api_key: Some("re_1".to_string()),
+            resend_from_email: Some("alerts@example.com".to_string()),
+            ..Default::default()
+        };
+        assert!(is_email_set_up(Some(&saved), &empty_env()));
 
-        let bad_type = EnvSource::from_pairs([("GLOBAL_EMAIL_SERVER_TYPE", "carrier-pigeon")]);
-        assert!(!is_email_set_up(None, &bad_type));
+        for (sends_with, variable, right, wrong) in cases {
+            let right = right.iter().map(|value| (*value, true));
+            let wrong = wrong.iter().map(|value| (*value, false));
+            for (value, is_right) in right.chain(wrong) {
+                let variables = from.iter().chain(sends_with).copied();
+                let env = EnvSource::from_pairs(variables.chain([(variable, value)]));
+                let problem = email_set_up_problem(Some(&saved), &env);
+                let said = problem.as_deref().unwrap_or_default();
+                assert_eq!(problem.is_none(), is_right, "{variable}: {value:?}: {said}");
+                let named = format!("{SERVER_EMAIL_ENVIRONMENT_PROBLEM} {variable}");
+                assert!(is_right || said.starts_with(&named), "{said}");
+                assert_eq!(can_send_email_publicly(Some(&saved), &env), is_right);
+                assert_eq!(is_email_known_not_set_up(None, &env), !is_right);
+            }
+        }
+    }
 
-        let bad_port = EnvSource::from_pairs([
-            ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
-            ("GLOBAL_EMAIL_SMTP_PORT", "70000"),
-        ]);
-        assert!(!is_email_set_up(None, &bad_port));
-
+    #[test]
+    fn a_channel_is_working_once_something_was_sent_and_untested_until_then() {
         let env = empty_env();
         // Working & empty-health Untested states.
         let mut working = ServerEmailConfig {
@@ -674,11 +646,19 @@ mod tests {
             email_sending_state(Some(&working), &env),
             (ServerSendingState::Working, true)
         );
-        working.server_sending_health = Some(json!({ "email": {} }));
-        assert_eq!(
-            email_sending_state(Some(&working), &env),
-            (ServerSendingState::Untested, false)
-        );
+        // Nothing kept, blank values, and a check of the credentials that found nothing.
+        for untested in [
+            json!({}),
+            json!({ "failingSince": "  ", "credentialsProblem": null }),
+            json!({ "credentialsCheckedAt": "2026-12-20T00:00:00Z", "credentialsUnchecked": "Timed out." }),
+        ] {
+            working.server_sending_health = Some(json!({ "email": untested }));
+            assert_eq!(
+                email_sending_state(Some(&working), &env),
+                (ServerSendingState::Untested, false)
+            );
+            assert!(can_send_email_publicly(Some(&working), &env));
+        }
     }
 
     /// Each provider's settings are asked for in the order of the page, by their names there, and

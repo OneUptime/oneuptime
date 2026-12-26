@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
@@ -18,14 +17,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
-}
-
-fn env_with(pairs: &[(&str, &str)]) -> EnvSource {
-    let mut env = EnvSource::new();
-    for (k, v) in pairs {
-        env.set(*k, *v);
-    }
-    env
 }
 
 fn make_ctx(
@@ -77,139 +68,8 @@ fn make_ctx(
     }
 }
 
-/// `ServerSendingStatusUtil.getState` and `canSendPublicly`, on what a server remembers.
 #[test]
-fn email_counts_as_broken_for_an_invitation_only_while_it_fails_and_never_worked() {
-    const AT: &str = "2026-10-01T00:00:00.000Z";
-    for failing in [
-        json!({ "failingSince": AT }),
-        json!({ "deliveryFailingSince": AT }),
-        json!({ "credentialsProblem": "The provider refused the credentials." }),
-    ] {
-        assert!(has_only_ever_failed(&failing), "{failing}");
-        // The key Node stored, and the copy this server writes beside it.
-        for worked in ["lastSucceededAt", "lastWorkedAt"] {
-            let mut entry = failing.clone();
-            entry[worked] = json!(AT);
-            assert!(!has_only_ever_failed(&entry), "{entry}");
-        }
-    }
-    // Working, untested, and blank values, which say nothing.
-    for fine in [
-        json!({ "lastSucceededAt": AT }),
-        json!({ "credentialsCheckedAt": AT, "credentialsUnchecked": "Timed out." }),
-        json!({ "failingSince": "  ", "credentialsProblem": null }),
-        json!({}),
-        json!(null),
-    ] {
-        assert!(!has_only_ever_failed(&fine), "{fine}");
-    }
-}
-
-#[test]
-fn covers_env_email_providers_and_metadata_methods() {
-    // Missing / unknown provider.
-    assert!(!env_email_is_set_up(&EnvSource::new()));
-    assert!(!env_email_is_set_up(&env_with(&[(
-        "GLOBAL_EMAIL_SERVER_TYPE",
-        "UnknownProvider"
-    )])));
-
-    // Sendgrid.
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Sendgrid"),
-        ("GLOBAL_EMAIL_SENDGRID_API_KEY", "SG.key"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "Acme"),
-    ])));
-    assert!(!env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Sendgrid"),
-        ("GLOBAL_EMAIL_SENDGRID_API_KEY", "SG.key"),
-    ])));
-
-    // Amazon SES: IAM role vs Access keys.
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "ses"),
-        (
-            "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
-            "Server IAM Role"
-        ),
-        ("GLOBAL_EMAIL_AMAZON_SES_REGION", "us-east-1"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-    ])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Amazon SES"),
-        ("GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID", "AKIA"),
-        ("GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY", "SECRET"),
-        ("GLOBAL_EMAIL_AMAZON_SES_REGION", "us-east-1"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-    ])));
-
-    // Mailgun, Postmark, Resend.
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Mailgun"),
-        ("GLOBAL_EMAIL_MAILGUN_API_KEY", "key"),
-        ("GLOBAL_EMAIL_MAILGUN_DOMAIN", "mg.acme.com"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-    ])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Postmark"),
-        ("GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN", "tok"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-    ])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Resend"),
-        ("GLOBAL_EMAIL_RESEND_API_KEY", "re_123"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "no-reply@acme.com"),
-    ])));
-
-    // Custom SMTP: missing from, Microsoft Graph, standard SMTP (good & bad port), OAuth SMTP.
-    assert!(!env_email_is_set_up(&env_with(&[(
-        "GLOBAL_EMAIL_SERVER_TYPE",
-        "Custom SMTP"
-    ),])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "a@b.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "Acme"),
-        ("GLOBAL_EMAIL_SMTP_TRANSPORT", "Microsoft Graph"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID", "cid"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET", "csec"),
-        (
-            "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
-            "https://login.ms/token"
-        ),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE", "mail.send"),
-    ])));
-    assert!(!env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "a@b.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "Acme"),
-        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.acme.com"),
-        ("GLOBAL_EMAIL_SMTP_PORT", "0"),
-    ])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "a@b.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "Acme"),
-        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.acme.com"),
-        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
-    ])));
-    assert!(env_email_is_set_up(&env_with(&[
-        ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "a@b.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "Acme"),
-        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.acme.com"),
-        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
-        ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "oauth2"),
-        ("GLOBAL_EMAIL_SMTP_USERNAME", "user"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID", "cid"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET", "csec"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL", "https://tok"),
-        ("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE", "mail.send"),
-    ])));
-
-    // InvitePeople metadata & title helpers.
+fn the_tool_says_what_it_is_and_whom_it_invites() {
     assert_eq!(InvitePeople.name(), INVITE_PEOPLE);
     assert!(!InvitePeople.description().is_empty());
     assert!(InvitePeople.input_schema().get("properties").is_some());
@@ -306,22 +166,15 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
         Some(PlanType::Growth),
     );
 
-    // 1. db_email_is_set_up & can_send_invitation_email across providers and failing health!
-    let gc_id: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "_id" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#)
-            .fetch_optional(&pool)
-            .await?;
-    let gc_id = match gc_id {
-        Some(id) => id,
-        None => {
-            let id = Uuid::new_v4();
-            sqlx::query(r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)"#)
-                .bind(id)
-                .execute(&pool)
-                .await?;
-            id
-        }
-    };
+    // 1. can_send_invitation_email across providers and failing health!
+    let gc_id = Uuid::nil();
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(gc_id)
+    .execute(&pool)
+    .await?;
     // Unconfigured -> false.
     assert!(!can_send_invitation_email(&owner_ctx).await);
 
