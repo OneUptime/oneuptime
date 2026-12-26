@@ -194,8 +194,8 @@ pub async fn write(
             r#"INSERT INTO "CloudResourceFeed"
                ("_id", "version", "projectId", "cloudResourceId", "feedInfoInMarkdown",
                 "cloudResourceFeedEventType", "displayColor", "userId", "postedAt",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8)"#,
+                "createdAt", "updatedAt", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(action.project_id)
@@ -218,8 +218,8 @@ pub async fn write(
         r#"INSERT INTO "CloudAccountFeed"
            ("_id", "version", "projectId", "cloudAccountId", "feedInfoInMarkdown",
             "cloudAccountFeedEventType", "displayColor", "userId", "postedAt",
-            "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8)"#,
+            "createdAt", "updatedAt", "createdByActorType")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(action.project_id)

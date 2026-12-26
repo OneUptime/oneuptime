@@ -495,10 +495,10 @@ async fn hand_to_people_inner(
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "securityCaseId", "kind", "status", "reason",
                "handOffReason", "stepKey", "doneAt", "decidedByUserId", "decidedAt",
-               "aiRunId", "evidence"
+               "aiRunId", "evidence", "createdByActorType"
            )
            VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, $8, $2, $6, $7,
-                   $9, $10)"#,
+                   $9, $10, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(now)
@@ -1041,9 +1041,10 @@ pub async fn start_look(
         r#"INSERT INTO "AIRun" (
                "_id", "version", "projectId", "runType", "status",
                "attemptCount", "handedBackCount", "codeFixRecommendation",
-               "triggeredBySecurityCaseId"
+               "triggeredBySecurityCaseId", "createdByActorType"
            )
-           VALUES ($1, 1, $2, 'SecurityCaseResponse', 'Queued', 0, 0, 'NotRecommended', $3)"#,
+           VALUES ($1, 1, $2, 'SecurityCaseResponse', 'Queued', 0, 0, 'NotRecommended', $3,
+                   'System')"#,
     )
     .bind(run_id)
     .bind(project_id)

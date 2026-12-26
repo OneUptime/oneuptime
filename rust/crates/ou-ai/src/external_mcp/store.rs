@@ -463,12 +463,13 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
             r#"INSERT INTO "RunnerJob" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "origin", "stepId", "stepType", "targetAgentId", "runsOnGlobalRunner",
-                   "script", "payload", "timeoutInMs", "status", "claimDeadlineAt"
+                   "script", "payload", "timeoutInMs", "status", "claimDeadlineAt",
+                   "createdByActorType"
                )
                VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    'Runbook', $3, 'McpProxy', $4, FALSE,
-                   '', $5, $6, 'Pending', $7
+                   '', $5, $6, 'Pending', $7, 'System'
                )"#,
         )
         .bind(job.id)

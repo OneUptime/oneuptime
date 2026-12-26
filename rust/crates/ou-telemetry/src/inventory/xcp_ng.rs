@@ -595,7 +595,7 @@ async fn upsert_resources(
               "runningVcpuCount", "loadAverage", "latestMemoryBytes", "maxMemoryBytes",
               "latestMemoryPercent", "latestDiskBytes", "maxDiskBytes", "latestDiskPercent",
               "virtualAllocationBytes", "srType", "contentType", "isShared", "powerWatts",
-              "tags", "metricsUpdatedAt", "lastSeenAt", "version") "#,
+              "tags", "metricsUpdatedAt", "lastSeenAt", "version", "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, entry| {
             let short = |field: &str| entry.text(field).map(short_text);
@@ -657,7 +657,8 @@ async fn upsert_resources(
                 .push_bind(entry.text("tags").map(long_text))
                 .push_bind(entry.observed_at)
                 .push_bind(entry.observed_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(format!(
             r#" ON CONFLICT ("projectId", "xcpNgPoolId", "kind", "externalId") DO UPDATE SET

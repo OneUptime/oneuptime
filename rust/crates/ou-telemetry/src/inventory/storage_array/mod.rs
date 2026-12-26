@@ -793,7 +793,7 @@ pub async fn write_entries(
               "capacityBytes", "usedBytes", "dataReductionRatio", "readLatencyUsec",
               "writeLatencyUsec", "readIops", "writeIops", "readBytesPerSec",
               "writeBytesPerSec", "temperatureCelsius", "replicationLagMs", "connectionCount",
-              "details", "metricsUpdatedAt", "lastSeenAt", "version") "#,
+              "details", "metricsUpdatedAt", "lastSeenAt", "version", "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, ((kind, external_id), entry)| {
             let short = |value: &Option<String>| value.as_deref().map(short_text);
@@ -829,7 +829,8 @@ pub async fn write_entries(
                 .push_bind((!entry.details.is_empty()).then_some(Json(&entry.details)))
                 .push_bind(entry.has_a_number().then_some(entry.observed_at))
                 .push_bind(entry.observed_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(
             r#" ON CONFLICT ("projectId", "storageArrayId", "kind", "externalId") DO UPDATE SET "#,

@@ -285,6 +285,12 @@ async fn what_was_turned_off_meanwhile_is_left_out() -> TestResult {
             ),
         ]
     );
+    let made_by: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "createdByActorType" FROM "UserNotificationEmailRollupBatch""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(made_by, [Some("System".to_owned())]);
     Ok(())
 }
 

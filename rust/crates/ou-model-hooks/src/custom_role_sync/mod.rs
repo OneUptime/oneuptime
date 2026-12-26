@@ -314,8 +314,8 @@ async fn reconcile_team_permission_copies(
             r#"INSERT INTO "TeamPermission"
                (_id, "createdAt", "updatedAt", version, "projectId", "teamId",
                 permission, "isBlockPermission", scope,
-                "customRoleId", "teamCustomRoleId", "customRolePermissionId")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, false, $5, $6, $7, $8)"#,
+                "customRoleId", "teamCustomRoleId", "customRolePermissionId", "createdByActorType")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, false, $5, $6, $7, $8, 'System')"#,
         )
         .bind(new_id)
         .bind(project_id)
@@ -470,8 +470,9 @@ async fn reconcile_api_key_permission_copies(
             r#"INSERT INTO "ApiKeyPermission"
                (_id, "createdAt", "updatedAt", version, "projectId", "apiKeyId",
                 permission, "isBlockPermission",
-                "customRoleId", "apiKeyCustomRoleId", "customRolePermissionId")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, false, $5, $6, $7)"#,
+                "customRoleId", "apiKeyCustomRoleId", "customRolePermissionId",
+                "createdByActorType")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, false, $5, $6, $7, 'System')"#,
         )
         .bind(new_id)
         .bind(project_id)

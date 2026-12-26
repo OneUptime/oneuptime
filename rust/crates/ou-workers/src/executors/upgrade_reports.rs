@@ -201,8 +201,8 @@ async fn write_entry(
     sqlx::query(
         r#"INSERT INTO "InstanceHealthLog"
            ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
-            "metadata", "completedAt")
-           VALUES ($1, NOW(), NOW(), 1, 'Upgrade', $2, $3, $4, $5)"#,
+            "metadata", "completedAt", "createdByActorType")
+           VALUES ($1, NOW(), NOW(), 1, 'Upgrade', $2, $3, $4, $5, 'System')"#,
     )
     .bind(Uuid::now_v7())
     .bind(if has_new_fix(report) {

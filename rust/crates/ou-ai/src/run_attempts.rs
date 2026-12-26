@@ -408,9 +408,10 @@ pub async fn record_attempt_end(
 ) {
     let written = sqlx::query(
         r#"INSERT INTO "AIRunEvent" (
-               "_id", "version", "projectId", "aiRunId", "sequence", "eventType", "resultSummary"
+               "_id", "version", "projectId", "aiRunId", "sequence", "eventType", "resultSummary",
+               "createdByActorType"
            )
-           SELECT gen_random_uuid(), 1, $1, $2, COALESCE(MAX("sequence"), -1) + 1, $3, $4
+           SELECT gen_random_uuid(), 1, $1, $2, COALESCE(MAX("sequence"), -1) + 1, $3, $4, 'System'
              FROM "AIRunEvent" WHERE "aiRunId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)

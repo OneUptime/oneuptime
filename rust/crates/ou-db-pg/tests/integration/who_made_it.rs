@@ -2,7 +2,11 @@
 //! words the dashboard reads: a person, an API key, a workflow, an assistant for the person it
 //! acts for, a server admin or OneUptime itself - over a real PostgreSQL holding the Node release's
 //! schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+//!
+//! `PgService` writes that. A statement of its own that writes a record says it too, or is listed
+//! here with why it does not (#19095).
 
+use super::encrypted_columns::{is_here, items_of, sources};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{
     InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
@@ -238,4 +242,271 @@ async fn a_change_names_whoever_made_it_and_nobody_before() -> TestResult {
         assert_eq!(labels.describe(label, &own, &root).await?, said);
     }
     Ok(())
+}
+
+const OF_A_PERSON: &str = "keeps what a person chose or answered, and names them";
+const OF_AN_ASSISTANT: &str = "keeps what an assistant asked for and a person gave it";
+const AS_GIVEN: &str = "writes a record as it is handed over; PgService makes the new ones";
+const A_COPY: &str = "writes a whole row, which says who made it";
+const BEFORE_MIGRATIONS: &str =
+    "also runs before the migrations of an update, where a table may not have the column yet";
+
+/// The functions and constants with a statement that writes a record and does not say who made it:
+/// the file, the name, and why.
+const LEFT_OUT: [(&str, &str, &str); 28] = [
+    (
+        "../ee/Rust/ou-ee/src/backup_recorder.rs",
+        "reattach",
+        A_COPY,
+    ),
+    (
+        "../ee/Rust/ou-ee/src/restore_runner.rs",
+        "write_backup_setting",
+        A_COPY,
+    ),
+    (
+        "crates/ou-ai/src/auto_remediation/command_tools/test_round.rs",
+        "with_agent",
+        "is built for tests alone",
+    ),
+    ("crates/ou-db-pg/src/baseline.rs", "seed", A_COPY),
+    (
+        "crates/ou-db-pg/src/bridge_custom.rs",
+        "backfill_monitor_network_device",
+        "moves what a monitor named before to a row of its own",
+    ),
+    (
+        "crates/ou-domain-core/src/guided_setup_run.rs",
+        "change_run",
+        OF_A_PERSON,
+    ),
+    (
+        "crates/ou-domain-core/src/pg_store/projects/mod.rs",
+        "upsert_project",
+        AS_GIVEN,
+    ),
+    (
+        "crates/ou-domain-core/src/pg_store/projects/mod.rs",
+        "set_member_onboarding",
+        OF_A_PERSON,
+    ),
+    (
+        "crates/ou-domain-core/src/pg_store/projects/mod.rs",
+        "upsert_team_member",
+        AS_GIVEN,
+    ),
+    (
+        "crates/ou-domain-core/src/pg_store/users.rs",
+        "upsert_api_key",
+        AS_GIVEN,
+    ),
+    (
+        "crates/ou-domain-core/src/projects/companion.rs",
+        "update_project_products_pins",
+        OF_A_PERSON,
+    ),
+    (
+        "crates/ou-domain-core/src/projects/companion.rs",
+        "update_member_onboarding_user_timestamp",
+        OF_A_PERSON,
+    ),
+    (
+        "crates/ou-domain-platform/src/security_automatic_response/decide.rs",
+        "write",
+        A_COPY,
+    ),
+    (
+        "crates/ou-domain-platform/src/security_case_ingest.rs",
+        "insert",
+        A_COPY,
+    ),
+    (
+        "crates/ou-mcp/src/pg_store/oauth_and_audit.rs",
+        "insert_client",
+        OF_AN_ASSISTANT,
+    ),
+    (
+        "crates/ou-mcp/src/pg_store/oauth_and_audit.rs",
+        "create_grant_with_code",
+        OF_AN_ASSISTANT,
+    ),
+    (
+        "crates/ou-mcp/src/pg_store/oauth_and_audit.rs",
+        "issue_token_pair",
+        OF_AN_ASSISTANT,
+    ),
+    (
+        "crates/ou-notifications/src/chat_project.rs",
+        "remember_chosen_project",
+        OF_A_PERSON,
+    ),
+    (
+        "crates/ou-ops/src/encryption_secret.rs",
+        "record_rotation_start",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-ops/src/encryption_secret.rs",
+        "rotate_database",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-ops/src/encryption_secret.rs",
+        "adopt_encryption_secret",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-ops/src/update_parity.rs",
+        "queue_run_sql",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-runbook/src/pg_store/agents_and_secrets.rs",
+        "upsert_runbook_variable",
+        AS_GIVEN,
+    ),
+    (
+        "crates/ou-runbook/src/pg_store/mod.rs",
+        "upsert_runbook",
+        AS_GIVEN,
+    ),
+    (
+        "crates/ou-setup/src/failure_log.rs",
+        "record_migration_failure",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-setup/src/key_check.rs",
+        "write_check_unless_stored",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-setup/src/pre_upgrade_backup.rs",
+        "QUEUE_RUN",
+        BEFORE_MIGRATIONS,
+    ),
+    (
+        "crates/ou-setup/src/run_record.rs",
+        "UPSERT_RUN",
+        BEFORE_MIGRATIONS,
+    ),
+];
+
+/// `text` from its next word on. A string that goes on in the next line has a backslash there.
+fn from_next_word(text: &str) -> &str {
+    text.trim_start_matches([' ', '\\'])
+}
+
+/// The table that `statement`, as it goes on after `INSERT INTO`, writes a record to without who
+/// made it. A table that is filled in when it runs counts where the statement writes the version
+/// that every record has.
+fn written_by_nobody(statement: &str) -> Option<&str> {
+    let statement = from_next_word(statement);
+    let statement = statement.strip_prefix("public.").unwrap_or(statement);
+    let (table, rest) = match statement.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => statement.split_once(' ')?,
+    };
+    let is_filled_in = table.contains('{');
+    if !is_filled_in && find_pg_table(table).is_none() {
+        return None;
+    }
+    let mut rest = from_next_word(rest);
+    if let Some(named) = rest.strip_prefix("AS ") {
+        rest = named.split_once(' ')?.1;
+    }
+    let columns = rest
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .map_or("", |(columns, _)| columns);
+    let writes = |column: &str| columns.contains(column);
+    let says_it = writes("createdByActorType") || writes("createdByUserId");
+    (!says_it && (!is_filled_in || writes("version"))).then_some(table)
+}
+
+/// The functions and constants of a source file that write a record without who made it, and where.
+fn of_nobody(source: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    for (name, code) in items_of(source) {
+        let statements = code.split("INSERT INTO ").skip(1);
+        found.extend(
+            statements
+                .filter_map(written_by_nobody)
+                .map(|table| (name, table.to_string())),
+        );
+    }
+    found
+}
+
+#[test]
+fn every_statement_that_writes_a_record_says_who_made_it_or_is_listed() -> TestResult {
+    let mut found = Vec::new();
+    for (place, source) in sources()? {
+        for (name, table) in of_nobody(&source) {
+            found.push((place.clone(), name.to_string(), table));
+        }
+    }
+    let unlisted: Vec<_> = found
+        .iter()
+        .filter(|(place, name, _)| !LEFT_OUT.iter().any(|(at, of, _)| at == place && of == name))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "records written without who made them: {unlisted:#?}. Write them through PgService, or \
+         write \"createdByActorType\" ('System' for what OneUptime makes by itself), or list the \
+         function above with why it does not."
+    );
+    let for_nothing: Vec<_> = LEFT_OUT
+        .iter()
+        .filter(|(at, ..)| is_here(at))
+        .filter(|(at, of, _)| {
+            !found
+                .iter()
+                .any(|(place, name, _)| at == place && of == name)
+        })
+        .collect();
+    assert!(
+        for_nothing.is_empty(),
+        "listed for nothing: {for_nothing:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_statement_that_does_not_say_who_made_the_record_is_found() {
+    let source = r##"
+const ADD: &str = "INSERT INTO \"Incident\" \
+    (\"_id\", \"version\") VALUES ($1, 1)";
+fn of_any_table() {
+    format!(r#"INSERT INTO "{table}" AS r ("_id", "version") VALUES ($1, 1)"#);
+}
+async fn whole() {
+    r#"INSERT INTO "Incident"
+       SELECT * FROM jsonb_populate_record(NULL::"Incident", $1)"#;
+}
+fn that_say_it() {
+    r#"INSERT INTO "Incident" ("_id", "version", "createdByActorType"{columns})"#;
+    r#"INSERT INTO "Incident" ("_id", "version", "createdByUserId")"#;
+}
+fn of_no_record() {
+    r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#;
+    r#"INSERT INTO "{join}" ("{one}", "{other}") VALUES ($1, $2)"#;
+    r#"INSERT INTO "ou_jobs" ("queue") VALUES ($1)"#;
+}
+#[cfg(test)]
+mod tests {
+    fn seed() {
+        r#"INSERT INTO "Incident" ("_id", "version") VALUES ($1, 1)"#;
+    }
+}
+"##;
+    let found = |name, table: &str| (name, table.to_string());
+    assert_eq!(
+        of_nobody(source),
+        [
+            found("ADD", "Incident"),
+            found("of_any_table", "{table}"),
+            found("whole", "Incident"),
+        ]
+    );
 }

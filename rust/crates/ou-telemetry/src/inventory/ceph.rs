@@ -405,7 +405,7 @@ pub async fn write_entries(
             r#"INSERT INTO "CephResource" (
               "projectId", "cephClusterId", "kind", "externalId",
               "name", "hostname", "daemonVersion", "deviceClass",
-              "isUp", "isIn", "inQuorum", "lastSeenAt", "version") "#,
+              "isUp", "isIn", "inQuorum", "lastSeenAt", "version", "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, entry| {
             row.push_bind(project)
@@ -420,7 +420,8 @@ pub async fn write_entries(
                 .push_bind(entry.is_in)
                 .push_bind(entry.in_quorum)
                 .push_bind(entry.observed_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(
             r#" ON CONFLICT ("projectId", "cephClusterId", "kind", "externalId") DO UPDATE SET

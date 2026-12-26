@@ -297,8 +297,9 @@ pub async fn enqueue(pool: &PgPool, run: &NewCodeHostRun) -> Result<Enqueued, sq
     sqlx::query(
         r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
              "status", "codeRepositoryId", "title", "taskContext", "taskNumber", "createdAt",
-             "updatedAt")
-           VALUES ($1, 1, $2, 'CodeFix', 'CodeRequest', 'Queued', $3, $4, $5, $6, now(), now())"#,
+             "updatedAt", "createdByActorType")
+           VALUES ($1, 1, $2, 'CodeFix', 'CodeRequest', 'Queued', $3, $4, $5, $6, now(), now(),
+                   'System')"#,
     )
     .bind(id)
     .bind(run.project_id)

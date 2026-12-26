@@ -804,12 +804,12 @@ pub async fn record_or_defer_owner_email(
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "userId", "toEmail", "eventType", "rollupCategory",
                "subject", "viewLink", "severity", "severityColor",
-               "currentState", "currentStateColor", "sentAt"
+               "currentState", "currentStateColor", "sentAt", "createdByActorType"
            ) VALUES (
                $1, $2, $2, 1,
                $3, $4, $5, $6, $7,
                $8, $9, $10, $11,
-               $12, $13, $14
+               $12, $13, $14, 'System'
            )"#,
     )
     .bind(Uuid::new_v4())

@@ -284,8 +284,8 @@ pub(crate) async fn insert(pool: &PgPool, kept: NewKept<'_>) -> Result<(), sqlx:
         r#"INSERT INTO "WorkspaceLiveMessage"
                ("_id", "projectId", "workspaceType", "messageKey", "destinationType", "channelId",
                 "channelName", "teamId", "messageId", "contentHash", "messageData",
-                "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW(), 1)"#,
+                "createdAt", "updatedAt", "version", "createdByActorType")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW(), 1, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(kept.project_id)

@@ -568,7 +568,7 @@ INSERT INTO "KubernetesResource" (
   "lastSeenAt", "resourceCreationTimestamp", "healthSeverity",
   "specFingerprint", "statusFingerprint",
   "resourceVersion", "snapshotWrittenAt", "refreshIntervalMinutes",
-  "version"
+  "version", "createdByActorType"
 )
 SELECT $1::uuid, $2::uuid, v."kind", v."namespaceKey", v."name",
        v."uid", v."phase", v."isReady",
@@ -578,7 +578,7 @@ SELECT $1::uuid, $2::uuid, v."kind", v."namespaceKey", v."name",
        v."lastSeenAt", v."resourceCreationTimestamp", v."healthSeverity",
        v."specFingerprint", v."statusFingerprint",
        v."resourceVersion", v."lastSeenAt", v."refreshIntervalMinutes",
-       0
+       0, 'System'
   FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bool[],
               $9::bool[], $10::bool[], $11::bool[],
               $12::text[], $13::text[], $14::text[], $15::text[], $16::int[], $17::text[],
@@ -764,10 +764,10 @@ pub async fn upsert_containers(
                  "projectId", "kubernetesClusterId",
                  "podNamespaceKey", "podName", "name",
                  "image", "state", "reason", "isReady", "restartCount",
-                 "memoryLimitBytes", "lastSeenAt", "version"
+                 "memoryLimitBytes", "lastSeenAt", "version", "createdByActorType"
                )
                SELECT $1::uuid, $2::uuid, v."ns", v."pod", v."name", v."image", v."state",
-                      v."reason", v."ready", v."restarts", v."limit", v."seen", 0
+                      v."reason", v."ready", v."restarts", v."limit", v."seen", 0, 'System'
                  FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
                              $8::text[], $9::bool[], $10::int[], $11::int8[], $12::timestamptz[])
                    AS v("ns", "pod", "name", "image", "state", "reason", "ready", "restarts",

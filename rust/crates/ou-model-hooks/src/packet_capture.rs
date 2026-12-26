@@ -858,8 +858,9 @@ pub async fn record_completion_pg(
             sqlx::query(
                 r#"INSERT INTO "File" (
                        "_id", "projectId", "file", "name", "fileType", "slug",
-                       "isPublic", "version", "createdAt", "updatedAt"
-                   ) VALUES ($1, $2, $3, $4, 'application/vnd.tcpdump.pcap', $5, FALSE, 1, now(), now())"#,
+                       "isPublic", "version", "createdAt", "updatedAt", "createdByActorType"
+                   ) VALUES ($1, $2, $3, $4, 'application/vnd.tcpdump.pcap', $5, FALSE, 1, now(), now(),
+                'System')"#,
             )
             .bind(new_file_id)
             .bind(project_id)

@@ -66,8 +66,8 @@ async fn write(
     };
     sqlx::query(
         "INSERT INTO \"ClickhouseSchemaSync\" \
-           (\"_id\", \"appVersion\", \"hostName\", \"status\", \"errorMessage\", \"issues\", \"syncedAt\", \"version\", \"createdAt\", \"updatedAt\") \
-         VALUES ($1, $2, $3, $4, $5, $6, now(), 1, now(), now())",
+           (\"_id\", \"appVersion\", \"hostName\", \"status\", \"errorMessage\", \"issues\", \"syncedAt\", \"version\", \"createdAt\", \"updatedAt\", \"createdByActorType\") \
+         VALUES ($1, $2, $3, $4, $5, $6, now(), 1, now(), now(), 'System')",
     )
     .bind(Uuid::new_v4())
     .bind(short_text_or(app_version, MAX_SHORT_TEXT_LENGTH, "unknown"))

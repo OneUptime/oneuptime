@@ -939,10 +939,11 @@ pub(super) async fn keep_records(
                       "recommendationId", "cloudAccountId", "cloudResourceId", "region",
                       "resourceId", "resourceType", "resourceName", "kind", "action",
                       "currentConfiguration", "recommendedConfiguration", "monthlySavings",
-                      "monthlyCost", "currency", "effort", "source", "evidence", "lastSeenAt")
+                      "monthlyCost", "currency", "effort", "source", "evidence", "lastSeenAt",
+                      "createdByActorType")
                    VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                            $15, $16::float8::numeric, $17::float8::numeric, $18, $19, $20, $21,
-                           $2)"#,
+                           $2, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(now)

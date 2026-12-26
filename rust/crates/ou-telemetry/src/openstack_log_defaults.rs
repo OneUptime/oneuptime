@@ -189,8 +189,9 @@ async fn add_drop_filters(pool: &PgPool, project: Uuid) -> Result<bool, sqlx::Er
         sqlx::query(
             r#"INSERT INTO "LogDropFilter"
                  ("_id", "version", "projectId", "name", "description", "filterQuery", "action",
-                  "isEnabled", "sortOrder")
-               SELECT $1, 1, $2, $3, $4, $5, 'drop', TRUE, COALESCE(MAX("sortOrder"), 0) + 1
+                  "isEnabled", "sortOrder", "createdByActorType")
+               SELECT $1, 1, $2, $3, $4, $5, 'drop', TRUE, COALESCE(MAX("sortOrder"), 0) + 1,
+                      'System'
                FROM "LogDropFilter" WHERE "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::new_v4())
@@ -216,9 +217,10 @@ async fn add_scrub_rules(pool: &PgPool, project: Uuid) -> Result<bool, sqlx::Err
         sqlx::query(
             r#"INSERT INTO "LogScrubRule"
                  ("_id", "version", "projectId", "name", "description", "patternType",
-                  "customRegex", "scrubAction", "fieldsToScrub", "isEnabled", "sortOrder")
+                  "customRegex", "scrubAction", "fieldsToScrub", "isEnabled", "sortOrder",
+                  "createdByActorType")
                SELECT $1, 1, $2, $3, $4, 'custom', $5, 'redact', 'both', TRUE,
-                      COALESCE(MAX("sortOrder"), 0) + 1
+                      COALESCE(MAX("sortOrder"), 0) + 1, 'System'
                FROM "LogScrubRule" WHERE "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::new_v4())

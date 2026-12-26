@@ -654,8 +654,10 @@ async fn exec_record_shown_images(
     }
     let record_ids: Vec<Uuid> = row_projects.iter().map(|(r, _)| *r).collect();
     let project_ids: Vec<Uuid> = row_projects.iter().map(|(_, p)| *p).collect();
-    let sql = r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version")
-                 SELECT DISTINCT "record"."projectId", "file"."_id", $1::text, "record"."recordId", 1
+    let sql = r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version",
+                     "createdByActorType")
+                 SELECT DISTINCT "record"."projectId", "file"."_id", $1::text, "record"."recordId", 1,
+                        'System'
                  FROM unnest($2::uuid[], $3::uuid[]) AS "record"("recordId", "projectId")
                  INNER JOIN "File" AS "file"
                    ON "file"."projectId" = "record"."projectId"

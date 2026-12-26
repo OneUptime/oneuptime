@@ -101,9 +101,9 @@ impl PgRunbookStore {
                 "_id", "createdAt", "updatedAt", "version", "projectId",
                 "kubernetesClusterId", "keyHash", "agentVersion",
                 "lastAliveAt", "connectionStatus", "lastRegisteredAt",
-                "registeredWithIngestionKeyId"
+                "registeredWithIngestionKeyId", "createdByActorType"
             )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $6, $8)
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $6, $8, 'System')
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),
                 "version" = "KubernetesAiAgent"."version" + 1,
@@ -1337,9 +1337,9 @@ pub(super) async fn save_resource_ai_agent(
             "_id", "createdAt", "updatedAt", "version", "projectId",
             "resourceType", "resourceId", "resourceIdentifier", "keyHash",
             "agentVersion", "lastAliveAt", "connectionStatus", "lastRegisteredAt",
-            "registeredWithIngestionKeyId"
+            "registeredWithIngestionKeyId", "createdByActorType"
         )
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $10)
+        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $10, 'System')
         ON CONFLICT ("_id") DO UPDATE SET
             "updatedAt" = NOW(),
             "version" = "ResourceAiAgent"."version" + 1,

@@ -326,8 +326,8 @@ impl StepContext<'_> {
         let logged = sqlx::query(
             r#"INSERT INTO "WebhookLog" ("_id", "createdAt", "updatedAt", "version", "projectId",
                    "webhookUrl", "requestBody", "responseStatusCode", "responseBody", "status",
-                   "statusMessage", "attempts")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+                   "statusMessage", "attempts", "createdByActorType")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(log_id)
         .bind(self.case.project_id)

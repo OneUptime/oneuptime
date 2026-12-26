@@ -275,6 +275,18 @@ async fn a_second_look_asks_no_rule_to_fix_the_incident() -> TestResult {
     let (_, run) = outage.is_looked_at_again().await?;
     // They were asked when the first one was over.
     assert_eq!(decisions().await?, ["Evaluated"]);
+    // OneUptime made the decision, and the second look.
+    let made_by: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "createdByActorType" FROM "AutoRemediationDecision" WHERE "incidentId" = $1::uuid
+           UNION ALL
+           SELECT "createdByActorType" FROM "AIRun" WHERE "_id" = $2"#,
+    )
+    .bind(&outage.incident.id)
+    .bind(run)
+    .fetch_all(&outage.world.pool)
+    .await?;
+    let oneuptime = Some("System".to_string());
+    assert_eq!(made_by, [oneuptime.clone(), oneuptime]);
     let waits = r#"UPDATE "AutoRemediationDecision" SET stage = 'WaitingForInvestigation'
                     WHERE "incidentId" = $1::uuid"#;
     outage.change(&outage.incident, waits).await?;

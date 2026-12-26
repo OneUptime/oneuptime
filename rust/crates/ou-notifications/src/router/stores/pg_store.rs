@@ -188,7 +188,8 @@ impl NotificationDataStore for PgNotificationDataStore {
                 "alertId", "scheduledMaintenanceId", "statusPageId",
                 "statusPageAnnouncementId", "userId", "onCallDutyPolicyId",
                 "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId",
-                "teamId", "smsCostInUSDCents", "createdAt", "updatedAt", "version"
+                "teamId", "smsCostInUSDCents", "createdAt", "updatedAt", "version",
+                "createdByActorType"
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 $6, $7, $8, $9,
@@ -196,7 +197,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 $13, $14, $15,
                 $16, $17, $18,
                 $19, $20,
-                $21, $22, $23, $23, 1
+                $21, $22, $23, $23, 1, 'System'
             )
             "#,
         )
@@ -250,14 +251,14 @@ impl NotificationDataStore for PgNotificationDataStore {
                    "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
                    "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
                    "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId"
+                   "onCallDutyPolicyScheduleId", "createdByActorType"
                ) VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    $3, $4, $5, $6,
                    $7, $8, $9,
                    $10, $11, $12, $13,
                    $14, $15, $16, $17,
-                   $18, $19, $20
+                   $18, $19, $20, 'System'
                )"#,
         )
         .bind(id)
@@ -304,14 +305,14 @@ impl NotificationDataStore for PgNotificationDataStore {
                    "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
                    "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
                    "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId", "userOnCallLogTimelineId"
+                   "onCallDutyPolicyScheduleId", "userOnCallLogTimelineId", "createdByActorType"
                ) VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    $3, $4, $5, $6,
                    $7, $8, $9,
                    $10, $11, $12, $13,
                    $14, $15, $16, $17,
-                   $18, $19, $20, $21
+                   $18, $19, $20, $21, 'System'
                )"#,
         )
         .bind(id)
@@ -440,7 +441,8 @@ impl NotificationDataStore for PgNotificationDataStore {
                 "alertId", "scheduledMaintenanceId", "statusPageId",
                 "statusPageAnnouncementId", "userId", "onCallDutyPolicyId",
                 "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId",
-                "teamId", "callCostInUSDCents", "createdAt", "updatedAt", "version"
+                "teamId", "callCostInUSDCents", "createdAt", "updatedAt", "version",
+                "createdByActorType"
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 $6, $7, $8, $9,
@@ -448,7 +450,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 $13, $14, $15,
                 $16, $17, $18,
                 $19, $20,
-                $21, $22, $23, $23, 1
+                $21, $22, $23, $23, 1, 'System'
             )
             "#,
         )
@@ -596,7 +598,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 "scheduledMaintenanceId", "statusPageId", "statusPageAnnouncementId",
                 "teamId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
                 "onCallDutyPolicyScheduleId",
-                "createdAt", "updatedAt", "version"
+                "createdAt", "updatedAt", "version", "createdByActorType"
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $7,
@@ -605,7 +607,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 $14, $15, $16,
                 $17, $18, $19,
                 $20,
-                $21, $21, 1
+                $21, $21, 1, 'System'
             )
             "#,
         )
@@ -649,11 +651,11 @@ impl NotificationDataStore for PgNotificationDataStore {
             INSERT INTO "WorkspaceNotificationLog" (
                 "_id", "projectId", "workspaceType", "channelId", "channelName",
                 "threadId", "message", "status", "statusMessage", "userId",
-                "incidentId", "alertId", "createdAt", "updatedAt", "version"
+                "incidentId", "alertId", "createdAt", "updatedAt", "version", "createdByActorType"
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 $6, $7, $8, $9, $10,
-                $11, $12, $13, $13, 1
+                $11, $12, $13, $13, 1, 'System'
             )
             "#,
         )

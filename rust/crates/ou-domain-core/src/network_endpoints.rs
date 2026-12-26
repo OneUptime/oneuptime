@@ -403,10 +403,10 @@ async fn insert_rows(
              "projectId", "macAddress", "ipAddress", "vendor", "attachedNetworkDeviceId",
              "attachedInterfaceIndex", "attachedPortName", "vlanId", "siteId",
              "firstSeenAt", "lastSeenAt", "coarseLastSeenAt", "version",
-             "hostname", "attachmentSource", "attachmentSeenAt")
+             "hostname", "attachmentSource", "attachmentSeenAt", "createdByActorType")
            SELECT $1, seen."mac", seen."ip", seen."vendor", seen."device", seen."index",
              seen."port", seen."vlan", seen."site", seen."at", seen."at", seen."at", 0,
-             seen."hostname", seen."source", seen."attachedAt"
+             seen."hostname", seen."source", seen."attachedAt", 'System'
            FROM UNNEST($2::text[], $3::text[], $4::text[], $5::uuid[], $6::int[], $7::text[],
                        $8::int[], $9::uuid[], $10::timestamptz[], $11::text[], $12::text[],
                        $13::timestamptz[])

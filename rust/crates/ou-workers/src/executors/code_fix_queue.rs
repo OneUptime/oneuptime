@@ -929,14 +929,14 @@ pub async fn settle_stale_runs(
                 if let Err(err) = sqlx::query(
                     r#"INSERT INTO "AIRunEvent" (
                            "_id", "version", "projectId", "aiRunId", "sequence",
-                           "eventType", "resultSummary"
+                           "eventType", "resultSummary", "createdByActorType"
                        )
                        VALUES (
                            $1, 1, $2, $3,
                            (SELECT COALESCE(MAX("sequence") + 1, 0)
                             FROM "AIRunEvent"
                             WHERE "aiRunId" = $3 AND "deletedAt" IS NULL),
-                           'ProgressLog', $4
+                           'ProgressLog', $4, 'System'
                        )"#,
                 )
                 .bind(Uuid::new_v4())

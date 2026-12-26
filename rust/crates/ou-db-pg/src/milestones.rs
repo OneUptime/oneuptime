@@ -495,8 +495,9 @@ impl ProjectMilestones {
         memo_key: &str,
     ) -> bool {
         let inserted: Option<Uuid> = match sqlx::query_scalar(
-            r#"INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version")
-               VALUES ($1, $2, $3, false, 1)
+            r#"INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version",
+                   "createdByActorType")
+               VALUES ($1, $2, $3, false, 1, 'System')
                ON CONFLICT ("projectId", "milestone") DO NOTHING
                RETURNING "_id""#,
         )

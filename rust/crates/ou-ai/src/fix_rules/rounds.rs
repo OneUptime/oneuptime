@@ -276,9 +276,10 @@ impl Subject<'_> {
                    "_id", "version", "projectId", "ruleNameSnapshot", "incidentId", "alertId",
                    "kubernetesClusterId", "resourceType", "resourceId", "status",
                    "executionMode", "suggestionType", "verificationWindowMinutes",
-                   "autoResolveOnRecovery"
+                   "autoResolveOnRecovery", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Planning', $9, 'CommandPlan', $10, $11)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Planning', $9, 'CommandPlan', $10, $11,
+                       'System')"#,
         )
         .bind(suggestion_id)
         .bind(self.project_id)
@@ -288,7 +289,11 @@ impl Subject<'_> {
         .bind(target.kind.is_none().then_some(target.id))
         .bind(target.kind.map(AiResourceType::as_str))
         .bind(target.kind.map(|_| target.id))
-        .bind(if runs_on_its_own { "FullAuto" } else { "Suggest" })
+        .bind(if runs_on_its_own {
+            "FullAuto"
+        } else {
+            "Suggest"
+        })
         .bind(i32::try_from(DEFAULT_VERIFICATION_WINDOW_MINUTES).unwrap_or(15))
         .bind(runs_on_its_own)
         .execute(self.pool)

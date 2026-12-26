@@ -425,11 +425,11 @@ async fn insert_commitment_row(
               "region", "scope", "appliesTo", "termMonths", "paymentOption", "startsAt",
               "endsAt", "state", "isAutoRenew", "hourlyCommitment", "quantity", "upfrontCost",
               "recurringHourlyCost", "currency", "utilizationPercent", "weekUtilizationPercent",
-              "figures", "lastSeenAt")
+              "figures", "lastSeenAt", "createdByActorType")
            VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
                    $17, $18, $19, $20::float8::numeric, $21::float8::numeric,
                    $22::float8::numeric, $23::float8::numeric, $24, $25::float8::numeric,
-                   $26::float8::numeric, $27, $2)"#,
+                   $26::float8::numeric, $27, $2, 'System')"#,
     )
     .bind(id)
     .bind(now)

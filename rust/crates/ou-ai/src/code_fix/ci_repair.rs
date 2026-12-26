@@ -1079,10 +1079,10 @@ impl CiRepairs {
             r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
                  "status", "codeRepositoryId", "triggeredByIncidentId", "triggeredByAlertId",
                  "llmProviderId", "taskContext", "taskNumber", "carriedIncidentIds",
-                 "carriedAlertIds", "createdAt", "updatedAt")
+                 "carriedAlertIds", "createdAt", "updatedAt", "createdByActorType")
                VALUES ($1, 1, $2, 'CodeFix', 'GitHubPullRequestRevision', 'Queued', $3, $4, $5,
                        $6, $7, $8, NULLIF($9::jsonb, '[]'::jsonb), NULLIF($10::jsonb, '[]'::jsonb),
-                       now(), now())"#,
+                       now(), now(), 'System')"#,
         )
         .bind(run_id)
         .bind(candidate.project_id)

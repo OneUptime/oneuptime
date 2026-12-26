@@ -8,7 +8,9 @@ use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, WriteSource};
 
 /// Makes the document of an incident the first time anyone opens it, unless it is there
 /// already (`openDocument`).
-pub const INSERT_DOCUMENT: &str = r#"INSERT INTO "IncidentPostmortemDocument" ("projectId", "incidentId", "state", "writtenMarkdown", "isWriteBackPending", "mentionedUserIds", "version") VALUES ($1, $2, $3, $4, false, '[]'::jsonb, 1) ON CONFLICT ("incidentId") DO NOTHING"#;
+pub const INSERT_DOCUMENT: &str = r#"INSERT INTO "IncidentPostmortemDocument" ("projectId", "incidentId", "state", "writtenMarkdown", "isWriteBackPending", "mentionedUserIds", "version",
+        "createdByActorType") VALUES ($1, $2, $3, $4, false, '[]'::jsonb, 1,
+    'System') ON CONFLICT ("incidentId") DO NOTHING"#;
 
 /// Reads the document's row, locked (`lockRow`).
 pub const LOCK_DOCUMENT: &str = r#"SELECT "projectId", "incidentId", "state", "writtenMarkdown", "isWriteBackPending", "lastEditedAt", "lastEditedByUserId", "editingStartedAt", "editingStartedMarkdown", "editingUserIds", "mentionedUserIds", "mentionedByUserIds", "pendingEditCount", "pendingEditBytes" FROM "IncidentPostmortemDocument" WHERE "incidentId" = $1 FOR UPDATE"#;
@@ -48,8 +50,9 @@ pub const ADD_EDIT: &str = r#"WITH "kept" AS (
            AND octet_length("state") / 4 * 3 + "pendingEditBytes" + $4::integer <= $5::integer
          RETURNING "projectId", "incidentId", "pendingEditCount", "pendingEditBytes"
        ), "added" AS (
-         INSERT INTO "IncidentPostmortemDocumentEdit" ("projectId", "incidentId", "yjsUpdate", "version")
-         SELECT "projectId", "incidentId", $6::bytea, 1 FROM "kept"
+         INSERT INTO "IncidentPostmortemDocumentEdit" ("projectId", "incidentId", "yjsUpdate", "version",
+             "createdByActorType")
+         SELECT "projectId", "incidentId", $6::bytea, 1, 'System' FROM "kept"
        )
        SELECT "pendingEditCount", "pendingEditBytes" FROM "kept""#;
 

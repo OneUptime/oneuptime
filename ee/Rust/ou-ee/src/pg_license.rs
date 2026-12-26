@@ -1087,8 +1087,8 @@ impl PgLicenseStore {
             r#"INSERT INTO "EnterpriseLicenseInstance"
                (_id, version, "enterpriseLicenseId", "instanceId", host,
                 "userCount", "userEmailHashes", "lastReportedAt",
-                "masterAdminEmails", "oneuptimeVersion")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+                "masterAdminEmails", "oneuptimeVersion", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(input.license_id)
@@ -1211,8 +1211,8 @@ impl PgLicenseStore {
         sqlx::query(
             r#"INSERT INTO "EnterpriseLicenseActivity"
                (_id, version, "enterpriseLicenseId", "activityType",
-                "instanceId", "licenseExpiresAt", "actorEmail")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+                "instanceId", "licenseExpiresAt", "actorEmail", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'System')"#,
         )
         .bind(id)
         .bind(license_id)
@@ -1273,8 +1273,9 @@ impl PgLicenseStore {
         let normalized_email = email.trim().to_ascii_lowercase();
         sqlx::query(
             r#"INSERT INTO "EnterpriseLicenseAccessLink"
-               (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
-               VALUES ($1, 1, $2, $3, $4, $5)"#,
+               (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt",
+                   "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(license_id)

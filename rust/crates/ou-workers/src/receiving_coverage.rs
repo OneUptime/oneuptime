@@ -505,8 +505,9 @@ pub async fn record_receiving_heartbeat(pool: &PgPool) -> Result<bool, sqlx::Err
              WHERE "period"."_id" = "fresh"."_id"
              RETURNING "period"."_id"
            ), "started" AS (
-             INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
-             SELECT now(), now(), 1
+             INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version",
+                 "createdByActorType")
+             SELECT now(), now(), 1, 'System'
              WHERE NOT EXISTS (SELECT 1 FROM "extended")
              RETURNING "_id"
            )
@@ -539,8 +540,9 @@ pub async fn record_receiving_heartbeat_at(
              WHERE "period"."_id" = "fresh"."_id"
              RETURNING "period"."_id"
            ), "started" AS (
-             INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
-             SELECT $1, $1, 1
+             INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version",
+                 "createdByActorType")
+             SELECT $1, $1, 1, 'System'
              WHERE NOT EXISTS (SELECT 1 FROM "extended")
              RETURNING "_id"
            )
@@ -662,9 +664,10 @@ pub async fn record_ingest_loss_period(
              RETURNING "period"."_id"
            )
            INSERT INTO "InstanceIngestLossPeriod" (
-             "startedAt", "lastLostAt", "lostBatches", "lostQueues", "reasons", "version"
+             "startedAt", "lastLostAt", "lostBatches", "lostQueues", "reasons", "version",
+             "createdByActorType"
            )
-           SELECT $1, $2, $4, $5::jsonb, $6::jsonb, 1
+           SELECT $1, $2, $4, $5::jsonb, $6::jsonb, 1, 'System'
            WHERE NOT EXISTS (SELECT 1 FROM "extended")"#,
     )
     .bind(started_at)

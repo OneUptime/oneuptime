@@ -1581,9 +1581,10 @@ pub(super) async fn auto_remediation_round_try_again(
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "runType", "status", "attemptCount", "handedBackCount",
                    "codeFixRecommendation", "triggeredByIncidentId", "triggeredByAlertId",
-                   "triggeredByAutoRemediationSuggestionId", "llmProviderId"
+                   "triggeredByAutoRemediationSuggestionId", "llmProviderId", "createdByActorType"
                )
-               VALUES ($1, $2, $2, 1, $3, $6, 'Queued', 0, 0, 'NotRecommended', $4, $5, $7, $8)"#,
+               VALUES ($1, $2, $2, 1, $3, $6, 'Queued', 0, 0, 'NotRecommended', $4, $5, $7, $8,
+                       'System')"#,
         )
         .bind(new_run_id)
         .bind(now)

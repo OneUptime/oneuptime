@@ -616,8 +616,9 @@ impl GlobalConfigStore for PgCoreStore {
         // The one row, made where there is none, and held until this is done: whoever saves a
         // setting meanwhile waits.
         sqlx::query(
-            r#"INSERT INTO "GlobalConfig" ("_id", "version", "createdAt", "updatedAt")
-               VALUES ($1, 0, now(), now()) ON CONFLICT ("_id") DO NOTHING"#,
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "createdAt", "updatedAt",
+                   "createdByActorType")
+               VALUES ($1, 0, now(), now(), 'System') ON CONFLICT ("_id") DO NOTHING"#,
         )
         .bind(Uuid::nil())
         .execute(&mut *tx)

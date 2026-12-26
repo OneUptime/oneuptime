@@ -539,8 +539,9 @@ impl PgScimStore {
                     r#"INSERT INTO "User"
                        (_id, version, name, email, slug, password, "passwordSalt",
                         "isPasswordGenerated", "isEmailVerified", "companyPhoneNumber",
-                        "isCompanyPhoneNumberAddedByAdmin")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7, $7 IS NOT NULL)"#,
+                        "isCompanyPhoneNumberAddedByAdmin", "createdByActorType")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7, $7 IS NOT NULL,
+                               'System')"#,
                 )
                 .bind(id)
                 .bind(cap_scim_name(name.as_deref(), 50))
@@ -610,8 +611,8 @@ impl PgScimStore {
         sqlx::query(
             r#"INSERT INTO "ProjectSCIMUser"
                (_id, version, "projectId", "projectScimId", "userId",
-                "isActive", "userName", "externalId", "scimAttributes")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
+                "isActive", "userName", "externalId", "scimAttributes", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(conn.project_id)

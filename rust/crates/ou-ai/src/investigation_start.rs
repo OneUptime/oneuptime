@@ -944,10 +944,10 @@ pub(crate) async fn add_run(
                "_id", "version", "projectId", "runType", "status", "attemptCount",
                "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId",
                "triggeredByAlertId", "monitorId", "llmProviderId", "ruleWaitMinutes",
-               "followUpForAlertId"
+               "followUpForAlertId", "createdByActorType"
            )
            VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0, 'NotRecommended',
-                   $3, $4, $5, $6, $7, $8)"#,
+                   $3, $4, $5, $6, $7, $8, 'System')"#,
     )
     .bind(run_id)
     .bind(project_id)

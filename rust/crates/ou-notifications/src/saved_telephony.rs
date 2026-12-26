@@ -8,7 +8,8 @@ use uuid::Uuid;
 /// Saves `settings`, by their columns in `GlobalConfig`, in place of all that were saved before.
 pub async fn save_server_telephony(pool: &PgPool, settings: &Value) -> Result<(), sqlx::Error> {
     sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+        r#"INSERT INTO "GlobalConfig" ("_id", "version",
+               "createdByActorType") VALUES ($1, 1, 'System')
            ON CONFLICT ("_id") DO NOTHING"#,
     )
     .bind(Uuid::nil())

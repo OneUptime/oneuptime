@@ -34,14 +34,15 @@ impl PgAiPipelinesStore {
                    "fingerprint", "title", "detailMarkdown", "serviceName", "evidence",
                    "firstSeenAt", "lastSeenAt", "occurrenceCount",
                    "triageAiRunId", "fixAiRunId", "triageSummaryMarkdown", "triageCompletedAt",
-                   "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "classification"
+                   "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "classification",
+                   "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4, $5,
                    $6, $7, $8, $9, $10,
                    $11, $12, $13,
                    $14, $15, $16, $17,
-                   $18, $19, $20, $21
+                   $18, $19, $20, $21, 'System'
                )
                RETURNING {INSIGHT_COLUMNS}"#
         );
@@ -475,9 +476,9 @@ impl PgAiPipelinesStore {
             r#"INSERT INTO "SecurityCaseEvidence" (
                    "_id", "version", "projectId", "securityCaseId",
                    "kind", "name", "description", "url",
-                   "eventUid", "eventTime", "eventSnapshot"
+                   "eventUid", "eventTime", "eventSnapshot", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System')
                RETURNING "_id", "projectId", "securityCaseId", "kind", "name",
                          "description", "url", "eventUid", "eventTime",
                          "eventSnapshot", "createdAt""#,
@@ -599,13 +600,13 @@ impl PgAiPipelinesStore {
                    "_id", "version", "projectId", "securityCaseId", "aiRunId",
                    "kind", "area", "mode", "status", "reason",
                    "stepKey", "target", "evidence", "report",
-                   "askedAt", "decidedAt", "decidedByUserId", "doneAt"
+                   "askedAt", "decidedAt", "decidedByUserId", "doneAt", "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
                    $5, $6, $7, $8, $9,
                    $10, $11, $12, $13,
-                   $14, $15, $16, $17
+                   $14, $15, $16, $17, 'System'
                )
                RETURNING {SECURITY_ACTION_COLUMNS}"#
         );

@@ -760,8 +760,8 @@ impl VercelProvider {
             r#"INSERT INTO "VercelMarketplaceInstallation" AS installation (version,
                    "installationId", "vercelAccountId", "accessToken", "tokenType", scopes,
                    "acceptedPolicies", "accountName", "accountUrl", "contactEmail", "contactName",
-                   status)
-               VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                   status, "createdByActorType")
+               VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'System')
                ON CONFLICT ("installationId") DO UPDATE
                SET "vercelAccountId" = EXCLUDED."vercelAccountId",
                    "accessToken" = EXCLUDED."accessToken", "tokenType" = EXCLUDED."tokenType",
@@ -902,9 +902,9 @@ impl VercelProvider {
                            "externalSubscriptionId", "externalCustomerId", "externalOfferId",
                            "externalPlanId", "purchaserEmail", details, status, "projectId",
                            "linkedByUserId", "linkedAt", "lastSyncedAt", "usageReportedUntil",
-                           "unreportedUsageInUSD")
+                           "unreportedUsageInUSD", "createdByActorType")
                        VALUES (1, 'Vercel', $1, $2, $3, $4, $5, $6, 'Active', $7, $8, NOW(), NOW(),
-                               NOW(), 0)"#,
+                               NOW(), 0, 'System')"#,
                 )
                 .bind(&resource_id)
                 .bind(installation_id)
@@ -1098,8 +1098,8 @@ impl VercelProvider {
                 .map_err(said)?;
         sqlx::query(
             r#"INSERT INTO "User" (_id, version, name, email, slug, password, "passwordSalt",
-                                   "isPasswordGenerated", "isEmailVerified")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, true, true)"#,
+                                   "isPasswordGenerated", "isEmailVerified", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, 'System')"#,
         )
         .bind(id)
         .bind(

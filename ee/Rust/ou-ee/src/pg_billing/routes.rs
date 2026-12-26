@@ -1517,8 +1517,9 @@ async fn execute_reseller_plan_action(
             sqlx::query(
                 r#"INSERT INTO "PromoCode"
                    (_id, version, "promoCodeId", "resellerId", "resellerPlanId",
-                    "userEmail", "planType", "resellerLicenseId", "isPromoCodeUsed")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, false)"#,
+                    "userEmail", "planType", "resellerLicenseId", "isPromoCodeUsed",
+                    "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, false, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(&coupon_id)

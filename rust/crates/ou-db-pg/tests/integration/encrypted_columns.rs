@@ -62,7 +62,7 @@ fn item_on(line: &str) -> Option<&str> {
 
 /// The functions and constants of a source file, each with its code on one line, without what its
 /// comments say. A file ends with its tests.
-fn items_of(source: &str) -> Vec<(&str, String)> {
+pub(super) fn items_of(source: &str) -> Vec<(&str, String)> {
     let mut items: Vec<(&str, String)> = Vec::new();
     let mut before = "";
     for line in source.lines() {
@@ -192,11 +192,18 @@ fn source_files(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn no_statement_writes_an_encrypted_column_as_it_came_unlisted() -> Result<(), Box<dyn Error>> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let is_here =
-        |place: &str| !place.starts_with(ENTERPRISE) || workspace.join(ENTERPRISE).is_dir();
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Whether this checkout has `place`.
+pub(super) fn is_here(place: &str) -> bool {
+    !place.starts_with(ENTERPRISE) || workspace().join(ENTERPRISE).is_dir()
+}
+
+/// The source files of the product without its tests: where each is, and what it says.
+pub(super) fn sources() -> Result<Vec<(String, String)>, Box<dyn Error>> {
+    let workspace = workspace();
     let mut files = Vec::new();
     for top in ["crates", "bins", ENTERPRISE] {
         if !is_here(top) {
@@ -209,11 +216,19 @@ fn no_statement_writes_an_encrypted_column_as_it_came_unlisted() -> Result<(), B
             }
         }
     }
-    let mut found = Vec::new();
+    let mut sources = Vec::new();
     for file in &files {
         let place = file.strip_prefix(&workspace)?.to_string_lossy();
-        let place = place.replace('\\', "/");
-        for (name, columns) in written_as_it_came(&std::fs::read_to_string(file)?) {
+        sources.push((place.replace('\\', "/"), std::fs::read_to_string(file)?));
+    }
+    Ok(sources)
+}
+
+#[test]
+fn no_statement_writes_an_encrypted_column_as_it_came_unlisted() -> Result<(), Box<dyn Error>> {
+    let mut found = Vec::new();
+    for (place, source) in sources()? {
+        for (name, columns) in written_as_it_came(&source) {
             found.push((place.clone(), name.to_string(), columns));
         }
     }

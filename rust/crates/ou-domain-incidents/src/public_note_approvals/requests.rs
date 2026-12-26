@@ -105,9 +105,9 @@ impl PublicNoteAsks {
         let claimed: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "PublicNoteApprovalRequest"
                    ("projectId", "userId", "noteId", "{column}", "submittedAt", "stepId",
-                    "kind", "isFinal", "isAskedAgain", "version")
+                    "kind", "isFinal", "isAskedAgain", "version", "createdByActorType")
                SELECT $1, $2, note."_id", note."_id", $4, $5,
-                      ask."kind", ask."isFinal", ask."isAskedAgain", 1
+                      ask."kind", ask."isFinal", ask."isAskedAgain", 1, 'System'
                FROM "{table}" note,
                     (VALUES ('Notifications', FALSE, $6), ('Chat', $7, FALSE))
                         AS ask("kind", "isFinal", "isAskedAgain")

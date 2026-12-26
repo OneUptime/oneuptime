@@ -374,8 +374,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
                 sqlx::query(
                     r#"
                     INSERT INTO "TelemetrySourceMapContent"
-                        (_id, version, "projectId", "serviceId", "contentHash", "sizeInBytes", "compressedContent")
-                    VALUES ($1, 1, $2::uuid, $3::uuid, $4, $5, $6)
+                        (_id, version, "projectId", "serviceId", "contentHash", "sizeInBytes", "compressedContent",
+                        "createdByActorType")
+                    VALUES ($1, 1, $2::uuid, $3::uuid, $4, $5, $6, 'System')
                     ON CONFLICT ("projectId", "serviceId", "contentHash")
                     DO UPDATE SET
                         "sizeInBytes" = EXCLUDED."sizeInBytes",

@@ -405,9 +405,10 @@ pub async fn read_through_agent(
         r#"INSERT INTO "RunnerJob" ("version", "projectId", "stepId", "runsOnGlobalRunner",
                "status", "stepType", "origin", "script", "payload", "timeoutInMs",
                "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
-               "kubernetesClusterId", "targetKubernetesAiAgentId", "targetAgentId")
+               "kubernetesClusterId", "targetKubernetesAiAgentId", "targetAgentId",
+               "createdByActorType")
            SELECT 1, p."_id", $3, FALSE, 'Pending', 'Kubectl', 'AiInvestigation', $4, $5, $6,
-                  now() + make_interval(secs => $7), $8, $9, $1, $10, $11
+                  now() + make_interval(secs => $7), $8, $9, $1, $10, $11, 'System'
            FROM "Project" p
            WHERE p."_id" = $2 AND p."deletedAt" IS NULL AND COALESCE(p."enableAi", TRUE)
            RETURNING "_id""#,
@@ -528,9 +529,9 @@ pub async fn hand_over(
                "payload", "timeoutInMs", "claimDeadlineAt", "aiRunId",
                "autoRemediationSuggestionId", "targetAgentId", "kubernetesClusterId",
                "targetKubernetesAiAgentId", "resourceType", "resourceId",
-               "targetResourceAiAgentId")
+               "targetResourceAiAgentId", "createdByActorType")
            VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Pending', $5, 'AiRemediation', $6, $7, $8, $9,
-                   $10, $11, $12, $13, $14, $15, $16, $17)"#,
+                   $10, $11, $12, $13, $14, $15, $16, $17, 'System')"#,
     )
     .bind(job)
     .bind(now)
