@@ -156,6 +156,21 @@ async fn results_that_waited_never_put_a_monitor_back() -> TestResult {
     Ok(())
 }
 
+/// A probe keeps what it found while OneUptime was away (#17769).
+#[tokio::test]
+async fn what_a_probe_kept_for_hours_opens_its_incident_when_it_arrives() -> TestResult {
+    let Some(site) = Site::checked_by("Frankfurt").await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let hours_ago = |hours: i64| now - ChronoDuration::hours(hours);
+    // It is checked once a day.
+    site.hear(true, hours_ago(27), hours_ago(27)).await?;
+    site.hear(false, hours_ago(3), now).await?;
+    assert_eq!(site.open_incidents().await?, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_log_names_a_probe_whose_results_are_dropped_for_minutes() -> TestResult {
     let Some(site) = Site::checked_by("Frankfurt").await? else {

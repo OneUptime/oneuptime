@@ -80,13 +80,24 @@ const MAX_SEARCH_ITERATIONS: u32 = 1_000_000;
 /// 30th of February). The TS probe also gives up at once on a day no month it names has, even
 /// one a day of the week it names makes run: that is not copied.
 pub(crate) fn cadence(monitoring_interval: &str, from: DateTime<Utc>) -> Option<Duration> {
-    let parsed = Cron::parse(&to_cron(monitoring_interval)?)?;
-    let first = parsed.next_after(from)?;
-    let second = parsed.next_after(first)?;
+    let [first, second] = next_two_runs(monitoring_interval, from)?;
     (second - first)
         .to_std()
         .ok()
         .filter(|cadence| !cadence.is_zero())
+}
+
+/// After how long a monitor that is checked at `from` is due again: at its next run, and not
+/// before the time between two of its runs is over.
+pub(crate) fn due_again_in(monitoring_interval: &str, from: DateTime<Utc>) -> Option<Duration> {
+    let [first, second] = next_two_runs(monitoring_interval, from)?;
+    (first - from).max(second - first).to_std().ok()
+}
+
+fn next_two_runs(monitoring_interval: &str, from: DateTime<Utc>) -> Option<[DateTime<Utc>; 2]> {
+    let parsed = Cron::parse(&to_cron(monitoring_interval)?)?;
+    let first = parsed.next_after(from)?;
+    Some([first, parsed.next_after(first)?])
 }
 
 /// The cron expression `value` stands for (`MonitoringIntervalUtil.toCronOrNull`): a cron
@@ -516,6 +527,26 @@ mod tests {
             cadence("0 0 29 2 *", from).map(|c| c.as_secs() / 86_400),
             Some(4 * 365 + 1)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_monitor_is_due_again_at_its_next_run_and_not_within_its_interval() -> TestResult {
+        let from = at("2026-01-15T10:07:30Z")?;
+        for (interval, seconds) in [
+            // The next run is in two and a half minutes, but only five after the last one.
+            ("*/5 * * * *", Some(300)),
+            ("Every day", Some(86_400)),
+            // The next run is on Monday at 9:00, the one after it five minutes later.
+            ("*/5 9 * * 1", Some(3 * 86_400 + 22 * 3_600 + 52 * 60 + 30)),
+            ("not a schedule", None),
+        ] {
+            assert_eq!(
+                due_again_in(interval, from).map(|wait| wait.as_secs()),
+                seconds,
+                "{interval:?}"
+            );
+        }
         Ok(())
     }
 }

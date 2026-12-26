@@ -6,6 +6,7 @@
 //! - Periodic flush interval (`PROBE_INGEST_FLUSH_INTERVAL_MS`) + explicit graceful `flush()`
 //! - Bounded queue (`PROBE_INGEST_MAX_QUEUE_SIZE`, and 256 MB) shedding excess items to cap RSS
 //! - Retry with `Retry-After` + exponential backoff on `408`, `429`, `503`, `5xx`, and transport errors
+//! - What OneUptime does not take after that waits in the queue until it does (`waiting`)
 //! - Automatic single-item split to `/probe/response/ingest` on `400` or `413` when `batch.len() > 1`
 //! - Rolling-upgrade fallback to `/probe/response/ingest` for 5 minutes on `404` or `405`
 
@@ -17,12 +18,14 @@ use http::StatusCode;
 use ou_runtime::app_metrics::{probe, Metric};
 use ou_runtime::faults::essential;
 use parking_lot::Mutex;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{oneshot, Notify, Semaphore};
+
+mod waiting;
 
 /// Maximum estimated JSON bytes per batch (`10 MiB`, matching `DEFAULT_MAX_BATCH_BYTES`).
 pub const DEFAULT_MAX_BATCH_BYTES: usize = 10 * 1024 * 1024;
@@ -205,7 +208,16 @@ struct QueuedItem {
     response: ProbeMonitorResponse,
     what: String,
     estimated_bytes: usize,
-    tx: oneshot::Sender<Result<(), BatcherError>>,
+    /// Tells the check what became of its result. None once the result waits for OneUptime: its
+    /// check does not wait with it.
+    tx: Option<oneshot::Sender<Result<(), BatcherError>>>,
+    /// Which one it is of all that were handed in.
+    number: u64,
+    /// Until when it may wait for OneUptime.
+    waits_until: Instant,
+    /// How often OneUptime failed on it while it took other things, and when it failed last.
+    failures: u32,
+    failed_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -214,6 +226,42 @@ struct QueueState {
     queued_bytes: usize,
     batch_unsupported_until: Option<Instant>,
     in_flight: usize,
+    /// How many results were handed in.
+    handed_in: u64,
+    /// The number of the newest result of each step, of those handed in since nothing waited.
+    newest: HashMap<waiting::Step, u64>,
+    /// While OneUptime takes no results.
+    outage: Option<waiting::Outage>,
+    /// The probe stops: what OneUptime does not take now is lost.
+    is_stopping: bool,
+    lost_at_the_end: usize,
+}
+
+impl QueueState {
+    /// Takes the next batch off the queue: at least one item, then more while the
+    /// batch stays within the item and byte caps.
+    fn next_batch(&mut self, config: &BatcherConfig) -> Vec<QueuedItem> {
+        // A zero batch size would never take anything and strand every caller.
+        let max_items = config.batch_size.max(1);
+        let mut batch: Vec<QueuedItem> = Vec::new();
+        let mut batch_bytes = 0usize;
+        while batch.len() < max_items {
+            let fits = |front: &mut QueuedItem| {
+                batch.is_empty()
+                    || batch_bytes.saturating_add(front.estimated_bytes) <= config.max_batch_bytes
+            };
+            let Some(item) = self.items.pop_front_if(fits) else {
+                break;
+            };
+            batch_bytes = batch_bytes.saturating_add(item.estimated_bytes);
+            self.queued_bytes = self.queued_bytes.saturating_sub(item.estimated_bytes);
+            batch.push(item);
+        }
+        if !batch.is_empty() {
+            self.in_flight = self.in_flight.saturating_add(1);
+        }
+        batch
+    }
 }
 
 /// Thread-safe, memory-bounded response batcher for `ProbeMonitorResponse`.
@@ -297,6 +345,18 @@ impl ProbeResponseBatcher {
         response: ProbeMonitorResponse,
         what: impl Into<String>,
     ) -> Result<(), BatcherError> {
+        self.enqueue_until_due_again(response, what, None).await
+    }
+
+    /// The same for a monitor that is due again after `due_again_in`. That long its result waits
+    /// at most while OneUptime cannot take it. The check does not wait for that: it gets its
+    /// `Ok` as soon as its result waits.
+    pub(crate) async fn enqueue_until_due_again(
+        &self,
+        response: ProbeMonitorResponse,
+        what: impl Into<String>,
+        due_again_in: Option<Duration>,
+    ) -> Result<(), BatcherError> {
         let what_str = what.into();
         let step_id = response.monitor_step_id.as_str().to_string();
         let estimated_bytes = serde_json::to_vec(&response)
@@ -310,10 +370,7 @@ impl ProbeResponseBatcher {
         {
             let mut guard = self.state.lock();
             let pending = guard.items.len();
-            let bytes = guard.queued_bytes.saturating_add(estimated_bytes);
-            if pending >= self.config.max_queue_size
-                || pending > 0 && bytes > self.config.max_queued_bytes
-            {
+            if !guard.has_room_for(estimated_bytes, &self.config) {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);
                 MONITOR_BATCHES.dropped(1, "queue_full");
                 return Err(BatcherError::QueueFull {
@@ -324,13 +381,23 @@ impl ProbeResponseBatcher {
                 });
             }
             let was_empty = guard.items.is_empty();
-            guard.items.push_back(QueuedItem {
+            let is_away = guard.is_away();
+            guard.handed_in += 1;
+            let number = guard.handed_in;
+            guard.newest.insert(waiting::step_of(&response), number);
+            guard.push(QueuedItem {
                 response,
                 what: what_str,
                 estimated_bytes,
-                tx,
+                tx: (!is_away).then_some(tx),
+                number,
+                waits_until: waiting::waits_until(due_again_in),
+                failures: 0,
+                failed_at: None,
             });
-            guard.queued_bytes = bytes;
+            if is_away {
+                return Ok(());
+            }
             trigger_now = self.config.flush_interval.is_zero()
                 || guard.items.len() >= self.config.batch_size
                 || guard.queued_bytes >= self.config.max_batch_bytes;
@@ -358,15 +425,21 @@ impl ProbeResponseBatcher {
         }
     }
 
-    /// Forces every queued item to be flushed and waits until all in-flight batches finish.
+    /// Forces every queued item to be flushed and waits until all in-flight batches finish: the
+    /// probe stops, so what OneUptime does not take now is lost.
     pub async fn flush(&self) {
+        self.state.lock().is_stopping = true;
         loop {
             // Created before the state is read, so a drain that finishes in between
             // still wakes it (`notify_waiters` reaches every created `Notified`).
             let notified = self.drain_done.notified();
             let has_items = {
-                let guard = self.state.lock();
+                let mut guard = self.state.lock();
                 if guard.items.is_empty() && guard.in_flight == 0 {
+                    guard.is_stopping = false;
+                    let lost = std::mem::take(&mut guard.lost_at_the_end);
+                    drop(guard);
+                    waiting::say_lost_at_the_end(lost);
                     return;
                 }
                 !guard.items.is_empty()
@@ -378,31 +451,13 @@ impl ProbeResponseBatcher {
         }
     }
 
-    /// Takes the next batch off the queue: at least one item, then more while the
-    /// batch stays within the item and byte caps.
+    /// The batch that goes next. None goes while OneUptime takes no results.
     fn slice_next_batch(&self) -> Vec<QueuedItem> {
         let mut guard = self.state.lock();
-        // A zero batch size would never take anything and strand every caller.
-        let max_items = self.config.batch_size.max(1);
-        let mut batch: Vec<QueuedItem> = Vec::new();
-        let mut batch_bytes = 0usize;
-        while batch.len() < max_items {
-            let fits = |front: &mut QueuedItem| {
-                batch.is_empty()
-                    || batch_bytes.saturating_add(front.estimated_bytes)
-                        <= self.config.max_batch_bytes
-            };
-            let Some(item) = guard.items.pop_front_if(fits) else {
-                break;
-            };
-            batch_bytes = batch_bytes.saturating_add(item.estimated_bytes);
-            guard.queued_bytes = guard.queued_bytes.saturating_sub(item.estimated_bytes);
-            batch.push(item);
+        if guard.is_away() {
+            return Vec::new();
         }
-        if !batch.is_empty() {
-            guard.in_flight = guard.in_flight.saturating_add(1);
-        }
-        batch
+        guard.next_batch(&self.config)
     }
 
     fn spawn_drain(&self) {
@@ -416,21 +471,36 @@ impl ProbeResponseBatcher {
             tokio::spawn(essential("The report of the checks", async move {
                 this.deliver_batch(batch).await;
                 drop(permit);
-                let should_continue = {
-                    let mut guard = this.state.lock();
-                    guard.in_flight = guard.in_flight.saturating_sub(1);
-                    let remaining = !guard.items.is_empty();
-                    if !remaining && guard.in_flight == 0 {
-                        this.drain_done.notify_waiters();
-                    }
-                    remaining
-                };
-                if should_continue {
-                    this.spawn_drain();
-                } else {
-                    this.drain_done.notify_waiters();
-                }
+                this.batch_ended();
             }));
+        }
+    }
+
+    /// After a batch the next ones go, or whoever waits for the last one is told.
+    fn batch_ended(&self) {
+        let should_continue = {
+            let mut guard = self.state.lock();
+            guard.in_flight = guard.in_flight.saturating_sub(1);
+            let remaining = !guard.items.is_empty();
+            if !remaining && guard.in_flight == 0 {
+                guard.newest.clear();
+            }
+            remaining
+        };
+        if should_continue {
+            self.spawn_drain();
+        } else {
+            self.drain_done.notify_waiters();
+        }
+    }
+
+    /// How often what was not taken is sent again at once. Not while OneUptime takes no results:
+    /// it is asked again in a while then.
+    fn retries(&self) -> u32 {
+        if self.state.lock().outage.is_some() {
+            0
+        } else {
+            self.config.max_retries
         }
     }
 
@@ -440,7 +510,7 @@ impl ProbeResponseBatcher {
         let bytes: usize = batch.iter().map(|item| item.estimated_bytes).sum();
         let delivered =
             |outcome: &str| MONITOR_BATCHES.delivered(outcome, results, bytes, started.elapsed());
-        if self.is_batch_fallback_active() {
+        if self.is_batch_fallback_active() || batch.iter().any(QueuedItem::is_on_its_last_try) {
             self.deliver_items_individually(batch).await;
             self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
             delivered("fallback");
@@ -450,13 +520,15 @@ impl ProbeResponseBatcher {
         let responses: Vec<ProbeMonitorResponse> =
             batch.iter().map(|i| i.response.clone()).collect();
 
-        for attempt in 0..=self.config.max_retries {
+        let retries = self.retries();
+        for attempt in 0..=retries {
             match self.client.ingest_response_batch(&responses).await {
                 Ok(()) => {
                     self.batches_delivered.fetch_add(1, Ordering::Relaxed);
                     delivered("success");
-                    for item in batch {
-                        let _ = item.tx.send(Ok(()));
+                    self.note_taken();
+                    for mut item in batch {
+                        item.settle(Ok(()));
                     }
                     return;
                 }
@@ -486,28 +558,15 @@ impl ProbeResponseBatcher {
                     delivered("fallback");
                     return;
                 }
-                Err(err)
-                    if is_retryable_client_error(&err) && attempt < self.config.max_retries =>
-                {
+                Err(err) if is_retryable_client_error(&err) && attempt < retries => {
                     let delay = compute_retry_delay(&self.config, attempt, retry_after_of(&err));
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
                 }
                 Err(err) => {
-                    let reason = err.to_string();
-                    self.dropped_count
-                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                    MONITOR_BATCHES.dropped(batch.len(), "delivery_failed");
                     delivered("error");
-                    for item in batch {
-                        let err = BatcherError::DeliveryFailed {
-                            what: item.what,
-                            step_id: item.response.monitor_step_id.as_str().to_string(),
-                            reason: reason.clone(),
-                        };
-                        let _ = item.tx.send(Err(err));
-                    }
+                    self.not_taken(batch, &err);
                     return;
                 }
             }
@@ -523,29 +582,23 @@ impl ProbeResponseBatcher {
             .await;
     }
 
-    async fn deliver_single_item(&self, item: QueuedItem) {
-        for attempt in 0..=self.config.max_retries {
+    async fn deliver_single_item(&self, mut item: QueuedItem) {
+        let retries = self.retries();
+        for attempt in 0..=retries {
             match self.client.ingest_single_response(&item.response).await {
                 Ok(()) => {
-                    let _ = item.tx.send(Ok(()));
+                    self.note_taken();
+                    item.settle(Ok(()));
                     return;
                 }
-                Err(err)
-                    if is_retryable_client_error(&err) && attempt < self.config.max_retries =>
-                {
+                Err(err) if is_retryable_client_error(&err) && attempt < retries => {
                     let delay = compute_retry_delay(&self.config, attempt, retry_after_of(&err));
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
                 }
                 Err(err) => {
-                    self.dropped_count.fetch_add(1, Ordering::Relaxed);
-                    MONITOR_BATCHES.dropped(1, "delivery_failed");
-                    let _ = item.tx.send(Err(BatcherError::DeliveryFailed {
-                        what: item.what,
-                        step_id: item.response.monitor_step_id.as_str().to_string(),
-                        reason: err.to_string(),
-                    }));
+                    self.not_taken(vec![item], &err);
                     return;
                 }
             }
@@ -714,7 +767,7 @@ mod tests {
         )
     }
 
-    fn quick_config() -> BatcherConfig {
+    pub(super) fn quick_config() -> BatcherConfig {
         BatcherConfig {
             batch_size: 10,
             flush_interval: Duration::ZERO,
@@ -730,7 +783,7 @@ mod tests {
         }
     }
 
-    fn response(step_id: &str) -> ProbeMonitorResponse {
+    pub(super) fn response(step_id: &str) -> ProbeMonitorResponse {
         ProbeMonitorResponse::new("p1", "m1", step_id, "probe-test")
     }
 
@@ -903,21 +956,23 @@ mod tests {
         assert_eq!(st.batch_calls.load(Ordering::SeqCst), before_batch_calls);
         assert_eq!(probe::INGEST_BATCH_COUNT.sum_of(&fallback), 3.0);
 
-        // 4. Exhausted 500 retries reject callers and increment dropped_count
+        // 4. After the last retry on a 500 the result waits. It is lost when the probe stops
+        // while OneUptime still fails.
         *st.batch_mode.lock() = "500";
         let mut fail_cfg = cfg.clone();
         fail_cfg.batch_size = 1;
         fail_cfg.max_retries = 1;
         fail_cfg.flush_interval = Duration::ZERO;
         let b_fail = ProbeResponseBatcher::new(client.clone(), fail_cfg);
-        let err = b_fail
+        b_fail
             .enqueue(ProbeMonitorResponse::new("p1", "m5", "s5", "probe-1"), "m5")
-            .await;
-        assert!(matches!(err, Err(BatcherError::DeliveryFailed { .. })));
-        assert_eq!(b_fail.dropped_count(), 1);
+            .await?;
+        assert_eq!((b_fail.pending_count(), b_fail.dropped_count()), (1, 0));
+        b_fail.flush().await;
+        assert_eq!((b_fail.pending_count(), b_fail.dropped_count()), (0, 1));
         assert_eq!(
             probe::INGEST_BATCH_COUNT.sum_of(&[("outcome", "error")]),
-            1.0
+            2.0
         );
         assert_eq!(probe::INGEST_DROPPED_COUNT.sum_of(&delivery_failed), 2.0);
 
@@ -1197,21 +1252,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transport_failures_are_retried_then_reported() -> TestResult {
+    async fn a_result_waits_when_oneuptime_cannot_be_reached() -> TestResult {
         let config = BatcherConfig {
             max_retries: 1,
             ..quick_config()
         };
         let batcher = ProbeResponseBatcher::new(probe_client("http://127.0.0.1:1")?, config);
-        let res = batcher.enqueue(response("s1"), "the check").await;
-        let message = res.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(
-            message.starts_with(
-                "reporting check of the check step s1 to OneUptime failed: \
-                 control-plane transport error"
-            ),
-            "{message}"
-        );
+        let (logs, _guard) = capture_logs();
+        batcher.enqueue(response("s1"), "the check").await?;
+        assert_eq!(batcher.dropped_count(), 0);
+        let why =
+            "OneUptime does not take the results of checks now: control-plane transport error";
+        assert_eq!(logs.count(why), 1);
+        batcher.flush().await;
         assert_eq!(batcher.dropped_count(), 1);
         Ok(())
     }

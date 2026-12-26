@@ -598,7 +598,7 @@ De grænser, en syntetisk monitor kører inden for (hvor mange ad gangen, deres 
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Værtens IP-adresser, adskilt af kommaer, for en sonde uden værtens netværk: angivet ved siden af sondens egne, hver gang den melder sig. Se [Kør sonden](#kør-sonden). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimum antal kontrolresultater, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med kontrolresultater, fra 0 til 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 50000. Tilsammen fylder de højst 256 MB. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på sonden, mens OneUptime har travlt eller ikke kan nås, fra 1 til 50000. Tilsammen fylder de højst 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maksimum antal netværksenhedspollinger, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med netværksenhedspollinger, fra 0 til 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maksimum antal usendte netværksenhedspollinger i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 20000. Tilsammen fylder de højst 256 MB. |
@@ -650,6 +650,8 @@ I en container kan en port kun nås fra andre maskiner med værtsnetværk, eller
 Syslog-modtageren videresender højst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` beskeder i minuttet, `600` som standard. Derover videresender den stadig beskederne fra en enhed, der har sendt mindre end en tiendedel af det, op til lige så mange igen, og dem, den læser som netværksbegivenheder, op til lige så mange igen. Den kasserer resten og logger, hvor mange den kasserede, og hvilken adresse der sendte flest.
 
 Så længe OneUptime ikke kan nås, også når sonden starter før OneUptime, gemmer sonden de SNMP-traps, syslog-beskeder og flowposter, der kommer ind, og sender dem, når OneUptime svarer, de ældste først. Den gemmer op til 2.000 traps, 5.000 beskeder og 15.000 flowposter, færre når de er store; derudover kasserer den de ældste og logger hvor mange. De ligger kun i sondens hukommelse, så de går tabt, når sonden genstartes.
+
+Sonden gemmer også det, dens tjek finder imens, og sender det med tidspunktet for hvert tjek. Et resultat venter, til dets monitor skal tjekkes næste gang, højst et døgn, og udelades, når et nyere følger efter. Der venter højst `PROBE_INGEST_MAX_QUEUE_SIZE` resultater, også de kun i sondens hukommelse.
 
 `PROBE_NAME` og `PROBE_DESCRIPTION` læses kun af sonder, der selv registrerer sig med `REGISTER_PROBE_KEY`, som de sonder, en selvhostet installation kører for alle projekter. En brugerdefineret sonde henter sit navn og sin beskrivelse fra dashboardet.
 
