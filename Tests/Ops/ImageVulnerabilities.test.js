@@ -24,6 +24,9 @@ const path = require("path");
 const yaml = require("js-yaml");
 
 const V = require("../../Scripts/Security/ImageVulnerabilities");
+const {
+  bundledOpenSsl: readBundledOpenSsl,
+} = require("../../Scripts/Security/AddBundledOpenSsl");
 const { needsOf, readBashArray } = require("./Utils/ReleaseWorkflow");
 const { stepCommand } = require("./Utils/WorkflowStep");
 
@@ -80,6 +83,23 @@ function match({
       upstreams: upstream ? [{ name: upstream }] : [],
       locations: [{ path: location }],
     },
+  };
+}
+
+/*
+ * What Grype makes of the entry Scripts/Security/AddBundledOpenSsl.js adds to
+ * an SBOM: a package of no type, at no place.
+ */
+function bundledOpenSsl() {
+  const found = match({
+    id: "CVE-2026-120665",
+    name: "openssl",
+    version: "4.0.3",
+    versions: ["4.0.4", "4.1.1"],
+  });
+  return {
+    ...found,
+    artifact: { ...found.artifact, type: "UnknownPackage", locations: null },
   };
 }
 
@@ -595,6 +615,27 @@ describe("the lines that pin it", () => {
     ).toEqual([2, 4]);
   });
 
+  test("rust/Cargo.lock, for the OpenSSL compiled into our own programs", () => {
+    const [bundled] = V.groupsOf(
+      V.actionableFindings([report("probe.grype.json", [bundledOpenSsl()])]),
+    );
+    const { version, line } = readBundledOpenSsl(read("rust/Cargo.lock"));
+
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(V.sourceHints(bundled)).toEqual([
+      {
+        file: "rust/Cargo.lock",
+        named: [
+          {
+            line,
+            text: expect.stringMatching(`^openssl-src, .*\\+${version}"$`),
+          },
+        ],
+        bases: [],
+      },
+    ]);
+  });
+
   test("versionCore reads three-part versions only", () => {
     expect(V.versionCore("1.30.5-r1")).toBe("1.30.5");
     expect(V.versionCore("go1.26.8")).toBe("1.26.8");
@@ -644,6 +685,33 @@ describe("the issue", () => {
     expect(rendered.body).toContain(
       '"issue": "https://github.com/OneUptime/oneuptime/issues/42"',
     );
+  });
+
+  test("for the OpenSSL compiled into our own programs, says how to update that", () => {
+    const [bundled] = V.groupsOf(
+      V.actionableFindings([
+        report("probe-19.0.0-linux-amd64.grype.json", [bundledOpenSsl()]),
+        report("runner-19.0.0-linux-amd64.grype.json", [bundledOpenSsl()]),
+      ]),
+    );
+    const { title, body } = V.renderIssue(bundled, {
+      release: "19.0.0",
+      today: TODAY,
+    });
+
+    expect(bundled.key).toBe("bundled:openssl");
+    expect(title).toBe(
+      "Security: upgrade the OpenSSL compiled into OneUptime's own programs",
+    );
+    expect(body).toContain(
+      "ships the OpenSSL compiled into OneUptime's own programs, in probe and runner, with 1 vulnerability (1 critical)",
+    );
+    expect(body).toContain("blob/main/rust/Cargo.lock#L");
+    expect(body).toContain("`cargo update -p openssl-src` in `rust/`");
+    expect(body).toContain(
+      "   node Scripts/Security/AddBundledOpenSsl.js probe probe.cdx.json\n   grype sbom:probe.cdx.json --only-fixed --fail-on high",
+    );
+    expect(body).not.toContain("IronBank");
   });
 
   test("links the advisories and never quotes them", () => {
