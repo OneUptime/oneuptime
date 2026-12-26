@@ -43,6 +43,7 @@ use crate::state::{DomainClock, DomainError, NotificationDispatcher, OnCallStore
 use chrono::{DateTime, Duration, Utc};
 use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
+use ou_db_pg::announce_update;
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
@@ -1382,6 +1383,7 @@ pub(super) async fn record_advance_outcome(
                 .await
                 {
                     Ok(done) if done.rows_affected() > 0 => {
+                        announce_run_ended(run_id).await;
                         deps.oncall_store
                             .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
                             .await;
@@ -1442,6 +1444,12 @@ async fn forget_markers(cache: &dyn CacheBackend, run_id: &str) {
     );
 }
 
+/// Starts the workflows that wait for a run of an on-call policy that ended, and says why.
+pub(super) async fn announce_run_ended(run_id: Uuid) {
+    let written = ["status", "statusMessage"];
+    announce_update("OnCallDutyPolicyExecutionLog", &[run_id], &written).await;
+}
+
 async fn settle_run_in_pg(
     pool: &PgPool,
     run_id: Uuid,
@@ -1500,7 +1508,12 @@ async fn settle_run_in_pg(
         .await
         .map_err(pg_err("execute_pending_runs"))?,
     };
-    Ok(res.rows_affected() > 0)
+    let is_settled = res.rows_affected() > 0;
+    // A run that only waited ends unheard (`endWaitingRun`).
+    if is_settled && expected_status != "Waiting" {
+        announce_run_ended(run_id).await;
+    }
+    Ok(is_settled)
 }
 
 /// Takes a run that is to start, and answers where that leaves it; none when somebody else has
@@ -1524,5 +1537,8 @@ async fn promote_scheduled_to_executing(
     .fetch_optional(pool)
     .await
     .map_err(pg_err("execute_pending_runs"))?;
+    if taken.is_some() {
+        announce_update("OnCallDutyPolicyExecutionLog", &[run_id], &["status"]).await;
+    }
     Ok(taken.map(RunPlace::taken))
 }

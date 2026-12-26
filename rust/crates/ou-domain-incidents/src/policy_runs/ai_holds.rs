@@ -25,7 +25,7 @@ use crate::escalation::{EscalationEngine, RunPlace};
 use crate::paging_feed::RunFeedNews;
 use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
-    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+    announce_run_ended, read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::policy_runs::runs::hand_started_run_to_escalation;
@@ -869,6 +869,7 @@ async fn end_without_levels(deps: &ReviewAiHoldsDeps<'_>, run_id: Uuid) {
     .await;
     match ended {
         Ok(done) if done.rows_affected() > 0 => {
+            announce_run_ended(run_id).await;
             deps.oncall_store
                 .tell_run_feed(&run_id.to_string(), RunFeedNews::StatusWritten)
                 .await;
@@ -904,6 +905,7 @@ async fn page_first_level(
         hand_started_run_to_escalation(deps.pool, run_id, due_at, StuckIn::Started).await;
         return;
     };
+    ou_db_pg::announce_update("OnCallDutyPolicyExecutionLog", &[run_id], &["status"]).await;
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),

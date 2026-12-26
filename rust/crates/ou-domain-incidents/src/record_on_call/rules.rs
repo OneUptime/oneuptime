@@ -516,6 +516,10 @@ pub(super) async fn stamp_on_call_policies_started(
         .fetch_optional(pool)
         .await
         .map_err(pg_err("record_on_call"))?;
+    if claimed.is_some() && spec.has_is_on_call_policy_executed {
+        let written = ["isOnCallPolicyExecuted"];
+        ou_db_pg::announce_update(spec.record_table, &[record_id], &written).await;
+    }
     Ok(claimed.is_some())
 }
 

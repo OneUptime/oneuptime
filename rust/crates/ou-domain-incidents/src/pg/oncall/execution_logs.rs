@@ -94,6 +94,8 @@ impl PgOnCallStore {
     ///
     /// The status it had is read in the same statement, so the record's feed hears once of a
     /// run that waited starting to page, and of how a run ended (`onUpdateSuccess`).
+    ///
+    /// The workflows that wait for a run start on what the write changed.
     pub(super) async fn upsert_execution_log_impl(
         &self,
         log: ExecutionLogRecord,
@@ -106,7 +108,8 @@ impl PgOnCallStore {
         };
         let sql = format!(
             r#"WITH "before" AS (
-                   SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1
+                   SELECT to_jsonb("run") AS "row" FROM "OnCallDutyPolicyExecutionLog" AS "run"
+                   WHERE "_id" = $1
                )
                INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId",
                    "status", "statusMessage", "userNotificationEventType",
@@ -143,7 +146,9 @@ impl PgOnCallStore {
                    "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
                    "isObserverPage" = EXCLUDED."isObserverPage",
                    "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()
-               RETURNING "status", (SELECT "status" FROM "before") AS "statusBefore""#
+               RETURNING "status", (SELECT "row"->>'status' FROM "before") AS "statusBefore",
+                   to_jsonb("OnCallDutyPolicyExecutionLog") AS "now",
+                   (SELECT "row" FROM "before") AS "before""#
         );
         let test_page_record_kind = is_test_page.then(|| {
             log.test_page_record_kind
@@ -225,6 +230,16 @@ impl PgOnCallStore {
             feed.run_status_written(id, status_before.as_deref(), status_now.as_deref())
                 .await;
         }
+        // A run held until the on-call hours of its schedules begin says so to no workflow
+        // (`holdRunForOnCallHours`): the next one hears of is that it pages.
+        let is_held = status_now.as_deref() == Some("Waiting")
+            && !matches!(status_before.as_deref(), None | Some("Waiting"));
+        if !is_held {
+            let now: Value = written.try_get("now").map_err(failed)?;
+            let before: Option<Value> = written.try_get("before").map_err(failed)?;
+            let run = id_to_write(&log.id)?;
+            announce_upsert("OnCallDutyPolicyExecutionLog", run, before.as_ref(), &now).await;
+        }
         Ok(())
     }
 
@@ -282,6 +297,8 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
         if done.rows_affected() > 0 {
+            let written = ["status", "statusMessage"];
+            announce_update("OnCallDutyPolicyExecutionLog", &[id], &written).await;
             if let Some(feed) = &self.paging_feed {
                 feed.run_status_written(id, Some("Waiting"), Some("Executing"))
                     .await;
@@ -341,7 +358,8 @@ impl PgOnCallStore {
     }
 
     /// One statement writes how far the run came, unless it ended or moved on meanwhile. The
-    /// record's feed hears of how it ended, as from [`Self::upsert_execution_log_impl`].
+    /// record's feed hears of how it ended, and the workflows that wait for a run of what changed,
+    /// as from [`Self::upsert_execution_log_impl`].
     pub(super) async fn write_run_progress_impl(
         &self,
         log: &ExecutionLogRecord,
@@ -352,15 +370,23 @@ impl PgOnCallStore {
         };
         let status = status_text(log.status)?;
         let status_before = status_text(from.status)?;
-        let done = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "status" = $2, "statusMessage" = $3,
+        let written: Option<(Value, Value)> = sqlx::query_as(
+            r#"WITH "before" AS (
+                   SELECT "_id", to_jsonb("log") AS "row"
+                   FROM "OnCallDutyPolicyExecutionLog" AS "log" WHERE "_id" = $1 FOR UPDATE
+               )
+               UPDATE "OnCallDutyPolicyExecutionLog" AS "run"
+               SET "status" = $2, "statusMessage" = $3,
                    "lastExecutedEscalationRuleOrder" = $4, "lastExecutedEscalationRuleId" = $5,
                    "lastEscalationRuleExecutedAt" = $6, "executeNextEscalationRuleInMinutes" = $7,
                    "onCallPolicyExecutionRepeatCount" = $8, "pagingStartsAt" = $9,
-                   "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $1 AND "status" = $12 AND "deletedAt" IS NULL
-               AND "lastExecutedEscalationRuleId" IS NOT DISTINCT FROM $10
-               AND "lastEscalationRuleExecutedAt" IS NOT DISTINCT FROM $11"#,
+                   "updatedAt" = now(), "version" = "run"."version" + 1
+               FROM "before"
+               WHERE "run"."_id" = "before"."_id" AND "run"."status" = $12
+               AND "run"."deletedAt" IS NULL
+               AND "run"."lastExecutedEscalationRuleId" IS NOT DISTINCT FROM $10
+               AND "run"."lastEscalationRuleExecutedAt" IS NOT DISTINCT FROM $11
+               RETURNING "before"."row", to_jsonb("run")"#,
         )
         .bind(id)
         .bind(&status)
@@ -376,15 +402,18 @@ impl PgOnCallStore {
         .bind(optional_id(from.rule_id.as_deref())?)
         .bind(from.since)
         .bind(&status_before)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        let is_written = done.rows_affected() > 0;
-        if let (true, Some(feed)) = (is_written, &self.paging_feed) {
+        let Some((before, now)) = written else {
+            return Ok(false);
+        };
+        announce_upsert("OnCallDutyPolicyExecutionLog", id, Some(&before), &now).await;
+        if let Some(feed) = &self.paging_feed {
             feed.run_status_written(id, Some(&status_before), Some(&status))
                 .await;
         }
-        Ok(is_written)
+        Ok(true)
     }
 
     /// Adds a line to the run's timeline, naming the run's record and event, as each of
