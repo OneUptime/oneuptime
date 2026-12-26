@@ -32,11 +32,11 @@ pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{BTreeMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
-pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 mod cloud;
 mod device_management;
+mod device_management_words;
 mod meraki;
 #[cfg(test)]
 mod tests;
@@ -70,8 +70,6 @@ pub const MERAKI_SAVED_SCOPE_CHANGED_MESSAGE: &str =
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_MERAKI_ORGS_LISTED: usize = 100;
-const MAX_MERAKI_REDIRECTS: usize = 3;
-const MAX_MERAKI_PAGES: usize = 3;
 const MAX_AZURE_SAMPLE_SUBSCRIPTIONS: usize = 3;
 const MAX_GCP_SAMPLE_PROJECTS: usize = 3;
 
@@ -80,6 +78,8 @@ const MAX_GCP_SAMPLE_PROJECTS: usize = 3;
 pub struct MerakiRegionSpec {
     /// Canonical region key (`global`, `canada`, `china`, `india`, `us-fedramp`).
     pub key: &'static str,
+    /// The address people sign in at.
+    pub dashboard_host: &'static str,
     /// Base API v1 URL without trailing slash.
     pub api_base_url: &'static str,
     /// Allowed domain suffix for redirect validation.
@@ -91,26 +91,31 @@ pub fn meraki_region_spec(raw: &str) -> Option<MerakiRegionSpec> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "global" => Some(MerakiRegionSpec {
             key: "global",
+            dashboard_host: "dashboard.meraki.com",
             api_base_url: "https://api.meraki.com/api/v1",
             allowed_domain: "meraki.com",
         }),
         "canada" => Some(MerakiRegionSpec {
             key: "canada",
+            dashboard_host: "dashboard.meraki.ca",
             api_base_url: "https://api.meraki.ca/api/v1",
             allowed_domain: "meraki.ca",
         }),
         "china" => Some(MerakiRegionSpec {
             key: "china",
+            dashboard_host: "dashboard.meraki.cn",
             api_base_url: "https://api.meraki.cn/api/v1",
             allowed_domain: "meraki.cn",
         }),
         "india" => Some(MerakiRegionSpec {
             key: "india",
+            dashboard_host: "dashboard.meraki.in",
             api_base_url: "https://api.meraki.in/api/v1",
             allowed_domain: "meraki.in",
         }),
         "us-fedramp" => Some(MerakiRegionSpec {
             key: "us-fedramp",
+            dashboard_host: "dashboard.gov-meraki.com",
             api_base_url: "https://api.gov-meraki.com/api/v1",
             allowed_domain: "gov-meraki.com",
         }),
@@ -287,128 +292,12 @@ pub fn derive_aws_external_id(project_id: &str) -> String {
     crate::cloud_savings::aws::external_id_for_project(project_id)
 }
 
-fn is_allowed_meraki_redirect(
-    target: &Url,
-    allowed_domain: &str,
-    override_host: Option<&str>,
-) -> bool {
-    let Some(host) = target.host_str().map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    if let Some(ov) = override_host {
-        return host == ov.to_ascii_lowercase();
-    }
-    if target.scheme() != "https" {
-        return false;
-    }
-    host == allowed_domain || host.ends_with(&format!(".{allowed_domain}"))
-}
-
-fn parse_meraki_next_link(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    let raw = headers.get("link").and_then(|v| v.to_str().ok())?;
-    for part in raw.split(',') {
-        let pieces: Vec<&str> = part.split(';').map(str::trim).collect();
-        if pieces.len() < 2 {
-            continue;
-        }
-        let is_next = pieces[1..]
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case("rel=\"next\"") || p.eq_ignore_ascii_case("rel=next"));
-        if is_next {
-            let trimmed = pieces[0].trim();
-            if trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() > 2 {
-                return Some(trimmed[1..trimmed.len() - 1].to_string());
-            }
-        }
-    }
-    None
-}
-
-async fn meraki_get_following_safe_redirects(
-    http: &reqwest::Client,
-    initial_url: &str,
-    api_key: &str,
-    allowed_domain: &str,
-    override_host: Option<&str>,
-) -> Result<reqwest::Response, String> {
-    let mut current = initial_url.to_string();
-    for _ in 0..=MAX_MERAKI_REDIRECTS {
-        let resp = http
-            .get(&current)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("X-Cisco-Meraki-API-Key", api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| scrub_secrets(&e.to_string(), &[api_key]))?;
-
-        if resp.status().is_redirection() {
-            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
-                return Ok(resp);
-            };
-            let base = Url::parse(&current).map_err(|e| e.to_string())?;
-            let next = base.join(loc).map_err(|e| e.to_string())?;
-            if !is_allowed_meraki_redirect(&next, allowed_domain, override_host) {
-                return Err("Meraki API redirected outside the expected Meraki domain.".to_string());
-            }
-            current = next.to_string();
-            continue;
-        }
-        return Ok(resp);
-    }
-    Err("Meraki API returned too many redirects.".to_string())
-}
-
-async fn meraki_count_paginated(
-    http: &reqwest::Client,
-    first_url: &str,
-    api_key: &str,
-    allowed_domain: &str,
-    override_host: Option<&str>,
-) -> Result<usize, (u16, String)> {
-    let mut url = first_url.to_string();
-    let mut total = 0usize;
-    for page in 0..MAX_MERAKI_PAGES {
-        let resp =
-            meraki_get_following_safe_redirects(http, &url, api_key, allowed_domain, override_host)
-                .await
-                .map_err(|e| (0u16, e))?;
-        let code = resp.status().as_u16();
-        if !resp.status().is_success() {
-            return Err((code, format!("Meraki API returned HTTP {code}.")));
-        }
-        let next = parse_meraki_next_link(resp.headers());
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        if let Some(arr) = body.as_array() {
-            total = total.saturating_add(arr.len());
-        }
-        match next {
-            Some(next_url) if page + 1 < MAX_MERAKI_PAGES => {
-                if let Ok(parsed) = Url::parse(&next_url) {
-                    if !is_allowed_meraki_redirect(&parsed, allowed_domain, override_host) {
-                        break;
-                    }
-                    url = next_url;
-                } else {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-    Ok(total)
-}
-
 #[cfg(test)]
 mod helper_tests {
     use super::*;
-    use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::get;
-    use axum::Router;
-    use tokio::net::TcpListener;
 
-    #[tokio::test]
-    async fn live_clients_shared_helpers_secrets_xml_sigv4_and_meraki_pagination_work(
+    #[test]
+    fn live_clients_shared_helpers_secrets_xml_and_sigv4_work(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Provider normalization
         assert_eq!(normalize_device_management_provider("Esper"), Some("esper"));
@@ -481,73 +370,6 @@ mod helper_tests {
         assert_eq!(job.max_attempts, 1);
         assert_eq!(job.idempotency_key.as_deref(), Some("cloud:read:cid-1"));
         assert!(derive_aws_external_id("proj-1").starts_with("oneuptime-"));
-
-        // Meraki safe redirect + paginated count against local Axum
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let p2_link = format!("<http://{addr}/p2>; rel=next");
-        let app = Router::new()
-            .route(
-                "/p1",
-                get(|| async {
-                    let mut h = HeaderMap::new();
-                    if let Ok(v) = "/p1-real".parse() {
-                        h.insert("location", v);
-                    }
-                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
-                }),
-            )
-            .route(
-                "/p1-real",
-                get(move || {
-                    let link = p2_link.clone();
-                    async move {
-                        let mut h = HeaderMap::new();
-                        if let Ok(v) = link.parse() {
-                            h.insert("link", v);
-                        }
-                        (StatusCode::OK, h, json!([{"id": 1}, {"id": 2}]).to_string())
-                    }
-                }),
-            )
-            .route(
-                "/p2",
-                get(|| async { (StatusCode::OK, json!([{"id": 3}]).to_string()) }),
-            )
-            .route(
-                "/off-host",
-                get(|| async {
-                    let mut h = HeaderMap::new();
-                    if let Ok(v) = "https://evil.example/steal".parse() {
-                        h.insert("location", v);
-                    }
-                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
-                }),
-            );
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let http = build_http_client()?;
-        let count = meraki_count_paginated(
-            &http,
-            &format!("http://{addr}/p1"),
-            "mk-key",
-            "meraki.com",
-            Some("127.0.0.1"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(count, 3);
-        let off = meraki_get_following_safe_redirects(
-            &http,
-            &format!("http://{addr}/off-host"),
-            "mk-key",
-            "meraki.com",
-            Some("127.0.0.1"),
-        )
-        .await;
-        assert!(off.is_err());
         Ok(())
     }
 }

@@ -35,6 +35,10 @@ const REDACTED: &str = "[REDACTED]";
 const PRIVATE_SERVER_HINT: &str = " OneUptime Cloud reads servers on the public internet only. A server on a private network can be read by a self-hosted OneUptime.";
 /// The Graph permission Intune's devices are read with (`INTUNE_READ_PERMISSION`).
 pub const INTUNE_READ_PERMISSION: &str = "DeviceManagementManagedDevices.Read.All";
+/// What Workspace ONE's devices are read with (`WORKSPACE_ONE_READ_PERMISSIONS`).
+pub const WORKSPACE_ONE_READ_PERMISSIONS: &str = "API > REST: Devices and Apps, Read";
+/// What MobiControl's devices are read with (`SOTI_READ_PERMISSIONS`).
+pub const SOTI_READ_PERMISSIONS: &str = "Web Console Access and View Installed Applications, and View Groups on the device groups to read";
 
 /// Why a read failed (`LlmProviderError`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -838,7 +842,7 @@ impl Api {
                 hint = "The tenant may have no Intune license.".to_string();
             }
             (Provider::WorkspaceOne, 403) => {
-                hint = "Give OneUptime's admin role the permissions API > REST: Devices and Apps, Read, at the organization group whose devices it reads.".to_string();
+                hint = format!("Give OneUptime's admin role the permissions {WORKSPACE_ONE_READ_PERMISSIONS}, at the organization group whose devices it reads.");
             }
             (Provider::WorkspaceOne, 400)
                 if lower.contains("organization group") && lower.contains("access") =>
@@ -847,7 +851,8 @@ impl Api {
                 hint = "Make the OAuth client, or the administrator, at the organization group whose devices OneUptime reads.".to_string();
             }
             (Provider::Soti, 403) => {
-                hint = "Give the MobiControl user the permissions Web Console Access and View Installed Applications, and View Groups on the device groups to read.".to_string();
+                hint =
+                    format!("Give the MobiControl user the permissions {SOTI_READ_PERMISSIONS}.");
             }
             _ => {}
         }

@@ -1,5 +1,5 @@
+use super::device_management_words::Tested;
 use super::*;
-use crate::cloud_savings::cloud::FailureKind;
 use crate::device_management::api::{Api, Budget, Stop};
 use crate::device_management::device::Provider;
 use crate::device_management::saved_settings::changed_connection;
@@ -114,50 +114,42 @@ async fn resolve_device_management_inputs(
     })
 }
 
-fn failure_kind_str(kind: FailureKind) -> &'static str {
-    match kind {
-        FailureKind::Authentication => "authentication",
-        FailureKind::Permission => "permission",
-        FailureKind::Settings => "settings",
-        FailureKind::RateLimited => "rate-limited",
-        FailureKind::Unavailable => "unavailable",
-        FailureKind::Other => "other",
-    }
-}
-
+/// `tested` names the tenant as a person knows it, `tenant` as the connection holds it.
 fn pass_result(
-    provider: Provider,
+    tested: &Tested,
     tenant: &str,
     device_count: Option<u64>,
     role: Option<String>,
     started: Instant,
 ) -> Value {
+    let provider = tested.provider;
+    let title = &tested.tenant;
     let devices_word = |n: u64| if n == 1 { "device" } else { "devices" };
     let message = match (provider, device_count) {
         (Provider::Esper, Some(n)) => format!(
-            "Connected to the Esper tenant {tenant}: {n} {} to import, Android and Apple.",
+            "Connected to the Esper tenant {title}: {n} {} to import, Android and Apple.",
             devices_word(n)
         ),
-        (Provider::Esper, None) => format!("Connected to the Esper tenant {tenant}."),
+        (Provider::Esper, None) => format!("Connected to the Esper tenant {title}."),
         (Provider::Intune, Some(n)) => format!(
-            "Connected to the Intune tenant {tenant}: {n} {} to import.",
+            "Connected to the Intune tenant {title}: {n} {} to import.",
             devices_word(n)
         ),
-        (Provider::Intune, None) => format!("Connected to the Intune tenant {tenant}."),
+        (Provider::Intune, None) => format!("Connected to the Intune tenant {title}."),
         (Provider::WorkspaceOne, Some(n)) => format!(
-            "Connected to {} at {tenant}: {n} {} to import.",
+            "Connected to {} at {title}: {n} {} to import.",
             provider.title(),
             devices_word(n)
         ),
         (Provider::WorkspaceOne, None) => {
-            format!("Connected to {} at {tenant}.", provider.title())
+            format!("Connected to {} at {title}.", provider.title())
         }
         (Provider::Soti, Some(n)) => format!(
-            "Connected to {} at {tenant}: {n} {} to import.",
+            "Connected to {} at {title}: {n} {} to import.",
             provider.title(),
             devices_word(n)
         ),
-        (Provider::Soti, None) => format!("Connected to {} at {tenant}.", provider.title()),
+        (Provider::Soti, None) => format!("Connected to {} at {title}.", provider.title()),
     };
 
     let mut out = Map::new();
@@ -175,19 +167,14 @@ fn pass_result(
     Value::Object(out)
 }
 
-fn stop_result(provider: Provider, tenant: &str, stop: Stop, started: Instant) -> Value {
-    let (kind, message) = match stop {
-        Stop::Failed(failure) => (failure.kind, failure.message),
-        Stop::BudgetSpent => (
-            FailureKind::RateLimited,
-            format!("{} asked OneUptime to slow down.", provider.title()),
-        ),
-    };
+fn stop_result(tested: &Tested, tenant: &str, stop: Stop, started: Instant) -> Value {
+    let failed = tested.failed(stop);
     json!({
-        "provider": provider.as_str(),
+        "provider": tested.provider.as_str(),
         "status": "fail",
-        "failureKind": failure_kind_str(kind),
-        "message": message,
+        "failureKind": failed.kind.as_str(),
+        "message": failed.message,
+        "remediation": failed.remediation,
         "tenant": tenant,
         "durationMs": elapsed_ms(started),
     })
@@ -250,16 +237,14 @@ pub async fn test_device_management_connection(
 
     let provider = parsed_settings.provider;
     let tenant = parsed_settings.tenant.clone();
+    let title = match (provider, cfg_value.get("cloud").and_then(Value::as_str)) {
+        (Provider::Intune, Some(cloud)) => settings::intune_tenant_title(&tenant, cloud),
+        _ => tenant.clone(),
+    };
+    let tested = Tested::new(&parsed_settings, title);
     let mut api = match Api::new(parsed_settings, transport, TEST_BUDGET) {
         Ok(api) => api,
-        Err(failure) => {
-            return Ok(stop_result(
-                provider,
-                &tenant,
-                Stop::Failed(failure),
-                started,
-            ))
-        }
+        Err(failure) => return Ok(stop_result(&tested, &tenant, failure.into(), started)),
     };
 
     let outcome: Result<(Option<u64>, Option<String>), Stop> = match provider {
@@ -276,8 +261,8 @@ pub async fn test_device_management_connection(
     };
 
     Ok(match outcome {
-        Ok((device_count, role)) => pass_result(provider, &tenant, device_count, role, started),
-        Err(stop) => stop_result(provider, &tenant, stop, started),
+        Ok((device_count, role)) => pass_result(&tested, &tenant, device_count, role, started),
+        Err(stop) => stop_result(&tested, &tenant, stop, started),
     })
 }
 
@@ -340,6 +325,8 @@ pub async fn enqueue_device_management_read_now(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use crate::cloud_savings::cloud::FailureKind;
+    use crate::device_management::api::Failure;
     use crate::device_management::transport::{Answer, Request, Unsent};
     use async_trait::async_trait;
     use sqlx::postgres::PgPoolOptions;
@@ -364,37 +351,45 @@ mod coverage_push_tests {
     #[tokio::test]
     async fn device_management_live_client_helpers_and_error_paths_cover_all_branches(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. failure_kind_str all arms
-        assert_eq!(
-            failure_kind_str(FailureKind::Authentication),
-            "authentication"
-        );
-        assert_eq!(failure_kind_str(FailureKind::Permission), "permission");
-        assert_eq!(failure_kind_str(FailureKind::Settings), "settings");
-        assert_eq!(failure_kind_str(FailureKind::RateLimited), "rate-limited");
-        assert_eq!(failure_kind_str(FailureKind::Unavailable), "unavailable");
-        assert_eq!(failure_kind_str(FailureKind::Other), "other");
-
-        // 2. pass_result all 4 providers with count=1, count=2, and None
+        // 1. pass_result all 4 providers with count=1, count=2, and None; stop_result each kind
         let now = Instant::now();
-        for prov in [
+        for provider in [
             Provider::Esper,
             Provider::Intune,
             Provider::WorkspaceOne,
             Provider::Soti,
         ] {
-            let p_none = pass_result(prov, "t1", None, None, now);
+            let tested = Tested {
+                provider,
+                tenant: "t1".to_string(),
+                is_oauth: false,
+            };
+            let p_none = pass_result(&tested, "t1", None, None, now);
             assert_eq!(p_none["status"], "pass");
-            let p_one = pass_result(prov, "t1", Some(1), Some("admin".to_string()), now);
+            let p_one = pass_result(&tested, "t1", Some(1), Some("admin".to_string()), now);
             assert_eq!(p_one["deviceCount"], 1);
             assert_eq!(p_one["role"], "admin");
-            let p_two = pass_result(prov, "t1", Some(2), None, now);
+            let p_two = pass_result(&tested, "t1", Some(2), None, now);
             assert_eq!(p_two["deviceCount"], 2);
-            let s_budget = stop_result(prov, "t1", Stop::BudgetSpent, now);
+            for (kind, name) in [
+                (FailureKind::Authentication, "authentication"),
+                (FailureKind::Permission, "permission"),
+                (FailureKind::Settings, "settings"),
+                (FailureKind::RateLimited, "rate-limited"),
+                (FailureKind::Unavailable, "unavailable"),
+                (FailureKind::Other, "other"),
+            ] {
+                let refused = Failure::new(kind, "The service said so.");
+                let failed = stop_result(&tested, "t1", refused.into(), now);
+                assert_eq!(failed["status"], "fail");
+                assert_eq!(failed["failureKind"], name);
+                assert_eq!(failed["tenant"], "t1");
+            }
+            let s_budget = stop_result(&tested, "t1", Stop::BudgetSpent, now);
             assert_eq!(s_budget["failureKind"], "rate-limited");
         }
 
-        // 3. resolve_device_management_inputs & test_device_management_connection error paths
+        // 2. resolve_device_management_inputs & test_device_management_connection error paths
         let tr: Arc<dyn Transport> = Arc::new(StaticTransport { status: 401 });
         let pid = Uuid::new_v4().to_string();
         let cid = Uuid::new_v4().to_string();
