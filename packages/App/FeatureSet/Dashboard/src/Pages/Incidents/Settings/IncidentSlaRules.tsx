@@ -78,8 +78,8 @@ A note can use these variables:
 | \`{{responseDeadline}}\` | When it has to be acknowledged by |
 | \`{{resolutionDeadline}}\` | When it has to be resolved by |
 | \`{{slaStatus}}\` | Its SLA status |
-| \`{{timeToResponseDeadline}}\` | The time left to acknowledge it |
-| \`{{timeToResolutionDeadline}}\` | The time left to resolve it |
+| \`{{timeToResponseDeadline}}\` | The time left to acknowledge it, or how long it is overdue |
+| \`{{timeToResolutionDeadline}}\` | The time left to resolve it, or how long it is overdue |
 `;
 
 const IncidentSlaRulesPage: FunctionComponent<

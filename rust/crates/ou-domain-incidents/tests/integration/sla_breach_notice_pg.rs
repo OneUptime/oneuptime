@@ -828,3 +828,81 @@ async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_inciden
     assert!(!emails[0].html.contains("SLA Reminder"));
     Ok(())
 }
+
+#[tokio::test]
+async fn sla_notes_say_the_time_left_and_then_how_long_a_deadline_is_missed() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { rule, incident, .. } = seed(pool, json!({})).await?;
+    let template = "{{timeToResponseDeadline}} / {{timeToResolutionDeadline}}";
+    sqlx::query(
+        r#"UPDATE "IncidentSlaRule"
+           SET "internalNoteReminderIntervalInMinutes" = 30, "internalNoteReminderTemplate" = $2,
+               "publicNoteReminderIntervalInMinutes" = 30, "publicNoteReminderTemplate" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .bind(template)
+    .execute(pool)
+    .await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()))?;
+
+    // When the deadlines are, in minutes from now, when the incident was acknowledged, and what
+    // both of its notes say.
+    for (response, resolution, responded, says) in [
+        (45, 90, None, "45 minutes / 1 hours 30 minutes"),
+        (
+            -125,
+            90,
+            None,
+            "Overdue by 2 hours 5 minutes / 1 hours 30 minutes",
+        ),
+        (
+            -125,
+            -120,
+            None,
+            "Overdue by 2 hours 5 minutes / Overdue by 2 hours",
+        ),
+        (
+            -125,
+            -120,
+            Some(-115),
+            "Overdue by 10 minutes / Overdue by 2 hours",
+        ),
+        (-125, -120, Some(-130), "N/A / Overdue by 2 hours"),
+    ] {
+        // Half a minute that the note may take is no minute less.
+        let at = |minutes: i64| {
+            let spare = if minutes > 0 { 30 } else { 0 };
+            Utc::now() + ChronoDuration::minutes(minutes) + ChronoDuration::seconds(spare)
+        };
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "slaStartedAt" = $2, "responseDeadline" = $3, "resolutionDeadline" = $4,
+                   "respondedAt" = $5, "lastInternalNoteReminderSentAt" = NULL,
+                   "lastPublicNoteReminderSentAt" = NULL
+               WHERE "incidentId" = $1"#,
+        )
+        .bind(incident)
+        .bind(at(-180))
+        .bind(at(response))
+        .bind(at(resolution))
+        .bind(responded.map(at))
+        .execute(pool)
+        .await?;
+        assert_eq!(run(&deps, NOTE_REMINDERS).await?, 2, "{says}");
+        for table in ["IncidentInternalNote", "IncidentPublicNote"] {
+            let note: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "note" FROM "{table}" WHERE "incidentId" = $1
+                   ORDER BY "createdAt" DESC LIMIT 1"#
+            )))
+            .bind(incident)
+            .fetch_one(pool)
+            .await?;
+            assert_eq!(note, says, "{table}");
+        }
+    }
+    Ok(())
+}

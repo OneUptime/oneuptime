@@ -563,7 +563,7 @@ pub async fn send_sla_note_reminders(
             r#"SELECT s."_id", s."projectId", s."incidentId", s."slaStartedAt",
                       s."lastInternalNoteReminderSentAt", s."lastPublicNoteReminderSentAt",
                       s."status" AS "slaStatus", s."responseDeadline", s."resolutionDeadline",
-                      i."currentIncidentStateId", i."title" AS "incidentTitle",
+                      s."respondedAt", i."currentIncidentStateId", i."title" AS "incidentTitle",
                       i."incidentNumber", i."incidentNumberWithPrefix",
                       COALESCE(i."isPrivate", FALSE) AS "isPrivate",
                       r."internalNoteReminderIntervalInMinutes",
@@ -640,6 +640,7 @@ pub async fn send_sla_note_reminders(
                 sla_started_at: row.try_get("slaStartedAt").ok().flatten(),
                 response_deadline: row.try_get("responseDeadline").ok().flatten(),
                 resolution_deadline: row.try_get("resolutionDeadline").ok().flatten(),
+                responded_at: row.try_get("respondedAt").ok().flatten(),
             };
 
             let res: Result<u64, String> = async {
