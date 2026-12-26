@@ -1,5 +1,7 @@
 mod coverage;
 mod engines;
+mod hours;
+mod world;
 
 use super::*;
 use crate::config::{AgentRuntimeConfig, CollectorKind};
@@ -780,47 +782,6 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
         target.labels.get("__metrics_path__").map(String::as_str),
         Some("/metrics")
     );
-
-    // 4. Kubecost incomplete hour is held until full (or 3h hold cap).
-    let we = utc("2026-06-01T12:00:00Z")?;
-    let partial_alloc = vec![EngineAllocation {
-        name: Some("api".to_string()),
-        window: Some(EngineWindow {
-            start: Some("2026-06-01T11:00:00Z".to_string()),
-            end: Some("2026-06-01T11:20:00Z".to_string()),
-        }),
-        ..EngineAllocation::default()
-    }];
-    assert!(!is_kubecost_window_complete(
-        &partial_alloc,
-        we,
-        None,
-        utc("2026-06-01T12:05:00Z")?,
-        KUBECOST_INCOMPLETE_MAX_HOLD,
-    ));
-    // Released after 3h cap even if still partial.
-    assert!(is_kubecost_window_complete(
-        &partial_alloc,
-        we,
-        None,
-        utc("2026-06-01T15:05:00Z")?,
-        KUBECOST_INCOMPLETE_MAX_HOLD,
-    ));
-    let full_alloc = vec![EngineAllocation {
-        name: Some("api".to_string()),
-        window: Some(EngineWindow {
-            start: Some("2026-06-01T11:00:00Z".to_string()),
-            end: Some("2026-06-01T12:00:00Z".to_string()),
-        }),
-        ..EngineAllocation::default()
-    }];
-    assert!(is_kubecost_window_complete(
-        &full_alloc,
-        we,
-        Some(utc("2026-06-01T12:01:00Z")?),
-        utc("2026-06-01T12:05:00Z")?,
-        KUBECOST_INCOMPLETE_MAX_HOLD,
-    ));
 
     // 5. CorrectionTracker schedules 36h / 47h / 96h re-reads and counts changed windows.
     let mut tracker = CorrectionTracker::default();
