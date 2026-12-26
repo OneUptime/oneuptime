@@ -25,10 +25,10 @@ use super::schedule_rules::{
 };
 use super::types::{
     item_key, note, note_with, ImportedPolicy, ImportedPolicyLevel, ImportedRotation,
-    ImportedSchedule, NoteCode, NoteValue, ToolImportAction, ToolImportNote, ToolImportOutcome,
-    ToolImportPlan, ToolImportPlanItem, ToolImportReport, ToolImportReportItem,
-    ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
-    TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_NAME_LENGTH,
+    ImportedSchedule, ImportedStatusPage, ImportedStatusPageResource, NoteCode, NoteValue,
+    ToolImportAction, ToolImportNote, ToolImportOutcome, ToolImportPlan, ToolImportPlanItem,
+    ToolImportReport, ToolImportReportItem, ToolImportResourceKind as Kind, ToolImportSnapshot,
+    ToolImportSource, TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_NAME_LENGTH,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -376,8 +376,8 @@ struct ApplyRun<'a> {
     schedule_parts: HashMap<String, SchedulePart>,
     /// The project's statuses and severities monitors use, read for the first one.
     monitor_defaults: Option<MonitorDefaults>,
-    /// The parts each status page this import made shows, by the page's tool
-    /// id, then the part's key.
+    /// The parts each status page shows, by the page's tool id, then the
+    /// part's key: of the pages this import has worked on or looked at.
     status_page_resource_ids: HashMap<String, HashMap<String, String>>,
     done: u64,
     total: u64,

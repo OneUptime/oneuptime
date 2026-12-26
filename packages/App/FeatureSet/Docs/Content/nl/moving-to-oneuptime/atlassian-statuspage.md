@@ -21,7 +21,7 @@ flowchart TB
 - **De sleutel wordt één keer gebruikt.** Hij wordt versleuteld bewaard zolang OneUptime uw account uitleest en verwijderd zodra het uitlezen klaar is, of het nu gelukt is of niet. Hij wordt nooit meer getoond en nooit in een log geschreven.
 - **OneUptime leest alleen.** Het roept alleen de API van Atlassian Statuspage aan: `api.statuspage.io`. Het doet één verzoek per seconde, het maximum dat Statuspage een sleutel toestaat. Als Atlassian Statuspage vraagt om het rustiger aan te doen, wacht het en probeert het opnieuw.
 - **Er wordt niets aangemaakt voordat u de import start.** Het voorbeeld laat voor elk item zien of het nieuw is, al in OneUptime staat (en wordt gebruikt zoals het is), door een eerdere import is overgenomen, of waarom het niet kan worden overgenomen.
-- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het Atlassian Statuspage-ID. Voer de import opnieuw uit nadat u in Atlassian Statuspage pagina's of componenten hebt toegevoegd, en alleen de nieuwe worden aangemaakt.
+- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het Atlassian Statuspage-ID. Voer de import opnieuw uit nadat u in Atlassian Statuspage pagina's of componenten hebt toegevoegd, en alleen de nieuwe worden aangemaakt. Wat u aan een statuspagina hebt toegevoegd nadat die is overgenomen, wordt ook aan die pagina in OneUptime toegevoegd.
 
 ## Voordat u begint
 

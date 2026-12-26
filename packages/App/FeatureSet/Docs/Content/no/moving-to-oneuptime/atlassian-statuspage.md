@@ -21,7 +21,7 @@ flowchart TB
 - **Nøkkelen brukes én gang.** Den lagres kryptert mens OneUptime leser kontoen din, og slettes så snart lesingen er ferdig, enten den lyktes eller ikke. Den vises aldri igjen og skrives aldri til en logg.
 - **OneUptime bare leser.** Det kaller bare Atlassian Statuspages eget API: `api.statuspage.io`. Det sender én forespørsel i sekundet, det meste Statuspage tillater en nøkkel. Når Atlassian Statuspage ber det senke tempoet, venter det og prøver igjen.
 - **Ingenting opprettes før du starter importen.** Forhåndsvisningen viser for hvert element om det er nytt, allerede finnes i OneUptime (og brukes som det er), ble overført av en tidligere import, eller hvorfor det ikke kan overføres.
-- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter Atlassian Statuspage-ID-en. Kjør den på nytt etter at du har lagt til sider eller komponenter i Atlassian Statuspage, så opprettes bare de nye.
+- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter Atlassian Statuspage-ID-en. Kjør den på nytt etter at du har lagt til sider eller komponenter i Atlassian Statuspage, så opprettes bare de nye. Det du har lagt til på en statusside etter at den ble overført, legges også til på den siden i OneUptime.
 
 ## Før du begynner
 
