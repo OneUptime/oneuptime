@@ -7,12 +7,12 @@
 - [बैकअप कितना खो सकता है](#बैकअप-कितना-खो-सकता-है): बैकअप लेने के हर तरीके का रिकवरी पॉइंट और अनुमानित रिकवरी समय।
 - [रीस्टोर का अभ्यास करें](#रीस्टोर-का-अभ्यास-करें): बैकअप को ऐसी जगह रीस्टोर करें जहाँ वह कुछ भी न बदले, उसे जाँचें, और उसका समय मापें।
 - [इन्हें सर्वर से बाहर रखें](#इन्हें-सर्वर-से-बाहर-रखें): बैकअप, कुंजियाँ और लाइसेंस।
-- [VALKEY_APPEND_ONLY कब चालू करें](#valkey_append_only-कब-चालू-करें): बहुत कम, क्योंकि Valkey के रीस्टार्ट से क्यू का कोई काम नहीं खोता।
+- [VALKEY_APPEND_ONLY कब चालू करें](#valkey_append_only-कब-चालू-करें): बहुत कम, और सिर्फ़ वहाँ जहाँ Valkey चलता है। उसके रीस्टार्ट से क्यू का कोई काम नहीं खोता।
 :::
 
 ## हर वॉल्यूम में क्या होता है
 
-OneUptime अपना डेटा तीन डेटा स्टोर में रखता है। PostgreSQL में वह सब होता है जो आपने सेट अप किया है: बिना बैकअप के इसे खो दें, तो आप शून्य से फिर शुरू करते हैं। ClickHouse में टेलीमेट्री होती है, जिसके बिना भी OneUptime चल सकता है। Valkey में कैश, काउंटर और लॉक होते हैं, जिन्हें OneUptime फिर से बना लेता है।
+OneUptime अपना डेटा दो डेटा स्टोर में रखता है। PostgreSQL में वह सब होता है जो आपने सेट अप किया है: बिना बैकअप के इसे खो दें, तो आप शून्य से फिर शुरू करते हैं। ClickHouse में टेलीमेट्री होती है, जिसके बिना भी OneUptime चल सकता है। जहाँ Valkey भी चलता है, जैसे Kubernetes पर, वहाँ उसमें कैश, काउंटर और लॉक होते हैं, जिन्हें OneUptime फिर से बना लेता है।
 
 ### Docker Compose पर वॉल्यूम
 
@@ -23,10 +23,13 @@ Docker Compose हर डेटा स्टोर को प्रोजेक�
 | `oneuptime_postgres` | वह सब जो आपने सेट अप किया है: प्रोजेक्ट, मॉनिटर, घटनाएँ, ऑन-कॉल नीतियाँ, स्थिति पृष्ठ, उपयोगकर्ता, अपलोड की गई फ़ाइलें, और सर्वर की अपनी सेटिंग्स। | सब कुछ। OneUptime एक नए सर्वर की तरह फिर से शुरू होता है, बिना किसी खाते के। | `npm run restore` से आख़िरी बैकअप रीस्टोर करें ([बैकअप और रीस्टोर](/docs/installation/docker-compose#बैकअप-और-रीस्टोर) देखें), या Enterprise Edition का बैकअप ([बैकअप रीस्टोर करें](/docs/installation/backups#बैकअप-रीस्टोर-करें) देखें)। | नहीं: यह अपना साइन-अप पेज दिखाता है, जैसा नया सर्वर दिखाता है। जब तक PostgreSQL जवाब नहीं देता, **OneUptime स्वास्थ्य** **PostgreSQL** (`postgres`) सूचीबद्ध करता है। |
 | `oneuptime_postgres-17` | PostgreSQL 17 का डेटा, जब `npm run upgrade-postgres` वह सब वहाँ ले जा चुका हो जो `oneuptime_postgres` में था: तब `config.env` में `POSTGRES_VOLUME=postgres-17` होता है। | सब कुछ, जैसे डेटा ले जाए जाने से पहले `oneuptime_postgres` को खोने पर होता। जब तक आप `oneuptime_postgres` नहीं हटाते, उसमें उससे पहले का डेटा रहता है, बाद में लिखे गए डेटा के बिना। | `npm run restore` से आख़िरी बैकअप रीस्टोर करें, जैसे `oneuptime_postgres` के लिए। | नहीं, जैसे `oneuptime_postgres` के लिए। |
 | `oneuptime_clickhouse` | लॉग, मेट्रिक्स, ट्रेस, एक्सेप्शन और मॉनिटर लॉग, और टेबल के बारे में ClickHouse Keeper के रिकॉर्ड, जिनकी ClickHouse को उनमें लिखने के लिए ज़रूरत होती है। | टेलीमेट्री का इतिहास। OneUptime शुरू होने पर खाली टेबल बनाता है, और तब से नई टेलीमेट्री रखता है। | ClickHouse का बैकअप रीस्टोर करें ([नए सर्वर पर ClickHouse रीस्टोर करें](/docs/installation/move#नए-सर्वर-पर-clickhouse-रीस्टोर-करें) देखें), या खाली टेबल के साथ शुरू करें। | नहीं। जब तक ClickHouse जवाब नहीं देता: **ClickHouse** (`clickhouse`)। जब उसकी डिस्क भर जाती है: **ClickHouse डिस्क** (`clickhouse-disk`)। |
-| `oneuptime_valkey` | कुछ नहीं, जब तक `VALKEY_APPEND_ONLY=yes` न हो: तब OneUptime का कैश। | ज़्यादा से ज़्यादा वर्कफ़्लो की वे स्वीकृतियाँ जिनका किसी ने अभी जवाब नहीं दिया है: चलने का इंतज़ार कर रहे जॉब PostgreSQL में हैं। | रिस्टोर करने को कुछ नहीं। OneUptime अपना कैश फिर से भर लेता है। | नहीं। जब तक Valkey जवाब नहीं देता: **Valkey** (`valkey`)। जब वह वॉल्यूम में नहीं लिख पाता: **Valkey पर्सिस्टेंस** (`valkey-persistence-failed`)। |
+| `oneuptime_valkey` | कुछ नहीं, जब तक `COMPOSE_PROFILES` में `ha` के साथ Valkey न चले और `VALKEY_APPEND_ONLY=yes` न हो: तब OneUptime का कैश। | ज़्यादा से ज़्यादा वर्कफ़्लो की वे स्वीकृतियाँ जिनका किसी ने अभी जवाब नहीं दिया है: चलने का इंतज़ार कर रहे जॉब PostgreSQL में हैं। | रिस्टोर करने को कुछ नहीं। OneUptime अपना कैश फिर से भर लेता है। | नहीं। जब तक Valkey जवाब नहीं देता: **Valkey** (`valkey`)। जब वह वॉल्यूम में नहीं लिख पाता: **Valkey पर्सिस्टेंस** (`valkey-persistence-failed`)। |
 | `oneuptime_clamav` | ClamAV के मैलवेयर सिग्नेचर, जब `COMPOSE_PROFILES=clamav` उसे चलाता है। | सिग्नेचर का नया डाउनलोड। ClamAV के जवाब देने तक अपलोड अस्वीकार होते हैं। | रीस्टोर करने को कुछ नहीं: ClamAV शुरू होने पर उन्हें डाउनलोड करता है। | नहीं। |
 | `oneuptime_sip-voice-gateway-voices` | SIP वॉइस गेटवे के लिए इसमें रखी गई Piper आवाज़ें, जब `COMPOSE_PROFILES=sip-voice-gateway` उसे चलाता है। | वे आवाज़ें। जब तक उन्हें फिर से इसमें नहीं रखा जाता, गेटवे अपने कॉल eSpeak-NG से बोलता है, जो उसकी इमेज में है। | Piper की `.onnx` फ़ाइलें और उनकी `.onnx.json` फ़ाइलें फिर से इसमें रखें ([एयर-गैप्ड SMS और कॉल](/docs/self-hosted/air-gapped-sms-and-calls) देखें)। | नहीं। |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | वह कुंजी जिससे `probe-1` और `browser-runner` एक-दूसरे को पहचानते हैं और जो हर बार शुरू होने पर नई बनती है। | कुछ नहीं। | रीस्टोर करने को कुछ नहीं। | नहीं। |
+
+Valkey के बिना, `app` वह सब अपनी ही मेमोरी में रखता है जो Valkey रखता। रुकते समय वह इसे PostgreSQL में लिख देता है, इसलिए OneUptime को रीस्टार्ट या अपडेट करने पर कुछ नहीं खोता। अगर उसे अचानक मार दिया जाए या उसका सर्वर फेल हो जाए, तब भी जिन्हें वह पेज करने वाला था उन सबको पेज किया जाता है: सिर्फ़ कुछ गिनतियों के आख़िरी सेकंड खोते हैं, और जो उस पल साइन इन कर रहा था वह फिर से शुरू करता है। बाद में OneUptime को Valkey देने पर, उसका अगला स्टार्ट रखी हुई चीज़ें वहाँ ले जाता है।
 
 `oneuptime` फ़ोल्डर की दो चीज़ें भी उतनी ही अहम हैं:
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## VALKEY_APPEND_ONLY कब चालू करें
 
-बहुत कम। Valkey में OneUptime का कैश, और थोड़े समय रहने वाले काउंटर और लॉक रहते हैं। डिफ़ॉल्ट रूप से यह डिस्क पर कुछ नहीं रखता, इसलिए सर्वर के रीबूट, इसकी इमेज के अपडेट या क्रैश से हुआ रीस्टार्ट इसे खाली कर देता है, और OneUptime इसे चलते-चलते फिर से भर देता है। चलने का इंतज़ार कर रहे जॉब PostgreSQL में हैं, इसलिए कोई जॉब नहीं खोता।
+बहुत कम, और सिर्फ़ वहाँ जहाँ Valkey चलता है: Kubernetes पर, या `COMPOSE_PROFILES` में `ha` के साथ Docker Compose पर। उसके बिना यह सेटिंग कुछ नहीं करती। Valkey में OneUptime का कैश, और थोड़े समय रहने वाले काउंटर और लॉक रहते हैं। डिफ़ॉल्ट रूप से यह डिस्क पर कुछ नहीं रखता, इसलिए सर्वर के रीबूट, इसकी इमेज के अपडेट या क्रैश से हुआ रीस्टार्ट इसे खाली कर देता है, और OneUptime इसे चलते-चलते फिर से भर देता है। चलने का इंतज़ार कर रहे जॉब PostgreSQL में हैं, इसलिए कोई जॉब नहीं खोता।
 
 रीस्टार्ट के बाद भी वर्कफ़्लो की वे स्वीकृतियाँ जिनका किसी ने अभी जवाब नहीं दिया है, और काउंटर, जैसे रेट लिमिट के काउंटर, बनाए रखने के लिए इसे चालू करें। Docker Compose पर इसे `config.env` में सेट करें, फिर `npm start` चलाएँ:
 

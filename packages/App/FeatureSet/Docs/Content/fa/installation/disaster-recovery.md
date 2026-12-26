@@ -7,12 +7,12 @@
 - [با یک پشتیبان چقدر داده از دست می‌رود](#با-یک-پشتیبان-چقدر-داده-از-دست-میرود): نقطه بازیابی و زمان بازیابی تقریبی هر روش پشتیبان‌گیری.
 - [بازیابی را تمرین کنید](#بازیابی-را-تمرین-کنید): یک پشتیبان را جایی بازیابی کنید که چیزی را جایگزین نکند، آن را بررسی کنید و زمانش را بسنجید.
 - [این‌ها را بیرون از سرور نگه دارید](#اینها-را-بیرون-از-سرور-نگه-دارید): پشتیبان‌ها، کلیدها و پروانه.
-- [چه وقت VALKEY_APPEND_ONLY را روشن کنید](#چه-وقت-valkey_append_only-را-روشن-کنید): به‌ندرت، چون راه‌اندازی دوبارهٔ Valkey هیچ کار در صفی را از بین نمی‌برد.
+- [چه وقت VALKEY_APPEND_ONLY را روشن کنید](#چه-وقت-valkey_append_only-را-روشن-کنید): به‌ندرت، و فقط جایی که یک Valkey اجرا می‌شود. راه‌اندازی دوبارهٔ آن هیچ کار در صفی را از بین نمی‌برد.
 :::
 
 ## آنچه هر ولوم نگه می‌دارد
 
-OneUptime داده‌هایش را در سه پایگاه داده نگه می‌دارد. PostgreSQL هر چیزی را که راه‌اندازی کرده‌اید نگه می‌دارد: اگر آن را بدون پشتیبان از دست بدهید، از صفر شروع می‌کنید. ClickHouse تله‌متری را نگه می‌دارد، که OneUptime بدون آن هم می‌تواند کار کند. Valkey کش‌ها، شمارنده‌ها و قفل‌هایی را نگه می‌دارد که OneUptime دوباره می‌سازد.
+OneUptime داده‌هایش را در دو پایگاه داده نگه می‌دارد. PostgreSQL هر چیزی را که راه‌اندازی کرده‌اید نگه می‌دارد: اگر آن را بدون پشتیبان از دست بدهید، از صفر شروع می‌کنید. ClickHouse تله‌متری را نگه می‌دارد، که OneUptime بدون آن هم می‌تواند کار کند. جایی که یک Valkey هم اجرا می‌شود، مانند Kubernetes، کش‌ها، شمارنده‌ها و قفل‌هایی را نگه می‌دارد که OneUptime دوباره می‌سازد.
 
 ### ولوم‌ها در Docker Compose
 
@@ -23,10 +23,13 @@ Docker Compose هر پایگاه داده را در یک ولوم Docker نگه 
 | `oneuptime_postgres` | هر چیزی که راه‌اندازی کرده‌اید: پروژه‌ها، مانیتورها، حوادث، سیاست‌های آنکال، صفحه‌های وضعیت، کاربران، فایل‌های بارگذاری‌شده و تنظیمات خود سرور. | همه چیز. OneUptime مانند یک سرور تازه و بدون هیچ حسابی دوباره شروع می‌شود. | آخرین پشتیبان را با `npm run restore` بازیابی کنید ([پشتیبان‌گیری و بازیابی](/docs/installation/docker-compose#پشتیبانگیری-و-بازیابی) را ببینید)، یا پشتیبان Enterprise Edition را ([بازیابی یک نسخهٔ پشتیبان](/docs/installation/backups#بازیابی-یک-نسخهٔ-پشتیبان) را ببینید). | نه: صفحه ثبت‌نامش را نشان می‌دهد، همان‌طور که یک سرور تازه نشان می‌دهد. تا وقتی PostgreSQL پاسخ نمی‌دهد، **سلامت OneUptime** یافته **PostgreSQL** (`postgres`) را نشان می‌دهد. |
 | `oneuptime_postgres-17` | داده‌های PostgreSQL 17، پس از آنکه `npm run upgrade-postgres` هر چه را `oneuptime_postgres` نگه می‌داشت به آن منتقل کرد: آن‌گاه `config.env` می‌گوید `POSTGRES_VOLUME=postgres-17`. | همه چیز، همان‌طور که از دست دادن `oneuptime_postgres` پیش از انتقال بود. تا وقتی `oneuptime_postgres` را حذف نکنید، داده‌های پیش از انتقال را نگه می‌دارد، بدون آنچه از آن پس نوشته شده است. | آخرین پشتیبان را با `npm run restore` بازیابی کنید، مانند `oneuptime_postgres`. | نه، مانند `oneuptime_postgres`. |
 | `oneuptime_clickhouse` | لاگ‌ها، متریک‌ها، ترِیس‌ها، استثناها و لاگ‌های مانیتور، و رکوردهای ClickHouse Keeper از جدول‌ها، که ClickHouse برای نوشتن در جدول‌ها به آن‌ها نیاز دارد. | تاریخچه تله‌متری. OneUptime هنگام شروع جدول‌های خالی می‌سازد و از آن پس تله‌متری تازه را نگه می‌دارد. | یک پشتیبان ClickHouse را بازیابی کنید ([بازیابی ClickHouse روی سرور جدید](/docs/installation/move#clickhouse-را-روی-سرور-جدید-بازیابی-کنید) را ببینید)، یا با جدول‌های خالی شروع کنید. | نه. تا وقتی ClickHouse پاسخ نمی‌دهد: **ClickHouse** (`clickhouse`). وقتی دیسکش پر می‌شود: **دیسک ClickHouse** (`clickhouse-disk`). |
-| `oneuptime_valkey` | هیچ‌چیز، مگر با `VALKEY_APPEND_ONLY=yes`: در آن صورت کش OneUptime. | حداکثر تأییدهای گردش‌های کاری که هنوز کسی به آن‌ها پاسخ نداده است: کارهایی که منتظر اجرا هستند در PostgreSQL قرار دارند. | چیزی برای بازیابی نیست. OneUptime کش خود را دوباره پر می‌کند. | نه. تا وقتی Valkey پاسخ نمی‌دهد: **Valkey** (`valkey`). وقتی نمی‌تواند در ولوم بنویسد: **ذخیره‌سازی پایدار Valkey** (`valkey-persistence-failed`). |
+| `oneuptime_valkey` | هیچ‌چیز، مگر آنکه یک Valkey با `ha` در `COMPOSE_PROFILES` اجرا شود و `VALKEY_APPEND_ONLY=yes` باشد: در آن صورت کش OneUptime. | حداکثر تأییدهای گردش‌های کاری که هنوز کسی به آن‌ها پاسخ نداده است: کارهایی که منتظر اجرا هستند در PostgreSQL قرار دارند. | چیزی برای بازیابی نیست. OneUptime کش خود را دوباره پر می‌کند. | نه. تا وقتی Valkey پاسخ نمی‌دهد: **Valkey** (`valkey`). وقتی نمی‌تواند در ولوم بنویسد: **ذخیره‌سازی پایدار Valkey** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | امضاهای بدافزار ClamAV، وقتی `COMPOSE_PROFILES=clamav` آن را اجرا می‌کند. | دانلود دوباره امضاها. تا وقتی ClamAV پاسخ ندهد، بارگذاری‌ها رد می‌شوند. | چیزی برای بازیابی نیست: ClamAV هنگام شروع آن‌ها را دانلود می‌کند. | نه. |
 | `oneuptime_sip-voice-gateway-voices` | صداهای Piper که برای درگاه صوتی SIP در آن گذاشته شده‌اند، وقتی `COMPOSE_PROFILES=sip-voice-gateway` آن را اجرا می‌کند. | همان صداها. درگاه تماس‌هایش را با eSpeak-NG، که در ایمیج آن هست، بیان می‌کند تا وقتی که صداها دوباره در آن گذاشته شوند. | فایل‌های `.onnx` مربوط به Piper و فایل‌های `.onnx.json` آن‌ها را دوباره در آن بگذارید ([پیامک و تماس در شبکه ایزوله](/docs/self-hosted/air-gapped-sms-and-calls) را ببینید). | نه. |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | کلیدی که `probe-1` و `browser-runner` یکدیگر را با آن می‌شناسند و با هر راه‌اندازی از نو ساخته می‌شود. | هیچ‌چیز. | چیزی برای بازیابی نیست. | نه. |
+
+بدون Valkey، `app` آنچه را Valkey نگه می‌داشت در حافظهٔ خودش نگه می‌دارد. هنگام توقف آن را در PostgreSQL می‌نویسد، پس با راه‌اندازی دوباره یا به‌روزرسانی OneUptime چیزی از دست نمی‌رود. اگر ناگهان کشته شود یا سرورش از کار بیفتد، همهٔ کسانی که قرار بود خبر شوند باز هم خبر می‌شوند: فقط چند ثانیهٔ آخر چند شمارش از دست می‌رود، و کسی که در آن لحظه در حال ورود بود از نو شروع می‌کند. اگر بعدتر به OneUptime یک Valkey بدهید، راه‌اندازی بعدی آنچه را نگه داشته بود به آنجا می‌برد.
 
 دو چیز در پوشهٔ `oneuptime` به همان اندازه مهم‌اند:
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## چه وقت VALKEY_APPEND_ONLY را روشن کنید
 
-به‌ندرت. Valkey کش OneUptime و شمارنده‌ها و قفل‌های کوتاه‌عمر را نگه می‌دارد. در حالت پیش‌فرض چیزی روی دیسک نگه نمی‌دارد، پس راه‌اندازی دوبارهٔ آن، به‌دلیل راه‌اندازی دوبارهٔ سرور، به‌روزرسانی ایمیج آن یا از کار افتادن، آن را خالی می‌کند و OneUptime به‌مرور دوباره پرش می‌کند. کارهایی که منتظر اجرا هستند در PostgreSQL قرار دارند، پس هیچ‌کدام از بین نمی‌رود.
+به‌ندرت، و فقط جایی که یک Valkey اجرا می‌شود: در Kubernetes، یا در Docker Compose با `ha` در `COMPOSE_PROFILES`. بدون آن، این تنظیم هیچ کاری نمی‌کند. Valkey کش OneUptime و شمارنده‌ها و قفل‌های کوتاه‌عمر را نگه می‌دارد. در حالت پیش‌فرض چیزی روی دیسک نگه نمی‌دارد، پس راه‌اندازی دوبارهٔ آن، به‌دلیل راه‌اندازی دوبارهٔ سرور، به‌روزرسانی ایمیج آن یا از کار افتادن، آن را خالی می‌کند و OneUptime به‌مرور دوباره پرش می‌کند. کارهایی که منتظر اجرا هستند در PostgreSQL قرار دارند، پس هیچ‌کدام از بین نمی‌رود.
 
 آن را روشن کنید تا تأییدهای گردش‌های کاری که هنوز کسی به آن‌ها پاسخ نداده است و شمارنده‌ها، مانند شمارنده‌های محدودیت نرخ، پس از راه‌اندازی دوباره باقی بمانند. در Docker Compose، آن را در `config.env` تنظیم کنید و سپس `npm start` را اجرا کنید:
 

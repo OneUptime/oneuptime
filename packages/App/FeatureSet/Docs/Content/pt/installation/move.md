@@ -23,7 +23,7 @@ Toda mudança segue os mesmos passos, nesta ordem:
 6. **Inicie, e verifique.** O OneUptime só inicia quando o `ENCRYPTION_SECRET` é a chave com que os dados dele foram criptografados. Entre, encontre os seus monitores, e abra **Integridade do OneUptime** no Admin Dashboard: ela não lista nada a corrigir.
 7. **Mude o DNS, e aponte as suas sondas para a nova instalação.** Mantenha a antiga parada: duas instalações com os mesmos dados acionam, ambas, a sua equipe.
 
-O Valkey guarda caches, contadores, bloqueios e as aprovações de workflows que ninguém respondeu ainda: nada nele é movido. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
+Onde um Valkey está em execução, como no Kubernetes, ele guarda caches, contadores, bloqueios e as aprovações de workflows que ninguém respondeu ainda, e nada nele é movido: faça com que essas aprovações sejam respondidas antes. Sem um, como no Docker Compose, as aprovações estão no PostgreSQL e são movidas com ele. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
 
 Na Enterprise Edition, os backups que o Admin Dashboard faz se restauram na nova instalação, no Docker Compose ou no Kubernetes, então eles também movem uma instalação do Docker Compose para o chart do Helm: veja [Mudar para um novo servidor](/docs/installation/backups#mudar-para-um-novo-servidor). O primeiro passo dele é o primeiro passo desta página: as chaves.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Iniciar os bancos de dados do novo servidor
 
-No novo servidor, inicie só o PostgreSQL, o ClickHouse e o Valkey. O PostgreSQL cria o banco de dados dele com a senha do `config.env`, e o banco de dados fica vazio:
+No novo servidor, inicie só o PostgreSQL e o ClickHouse. O PostgreSQL cria o banco de dados dele com a senha do `config.env`, e o banco de dados fica vazio:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Restaurar o ClickHouse no novo servidor
@@ -361,7 +361,7 @@ No Docker Compose, use a versão principal que a sua instalação roda, `POSTGRE
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

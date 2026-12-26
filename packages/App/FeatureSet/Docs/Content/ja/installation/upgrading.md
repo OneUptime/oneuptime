@@ -409,6 +409,7 @@ OneUptime 18 は XCP-ng を監視します。Xen Orchestra の隣で動くエー
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 7. **Kubernetes のバックアップが結果を OneUptime に知らせている場合は、アップグレードの直後にそのコマンドを変更してください。** 18.8.0 以降、イメージに Node.js は含まれません。バックアップのジョブで `node scripts/backup-check-in.js` を `oneuptime backup-check-in` に変更し、その後に続く部分はそのままにします。Velero のフックでは、`node` と `/usr/src/app/scripts/backup-check-in.js` を `/usr/local/bin/oneuptime` と `backup-check-in` に変更します。変更するまでは、バックアップが作成されていてもジョブは失敗し、ログに `exec: "node": executable file not found in $PATH` と出ます。Velero は何も知らせず、7 日後に **サーバーの設定** がバックアップを古いものとして表示します。CloudNativePG のバックアップについてチャートが行う報告は、変更する必要がありません。[バックアップを OneUptime に知らせる](/docs/installation/kubernetes#バックアップを-oneuptime-に知らせる) を参照してください。
 8. **ファイアウォールやボットフィルターがプローブを名前で通している場合は、アップグレードの前に新しい名前を通してください。** 18.8.0 以降、ウェブサイトモニターと API モニターのチェックは、`User-Agent` として `OneUptime-Probe/<version>` を送ります。たとえば `OneUptime-Probe/18.8.0` です。18.7 までは `axios/<version>` でした。古い名前しか知らないルールは、プローブが更新されるとすぐにチェックを拒否し、ウェブサイトが動いていてもモニターはオフラインになります。独自の `User-Agent` ヘッダーを設定している API モニターは、引き続きそれを送ります。
+9. **自前のマニフェストや `docker run` コマンドで OneUptime を実行し、キャッシュの名前が `redis` の場合は、アップグレードの前に `VALKEY_HOST=redis` を設定してください。** 18.7 までは、`VALKEY_HOST` も `REDIS_HOST` も設定されていないとき、OneUptime は `redis` にキャッシュを探しました。18.8.0 以降は、その場合そのようなキャッシュなしで動き、各レプリカがカウンター、ロック、ライブ更新を自分だけで保持します。Docker Compose と Helm チャートでは、何もする必要はありません。
 
 ### 18 のその他の変更
 
@@ -994,7 +995,7 @@ OneUptime が運用していないキャッシュを使わせることは引き�
 
 - **API の形は変わりません。** インスタンスのヘルスのペイロードにある `components.redis` と `summary.redis`、ルート `/api/admin/health/redis`、管理者の Query Console にあるエンジンの値 `redis` は、表示用のテキストではなくプロトコルのキーです。これらを前提に作ったスクリプトは引き続き動作します。
 - **Redis プロトコルの用語:** `redis-cli`、`INFO` の `redis_version` フィールド、ヘルス通知が比較に使うメモリのベースラインの保存キー。このキーの名前を変えると、すべてのインスタンスの履歴が失われます。
-- **既定のホスト名は引き続き `redis` です**。手書きのマニフェストや素の `docker run` の構成のためです。`VALKEY_HOST` も `REDIS_HOST` も設定されていない場合にだけ使われ、私たちの Compose と Helm ではそれは起こりません。
+- **既定のホスト名は 18.7 まで `redis` のままでした**。`VALKEY_HOST` も `REDIS_HOST` も設定しない、手書きのマニフェストや素の `docker run` の構成のためです。18.8.0 以降は既定のホスト名がありません。[18 で必要な作業](#18-で必要な作業) を参照してください。
 - 内部のクラス名と Postgres の列名。読者の目に触れることはなく、名前を変えるとマイグレーションが必要になります。
 
 ## OneUptime 11 → 12 へのアップグレード

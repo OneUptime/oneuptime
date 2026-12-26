@@ -7,12 +7,12 @@
 - [一次备份可能丢失多少数据](#一次备份可能丢失多少数据): 每种备份方式的恢复点和参考恢复时间。
 - [演练恢复](#演练恢复): 在不会替换任何内容的地方恢复一份备份，检查它，并为它计时。
 - [把这些保存在服务器之外](#把这些保存在服务器之外): 备份、密钥和许可证。
-- [何时开启 VALKEY_APPEND_ONLY](#何时开启-valkey_append_only): 很少需要，因为 Valkey 重启不会丢失队列中的工作。
+- [何时开启 VALKEY_APPEND_ONLY](#何时开启-valkey_append_only): 很少需要，而且只在运行 Valkey 的地方才有用。Valkey 重启不会丢失队列中的工作。
 :::
 
 ## 每个卷保存的内容
 
-OneUptime 把它的数据保存在三个数据存储中。PostgreSQL 保存你设置的一切：在没有备份的情况下丢失它，你就得从零开始。ClickHouse 保存遥测数据，没有它 OneUptime 也能运行。Valkey 保存缓存、计数器和锁，OneUptime 会重新生成它们。
+OneUptime 把它的数据保存在两个数据存储中。PostgreSQL 保存你设置的一切：在没有备份的情况下丢失它，你就得从零开始。ClickHouse 保存遥测数据，没有它 OneUptime 也能运行。在同时运行 Valkey 的地方（例如 Kubernetes），Valkey 保存缓存、计数器和锁，OneUptime 会重新生成它们。
 
 ### Docker Compose 上的卷
 
@@ -23,10 +23,13 @@ Docker Compose 把每个数据存储保存在一个以项目命名的 Docker 卷
 | `oneuptime_postgres` | 你设置的一切：项目、监视器、事件、值班策略、状态页、用户、上传的文件，以及服务器自身的设置。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 用 `npm run restore` 恢复最近的备份（请参阅[备份与恢复](/docs/installation/docker-compose#备份与恢复)），或恢复企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会：它会像新服务器一样显示注册页面。在 PostgreSQL 没有响应期间，**OneUptime 健康状况** 会列出 **PostgreSQL**（`postgres`）。 |
 | `oneuptime_postgres-17` | PostgreSQL 17 的数据：`npm run upgrade-postgres` 把 `oneuptime_postgres` 保存的一切移到这里之后，`config.env` 中会写有 `POSTGRES_VOLUME=postgres-17`。 | 一切，与移动之前丢失 `oneuptime_postgres` 的后果相同。在你删除 `oneuptime_postgres` 之前，它仍保存着移动之前的数据，但不包含此后写入的内容。 | 用 `npm run restore` 恢复最近的备份，与 `oneuptime_postgres` 相同。 | 不会，与 `oneuptime_postgres` 相同。 |
 | `oneuptime_clickhouse` | 日志、指标、追踪、异常和监视器日志，以及 ClickHouse Keeper 对这些表的记录，ClickHouse 需要这些记录才能写入表。 | 遥测历史。OneUptime 启动时会创建空表，并从那时起保存新的遥测数据。 | 恢复 ClickHouse 备份（请参阅[在新服务器上恢复 ClickHouse](/docs/installation/move#在新服务器上恢复-clickhouse)），或从空表开始。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
-| `oneuptime_valkey` | 什么都没有，除非设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 最多只有还没有人答复的工作流审批：等待运行的作业保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
+| `oneuptime_valkey` | 什么都没有，除非 `COMPOSE_PROFILES` 中有 `ha` 从而运行 Valkey，并且设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 最多只有还没有人答复的工作流审批：等待运行的作业保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的恶意软件特征库（当 `COMPOSE_PROFILES=clamav` 运行它时）。 | 重新下载特征库。在 ClamAV 响应之前，上传会被拒绝。 | 无需恢复：ClamAV 启动时会下载它们。 | 不会。 |
 | `oneuptime_sip-voice-gateway-voices` | 为 SIP 语音网关放入其中的 Piper 语音（当 `COMPOSE_PROFILES=sip-voice-gateway` 运行它时）。 | 这些语音。在重新放入之前，网关会用其镜像自带的 eSpeak-NG 播报通话。 | 重新放入 Piper 的 `.onnx` 文件及对应的 `.onnx.json` 文件（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不会。 |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | `probe-1` 和 `browser-runner` 用来相互识别的密钥，每次启动时都会重新生成。 | 什么都不会丢失。 | 无需恢复。 | 不会。 |
+
+没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey 时，下一次启动会把保存的内容移到那里。
 
 `oneuptime` 文件夹中有两样东西同样重要：
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## 何时开启 VALKEY_APPEND_ONLY
 
-很少需要。Valkey 保存 OneUptime 的缓存，以及存在时间很短的计数器和锁。默认情况下，它不在磁盘上保存任何内容，因此服务器重启、镜像更新或崩溃导致的重启会清空它，OneUptime 会在运行中重新填充。等待运行的作业保存在 PostgreSQL 中，所以一个也不会丢失。
+很少需要，而且只在运行 Valkey 的地方才有用：Kubernetes，或 `COMPOSE_PROFILES` 中有 `ha` 的 Docker Compose。没有 Valkey 时，这个设置不起任何作用。Valkey 保存 OneUptime 的缓存，以及存在时间很短的计数器和锁。默认情况下，它不在磁盘上保存任何内容，因此服务器重启、镜像更新或崩溃导致的重启会清空它，OneUptime 会在运行中重新填充。等待运行的作业保存在 PostgreSQL 中，所以一个也不会丢失。
 
 如果希望还没有人答复的工作流审批和计数器（例如速率限制的计数器）在重启后保留，请启用它。使用 Docker Compose 时，在 `config.env` 中设置它，然后运行 `npm start`：
 

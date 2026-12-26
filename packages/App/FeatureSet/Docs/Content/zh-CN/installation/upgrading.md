@@ -409,6 +409,7 @@ OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 7. **如果你的 Kubernetes 备份会把结果告诉 OneUptime，请在升级后立即更改它们所用的命令。** 从 18.8.0 起，镜像中没有 Node.js。在你的备份任务中，把 `node scripts/backup-check-in.js` 改为 `oneuptime backup-check-in`，后面的内容保持不变。在 Velero 的 hook 中，把 `node` 和 `/usr/src/app/scripts/backup-check-in.js` 改为 `/usr/local/bin/oneuptime` 和 `backup-check-in`。在更改之前，即使备份已经完成，备份任务也会失败，日志中会出现 `exec: "node": executable file not found in $PATH`。Velero 不会提示任何内容，7 天后 **服务器设置** 会把你的备份显示为已过期。Chart 对 CloudNativePG 备份的报告无需更改。请参见 [告诉 OneUptime 你的备份情况](/docs/installation/kubernetes#告诉-oneuptime-你的备份情况)。
 8. **如果防火墙或机器人过滤器按名称放行你的探测器，请在升级前放行新名称。** 从 18.8.0 起，网站监视器和 API 监视器的检查携带的 `User-Agent` 是 `OneUptime-Probe/<version>`，例如 `OneUptime-Probe/18.8.0`。在 18.7 及之前，它是 `axios/<version>`。只认识旧名称的规则会在探测器更新后立即拒绝这些检查，即使网站正常运行，监视器也会变为离线。设置了自己的 `User-Agent` 标头的 API 监视器会继续发送该标头。
+9. **如果你用自己的清单或 `docker run` 命令运行 OneUptime，并且缓存名为 `redis`，请在升级前设置 `VALKEY_HOST=redis`。** 在 18.7 及之前，如果 `VALKEY_HOST` 和 `REDIS_HOST` 都未设置，OneUptime 会到 `redis` 寻找它的缓存。从 18.8.0 起，这种情况下它会在没有这类缓存的情况下运行，每个副本只在自己内部保存计数器、锁和实时更新。使用 Docker Compose 和 Helm chart 时无需做任何事。
 
 ### 18 中的其他变更
 
@@ -994,7 +995,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 - **API 保持其形态。** 实例健康数据中的 `components.redis` 和 `summary.redis`、路由 `/api/admin/health/redis`，以及管理员 Query Console 中的引擎值 `redis` 都是协议键，而不是显示文本。你针对它们编写的任何脚本都会继续工作。
 - **Redis 协议词汇:** `redis-cli`、`INFO` 中的 `redis_version` 字段，以及健康通知用于比较的已存储内存基线键。重命名该键会丢弃每个实例的历史记录。
-- **默认主机名仍然是 `redis`**，供手写清单和简单的 `docker run` 配置使用。只有在 `VALKEY_HOST` 和 `REDIS_HOST` 都未设置时才会使用它，而在我们自己的 Compose 和 Helm 中不会出现这种情况。
+- **在 18.7 及之前，默认主机名一直是 `redis`**，供既未设置 `VALKEY_HOST` 也未设置 `REDIS_HOST` 的手写清单和简单的 `docker run` 配置使用。从 18.8.0 起没有默认值：请参见 [你需要为 18 做什么](#你需要为-18-做什么)。
 - 内部类名和 Postgres 列名，读者看不到它们，重命名它们需要一次迁移。
 
 ## 从 OneUptime 11 → 12 升级

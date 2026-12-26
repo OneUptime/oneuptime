@@ -1,6 +1,6 @@
 # Architecture
 
-Une installation auto-hébergée de OneUptime tient en quelques conteneurs : un ingress par lequel entre chaque requête, une image d'application qui fait le travail, des sondes qui exécutent les vérifications de vos moniteurs, et trois magasins de données. Cette page montre comment ils s'assemblent, ce que fait chacun et quelles connexions traversent votre réseau.
+Une installation auto-hébergée de OneUptime tient en quelques conteneurs : un ingress par lequel entre chaque requête, une image d'application qui fait le travail, des sondes qui exécutent les vérifications de vos moniteurs, et les magasins de données. Cette page montre comment ils s'assemblent, ce que fait chacun et quelles connexions traversent votre réseau.
 
 ```mermaid title="Une installation auto-hébergée de OneUptime"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>configuration,<br/>état et files")]
             ClickHouse[("ClickHouse<br/>logs, métriques,<br/>traces")]
-            Valkey[("Valkey<br/>cache, compteurs<br/>et verrous")]
+            Valkey[("Valkey<br/>(facultatif)<br/>cache, compteurs<br/>et verrous")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## Ce que cela montre
 
 - Les personnes accèdent à OneUptime par l'**ingress**, qui termine TLS et achemine chaque requête vers l'application : le Dashboard, les pages de statut, l'API et chaque point d'ingestion vers lequel la télémétrie est envoyée.
-- L'**application** conserve son état et les files d'attente de ses tâches en arrière-plan dans PostgreSQL, la télémétrie dans ClickHouse, et son cache, ses compteurs et ses verrous dans Valkey (le fork sous licence BSD de Redis 7.2), qui transmet aussi les mises à jour en direct.
+- L'**application** conserve son état et les files d'attente de ses tâches en arrière-plan dans PostgreSQL, et la télémétrie dans ClickHouse. Son cache, ses compteurs et ses verrous sont dans Valkey (le fork sous licence BSD de Redis 7.2) là où il y en a un, qui transmet alors aussi les mises à jour en direct. Le chart Helm en exécute un. Docker Compose ne le fait que si vous l'activez, et sinon l'application les garde elle-même.
 - Les **sondes** peuvent s'exécuter dans votre cluster (recommandé) et/ou ailleurs sur votre réseau. Elles peuvent surveiller :
   - Les services internes/privés derrière votre pare-feu.
   - Les ressources externes/publiques sur Internet.
@@ -59,7 +59,7 @@ flowchart TB
 | Agent Runbook global | `global-runner` | `globalRunner` | Un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) : il exécute les étapes JavaScript de chaque projet qui ne choisit pas de Runner à lui, chacune dans un bac à sable qui n'atteint qu'internet, et les corrections de code de OneUptime AI dans chaque dépôt de code qui n'en choisit aucun. Il détient sa propre clé et rien d'autre du serveur. Les étapes Bash, SSH et kubectl s'exécutent sur les [Runners](/docs/runbooks/agents) que vous installez là où elles doivent s'exécuter. |
 | PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Les projets, moniteurs, incidents, utilisateurs et tous les autres paramètres et états. Les files des tâches en arrière-plan. |
 | ClickHouse | `clickhouse` | `clickhouse`, ou `clickhouseOperator.altinity` | Les logs, métriques, traces, exceptions, profils et logs de moniteurs. |
-| Valkey | `valkey` | `valkey` | Le cache, les compteurs, les verrous et l'état de courte durée, comme les accusés de push en attente. |
+| Valkey | `valkey` | `valkey`, désactivé par défaut | Le cache, les compteurs, les verrous et l'état de courte durée, comme les accusés de push en attente, là où il y en a un. Plus d'un réplica de l'application en a besoin. |
 | ClamAV | `clamav` | `clamav` (désactivé par défaut) | Analyse les fichiers que les gens envoient à la recherche de logiciels malveillants avant leur enregistrement. Ne tourne que si vous l'activez : `COMPOSE_PROFILES=clamav` avec Docker Compose, `clamav.enabled` avec Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (désactivé par défaut) | Passe les appels téléphoniques de OneUptime par votre propre système téléphonique SIP, avec une voix générée sur le serveur, pour une installation qui ne peut joindre aucun fournisseur de téléphonie (voir [SMS et appels en réseau isolé](/docs/self-hosted/air-gapped-sms-and-calls)). Ne tourne que si vous l'activez : `COMPOSE_PROFILES=sip-voice-gateway` avec Docker Compose, `sipVoiceGateway.enabled` avec Helm. |
 

@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-セルフホストの OneUptime は、いくつかのコンテナで構成されます。すべてのリクエストが入ってくる ingress が 1 つ、処理を担うアプリのイメージが 1 つ、モニターのチェックを実行するプローブ、そして 3 つのデータストアです。このページでは、それらがどう組み合わさるか、それぞれが何をするか、どの接続がネットワークの境界を越えるかを説明します。
+セルフホストの OneUptime は、いくつかのコンテナで構成されます。すべてのリクエストが入ってくる ingress が 1 つ、処理を担うアプリのイメージが 1 つ、モニターのチェックを実行するプローブ、そしてデータストアです。このページでは、それらがどう組み合わさるか、それぞれが何をするか、どの接続がネットワークの境界を越えるかを説明します。
 
 ```mermaid title="セルフホストの OneUptime"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>設定、状態、<br/>キュー")]
             ClickHouse[("ClickHouse<br/>ログ、<br/>メトリクス、<br/>トレース")]
-            Valkey[("Valkey<br/>キャッシュ、<br/>カウンター、<br/>ロック")]
+            Valkey[("Valkey<br/>(任意)<br/>キャッシュ、<br/>カウンター、<br/>ロック")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## この図が示すこと
 
 - 利用者は **ingress** を通じて OneUptime にアクセスします。ingress は TLS を終端し、各リクエストをアプリに振り分けます。対象は Dashboard、ステータスページ、API、そしてテレメトリーの送信先となるすべての取り込みエンドポイントです。
-- **アプリ** は、状態とバックグラウンドジョブのキューを PostgreSQL に、テレメトリーを ClickHouse に、キャッシュ、カウンター、ロックを Valkey (Redis 7.2 の BSD ライセンスのフォーク) に保持します。Valkey はライブ更新も伝えます。
+- **アプリ** は、状態とバックグラウンドジョブのキューを PostgreSQL に、テレメトリーを ClickHouse に保持します。キャッシュ、カウンター、ロックは、Valkey (Redis 7.2 の BSD ライセンスのフォーク) が動いている場合はそこにあり、Valkey はライブ更新も伝えます。Helm チャートは Valkey を実行します。Docker Compose では有効にした場合だけで、それ以外はアプリが自分で保持します。
 - **プローブ** はクラスター内 (推奨) やネットワーク内の別の場所で実行できます。プローブで監視できるのは次のものです。
   - ファイアウォールの内側にある内部/プライベートのサービス。
   - インターネット上の外部/公開リソース。
@@ -59,7 +59,7 @@ flowchart TB
 | グローバル Runner | `global-runner` | `globalRunner` | [グローバル Runner](/docs/runbooks/agents#グローバル-runner) です。自社の Runner を選ばないすべてのプロジェクトの JavaScript のステップを、それぞれインターネットにしかアクセスできないサンドボックスで実行し、Runner を選ばないすべてのコードリポジトリで OneUptime AI のコード修正を実行します。専用のキーを持ち、サーバーのそれ以外のものは何も持ちません。Bash、SSH、kubectl のステップは、実行すべき場所にインストールした [Runner](/docs/runbooks/agents) で実行されます。 |
 | PostgreSQL | `postgres` | `postgresql`、または `postgresOperator.cnpg` | プロジェクト、モニター、インシデント、ユーザー、その他すべての設定と状態。バックグラウンドジョブのキュー。 |
 | ClickHouse | `clickhouse` | `clickhouse`、または `clickhouseOperator.altinity` | ログ、メトリクス、トレース、例外、プロファイル、モニターのログ。 |
-| Valkey | `valkey` | `valkey` | キャッシュ、カウンター、ロック、保留中のプッシュの受領確認のような短期間の状態。 |
+| Valkey | `valkey` | `valkey` (既定ではオフ) | キャッシュ、カウンター、ロック、保留中のプッシュの受領確認のような短期間の状態。Valkey が動いている場合です。アプリのレプリカを 2 つ以上にするには必要です。 |
 | ClamAV | `clamav` | `clamav` (既定ではオフ) | 送信されたファイルを保存する前にマルウェアがないかスキャンします。有効にしたときだけ動きます。Docker Compose では `COMPOSE_PROFILES=clamav`、Helm では `clamav.enabled` です。 |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (既定ではオフ) | OneUptime の電話を自社の SIP 電話システム経由でかけ、音声はサーバー上で生成します。電話事業者に接続できないインストール向けです（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。有効にしたときだけ動きます。Docker Compose では `COMPOSE_PROFILES=sip-voice-gateway`、Helm では `sipVoiceGateway.enabled` です。 |
 

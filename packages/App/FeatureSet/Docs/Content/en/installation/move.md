@@ -23,7 +23,7 @@ Every move takes the same steps, in this order:
 6. **Start, and check.** OneUptime starts only when `ENCRYPTION_SECRET` is the key its data was encrypted with. Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard: it lists nothing to fix.
 7. **Switch DNS, and point your probes at the new installation.** Keep the old one stopped: two installations of the same data both page your team.
 
-Valkey holds caches, counts, locks and the workflow approvals nobody has answered yet: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
+Where a Valkey runs, as on Kubernetes, it holds caches, counts, locks and the workflow approvals nobody has answered yet, and nothing in it moves: have those approvals answered first. Without one, as on Docker Compose, the approvals are in PostgreSQL and move with it. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
 
 On the Enterprise Edition, the backups the Admin Dashboard makes restore on the new installation, on Docker Compose or on Kubernetes, so they move an installation from Docker Compose to the Helm chart too: see [Move to a new server](/docs/installation/backups#move-to-a-new-server). Its first step is this page's first step: the keys.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Start the new server's databases
 
-On the new server, start PostgreSQL, ClickHouse and Valkey alone. PostgreSQL creates its database with the password in `config.env`, and the database is empty:
+On the new server, start PostgreSQL and ClickHouse alone. PostgreSQL creates its database with the password in `config.env`, and the database is empty:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Restore ClickHouse on the new server
@@ -361,7 +361,7 @@ On Docker Compose, use the major version your install runs, `POSTGRES_VERSION` i
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

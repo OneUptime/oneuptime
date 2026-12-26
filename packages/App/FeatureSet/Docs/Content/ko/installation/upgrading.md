@@ -409,6 +409,7 @@ OneUptime 18은 XCP-ng를 모니터링합니다. Xen Orchestra 옆에서 실행�
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 7. **Kubernetes 백업이 결과를 OneUptime에 알린다면, 업그레이드한 직후에 그 명령을 바꾸십시오.** 18.8.0부터 이미지에는 Node.js가 없습니다. 백업 작업에서 `node scripts/backup-check-in.js`를 `oneuptime backup-check-in`으로 바꾸고, 그 뒤에 오는 부분은 그대로 두십시오. Velero 훅에서는 `node`와 `/usr/src/app/scripts/backup-check-in.js`를 `/usr/local/bin/oneuptime`과 `backup-check-in`으로 바꾸십시오. 바꾸기 전까지는 백업이 만들어졌어도 백업 작업이 실패하고, 로그에 `exec: "node": executable file not found in $PATH`가 나옵니다. Velero는 아무 말도 하지 않으며, 7일이 지나면 **서버 설정**에서 백업을 오래된 것으로 표시합니다. 차트가 CloudNativePG 백업에 대해 보고하는 것은 바꿀 필요가 없습니다. [OneUptime에 백업 알리기](/docs/installation/kubernetes#oneuptime에-백업-알리기)를 참고하십시오.
 8. **방화벽이나 봇 필터가 프로브를 이름으로 통과시킨다면, 업그레이드하기 전에 새 이름을 통과시키십시오.** 18.8.0부터 웹사이트 모니터와 API 모니터의 검사는 `User-Agent`로 `OneUptime-Probe/<version>`을 보냅니다. 예를 들면 `OneUptime-Probe/18.8.0`입니다. 18.7까지는 `axios/<version>`이었습니다. 이전 이름만 아는 규칙은 프로브가 업데이트되자마자 검사를 거부하고, 웹사이트가 정상인데도 모니터가 오프라인이 됩니다. 자체 `User-Agent` 헤더를 설정한 API 모니터는 계속 그것을 보냅니다.
+9. **자체 매니페스트나 `docker run` 명령으로 OneUptime을 실행하고 캐시 이름이 `redis`라면, 업그레이드하기 전에 `VALKEY_HOST=redis`를 설정하십시오.** 18.7까지는 `VALKEY_HOST`와 `REDIS_HOST`가 모두 설정되지 않았을 때 OneUptime이 `redis`에서 캐시를 찾았습니다. 18.8.0부터는 그런 경우 그 캐시 없이 실행되며, 각 복제본이 카운터, 잠금, 실시간 업데이트를 혼자만 보관합니다. Docker Compose와 Helm 차트에서는 할 일이 없습니다.
 
 ### 18의 다른 변경 사항
 
@@ -994,7 +995,7 @@ OneUptime이 운영하지 않는 캐시를 쓰게 하는 것은 여전히 완전
 
 - **API의 형태는 그대로입니다.** 인스턴스 상태 페이로드의 `components.redis` 와 `summary.redis`, 경로 `/api/admin/health/redis`, 관리자 Query Console의 엔진 값 `redis` 는 표시용 텍스트가 아니라 프로토콜 키입니다. 이것들을 기준으로 작성한 스크립트는 계속 동작합니다.
 - **Redis 프로토콜 용어:** `redis-cli`, `INFO` 의 `redis_version` 필드, 상태 알림이 비교에 쓰는 메모리 기준선의 저장 키. 이 키의 이름을 바꾸면 모든 인스턴스의 기록이 버려집니다.
-- **기본 호스트 이름은 여전히 `redis` 입니다**. 직접 작성한 매니페스트와 단순한 `docker run` 구성을 위한 것입니다. `VALKEY_HOST` 와 `REDIS_HOST` 가 모두 설정되지 않았을 때만 쓰이며, 우리의 Compose와 Helm에서는 그런 일이 일어나지 않습니다.
+- **기본 호스트 이름은 18.7까지 `redis`로 남아 있었습니다**. `VALKEY_HOST`와 `REDIS_HOST`를 모두 설정하지 않는, 직접 작성한 매니페스트와 단순한 `docker run` 구성을 위한 것입니다. 18.8.0부터는 기본값이 없습니다. [18에서 해야 할 일](#18에서-해야-할-일)을 참고하십시오.
 - 내부 클래스 이름과 Postgres 열 이름. 독자가 볼 일이 없으며, 이름을 바꾸면 마이그레이션이 필요합니다.
 
 ## OneUptime 11 → 12 업그레이드

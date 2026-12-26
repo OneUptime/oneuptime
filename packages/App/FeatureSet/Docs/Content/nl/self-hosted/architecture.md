@@ -1,6 +1,6 @@
 # Architectuur
 
-Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitors uitvoeren en drie gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
+Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitors uitvoeren en de gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
 
 ```mermaid title="Een zelf gehoste OneUptime-installatie"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>configuratie,<br/>status en<br/>wachtrijen")]
             ClickHouse[("ClickHouse<br/>logs, metrics,<br/>traces")]
-            Valkey[("Valkey<br/>cache, tellers<br/>en locks")]
+            Valkey[("Valkey<br/>(optioneel)<br/>cache, tellers<br/>en locks")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## Wat dit laat zien
 
 - Mensen bereiken OneUptime via de **ingress**, die TLS afhandelt en elk verzoek naar de app stuurt: het Dashboard, statuspagina's, de API en elk ingest-eindpunt waar telemetrie naartoe wordt gestuurd.
-- De **app** bewaart zijn status en de wachtrijen van zijn achtergrondtaken in PostgreSQL, telemetrie in ClickHouse, en zijn cache, tellers en locks in Valkey (de BSD-gelicentieerde fork van Redis 7.2), dat ook de live-updates doorgeeft.
+- De **app** bewaart zijn status en de wachtrijen van zijn achtergrondtaken in PostgreSQL, en telemetrie in ClickHouse. Zijn cache, tellers en locks staan in Valkey (de BSD-gelicentieerde fork van Redis 7.2) waar er een draait, en die geeft dan ook de live-updates door. De Helm-chart draait er een. Docker Compose doet dat alleen als u hem aanzet, en anders houdt de app ze zelf bij.
 - **Sondes** kunnen binnen uw cluster draaien (aanbevolen) en/of elders in uw netwerk. Ze kunnen het volgende bewaken:
   - Interne/privé-services achter uw firewall.
   - Externe/openbare bronnen op internet.
@@ -59,7 +59,7 @@ flowchart TB
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
 | PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
-| Valkey | `valkey` | `valkey` | De cache, tellers, locks en kortlevende status zoals openstaande push-ontvangstbewijzen. |
+| Valkey | `valkey` | `valkey`, standaard uit | De cache, tellers, locks en kortlevende status zoals openstaande push-ontvangstbewijzen, waar er een draait. Meer dan één replica van de app heeft hem nodig. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (standaard uit) | Voert de telefoongesprekken van OneUptime via uw eigen SIP-telefooncentrale, met spraak die op de server wordt gemaakt, voor een installatie die geen telefonieprovider kan bereiken (zie [Air-gapped SMS en oproepen](/docs/self-hosted/air-gapped-sms-and-calls)). Draait alleen als u het aanzet: `COMPOSE_PROFILES=sip-voice-gateway` met Docker Compose, `sipVoiceGateway.enabled` met Helm. |
 

@@ -23,7 +23,7 @@ Elke verhuizing zet dezelfde stappen, in deze volgorde:
 6. **Starten en controleren.** OneUptime start alleen wanneer `ENCRYPTION_SECRET` de sleutel is waarmee de gegevens zijn versleuteld. Meld u aan, zoek uw monitors op en open **OneUptime-gezondheid** in het Admin Dashboard: die noemt niets om op te lossen.
 7. **DNS omzetten en uw sondes naar de nieuwe installatie laten wijzen.** Houd de oude gestopt: twee installaties met dezelfde gegevens roepen allebei uw team op.
 
-Valkey bevat caches, tellers, locks en de workflowgoedkeuringen waarop nog niemand heeft geantwoord: daaruit verhuist niets. Bewaar de oude installatie, haar volumes en haar back-ups totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
+Waar een Valkey draait, zoals op Kubernetes, bevat die caches, tellers, locks en de workflowgoedkeuringen waarop nog niemand heeft geantwoord, en daaruit verhuist niets: laat die goedkeuringen eerst beantwoorden. Zonder een Valkey, zoals op Docker Compose, staan de goedkeuringen in PostgreSQL en verhuizen ze mee. Bewaar de oude installatie, haar volumes en haar back-ups totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
 
 Bij de Enterprise Edition zijn de back-ups die het Admin Dashboard maakt op de nieuwe installatie terug te zetten, op Docker Compose of op Kubernetes, dus verhuizen ze ook een installatie van Docker Compose naar de Helm-chart: zie [Naar een nieuwe server verhuizen](/docs/installation/backups#naar-een-nieuwe-server-verhuizen). De eerste stap daarvan is de eerste stap van deze pagina: de sleutels.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### De databases van de nieuwe server starten
 
-Start op de nieuwe server alleen PostgreSQL, ClickHouse en Valkey. PostgreSQL maakt zijn database aan met het wachtwoord uit `config.env`, en de database is leeg:
+Start op de nieuwe server alleen PostgreSQL en ClickHouse. PostgreSQL maakt zijn database aan met het wachtwoord uit `config.env`, en de database is leeg:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### ClickHouse op de nieuwe server terugzetten
@@ -361,7 +361,7 @@ Gebruik bij Docker Compose de hoofdversie die uw installatie draait, `POSTGRES_V
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
