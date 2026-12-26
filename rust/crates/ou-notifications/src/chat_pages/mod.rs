@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 pub(crate) use about::{record_of_channel, record_of_value, PageSubject};
 pub(crate) use answer::paging;
 pub(crate) use choices::{Choice, ChoiceKind};
-pub(crate) use command::PageAsked;
+pub(crate) use command::{PageAsked, SUBMIT_PAGE_ABOUT_INCIDENT, VIEW_PAGE_ABOUT_INCIDENT};
 pub(crate) use form::{PageForm, SubmittedPage, OBSERVERS, RESPONDERS};
 pub(crate) use page::{ChatPage, PagePlace};
 pub(crate) use people::MentionedMember;
@@ -118,7 +118,7 @@ impl ChatPages<'_> {
 }
 
 /// "A", "A and B", "A, B and C".
-fn join_names<T: AsRef<str>>(names: &[T]) -> String {
+pub(crate) fn join_names<T: AsRef<str>>(names: &[T]) -> String {
     match names.split_last() {
         None => String::new(),
         Some((only, [])) => only.as_ref().to_owned(),

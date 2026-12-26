@@ -528,6 +528,28 @@ fn buttons(message: &Value) -> Vec<String> {
         .collect()
 }
 
+/// What the menu after a Slack message's buttons offers.
+fn menu(message: &Value) -> Vec<String> {
+    let blocks = message["blocks"].as_array().into_iter().flatten();
+    let elements = blocks.filter_map(|block| block["elements"].as_array());
+    let options = elements
+        .flatten()
+        .filter_map(|element| element["options"].as_array());
+    options
+        .flatten()
+        .filter_map(|option| option["text"]["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The menu of an incident's card.
+const INCIDENT_MENU: [&str; 5] = [
+    "⚠️ Change Severity",
+    "➡️ Change Incident State",
+    "👤 Assign Role",
+    "📟 Page Someone",
+    "📝 Edit Custom Fields",
+];
+
 fn created(incident: &WorkspaceRecord, text: &str) -> WorkspaceMessage {
     let mut message = WorkspaceMessage::new(incident.clone(), text);
     message.announces_record = true;
@@ -800,6 +822,7 @@ async fn messages_wait_for_the_created_card_and_it_follows_the_record() -> TestR
             "🔗 View Incident"
         ]
     );
+    assert_eq!(menu(&posts[0]), INCIDENT_MENU);
     // The line opens with who added the owner, by their name in Slack.
     assert!(
         words(&posts[3]).starts_with("👤 @valeria added *Ana* as the owner."),
@@ -826,6 +849,7 @@ async fn messages_wait_for_the_created_card_and_it_follows_the_record() -> TestR
         buttons(&edits[0]),
         ["✅ Resolve Incident", "📄 Add Note", "🔗 View Incident"]
     );
+    assert_eq!(menu(&edits[0]), INCIDENT_MENU);
     Ok(())
 }
 
@@ -1068,17 +1092,24 @@ async fn microsoft_teams_channels_are_opened_posted_in_and_tell_who_is_on_call()
         card.to_string().contains("✅ Current State: **Resolved**"),
         "{card}"
     );
-    // What is left to press: Add Note, which opens the note card, and the link.
-    let titles: Vec<&str> = card["actions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|action| action["title"].as_str())
-        .collect();
-    assert_eq!(titles, ["📄 Add Note", "🔗 View Incident"], "{card}");
+    // What is left to press: Add Note, which opens the note card, and the link. Teams shows the
+    // rest behind three dots.
+    let actions = card["actions"].as_array().into_iter().flatten();
+    let (menu, buttons): (Vec<&Value>, Vec<&Value>) =
+        actions.partition(|action| action["mode"] == "secondary");
+    let titles = |actions: &[&Value]| -> Vec<String> {
+        let titles = actions.iter().filter_map(|action| action["title"].as_str());
+        titles.map(str::to_string).collect()
+    };
+    assert_eq!(
+        titles(&buttons),
+        ["📄 Add Note", "🔗 View Incident"],
+        "{card}"
+    );
+    assert_eq!(titles(&menu), INCIDENT_MENU, "{card}");
     assert_eq!(
         card["actions"][0]["data"],
-        json!({ "action": "AddIncidentNote", "actionValue": incident.id })
+        json!({ "action": "ViewAddIncidentNote", "actionValue": incident.id })
     );
     let edit = &world.calls("PUT /v3/conversations/")[0].path;
     assert!(

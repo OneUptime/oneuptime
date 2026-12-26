@@ -3,13 +3,13 @@
 //! which the page creates an alert.
 
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_markdown::MarkdownText;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::ChatPages;
-use crate::chat_answers::bold_link;
+use crate::chat_answers::record_heading;
 use crate::chat_members::{read_as_member, ChatRecordKind, ChatRefusal, TRY_AGAIN_MESSAGE};
 use crate::on_call_pages::PageRecordKind;
 use crate::record_channels::record::{dashboard_link, RecordFacts};
@@ -99,13 +99,7 @@ pub(crate) fn record_of_value(value: &str) -> Option<(PageRecordKind, Uuid)> {
 impl PagedRecord {
     /// What a form about it opens with: "🚨 **INC-18** Checkout is down", the number linked.
     pub(crate) fn heading(&self) -> MarkdownText {
-        let title = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
-        let title = MarkdownArg::Text(&title);
-        if self.number.is_empty() {
-            return FeedMarkdown::template(&["🚨 ", ""], &[title]);
-        }
-        let number = bold_link(&self.number, self.link.as_deref());
-        FeedMarkdown::template(&["🚨 ", " ", ""], &[MarkdownArg::Markdown(&number), title]).trim()
+        record_heading(&self.number, &self.title, self.link.as_deref())
     }
 }
 
@@ -169,7 +163,7 @@ impl ChatPages<'_> {
         self.about_record(record_of_value(value)).await
     }
 
-    async fn about_record(
+    pub(super) async fn about_record(
         &self,
         record: Option<(PageRecordKind, Uuid)>,
     ) -> Result<PageSubject, ChatRefusal> {

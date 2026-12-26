@@ -56,7 +56,7 @@ pub(crate) fn read(listed: Option<&str>) -> Vec<DropdownOption> {
 }
 
 /// The texts of the options that `dropdownOptions` lists.
-pub(crate) fn values(listed: Option<&str>) -> Vec<String> {
+pub fn values(listed: Option<&str>) -> Vec<String> {
     read(listed)
         .into_iter()
         .map(|option| option.value)

@@ -21,16 +21,17 @@ use uuid::Uuid;
 const ROOM: &str = "!incident:matrix.example.com";
 const ADA: &str = "@ada_l:matrix.example.com";
 
-/// A Matrix homeserver on this machine that keeps what it is asked.
-struct Homeserver {
-    address: String,
+/// The server of a chat on this machine, which keeps what it is asked: a Matrix homeserver, or a
+/// Mattermost server.
+pub(crate) struct ChatServer {
+    pub(crate) address: String,
     asked: Arc<Mutex<Vec<(String, Value)>>>,
     /// The server may be asked at an address of this machine for as long as these live.
     _reachable: [EnvVarGuard; 2],
 }
 
-impl Homeserver {
-    async fn start() -> TestResult<Self> {
+impl ChatServer {
+    pub(crate) async fn start() -> TestResult<Self> {
         let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let keep = Arc::clone(&asked);
         let router = Router::new().fallback(move |uri: Uri, body: Bytes| {
@@ -58,6 +59,16 @@ impl Homeserver {
         })
     }
 
+    /// What it was asked at `path` since the last look.
+    pub(crate) fn asked_at(&self, path: &str) -> Vec<Value> {
+        let mut asked = self.asked.lock();
+        let (here, elsewhere): (Vec<_>, Vec<_>) = std::mem::take(&mut *asked)
+            .into_iter()
+            .partition(|(at, _)| at == path);
+        *asked = elsewhere;
+        here.into_iter().map(|(_, sent)| sent).collect()
+    }
+
     /// The messages it was sent since the last look.
     fn messages(&self) -> Vec<Value> {
         std::mem::take(&mut *self.asked.lock())
@@ -76,12 +87,12 @@ struct Project {
     ada: Uuid,
     incident: Uuid,
     router: Router,
-    homeserver: Homeserver,
+    homeserver: ChatServer,
 }
 
 impl Project {
     async fn start(pool: &PgPool) -> TestResult<Self> {
-        let homeserver = Homeserver::start().await?;
+        let homeserver = ChatServer::start().await?;
         let id = Uuid::new_v4();
         ensure_project(pool, id).await?;
         let team = insert_team(pool, id, "Responders").await?;
@@ -338,7 +349,7 @@ async fn an_invitation_says_who_asks_and_for_which_project() -> TestResult {
 
 #[tokio::test]
 async fn a_wrong_address_or_token_is_named_before_anything_is_sent() -> TestResult {
-    let homeserver = Homeserver::start().await?;
+    let homeserver = ChatServer::start().await?;
     let address = &homeserver.address;
     let router = common::router(Arc::new(PlatformDomainState::in_memory()));
     let (user, project) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());

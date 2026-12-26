@@ -18,7 +18,7 @@ use super::card_lines;
 use super::notification_text::notification_text;
 use super::reads::Connection;
 use super::RecordChannels;
-use crate::workspace_bot_posts::{BotPost, MessagePlace, PostBlock, PostedThread};
+use crate::workspace_bot_posts::{BotPost, MessagePlace, PostBlock, PostButton, PostedThread};
 
 /// The key of the notes naming who could not be added to a channel: one in each channel.
 pub(crate) const MEMBERS_NOT_ADDED_KEY: &str = "ChannelMembersNotAdded";
@@ -60,6 +60,21 @@ pub(crate) fn topic_key(record: &WorkspaceRecord) -> Option<String> {
 /// Blocks as a kept message holds them (`WorkspaceMessageBlock`).
 pub(crate) fn blocks_json(blocks: &[PostBlock]) -> Value {
     let of = |kind: &str, text: &str| json!({ "_type": kind, "text": text });
+    let buttons_of = |buttons: &[PostButton]| -> Vec<Value> {
+        buttons
+            .iter()
+            .map(|button| {
+                json!({
+                    "_type": "WorkspacePayloadButton",
+                    "title": button.title,
+                    "value": button.value,
+                    "actionId": button.action_id,
+                    "url": button.url,
+                    "isPrimary": button.is_primary,
+                })
+            })
+            .collect()
+    };
     Value::Array(
         blocks
             .iter()
@@ -70,19 +85,12 @@ pub(crate) fn blocks_json(blocks: &[PostBlock]) -> Value {
                 PostBlock::Divider => json!({ "_type": "WorkspacePayloadDivider" }),
                 PostBlock::Buttons(buttons) => json!({
                     "_type": "WorkspacePayloadButtons",
-                    "buttons": buttons
-                        .iter()
-                        .map(|button| {
-                            json!({
-                                "_type": "WorkspacePayloadButton",
-                                "title": button.title,
-                                "value": button.value,
-                                "actionId": button.action_id,
-                                "url": button.url,
-                                "isPrimary": button.is_primary,
-                            })
-                        })
-                        .collect::<Vec<_>>(),
+                    "buttons": buttons_of(buttons),
+                }),
+                PostBlock::Menu(entries) => json!({
+                    "_type": "WorkspacePayloadButtons",
+                    "buttons": [],
+                    "menuButtons": buttons_of(entries),
                 }),
                 PostBlock::LinkButton {
                     title,

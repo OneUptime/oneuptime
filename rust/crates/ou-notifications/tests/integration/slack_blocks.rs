@@ -231,16 +231,16 @@ fn more_than_five_buttons_put_the_rest_in_an_overflow_menu() -> TestResult {
         elements[4],
         json!({
             "type": "overflow",
-            "action_id": "oneuptime_overflow_actions",
+            "action_id": "MoreActions",
             "options": [
                 {
                     "text": { "type": "plain_text", "text": "B4", "emoji": true },
-                    "value": "act_4",
+                    "value": "act_4:",
                     "url": "https://oneuptime.local/more"
                 },
                 {
                     "text": { "type": "plain_text", "text": "B5", "emoji": true },
-                    "value": "v5"
+                    "value": "act_5:v5"
                 }
             ]
         })

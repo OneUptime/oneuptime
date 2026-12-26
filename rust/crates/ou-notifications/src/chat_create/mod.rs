@@ -21,9 +21,7 @@ use crate::chat_members::{create_with, ChatRefusal};
 use crate::chat_reader::{id_of, number_of, ChatReader, Row};
 use crate::record_channels::record::dashboard_link;
 
-pub(crate) use choices::ChoiceList;
-#[cfg(test)]
-pub(crate) use choices::ListChoice;
+pub(crate) use choices::{ChoiceList, ListChoice, ListKind};
 pub(crate) use incident::{
     IncidentForm, SubmittedIncident, MAX_TITLE_LENGTH as MAX_INCIDENT_TITLE_LENGTH,
 };

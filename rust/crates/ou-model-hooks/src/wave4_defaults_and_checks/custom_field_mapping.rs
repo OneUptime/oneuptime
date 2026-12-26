@@ -474,7 +474,8 @@ pub(super) async fn validate_custom_field_mapping_on_update(
 // Pure Value Resolution & Backfill (CustomFieldValueMapping.ts + Service.ts)
 // ============================================================================
 
-pub(super) fn is_custom_field_value_empty(value: &Value) -> bool {
+/// Whether a custom field's value says nothing (`isCustomFieldValueEmpty`).
+pub fn is_custom_field_value_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(s) => s.is_empty(),

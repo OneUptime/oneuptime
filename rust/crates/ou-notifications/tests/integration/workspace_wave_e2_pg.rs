@@ -21,7 +21,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_markdown::FeedMarkdown;
+use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_ai::{
     ChatAiAnswer, ChatAiAnswerer, ChatAiCitation, ChatAiOutcome, ChatAiRequest,
     SLACK_AI_FAILED_TEXT,
@@ -140,6 +140,14 @@ impl PublicNoteApprovalPresses for RecordedNotePresses {
         let pressed = (member.user_id, value.clone(), format!("{press:?}"));
         self.0.lock().push(pressed);
         Ok(answer)
+    }
+
+    async fn is_approval_required(&self, _project_id: Uuid, _kind: PublicNoteKind) -> bool {
+        false
+    }
+
+    async fn waits_for(&self, _kind: PublicNoteKind, _note_id: Uuid) -> Option<MarkdownText> {
+        None
     }
 }
 
@@ -992,7 +1000,8 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
     .with_pg_stores(pool.clone(), Arc::clone(&service), None);
     let app_no_token = router(state_no_token);
 
-    // Invoke adaptiveCard/action: missing record id on AddIncidentNote & unsupported action!
+    // Invoke adaptiveCard/action: a record's button is answered in the conversation, which this
+    // bot has no token for, and another one in the card!
     let r = post_teams_activity(
         &app_no_token,
         &token,
@@ -1009,7 +1018,9 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("missing incident id"));
+    let answer = r.json()?;
+    assert_eq!(answer["type"], "application/vnd.microsoft.activity.message");
+    assert_eq!(answer["value"], "");
 
     let r = post_teams_activity(
         &app_no_token,
@@ -1354,8 +1365,15 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    let told = "You marked Scheduled Maintenance as ongoing";
-    assert!(r.text().contains(told), "got {}", r.text());
+    let moved: Vec<String> = sqlx::query_scalar(
+        r#"SELECT s."name" FROM "ScheduledMaintenanceStateTimeline" t
+           JOIN "ScheduledMaintenanceState" s ON s."_id" = t."scheduledMaintenanceStateId"
+           WHERE t."scheduledMaintenanceId" = $1"#,
+    )
+    .bind(sm_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(moved, ["Ongoing"], "got {}", r.text());
 
     // 2. Legacy action ID `ViewAddIncidentNote` opens the note modal via `views.open`!
     let note_payload = json!({
@@ -1375,11 +1393,14 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    let is_opened = || {
+        let calls = recorded_slack.lock();
+        let mut opened = calls.iter().filter(|(method, _)| method == "views.open");
+        opened.any(|(_, form)| form["trigger_id"] == "trig-note-1")
+    };
+    until(is_opened).await;
     assert!(
-        recorded_slack
-            .lock()
-            .iter()
-            .any(|(m, b)| m == "views.open" && b["trigger_id"] == "trig-note-1"),
+        is_opened(),
         "expected ViewAddIncidentNote to call views.open"
     );
 
