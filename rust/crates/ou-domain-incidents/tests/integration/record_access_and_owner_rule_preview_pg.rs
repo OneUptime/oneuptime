@@ -1728,6 +1728,77 @@ async fn an_owner_rule_preview_is_refused_in_nodes_words() -> TestResult {
     Ok(())
 }
 
+/// What a form previews is what its person may save: the previews of an incident and an alert take
+/// the monitors that these can be created with, and answer any other like one that the project
+/// does not have.
+#[tokio::test]
+async fn a_draft_is_previewed_with_the_monitors_its_caller_may_name() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    let labelled = w.monitor_owned_by(w.holder).await?;
+    let other = w.monitor_owned_by(w.next_holder).await?;
+    exec(
+        &w.pool,
+        r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#,
+        &[labelled, w.payments],
+    )
+    .await?;
+    for table in ["IncidentOwnerRule", "AlertOwnerRule"] {
+        let rule = Rule {
+            inherits_monitor_owners: true,
+            ..Rule::new(table, "Owners of the monitors", 10)
+        };
+        rule.insert(&w).await?;
+    }
+    let previews = [
+        "/incident/owner-rule-preview",
+        "/alert/owner-rule-preview",
+        "/incident/subscriber-audience",
+    ];
+    let ask = async |path: &str, monitor: Uuid| {
+        let body = json!({ "monitorIds": [monitor.to_string()] });
+        w.send(Method::POST, path, &w.headers(), Some(body)).await
+    };
+    let may_ask = || {
+        vec![
+            grant("CreateProjectIncident", w.team_a, "Team A"),
+            grant("ReadIncidentOwnerRule", w.team_a, "Team A"),
+            grant("ReadAlertOwnerRule", w.team_a, "Team A"),
+        ]
+    };
+
+    // Who reads the monitors with one label.
+    let mut rows = may_ask();
+    rows.push(
+        UserPermission::allow("ReadProjectMonitor")
+            .with_team(w.team_a.to_string(), Some("Team A"))
+            .with_labels(vec![w.payments.to_string()]),
+    );
+    w.set_permissions(rows);
+    for path in previews {
+        let (status, _, answer) = ask(path, labelled).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        if path.ends_with("owner-rule-preview") {
+            assert_eq!(ids(&answer["rules"][0]["userIds"]), [w.holder.to_string()]);
+        }
+        let (status, _, answer) = ask(path, other).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert_eq!(
+            answer["message"], "One or more of these monitors were not found in this project.",
+            "{path}"
+        );
+    }
+
+    // Who reads no monitors at all may create an event with any of the project's.
+    w.set_permissions(may_ask());
+    for path in previews {
+        let (status, _, answer) = ask(path, other).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    Ok(())
+}
+
 /// Regression test for `#14771`:
 /// - Creator's Teams (`IncidentOwnerRuleCreatorTeam` / `AlertOwnerRuleCreatorTeam`) add the
 ///   listed teams the creator is an accepted member of, and never gate rule matching;

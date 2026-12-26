@@ -13,8 +13,12 @@
 //!   `NotificationsOff`, `AlreadyNotified`)
 //! - `selectedStatusPagesNotListingMonitors`: pages the incident is limited to that list none of
 //!   its monitors (all of them when the incident has no monitors)
+//!
+//! An incident that is not saved yet is asked about with the monitors that the caller may create
+//! it with.
 
 use crate::incidents_api::{id_text, parse_uuid_list};
+use crate::owner_rule_preview::assert_may_be_named;
 use crate::state::{holds_any_permission, parse_uuid, DomainError, IncidentsDomainState};
 use crate::state_timeline::can_access_related_record;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -29,6 +33,9 @@ use uuid::Uuid;
 
 /// Maximum monitor or status page IDs accepted per request (`IncidentSubscriberAudience.maxIdsPerRequest`).
 pub const MAX_SUBSCRIBER_AUDIENCE_IDS: usize = 1000;
+
+/// The answer to a monitor that is not the project's, or that the caller may not name.
+const MONITORS_NOT_FOUND: &str = "One or more of these monitors were not found in this project.";
 
 /// Who may see an incident's subscriber audience (`IncidentSubscriberAudienceBuilder.PERMISSIONS`).
 pub const SUBSCRIBER_AUDIENCE_PERMISSIONS: &[&str] = &[
@@ -517,7 +524,9 @@ async fn load_incident_inputs_pg(
 
 async fn load_draft_inputs_pg(
     pool: &PgPool,
+    service: &PgService,
     project_uuid: Uuid,
+    props: &InteractionProps,
     monitor_ids: Vec<String>,
     status_page_ids: Vec<String>,
 ) -> Result<AudienceInputs, DomainError> {
@@ -548,10 +557,10 @@ async fn load_draft_inputs_pg(
         .map_err(|e| pg_err("verify_monitors", e))?;
         let found_set: HashSet<Uuid> = found.into_iter().collect();
         if !monitor_uuids.iter().all(|id| found_set.contains(id)) {
-            return Err(DomainError::BadData(
-                "One or more of these monitors were not found in this project.".to_string(),
-            ));
+            return Err(DomainError::BadData(MONITORS_NOT_FOUND.to_string()));
         }
+        let named = ("monitors", json!(monitor_ids));
+        assert_may_be_named(service, "Incident", named, props, MONITORS_NOT_FOUND).await?;
     }
 
     if !status_page_uuids.is_empty() {
@@ -875,7 +884,17 @@ async fn build_subscriber_audience_pg(
         SubscriberAudienceRequest::Draft {
             monitor_ids,
             status_page_ids,
-        } => load_draft_inputs_pg(pool, project_uuid, monitor_ids, status_page_ids).await?,
+        } => {
+            load_draft_inputs_pg(
+                pool,
+                &service,
+                project_uuid,
+                props,
+                monitor_ids,
+                status_page_ids,
+            )
+            .await?
+        }
     };
 
     // Scoped to nothing or on no monitor: no candidate status pages are reached via monitors.
@@ -1129,9 +1148,7 @@ async fn build_subscriber_audience_in_memory(
                     .await?
                     .is_some_and(|m| m.project_id.eq_ignore_ascii_case(project_id));
                 if !exists {
-                    return Err(DomainError::BadData(
-                        "One or more of these monitors were not found in this project.".to_string(),
-                    ));
+                    return Err(DomainError::BadData(MONITORS_NOT_FOUND.to_string()));
                 }
             }
             if !status_page_ids.iter().all(|id| page_by_id.contains_key(id)) {
