@@ -49,9 +49,9 @@ use crate::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmErr
 use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{ProjectLlm, PROJECT_AI_CREDITS_USED_UP_MESSAGE};
+use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
 
 /// Max prior turns passed into the model (`ObservabilityAssistant.MAX_HISTORY_TURNS`).
@@ -685,10 +685,7 @@ impl ObservabilityToolExecutor for ChatOpsTools {
             other => return other,
         };
 
-        let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-            &outcome.text,
-            RedactionOptions::default(),
-        );
+        let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
         let framed = {
             let mut list = self.citations.lock();

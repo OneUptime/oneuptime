@@ -12,6 +12,7 @@ use crate::llm::{
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
+use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::without_citation;
 use async_trait::async_trait;
 use ou_runtime::app_metrics::automation;
@@ -1467,10 +1468,14 @@ impl StepRun<'_> {
 
         // Redacted before it is capped, so a cut can never leave half a secret.
         let clean = if request.redact_tool_outputs {
-            let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-                &outcome.text,
-                RedactionOptions::default(),
-            );
+            let redacted = if source == AgenticToolSource::ObservabilityToolbox {
+                redact_tool_answer(name, &outcome.text)
+            } else {
+                ToolResultSerializer::redact_and_omit_embedded_data(
+                    &outcome.text,
+                    RedactionOptions::default(),
+                )
+            };
             self.tally.redaction_count += redacted.redaction_count;
             redacted.text
         } else {
