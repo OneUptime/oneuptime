@@ -182,6 +182,7 @@ fn cloud_account_and_platform_hooks(
             "CloudAccount",
             Arc::new(cloud_account::CloudAccountHooks::new(
                 deps.dashboard_url.clone(),
+                deps.postgres.clone(),
             )),
         ),
         (

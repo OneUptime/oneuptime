@@ -15,7 +15,9 @@ use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
 use ou_ai::store::pg::PgAiStore;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
+use ou_model_hooks::resource_ai_access::fix_again::{DecideFixesAgain, DECIDE_FIXES_AGAIN_JOB};
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -25,19 +27,29 @@ use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The run of an approved fix's commands, queued once a person approved it. Node ran it in the
-/// process that took the approval; here a worker does, so a server that restarts does not lose
-/// it. Five commands, each with its minute to be taken, its five minutes to run and the reads
-/// around it, fit in its time.
-static QUEUED_JOBS: [JobSpec; 1] = [JobSpec {
-    name: RUN_APPROVED_PLAN_JOB,
-    domain: JobDomain::Ai,
-    kind: JobKind::OneOff,
-    queue: QueueName::Worker,
-    timeout_ms: 45 * 60 * 1000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+/// The run of an approved fix's commands, queued once a person approved it, and the decision
+/// about what waited for a link, for Fixes or for an AI agent, queued once that is there. Node did
+/// both in the process that took the request; here a worker does, so a server that restarts does
+/// not lose them. Five commands, each with its minute to be taken, its five minutes to run and the
+/// reads around it, fit in the time of the first; the most records one cause is decided about,
+/// each waiting for its lock, in that of the second.
+static QUEUED_JOBS: [JobSpec; 2] = [
+    queued(RUN_APPROVED_PLAN_JOB, 45),
+    queued(DECIDE_FIXES_AGAIN_JOB, 30),
+];
+
+/// A queued job that has `minutes` to run.
+const fn queued(name: &'static str, minutes: u64) -> JobSpec {
+    JobSpec {
+        name,
+        domain: JobDomain::Ai,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: minutes * 60 * 1000,
+        allow_overlap: false,
+        is_enterprise: false,
+    }
+}
 
 /// How long before the hourly evaluation's time is over it starts no further project.
 pub(crate) const START_RESERVE_MS: u64 = 2 * 60 * 1000;
@@ -74,6 +86,7 @@ pub fn register_executors(
     executors.register_job(verifier::JOB_NAME, Arc::new(VerifyFixes(stores.clone())));
     executors.register_extra_jobs(&QUEUED_JOBS);
     executors.register_job(RUN_APPROVED_PLAN_JOB, Arc::new(RunApprovedPlan(stores)));
+    executors.register_job(DECIDE_FIXES_AGAIN_JOB, Arc::new(DecideAgain(deps.clone())));
 }
 
 /// What the jobs read, write and post through.
@@ -211,6 +224,36 @@ impl DomainJobExecutor for RunApprovedPlan {
         Ok(JobExecutionResult {
             records_processed: 1,
             summary: format!("{}: ran the commands of fix {fix}", spec.name),
+        })
+    }
+}
+
+/// `AutoRemediation:DecideAgain` ([`ou_ai::decide_fixes_again`]).
+#[derive(Debug)]
+struct DecideAgain(ExecutorDeps);
+
+#[async_trait]
+impl DomainJobExecutor for DecideAgain {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deps = &self.0;
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let job: DecideFixesAgain = serde_json::from_value(data.clone()).map_err(|error| {
+            HandlerError::Failed(format!("The job does not say what happened: {error}"))
+        })?;
+        let locks = Semaphore::from_backend(deps.valkey.as_deref());
+        let decided = ou_ai::decide_fixes_again(&deps.pool, &locks, job)
+            .await
+            .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(decided).unwrap_or(u64::MAX),
+            summary: format!(
+                "{}: decided again how to fix {decided} incidents and alerts",
+                spec.name
+            ),
         })
     }
 }

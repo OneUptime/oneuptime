@@ -19,11 +19,13 @@
 //! fix starts from what was found ([`apply_rules_to_new_record`]). What was decided is kept
 //! (`AutoRemediationDecision`), and the record's AI card words it.
 
+mod decide_again;
 mod decision;
 mod remediation_lanes;
 mod rounds;
 mod try_again;
 
+pub use decide_again::{decide_again_after_linking, decide_fixes_again};
 pub use try_again::{
     get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
     RemediationTryAgainOutcome, RemediationTryAgainRefusal, IN_FLIGHT_SUGGESTION_STATUSES,
@@ -33,6 +35,7 @@ pub use try_again::{
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::server_products::{off_reason_in, ProductKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -119,10 +122,31 @@ pub(super) const fn subject_column(entity: RuleEntity) -> &'static str {
     }
 }
 
+/// The record, as what fixes it names it.
+const fn subject_of(entity: RuleEntity, id: Uuid) -> RemediationSubject {
+    match entity {
+        RuleEntity::Incident => RemediationSubject::Incident(id),
+        RuleEntity::Alert => RemediationSubject::Alert(id),
+    }
+}
+
+/// Whether the server has the product of these records switched off (`isSubjectProductOff`).
+/// OneUptime AI decides no fix for one then, and writes nothing: it would write to the record,
+/// and could start a runbook or a command for it. A fix already proposed waits for the product to
+/// be on again.
+pub(crate) async fn is_product_off(pool: &PgPool, entity: RuleEntity) -> bool {
+    let product = match entity {
+        RuleEntity::Incident => ProductKey::Incidents,
+        RuleEntity::Alert => ProductKey::Alerts,
+    };
+    off_reason_in(pool, product).await.is_some()
+}
+
 /// What the rules do with a record that was just created (`onIncidentCreated`,
 /// `onAlertCreated`): they are asked now, or - when an investigation of it was queued - once
 /// that is over. Until then its AI card says that its fixes wait. A record created already
-/// resolved (`StartingStage::Resolved`) is over before it was declared, so nothing is remediated.
+/// resolved (`StartingStage::Resolved`) is over before it was declared, so nothing is remediated;
+/// nor is one of a product that is switched off.
 pub async fn apply_rules_to_new_record(
     pool: &PgPool,
     project_id: Uuid,
@@ -130,10 +154,10 @@ pub async fn apply_rules_to_new_record(
     id: Uuid,
     is_investigation_queued: bool,
 ) -> Result<(), String> {
-    let subject = match entity {
-        RuleEntity::Incident => RemediationSubject::Incident(id),
-        RuleEntity::Alert => RemediationSubject::Alert(id),
-    };
+    if is_product_off(pool, entity).await {
+        return Ok(());
+    }
+    let subject = subject_of(entity, id);
     if subject.is_resolved(pool).await.map_err(|error| {
         format!(
             "could not check whether the {} is resolved: {error}",
@@ -997,10 +1021,7 @@ impl Subject<'_> {
     }
 
     pub(super) fn remediation_subject(&self) -> RemediationSubject {
-        match self.entity {
-            RuleEntity::Incident => RemediationSubject::Incident(self.id),
-            RuleEntity::Alert => RemediationSubject::Alert(self.id),
-        }
+        subject_of(self.entity, self.id)
     }
 
     pub(super) async fn tell(&self, markdown: &str) {
