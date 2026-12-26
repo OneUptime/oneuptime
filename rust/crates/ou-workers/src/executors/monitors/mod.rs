@@ -17,6 +17,7 @@ mod template_end;
 mod template_sync;
 #[cfg(test)]
 mod tests;
+mod without_probe;
 
 pub use criteria_not_judged::{criteria_not_judged_job, CRITERIA_NOT_JUDGED_JOB_NAME};
 pub use given_up::{not_judged_job, not_opened_job, NotOpened, NOT_OPENED_JOB_NAME};
@@ -70,6 +71,7 @@ use template_change_auth::{
 pub use template_end::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
 use template_end::{delete_unlinked_template, TemplateEnd};
 use uuid::Uuid;
+use without_probe::{tell_of_monitors_without_probe, TELL_OF_MONITORS_WITHOUT_PROBE_JOB_NAME};
 
 pub(super) const BATCH_LIMIT: i64 = 500;
 pub(super) const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
@@ -100,13 +102,14 @@ pub(super) const PROBE_GRACE_MISSED_TICK_SECS: u64 = 120;
 pub(super) const PROBE_GRACE_COOLDOWN_SECS: u64 = 10 * 60;
 
 /// The jobs of these domains that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 6] = [
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 7] = [
     tells_owners(NO_PROBE_CAN_CHECK_JOB_NAME),
     tells_owners(CRITERIA_NOT_JUDGED_JOB_NAME),
     tells_owners(NOT_OPENED_JOB_NAME),
     tells_owners(TELL_OWNERS_OF_PROBES_JOB),
     tells_owners(TELL_OWNERS_OF_GIVEN_MONITORS_JOB),
     tells_owners(TELL_OF_CONNECTION_JOB_NAME),
+    tells_owners(TELL_OF_MONITORS_WITHOUT_PROBE_JOB_NAME),
 ];
 
 /// A job that tells the owners of monitors about them, when something queues it.
@@ -203,6 +206,9 @@ impl DomainJobExecutor for MonitorsExecutor {
                 tell_owners_of_given_monitors(&self.deps, ctx).await?
             }
             TELL_OF_CONNECTION_JOB_NAME => tell_of_connection(&self.deps, ctx).await?,
+            TELL_OF_MONITORS_WITHOUT_PROBE_JOB_NAME => {
+                tell_of_monitors_without_probe(&self.deps, ctx).await?
+            }
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }

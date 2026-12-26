@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// The setting a monitor's owners turn these notices on and off with
 /// (`SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR`).
-const EVENT_NO_PROBE_MONITORS: &str =
+pub(super) const EVENT_NO_PROBE_MONITORS: &str =
     "Send monitor notification when no probes are monitoring the monitor";
 
 /// The monitor a notice is about.
