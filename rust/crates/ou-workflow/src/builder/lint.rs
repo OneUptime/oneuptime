@@ -12,7 +12,9 @@ use serde_json::{Map, Value};
 
 use super::catalog::{component, Component, ComponentType};
 use super::out_ports::component_out_ports;
-use super::passed_on_fields::{field_path_in_record, reads_field_not_passed_on};
+use super::passed_on_fields::{
+    field_path_in_record, reads_field_not_passed_on, SELECT_FIELDS_NAME,
+};
 use super::rules::{
     argument_choice, is_argument_required, is_argument_shown, is_json5_tolerated_input_type,
     is_json_document_input_type,
@@ -96,9 +98,6 @@ pub struct WorkflowLintIssue {
     /// What the Builder says, as it says it.
     pub message: String,
 }
-
-/// What `Fields to pass on` is called wherever it is named (`SELECT_FIELDS_NAME`).
-const SELECT_FIELDS_NAME: &str = "Fields to pass on";
 
 /// A template's `{{key}}` filled with its value, each once and literally (`fillTemplate`).
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
