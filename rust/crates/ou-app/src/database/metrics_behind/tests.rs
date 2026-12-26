@@ -9,10 +9,16 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ChParamType, ClickHouseConfig, ClickHouseError, QuerySettings, Statement};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::hooks::{
     register_model_hooks, FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay,
     IncidentsHookDeps,
 };
+use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::paging_feed::PagingFeed;
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::state::OnCallStore;
+use ou_model_hooks::DashboardUrl;
 use ou_telemetry::metric_catalog::{
     fence_key, METRIC_TYPE_CATALOG_GENERATION_NAMESPACE, METRIC_TYPE_FENCE_NAMESPACE,
 };
@@ -20,12 +26,16 @@ use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workflow::{BaseModelStore, PgBaseModelStore, RunPrincipal};
 use serde_json::{json, Map, Value};
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The metric of the measurement [`Setup::measure`] adds.
+const WAITED: &str = "oneuptime.test.waited";
 
 /// A way to the test's ClickHouse that can be held: it then hangs, as a server does that takes
 /// connections and requests and answers nothing.
@@ -262,6 +272,80 @@ impl Setup {
             "incidentSeverityId": self.severities[0],
         });
         self.create("Incident", incident).await
+    }
+
+    /// Gives the project states and a severity for its alerts, and opens one.
+    async fn open_alert(&self) -> TestResult<Uuid> {
+        let (project, severity) = (self.project, self.severities[0]);
+        let (created, resolved) = (self.created, self.resolved);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r##"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+                VALUES ('{created}', 1, '{project}', 'Created', '#ef4444', 1, true, false),
+                       ('{resolved}', 1, '{project}', 'Resolved', '#22c55e', 2, false, true);
+                INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+                VALUES ('{severity}', 1, '{project}', 'High', 'high', '#f59e0b', 1);"##
+        )))
+        .execute(&self.pool)
+        .await?;
+        let alert = json!({
+            "projectId": project,
+            "title": "Queue grows",
+            "currentAlertStateId": created,
+            "alertSeverityId": severity,
+        });
+        self.create("Alert", alert).await
+    }
+
+    /// Has the project measure how long each record of `table` waited, from `start` to `end`.
+    async fn measure(&self, table: &str, start: &str, end: &str) -> TestResult {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}Measurement" ("version", "projectId", "name", "key", "metricName", "startAnchorType", "endAnchorType")
+               VALUES (1, $1, 'Waited', 'waited', $2, $3, $4)"#
+        )))
+        .bind(self.project)
+        .bind(WAITED)
+        .bind(start)
+        .bind(end)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What the record's page says of how long it waited, with the seconds, and when that was
+    /// worked out.
+    async fn waited(
+        &self,
+        table: &str,
+        record: Uuid,
+    ) -> TestResult<(String, Option<i32>, DateTime<Utc>)> {
+        let of = format!("{}{}", table[..1].to_lowercase(), &table[1..]);
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT v."status", v."valueInSeconds", v."computedAt"
+               FROM "{table}MeasurementValue" v
+               JOIN "{table}Measurement" m ON m."_id" = v."{of}MeasurementId"
+               WHERE v."{of}Id" = $1 AND m."key" = 'waited'"#
+        )))
+        .bind(record)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// When the record of `table` was created, and when it was changed last.
+    async fn moments(&self, table: &str, record: Uuid) -> TestResult<[DateTime<Utc>; 2]> {
+        let (created_at, updated_at) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "createdAt", "updatedAt" FROM "{table}" WHERE "_id" = $1"#
+        )))
+        .bind(record)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok([created_at, updated_at])
+    }
+
+    /// The store the server's pages are kept in.
+    fn pages(&self) -> PgOnCallStore {
+        let service = Arc::clone(&self.service);
+        let feed = PagingFeed::new(self.pool.clone(), service, DashboardUrl::default());
+        PgOnCallStore::new(self.pool.clone(), String::new(), None).with_paging_feed(feed)
     }
 
     async fn resolve(&self, incident: Uuid) -> TestResult {
@@ -769,8 +853,115 @@ async fn a_change_of_any_measured_record_is_seen() -> TestResult {
     let opened = metrics.stands_at(record).await?;
     assert!(opened.is_some());
     assert_eq!(metrics.stands_at(record).await?, opened);
+    // The first page about it is a change too, though nobody edited it.
+    let (page, about) = (TriggeredRecordKind::Incident, incident.to_string());
+    let pages = setup.pages();
+    pages
+        .record_first_paged_at(page, &about, Utc::now())
+        .await?;
+    let paged = metrics.stands_at(record).await?;
+    assert_ne!(paged, opened);
     setup.resolve(incident).await?;
-    assert_ne!(metrics.stands_at(record).await?, opened);
+    assert_ne!(metrics.stands_at(record).await?, paged);
+    Ok(())
+}
+
+/// #18131: what ends when somebody is first paged stayed "not recorded yet" until the record
+/// changed for another reason.
+#[tokio::test]
+async fn a_measurement_ends_when_somebody_is_first_paged() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let pages = setup.pages();
+    for (kind, table) in [
+        (TriggeredRecordKind::Incident, "Incident"),
+        (TriggeredRecordKind::Alert, "Alert"),
+    ] {
+        setup.measure(table, "Created At", "First Paged At").await?;
+        let record = match kind {
+            TriggeredRecordKind::Incident => setup.open_incident().await?,
+            _ => setup.open_alert().await?,
+        };
+        assert_eq!(setup.waited(table, record).await?.0, "Pending", "{table}");
+        let [created_at, updated_at] = setup.moments(table, record).await?;
+        let mut first = None;
+        for minutes in [5, 9] {
+            let at = created_at + chrono::Duration::minutes(minutes);
+            pages
+                .record_first_paged_at(kind, &record.to_string(), at)
+                .await?;
+            on_their_way::finish().await;
+            let (status, seconds, _) = setup.waited(table, record).await?;
+            assert_eq!(
+                (status.as_str(), seconds),
+                ("Recorded", Some(300)),
+                "{table}"
+            );
+            setup.finished().await?;
+            assert_eq!(setup.points(record, WAITED).await?, 1, "{table}");
+            // A later page has nothing worked out again.
+            let (.., worked_out_at) = setup.waited(table, record).await?;
+            assert_eq!(
+                *first.get_or_insert(worked_out_at),
+                worked_out_at,
+                "{table}"
+            );
+        }
+        let [_, updated_since] = setup.moments(table, record).await?;
+        assert_eq!(updated_since, updated_at, "{table}");
+    }
+    Ok(())
+}
+
+/// #18131: an alert whose impact turned out to have started at another time kept what had been
+/// measured from the time it had.
+#[tokio::test]
+async fn an_alert_is_measured_from_the_corrected_start_of_its_impact() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    setup
+        .measure("Alert", "Impact Started At", "Created At")
+        .await?;
+    let alert = setup.open_alert().await?;
+    let [created_at, _] = setup.moments("Alert", alert).await?;
+    let started = |minutes| {
+        let started_at = created_at - chrono::Duration::minutes(minutes);
+        row(json!({ "impactStartedAt": started_at }))
+    };
+    let measured = async |minutes: i32| {
+        let (status, seconds, _) = setup.waited("Alert", alert).await?;
+        assert_eq!((status.as_str(), seconds), ("Recorded", Some(minutes * 60)));
+        TestResult::Ok(())
+    };
+    let alerts = find_table("Alert").ok_or("the table is missing")?;
+    let root = InteractionProps::root();
+    setup
+        .service
+        .update_one_by_id(alerts, alert, started(10), None, &root)
+        .await?;
+    measured(10).await?;
+
+    // A workflow corrects it once the alert is resolved.
+    let resolved = json!({
+        "projectId": setup.project,
+        "alertId": alert,
+        "alertStateId": setup.resolved,
+        "startsAt": (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+    });
+    setup.create("AlertStateTimeline", resolved).await?;
+    let steps = PgBaseModelStore::new(setup.pool.clone(), Arc::clone(&setup.service));
+    let run = RunPrincipal {
+        project_id: setup.project.to_string(),
+        workflow_id: Uuid::new_v4().to_string(),
+        workflow_name: Some("Correct the impact".to_string()),
+        ..RunPrincipal::default()
+    };
+    let query = row(json!({ "_id": alert }));
+    let changed = steps
+        .update_many("Alert", &run, &query, &started(20), 0, 1)
+        .await?;
+    assert_eq!(changed, 1);
+    measured(20).await?;
+    setup.finished().await?;
+    assert_eq!(setup.points(alert, WAITED).await?, 1);
     Ok(())
 }
 
