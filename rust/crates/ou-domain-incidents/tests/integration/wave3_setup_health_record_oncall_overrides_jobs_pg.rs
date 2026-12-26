@@ -1291,6 +1291,7 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
             record_id: inc_id,
             state_id: inc_ack,
             previous_state_id: Some(inc_open),
+            changed_by_user_id: None,
         },
         now,
     )
@@ -1313,6 +1314,7 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
             record_id: inc_id,
             state_id: inc_open,
             previous_state_id: Some(inc_ack),
+            changed_by_user_id: None,
         },
         now + Duration::minutes(1),
     )
@@ -1335,6 +1337,7 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
             record_id: inc_id,
             state_id: inc_res,
             previous_state_id: Some(inc_open),
+            changed_by_user_id: None,
         },
         now + Duration::minutes(2),
     )

@@ -474,6 +474,8 @@ pub(super) struct ExecutionLogRow {
     pub(super) triggered_by_workflow_id: Option<String>,
     #[serde(default)]
     pub(super) triggered_by_workflow_name: Option<String>,
+    pub(super) triggered_by_user_id: Option<String>,
+    pub(super) page_again_number: Option<i32>,
 }
 
 pub(super) fn record_kind_of(name: &str) -> TriggeredRecordKind {
@@ -541,6 +543,8 @@ impl ExecutionLogRow {
             is_observer_page: self.is_observer_page,
             triggered_by_workflow_id: self.triggered_by_workflow_id,
             triggered_by_workflow_name: self.triggered_by_workflow_name,
+            triggered_by_user_id: self.triggered_by_user_id,
+            page_again_number: self.page_again_number.unwrap_or(0),
         })
     }
 }
@@ -578,7 +582,8 @@ pub(super) const EXECUTION_LOG_SELECT: &str = r#"SELECT jsonb_build_object('id',
         'walksEscalation', COALESCE(e."testPageWalksEscalation", false),
         'isObserverPage', COALESCE(e."isObserverPage", false),
         'triggeredByWorkflowId', e."triggeredByWorkflowId",
-        'triggeredByWorkflowName', e."triggeredByWorkflowName")
+        'triggeredByWorkflowName', e."triggeredByWorkflowName",
+        'triggeredByUserId', e."triggeredByUserId", 'pageAgainNumber', e."pageAgainNumber")
     FROM "OnCallDutyPolicyExecutionLog" e"#;
 
 #[derive(Deserialize)]

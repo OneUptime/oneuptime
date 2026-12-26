@@ -201,8 +201,8 @@ async fn nothing_is_sent_again_once_nobody_needs_it() -> TestResult {
     let mut waiting = Vec::new();
     for because in [
         "the page was answered",
-        "the incident is already acknowledged",
-        "the incident is already resolved",
+        "the incident is acknowledged",
+        "the incident is resolved",
         "the incident is deleted",
         "the person is no longer a member of the project",
         "this way to reach the person is no longer set up",
@@ -222,8 +222,8 @@ async fn nothing_is_sent_again_once_nobody_needs_it() -> TestResult {
         );
         let moved = match because {
             "the page was answered" => Some((State::Acknowledged, ADA)),
-            "the incident is already acknowledged" => Some((State::Acknowledged, CAT)),
-            "the incident is already resolved" => Some((State::Resolved, CAT)),
+            "the incident is acknowledged" => Some((State::Acknowledged, CAT)),
+            "the incident is resolved" => Some((State::Resolved, CAT)),
             _ => None,
         };
         if let Some((state, by)) = moved {

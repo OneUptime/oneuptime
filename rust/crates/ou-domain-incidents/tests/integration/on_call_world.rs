@@ -6,19 +6,24 @@
 //! kind of record. Eve is no member.
 
 use async_trait::async_trait;
+use axum::body::{to_bytes, Body};
+use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission, UserType,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
-use ou_domain_incidents::escalation::{EscalationEngine, PAGING_LEVEL_MESSAGE_START};
+use ou_domain_incidents::escalation::{
+    EscalationEngine, TriggeredRecordKind, PAGING_LEVEL_MESSAGE_START,
+};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
-use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::in_flight::level_in_flight;
 use ou_domain_incidents::policy_runs::page_again::{
@@ -33,8 +38,10 @@ use ou_domain_incidents::schedule_math::{
     LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, UserOverrideRecord,
 };
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
-    OnCallStore, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, SystemClock,
+    EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher,
+    OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
+    SystemClock,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -63,6 +70,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tokio::sync::RwLock;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -88,6 +96,9 @@ const PEOPLE: [(Uuid, &str, &str); 6] = [
     (FAY, "Fay Wray", "fay"),
 ];
 
+/// The server's encryption secret.
+pub(crate) const SECRET: &str = "test-secret";
+
 /// How long a test waits for what happens behind a request: far longer than it takes, far less
 /// than the minute the job that pages overdue runs waits.
 const SOON: StdDuration = StdDuration::from_secs(20);
@@ -108,6 +119,20 @@ impl Kind {
         Self::IncidentEpisode,
         Self::AlertEpisode,
     ];
+
+    pub(crate) const fn record_kind(self) -> TriggeredRecordKind {
+        match self {
+            Self::Incident => TriggeredRecordKind::Incident,
+            Self::Alert => TriggeredRecordKind::Alert,
+            Self::IncidentEpisode => TriggeredRecordKind::IncidentEpisode,
+            Self::AlertEpisode => TriggeredRecordKind::AlertEpisode,
+        }
+    }
+
+    /// What the paths of the API call this kind of record.
+    pub(crate) fn slug(self) -> &'static str {
+        self.record_kind().as_slug()
+    }
 
     pub(crate) const fn table(self) -> &'static str {
         match self {
@@ -359,6 +384,18 @@ pub(crate) struct Run {
     pub(crate) message: String,
 }
 
+/// A person's page, as the on-call logs show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Page {
+    /// The person's first name.
+    pub(crate) person: String,
+    pub(crate) status: String,
+    pub(crate) message: String,
+    /// The first name of whoever answered it; "?" for a page that says when it was answered and
+    /// not by whom.
+    pub(crate) answered_by: Option<String>,
+}
+
 pub(crate) struct OnCallWorld {
     _db: TestPgDatabase,
     pub(crate) pool: PgPool,
@@ -532,7 +569,7 @@ impl OnCallWorld {
                     pool,
                     Some(mail_service(&service, &mail)),
                     Arc::new(InMemoryTwilioAccounts::new()),
-                    "test-secret",
+                    SECRET,
                     None,
                 )
                 .with_paging_feed(feed.clone())
@@ -545,9 +582,8 @@ impl OnCallWorld {
         };
         let live = dispatcher_on(pool.clone());
         let pager = dispatcher_on(pool_of(&pool));
-        let store: Arc<dyn OnCallStore> = Arc::new(
-            PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
-        );
+        let store: Arc<dyn OnCallStore> =
+            Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None).with_paging_feed(feed.clone()));
         let run_messages = RunMessageConfig::default();
         let starter = Arc::new(RunStarter::new(
             pool.clone(),
@@ -758,6 +794,79 @@ impl OnCallWorld {
             })
             .await?;
         Ok(())
+    }
+
+    /// The state the server's requests run on. Whoever is a member is an owner of the project.
+    pub(crate) fn state(&self) -> Arc<IncidentsDomainState> {
+        let members = Arc::new(InMemoryAuthResolver::new(SECRET));
+        members.add_project(ProjectAuthState {
+            project_id: PROJECT.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        for (person, ..) in PEOPLE.into_iter().filter(|(person, ..)| *person != EVE) {
+            members.set_user_global_permissions(
+                person.to_string(),
+                UserGlobalAccessPermission {
+                    project_ids: vec![PROJECT.to_string()],
+                    global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+                },
+            );
+            members.set_user_tenant_permissions(
+                person.to_string(),
+                PROJECT.to_string(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission::allow("ProjectOwner")],
+                    is_sso_sign_in_awaited: false,
+                },
+                Vec::new(),
+            );
+        }
+        let state = IncidentsDomainState::new(
+            members,
+            Arc::new(PgIncidentsStore::new(self.pool.clone())),
+            Arc::clone(&self.store),
+            Arc::new(ReferenceAiDraftProvider),
+            Arc::new(ReferenceTranscriptProvider::default()),
+            Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+            SECRET,
+            Arc::new(SystemClock),
+            IncidentsSharedParts::in_process(),
+        );
+        state.set_record_service(Arc::clone(&self.service));
+        state
+    }
+
+    /// What the server answers `person`, signed in, who asks for `path`.
+    pub(crate) async fn request(
+        &self,
+        person: Uuid,
+        method: Method,
+        path: &str,
+    ) -> TestResult<Value> {
+        let token = InMemoryAuthResolver::new(SECRET).sign_user_jwt(&UserSessionClaims {
+            user_id: person.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(HEADER_PROJECT_ID, PROJECT.to_string())
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())?;
+        let answer = ou_domain_incidents::build_router(self.state())
+            .oneshot(request)
+            .await?;
+        let status = answer.status();
+        let body = to_bytes(answer.into_body(), usize::MAX).await?;
+        if status != StatusCode::OK {
+            return Err(format!("{path}: {status} {}", String::from_utf8_lossy(&body)).into());
+        }
+        Ok(serde_json::from_slice(&body)?)
     }
 
     /// The engine the server's requests page, pass on and answer with.
@@ -1059,6 +1168,35 @@ impl OnCallWorld {
                 })
             })
             .collect()
+    }
+
+    /// The pages of the people the record's runs paged, by name.
+    pub(crate) async fn pages(&self, kind: Kind, record: Uuid) -> TestResult<Vec<Page>> {
+        let rows: Vec<(String, String, String, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT split_part(person."name", ' ', 1), page."status",
+                          COALESCE(page."statusMessage", ''),
+                          COALESCE(split_part(answered."name", ' ', 1),
+                              CASE WHEN page."acknowledgedAt" IS NOT NULL THEN '?' END)
+                   FROM "UserOnCallLog" page
+                   JOIN "User" person ON person."_id" = page."userId"
+                   LEFT JOIN "User" answered ON answered."_id" = page."acknowledgedByUserId"
+                   WHERE page."{}" = $1 AND page."deletedAt" IS NULL
+                   ORDER BY person."name", page."createdAt""#,
+                kind.triggered_by()
+            )))
+            .bind(record)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(person, status, message, answered_by)| Page {
+                person,
+                status,
+                message,
+                answered_by,
+            })
+            .collect())
     }
 
     /// Every notification that was sent about the record, the first sent first.

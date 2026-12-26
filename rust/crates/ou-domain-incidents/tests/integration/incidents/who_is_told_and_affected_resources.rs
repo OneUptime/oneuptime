@@ -1220,6 +1220,8 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await?;
     w.oncall
