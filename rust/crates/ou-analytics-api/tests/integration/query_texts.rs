@@ -230,6 +230,8 @@ async fn a_logql_query_has_its_texts_in_quotes_and_asks_for_a_value() -> TestRes
 
     let nothing_asked =
         |column: u32| format!("400 parse error at line 1, col {column}: {NO_VALUE_ASKED_FOR}");
+    let too_large = "a{1000}".repeat(1_000);
+    let too_large = format!(r#"{{service_name="web"}} |~ "{too_large}""#);
     for (query, found) in [
         (r#"{service_name=~".+"}"#, "took 12ms, took dms".to_string()),
         (
@@ -264,7 +266,45 @@ async fn a_logql_query_has_its_texts_in_quotes_and_asks_for_a_value() -> TestRes
         (
             r#"{service_name=~"("}"#,
             "400 parse error at line 1, col 1: \"(\" is not a regular expression the label \
-             \"service_name\" can be matched with."
+             \"service_name\" can be matched with: a \"(\" in it is not closed."
+                .to_string(),
+        ),
+        (
+            r#"{service_name="web"} | logfmt | status=~"5(" or status="404""#,
+            "400 parse error at line 1, col 41: \"5(\" is not a regular expression the label \
+             \"status\" can be matched with: a \"(\" in it is not closed."
+                .to_string(),
+        ),
+        (
+            r#"{service_name="web"} |~ "took" or "ms)""#,
+            "400 parse error at line 1, col 35: \"ms)\" is not a regular expression that lines \
+             can be searched with: a \")\" in it closes nothing."
+                .to_string(),
+        ),
+        // What RE2 does not read is refused by Loki too.
+        (
+            r#"{service_name="web"} |~ "(?!took)""#,
+            "400 parse error at line 1, col 25: \"(?!took)\" is not a regular expression that \
+             lines can be searched with: it looks ahead or behind with \"(?!\", which RE2 does \
+             not do."
+                .to_string(),
+        ),
+        (
+            r"{service_name=~`(w)\1`}",
+            "400 parse error at line 1, col 1: \"(w)\\1\" is not a regular expression the label \
+             \"service_name\" can be matched with: \"\\1\" in it is no escape that RE2 reads."
+                .to_string(),
+        ),
+        (
+            r#"{service_name="web"} |~ "a{1001}""#,
+            "400 parse error at line 1, col 25: \"a{1001}\" is not a regular expression that \
+             lines can be searched with: \"{1001}\" in it repeats something more than 1000 times."
+                .to_string(),
+        ),
+        (
+            too_large.as_str(),
+            "400 parse error at line 1, col 25: The regular expressions of this query are too \
+             large together. Use fewer or shorter ones, or = where a label has to have one value."
                 .to_string(),
         ),
         // A name in quotes is PromQL's.

@@ -2,7 +2,7 @@
 //! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): every log of every window, whatever
 //! second the windows begin at, or a refusal that says how to ask for less.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
@@ -424,6 +424,137 @@ async fn a_count_too_large_is_refused_not_cut() -> TestResult {
     // Taken together where the logs are, it is no trouble.
     let query = r#"sum(count_over_time({app="bulk"} |= "500" [1h]))"#;
     assert_eq!(value(&router, query, OPENED_MS + HOUR_MS).await?, 210_000.0);
+    Ok(())
+}
+
+/// Grafana writes every value picked for a variable into one pattern. A query with a thousand of
+/// them finds the logs of each, whatever other patterns it has.
+#[tokio::test]
+async fn a_query_finds_the_logs_of_a_thousand_names() -> TestResult {
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    // Of 2,000 pods. Every fifth line is of an error, every second one says what it took.
+    let logs = [
+        "(number + 1) * 10",
+        "map('pod', concat('checkout-7d9f8c6b5-', toString(10000 + number % 2000)))",
+        "9",
+        "concat('{\"status\":', if(number % 5 = 0, '503', '200'), \
+         if(number % 2 = 0, ',\"took\":\"12ms\"}', '}'))",
+    ];
+    add_logs(&clickhouse, 5_000, logs).await?;
+    let router = router(&clickhouse);
+    let pods = (10_000..11_000).map(|pod| format!("checkout-7d9f8c6b5-{pod}"));
+    let pods = format!("{{pod=~\"{}\"}}", pods.collect::<Vec<_>>().join("|"));
+
+    let now = OPENED_MS + 5 * MINUTE_MS;
+    for (pipeline, count) in [
+        ("", 3_000.0),
+        ("| json", 3_000.0),
+        (r#"| json | status=~"5..""#, 600.0),
+        (r#"| json | status=~"5.." |~ `\d+ms`"#, 300.0),
+        (r#"| json | status!~"5.." !~ `\d+ms`"#, 1_200.0),
+    ] {
+        let query = format!("sum(count_over_time({pods} {pipeline} [5m]))");
+        let found = value(&router, &query, now).await?;
+        assert_eq!(found, count, "{pipeline}");
+    }
+
+    let times = json!({ "start": ns(OPENED_MS), "end": ns(now), "match[]": pods });
+    let path = "/loki/loki/api/v1/series";
+    let (status, answer) =
+        send_json(&router, Method::POST, path, &owner_headers(), Some(times)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let answer: Value = serde_json::from_str(&answer)?;
+    assert_eq!(answer["data"].as_array().map(Vec::len), Some(1_000));
+    Ok(())
+}
+
+/// A pattern means what it does to RE2, wherever a query matches it: ClickHouse does as it counts
+/// logs, this server does with the lines and the labels that a query makes.
+#[tokio::test]
+async fn a_pattern_finds_the_same_logs_wherever_it_is_matched() -> TestResult {
+    const TEXTS: [&str; 13] = [
+        r#"{"level":"error","took":12}"#,
+        "<html> 12ms",
+        "web-1.eu",
+        "caf",
+        "caf\u{e9}",
+        "[a] b",
+        "a]x",
+        "a&b",
+        "a{,2}",
+        "A\u{a0}\u{663}",
+        "a.b\nc",
+        "\u{437}\u{430}\u{43a}\u{430}\u{437}",
+        "\u{437}\u{430}\u{43a}\u{430}\u{437}\u{44b}",
+    ];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let text = format!("['{}'][number + 1]", TEXTS.join("', '"));
+    let attributes = format!("map('app', 'web', 'text', {text})");
+    let logs = [
+        "number * 1000 + 1000",
+        attributes.as_str(),
+        "9",
+        text.as_str(),
+    ];
+    add_logs(&clickhouse, TEXTS.len() as u64, logs).await?;
+    let router = router(&clickhouse);
+
+    for (pattern, found) in [
+        (r#"{"level":"error""#, &[0][..]),
+        ("a{,2}", &[8]),
+        (r"a\Q{,2}", &[8]),
+        (r"\Qa.b\E", &[10]),
+        (r"[\w-.]+\.eu", &[2]),
+        (r"\[[^[]+\]", &[5]),
+        ("[]a]x", &[6]),
+        ("^[^]]+$", &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12]),
+        ("[a&&b]&", &[7]),
+        (r"\<html\>", &[1]),
+        (r"\101\x{a0}", &[9]),
+        ("(?P<1st>a)(?P<1st>&)", &[7]),
+        // A character of several bytes that may be missing.
+        ("caf\u{e9}?$", &[3, 4]),
+        ("(?i)CAF\u{c9}?$", &[3, 4]),
+        ("\u{437}\u{430}\u{43a}\u{430}\u{437}\u{44b}?$", &[11, 12]),
+        // Classes of ASCII, and of all characters.
+        (r"^\w+$", &[3]),
+        (r"\d", &[0, 1, 2, 8]),
+        (r"\s", &[1, 5, 10]),
+        (r"f\b", &[3, 4]),
+        ("[[:alpha:]]{5}", &[0]),
+        (r"\p{Cyrillic}{6}", &[12]),
+        ("a.b.c", &[10]),
+        ("(?-s)b.c", &[]),
+    ] {
+        // For a label it has to match the whole value.
+        let whole = if pattern.contains(r"\Q{") {
+            pattern.to_string()
+        } else {
+            format!(".*(?:{pattern}).*")
+        };
+        for (selector, pipeline, sign, pattern) in [
+            ("", "", "|", pattern),
+            ("", r#"| line_format "{{.text}}""#, "|", pattern),
+            (", text", "", "=", &whole),
+            ("", "| text", "=", &whole),
+        ] {
+            for (sign, is_found) in [(format!("{sign}~"), true), ("!~".to_string(), false)] {
+                let matcher = format!("{sign} `{pattern}`");
+                let query = if selector.is_empty() {
+                    format!(r#"{{app="web"}} {pipeline} {matcher}"#)
+                } else {
+                    format!(r#"{{app="web"{selector} {matcher}}}"#)
+                };
+                let query = format!("sum by (text) (count_over_time({query} [1h]))");
+                let texts = series(&router, &query, at(OPENED_MS + HOUR_MS)).await?;
+                let texts: BTreeSet<&str> = texts.keys().map(String::as_str).collect();
+                let all = TEXTS.into_iter().enumerate();
+                let expected = all.filter(|(place, _)| found.contains(place) == is_found);
+                let expected: BTreeSet<&str> = expected.map(|(_, text)| text).collect();
+                assert_eq!(texts, expected, "{query}");
+            }
+        }
+    }
     Ok(())
 }
 
