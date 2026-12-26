@@ -374,7 +374,8 @@
     "filterAll": "الكل ({{count}})",
     "filterOpen": "مفتوحة ({{count}})",
     "filterClosed": "مغلقة ({{count}})",
-    "noMatchingRequests": "لا توجد طلبات تطابق هذا الفلتر."
+    "noMatchingRequests": "لا توجد طلبات تطابق هذا الفلتر.",
+    "onlyNewest": "تُعرض هنا وتُحسب أحدث الطلبات فقط. ويُفتح الطلب الأقدم بالرابط الموجود في رسائل البريد الإلكتروني الخاصة به."
   },
   "formFollowUpStates": {
     "identified": "تم التحديد",

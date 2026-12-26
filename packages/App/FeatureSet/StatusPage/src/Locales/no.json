@@ -608,6 +608,7 @@
     "filterClosed": "Lukkede ({{count}})",
     "noRequests": "Ingen forespørsler ennå.",
     "noMatchingRequests": "Ingen forespørsler samsvarer med dette filteret.",
+    "onlyNewest": "Bare de nyeste forespørslene vises og telles her. En eldre åpnes med lenken i e-postene om den.",
     "noFormsTitle": "Ingen skjemaer tilgjengelig",
     "noFormsDescription": "Denne statussiden har ingen aktive skjemaer tilknyttet akkurat nå.",
     "lastActivity": "Siste aktivitet: {{when}}",

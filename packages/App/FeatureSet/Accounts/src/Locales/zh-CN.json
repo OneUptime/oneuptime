@@ -374,7 +374,8 @@
     "filterAll": "全部 ({{count}})",
     "filterOpen": "未关闭 ({{count}})",
     "filterClosed": "已关闭 ({{count}})",
-    "noMatchingRequests": "没有与此筛选条件匹配的请求。"
+    "noMatchingRequests": "没有与此筛选条件匹配的请求。",
+    "onlyNewest": "此处仅列出并统计最新的请求。较早的请求可通过其电子邮件中的链接打开。"
   },
   "formFollowUpStates": {
     "identified": "已识别",

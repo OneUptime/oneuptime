@@ -374,7 +374,8 @@
     "filterAll": "Todas ({{count}})",
     "filterOpen": "Abiertas ({{count}})",
     "filterClosed": "Cerradas ({{count}})",
-    "noMatchingRequests": "Ninguna solicitud coincide con este filtro."
+    "noMatchingRequests": "Ninguna solicitud coincide con este filtro.",
+    "onlyNewest": "Aquí solo se muestran y cuentan las solicitudes más recientes. Una más antigua se abre con el enlace de sus correos."
   },
   "formFollowUpStates": {
     "identified": "Identificado",

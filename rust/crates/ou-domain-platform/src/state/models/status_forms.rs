@@ -776,3 +776,13 @@ impl VisitorRequest {
     /// How many of them the list shows (`MY_REQUESTS_LIMIT`).
     pub(crate) const LISTED: u8 = 100;
 }
+
+/// The requests of a form that a signed-in visitor is shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisitorRequests {
+    /// The newest that the visitor follows and, where the form shows everybody's, then the newest
+    /// of those: 100 at most.
+    pub shown: Vec<VisitorRequest>,
+    /// Whether there are more than these, which are older.
+    pub has_older: bool,
+}

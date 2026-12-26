@@ -374,7 +374,8 @@
     "filterAll": "All ({{count}})",
     "filterOpen": "Open ({{count}})",
     "filterClosed": "Closed ({{count}})",
-    "noMatchingRequests": "No requests match this filter."
+    "noMatchingRequests": "No requests match this filter.",
+    "onlyNewest": "Only the newest requests are listed and counted here. An older one opens with the link in its emails."
   },
   "formFollowUpStates": {
     "identified": "Identified",

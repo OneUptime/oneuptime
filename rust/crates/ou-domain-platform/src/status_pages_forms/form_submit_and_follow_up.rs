@@ -1066,9 +1066,11 @@ pub(super) async fn handle_public_follow_up_mine(
         .ok_or_else(|| {
             PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string())
         })?;
-    let mut requests = requests_of_visitor(state, form, settings, &session.email).await?;
-    requests.sort_by_key(|request| std::cmp::Reverse(request.0));
-    let requests: Vec<Value> = requests
+    let mut mine = requests_of_visitor(state, form, settings, &session.email).await?;
+    mine.requests
+        .sort_by_key(|request| std::cmp::Reverse(request.0));
+    let requests: Vec<Value> = mine
+        .requests
         .into_iter()
         .map(|(_, request)| Value::Object(request))
         .collect();
@@ -1084,25 +1086,36 @@ pub(super) async fn handle_public_follow_up_mine(
         Value::Bool(settings.allow_signed_in_visitors_to_see_all_requests),
     );
     response.insert("requests".to_string(), Value::Array(requests));
+    if mine.has_older {
+        response.insert("hasOlderRequests".to_string(), Value::Bool(true));
+    }
     Ok(Json(Value::Object(response)))
 }
 
-/// The requests sent through `form` that the visitor signed in with `email` may read
-/// (`FormFollowUp.getMyRequests`), each with when anybody last wrote to it: the newest they
-/// follow, or the newest of everybody's where the form shares them all.
+/// What the list of a form's requests shows its signed-in visitor.
+pub(super) struct ShownRequests {
+    /// Each with when anybody last wrote to it.
+    pub(super) requests: Vec<(DateTime<Utc>, Map<String, Value>)>,
+    /// Whether there are older ones that the list leaves out.
+    pub(super) has_older: bool,
+}
+
+/// The requests sent through `form` that the visitor signed in with `email` is shown
+/// (`FormFollowUp.getMyRequests`): the newest they follow and, where the form shares them all, then
+/// the newest of everybody's.
 pub(super) async fn requests_of_visitor(
     state: &PlatformDomainState,
     form: &FormRecord,
     settings: FormSecuritySettings,
     email: &str,
-) -> Result<Vec<(DateTime<Utc>, Map<String, Value>)>, PlatformError> {
+) -> Result<ShownRequests, PlatformError> {
     let all = settings.allow_signed_in_visitors_to_see_all_requests;
     let listed = state
         .store
         .list_requests_of_visitor(&form.id, email, all)
         .await?;
-    let mut items = Vec::with_capacity(listed.len());
-    for sent in listed {
+    let mut items = Vec::with_capacity(listed.shown.len());
+    for sent in listed.shown {
         let facts =
             read_record_facts(state.store.pg_pool(), &sent.record_type, &sent.record_id).await?;
         let title = get_request_title(form, sent.title.as_deref(), &sent.answers);
@@ -1140,7 +1153,10 @@ pub(super) async fn requests_of_visitor(
         request.insert("isFollowing".to_string(), Value::Bool(sent.is_following));
         items.push((sent.last_activity_at, request));
     }
-    Ok(items)
+    Ok(ShownRequests {
+        requests: items,
+        has_older: listed.has_older,
+    })
 }
 
 #[cfg(test)]
@@ -1595,7 +1611,8 @@ mod tests {
         let stored_follow_ups = state
             .store
             .list_requests_of_visitor(&form.id, "alice@acme.test", false)
-            .await?;
+            .await?
+            .shown;
         assert_eq!(stored_follow_ups.len(), 1);
         let submission_id = stored_follow_ups[0].submission_id.clone();
         assert_eq!(audit.events.lock().len(), 1);
@@ -1728,7 +1745,7 @@ mod tests {
 
         // requests_of_visitor lists submission for alice
         let mine = requests_of_visitor(&state, &form, sec_settings, "alice@acme.test").await?;
-        assert_eq!(mine.len(), 1);
+        assert_eq!(mine.requests.len(), 1);
 
         // Stop following removes Bob
         let _ = handle_public_follow_up_stop(
@@ -2891,8 +2908,8 @@ mod tests {
         // Verify A4-T3-01 complete PublicFormMyRequests wire schema via both
         // requests_of_visitor and handle_public_follow_up_mine!
         let mine_items = requests_of_visitor(&state, &form, settings, "alice@acme.test").await?;
-        assert_eq!(mine_items.len(), 1);
-        let item = &mine_items[0].1;
+        assert_eq!(mine_items.requests.len(), 1);
+        let item = &mine_items.requests[0].1;
         assert_eq!(item["submissionId"], json!(sub_id));
         assert_eq!(item["title"], json!("Checkout broken"));
         assert_eq!(item["state"]["name"], json!("Resolved"));

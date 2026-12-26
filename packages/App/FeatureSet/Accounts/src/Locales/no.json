@@ -374,7 +374,8 @@
     "filterAll": "Alle ({{count}})",
     "filterOpen": "Åpne ({{count}})",
     "filterClosed": "Lukkede ({{count}})",
-    "noMatchingRequests": "Ingen forespørsler samsvarer med dette filteret."
+    "noMatchingRequests": "Ingen forespørsler samsvarer med dette filteret.",
+    "onlyNewest": "Bare de nyeste forespørslene vises og telles her. En eldre åpnes med lenken i e-postene om den."
   },
   "formFollowUpStates": {
     "identified": "Identifisert",

@@ -374,7 +374,8 @@
     "filterAll": "Alle ({{count}})",
     "filterOpen": "Openstaand ({{count}})",
     "filterClosed": "Gesloten ({{count}})",
-    "noMatchingRequests": "Geen verzoeken komen overeen met dit filter."
+    "noMatchingRequests": "Geen verzoeken komen overeen met dit filter.",
+    "onlyNewest": "Hier worden alleen de nieuwste verzoeken getoond en geteld. Een ouder verzoek is te openen met de link in de e-mails erover."
   },
   "formFollowUpStates": {
     "identified": "Geïdentificeerd",

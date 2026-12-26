@@ -706,6 +706,10 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
     result.showsAllRequests = data["showsAllRequests"];
   }
 
+  if (data["hasOlderRequests"] === true) {
+    result.hasOlderRequests = true;
+  }
+
   return result;
 };
 

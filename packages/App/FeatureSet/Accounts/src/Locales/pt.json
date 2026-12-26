@@ -374,7 +374,8 @@
     "filterAll": "Todas ({{count}})",
     "filterOpen": "Abertas ({{count}})",
     "filterClosed": "Fechadas ({{count}})",
-    "noMatchingRequests": "Nenhuma solicitação corresponde a este filtro."
+    "noMatchingRequests": "Nenhuma solicitação corresponde a este filtro.",
+    "onlyNewest": "Só as solicitações mais recentes são listadas e contadas aqui. Uma mais antiga abre com o link nos e-mails sobre ela."
   },
   "formFollowUpStates": {
     "identified": "Identificado",

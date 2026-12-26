@@ -1450,6 +1450,17 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
           <></>
         )}
 
+        {data.hasOlderRequests ? (
+          <p
+            className="mt-4 text-sm text-gray-600"
+            data-testid="status-page-requests-older"
+          >
+            {t("requests.onlyNewest")}
+          </p>
+        ) : (
+          <></>
+        )}
+
         <div className="mt-6">
           {allCount === 0 ? (
             <div

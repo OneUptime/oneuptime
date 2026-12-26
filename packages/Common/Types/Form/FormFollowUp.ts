@@ -440,6 +440,8 @@ export interface PublicFormMyRequests {
   showsAllRequests?: boolean | undefined;
   // Newest activity first.
   requests: Array<PublicFormRequestSummary>;
+  // True when there are older requests, which the list leaves out.
+  hasOlderRequests?: boolean | undefined;
 }
 
 export enum FormRequestFilter {

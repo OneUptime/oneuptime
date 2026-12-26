@@ -374,7 +374,8 @@
     "filterAll": "همه ({{count}})",
     "filterOpen": "باز ({{count}})",
     "filterClosed": "بسته ({{count}})",
-    "noMatchingRequests": "هیچ درخواستی با این فیلتر مطابقت ندارد."
+    "noMatchingRequests": "هیچ درخواستی با این فیلتر مطابقت ندارد.",
+    "onlyNewest": "اینجا فقط جدیدترین درخواست‌ها نشان داده و شمرده می‌شوند. درخواست قدیمی‌تر با پیوندی که در ایمیل‌هایش هست باز می‌شود."
   },
   "formFollowUpStates": {
     "identified": "شناسایی‌شده",
