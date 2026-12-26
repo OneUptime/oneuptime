@@ -10,6 +10,7 @@
 //!   [`cloud_catalog`] the closed catalog of changes a Cloud AI agent makes;
 //! - [`binding`]: which Runner a Kubernetes cluster may be bound to;
 //! - [`agent_keys`]: the keys a Cloud AI agent connects with, its account's own;
+//! - [`readiness`]: what keeps AI from looking at a resource, and what from fixing it;
 //! - [`cleanup`]: the AI fixes in flight and the AI agent of a resource that is deleted;
 //! - [`last_command`]: what a command that ran says of the access, on the AI agent page;
 //! - [`hooks`]: the hooks of every such table but `CloudAccount`, whose own are in
@@ -22,6 +23,7 @@ pub mod cleanup;
 pub mod cloud_catalog;
 pub mod hooks;
 pub mod last_command;
+pub mod readiness;
 pub mod settings;
 
 /// A kind of resource an AI agent serves (`AiResourceType`). Its [`name`](Self::name) is what

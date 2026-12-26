@@ -17,17 +17,16 @@
 //! and the notes of the AI rules that investigate it ([`thread_context`]). A question runs in
 //! the mode its asker chose, Auto-run by default, so operational actions (acknowledge, resolve,
 //! notes, paging, runbooks, investigations) and setup actions are offered under the responder's
-//! permissions and mode, alongside viewer-authorized read-only cluster and infrastructure
-//! command tools (`list_command_targets`, `run_kubectl`, `run_infrastructure_command`) when
-//! connected AI agents are accessible to the asking responder.
+//! permissions and mode, alongside read-only commands on the clusters and resources the record is
+//! linked to, as far as the asking responder may view them
+//! ([`crate::ask_ai::page_infrastructure`]).
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgService, PlanType};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -37,12 +36,12 @@ use crate::ai_rules::{ai_context_rules, RuleEntity};
 use crate::ask_ai::actions::{decisions_of, pending_action_ids, ActionDecision, PermissionMode};
 use crate::ask_ai::history::without_citation_markers;
 use crate::ask_ai::page_context::{utf16_prefix, PageContext, RequestedPageContext};
+use crate::ask_ai::page_infrastructure::{resolve_page_infrastructure, PageInfrastructureAccess};
 use crate::ask_ai::prompt::{requested_reader_language, requested_timezone};
 use crate::ask_ai::routes::{cancel_active_run, turn_deps_for_run, NEEDS_AI_SERVICE};
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
 use crate::ask_ai::turn::{resume_turn, run_turn, SharedThread, TurnDeps, TurnRequest};
-use crate::auto_remediation::cluster_executor;
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::investigation_card::{
@@ -54,7 +53,6 @@ use crate::pipelines::AiState;
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::store::provider_for_chat;
-use crate::toolbox::ai_resource_type_table;
 use crate::AiError;
 
 /// The mode a question runs in when its asker chose none (`DEFAULT_THREAD_PERMISSION_MODE`):
@@ -220,13 +218,7 @@ pub async fn investigation_conversation_send_message(
         .await?;
     store.touch_conversation(conversation.id).await?;
 
-    let deps = turn_deps_for_run(
-        &state,
-        store,
-        llm,
-        (&viewer.props, viewer.tenant),
-        Some(ai_run_id),
-    );
+    let deps = turn_deps_for_run(&state, store, llm, (&viewer.props, viewer.tenant));
     let permission_mode = match body.get("permissionMode").and_then(Value::as_str) {
         Some(mode @ ("AskForApproval" | "AutoRun" | "ReadOnly")) => {
             PermissionMode::parse(Some(mode))
@@ -335,13 +327,7 @@ pub async fn investigation_conversation_respond_to_approval(
     let llm = state
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
-    let deps = turn_deps_for_run(
-        &state,
-        store,
-        llm,
-        (&viewer.props, viewer.tenant),
-        Some(ai_run_id),
-    );
+    let deps = turn_deps_for_run(&state, store, llm, (&viewer.props, viewer.tenant));
     let turn = TurnRequest {
         project_id: viewer.tenant,
         user_id: viewer.user_id,
@@ -374,153 +360,6 @@ pub async fn investigation_conversation_respond_to_approval(
     })))
 }
 
-/// Connected read-only cluster/infrastructure command targets the asking viewer may reach
-/// (`ChatInfrastructureAccess` / `InvestigationThread.buildTurnContext`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ThreadCommandAccess {
-    has_cluster_access: bool,
-    has_infrastructure_access: bool,
-    some_out_of_view: bool,
-}
-
-const INFRASTRUCTURE_OUT_OF_VIEW_SECTION: &str = "# Infrastructure out of view\nSome of the infrastructure linked to this conversation is left out of it because the person asking may not view it in OneUptime, so you cannot run commands on it for them. If they ask about it, tell them so, and that someone who may view it can ask instead.";
-
-async fn filter_viewer_readable_ids(
-    service: &PgService,
-    props: &InteractionProps,
-    project_id: Uuid,
-    table_name: &str,
-    ids: &[Uuid],
-) -> HashSet<Uuid> {
-    if ids.is_empty() {
-        return HashSet::new();
-    }
-    if props.is_root || props.is_master_admin {
-        return ids.iter().copied().collect();
-    }
-    let Some(table) = ou_db_pg::find_table(table_name) else {
-        return HashSet::new();
-    };
-    let mut scoped = props.clone();
-    scoped.tenant_id = Some(project_id.to_string());
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(project_id.to_string()));
-    query.insert(
-        "_id".to_string(),
-        json!({
-            "_type": "Includes",
-            "value": ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-        }),
-    );
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    match service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            u32::try_from(ids.len()).unwrap_or(u32::MAX).max(1),
-            &scoped,
-            false,
-        )
-        .await
-    {
-        Ok(found) => found
-            .rows
-            .iter()
-            .filter_map(|row| {
-                row.get("_id")
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("value").and_then(Value::as_str))
-                    })
-                    .and_then(|s| Uuid::parse_str(s).ok())
-            })
-            .collect(),
-        Err(_) => HashSet::new(),
-    }
-}
-
-async fn resolve_thread_command_access(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    viewer_props: &InteractionProps,
-) -> ThreadCommandAccess {
-    let clusters = cluster_executor::ready_in_project(pool, project_id).await;
-    let cluster_ids: Vec<Uuid> = clusters
-        .unwrap_or_default()
-        .iter()
-        .map(|cluster| cluster.cluster_id)
-        .collect();
-
-    let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
-    let resource_rows: Vec<(Option<String>, Uuid)> = sqlx::query_as(
-        r#"SELECT "resourceType", "resourceId"
-             FROM "ResourceAiAgent"
-            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-              AND "connectionStatus" = 'connected'
-              AND ("lastAliveAt" IS NULL OR "lastAliveAt" >= $2)"#,
-    )
-    .bind(project_id)
-    .bind(alive_cutoff)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let readable_clusters = filter_viewer_readable_ids(
-        service,
-        viewer_props,
-        project_id,
-        "KubernetesCluster",
-        &cluster_ids,
-    )
-    .await;
-
-    let mut by_table: HashMap<&'static str, Vec<Uuid>> = HashMap::new();
-    let mut total_resources = 0usize;
-    for (rt, rid) in &resource_rows {
-        total_resources += 1;
-        if let Some(table) = rt.as_deref().and_then(ai_resource_type_table) {
-            by_table.entry(table).or_default().push(*rid);
-        }
-    }
-    let mut readable_resources_count = 0usize;
-    for (table, ids) in by_table {
-        readable_resources_count +=
-            filter_viewer_readable_ids(service, viewer_props, project_id, table, &ids)
-                .await
-                .len();
-    }
-
-    let some_out_of_view =
-        readable_clusters.len() < cluster_ids.len() || readable_resources_count < total_resources;
-    ThreadCommandAccess {
-        has_cluster_access: !readable_clusters.is_empty(),
-        has_infrastructure_access: readable_resources_count > 0,
-        some_out_of_view,
-    }
-}
-
-fn attach_command_tools(offered: &mut Vec<String>, access: ThreadCommandAccess) {
-    let mut push_unique = |name: &str| {
-        if !offered.iter().any(|existing| existing == name) {
-            offered.push(name.to_string());
-        }
-    };
-    if access.has_cluster_access || access.has_infrastructure_access {
-        push_unique("list_command_targets");
-    }
-    if access.has_cluster_access {
-        push_unique("run_kubectl");
-    }
-    if access.has_infrastructure_access {
-        push_unique("run_infrastructure_command");
-    }
-}
-
 /// Runs a turn of the thread with what it is about, read now, so a responder who asks after
 /// the report landed gets an AI that knows it; with `decisions`, resumes the turn that paused
 /// for them.
@@ -533,11 +372,8 @@ async fn answer_in_thread(
     subject_id: Uuid,
     decisions: Option<Vec<ActionDecision>>,
 ) {
-    let command_access =
-        resolve_thread_command_access(&pool, &service, turn.project_id, &turn.props).await;
-    attach_command_tools(&mut turn.offered_tools, command_access);
-
-    match thread_context(&pool, turn.project_id, kind, subject_id, command_access).await {
+    let reader = (&*service, &turn.props);
+    match thread_context(&pool, reader, turn.project_id, kind, subject_id).await {
         Ok((shared_thread, page_context)) => {
             turn.shared_thread = Some(shared_thread);
             turn.page_context = RequestedPageContext::Set(page_context);
@@ -553,14 +389,15 @@ async fn answer_in_thread(
     }
 }
 
-/// What a turn of the thread is told besides the conversation
-/// (`InvestigationThread.buildTurnContext`), and the page it is about.
+/// What a turn of the thread is told besides the conversation, and may run commands on
+/// (`InvestigationThread.buildTurnContext`), and the page it is about. The commands are the
+/// person's who asks: they reach what the record is linked to that this person may view.
 async fn thread_context(
     pool: &PgPool,
+    (service, asker): (&PgService, &InteractionProps),
     project_id: Uuid,
     kind: SubjectKind,
     subject_id: Uuid,
-    command_access: ThreadCommandAccess,
 ) -> Result<(SharedThread, PageContext), CardError> {
     let record = RecordDetails::load(pool, project_id, kind, subject_id).await?;
     let latest = match LatestInvestigation::load(pool, project_id, kind, subject_id).await {
@@ -574,24 +411,29 @@ async fn thread_context(
         SubjectKind::Incident => RuleEntity::Incident,
         SubjectKind::Alert => RuleEntity::Alert,
     };
+    let infrastructure =
+        resolve_page_infrastructure(pool, service, project_id, asker, &record.page_context).await;
     let mut sections = vec![
         thread_instructions(
             &record,
             kind,
-            command_access.has_cluster_access,
-            command_access.has_infrastructure_access,
+            infrastructure.has_cluster_access,
+            infrastructure.has_infrastructure_access,
         ),
         record.summary.clone(),
         investigation_section(&latest, kind.name()),
     ];
-    if command_access.some_out_of_view {
-        sections.push(INFRASTRUCTURE_OUT_OF_VIEW_SECTION.to_string());
-    }
+    sections.extend(infrastructure.sections.iter().cloned());
     let instructions = sections.join("\n\n");
     Ok((
         SharedThread {
             instructions: Some(instructions),
             ai_context_rules: ai_context_rules(pool, project_id, entity, subject_id).await,
+            infrastructure: PageInfrastructureAccess {
+                // The thread has its own.
+                instructions: None,
+                ..infrastructure
+            },
         },
         record.page_context,
     ))
@@ -1033,18 +875,5 @@ mod tests {
         assert!(with_both.contains("run_kubectl"));
         assert!(with_both.contains("run_infrastructure_command"));
         assert!(with_both.contains("Commands here are read-only"));
-
-        let mut tools = vec!["query_monitors".to_string()];
-        attach_command_tools(
-            &mut tools,
-            ThreadCommandAccess {
-                has_cluster_access: true,
-                has_infrastructure_access: false,
-                some_out_of_view: false,
-            },
-        );
-        assert!(tools.contains(&"list_command_targets".to_string()));
-        assert!(tools.contains(&"run_kubectl".to_string()));
-        assert!(!tools.contains(&"run_infrastructure_command".to_string()));
     }
 }

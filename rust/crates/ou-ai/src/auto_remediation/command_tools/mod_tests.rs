@@ -281,7 +281,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     .bind(os_id).bind(project_id).execute(&pool).await?;
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-           VALUES ($1, 1, $2, 'OpenStackCloud', $3, 'os-prod', 'connected', $4, '{"reachable":true,"allowWrites":true,"writeTargets":["instance:*"],"protectedTargets":["project:protected-proj"]}'::jsonb)"#,
+           VALUES ($1, 1, $2, 'OpenStackCloud', $3, 'os-prod', 'connected', $4, '{"resourceType":"OpenStackCloud","resourceIdentifier":"os-prod","reachable":true,"allowWrites":true,"writeTargets":["instance:*"],"protectedTargets":["project:protected-proj"]}'::jsonb)"#,
     )
     .bind(os_agent_id).bind(project_id).bind(os_id).bind(now).execute(&pool).await?;
 
@@ -292,7 +292,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     .bind(aws_id).bind(project_id).execute(&pool).await?;
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-           VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"reachable":true,"allowWrites":true}'::jsonb)"#,
+           VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"resourceType":"AwsAccount","resourceIdentifier":"123456789012","reachable":true,"allowWrites":true}'::jsonb)"#,
     )
     .bind(aws_agent_id).bind(project_id).bind(aws_id).bind(now).execute(&pool).await?;
     for (service, tags) in [

@@ -427,11 +427,12 @@ async fn an_incident_starts_with_the_past_one_like_it_and_what_is_known_around_i
         "\n- CASE-3 (securityCaseId \"",
         "\") \"Card testing\" - status \"Open\", priority \"Open\", 2 detection(s), about IP Address \"203.0.113.7\".",
         &format!("\n# Cluster access\n- Cluster \"prod\" (clusterId: {cluster}): NO kubectl access — "),
-        &format!("\n# Infrastructure access\n- Host \"web-1\" (resourceId: {host}): NO direct access — Host AI agent is not connected"),
+        &format!("\n# Infrastructure access\n- Host \"web-1\" (resourceId: {host}): NO direct access — No Host AI agent is connected; "),
+        " Install the Host AI agent next to this host's telemetry collector: ",
     ]);
     assert_says(&system, &[
         "OneUptime AI CANNOT reach with kubectl: \"prod\".",
-        "OneUptime AI CANNOT inspect directly: Host \"web-1\" (host AI agent is not connected — the operator should install the Host AI agent (",
+        "OneUptime AI CANNOT inspect directly: Host \"web-1\" (no Host AI agent is connected — the operator should install the Host AI agent (",
     ]);
 
     // Its activity says what was read, in words and in the numbers the page reads.

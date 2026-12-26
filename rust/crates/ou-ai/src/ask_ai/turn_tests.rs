@@ -334,7 +334,7 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         PermissionMode::AskForApproval,
         Some(SharedThread {
             instructions: Some("Shared thread instructions".to_string()),
-            ai_context_rules: Vec::new(),
+            ..SharedThread::default()
         }),
     );
     let end1 = answer(&turn1).await.map_err(|e| e.to_string())?;
