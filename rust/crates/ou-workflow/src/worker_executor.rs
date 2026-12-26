@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::engine::{
     admit_workflow_run, EnqueuedWorkflowRun, RunJob, TimeoutJobsSweeper, WorkflowEngine,
 };
+use crate::run_memory::LONGEST_WAIT_MS;
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
 use crate::scheduler::{
     truncate_to_minute, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
@@ -48,7 +49,7 @@ impl WorkflowJobExecutor {
         }
     }
 
-    /// Overrides the per-job timeout registered on `WorkerRuntime`.
+    /// Overrides how long a run may take.
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
@@ -62,16 +63,18 @@ impl WorkflowJobExecutor {
     ///   job on [`QueueName::Workflow`] that evaluates and enqueues due scheduled workflows
     ///   (`#14457` Finding 2)
     ///
-    /// Also marks [`QueueName::Workflow`] as worked.
+    /// Also marks [`QueueName::Workflow`] as worked. What a run waits for memory is not counted
+    /// as its time, so its job may take that much longer.
     pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
+        let job_timeout_ms = self.timeout_ms.saturating_add(LONGEST_WAIT_MS);
         runtime.dictionary().register_handler(
             WORKFLOW_RUN_JOB_NAME,
-            Some(self.timeout_ms),
+            Some(job_timeout_ms),
             Arc::clone(self) as Arc<dyn WorkerJobHandler>,
         );
         runtime.dictionary().register_handler(
             crate::engine::WORKFLOW_QUEUE_NAME,
-            Some(self.timeout_ms),
+            Some(job_timeout_ms),
             Arc::clone(self) as Arc<dyn WorkerJobHandler>,
         );
         let timeout_handler: Arc<dyn WorkerJobHandler> = Arc::new(WorkflowTimeoutJobsHandler {

@@ -17,6 +17,7 @@ use crate::components::{
     IntegrationBackend, RecordingIntegrationBackend,
 };
 use crate::principal::RunPrincipal;
+use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
@@ -67,6 +68,7 @@ pub(crate) struct StepHarness {
     pub(crate) principal: RunPrincipal,
     pub(crate) models: Arc<InMemoryBaseModelStore>,
     pub(crate) logs: StepLog,
+    memory: RunMemory,
 }
 
 impl StepHarness {
@@ -90,6 +92,7 @@ impl StepHarness {
             },
             models: Arc::new(InMemoryBaseModelStore::default()),
             logs: StepLog::default(),
+            memory: RunMemory::default(),
         }
     }
 
@@ -117,6 +120,7 @@ impl StepHarness {
             integration_backend: Arc::clone(&self.backend),
             child_invoker: Arc::new(NoChildWorkflows),
             logs: &mut self.logs,
+            memory: &self.memory,
         }
     }
 }
