@@ -15,6 +15,9 @@
       `status` says "Service is running";
     - the service verifies its secret key and sends reports its Windows
       readers filled in: host name, CPU cores, memory and disks;
+    - a report says of each area the documentation names (CPU, memory, disks,
+      load, network, host and processes) what Windows itself says, a volume
+      that is mounted in a folder too (CompareReport.ps1, #18242);
     - `logs` shows the agent's own log lines, which only its log file has;
     - the newer version upgrades it in place: msiexec exits 0 (not 1638, as
       the fixed ProductCode made it, nor 3010, a restart of Windows because a
@@ -52,6 +55,10 @@ $Program = Join-Path $InstallDirectory 'oneuptime-infrastructure-agent.exe'
 $ConfigFile = Join-Path $env:ProgramData 'oneuptime-infrastructure-agent\config.json'
 $Port = 8087
 $SecretKey = 'msi-upgrade-test'
+$VolumeFolder = Join-Path $env:SystemDrive 'Mounts\Orders'
+$VolumeFile = Join-Path ([System.IO.Path]::GetTempPath()) 'orders.vhdx'
+
+. (Join-Path $PSScriptRoot 'CompareReport.ps1')
 
 New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
 $RequestLog = Join-Path $LogDirectory 'requests.jsonl'
@@ -181,16 +188,32 @@ function Get-ReportProblem($Request, [string] $Version) {
     return $null
 }
 
-# Waits for a report from $Version among the requests after the first $After.
-# The agent waits up to 10 seconds before its first report.
-function Wait-Report([int] $After, [string] $Version, [string] $When) {
+function Invoke-Diskpart([string[]] $Commands) {
+    $script = Join-Path ([System.IO.Path]::GetTempPath()) 'diskpart.txt'
+    Set-Content -Path $script -Value $Commands
+    $output = diskpart.exe /s $script | Out-String
+    Expect ($LASTEXITCODE -eq 0) "diskpart exited ${LASTEXITCODE}: $output"
+}
+
+# Waits for a report from $Version among the requests after the first $After,
+# and with $Compare for one that $Compare finds nothing wrong with. The agent
+# waits up to 10 seconds before its first report.
+function Wait-Report([int] $After, [string] $Version, [string] $When, [scriptblock] $Compare = {}) {
     $problem = 'no report'
-    for ($second = 0; $second -lt 90; $second++) {
+    $read = $After
+    for ($second = 0; $second -lt 120; $second++) {
         $requests = Get-Requests
-        foreach ($request in ($requests | Select-Object -Skip $After)) {
+        for (; $read -lt $requests.Count; $read++) {
+            $request = $requests[$read]
             $found = Get-ReportProblem $request $Version
             if ($null -eq $found) {
                 $report = ($request.body | ConvertFrom-Json).serverMonitorResponse
+                $differences = @(& $Compare $report)
+                if ($differences.Count -gt 0) {
+                    $found = "a report that differs from Windows:`n$($differences -join "`n")"
+                }
+            }
+            if ($null -eq $found) {
                 $metrics = $report.basicInfrastructureMetrics
                 Write-Host ("${When}: report from $($report.hostname) (agent $Version): " +
                     "$($metrics.cpuMetrics.cores) cores, $($metrics.memoryMetrics.total) bytes of memory, " +
@@ -203,7 +226,7 @@ function Wait-Report([int] $After, [string] $Version, [string] $When) {
         }
         Start-Sleep -Seconds 1
     }
-    Fail "$When, no report from agent $Version came in 90 seconds: $problem"
+    Fail "$When, no report from agent $Version came in 120 seconds: $problem"
 }
 
 $older = (Resolve-Path (Join-Path $MsiDirectory "1.0.0\oneuptime-infrastructure-agent-$Arch.msi")).Path
@@ -218,9 +241,12 @@ Expect (-not (Get-AgentService)) "The $ServiceName service exists before the tes
 
 # A stand-in OneUptime: it accepts any secret key and every report, as
 # OneUptime answers a key it knows, and writes each request down, its body
-# gunzipped, for the checks above.
-$server = Start-Job -ArgumentList $Port, $RequestLog -ScriptBlock {
-    param($Port, $RequestLog)
+# gunzipped, for the checks above. The processes it has the agent watch are the
+# agent itself, which runs as the system, and this test, which runs as a user.
+$watched = @{ watchedProcesses = @{ names = @((Split-Path $Program -Leaf)); commands = @(); pids = @("$PID") } } |
+    ConvertTo-Json -Compress -Depth 3
+$server = Start-Job -ArgumentList $Port, $RequestLog, $watched -ScriptBlock {
+    param($Port, $RequestLog, $Answer)
     $listener = [System.Net.HttpListener]::new()
     $listener.Prefixes.Add("http://127.0.0.1:$Port/")
     $listener.Start()
@@ -255,10 +281,10 @@ $server = Start-Job -ArgumentList $Port, $RequestLog -ScriptBlock {
                     Start-Sleep -Milliseconds 50
                 }
             }
-            $answer = [System.Text.Encoding]::UTF8.GetBytes('{}')
+            $sent = [System.Text.Encoding]::UTF8.GetBytes($Answer)
             $context.Response.StatusCode = 200
             $context.Response.ContentType = 'application/json'
-            $context.Response.OutputStream.Write($answer, 0, $answer.Length)
+            $context.Response.OutputStream.Write($sent, 0, $sent.Length)
             $context.Response.Close()
         } catch {
             # A client that disconnects before reading the answer (such as a
@@ -295,6 +321,18 @@ try {
     Expect-Installed '1.0.0' $olderProgram 'After installing 1.0.0'
     Expect (-not (Get-AgentService)) 'The installer registered a service; configure does that.'
 
+    # As the volumes of many database servers are.
+    Write-Host '--- A volume in a folder'
+    New-Item -ItemType Directory -Force -Path $VolumeFolder | Out-Null
+    Invoke-Diskpart @(
+        "create vdisk file=`"$VolumeFile`" maximum=128 type=expandable",
+        'attach vdisk',
+        'create partition primary',
+        'format fs=ntfs label=orders quick',
+        "assign mount=`"$VolumeFolder`""
+    )
+    Expect ((Get-Partition).AccessPaths -contains "$VolumeFolder\") "Windows lists no volume in $VolumeFolder."
+
     Write-Host '--- configure and start'
     $configured = Invoke-Agent @('configure', "--secret-key=$SecretKey", "--oneuptime-url=http://127.0.0.1:$Port")
     Expect ($configured.ExitCode -eq 0) "configure exited $($configured.ExitCode): $($configured.Output)"
@@ -308,7 +346,11 @@ try {
     $before = Wait-AgentState 'Running' 'after configure and start'
     $status = Invoke-Agent @('status')
     Expect ($status.Output -eq 'Service is running') "status printed '$($status.Output)' after start."
-    Wait-Report 0 '1.0.0' 'After start'
+    Wait-Report 0 '1.0.0' 'After start' {
+        param($Report)
+        Write-Host ($Report | ConvertTo-Json -Depth 8)
+        Compare-Report $Report $Arch @($before.ProcessId, $PID)
+    }
     $verified = @(Get-Requests | Where-Object { $_.method -eq 'GET' -and $_.path -eq "/server-monitor/secret-key/verify/$SecretKey" })
     Expect ($verified.Count -ge 1) 'The agent reported without verifying its secret key.'
 
@@ -354,6 +396,9 @@ try {
     Expect (-not (Get-AgentService)) "Uninstalling left the $ServiceName service registered."
     Expect (Test-Path $ConfigFile) "Uninstalling deleted the agent's configuration, $ConfigFile."
 } finally {
+    if (Test-Path $VolumeFile) {
+        Invoke-Diskpart @("select vdisk file=`"$VolumeFile`"", 'detach vdisk')
+    }
     Stop-Job $server -ErrorAction SilentlyContinue
     Remove-Job $server -Force -ErrorAction SilentlyContinue
 }
