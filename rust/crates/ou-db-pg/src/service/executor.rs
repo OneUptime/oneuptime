@@ -146,11 +146,22 @@ pub struct InsertExecRequest {
     pub rows: Vec<RowInsert>,
     /// Optional M2M join rows to insert in the same transaction.
     pub m2m_writes: Vec<M2mWrite>,
+    /// The updates that go with the row, written in the same transaction.
+    pub updates: Vec<UpdateExecRequest>,
     /// The job that goes with the row, queued in the same transaction.
     pub job: Option<JobWithRecord>,
     /// What the create is decided by in that transaction, before the row is written. The
     /// in-memory executor has no transaction, and leaves it at what the hooks counted.
     pub limits: Vec<Arc<dyn CreateLimit>>,
+}
+
+/// What an insert wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsertExecResult {
+    /// The row.
+    pub row: PgRow,
+    /// How many rows each of the updates that went with it wrote, in their order.
+    pub updated: Vec<u64>,
 }
 
 /// Metadata attached to `Update` execution.
@@ -329,9 +340,9 @@ pub trait PgExecutor: Send + Sync {
         &self,
         req: &CountByGroupExecRequest,
     ) -> Result<CountByGroupResult, DbError>;
-    /// Executes an `INSERT` (plus optional M2M join inserts). Hands back the row with what the
-    /// database filled in beside it.
-    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError>;
+    /// Executes an `INSERT`, with its M2M join inserts, the updates that go with it and its job:
+    /// all of it is written, or none. Hands back the row with what the database filled in beside it.
+    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError>;
     /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
     /// Executes a soft-delete or hard-delete, returning affected count.
@@ -918,6 +929,128 @@ async fn write_with_record(
         .map_err(database_error)?
 }
 
+/// How one list of the rows an update writes changes.
+struct ListWrite<'a> {
+    join_table: &'a str,
+    src_col: String,
+    dst_col: String,
+    /// The entries it loses: all it has where nothing says which.
+    taken_off: Option<&'a [Uuid]>,
+    added: &'a [Uuid],
+}
+
+/// Writes one update on `tx`, and answers how many rows it wrote. The rows and their lists are
+/// written together: the update names the rows it wrote (`compile_update` aliases the table `t0`),
+/// and each list of theirs is then replaced whole, or has entries added and taken off, in the same
+/// transaction (Node: TypeORM's save of the relation, and `updateRowWithListEntries`). So is what
+/// goes with a row.
+async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result<u64, DbError> {
+    let mut rows_before = Vec::with_capacity(req.writes.len());
+    for (id, writes) in &req.writes {
+        rows_before.push(stored_columns(tx, req.table, *id, writes.columns(), true).await?);
+    }
+    let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
+    let params_owned = req.compiled.params.clone();
+    let started = std::time::Instant::now();
+    let written = tx
+        .run(move |conn| {
+            Box::pin(async move {
+                bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
+                    .fetch_all(conn)
+                    .await
+            })
+        })
+        .await;
+    record_pg_query_result("UPDATE", DbPoolRole::Primary, started.elapsed(), &written);
+    let written = written
+        .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+    let mut ids = Vec::with_capacity(written.len());
+    for row in &written {
+        ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
+    }
+    let mut list_writes: Vec<ListWrite<'_>> = Vec::new();
+    for rep in &req.m2m_replacements {
+        list_writes.push(ListWrite {
+            join_table: &rep.join_table,
+            src_col: rep.src_col.clone(),
+            dst_col: rep.dst_col.clone(),
+            taken_off: None,
+            added: &rep.target_ids,
+        });
+    }
+    for (name, change) in req.list_changes.iter().flatten() {
+        let Some(rel) = find_relation(req.table, name) else {
+            continue;
+        };
+        let Some(join_table) = rel.join_table else {
+            continue;
+        };
+        let (src_col, dst_col) = join_table_columns(req.table, rel);
+        list_writes.push(ListWrite {
+            join_table,
+            src_col,
+            dst_col,
+            taken_off: Some(&change.remove),
+            added: &change.add,
+        });
+    }
+    for list_write in list_writes {
+        let ListWrite {
+            join_table,
+            src_col,
+            dst_col,
+            taken_off,
+            added,
+        } = list_write;
+        let (q_jt, q_src, q_dst) = (
+            quote_ident(join_table)?,
+            quote_ident(&src_col)?,
+            quote_ident(&dst_col)?,
+        );
+        // A list sent whole loses every entry first; one changed by entry loses those taken off.
+        let delete = format!(
+            "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
+        );
+        let ids_for_del = ids.clone();
+        let taken_off_owned: Option<Vec<Uuid>> = taken_off.map(|s| s.to_vec());
+        tx.run(move |conn| {
+            Box::pin(async move {
+                sqlx::query(compiled_sql(&delete))
+                    .bind(&ids_for_del)
+                    .bind(taken_off_owned.as_deref())
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .await
+        .map_err(join_table_refusal(join_table))?;
+        let insert = format!(
+            "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
+        );
+        let ids_for_ins = ids.clone();
+        let added_owned = added.to_vec();
+        tx.run(move |conn| {
+            Box::pin(async move {
+                sqlx::query(compiled_sql(&insert))
+                    .bind(&ids_for_ins)
+                    .bind(&added_owned)
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .await
+        .map_err(join_table_refusal(join_table))?;
+    }
+    if !ids.is_empty() {
+        for ((id, writes), before) in req.writes.iter().zip(rows_before) {
+            write_with_record(tx, req.table, *id, writes, before).await?;
+        }
+    }
+    Ok(ids.len() as u64)
+}
+
 /// The row `row_to_json` wrote as text in `_row`: read however deep a column of it nests, so
 /// one row never keeps the rest of its list from being read.
 fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, DbError> {
@@ -981,7 +1114,7 @@ impl PgExecutor for SqlxPgExecutor {
         Ok(CountByGroupResult { groups, has_more })
     }
 
-    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
         if !req.limits.is_empty() {
             let limits = req.limits.clone();
@@ -1049,6 +1182,10 @@ impl PgExecutor for SqlxPgExecutor {
                 }
             }
         }
+        let mut updated = Vec::with_capacity(req.updates.len());
+        for update in &req.updates {
+            updated.push(update_in(&mut tx, update).await?);
+        }
         if let Some(job) = req.job.clone() {
             tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
                 .await
@@ -1060,12 +1197,15 @@ impl PgExecutor for SqlxPgExecutor {
             record.extend(filled_in.into_iter().filter(|(_, value)| !value.is_null()));
         }
         tx.commit().await.map_err(database_error)?;
-        Ok(record)
+        Ok(InsertExecResult {
+            row: record,
+            updated,
+        })
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let changes = req.list_changes.iter().flatten();
-        let changes_no_list = req.m2m_replacements.is_empty() && changes.clone().next().is_none();
+        let changes_no_list =
+            req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
         if changes_no_list && req.writes.is_empty() {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
@@ -1086,111 +1226,10 @@ impl PgExecutor for SqlxPgExecutor {
             })?;
             return Ok(res.rows_affected());
         }
-        // The rows and their lists are written together: the update names the rows it wrote
-        // (`compile_update` aliases the table `t0`), and each list of theirs is then replaced
-        // whole, or has entries added and taken off, in the same transaction (Node: TypeORM's
-        // save of the relation, and `updateRowWithListEntries`). So is what goes with a row.
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        let mut rows_before = Vec::with_capacity(req.writes.len());
-        for (id, writes) in &req.writes {
-            rows_before
-                .push(stored_columns(&mut tx, req.table, *id, writes.columns(), true).await?);
-        }
-        let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
-        let params_owned = req.compiled.params.clone();
-        let started = std::time::Instant::now();
-        let written = tx
-            .run(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
-            })
-            .await;
-        record_pg_query_result("UPDATE", DbPoolRole::Primary, started.elapsed(), &written);
-        let written = written
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        let mut ids = Vec::with_capacity(written.len());
-        for row in &written {
-            ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
-        }
-        let mut list_writes: Vec<(&str, String, String, Option<&[Uuid]>, &[Uuid])> = Vec::new();
-        for rep in &req.m2m_replacements {
-            list_writes.push((
-                &rep.join_table,
-                rep.src_col.clone(),
-                rep.dst_col.clone(),
-                None,
-                &rep.target_ids,
-            ));
-        }
-        for (name, change) in changes {
-            let Some(rel) = find_relation(req.table, name) else {
-                continue;
-            };
-            let Some(join_table) = rel.join_table else {
-                continue;
-            };
-            let (src_col, dst_col) = join_table_columns(req.table, rel);
-            list_writes.push((
-                join_table,
-                src_col,
-                dst_col,
-                Some(&change.remove),
-                &change.add,
-            ));
-        }
-        for (join_table, src_col, dst_col, taken_off, added) in list_writes {
-            let (q_jt, q_src, q_dst) = (
-                quote_ident(join_table)?,
-                quote_ident(&src_col)?,
-                quote_ident(&dst_col)?,
-            );
-            // A list sent whole loses every entry first (no list of entries to take off);
-            // one changed by entry loses those taken off.
-            let delete = format!(
-                "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
-            );
-            let ids_for_del = ids.clone();
-            let taken_off_owned: Option<Vec<Uuid>> = taken_off.map(|s| s.to_vec());
-            tx.run(move |conn| {
-                Box::pin(async move {
-                    sqlx::query(compiled_sql(&delete))
-                        .bind(&ids_for_del)
-                        .bind(taken_off_owned.as_deref())
-                        .execute(conn)
-                        .await
-                        .map(|_| ())
-                })
-            })
-            .await
-            .map_err(join_table_refusal(join_table))?;
-            let insert = format!(
-                "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
-            );
-            let ids_for_ins = ids.clone();
-            let added_owned = added.to_vec();
-            tx.run(move |conn| {
-                Box::pin(async move {
-                    sqlx::query(compiled_sql(&insert))
-                        .bind(&ids_for_ins)
-                        .bind(&added_owned)
-                        .execute(conn)
-                        .await
-                        .map(|_| ())
-                })
-            })
-            .await
-            .map_err(join_table_refusal(join_table))?;
-        }
-        if !ids.is_empty() {
-            for ((id, writes), before) in req.writes.iter().zip(rows_before) {
-                write_with_record(&mut tx, req.table, *id, writes, before).await?;
-            }
-        }
+        let written = update_in(&mut tx, req).await?;
         tx.commit().await.map_err(database_error)?;
-        Ok(ids.len() as u64)
+        Ok(written)
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
