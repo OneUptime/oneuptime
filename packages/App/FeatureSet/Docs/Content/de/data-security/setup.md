@@ -187,7 +187,7 @@ Datensicherheit nimmt Stichproben aus PostgreSQL-, MySQL- und SQL-Server-Datenba
 - **Von den Workern von OneUptime.** Setzen Sie in den **Einstellungen** des Datenspeichers die **Verbindungszeichenfolge** auf eine, die nur lesen kann, etwa `postgresql://reader:password@db.internal:5432/app` oder, für einen Such-Cluster, `https://reader:password@search.internal:9200`. Sie wird im Ruhezustand verschlüsselt und nie von der API zurückgegeben. Geben Sie ihr einen Benutzer, der lesen kann und sonst nichts. In OneUptime Cloud erreichen die Worker nur Adressen im Internet.
 - **Von einer Sonde in Ihrem Netzwerk.** Wählen Sie die Sonde unter **Von Sonde scannen**, und geben Sie unter **Verbindungsvariable der Sonde** den Namen der Umgebungsvariable auf dieser Sonde ein, die die Verbindungszeichenfolge enthält. Die Sonde liest den Datenspeicher von innerhalb Ihres Netzwerks und sendet nur zurück, was sie gefunden hat: Die Verbindungszeichenfolge erreicht OneUptime nie. Siehe [Eigene Sonden](/docs/probe/custom-probe), um eine Sonde zu betreiben. Eine Sonde aus einem früheren Release erhält nur Datenbanken: Aktualisieren Sie sie, damit sie einen Such-Cluster scannt.
 
-A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+Eine Verbindungszeichenfolge für PostgreSQL oder MySQL verlangt TLS und sagt, was geprüft wird, wie bei Data Observability: siehe [TLS zu PostgreSQL, Redshift und MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
 
 ### Die Verbindungszeichenfolge eines Such-Clusters
 
