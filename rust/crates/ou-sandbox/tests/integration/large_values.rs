@@ -17,10 +17,17 @@ async fn run(code: &str) -> SandboxResult {
         .await
 }
 
+/// The most a script held, besides what the engine takes for itself.
+async fn most_held(result: &SandboxResult) -> usize {
+    let empty = run("return 1;").await;
+    result
+        .peak_memory_bytes
+        .saturating_sub(empty.peak_memory_bytes)
+}
+
 #[tokio::test]
 async fn an_array_pushed_onto_grows_where_it_is() {
-    // 50,000 slots of 32 bytes are 1.6 MB, 2 MiB once grown. Each push used
-    // to copy the array: quadratic time, and twice the memory.
+    // 50,000 slots of 16 bytes are 0.8 MB.
     for code in [
         "const a = []; for (let i = 0; i < 50000; i++) { a.push(i); } return a.length;",
         "const o = { list: [] }; for (let i = 0; i < 50000; i++) { o.list.push(i); }
@@ -29,11 +36,8 @@ async fn an_array_pushed_onto_grows_where_it_is() {
         let pushed = run(code).await;
         assert_eq!(pushed.script_error, None, "{code}");
         assert_eq!(pushed.return_value, json!(50000), "{code}");
-        assert!(
-            pushed.peak_memory_bytes < 3 * 1024 * 1024,
-            "{code}: {}",
-            pushed.peak_memory_bytes
-        );
+        let held = most_held(&pushed).await;
+        assert!(held < 2 * 1024 * 1024, "{code}: {held}");
     }
 }
 
@@ -49,11 +53,8 @@ async fn a_string_added_to_grows_where_it_is() {
         let added = run(code).await;
         assert_eq!(added.script_error, None, "{code}");
         assert_eq!(added.return_value, json!(1_000_000), "{code}");
-        assert!(
-            added.peak_memory_bytes < 1_500_000,
-            "{code}: {}",
-            added.peak_memory_bytes
-        );
+        let held = most_held(&added).await;
+        assert!(held < 1_500_000, "{code}: {held}");
     }
 }
 
@@ -157,9 +158,32 @@ async fn a_function_changes_an_argument_it_was_given_where_it_is() {
     .await;
     assert_eq!(reduced.script_error, None);
     assert_eq!(reduced.return_value, json!(2999));
-    assert!(
-        reduced.peak_memory_bytes < 600_000,
-        "{}",
-        reduced.peak_memory_bytes
+    let held = most_held(&reduced).await;
+    assert!(held < 450_000, "{held}");
+}
+
+/// One call takes about as many values as in the sandbox of Node.js.
+#[tokio::test]
+async fn a_long_list_is_spread_into_a_call() {
+    let result = run(
+        "const values = Array.from({ length: 300_000 }, (_, n) => n);
+         const all = [];
+         all.push(...values);
+         let error;
+         try { Math.max(...Array(1_100_000)); } catch (e) { error = e.name + ': ' + e.message; }
+         return [Math.max(...values), Math.min.apply(null, values), all.length,
+             ((...given) => given.length)(...values), error];",
+    )
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([
+            299_999,
+            0,
+            300_000,
+            300_000,
+            "RangeError: Maximum call stack size exceeded"
+        ])
     );
 }

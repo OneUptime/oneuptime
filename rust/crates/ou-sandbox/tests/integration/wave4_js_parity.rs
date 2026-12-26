@@ -654,6 +654,10 @@ async fn finding7_concurrent_promise_all_and_promise_race_timeout() {
         delay: Duration::from_secs(1),
         body: json!({ "ok": true }),
     });
+    // The first script waits until the engine is ready.
+    SandboxRunner::new()
+        .run_code("return 1;", SandboxOptions::default())
+        .await;
     let start = Instant::now();
     let res_all = eval_with_bridge(
         r#"

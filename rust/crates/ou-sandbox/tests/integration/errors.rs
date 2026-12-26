@@ -1,7 +1,7 @@
 //! Errors as a script sees and reports them, against Node running the same
 //! code as `VMRunner` does. A script's error is reported by its `message`
-//! alone; a thrown value that is not a string, nor an object with a string
-//! message, is reported as "Sandbox script failed".
+//! alone. An object without one is shown as it is, and any other value that
+//! is not a text is reported as "Sandbox script failed".
 
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
@@ -12,8 +12,12 @@ async fn run(code: &str) -> SandboxResult {
         .await
 }
 
-/// What VMRunner, on `isolated-vm`, said of an object without a message.
-const NOT_AN_ERROR: &str = "An object was thrown from supplied code within isolated-vm, but that object was not an instance of `Error`.";
+/// What an object without a message is reported by, before the object itself.
+macro_rules! not_an_error {
+    ($shown:literal) => {
+        concat!("The script threw an object that is not an Error: ", $shown)
+    };
+}
 
 #[tokio::test]
 async fn a_scripts_error_is_reported_by_its_message() {
@@ -67,10 +71,19 @@ async fn a_scripts_error_is_reported_by_its_message() {
         ("return Promise.reject(new Error('rejected'));", "rejected"),
         ("await Promise.reject('why');", "why"),
         ("const f = () => { throw {message: 5}; }; f();", "5"),
-        // Nothing VMRunner can report a message by.
-        ("throw {code: 1};", NOT_AN_ERROR),
-        ("throw Symbol('x');", NOT_AN_ERROR),
-        ("throw [1, 2];", NOT_AN_ERROR),
+        // An object without a message is shown, where Node only said that it is no Error.
+        ("throw {code: 1};", not_an_error!("{\"code\":1}")),
+        (
+            "throw {message: {a: 1}};",
+            not_an_error!("{\"message\":{\"a\":1}}"),
+        ),
+        ("throw Symbol('x');", not_an_error!("Symbol(x)")),
+        ("throw [1, 2];", not_an_error!("[1,2]")),
+        ("throw () => 1;", not_an_error!("() => 1")),
+        (
+            "await Promise.reject({code: 1});",
+            not_an_error!("{\"code\":1}"),
+        ),
         ("throw 42;", "Sandbox script failed"),
         ("await Promise.reject();", "Sandbox script failed"),
         ("throw '';", "Sandbox script failed"),

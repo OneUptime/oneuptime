@@ -79,6 +79,7 @@ jobs:
           - Ops Config Test
           - Probe SQL Server Kerberos Test
           - Rust Test
+          - Script Engine
           - SDK Test
           - Terraform Provider E2E Tests
           - Terraform Provider Generation

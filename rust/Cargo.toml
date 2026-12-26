@@ -11,6 +11,8 @@ members = [
     "crates/ou-i18n",
     "crates/ou-ical",
     "crates/ou-intl",
+    "crates/ou-js-engine",
+    "crates/ou-js-values",
     "crates/ou-tz",
     "crates/ou-network-events",
     "crates/ou-tls",
@@ -179,6 +181,8 @@ percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 quick-xml = "0.37"
 rand = "0.8"
+# The threads that compile the script engine (ou-js-engine), which wasmtime brings anyway.
+rayon = "1"
 # Certificates made at test time (the TLS fixtures of ou-db-ch and ou-cache), never committed keys.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 regex-automata = "0.4"
@@ -236,6 +240,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Runs QuickJS, compiled to WebAssembly, for the scripts of customers (ou-js-engine, ADR-004).
+wasmtime = { version = "52.0.1", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
 # Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
 x509-parser = "0.18"
 # The check inside rustls, for the check of our own around it (ou-rustls).
@@ -285,6 +291,8 @@ ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-intl = { version = "18.8.0", path = "crates/ou-intl" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
+ou-js-engine = { version = "18.8.0", path = "crates/ou-js-engine" }
+ou-js-values = { version = "18.8.0", path = "crates/ou-js-values" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
 ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }
 ou-command-redaction = { version = "18.8.0", path = "crates/ou-command-redaction" }
@@ -340,6 +348,38 @@ opt-level = 3
 [profile.dev.package.salsa20]
 opt-level = 3
 
+# The script engine is compiled when a program first runs a script, a tenth of a second in the release build. Every test that runs
+# one does it again: with an unoptimized compiler it takes many seconds each.
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3
+
+[profile.dev.package.wasmtime]
+opt-level = 3
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
@@ -348,3 +388,10 @@ strip = "symbols"
 # which also stops every other program on one.
 panic = "unwind"
 opt-level = "s"
+
+# What compiles the script engine: optimized for size, the first script of a program waits three times as long.
+[profile.release.package.cranelift-codegen]
+opt-level = 3
+
+[profile.release.package.regalloc2]
+opt-level = 3

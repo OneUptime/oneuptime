@@ -1,5 +1,7 @@
 //! Scripts, and what Node's VMRunner answered for each: what it returned
-//! (`ret`), the error it failed with (`err`) and what it logged (`logs`).
+//! (`ret`), the error it failed with (`err`) and what it logged (`logs`). Two
+//! answers are ours: an object that is thrown is shown in the error, and a
+//! thousand calls that wait for each other do not go too deep.
 //! Scripts are written for Node, where V8 ran them until #13880, so a
 //! promise, a generator or a request has to do here what it did there
 //! (#16961, #16962).

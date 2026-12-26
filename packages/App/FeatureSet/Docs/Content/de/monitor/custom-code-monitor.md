@@ -231,6 +231,8 @@ Fügen Sie pro Feld, das Sie prüfen möchten, einen Filter hinzu; jeder kann ei
 | `oneuptime.getTotpCode` | Erzeugt den aktuellen Code eines Einmalcode-Geheimnisses: `await oneuptime.getTotpCode("NAME")`. Siehe [Monitor-Geheimnisse verwenden](#monitor-geheimnisse-verwenden). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Im Skript warten. Eine Verzögerung läuft nie über das Zeitlimit des Skripts hinaus. |
 
+Die Sprache selbst ist vollständig: alles, was aktuelles JavaScript hat, und `Intl` mit allen Sprachen und Zeitzonen. Absichtlich nicht enthalten sind `Temporal`, `WebAssembly`, `Atomics` und Module (`import`). `Intl.Segmenter` zerlegt chinesische, japanische, thailändische, laotische, Khmer- und birmanische Texte mit einem eigenen Wörterbuch in Wörter, ein seltenes Wort kann also an einer anderen Stelle getrennt werden als in einem Browser.
+
 ## Zu beachten
 
 - **Zeitlimit.** Ein Skript, das länger als 60 Sekunden läuft, wird gestoppt, und die Prüfung schlägt mit "Script execution timed out" fehl. Auf einer selbst gehosteten Sonde ändert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` die Grenze.

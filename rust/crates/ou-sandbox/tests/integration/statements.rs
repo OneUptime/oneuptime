@@ -71,24 +71,27 @@ async fn for_in_and_for_of_go_over_what_javascript_goes_over() {
 #[tokio::test]
 async fn break_and_continue_outside_loops_do_not_compile() {
     for (code, message) in [
-        ("break;", "Illegal break statement"),
+        ("break;", "Illegal break statement (line 1, column 1)"),
         (
             "continue;",
-            "Illegal continue statement: no surrounding iteration statement",
+            "Illegal continue statement: no surrounding iteration statement (line 1, column 1)",
         ),
         // Refused before anything runs.
-        ("console.log('ran'); break;", "Illegal break statement"),
+        (
+            "console.log('ran'); break;",
+            "Illegal break statement (line 1, column 21)",
+        ),
         (
             "for (const x of [1]) { const f = () => { break; }; }",
-            "Illegal break statement",
+            "Illegal break statement (line 1, column 42)",
         ),
         (
             "while (true) { function f() { continue; } }",
-            "Illegal continue statement: no surrounding iteration statement",
+            "Illegal continue statement: no surrounding iteration statement (line 1, column 31)",
         ),
         (
             "switch (1) { case 1: continue; }",
-            "Illegal continue statement: no surrounding iteration statement",
+            "Illegal continue statement: no surrounding iteration statement (line 1, column 22)",
         ),
     ] {
         let result = run(code).await;

@@ -314,6 +314,11 @@ impl FuelTracker {
         }
     }
 
+    /// The most steps the run may take.
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit
+    }
+
     /// Consumes `cost` fuel units, returning `FuelExhausted` when the budget runs out.
     pub fn consume(&self, cost: u64) -> Result<(), SandboxError> {
         let next = self
