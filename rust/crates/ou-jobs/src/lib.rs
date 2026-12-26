@@ -2403,11 +2403,11 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert_eq!(pools, "300ms");
-        // Where the pool's connections ask for none, so does the listener's.
+        // Where the pool's connections set no idle timeout, neither does the listener's.
         assert!(listener_pool(&db.connect().await?)
             .connect_options()
             .get_options()
-            .is_none());
+            .is_none_or(|options| !options.contains("idle_session_timeout")));
         Ok(())
     }
 

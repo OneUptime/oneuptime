@@ -8,6 +8,10 @@
 //! it names it by, a fix proposed for one, or the task it is a turn of - is read only by those
 //! who see that record, and one carrying a record that is gone only by those who see every
 //! private record. A Data Security fix task is read only by those who read Data Security issues.
+//! A run for an AI insight, an exception or a service is read only by those who read that, by the
+//! owners and labels that hold for it; where the insight or the exception is gone, only by those
+//! who see every record of the project. What a run of OneUptime's own reads for everybody who
+//! reads its report is held to the same ([`crate::read_audience`]).
 //!
 //! What a run made is read through it: a pull request OneUptime AI opened (`aiRunId`) only by
 //! those who may read the run, and a row carrying incidents or alerts in lists of its own (a pull
@@ -24,16 +28,18 @@
 //! whose every issue they may read - the issue it is for, the issues in its context, and those
 //! that name it as their fix - as the API holds their reads of the issues themselves.
 
-use crate::metadata::find_table;
+use crate::metadata::{find_table, operational_wildcard_for};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, UserPermission,
 };
-use crate::query::{ParamBinder, SqlParam};
+use crate::query::{ParamBinder, ScopePredicate, SqlParam};
 use crate::rbac::RbacEngine;
+use crate::read_audience::ReadAudience;
 use crate::record_privacy::{
     private_record_columns, should_bypass_record_privacy, PrivateRecordCondition,
     PrivateRecordKind, RecordReach, ALERT, INCIDENT,
 };
+use ou_schema_ir::PgTableDescriptor;
 use uuid::Uuid;
 
 /// The kinds of run that are the project's (`PROJECT_WIDE_RUNS`).
@@ -70,6 +76,32 @@ const PART_KEYS: [(&str, &str); 1] = [(
 pub const CARRIED_KEYS: [(&str, PrivateRecordKind); 2] =
     [("carriedIncidentIds", INCIDENT), ("carriedAlertIds", ALERT)];
 
+/// Where a run names what it is for, beside the records above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubjectKey {
+    /// In a column of its own.
+    Column(&'static str),
+    /// In its task's context: the service whose logs, traces or speed a fix improves.
+    Service,
+}
+
+/// What a run may be for that is read by its owners and labels, and its table.
+const SUBJECTS: [(SubjectKey, &str); 3] = [
+    (SubjectKey::Column("triggeredByAiInsightId"), "AIInsight"),
+    (
+        SubjectKey::Column("triggeredByTelemetryExceptionId"),
+        "TelemetryException",
+    ),
+    (SubjectKey::Service, "Service"),
+];
+
+/// The table of the runs.
+const RUN_TABLE: &str = "AIRun";
+
+/// The tables whose rows are read through a run: who reads one may hold no role that reads the
+/// table of what the run is for, as a Viewer holds none for AI insights.
+const READ_THROUGH_RUNS: [&str; 3] = [RUN_TABLE, "AIAgentTaskPullRequest", "RunnerJob"];
+
 /// The recipes that fix a Data Security issue (`DATA_SECURITY_FIX_TASK_TYPES`).
 const DATA_SECURITY_FIX_TASK_TYPES: [&str; 2] =
     ["FixInfrastructureCode", "FixSensitiveDataInTelemetry"];
@@ -101,6 +133,8 @@ pub struct AiRunReader {
     /// (`getDataSecurityIssueReadScope` is `labelled`): the labels and owners of an issue's data
     /// store that hold their reads of it. `None` for one who reads every issue, or none.
     pub readable_data_security_issues: Option<LabelledIssueScope>,
+    /// What a run may be for that keeps some runs from them.
+    held_subjects: Vec<HeldSubject>,
 }
 
 impl AiRunReader {
@@ -119,8 +153,140 @@ impl AiRunReader {
                 DataSecurityIssueReadScope::Labelled(scope) => Some(scope),
                 DataSecurityIssueReadScope::All | DataSecurityIssueReadScope::None => None,
             },
+            held_subjects: held_subjects(props),
         }
     }
+
+    /// Everybody `audience` is for, as far as what a run is for keeps it from some of them. The
+    /// incidents, alerts and other records a run names are the audience's own to weigh.
+    fn of_audience(audience: &ReadAudience) -> Self {
+        let reads = |table: &str| find_table(table).map(|table| audience.conditions(table));
+        Self {
+            user_id: None,
+            reads_every_run: false,
+            sees_every_private_record: true,
+            reads_every_data_security_issue: true,
+            readable_data_security_issues: None,
+            held_subjects: subjects_held_by(reads, false),
+        }
+    }
+}
+
+/// Something a run may be for, of which a reader does not read every one.
+#[derive(Debug, Clone, PartialEq)]
+struct HeldSubject {
+    key: SubjectKey,
+    table: &'static str,
+    /// What one must meet for the reader to read it. `None` when they read none.
+    reads: Option<Vec<ScopePredicate>>,
+}
+
+impl HeldSubject {
+    /// The run aliased `alias` is for none of these, or for one there is that the reader reads.
+    fn condition(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
+        let named = match self.key {
+            SubjectKey::Column(column) => format!("{alias}.\"{column}\""),
+            SubjectKey::Service => format!(
+                "CASE WHEN {alias}.\"codeFixTaskType\" IN ('ImproveLogging', 'ImproveTracing', \
+                 'FixPerformance') THEN {} END",
+                id_in_text(&format!("({alias}.\"taskContext\"->>'telemetryServiceId')"))
+            ),
+        };
+        let Some(reads) = &self.reads else {
+            return Ok(format!("{named} IS NULL"));
+        };
+        let subject = binder.next_alias("airsubject");
+        let mut readable =
+            format!("{subject}.\"_id\" = {named} AND {subject}.\"deletedAt\" IS NULL");
+        for condition in reads {
+            readable.push_str(" AND ");
+            readable.push_str(&condition.compile(&subject, binder)?);
+        }
+        Ok(format!(
+            "({named} IS NULL OR EXISTS (SELECT 1 FROM \"{}\" {subject} WHERE {readable}))",
+            self.table
+        ))
+    }
+}
+
+/// What a run may be for, as far as it keeps runs from `props`. An insight or an exception that
+/// is gone keeps them from all but those who see every record of the project, as what the run
+/// tells of it stays; a service that is gone, from those who do not read every service.
+fn held_subjects(props: &InteractionProps) -> Vec<HeldSubject> {
+    subjects_held_by(
+        |table| subject_reads(props, table),
+        should_bypass_record_privacy(props),
+    )
+}
+
+/// The same for whoever reads of each table what `reads_of` says.
+fn subjects_held_by(
+    reads_of: impl Fn(&str) -> Option<Vec<ScopePredicate>>,
+    sees_what_is_gone: bool,
+) -> Vec<HeldSubject> {
+    SUBJECTS
+        .iter()
+        .filter_map(|&(key, table)| {
+            let reads = reads_of(table);
+            let reads_each = reads.as_ref().is_some_and(Vec::is_empty);
+            let holds = !reads_each || (key != SubjectKey::Service && !sees_what_is_gone);
+            holds.then_some(HeldSubject { key, table, reads })
+        })
+        .collect()
+}
+
+/// What the reads of `table` by `props` are held to: by the roles that read the table or, for
+/// one who holds none of them, by those that read what is read through a run. `None` for one who
+/// reads none of it.
+fn subject_reads(props: &InteractionProps, table: &str) -> Option<Vec<ScopePredicate>> {
+    if props.is_root || props.is_master_admin {
+        return Some(Vec::new());
+    }
+    let tenant = props
+        .normalized_tenant_id()
+        .filter(|_| !props.is_multi_tenant_request)?;
+    let table = find_table(table)?;
+    let held = RbacEngine::held_permissions_for(props, Some(&tenant));
+    let read = DatabaseRequestType::Read;
+    let of_table = table.read_permissions();
+    if held.find_table_wide_block(of_table).is_some() {
+        return None;
+    }
+    let wildcard = operational_wildcard_for(table, read);
+    let through_runs: Vec<&str> = READ_THROUGH_RUNS
+        .iter()
+        .filter_map(|table| find_table(table))
+        .flat_map(|table| table.read_permissions())
+        .copied()
+        .collect();
+    let by = if held.is_granted_any(of_table, wildcard) {
+        (of_table, wildcard)
+    } else if held.is_granted_any(&through_runs, None) {
+        (through_runs.as_slice(), None)
+    } else {
+        return None;
+    };
+    Some(RbacEngine::record_scope_predicates_by(
+        table, props, read, &held, by,
+    ))
+}
+
+/// The id that `text` (its SQL) is; `NULL` for a text that is none.
+fn id_in_text(text: &str) -> String {
+    format!(
+        "CASE WHEN char_length({text}) = 36 AND {text} ~* '{CARRIED_ID_PATTERN}' THEN \
+         CAST({text} AS uuid) END"
+    )
+}
+
+/// What a read of `table` for everybody `audience` is for is held to beside the audience's own
+/// condition: of the AI runs, those for nothing, or for something all of them may read.
+pub(crate) fn condition_for_audience(
+    audience: &ReadAudience,
+    table: &PgTableDescriptor,
+) -> Option<ScopePredicate> {
+    (table.table_name == RUN_TABLE)
+        .then(|| ScopePredicate::AiRun(AiRunCondition::About(AiRunReader::of_audience(audience))))
 }
 
 /// A rule on rows about OneUptime AI's runs (`ScopePredicate::AiRun`).
@@ -138,6 +304,8 @@ pub enum AiRunCondition {
     },
     /// The rows carrying no incident or alert the reader does not see (`applyToCarriedKeys`).
     CarriesSeenRecords(AiRunReader),
+    /// The AI runs about nothing the reader may not see, whoever asked for them.
+    About(AiRunReader),
 }
 
 impl AiRunCondition {
@@ -150,6 +318,7 @@ impl AiRunCondition {
                 readable_runs_sql(&key, reader, binder)?
             }
             Self::CarriesSeenRecords(reader) => carried_records_sql(alias, reader, binder)?,
+            Self::About(reader) => run_about_sql(alias, reader, binder)?,
         };
         Ok(condition.unwrap_or_else(|| "TRUE".to_string()))
     }
@@ -277,6 +446,9 @@ fn own_conditions(
             None => no_data_security_condition(alias, binder),
         });
     }
+    for subject in &reader.held_subjects {
+        conditions.push(subject.condition(alias, binder)?);
+    }
     Ok(conditions)
 }
 
@@ -363,10 +535,7 @@ fn carried_condition(
     let elements = format!(
         "CASE WHEN jsonb_typeof({list}) = 'array' THEN {list} ELSE CAST('[]' AS jsonb) END"
     );
-    let as_id = format!(
-        "CASE WHEN char_length({entry}.\"value\") = 36 AND {entry}.\"value\" ~* \
-         '{CARRIED_ID_PATTERN}' THEN CAST({entry}.\"value\" AS uuid) END"
-    );
+    let as_id = id_in_text(&format!("{entry}.\"value\""));
     Ok(format!(
         "({list} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM \
          jsonb_array_elements_text({elements}) AS {entry}(\"value\")) AS {ids} WHERE NOT \
@@ -623,10 +792,7 @@ fn readable_data_security_condition(
     let stores = list("'infrastructureFix'->'stores'");
     let leaks = list("'telemetryLeakFix'->'leaks'");
     let leak_issues = list("'telemetryLeakFix'->'issues'");
-    let as_id = format!(
-        "CASE WHEN char_length({entries}.\"v\") = 36 AND {entries}.\"v\" ~* \
-         '{CARRIED_ID_PATTERN}' THEN CAST({entries}.\"v\" AS uuid) END"
-    );
+    let as_id = id_in_text(&format!("{entries}.\"v\""));
     let single_clause = format!(
         "({named} IS NULL OR EXISTS (SELECT 1 FROM \"DataSecurityIssue\" {single} WHERE \
          {single}.\"_id\" = {named} AND {readable_single}))"
@@ -709,6 +875,13 @@ mod tests {
                 sees_every_private_record: false,
                 reads_every_data_security_issue: false,
                 readable_data_security_issues: None,
+                held_subjects: [SUBJECTS[0], SUBJECTS[1]]
+                    .map(|(key, table)| HeldSubject {
+                        key,
+                        table,
+                        reads: Some(Vec::new()),
+                    })
+                    .to_vec(),
             }
         );
         let admin = AiRunReader::of(&member("ProjectAdmin"));
@@ -756,6 +929,103 @@ mod tests {
             AiRunCondition::CarriesSeenRecords(root).compile("t0", &mut binder)?,
             "TRUE"
         );
+        Ok(())
+    }
+
+    fn holding(permissions: Vec<UserPermission>) -> InteractionProps {
+        let mut props = member("ProjectMember");
+        if let Some(access) = props.user_tenant_access_permission.get_mut(PROJECT) {
+            access.permissions = permissions;
+        }
+        props
+    }
+
+    /// What `props`' reads of each thing a run may be for are held to, by its table.
+    fn held(props: &InteractionProps) -> Vec<(&'static str, Option<usize>)> {
+        AiRunReader::of(props)
+            .held_subjects
+            .iter()
+            .map(|subject| (subject.table, subject.reads.as_ref().map(Vec::len)))
+            .collect()
+    }
+
+    /// A project in which nothing is set apart: whoever reads runs reads those for an insight or
+    /// an exception there is, whichever role they read them by.
+    #[test]
+    fn a_run_for_an_insight_or_an_exception_there_is_is_read_by_every_role() {
+        let there_is = vec![("AIInsight", Some(0)), ("TelemetryException", Some(0))];
+        for role in ["ProjectMember", "Viewer", "CodeViewer", "RunbookViewer"] {
+            assert_eq!(held(&member(role)), there_is, "{role}");
+        }
+        for role in ["ProjectOwner", "ProjectAdmin"] {
+            assert_eq!(held(&member(role)), vec![], "{role}");
+        }
+        assert_eq!(held(&InteractionProps::root()), vec![]);
+    }
+
+    /// Owners and labels hold for a run as for what it is for, and a role that is blocked from
+    /// it, or reads it in no project, reads no run for one.
+    #[test]
+    fn a_run_is_held_to_the_owners_and_labels_of_what_it_is_for() -> Result<(), DbError> {
+        let label = "11111111-1111-4111-8111-111111111111";
+        let allow = UserPermission::allow;
+        let block = UserPermission::block;
+        let owned = |role| allow(role).with_scope(PermissionScope::Owned);
+        let each_by_one = vec![
+            ("AIInsight", Some(1)),
+            ("TelemetryException", Some(1)),
+            ("Service", Some(1)),
+        ];
+        for role in ["ProjectMember", "Viewer", "CodeMember"] {
+            for held_to in [allow(role).with_labels([label]), owned(role)] {
+                assert_eq!(held(&holding(vec![held_to])), each_by_one, "{role}");
+            }
+        }
+        // A role that reaches the whole project, beside one that does not.
+        let both = holding(vec![owned("ProjectMember"), allow("TelemetryViewer")]);
+        assert_eq!(
+            held(&both),
+            vec![
+                ("AIInsight", Some(1)),
+                ("TelemetryException", Some(0)),
+                ("Service", Some(1)),
+            ]
+        );
+        let kept = holding(vec![allow("ProjectMember"), block("ProjectMember")]);
+        let none = vec![
+            ("AIInsight", None),
+            ("TelemetryException", None),
+            ("Service", None),
+        ];
+        assert_eq!(held(&kept), none);
+        let mut across = member("ProjectMember");
+        across.is_multi_tenant_request = true;
+        assert_eq!(held(&across), none);
+        assert_eq!(held(&member("StatusPageViewer")), none);
+
+        let mut binder = ParamBinder::new();
+        let conditions = own_conditions("run", &AiRunReader::of(&kept), &mut binder)?;
+        for named in [
+            "run.\"triggeredByAiInsightId\" IS NULL",
+            "run.\"triggeredByTelemetryExceptionId\" IS NULL",
+        ] {
+            assert!(conditions.iter().any(|sql| sql == named), "{conditions:?}");
+        }
+        let by_label = holding(vec![allow("ProjectMember").with_labels([label])]);
+        let conditions = own_conditions("run", &AiRunReader::of(&by_label), &mut binder)?;
+        for (table, labels) in [
+            ("AIInsight", "HostLabel"),
+            ("TelemetryException", "ServiceLabel"),
+            ("Service", "ServiceLabel"),
+        ] {
+            let from = format!("FROM \"{table}\" airsubject");
+            assert!(
+                conditions
+                    .iter()
+                    .any(|sql| sql.contains(&from) && sql.contains(labels)),
+                "{table}: {conditions:?}"
+            );
+        }
         Ok(())
     }
 

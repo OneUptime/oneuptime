@@ -36,6 +36,8 @@ const OWNER: &str = "c0de0000-0000-4000-8000-0000000000a1";
 const MEMBER: &str = "c0de0000-0000-4000-8000-0000000000a2";
 const VIEWER: &str = "c0de0000-0000-4000-8000-0000000000a3";
 const OUTSIDER: &str = "c0de0000-0000-4000-8000-0000000000a4";
+const KEPT_FROM_THE_LABEL: &str = "c0de0000-0000-4000-8000-0000000000a5";
+const LABEL: &str = "c0de0000-0000-4000-8000-0000000000f1";
 pub(crate) const REPO_WEB: &str = "c0de0000-0000-4000-8000-0000000000b1";
 const REPO_API: &str = "c0de0000-0000-4000-8000-0000000000b2";
 pub(crate) const TASK_LOGIN: &str = "c0de0000-0000-4000-8000-0000000000c1";
@@ -53,6 +55,8 @@ pub(crate) struct Harness {
     pub(crate) member: String,
     viewer: String,
     outsider: String,
+    /// A member that a block keeps from what carries [`LABEL`].
+    kept_from_the_label: String,
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
@@ -61,7 +65,8 @@ async fn seed(pool: &PgPool) -> TestResult {
            VALUES ('{OWNER}', 'Ada Owner', 'ada@example.com', 'ada-code', 1, now(), now()),
                   ('{MEMBER}', 'Grace Member', 'grace@example.com', 'grace-code', 1, now(), now()),
                   ('{VIEWER}', NULL, 'viewer@example.com', 'viewer-code', 1, now(), now()),
-                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-code', 1, now(), now());
+                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-code', 1, now(), now()),
+                  ('{KEPT_FROM_THE_LABEL}', 'Kept Apart', 'kept@example.com', 'kept-code', 1, now(), now());
            INSERT INTO "Project" ("_id", "name", "slug", "gitHubAppInstallationId", "version", "createdAt", "updatedAt")
            VALUES ('{PROJ}', 'Code Co', 'code-co', '4242', 1, now(), now());
            INSERT INTO "CodeRepository" ("_id", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName", "description", "version", "createdAt", "updatedAt")
@@ -118,27 +123,32 @@ pub(crate) async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Err
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    for (user, permission) in [
-        (OWNER, Some("ProjectOwner")),
-        (MEMBER, Some("ProjectMember")),
-        (VIEWER, Some("Viewer")),
-        (OUTSIDER, None),
+    let allow = UserPermission::allow;
+    let block = UserPermission::block("ProjectMember").with_labels([LABEL]);
+    for (user, permissions) in [
+        (OWNER, vec![allow("ProjectOwner")]),
+        (MEMBER, vec![allow("ProjectMember")]),
+        (VIEWER, vec![allow("Viewer")]),
+        (OUTSIDER, Vec::new()),
+        (KEPT_FROM_THE_LABEL, vec![allow("ProjectMember"), block]),
     ] {
+        let is_in_the_project = !permissions.is_empty();
         auth.set_user_global_permissions(
             user,
             UserGlobalAccessPermission {
-                project_ids: permission
-                    .map(|_| vec![PROJ.to_string()])
-                    .unwrap_or_default(),
+                project_ids: is_in_the_project
+                    .then(|| PROJ.to_string())
+                    .into_iter()
+                    .collect(),
                 global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
             },
         );
-        if let Some(permission) = permission {
+        if is_in_the_project {
             auth.set_user_tenant_permissions(
                 user,
                 PROJ,
                 UserTenantAccessPermission {
-                    permissions: vec![UserPermission::allow(permission)],
+                    permissions,
                     is_sso_sign_in_awaited: false,
                 },
                 Vec::new(),
@@ -153,11 +163,12 @@ pub(crate) async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Err
             exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
         })
     };
-    let (owner, member, viewer, outsider) = (
+    let (owner, member, viewer, outsider, kept_from_the_label) = (
         token(OWNER)?,
         token(MEMBER)?,
         token(VIEWER)?,
         token(OUTSIDER)?,
+        token(KEPT_FROM_THE_LABEL)?,
     );
     let state = CodeTaskApiState::new(
         auth.clone(),
@@ -176,6 +187,7 @@ pub(crate) async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Err
         member,
         viewer,
         outsider,
+        kept_from_the_label,
     }))
 }
 
@@ -465,6 +477,106 @@ async fn task_lists_summarize_each_task_and_filter_by_bucket() -> TestResult {
         )
         .await?;
     assert_eq!(ids(&summaries["tasks"]), vec![TASK_CRASH]);
+    Ok(())
+}
+
+/// What a reader finds of `task`: in the lists, by its id, its page, its run and its log.
+async fn found(
+    h: &Harness,
+    token: &str,
+    task: &str,
+) -> Result<[bool; 6], Box<dyn std::error::Error>> {
+    let in_repository = json!({ "repositoryId": REPO_WEB, "withCounts": true });
+    let (_, list) = h.post("/code-task/list", token, in_repository).await?;
+    let everywhere = json!({ "allRepositories": true });
+    let (_, all) = h.post("/code-task/list", token, everywhere).await?;
+    let by_id = json!({ "taskIds": [task] });
+    let (_, summaries) = h.post("/code-task/summaries", token, by_id).await?;
+    let mut opened = Vec::new();
+    for path in ["code-task/get", "code-fix-run/get", "code-fix-run/logs"] {
+        let (status, _) = h.post(&format!("/{path}/{task}"), token, json!({})).await?;
+        opened.push(status == StatusCode::OK);
+    }
+    let is_listed = |list: &Value| ids(&list["tasks"]).iter().any(|id| id == task);
+    assert_eq!(list["counts"]["all"], json!(ids(&list["tasks"]).len()));
+    Ok([
+        is_listed(&list),
+        is_listed(&all),
+        is_listed(&summaries),
+        opened[0],
+        opened[1],
+        opened[2],
+    ])
+}
+
+/// A task for an exception, and one for an AI insight, about a service with a label: its lists,
+/// its page, its run and its log are read by those who may read that (#18914).
+#[tokio::test]
+async fn a_task_is_read_by_those_who_may_read_the_exception_or_the_insight_it_is_for() -> TestResult
+{
+    const SERVICE: &str = "c0de0000-0000-4000-8000-0000000000f2";
+    const EXCEPTION: &str = "c0de0000-0000-4000-8000-0000000000f3";
+    const INSIGHT: &str = "c0de0000-0000-4000-8000-0000000000f4";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&h.pool)
+            .await
+    };
+    run(format!(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+           VALUES ('{LABEL}', '{PROJ}', 'Payments', 'payments-code', '#000000', 1);
+           INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version")
+           VALUES ('{SERVICE}', '{PROJ}', 'checkout', 'checkout-code', 1);
+           INSERT INTO "TelemetryException" ("_id", "projectId", "primaryEntityId", "fingerprint", "version")
+           VALUES ('{EXCEPTION}', '{PROJ}', '{SERVICE}', 'checkout', 1);
+           INSERT INTO "AIInsight" ("_id", "projectId", "insightType", "status", "severity", "fingerprint",
+               "title", "detailMarkdown", "resourceType", "resourceId", "firstSeenAt", "lastSeenAt", "version")
+           VALUES ('{INSIGHT}', '{PROJ}', 'TraceSlowOperation', 'ActionRequired', 'High', 'checkout',
+               'Checkout is slow', 'Slow', 'Service', '{SERVICE}', now(), now(), 1);"#
+    ))
+    .await?;
+    let (theirs, not_theirs) = ([true; 6], [false; 6]);
+    for (column, subject, table) in [
+        (
+            "triggeredByTelemetryExceptionId",
+            EXCEPTION,
+            "TelemetryException",
+        ),
+        ("triggeredByAiInsightId", INSIGHT, "AIInsight"),
+    ] {
+        run(format!(
+            r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = NULL, "triggeredByAiInsightId" = NULL
+                WHERE "_id" = '{TASK_CRASH}';
+               UPDATE "AIRun" SET "{column}" = '{subject}' WHERE "_id" = '{TASK_CRASH}';"#
+        ))
+        .await?;
+        for token in [&h.owner, &h.member, &h.viewer, &h.kept_from_the_label] {
+            assert_eq!(found(&h, token, TASK_CRASH).await?, theirs, "{table}");
+        }
+        run(format!(
+            r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ('{SERVICE}', '{LABEL}')"#
+        ))
+        .await?;
+        for token in [&h.owner, &h.member, &h.viewer] {
+            assert_eq!(found(&h, token, TASK_CRASH).await?, theirs, "{table}");
+        }
+        assert_eq!(
+            found(&h, &h.kept_from_the_label, TASK_CRASH).await?,
+            not_theirs,
+            "{table}"
+        );
+
+        // Deleted: read by the project's owners and admins.
+        run(format!(
+            r#"DELETE FROM "{table}"; DELETE FROM "ServiceLabel";"#
+        ))
+        .await?;
+        assert_eq!(found(&h, &h.owner, TASK_CRASH).await?, theirs, "{table}");
+        for token in [&h.member, &h.viewer, &h.kept_from_the_label] {
+            assert_eq!(found(&h, token, TASK_CRASH).await?, not_theirs, "{table}");
+        }
+    }
     Ok(())
 }
 
