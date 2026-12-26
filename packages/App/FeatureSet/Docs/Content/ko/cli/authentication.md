@@ -224,6 +224,10 @@ OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키�
 `Error: Request failed to https://...`는 CLI가 그 주소에서 OneUptime에 닿지 못했다는 뜻입니다. `oneuptime whoami`로 URL을 확인하세요. OneUptime을 여는 주소에 `https://`를 붙인 것입니다(예: `https://oneuptime.com`).
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details 서버의 인증서가 받아들여지지 않음
 `Error: Request failed to https://... The server's certificate was not accepted`는 서버가 보여 준 인증서를 CLI가 신뢰하지 않는다는 뜻입니다. 대개 회사 자체 인증 기관이 서명한 인증서이거나, TLS를 검사하는 프록시가 보여 주는 인증서입니다. 인증 기관의 인증서를 PEM 파일에 넣고 `NODE_EXTRA_CA_CERTS`를 그 경로로 설정하세요. CLI는 시스템의 인증서와 함께 그것을 신뢰합니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`은 검사를 끄며, 무언가를 시험해 볼 때만 써야 합니다.
 :::

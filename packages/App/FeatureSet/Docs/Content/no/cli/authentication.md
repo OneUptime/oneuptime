@@ -224,6 +224,10 @@ En miljøvariabel eller et flagg erstatter kontekstens verdi. `env | grep ONEUPT
 `Error: Request failed to https://...` betyr at CLI-en ikke nådde OneUptime på den adressen. Sjekk URL-en med `oneuptime whoami`: det er adressen du åpner OneUptime på, med `https://`, for eksempel `https://oneuptime.com`.
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details Serverens sertifikat ble ikke godtatt
 `Error: Request failed to https://... The server's certificate was not accepted` betyr at CLI-en ikke stoler på sertifikatet serveren viste: ofte et som bedriftens egen sertifikatutsteder har signert, eller et som en proxy som inspiserer TLS viser. Legg utstederens sertifikat i en PEM-fil, og sett `NODE_EXTRA_CA_CERTS` til stien til den: CLI-en stoler på det ved siden av systemets sertifikater. `NODE_TLS_REJECT_UNAUTHORIZED=0` slår av kontrollen, noe du bare bør gjøre for å prøve noe.
 :::

@@ -224,6 +224,10 @@ oneuptime whoami --check
 `Error: Request failed to https://...` 表示 CLI 无法在该地址访问 OneUptime。用 `oneuptime whoami` 检查 URL：它就是你打开 OneUptime 时的地址，带 `https://`，例如 `https://oneuptime.com`。
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details 服务器的证书未被接受
 `Error: Request failed to https://... The server's certificate was not accepted` 表示 CLI 不信任服务器出示的证书：通常是你公司自己的证书颁发机构签发的证书，或检查 TLS 的代理出示的证书。把该机构的证书放进一个 PEM 文件，并把 `NODE_EXTRA_CA_CERTS` 设为它的路径：CLI 会在系统证书之外信任它。`NODE_TLS_REJECT_UNAUTHORIZED=0` 会关闭检查，只应在试验时这样做。
 :::

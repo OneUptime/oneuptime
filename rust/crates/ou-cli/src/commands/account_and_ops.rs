@@ -642,11 +642,12 @@ pub(super) async fn cmd_doctor(
                 }
             }
             Err(e) => {
-                checks.push(js!({
-                    "name": "reachability",
-                    "status": "fail",
-                    "detail": format!("Could not reach {}: {}", creds.api_url, e.message),
-                }));
+                let detail = match e.hint() {
+                    // Something answered there: what to do about it is said nowhere else.
+                    Some(hint) if e.is_not_from_oneuptime() => format!("{} {hint}", e.message),
+                    _ => format!("Could not reach {}: {}", creds.api_url, e.message),
+                };
+                checks.push(js!({ "name": "reachability", "status": "fail", "detail": detail }));
                 exit_code = CliExitCode::GeneralError;
             }
         }
@@ -668,7 +669,11 @@ pub(super) async fn cmd_doctor(
                     "detail": e.message,
                 }));
                 if exit_code == CliExitCode::Success {
-                    exit_code = CliExitCode::AuthError;
+                    exit_code = if e.is_not_from_oneuptime() {
+                        CliExitCode::GeneralError
+                    } else {
+                        CliExitCode::AuthError
+                    };
                 }
             }
         }

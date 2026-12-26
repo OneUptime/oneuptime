@@ -509,8 +509,8 @@ pub(super) async fn cmd_resource_count(
     let query = json_option(parsed, "--query")?;
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
-    let val = resp.answer.get("count").cloned().unwrap_or(resp.answer);
-    Ok((format_value(&val, display), CliExitCode::Success))
+    let count = resp.answer.get("count").unwrap_or(&JsValue::Null);
+    Ok((format_value(count, display), CliExitCode::Success))
 }
 
 pub(super) async fn cmd_resource_count_by_group(
@@ -543,15 +543,11 @@ pub(super) async fn cmd_resource_count_by_group(
     if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
         return Ok((format_value(&resp.answer, display), CliExitCode::Success));
     }
-    let Some(raw_groups) = resp.answer.get("groups").and_then(JsValue::as_array) else {
-        return Err(CliError::new(
-            "OneUptime's answer to the grouped count held no groups.",
-        ));
-    };
     // `toCountByGroupRows`: a group's values under their fields' names, in --group-by's
     // order, then its count.
-    let mut rows = Vec::with_capacity(raw_groups.len());
-    for group in raw_groups {
+    let mut rows = Vec::new();
+    let groups = resp.answer.get("groups").and_then(JsValue::as_array);
+    for group in groups.into_iter().flatten() {
         let mut row = JsObject::new();
         let values = group.get("values").and_then(JsValue::as_object);
         for field in &fields {

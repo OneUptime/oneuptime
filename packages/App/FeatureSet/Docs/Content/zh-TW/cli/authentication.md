@@ -224,6 +224,10 @@ oneuptime whoami --check
 `Error: Request failed to https://...` 表示 CLI 無法在該位址存取 OneUptime。用 `oneuptime whoami` 檢查 URL：它就是你開啟 OneUptime 時的位址，包含 `https://`，例如 `https://oneuptime.com`。
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details 伺服器的憑證未被接受
 `Error: Request failed to https://... The server's certificate was not accepted` 表示 CLI 不信任伺服器出示的憑證：通常是你公司自己的憑證授權單位簽發的憑證，或檢查 TLS 的代理伺服器出示的憑證。把該單位的憑證放進一個 PEM 檔案，並把 `NODE_EXTRA_CA_CERTS` 設為它的路徑：CLI 會在系統憑證之外信任它。`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉檢查，只應在試驗時這樣做。
 :::
