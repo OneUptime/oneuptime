@@ -66,6 +66,7 @@ mod monitor_status_lock;
 mod monitor_templates_parity;
 mod monitor_uptime_pg;
 mod monitors_parity_pg;
+mod network_device_refresh_pg;
 mod network_inventory_pg_ch;
 mod network_pages_pg;
 mod notification_method_tests_pg;
