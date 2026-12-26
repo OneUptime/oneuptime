@@ -340,10 +340,10 @@ async fn tell_owners(
                 ..NotificationAbout::default()
             },
         };
-        match service.send_user_notification(&request).await {
+        match service.start_user_notification(&request).await {
             // Sent on the channels their setting turns on; one who turned the notice off, or
             // never on, is not told.
-            Ok(summary) => told += u64::from(summary.setting_found),
+            Ok(notice) => told += u64::from(notice.setting_found()),
             Err(error) => tracing::error!(
                 ai_agent_id = %agent.id,
                 user_id = %user_id,

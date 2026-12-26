@@ -896,7 +896,8 @@ fn handoff_request(
     }
 }
 
-/// Tells `user_id` one notice for `policy`, through their notification settings.
+/// Tells `user_id` one notice for `policy`, through their notification settings, and waits for no
+/// provider: neither the next schedule nor whoever saved this one does.
 async fn tell(
     deps: &HandoffDeps<'_>,
     notice: HandoffNotice,
@@ -908,21 +909,10 @@ async fn tell(
     let reader = read_time_reader(deps.pool, user_id).await?;
     let link = policy_link(deps.public_base_url, policy.project_id, policy.policy_id);
     let request = handoff_request(notice, policy, schedule_id, user_id, &reader, &shift, &link);
-    let summary = deps
-        .notifications
-        .send_user_notification(&request)
+    deps.notifications
+        .start_user_notification(&request)
         .await
         .map_err(db_err)?;
-    tracing::debug!(
-        schedule_id = %schedule_id,
-        on_call_duty_policy_id = %policy.policy_id,
-        user_id = %user_id,
-        event_type = %request.event_type,
-        setting_found = summary.setting_found,
-        sent = summary.succeeded,
-        failed = summary.failed,
-        "Told a person of an on-call schedule's hand-off"
-    );
     Ok(())
 }
 

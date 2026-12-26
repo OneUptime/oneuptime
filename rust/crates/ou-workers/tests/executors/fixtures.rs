@@ -18,7 +18,7 @@ use ou_schema_ir::PgTableDescriptor;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
-use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
+use ou_workers::{notices_on_their_way, register_executors, ExecutorDeps, WorkerRuntime};
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
@@ -59,8 +59,20 @@ pub async fn has_been_up(deps: &ExecutorDeps) -> TestResult {
 }
 
 /// Runs `job_name` as the worker does: the executor the registry resolves for
-/// its catalog entry, never the stub.
+/// its catalog entry, never the stub. What it tells people goes out behind it,
+/// and is waited for.
 pub async fn run_job(
+    deps: &ExecutorDeps,
+    job_name: &str,
+    deadline: JobDeadline,
+) -> Result<JobExecutionResult, Box<dyn std::error::Error>> {
+    let result = start_job(deps, job_name, deadline).await;
+    notices_on_their_way::finish().await;
+    result
+}
+
+/// [`run_job`], with what it tells people still on its way.
+pub async fn start_job(
     deps: &ExecutorDeps,
     job_name: &str,
     deadline: JobDeadline,

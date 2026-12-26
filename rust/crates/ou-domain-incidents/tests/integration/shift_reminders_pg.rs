@@ -31,6 +31,7 @@ use ou_runtime::app_metrics::notification::ON_CALL_SHIFT_REMINDERS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::not_ported::NOT_PORTED_JOBS;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -202,7 +203,8 @@ impl Reminders {
     }
 }
 
-/// Runs the sweep at `now`, texting through `twilio`, with `cache` keeping its watermark.
+/// Runs the sweep at `now`, texting through `twilio`, with `cache` keeping its watermark, until
+/// all are told.
 async fn sweep_at(
     deps: &ExecutorDeps,
     twilio: &str,
@@ -212,6 +214,7 @@ async fn sweep_at(
     let reminders = Reminders::new(deps, twilio);
     let before = reminder_outcomes();
     let stats = run_shift_reminder_sweep(&reminders.deps(Some(cache)), now, &|| false).await?;
+    notices_on_their_way::finish().await;
     assert_eq!(stats.errors, 0, "{stats:?}");
     // Each reminder is counted by how it went, as the sweep tells it
     // (`OnCallShiftReminderRunner.recordMetric`). The counts are this process's, and nextest runs
@@ -696,6 +699,8 @@ async fn a_change_tells_only_who_lost_or_got_a_shift_off_the_minute() -> TestRes
             )
             .await;
             assert_eq!((stats.errors, stats.skipped_reason), (0, None), "{stats:?}");
+            // Somebody told by one method may still be told by another.
+            notices_on_their_way::finish().await;
             mailbox.take_subjects()
         }
     };

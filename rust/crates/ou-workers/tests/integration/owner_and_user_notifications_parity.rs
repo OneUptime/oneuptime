@@ -199,6 +199,8 @@ async fn run_owner_job(
     let spec = find_job_spec(job_name, false).ok_or_else(|| format!("unknown job {job_name}"))?;
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
     let res = registry.resolve(spec).execute(spec, &ctx).await?;
+    // What it tells people goes out behind it.
+    ou_workers::notices_on_their_way::finish().await;
     Ok(res.records_processed)
 }
 
@@ -488,7 +490,7 @@ async fn incident_owner_created_retries_after_failure_enriches_content_and_owner
     .execute(&pool)
     .await?;
 
-    // 1. First run with FAILING SMTP: incident MUST NOT be marked notified; delivery MUST stay Pending!
+    // 1. First run with FAILING SMTP: the owner is still to be told, and their row says so.
     let transport = SwitchableMailTransport::new(true);
     let deps = build_deps_with_transport(&pool, Arc::clone(&transport));
     run_owner_job(&deps, "IncidentOwner:SendCreatedResourceEmail").await?;
@@ -500,8 +502,8 @@ async fn incident_owner_created_retries_after_failure_enriches_content_and_owner
     .fetch_one(&pool)
     .await?;
     assert!(
-        !notified_after_fail,
-        "Incident must NOT be marked notified when SMTP delivery failed"
+        notified_after_fail,
+        "Who is still to be told is read from the owners' rows from now on"
     );
     let del_status_fail: String = sqlx::query_scalar(
         r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "resourceId" = $1 AND "kind" = 'IncidentCreated'"#,
@@ -512,7 +514,15 @@ async fn incident_owner_created_retries_after_failure_enriches_content_and_owner
     assert_eq!(del_status_fail, "Pending");
 
     // 2. Second run after SMTP recovers: email delivers, incident marked notified, feed Written!
+    // A run leaves alone whom another one told a moment ago.
     transport.set_fail(false);
+    sqlx::query(
+        r#"UPDATE "OwnerNotificationDelivery"
+           SET "attemptedAt" = "attemptedAt" - INTERVAL '10 minutes' WHERE "resourceId" = $1"#,
+    )
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
     run_owner_job(&deps, "IncidentOwner:SendCreatedResourceEmail").await?;
 
     let notified_after_ok: bool = sqlx::query_scalar(

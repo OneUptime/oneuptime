@@ -1517,6 +1517,7 @@ async fn wave7_shift_reminders_in_flight_reclaim_failure_release_and_change_pass
         user_ids: vec![s.user_id],
     };
     let _ = run_change_pass(&deps, &change, now).await;
+    on_their_way::finish().await;
 
     // Debug impls on PageAgainDeps & DigestDeps!
     let rmc = RunMessageConfig::default();

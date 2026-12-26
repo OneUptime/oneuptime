@@ -552,7 +552,7 @@ async fn send_notice(
 ) -> Result<(), sqlx::Error> {
     ensure_notice_setting(pool, facts.project_id, user_id).await?;
     service
-        .send_user_notification(&notice_request(facts, user_id))
+        .start_user_notification(&notice_request(facts, user_id))
         .await?;
     Ok(())
 }

@@ -9,7 +9,8 @@
 //! 1. writes down whom the reminder is to tell - the record's owners, or the project's when it
 //!    has none - as one `OwnerNotificationDelivery` row each, numbered by the reminder;
 //! 2. moves the reminder on by one compare-and-set, so of two runs at once only one tells of it;
-//! 3. tells each owner once, by email, SMS, call, push and WhatsApp, as Node words it;
+//! 3. tells each owner once, by email, SMS, call, push and WhatsApp, as Node words it, and waits
+//!    for none of them;
 //! 4. says in the record's feed whom it reached, and posts that to the record's Slack,
 //!    Microsoft Teams and Mattermost channels as a reminder (`updateKinds: [Reminders]`).
 //!
@@ -41,18 +42,22 @@ use ou_model_hooks::feed::{
 };
 use ou_model_hooks::incident_feed::INCIDENT_FEED;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_places::WaitsOutside;
 use ou_workers::affected_resources;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::owner_notifications::{
     build_alert_reminder_request_by_id, build_incident_reminder_request_by_id,
-    build_scheduled_maintenance_reminder_request_by_id, deliver_to_owner, format_open_duration,
-    resolve_resource_owners, DeliveryRowParams, OwnerDeliveryOutcome,
+    build_scheduled_maintenance_reminder_request_by_id, format_open_duration,
+    resolve_resource_owners, start_telling_owner, DeliveryRowParams, OwnerDeliveryOutcome, Settled,
 };
 use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::notices_on_their_way;
 use ou_workers::owner_dispatch::{owner_delivery_left_alone_since, OwnerNotificationKind};
 use ou_workers::user_notifications::{SendUserNotificationRequest, UserNotificationService};
 use sqlx::{PgPool, Row};
+use std::time::Duration;
+use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
 /// How many due records one page reads.
@@ -61,6 +66,9 @@ const PAGE_SIZE: i64 = 200;
 /// How many reminders a stopped run left one run takes up, at most
 /// (`OwnerNotificationDeliveries.TAKEN_UP_PER_RUN_AT_MOST`).
 const TAKEN_UP_PER_RUN_AT_MOST: i64 = 100;
+
+/// How long a reminder's card waits to hear whom the reminder reached.
+const KNOWN_WITHIN: Duration = Duration::from_secs(30);
 
 /// `IncidentReminderMessage`'s limits.
 const MAX_RESOURCES_LENGTH: usize = 300;
@@ -386,7 +394,10 @@ async fn remind(
         if !send(deps, of, due, interval, now).await? {
             return Ok(false);
         }
-        write_card(deps, &reminder, false, None, now).await;
+        let deps = deps.clone();
+        notices_on_their_way::start(async move {
+            write_card(&deps, &reminder, false, None, now).await;
+        });
         return Ok(true);
     }
 
@@ -557,8 +568,8 @@ struct Planned {
     told_earlier: Vec<Uuid>,
     /// Whether they are told as the project's owners.
     is_project_owners: bool,
-    /// Whether everyone was told and the feed item was left unwritten.
-    feed_left_unwritten: bool,
+    /// Whether the feed item is still to write.
+    is_feed_pending: bool,
 }
 
 async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> {
@@ -577,7 +588,6 @@ async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> 
     .await
     .map_err(|error| error.to_string())?;
     let mut planned = Planned::default();
-    let mut feed_pending = false;
     for row in rows {
         let user_id: Uuid = row.try_get("userId").map_err(|error| error.to_string())?;
         planned.is_project_owners |= row
@@ -585,7 +595,7 @@ async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> 
             .ok()
             .flatten()
             .unwrap_or(false);
-        feed_pending |= row
+        planned.is_feed_pending |= row
             .try_get::<Option<String>, _>("feedStatus")
             .ok()
             .flatten()
@@ -602,24 +612,19 @@ async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> 
             _ => {}
         }
     }
-    planned.feed_left_unwritten = planned.to_tell.is_empty() && feed_pending;
     Ok(planned)
 }
 
-/// Tells each owner `reminder` is still to tell, once, and says in the record's feed whom it
-/// reached - those a stopped run told among them - posting that to its channels as the rule
-/// asks (`notifyOwnersOfReminder`).
+/// Tells each owner `reminder` is still to tell, once: it is handed to all their methods, and the
+/// run goes on. Behind it the reminder's card says in the record's feed whom it reached - those a
+/// stopped run told among them - and is posted to the record's channels as the rule asks
+/// (`notifyOwnersOfReminder`). An owner told again later is told alone, without another card.
 async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> Result<(), String> {
     let pool = &deps.pool;
     let planned = planned(pool, reminder).await?;
-    if planned.to_tell.is_empty() && !planned.feed_left_unwritten {
-        return Ok(());
-    }
-    let of = reminder.of;
     let notifications = UserNotificationService::from_executor_deps(deps);
     let base_url = deps.public_base_url();
-    let mut set_out_to_tell = false;
-    let mut told = Vec::with_capacity(planned.to_tell.len());
+    let mut being_told = Vec::with_capacity(planned.to_tell.len());
     for &user_id in &planned.to_tell {
         let Some(request) = reminder_request(
             pool,
@@ -633,46 +638,59 @@ async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
         else {
             continue;
         };
-        let outcome = deliver_to_owner(
-            pool,
-            &notifications,
-            &DeliveryRowParams {
-                project_id: reminder.project_id,
-                kind: of.delivery.as_str(),
-                resource_id: reminder.record_id,
-                event_id: reminder.record_id,
-                occurrence: reminder.number,
-                user_id,
-                is_project_owner: planned.is_project_owners,
-                writes_feed: true,
-                now,
-            },
-            &request,
-        )
-        .await;
-        match outcome {
-            OwnerDeliveryOutcome::Delivered(_) | OwnerDeliveryOutcome::NoEnabledChannels(_) => {
-                set_out_to_tell = true;
-                told.push(user_id);
-            }
-            OwnerDeliveryOutcome::TransportFailed(_) | OwnerDeliveryOutcome::Exhausted(_) => {
-                set_out_to_tell = true;
-            }
-            OwnerDeliveryOutcome::AlreadySent
-            | OwnerDeliveryOutcome::LeftByAStoppedRun
-            | OwnerDeliveryOutcome::AlreadyFailed => {}
+        let params = DeliveryRowParams {
+            project_id: reminder.project_id,
+            kind: reminder.of.delivery.as_str(),
+            resource_id: reminder.record_id,
+            event_id: reminder.record_id,
+            occurrence: reminder.number,
+            user_id,
+            is_project_owner: planned.is_project_owners,
+            writes_feed: true,
+            now,
+        };
+        if let Ok(settled) = start_telling_owner(pool, &notifications, &params, &request).await {
+            being_told.push((user_id, settled));
         }
     }
-    // Written by the run that set out to tell the owners, or by the one that took up the feed
-    // item a run that told them all left unwritten: a run that found every owner told already
-    // writes none.
-    if !set_out_to_tell && !planned.feed_left_unwritten {
+    if !planned.is_feed_pending {
         return Ok(());
     }
+    let (deps, reminder) = (deps.clone(), reminder.clone());
+    notices_on_their_way::start(async move {
+        let mut told = planned.told_earlier;
+        told.extend(reached(being_told).outside().await);
+        let names = notified_lines(&deps, &reminder, &told).await;
+        let written = write_card(&deps, &reminder, true, Some(names), now).await;
+        settle_feed(&deps.pool, &reminder, written, now).await;
+    });
+    Ok(())
+}
+
+/// Whom of `being_told` a reminder reached. One of whom that is not known within
+/// [`KNOWN_WITHIN`] counts, as everyone it is sent to does in Node.
+async fn reached(being_told: Vec<(Uuid, Settled)>) -> Vec<Uuid> {
+    let until = Instant::now() + KNOWN_WITHIN;
+    let mut reached = Vec::with_capacity(being_told.len());
+    for (user_id, settled) in being_told {
+        let is_missed = matches!(
+            timeout_at(until, settled).await,
+            Ok(Err(_)
+                | Ok(OwnerDeliveryOutcome::TransportFailed(_) | OwnerDeliveryOutcome::Exhausted(_)))
+        );
+        if !is_missed {
+            reached.push(user_id);
+        }
+    }
+    reached
+}
+
+/// A line of the card for each of `told`, with a link to them.
+async fn notified_lines(deps: &ExecutorDeps, reminder: &Reminder, told: &[Uuid]) -> String {
     let dashboard = DashboardUrl::from_env(&deps.env);
     let project = reminder.project_id.to_string();
-    let mut notified = String::new();
-    for user_id in planned.told_earlier.iter().chain(told.iter()) {
+    let mut lines = String::new();
+    for user_id in told {
         let person = user_markdown(
             &deps.service,
             &dashboard,
@@ -683,14 +701,12 @@ async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
         .unwrap_or_else(|_| {
             FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(FEED_NOBODY_NAMED)])
         });
-        notified.push_str(
+        lines.push_str(
             FeedMarkdown::template(&["**Notified:** ", "\n"], &[MarkdownArg::Markdown(&person)])
                 .as_str(),
         );
     }
-    let written = write_card(deps, reminder, true, Some(notified), now).await;
-    settle_feed(pool, reminder, written, now).await;
-    Ok(())
+    lines
 }
 
 /// What reminding `user_id` sends them.

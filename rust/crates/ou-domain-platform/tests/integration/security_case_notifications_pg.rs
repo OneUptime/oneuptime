@@ -41,6 +41,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::notices_on_their_way;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -560,7 +561,7 @@ impl World {
     }
 
     /// Runs `job` with `data`, handed over as the queue does, as the server's registry resolves
-    /// it.
+    /// it, until what it tells people is sent.
     async fn run(&self, job: &str, data: Value) -> Result<JobExecutionResult, HandlerError> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
@@ -570,13 +571,16 @@ impl World {
         assert!(registry.runs(spec), "{job} runs on the server");
         let entry = json!({ "jobName": job, "data": data });
         let ctx = WorkerJobContext::new(job, spec.queue, entry, JobDeadline::none());
-        registry.resolve(spec).execute(spec, &ctx).await
+        let ended = registry.resolve(spec).execute(spec, &ctx).await;
+        notices_on_their_way::finish().await;
+        ended
     }
 
     /// Has the worker send the notices queued since the last look; the queue is emptied.
     async fn send_queued(&self) -> TestResult<usize> {
         let ends = self.worker.run(SECURITY_CASE_NOTIFICATION_JOB).await?;
         assert!(ends.iter().all(Result::is_ok), "{ends:?}");
+        notices_on_their_way::finish().await;
         self.queued_notices().await?;
         Ok(ends.len())
     }

@@ -54,6 +54,7 @@ mod lost_answers_pg;
 mod monitor_holds_pg;
 mod monitor_record_resources_pg;
 mod monitor_status_of_checks_pg;
+mod notices_behind_pg;
 mod notification_methods_pg;
 mod on_a_policy_pg;
 mod on_call_time_pg;

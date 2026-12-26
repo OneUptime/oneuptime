@@ -21,6 +21,7 @@ mod any_record;
 pub use any_record::{any_record, store_record};
 
 use std::collections::HashSet;
+use std::future::pending;
 use std::sync::{Arc, OnceLock};
 
 use crate::service::RecordingWorkflowEmitter;
@@ -35,6 +36,7 @@ use crate::{
     MigrationOptions, PgError, PgService, PgServiceConfig, SqlMigration, SqlxPgExecutor,
 };
 use async_trait::async_trait;
+use ou_runtime::job_places::WaitsOutside;
 use ou_testkit::{
     execute_admin, quote_pg_ident, service_url, unique_name, TestPgDatabase, TestkitError,
     PG_URL_VAR,
@@ -145,6 +147,8 @@ impl ToldWorkflows {
 /// the accounts its people connected.
 #[derive(Debug, Default)]
 pub struct RecordedChannels {
+    /// Whether they take each message and never answer.
+    is_silent: bool,
     /// The workspaces the project is connected to.
     connected: Vec<WorkspaceType>,
     /// Each account somebody connected: their user id, the workspace, the account.
@@ -159,9 +163,23 @@ impl RecordedChannels {
         accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
     ) -> Self {
         Self {
+            is_silent: false,
             connected,
             accounts,
             posted: Mutex::default(),
+        }
+    }
+
+    /// The same, whose workspaces take each message and never answer.
+    #[must_use]
+    pub fn that_never_answer(mut self) -> Self {
+        self.is_silent = true;
+        self
+    }
+
+    async fn answer(&self) {
+        if self.is_silent {
+            pending::<()>().outside().await;
         }
     }
 
@@ -196,6 +214,7 @@ impl WorkspaceMessaging for RecordedChannels {
 
     async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
         self.posted.lock().push(message.clone());
+        self.answer().await;
         Vec::new()
     }
 
@@ -203,6 +222,7 @@ impl WorkspaceMessaging for RecordedChannels {
         self.posted
             .lock()
             .extend(messages.messages.iter().map(|one| one.message.clone()));
+        self.answer().await;
     }
 
     async fn open_record_channels(

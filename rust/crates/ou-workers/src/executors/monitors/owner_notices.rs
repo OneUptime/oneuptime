@@ -95,7 +95,7 @@ pub(super) async fn send(
 ) {
     let service = UserNotificationService::from_executor_deps(deps);
     for request in requests {
-        if let Err(error) = service.send_user_notification(request).await {
+        if let Err(error) = service.start_user_notification(request).await {
             tracing::warn!(
                 %monitor_id,
                 user_id = %request.user_id,

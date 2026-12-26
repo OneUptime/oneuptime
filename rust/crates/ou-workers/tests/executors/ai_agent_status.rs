@@ -7,6 +7,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::ai_agent_status::{
     update_ai_agent_connection_status_at, EVENT_AI_AGENT_STATUS_CHANGED_OWNER,
 };
+use ou_workers::notices_on_their_way;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -110,8 +111,10 @@ async fn status_of(pool: &PgPool, agent: Uuid) -> Result<Option<String>, sqlx::E
         .await
 }
 
-/// The subjects of the emails written to `email`, oldest first.
+/// The subjects of the emails written to `email`, oldest first, once every notice on its way is
+/// sent.
 async fn emails_to(pool: &PgPool, email: &str) -> Result<Vec<String>, sqlx::Error> {
+    notices_on_their_way::finish().await;
     sqlx::query_scalar(
         r#"SELECT subject FROM "EmailLog" WHERE "toEmail" = $1 ORDER BY "createdAt""#,
     )

@@ -18,7 +18,7 @@ use ou_workers::executors::probe_major_release::{
     notify_probes_major_release_behind, EVENT_PROBE_MAJOR_RELEASE_BEHIND,
     PROBE_MAJOR_RELEASE_DELIVERY_KIND, PROBE_MAJOR_RELEASE_JOB_NAME,
 };
-use ou_workers::ExecutorDeps;
+use ou_workers::{notices_on_their_way, ExecutorDeps};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -212,8 +212,10 @@ pub(super) async fn owned_by(
     Ok(())
 }
 
-/// The subjects of the emails written to `email`, oldest first.
+/// The subjects of the emails written to `email`, oldest first, once every notice on its way is
+/// sent.
 async fn emails_to(pool: &PgPool, email: &str) -> Result<Vec<String>, sqlx::Error> {
+    notices_on_their_way::finish().await;
     sqlx::query_scalar(
         r#"SELECT subject FROM "EmailLog" WHERE "toEmail" = $1 ORDER BY "createdAt""#,
     )

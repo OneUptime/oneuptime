@@ -138,7 +138,7 @@ impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
         };
         let told = match messages(&self.deps, &mentions).await {
             Ok(messages) => UserNotificationService::from_executor_deps(&self.deps)
-                .send_each(&messages)
+                .start_each(&messages)
                 .await
                 .map_err(failed),
             Err(error) => Err(error),
@@ -191,7 +191,7 @@ pub(super) async fn send_postmortem_mention_notifications(
                     continue;
                 }
                 taken += 1;
-                notifications.send_each(&messages).await.map_err(failed)
+                notifications.start_each(&messages).await.map_err(failed)
             }
             Err(error) => Err(error),
         };

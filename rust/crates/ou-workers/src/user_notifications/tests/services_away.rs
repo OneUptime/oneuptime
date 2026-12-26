@@ -4,6 +4,7 @@
 use super::{local_ssrf_policy, seed_timeline, AllEnterpriseFeatures};
 use crate::execution::JobDeadline;
 use crate::executors::owner_events;
+use crate::notices_on_their_way;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, Endpoint};
 use crate::user_notifications::{
     ChannelDispatcher, NotificationAbout, EVENT_INCIDENT_CREATED_OWNER,
@@ -15,7 +16,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -178,11 +179,9 @@ async fn a_service_that_does_not_answer_holds_up_no_other_notice() -> TestResult
             "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
             "127.0.0.1",
         )]));
-    let job = tokio::spawn(async move {
-        let deadline = JobDeadline::with_timeout(Duration::from_secs(60));
-        let name = "IncidentOwner:SendCreatedResourceEmail";
-        owner_events::run(&deps, name, &deadline, Utc::now()).await
-    });
+    let begun = Instant::now();
+    let name = "IncidentOwner:SendCreatedResourceEmail";
+    owner_events::run(&deps, name, &JobDeadline::none(), Utc::now()).await?;
     // One that does not answer is asked three times, and waited for ten seconds each time.
     let all_told = timeout(Duration::from_secs(25), async {
         while pager.asked().len() < 3 || emails.lock().await.len() < 3 {
@@ -193,7 +192,7 @@ async fn a_service_that_does_not_answer_holds_up_no_other_notice() -> TestResult
         let (paged, emailed) = (pager.asked().len(), emails.lock().await.len());
         return Err(format!("told by the other channel: {paged}, by email: {emailed}").into());
     }
-    assert!(!job.is_finished());
-    job.abort();
+    assert!(begun.elapsed() < Duration::from_secs(25));
+    assert!(notices_on_their_way::left() > 0, "it does not answer");
     Ok(())
 }

@@ -186,6 +186,8 @@ async fn run_job(deps: &ExecutorDeps) -> TestResult<JobExecutionResult> {
     let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
     let result = registry.resolve(spec).execute(spec, &ctx).await?;
     assert_eq!(stub.execution_count(JOB), 0, "{JOB} ran the stub");
+    // What it tells people goes out behind it.
+    ou_workers::notices_on_their_way::finish().await;
     Ok(result)
 }
 

@@ -442,7 +442,7 @@ pub async fn send_slo_status_change_notification(
         )
         .await
         {
-            Ok(()) => service.send_user_notification(&request).await.map(|_| ()),
+            Ok(()) => service.start_user_notification(&request).await.map(|_| ()),
             Err(err) => Err(err),
         };
         match sent {

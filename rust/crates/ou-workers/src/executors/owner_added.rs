@@ -12,9 +12,8 @@
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::owner_notifications::{
-    build_whatsapp_payload, deliver_to_owner, load_user_language, mark_bool_column_true,
-    render_safe_markdown, DeliveryRowParams, OwnerDeliveryOutcome, BATCH_LIMIT,
-    OWNERS_TOLD_AT_ONCE,
+    build_whatsapp_payload, load_user_language, mark_bool_column_true, render_safe_markdown,
+    start_telling_owner, DeliveryRowParams, OwnerDeliveryOutcome, BATCH_LIMIT, OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::monitor_destination::monitor_destination_info;
@@ -1504,7 +1503,8 @@ async fn people_to_tell(
     Ok(people_of_rows)
 }
 
-/// Tells `user_id` that they are an owner now, as `row` says; none when the record is gone.
+/// Tells `user_id` that they are an owner now, as `row` says, by all their methods, and waits for
+/// none: whether it is left to the next run. Nobody is told of a record that is gone.
 async fn tell_owner_added(
     deps: &ExecutorDeps,
     spec: &OwnerAddedSpec,
@@ -1512,7 +1512,7 @@ async fn tell_owner_added(
     row: &NewOwnerRow,
     user_id: Uuid,
     now: DateTime<Utc>,
-) -> Result<Option<OwnerDeliveryOutcome>, sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let pool = &deps.pool;
     if spec.ensures_setting {
         UserNotificationService::ensure_default_email_notification_setting(
@@ -1533,27 +1533,22 @@ async fn tell_owner_added(
     )
     .await;
     let request = match request {
-        Err(sqlx::Error::RowNotFound) => return Ok(None),
+        Err(sqlx::Error::RowNotFound) => return Ok(false),
         request => request?,
     };
-    let outcome = deliver_to_owner(
-        pool,
-        notifications,
-        &DeliveryRowParams {
-            project_id: row.project_id,
-            kind: spec.kind.as_str(),
-            resource_id: row.record_id,
-            event_id: row.id,
-            occurrence: 1,
-            user_id,
-            is_project_owner: false,
-            writes_feed: false,
-            now,
-        },
-        &request,
-    )
-    .await;
-    Ok(Some(outcome))
+    let params = DeliveryRowParams {
+        project_id: row.project_id,
+        kind: spec.kind.as_str(),
+        resource_id: row.record_id,
+        event_id: row.id,
+        occurrence: 1,
+        user_id,
+        is_project_owner: false,
+        writes_feed: false,
+        now,
+    };
+    let being_told = start_telling_owner(pool, notifications, &params, &request).await;
+    Ok(being_told.is_err_and(OwnerDeliveryOutcome::is_transport_failure))
 }
 
 /// Runs `spec`'s job: tells the people of the owner rows not yet told of, record by record.
@@ -1603,18 +1598,15 @@ pub(crate) async fn send_owner_added(
                 .buffer_unordered(OWNERS_TOLD_AT_ONCE);
             let mut is_told_later = false;
             while let Some(outcome) = outcomes.next().await {
-                is_told_later |= match outcome {
-                    Ok(outcome) => outcome.is_some_and(OwnerDeliveryOutcome::is_transport_failure),
-                    Err(error) => {
-                        tracing::error!(
-                            job = spec.job_name,
-                            record_id = %record_id,
-                            error = %error,
-                            "an owner added could not be told, as the database failed; the next run tells them"
-                        );
-                        true
-                    }
-                };
+                is_told_later |= outcome.unwrap_or_else(|error| {
+                    tracing::error!(
+                        job = spec.job_name,
+                        record_id = %record_id,
+                        error = %error,
+                        "an owner added could not be told, as the database failed; the next run tells them"
+                    );
+                    true
+                });
             }
             if !is_told_later {
                 mark_bool_column_true(pool, row.table, "isOwnerNotified", row.id, now).await?;
@@ -1627,6 +1619,7 @@ pub(crate) async fn send_owner_added(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notices_on_their_way;
     use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
     use chrono::Duration as ChronoDuration;
     use ou_config::EnvSource;
@@ -2102,6 +2095,7 @@ mod tests {
         let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
         let processed = send_owner_added(&deps, ocp_spec, &deadline, now).await?;
         assert_eq!(processed, 4);
+        notices_on_their_way::finish().await;
         // user_id was in both team + user rows -> emailed exactly ONCE! non_member_id & gone_ocp skipped!
         let sent = sent_emails.lock().await;
         assert_eq!(sent.len(), 1);
@@ -2145,6 +2139,11 @@ mod tests {
         let job = "OnCallDutyPolicyOwner:SendOwnerAddedNotification";
         let spec = find_owner_added_spec_by_job(job).ok_or("the job")?;
         let deadline = JobDeadline::with_timeout(Duration::from_secs(60));
+        let run = || async {
+            let ran = send_owner_added(&deps, spec, &deadline, Utc::now()).await;
+            notices_on_their_way::finish().await;
+            ran
+        };
 
         for (what, fails, works, told_meanwhile) in [
             (
@@ -2189,17 +2188,17 @@ mod tests {
             };
 
             sqlx::query(fails).execute(&pool).await?;
-            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            run().await?;
             sqlx::query(works).execute(&pool).await?;
             assert_eq!(told().await, told_meanwhile, "{what} could not be read");
 
-            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            run().await?;
             let mut everybody = told().await;
             everybody.extend(told_meanwhile.iter().map(ToString::to_string));
             everybody.sort();
             assert_eq!(everybody, ["ana@example.com", "ben@example.com"], "{what}");
             // Once.
-            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            run().await?;
             assert!(told().await.is_empty(), "{what}");
         }
         Ok(())
