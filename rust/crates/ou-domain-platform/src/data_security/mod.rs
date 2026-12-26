@@ -21,7 +21,8 @@
 //! turned off ([`resource_compliance`]).
 //!
 //! What the cloud's activity log says of a change to a sensitive store - made public, its snapshot
-//! shared, its encryption taken off - is told to Security Events ([`change_signals`]).
+//! shared, its encryption taken off - is told to Security Events ([`change_signals`]). What is found
+//! about a sensitive store counts for more in its risk score ([`entity_criticality`]).
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
@@ -45,6 +46,7 @@ pub mod data_type_proving;
 pub mod declared_store_record;
 pub mod declared_stores;
 pub mod discovery;
+mod entity_criticality;
 pub mod evaluator;
 pub mod executor;
 pub mod exposure;

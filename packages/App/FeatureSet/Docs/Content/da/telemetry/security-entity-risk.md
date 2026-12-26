@@ -82,7 +82,7 @@ Nogle entiteter betyder mere end andre: en domænecontroller, en leders konto, e
 | Høj | ×1.5 |
 | Ekstrem | ×2 |
 
-En post er en værdi eller et `*`-mønster, uanset store og små bogstaver: `dc-*` navngiver hver domænecontroller, og `*@contractors.example` hver ekstern konsulent. **Type** begrænser den til brugere, værter, IP-adresser eller datalagre; tom passer på dem alle. Når flere poster nævner en entitet, tæller den mest specifikke: en udskrevet værdi før et mønster, og et længere mønster før et kortere. En ændring når hver entitets score inden for få minutter. Data Security opretter selv poster for de datalagre, den finder følsomme, fortrolige som Høj og begrænsede som Ekstrem; ændrer du en af dem, er den din, og Data Security lader den være.
+En post er en værdi eller et `*`-mønster, uanset store og små bogstaver: `dc-*` navngiver hver domænecontroller, og `*@contractors.example` hver ekstern konsulent. **Type** begrænser den til brugere, værter, IP-adresser eller datalagre; tom passer på dem alle. Når flere poster nævner en entitet, tæller den mest specifikke: en udskrevet værdi før et mønster, og et længere mønster før et kortere. En ændring når hver entitets score inden for få minutter. Data Security opretter selv poster for de datalagre, den finder følsomme, fortrolige som Høj og begrænsede som Ekstrem; ændrer du en af dem, er den din, og Data Security lader den være. En slettet post kommer tilbage, så længe datalageret er følsomt; betyder datalageret mindre for dig, så sæt posten til Lav i stedet.
 
 ## En entitets side
 
