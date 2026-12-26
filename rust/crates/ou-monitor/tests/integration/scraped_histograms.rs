@@ -365,6 +365,37 @@ async fn a_monitor_judges_the_requests_of_its_time() -> TestResult {
     Ok(())
 }
 
+/// A pod that nobody asked says that it answered 0 requests, and of no time that they took. So it
+/// has none for a monitor either, and the shortest time of the service is that of the other pod.
+#[tokio::test]
+async fn a_pod_without_requests_has_no_response_time() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let metric = "http.server.request.duration";
+    let rows = [("pod-a", [0, 0, 100, 0, 0]), ("pod-b", [0; 5])].map(|(pod, requests)| {
+        let at = project.now - ChronoDuration::minutes(1);
+        Scrape { pod, at, requests }.as_one(&project, service, metric)
+    });
+    project.insert("MetricItemV3", &rows).await?;
+
+    for aggregation in ["Avg", "Min", "Max", "P95"] {
+        for (group_by, value, times) in [
+            (&[][..], 0.75, 1),
+            (&["pod"][..], 0.75, 1),
+            (&["pod"][..], 0.0, 0),
+        ] {
+            let step = figure_of(service, metric, aggregation, group_by);
+            let opened = project
+                .incidents_of(monitor_type::METRICS, step, is(value))
+                .await?;
+            assert_eq!(opened, times, "{aggregation} by {group_by:?} is {value}");
+        }
+    }
+    Ok(())
+}
+
 /// A page measures a web vital once, and says it again with every export for as long as its tab is
 /// open. In the average of five minutes a slow page counts as often as a fast one.
 #[tokio::test]

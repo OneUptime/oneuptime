@@ -335,11 +335,13 @@ pub enum MeasuredSteps<'a> {
 /// `time`, the columns that `figure` is worked out from and those of `kept`, which are names of
 /// columns.
 ///
-/// A point that is not a running total is answered as it is. Of a running total each step has a
-/// row for each series, with what it has more than at the point before the step, at the time of
-/// its first point there. The first point of a series counts whole when the series began in the
-/// time read, and so does a count that fell, where the series does not say when it began: it
-/// started again from zero. Of any other series nobody knows what its first point measured.
+/// A point that is not a running total is answered as it is. One that says nothing was measured,
+/// as some senders do of a route nobody asked for, is only part of a sum or a number: it is no
+/// measurement of 0. Of a running total each step has a row for each series, with what it has
+/// more than at the point before the step, at the time of its first point there. The first point
+/// of a series counts whole when the series began in the time read, and so does a count that
+/// fell, where the series does not say when it began: it started again from zero. Of any other
+/// series nobody knows what its first point measured.
 ///
 /// The lowest and the highest value of a running total are those since its start too. Where a
 /// step went below or above them they are its own; else they are the ends of the buckets that
@@ -364,6 +366,9 @@ pub fn measured_rows(
     rows.push_sql(" WHERE TRUE");
     rows.append(&points.asked);
     rows.push_sql(&format!(" AND NOT ({})", conditions.join(" OR ")));
+    if figure != MeasuredFigure::Total {
+        rows.push_sql(" AND ifNull(count, 1) != 0");
+    }
     for kind in running_totals {
         let grown = GrownRows {
             points,
