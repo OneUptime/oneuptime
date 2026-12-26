@@ -20,6 +20,7 @@ use ou_database_agent::check_types::{
 };
 use ou_database_agent::js::{utf16_len, utf16_prefix};
 use ou_database_agent::statements::{js_number_text, SqlReadOnlyDialect};
+use ou_db_ch::pattern_for_clickhouse;
 
 /// The longest pattern a check matches.
 const MAX_PATTERN_LENGTH: usize = 500;
@@ -216,7 +217,10 @@ fn violation(
     if engine == "sqlserver" {
         return refuse("SQL Server has no regular expressions: use an Invalid Percent check, or Custom SQL with LIKE.");
     }
-    params.push(pattern.to_string());
+    params.push(match engine {
+        "clickhouse" => pattern_for_clickhouse(pattern).into_owned(),
+        _ => pattern.to_string(),
+    });
     let text = as_text(engine, &column);
     let at = placeholder(engine, params.len());
     let mismatch = match engine {
@@ -774,6 +778,17 @@ mod tests {
                 let fmt_check =
                     build_data_check_statement(engine, &target(FORMAT_MISMATCH_PERCENT))?;
                 assert_eq!(fmt_check.params, vec!["^[a-z]+$".to_string()]);
+
+                // ClickHouse alone is asked such a pattern in a form of its own.
+                let mut accented = target(FORMAT_MISMATCH_PERCENT);
+                accented.pattern = Some("^caf\u{e9}?$".to_string());
+                let asked = if engine == "clickhouse" {
+                    "[^\\s\\S]|^caf\u{e9}?$"
+                } else {
+                    "^caf\u{e9}?$"
+                };
+                let accented = build_data_check_statement(engine, &accented)?;
+                assert_eq!(accented.params, [asked], "engine={engine}");
             }
         }
 

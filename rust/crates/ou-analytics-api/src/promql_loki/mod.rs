@@ -26,8 +26,7 @@ use answer_cache::*;
 pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};
 pub use label_matchers::compile_label_pattern;
 use label_matchers::{
-    anchor_promql_regex, pattern_for_clickhouse, CompiledMatcher, GroupedPattern, QueryPatterns,
-    SelectorTest,
+    anchor_promql_regex, CompiledMatcher, GroupedPattern, QueryPatterns, SelectorTest,
 };
 pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;

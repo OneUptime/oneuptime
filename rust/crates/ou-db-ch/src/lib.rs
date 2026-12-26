@@ -13,6 +13,7 @@ pub mod client;
 pub mod diagnostics;
 pub mod insert_refusals;
 pub mod mutable_metric;
+mod patterns;
 pub mod query;
 pub mod read_refusals;
 pub mod rollup;
@@ -54,6 +55,7 @@ pub use mutable_metric::{
     next_mutable_metric_version, replace_entity_mutable_metrics, MutableMetricPoint,
     DEFAULT_MUTABLE_METRIC_RETENTION_DAYS, MUTABLE_METRIC_NAME_PREFIXES,
 };
+pub use patterns::pattern_for_clickhouse;
 pub use query::{
     append_attribute_filters, append_attribute_operator_filter, attribute_values_present,
     build_bucket_timestamp_select_statement, column_type_to_param_type, count_in_answer,

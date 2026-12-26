@@ -8,8 +8,9 @@
 
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
-    append_attribute_filters, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
-    Statement, StatementGenerator, BOUND_WATCHLIST_OP_TYPE, QUERY_OR_GROUPS_KEY,
+    append_attribute_filters, pattern_for_clickhouse, ChParamType, ClickHouseClient,
+    ClickHouseError, QuerySettings, Statement, StatementGenerator, BOUND_WATCHLIST_OP_TYPE,
+    QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -975,5 +976,59 @@ async fn live_large_hex_set_parameters_exceeding_uri_limit_use_multipart() -> Te
     assert_eq!(row["m2"], 0);
     assert_eq!(row["m3"], 1);
 
+    Ok(())
+}
+
+/// `#19947`: a pattern finds every text it matches and no other, whatever its letters and brackets,
+/// and one with a mistake in it is refused.
+#[tokio::test]
+async fn a_pattern_finds_every_text_it_matches() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&[]).await?);
+    let asks = |pattern: &str, text: &str| {
+        let mut statement = Statement::from_sql("SELECT match(materialize(");
+        statement.push_param(ChParamType::String, text);
+        statement.push_sql("), ");
+        statement.push_param(
+            ChParamType::String,
+            pattern_for_clickhouse(pattern).into_owned(),
+        );
+        statement.push_sql(") AS isFound");
+        statement
+    };
+    let settings = QuerySettings::default();
+    for (pattern, found, not_found) in [
+        ("^caf\u{e9}?$", ["caf", "caf\u{e9}"], "cafe"),
+        ("caf\u{e9}*s|teas", ["2 cafs", "2 teas"], "caf\u{e9}"),
+        (
+            "(?i)\u{e9}cole{0,2}\u{e8}{0,1}s",
+            ["\u{c9}COLS", "\u{e9}cole\u{e8}s"],
+            "ecoles",
+        ),
+        (
+            "^\u{65e5}\u{672c}?$",
+            ["\u{65e5}", "\u{65e5}\u{672c}"],
+            "\u{672c}",
+        ),
+        ("^[]n]ame$", ["name", "]ame"], "same"),
+        (r"^\Qa.b\E?$", ["a.", "a.b"], "axb"),
+        (r"\Qa.b", ["a.b", "a.bc"], "axb"),
+    ] {
+        for (text, is_found) in found
+            .map(|text| (text, 1))
+            .into_iter()
+            .chain([(not_found, 0)])
+        {
+            let rows = client
+                .query_readonly_statement_json_values(&asks(pattern, text), &settings)
+                .await?;
+            assert_eq!(rows[0]["isFound"], is_found, "{pattern} in {text}");
+        }
+    }
+    for wrong in ["[\u{e9}", "\u{e9})(", "(\u{e9}", "*\u{e9}"] {
+        let answer = client
+            .query_readonly_statement_json_values(&asks(wrong, "caf\u{e9}"), &settings)
+            .await;
+        assert!(answer.is_err(), "{wrong}: {answer:?}");
+    }
     Ok(())
 }
