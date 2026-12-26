@@ -4,6 +4,7 @@ use super::audit_changes::{audit_log_include_columns, AuditedChange};
 use super::list_entries::EntryWrites;
 use super::*;
 use crate::archived_picks;
+use crate::custom_field_files::FilesLetGo;
 use crate::empty_values::{read_emptied_settings, read_empty_lists};
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -60,6 +61,8 @@ pub(super) struct CheckedUpdate<'b> {
     pub(super) branches: Vec<ScopedQueryBranch>,
     /// What it does to the lists it changes by their entries.
     pub(super) entry_writes: EntryWrites,
+    /// The files its rows' custom fields let go of.
+    pub(super) files_let_go: FilesLetGo,
 }
 
 /// An update that is ready to write its rows: what is written to them, what they were before, and
@@ -88,6 +91,8 @@ pub(super) struct UpdateToWrite<'u> {
     track_workflow: bool,
     track_realtime: bool,
     track_audit: bool,
+    /// The files its rows' custom fields let go of ([`CheckedUpdate::files_let_go`]).
+    pub(super) files_let_go: FilesLetGo,
     /// The rows it wrote, and what that changed of each.
     updated_ids: Vec<Uuid>,
     row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
@@ -222,13 +227,15 @@ impl PgService {
             on_update,
             branches,
             entry_writes,
+            files_let_go,
         }) = checked
         else {
             return Ok(0);
         };
         let row_write = entry_writes.by_entry(&on_update.update_by);
         let updated_ids =
-            boxed(|| self.write_update(ctx.table, &branches, row_write, statement)).await?;
+            boxed(|| self.write_update(ctx.table, &branches, (row_write, files_let_go), statement))
+                .await?;
 
         if let Some(hooks) = hooks {
             hooks
@@ -395,6 +402,9 @@ impl PgService {
         }
         boxed(|| self.refuse_archived_picks_of_update(table, &picks, &mut on_update.update_by))
             .await?;
+        // The files its custom fields name are the project's, each stored as the file says it is.
+        let files_let_go =
+            boxed(|| self.store_files_of_update(table, &mut on_update.update_by)).await?;
         // A check that held the update to the rows it read (find_rows_and_hold_update_to_them)
         // holds the write to them too.
         if on_update.update_by.query != checked_query {
@@ -441,6 +451,7 @@ impl PgService {
             on_update,
             branches,
             entry_writes,
+            files_let_go,
         }))
     }
 
@@ -450,10 +461,11 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         branches: &[ScopedQueryBranch],
-        update_by: Cow<'_, UpdateBy>,
+        (update_by, files_let_go): (Cow<'_, UpdateBy>, FilesLetGo),
         statement: &mut FailedStatement,
     ) -> Result<Vec<Uuid>, DbError> {
         let mut update = boxed(|| self.prepare_update(table, branches, update_by)).await?;
+        update.files_let_go = files_let_go;
         for row in std::mem::take(&mut update.rows) {
             let request = update.request(&row)?;
             *statement = FailedStatement::write(true);
@@ -468,6 +480,7 @@ impl PgService {
                             columns_written(&update.update_by),
                         )
                         .await;
+                        boxed(|| self.delete_unheld_files(&update.files_let_go)).await;
                     }
                     return Err(error);
                 }
@@ -633,6 +646,7 @@ impl PgService {
             track_workflow,
             track_realtime,
             track_audit,
+            files_let_go: FilesLetGo::new(),
             updated_ids: Vec::with_capacity(prepared_rows.len()),
             row_change_reports: Vec::with_capacity(prepared_rows.len()),
             rows: prepared_rows,
@@ -684,6 +698,7 @@ impl PgService {
             readers_before,
             track_workflow,
             track_realtime,
+            files_let_go,
             updated_ids,
             row_change_reports,
             ..
@@ -701,6 +716,7 @@ impl PgService {
                 self.after_update_media(table, &updated_ids, &written_scalars, before_published)
             })
             .await;
+            boxed(|| self.delete_unheld_files(&files_let_go)).await;
         }
         // A rule switched on again: why OneUptime had switched it off is said no more.
         if switches_rule_on && !updated_ids.is_empty() {

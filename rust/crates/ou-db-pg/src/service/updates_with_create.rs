@@ -79,7 +79,9 @@ impl PgService {
         };
         let written = checked.entry_writes.by_entry(&checked.on_update.update_by);
         let written = Cow::Owned(written.into_owned());
-        let to_write = boxed(|| self.prepare_update(ctx.table, &checked.branches, written)).await?;
+        let mut to_write =
+            boxed(|| self.prepare_update(ctx.table, &checked.branches, written)).await?;
+        to_write.files_let_go = checked.files_let_go;
         let statements = to_write
             .rows
             .iter()
