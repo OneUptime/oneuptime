@@ -853,6 +853,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 force: false,
                 llm_provider_id: "",
                 namer: None,
+                code_tasks: None,
                 now,
             }
         )
@@ -872,6 +873,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 force: false,
                 llm_provider_id: "",
                 namer: None,
+                code_tasks: None,
                 now,
             }
         )
@@ -892,6 +894,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 force: false,
                 llm_provider_id: "",
                 namer: None,
+                code_tasks: None,
                 now,
             }
         )
@@ -919,6 +922,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             force: false,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -938,6 +942,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             force: false,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -948,7 +953,8 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
     );
 
     // Daily automatic run drafts s2 (s1 already drafted)
-    let run_out = run_record_drafts_for_project(&deps, draft_llm.as_ref(), project_id, now).await;
+    let run_out =
+        run_record_drafts_for_project(&deps, draft_llm.as_ref(), None, project_id, now).await;
     assert_eq!(run_out.stores_drafted, 1);
 
     // Null answer on forced re-draft hits NothingHeld branch too
@@ -968,6 +974,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             force: true,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
