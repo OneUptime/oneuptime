@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::policy_runs::resolved_shifts::resolve_shifts;
+use crate::schedule_math::OverrideMeta;
 use crate::state::PagingPolicy;
 
 // ============================================================================
@@ -410,6 +411,10 @@ pub(super) async fn get_schedule_timeline(
     // When filtering by `?teamId=`, reading owner-team rows respects the caller's permission
     // on `OnCallDutyPolicyScheduleOwnerTeam` and short-circuits to an empty timeline when the
     // team owns no schedules.
+    let is_owned_by = |schedule: &OnCallScheduleRecord, team: &str| {
+        let mut owners = schedule.owner_team_ids.iter();
+        owners.any(|owner| owner.eq_ignore_ascii_case(team))
+    };
     let candidates: Vec<OnCallScheduleRecord> = if let Some(ref tid) = team_filter {
         check_model_permissions(
             &ONCALL_SCHEDULE_OWNER_TEAM_MODEL,
@@ -422,7 +427,7 @@ pub(super) async fn get_schedule_timeline(
             .list_schedules(&project_id)
             .await?
             .into_iter()
-            .filter(|s| s.owner_team_ids.iter().any(|t| t.eq_ignore_ascii_case(tid)))
+            .filter(|schedule| is_owned_by(schedule, tid))
             .collect();
         if team_schedules.is_empty() {
             return Ok(json_no_cache(&empty_timeline_response(
@@ -448,7 +453,13 @@ pub(super) async fn get_schedule_timeline(
         )));
     }
 
-    let (reach, readable) = CallerReach::of(&state, &props, &project_id, candidates).await?;
+    let (reach, mut readable) = CallerReach::of(&state, &props, &project_id, candidates).await?;
+    reach.keep_those_with_layers_read(&mut readable).await?;
+    // A caller who can read schedules but not their owner-team rows gets an ungrouped timeline.
+    reach.keep_owner_teams_read(&mut readable).await?;
+    if let Some(team) = &team_filter {
+        readable.retain(|schedule| is_owned_by(schedule, team));
+    }
 
     if readable.is_empty() {
         return Ok(json_no_cache(&empty_timeline_response(
@@ -463,23 +474,11 @@ pub(super) async fn get_schedule_timeline(
     let page_schedules: Vec<OnCallScheduleRecord> =
         readable.into_iter().take(TIMELINE_MAX_SCHEDULES).collect();
 
-    // A caller who can read schedules but not their owner-team rows gets an ungrouped timeline.
-    let can_read_owner_teams = check_model_permissions(
-        &ONCALL_SCHEDULE_OWNER_TEAM_MODEL,
-        &props,
-        DatabaseRequestType::Read,
-    )
-    .is_ok();
-
     let project_teams = state.oncall_store.list_teams(&project_id).await?;
-    let teams_by_id: HashMap<String, &TeamRecord> = if can_read_owner_teams {
-        project_teams
-            .iter()
-            .map(|t| (t.id.to_lowercase(), t))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let teams_by_id: HashMap<String, &TeamRecord> = project_teams
+        .iter()
+        .map(|t| (t.id.to_lowercase(), t))
+        .collect();
 
     let has_layers = page_schedules.iter().any(|s| !s.layers.is_empty());
     let (overrides, paging) = if has_layers {
@@ -494,11 +493,25 @@ pub(super) async fn get_schedule_timeline(
     } else {
         (Vec::new(), HashMap::new())
     };
-    let shown_policies = if include_overrides {
-        reach.policies_read(paging.values().flatten()).await?
+    // Whom a policy's own override covers is told to who may read that override, and whom the
+    // policy pages instead to who may read the policy as well.
+    let told_policies = if include_overrides {
+        reach.policies_of_overrides_read(&overrides).await?
     } else {
         BTreeSet::new()
     };
+    let is_told_of = |policy: &String| told_policies.contains(&policy.to_lowercase());
+    let is_told = |cover: &OverrideMeta| {
+        let policy = cover.on_call_duty_policy_id.as_ref();
+        include_overrides && policy.is_none_or(is_told_of)
+    };
+    let told_ids: Vec<&String> = paging
+        .values()
+        .flatten()
+        .map(|policy| &policy.id)
+        .filter(|policy| is_told_of(policy))
+        .collect();
+    let shown_policies = reach.policies_read(told_ids.into_iter()).await?;
 
     let (cache_start, cache_end) = timeline_cache_window(window_from, window_to);
     let mut used_team_ids: HashSet<String> = HashSet::new();
@@ -509,17 +522,15 @@ pub(super) async fn get_schedule_timeline(
 
     for schedule in page_schedules {
         let mut owner_team_ids = Vec::new();
-        if can_read_owner_teams {
-            let mut seen_teams = HashSet::new();
-            for raw_tid in &schedule.owner_team_ids {
-                let key = raw_tid.to_lowercase();
-                if let Some(team) = teams_by_id
-                    .get(&key)
-                    .filter(|_| seen_teams.insert(key.clone()))
-                {
-                    owner_team_ids.push(team.id.clone());
-                    used_team_ids.insert(key);
-                }
+        let mut seen_teams = HashSet::new();
+        for raw_tid in &schedule.owner_team_ids {
+            let key = raw_tid.to_lowercase();
+            if let Some(team) = teams_by_id
+                .get(&key)
+                .filter(|_| seen_teams.insert(key.clone()))
+            {
+                owner_team_ids.push(team.id.clone());
+                used_team_ids.insert(key);
             }
         }
 
@@ -548,7 +559,10 @@ pub(super) async fn get_schedule_timeline(
         let resolved = resolve_shifts(&layers, &overrides, &policy_ids, cache_start, cache_end);
         any_truncated |= resolved.truncated;
         let is_shown = |shift: &TimelineShift| shift.end > window_from && shift.start < window_to;
-        let shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter(is_shown).collect();
+        let mut shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter(is_shown).collect();
+        for shift in &mut shifts {
+            shift.override_meta = shift.override_meta.take().filter(is_told);
+        }
         let policy_shifts: Vec<(PagingPolicy, Vec<TimelineShift>)> = resolved
             .by_policy
             .into_iter()
@@ -566,11 +580,8 @@ pub(super) async fn get_schedule_timeline(
             .chain(&shifts)
         {
             needed_user_ids.insert(shift.user_id.to_lowercase());
-            if let Some(meta) = include_overrides
-                .then_some(shift.override_meta.as_ref())
-                .flatten()
-            {
-                needed_user_ids.insert(meta.original_user_id.to_lowercase());
+            if let Some(cover) = &shift.override_meta {
+                needed_user_ids.insert(cover.original_user_id.to_lowercase());
             }
         }
 
@@ -612,7 +623,6 @@ pub(super) async fn get_schedule_timeline(
     let (schedules_json, teams_json) = serialize_timeline_schedules_and_teams(
         resolved_schedules,
         &user_names,
-        include_overrides,
         used_team_ids,
         &teams_by_id,
         &user_id,
@@ -639,7 +649,6 @@ fn shift_json(
     shift: TimelineShift,
     layer_names: &HashMap<String, String>,
     user_names: &HashMap<String, String>,
-    include_overrides: bool,
 ) -> ScheduleTimelineShiftJson {
     let layer_name = shift
         .layer_id
@@ -649,7 +658,6 @@ fn shift_json(
         .cloned();
     let override_info = shift
         .override_meta
-        .filter(|_| include_overrides)
         .map(|meta| ScheduleTimelineOverrideJson {
             original_user_name: timeline_user_display_name(user_names, &meta.original_user_id),
             original_user_id: meta.original_user_id,
@@ -673,7 +681,6 @@ fn shift_json(
 fn serialize_timeline_schedules_and_teams(
     resolved_schedules: Vec<ResolvedTimelineSchedule>,
     user_names: &HashMap<String, String>,
-    include_overrides: bool,
     used_team_ids: HashSet<String>,
     teams_by_id: &HashMap<String, &TeamRecord>,
     user_id: &str,
@@ -703,8 +710,7 @@ fn serialize_timeline_schedules_and_teams(
                             Some(policy) => format!("{schedule_id}:{started}:{policy}"),
                             None => format!("{schedule_id}:{started}"),
                         };
-                        let layers = &item.layer_names;
-                        shift_json(shift_key, shift, layers, user_names, include_overrides)
+                        shift_json(shift_key, shift, &item.layer_names, user_names)
                     })
                     .collect::<Vec<_>>()
             };
