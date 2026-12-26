@@ -12,6 +12,7 @@ use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
+use ou_workers::bullmq_cutover::WorkflowSchedules;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
@@ -562,6 +563,91 @@ async fn a_time_that_passed_is_not_run_for_by_a_workflow_turned_on_after_it() ->
     let kept = kept(&store, &ids).await?;
     assert!(kept.iter().all(|kept| kept.next_run_at > Some(now)));
     assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A time that came while an installation was updated from a Node.js release is one that the queue
+/// of that release still names. A workflow runs once for it, however many of its times passed, and
+/// whether a tick came first or not: not one that ran since, was turned off or on since, or has
+/// another schedule now.
+#[tokio::test]
+async fn a_time_that_a_node_release_did_not_run_for_is_run_for_once() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let service = serve(&store).await?;
+    let project = seed_project(pool).await?;
+    let passed = Utc::now().duration_trunc(TimeDelta::minutes(1))? - TimeDelta::hours(1);
+    let daily = passed.format("%-M %-H * * *").to_string();
+    let an_hour_on = (passed + TimeDelta::hours(2)).format("%-M %-H * * *");
+    let mut ids = Vec::new();
+    for (name, schedule) in [
+        ("once", daily.as_str()),
+        ("three times", &daily),
+        ("unreadable now", "{{global.variables.deleted}}"),
+        ("ran since", &daily),
+        ("off", &daily),
+        ("on since", &daily),
+        ("rescheduled", &an_hour_on.to_string()),
+    ] {
+        ids.push(save_scheduled(&service, &project, name, schedule).await?);
+    }
+    let (three_times, ran_since, off, on_since) = (&ids[1], &ids[3], &ids[4], &ids[5]);
+    sqlx::query(
+        r#"UPDATE "Workflow" SET "isEnabled" = "_id" <> $1::uuid, "updatedAt" = CASE
+               WHEN "_id" = $2::uuid THEN NOW() ELSE NOW() - INTERVAL '9 days' END"#,
+    )
+    .bind(off)
+    .bind(on_since)
+    .execute(pool)
+    .await?;
+
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::new(store.store.clone()), queue);
+    let workflows = WorkflowJobExecutor::new(Arc::new(engine));
+    let hand_over = async || -> TestResult {
+        for id in &ids {
+            let days = if id == three_times { 2 } else { 0 };
+            let due_at = passed - TimeDelta::days(days);
+            workflows.take_over(id, &daily, due_at).await?;
+        }
+        Ok(())
+    };
+    for comes_after_a_tick in [false, true] {
+        // As that release leaves the database: it kept no schedules there.
+        for table in ["ou_workflow_schedules", "WorkflowLog"] {
+            let sql = format!(r#"DELETE FROM "{table}""#);
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkflowLog"
+                   ("_id", version, "projectId", "workflowId", logs, "workflowStatus", "createdAt")
+               VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, '', 'Success', $3)"#,
+        )
+        .bind(&project)
+        .bind(ran_since)
+        .bind(passed + TimeDelta::seconds(1))
+        .execute(pool)
+        .await?;
+        if comes_after_a_tick {
+            assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+        }
+
+        hand_over().await?;
+        let expected = ["once", "three times", "unreadable now"];
+        assert_eq!(started(&store, Utc::now()).await?, expected);
+        let next = kept(&store, &ids[..4]).await?;
+        assert!(next
+            .iter()
+            .all(|kept| kept.next_run_at == Some(passed + TimeDelta::days(1))));
+        // As a server does that stopped before it could delete them there. The runs have ended.
+        sqlx::query(r#"UPDATE "WorkflowLog" SET "workflowStatus" = 'Success'"#)
+            .execute(pool)
+            .await?;
+        hand_over().await?;
+        assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+    }
     Ok(())
 }
 
