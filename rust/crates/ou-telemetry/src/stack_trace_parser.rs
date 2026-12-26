@@ -10,22 +10,26 @@ use crate::apple_crash_report::{
     get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report,
 };
 use crate::exception::StackFrame;
+use crate::js_pattern::JsPattern;
 use crate::swift_demangle::js_trim;
+use ou_config::js::{is_whitespace, utf16_len};
 use regex_automata::meta::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// Maximum browser stack-trace line length parsed.
+/// Maximum browser stack-trace line length parsed, in UTF-16 code units as Node counts.
 const MAX_BROWSER_LINE_LEN: usize = 4096;
+/// The longest function name of a browser's frame, counted the same.
+const MAX_BROWSER_FUNCTION_LEN: usize = 256;
 /// Maximum `@` split attempts per browser stack-trace line.
 const MAX_BROWSER_AT_SPLITS: usize = 8;
-/// Maximum raw log body bytes inspected when scanning for embedded stack traces (16 KiB).
+/// How much of a raw log body is searched for a stack trace, in UTF-16 code units (16 Ki).
 pub const MAX_LOG_BODY_PARSE_LEN: usize = 16 * 1024;
-/// Maximum stored stack trace length (64 KiB).
+/// Maximum stored stack trace length, in UTF-16 code units (64 Ki).
 pub const MAX_STORED_STACK_TRACE_LEN: usize = 64 * 1024;
-/// Maximum stored exception message length (1024 chars).
+/// Maximum stored exception message length, in UTF-16 code units.
 pub const MAX_EXTRACTED_MESSAGE_LEN: usize = 1024;
 /// Maximum MetricKit JSON payload size parsed (2 MiB).
 const MAX_METRICKIT_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -210,7 +214,7 @@ const LIBRARY_PATTERN_STRS: &[&str] = &[
     // Python
     r"/site-packages/",
     r"/dist-packages/",
-    r"/lib/python\d+\.\d+/",
+    r"/lib/python[0-9]+\.[0-9]+/",
     r"/usr/lib/",
     r"/usr/local/lib/",
     r"/venv/",
@@ -237,7 +241,7 @@ const LIBRARY_PATTERN_STRS: &[&str] = &[
     // Ruby
     r"/gems/",
     r"/rubygems/",
-    r"/ruby/\d+\.\d+\.\d+/",
+    r"/ruby/[0-9]+\.[0-9]+\.[0-9]+/",
     r"^<internal:",
     // C# / .NET
     r"^System\.",
@@ -292,9 +296,8 @@ pub fn is_app_code(file_or_symbol: &str) -> bool {
 /// named it, else by its binary and offset (`MyApp + 229796`), with the binary as its file. A
 /// frame is the app's own unless its binary is Apple's. Node reads the report from its lines
 /// trimmed and joined again.
-fn parse_apple(raw: &str) -> Vec<StackFrame> {
-    let joined = raw.split('\n').map(js_trim).collect::<Vec<_>>().join("\n");
-    let Some(report) = parse_apple_crash_report(&joined) else {
+fn parse_apple(lines: &[&str]) -> Vec<StackFrame> {
+    let Some(report) = parse_apple_crash_report(&lines.join("\n")) else {
         return Vec::new();
     };
     let Some(thread) = get_attributed_apple_thread(&report) else {
@@ -520,636 +523,311 @@ pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -
 }
 
 // ============================================================================
-// Linear-Time Parsers for JS/V8, Python, Java, Go, Ruby, C#, PHP, Browser
+// The lines of JS/V8, Python, Java, Go, Ruby, C#, PHP and browsers
 // ============================================================================
 
-fn parse_pos_u32(s: &str) -> Option<u32> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse::<u32>().ok()
+/// What every frame of the JDK's own code starts with that Node took for the application's
+/// (`jdk.internal.reflect.GeneratedMethodAccessor112.invoke`).
+const JDK_FRAME_PREFIX: &str = "jdk.";
+/// Where Java says a frame is that the JVM itself runs.
+const JAVA_NATIVE_METHOD: &str = "Native Method";
+
+/// The patterns Node reads a line of a stack trace with (`StackTraceParser.ts`, and for those its
+/// `StackFrameLines.ts` reads by hand, the pattern each reader there stands for).
+struct FramePatterns {
+    v8_eval: JsPattern,
+    v8: JsPattern,
+    v8_without_column: JsPattern,
+    v8_without_function: JsPattern,
+    python: JsPattern,
+    java: JsPattern,
+    go: JsPattern,
+    ruby_with_message: JsPattern,
+    ruby: JsPattern,
+    csharp: JsPattern,
+    csharp_without_file: JsPattern,
+    php: JsPattern,
+    php_main: JsPattern,
 }
 
-/// Splits trailing `:line:col` -> `(file, line, col)`.
-fn split_trailing_line_col(s: &str) -> Option<(&str, u32, u32)> {
-    let (before_col, col_s) = s.rsplit_once(':')?;
-    let col = parse_pos_u32(col_s)?;
-    let (file, line_s) = before_col.rsplit_once(':')?;
-    let line = parse_pos_u32(line_s)?;
-    if file.is_empty() {
-        return None;
-    }
-    Some((file, line, col))
-}
-
-/// Splits trailing `:line` -> `(file, line)`.
-fn split_trailing_line(s: &str) -> Option<(&str, u32)> {
-    let (file, line_s) = s.rsplit_once(':')?;
-    let line = parse_pos_u32(line_s)?;
-    if file.is_empty() {
-        return None;
-    }
-    Some((file, line))
-}
-
-/// 2. JavaScript / V8 parser.
-fn parse_javascript(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &line in lines {
-        let Some(rest) = line.strip_prefix("at ") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        if rest.is_empty() {
-            continue;
-        }
-
-        // Case A: `at eval (eval at <fn> (<file>:<line>:<col>), ...)`
-        if let Some(eval_rest) = rest.strip_prefix("eval (eval at ") {
-            if let Some(lparen) = eval_rest.find(" (") {
-                let eval_fn = eval_rest[..lparen].trim();
-                let after_lp = &eval_rest[lparen + 2..];
-                if let Some(rparen) = after_lp.find(')') {
-                    let loc = &after_lp[..rparen];
-                    if !eval_fn.is_empty() {
-                        if let Some((file, line_num, col_num)) = split_trailing_line_col(loc) {
-                            frames.push(StackFrame {
-                                function_name: format!("eval at {eval_fn}"),
-                                file_name: file.to_string(),
-                                line_number: Some(line_num),
-                                column_number: Some(col_num),
-                                in_app: is_app_code(file),
-                            });
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Case B & C: `at <fn> (<file>:<line>:<col>)` or `at <fn> (<file>:<line>)`
-        if let Some(stripped_end) = rest.strip_suffix(')') {
-            if let Some(lparen) = stripped_end.rfind(" (") {
-                let fn_name = stripped_end[..lparen].trim();
-                let loc = stripped_end[lparen + 2..].trim();
-                if !fn_name.is_empty() && !loc.is_empty() {
-                    if let Some((file, line_num, col_num)) = split_trailing_line_col(loc) {
-                        frames.push(StackFrame {
-                            function_name: fn_name.to_string(),
-                            file_name: file.to_string(),
-                            line_number: Some(line_num),
-                            column_number: Some(col_num),
-                            in_app: is_app_code(file),
-                        });
-                        continue;
-                    }
-                    if let Some((file, line_num)) = split_trailing_line(loc) {
-                        frames.push(StackFrame {
-                            function_name: fn_name.to_string(),
-                            file_name: file.to_string(),
-                            line_number: Some(line_num),
-                            column_number: None,
-                            in_app: is_app_code(file),
-                        });
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // Case D: `at <file>:<line>:<col>` or `at <file>:<line>`
-        if let Some((file, line_num, col_num)) = split_trailing_line_col(rest) {
-            frames.push(StackFrame {
-                function_name: "<anonymous>".to_string(),
-                file_name: file.to_string(),
-                line_number: Some(line_num),
-                column_number: Some(col_num),
-                in_app: is_app_code(file),
-            });
-            continue;
-        }
-        if !rest.contains(" (") {
-            if let Some((file, line_num)) = split_trailing_line(rest) {
-                frames.push(StackFrame {
-                    function_name: "<anonymous>".to_string(),
-                    file_name: file.to_string(),
-                    line_number: Some(line_num),
-                    column_number: None,
-                    in_app: is_app_code(file),
-                });
-            }
-        }
-    }
-    frames
-}
-
-/// 3. Python parser (`File "<file>", line <N>[, in <fn>]`).
-fn parse_python(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &line in lines {
-        let Some(rest) = line.strip_prefix("File ") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(after_q) = rest.strip_prefix('"') else {
-            continue;
-        };
-        let Some(end_q) = after_q.find('"') else {
-            continue;
-        };
-        let file = &after_q[..end_q];
-        if file.is_empty() {
-            continue;
-        }
-        let after_file = &after_q[end_q + 1..];
-        let Some(after_comma) = after_file.strip_prefix(',') else {
-            continue;
-        };
-        let after_comma = after_comma.trim_start();
-        let Some(after_line_kw) = after_comma.strip_prefix("line ") else {
-            continue;
-        };
-        let after_line_kw = after_line_kw.trim_start();
-        let digits_end = after_line_kw
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_line_kw.len());
-        let Some(line_num) = parse_pos_u32(&after_line_kw[..digits_end]) else {
-            continue;
-        };
-        let tail = &after_line_kw[digits_end..];
-        let function_name = if tail.is_empty() {
-            "<module>".to_string()
-        } else if let Some(in_part) = tail.strip_prefix(',') {
-            let in_part = in_part.trim_start();
-            let Some(fn_raw) = in_part.strip_prefix("in ") else {
-                continue;
-            };
-            let fn_name = fn_raw.trim();
-            if fn_name.is_empty() {
-                "<module>".to_string()
-            } else {
-                fn_name.to_string()
-            }
-        } else {
-            continue;
-        };
-        frames.push(StackFrame {
-            function_name,
-            file_name: file.to_string(),
-            line_number: Some(line_num),
-            column_number: None,
-            in_app: is_app_code(file),
-        });
-    }
-    frames
-}
-
-fn is_java_method_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'<' | b'>' | b'/' | b'@' | b'-')
-}
-
-fn is_java_file_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')
-}
-
-/// 4. Java parser.
-fn parse_java(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &line in lines {
-        let Some(rest) = line.strip_prefix("at ") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(stripped) = rest.strip_suffix(')') else {
-            continue;
-        };
-        let Some(lparen) = stripped.find('(') else {
-            continue;
-        };
-        let method = &stripped[..lparen];
-        let loc = &stripped[lparen + 1..];
-        if method.is_empty() || !method.bytes().all(is_java_method_char) {
-            continue;
-        }
-        // Java 9+ module-qualified frames look like `java.base/java.lang.Thread.run`.
-        let method_for_app_check = method.rsplit_once('/').map_or(method, |(_, m)| m);
-        if loc == "Native Method" {
-            frames.push(StackFrame {
-                function_name: method.to_string(),
-                file_name: "Native Method".to_string(),
-                line_number: Some(0),
-                column_number: None,
-                in_app: false,
-            });
-            continue;
-        }
-        if loc == "Unknown Source" {
-            frames.push(StackFrame {
-                function_name: method.to_string(),
-                file_name: "Unknown Source".to_string(),
-                line_number: Some(0),
-                column_number: None,
-                in_app: is_app_code(method_for_app_check),
-            });
-            continue;
-        }
-        if let Some((file, line_num)) = split_trailing_line(loc) {
-            if file.bytes().all(is_java_file_char) {
-                frames.push(StackFrame {
-                    function_name: method.to_string(),
-                    file_name: file.to_string(),
-                    line_number: Some(line_num),
-                    column_number: None,
-                    in_app: is_app_code(method_for_app_check),
-                });
-            }
-        }
-    }
-    frames
-}
-
-/// Strips trailing Go call arguments `(...)` while preserving receiver syntax `main.(*Server).handle`.
-fn without_go_arguments(line: &str) -> &str {
-    if !line.ends_with(')') {
-        return line;
-    }
-    if let Some(lparen) = line.rfind('(') {
-        let inner = &line[lparen + 1..line.len() - 1];
-        if !inner.contains(')') {
-            return &line[..lparen];
-        }
-    }
-    line
-}
-
-/// 5. Go parser.
-fn parse_go(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for (i, &line) in lines.iter().enumerate() {
-        if line.starts_with("goroutine ") {
-            continue;
-        }
-        let Some(go_idx) = line.find(".go:") else {
-            continue;
-        };
-        let file = &line[..go_idx + 3];
-        if file.is_empty() {
-            continue;
-        }
-        let after_colon = &line[go_idx + 4..];
-        let digits_end = after_colon
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_colon.len());
-        let Some(line_num) = parse_pos_u32(&after_colon[..digits_end]) else {
-            continue;
-        };
-        let tail = after_colon[digits_end..].trim();
-        let tail_ok = tail.is_empty()
-            || tail
-                .strip_prefix("+0x")
-                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !tail_ok {
-            continue;
-        }
-        let func = if i > 0 {
-            let prev = lines[i - 1];
-            if prev.is_empty() || prev.starts_with("goroutine ") {
-                "<unknown>"
-            } else {
-                let stripped = without_go_arguments(prev).trim();
-                if stripped.is_empty() {
-                    "<unknown>"
-                } else {
-                    stripped
-                }
-            }
-        } else {
-            "<unknown>"
-        };
-        frames.push(StackFrame {
-            function_name: func.to_string(),
-            file_name: file.to_string(),
-            line_number: Some(line_num),
-            column_number: None,
-            in_app: is_app_code(file),
-        });
-    }
-    frames
-}
-
-/// 6. Ruby parser (`[from ]<file>:<line>:in `<fn>'[: msg]`).
-fn parse_ruby(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &raw_line in lines {
-        let line = raw_line
-            .strip_prefix("from ")
-            .map(str::trim_start)
-            .unwrap_or(raw_line);
-        let Some(in_idx) = line.find(":in ") else {
-            continue;
-        };
-        let left = &line[..in_idx];
-        let Some((file, line_num)) = split_trailing_line(left) else {
-            continue;
-        };
-        let after_in = line[in_idx + 4..].trim_start();
-        let Some(after_open_q) = after_in
-            .strip_prefix('`')
-            .or_else(|| after_in.strip_prefix('\''))
-        else {
-            continue;
-        };
-        // First try with trailing `: <message>` (`readRubyFrameWithMessage`)
-        let fn_name = if let Some(msg_sep) = after_open_q.find("': ") {
-            &after_open_q[..msg_sep]
-        } else if let Some(stripped) = after_open_q.strip_suffix('\'') {
-            stripped
-        } else {
-            continue;
-        };
-        if fn_name.is_empty() {
-            continue;
-        }
-        frames.push(StackFrame {
-            function_name: fn_name.to_string(),
-            file_name: file.to_string(),
-            line_number: Some(line_num),
-            column_number: None,
-            in_app: is_app_code(file),
-        });
-    }
-    frames
-}
-
-fn is_csharp_method_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'<' | b'>' | b'+')
-}
-
-/// 7. C# / .NET parser.
-fn parse_csharp(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &line in lines {
-        let Some(rest) = line.strip_prefix("at ") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        // Case A: `at <method> in <file>:line <N>`
-        if let Some(line_kw_idx) = rest.rfind(":line ") {
-            let line_num_str = rest[line_kw_idx + 6..].trim();
-            if let Some(line_num) = parse_pos_u32(line_num_str) {
-                let before_line = &rest[..line_kw_idx];
-                if let Some(in_idx) = before_line.rfind(" in ") {
-                    let method = before_line[..in_idx].trim();
-                    let file = before_line[in_idx + 4..].trim();
-                    if !method.is_empty() && !file.is_empty() {
-                        frames.push(StackFrame {
-                            function_name: method.to_string(),
-                            file_name: file.to_string(),
-                            line_number: Some(line_num),
-                            column_number: None,
-                            in_app: is_app_code(method),
-                        });
-                        continue;
-                    }
-                }
-            }
-        }
-        // Case B: `at <Method>(<args>)`
-        if let Some(lparen) = rest.find('(') {
-            if rest.ends_with(')') {
-                let before = &rest[..lparen];
-                if !before.is_empty() && before.bytes().all(is_csharp_method_char) {
-                    frames.push(StackFrame {
-                        function_name: rest.to_string(),
-                        file_name: String::new(),
-                        line_number: Some(0),
-                        column_number: None,
-                        in_app: is_app_code(rest),
-                    });
-                }
-            }
-        }
-    }
-    frames
-}
-
-/// 8. PHP parser (`#0 /path/file.php(42): Class->method()` and `#N {main}`).
-fn parse_php(lines: &[&str]) -> Vec<StackFrame> {
-    let mut frames = Vec::new();
-    for &line in lines {
-        let Some(after_hash) = line.strip_prefix('#') else {
-            continue;
-        };
-        let digits_end = after_hash
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_hash.len());
-        if digits_end == 0 {
-            continue;
-        }
-        let rest = after_hash[digits_end..].trim_start();
-        if rest == "{main}" {
-            frames.push(StackFrame {
-                function_name: "{main}".to_string(),
-                file_name: String::new(),
-                line_number: Some(0),
-                column_number: None,
-                in_app: true,
-            });
-            continue;
-        }
-        let Some(colon_idx) = rest.find("): ") else {
-            continue;
-        };
-        let left = &rest[..colon_idx];
-        let call = rest[colon_idx + 3..].trim();
-        let Some(lparen) = left.rfind('(') else {
-            continue;
-        };
-        let file = &left[..lparen];
-        let Some(line_num) = parse_pos_u32(&left[lparen + 1..]) else {
-            continue;
-        };
-        if file.is_empty() || call.is_empty() {
-            continue;
-        }
-        let fn_name = call.strip_suffix("()").unwrap_or(call);
-        frames.push(StackFrame {
-            function_name: fn_name.to_string(),
-            file_name: file.to_string(),
-            line_number: Some(line_num),
-            column_number: None,
-            in_app: is_app_code(file),
-        });
-    }
-    frames
-}
-
-struct BrowserRegexes {
-    func_name: Option<Regex>,
-    eval_introducer: Option<Regex>,
-    source_scheme: Option<Regex>,
-    bare_authority: Option<Regex>,
-    script_ext: Option<Regex>,
-}
-
-fn browser_regexes() -> &'static BrowserRegexes {
-    static RE: OnceLock<BrowserRegexes> = OnceLock::new();
-    RE.get_or_init(|| BrowserRegexes {
-        func_name: Regex::new(
-            r"^(?:[A-Za-z][A-Za-z0-9 ]{0,31}\*)?(?:(?:global|module|eval|function) code|(?:get|set|bound) [^\s:]{1,200}|[^\s:]{1,256})?$",
-        )
-        .ok(),
-        eval_introducer: Regex::new(r" line (\d{1,9}) > ").ok(),
-        source_scheme: Regex::new(
-            r"(?i)^(?:https?|file|blob|data|webpack(?:-internal)?|moz-extension|chrome-extension|safari-web-extension|safari-extension|ms-browser-extension|resource|chrome|about|jar|view-source|capacitor|ionic|wasm):",
-        )
-        .ok(),
-        bare_authority: Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}://[^/]*$").ok(),
-        script_ext: Regex::new(
-            r"(?i)\.(?:m?js|cjs|jsx|m?ts|tsx|html?|vue|svelte|astro)(?:[?#]|$)",
-        )
-        .ok(),
+fn frame_patterns() -> &'static FramePatterns {
+    static PATTERNS: OnceLock<FramePatterns> = OnceLock::new();
+    let pattern = |source| JsPattern::new(source, "");
+    PATTERNS.get_or_init(|| FramePatterns {
+        v8_eval: pattern(r"^at\s+eval\s+\(eval\s+at\s+(.+?)\s+\((.+?):(\d+):(\d+)\)"),
+        v8: pattern(r"^at\s+(.+?)\s+\((.+?):(\d+):(\d+)\)$"),
+        v8_without_column: pattern(r"^at\s+(.+?)\s+\((.+?):(\d+)\)$"),
+        v8_without_function: pattern(r"^at\s+(.+?):(\d+):(\d+)$"),
+        python: pattern(r#"^File\s+"(.+?)",\s+line\s+(\d+)(?:,\s+in\s+(.+))?$"#),
+        java: pattern(r"^at\s+([\w.$<>]+)\((?:([\w.]+):(\d+)|(Native Method|Unknown Source))\)$"),
+        go: pattern(r"^(.+\.go):(\d+)\s*(?:\+0x[0-9a-f]+)?$"),
+        ruby_with_message: pattern(r"^(.+?):(\d+):in\s+[`'](.+?)': "),
+        ruby: pattern(r"^(.+?):(\d+):in\s+[`'](.+?)'$"),
+        csharp: pattern(r"^at\s+(.+?)\s+in\s+(.+?):line\s+(\d+)$"),
+        csharp_without_file: pattern(r"^at\s+([\w.<>+]+\(.*?\))$"),
+        php: pattern(r"^#\d+\s+(.+?)\((\d+)\):\s+(.+)$"),
+        php_main: pattern(r"^#\d+\s+\{main\}$"),
     })
 }
 
-fn matches_opt(re: &Option<Regex>, s: &str) -> bool {
-    re.as_ref().is_some_and(|r| r.is_match(s))
+/// A frame at `line` of `file`, `column` the digits of its column or none. A number too large to
+/// be one is not known.
+fn frame(function: &str, file: &str, line: &str, column: &str, in_app: bool) -> StackFrame {
+    StackFrame {
+        function_name: function.to_string(),
+        file_name: file.to_string(),
+        line_number: line.parse().ok(),
+        column_number: column.parse().ok(),
+        in_app,
+    }
 }
 
-/// 9. Firefox / Safari parser (`fn@https://app.example/main.js:12:34`), always evaluated LAST.
-fn parse_javascript_browser(lines: &[&str]) -> Vec<StackFrame> {
-    let re = browser_regexes();
-    let mut frames = Vec::new();
-    let mut anchor_count = 0usize;
+/// A line of Node.js or Chrome: `at fn (file:line:col)`, also without the column or the function.
+fn read_v8_frame(line: &str) -> Option<StackFrame> {
+    let patterns = frame_patterns();
+    if let Some([_, function, file, at, column]) = patterns.v8_eval.groups(line) {
+        let function = format!("eval at {function}");
+        return Some(frame(&function, file, at, column, is_app_code(file)));
+    }
+    if let Some([_, function, file, at, column]) = patterns.v8.groups(line) {
+        return Some(frame(function, file, at, column, is_app_code(file)));
+    }
+    if let Some([_, function, file, at]) = patterns.v8_without_column.groups(line) {
+        return Some(frame(function, file, at, "", is_app_code(file)));
+    }
+    let [_, file, at, column] = patterns.v8_without_function.groups(line)?;
+    Some(frame("<anonymous>", file, at, column, is_app_code(file)))
+}
 
+/// A line of Python: `File "file", line 12, in fn`.
+fn read_python_frame(line: &str) -> Option<StackFrame> {
+    let [_, file, at, function] = frame_patterns().python.groups(line)?;
+    let function = if function.is_empty() {
+        "<module>"
+    } else {
+        function
+    };
+    Some(frame(function, file, at, "", is_app_code(file)))
+}
+
+/// A line of Java or Kotlin: `at com.acme.Cart.checkout(Cart.java:42)`. A frame of the JDK is
+/// never the application's, nor one the JVM runs itself. One that names its module or its class
+/// loader (`java.base/...`, `app//...`) is not read, as in Node, so that a known exception is
+/// found again.
+fn read_java_frame(line: &str) -> Option<StackFrame> {
+    let [_, method, file, at, nowhere] = frame_patterns().java.groups(line)?;
+    if !nowhere.is_empty() {
+        let in_app = nowhere != JAVA_NATIVE_METHOD && is_app_java_method(method);
+        return Some(frame(method, nowhere, "0", "", in_app));
+    }
+    Some(frame(method, file, at, "", is_app_java_method(method)))
+}
+
+fn is_app_java_method(method: &str) -> bool {
+    !method.starts_with(JDK_FRAME_PREFIX) && is_app_code(method)
+}
+
+/// Whether Node took a frame for the application's: those of the JDK's own too that
+/// [`read_java_frame`] tells apart.
+pub(crate) fn is_in_app_to_node(frame: &StackFrame) -> bool {
+    let method = &frame.function_name;
+    // Java names a frame's file alone, without its folder.
+    let is_the_jdk_s =
+        method.starts_with(JDK_FRAME_PREFIX) && !frame.file_name.contains(['/', '\\']);
+    frame.in_app || is_the_jdk_s && frame.file_name != JAVA_NATIVE_METHOD && is_app_code(method)
+}
+
+/// Go's frames: the function on one line, `file.go:12 +0x1a4` on the next.
+fn parse_go(lines: &[&str]) -> Vec<StackFrame> {
+    let mut frames = Vec::new();
+    let mut before = "";
     for &line in lines {
-        if line.is_empty() || line.len() > MAX_BROWSER_LINE_LEN || line.starts_with("at ") {
+        let function = std::mem::replace(&mut before, line);
+        if line.starts_with("goroutine ") {
             continue;
         }
-        let mut search_from = 0usize;
-        let mut splits = 0usize;
-        while splits < MAX_BROWSER_AT_SPLITS {
-            let Some(rel_at) = line[search_from..].find('@') else {
-                break;
+        if let Some([_, file, at]) = frame_patterns().go.groups(line) {
+            let function = match without_go_arguments(function) {
+                "" => "<unknown>",
+                function => function,
             };
-            let at_idx = search_from + rel_at;
-            search_from = at_idx + 1;
-            splits += 1;
-
-            let fn_raw = &line[..at_idx];
-            let source = &line[at_idx + 1..];
-            if fn_raw.len() > 256 || !matches_opt(&re.func_name, fn_raw) {
-                continue;
-            }
-            let display_fn = if fn_raw.is_empty() {
-                "<anonymous>".to_string()
-            } else {
-                fn_raw.to_string()
-            };
-
-            if source == "[native code]" || source == "[wasm code]" {
-                frames.push(StackFrame {
-                    function_name: display_fn,
-                    file_name: source.to_string(),
-                    line_number: Some(0),
-                    column_number: None,
-                    in_app: false,
-                });
-                break;
-            }
-
-            let (mut file_part, mut line_num, mut col_num) =
-                if let Some((f, l, c)) = split_trailing_line_col(source) {
-                    (f, l, Some(c))
-                } else if let Some((f, l)) = split_trailing_line(source) {
-                    (f, l, None)
-                } else {
-                    continue;
-                };
-
-            let mut from_eval_introducer = false;
-            if let Some(ref eval_re) = re.eval_introducer {
-                let mut caps = eval_re.create_captures();
-                eval_re.captures(file_part, &mut caps);
-                if let (Some(full), Some(num_span)) = (caps.get_match(), caps.get_group(1)) {
-                    if let Ok(intro_line) = file_part[num_span.start..num_span.end].parse::<u32>() {
-                        line_num = intro_line;
-                        col_num = None;
-                        file_part = &file_part[..full.start()];
-                        from_eval_introducer = true;
-                    }
-                }
-            }
-
-            if line_num < 1 {
-                continue;
-            }
-            if file_part == "self-hosted" {
-                frames.push(StackFrame {
-                    function_name: display_fn,
-                    file_name: "self-hosted".to_string(),
-                    line_number: Some(line_num),
-                    column_number: col_num,
-                    in_app: false,
-                });
-                break;
-            }
-
-            if !matches_opt(&re.source_scheme, file_part)
-                || matches_opt(&re.bare_authority, file_part)
-            {
-                continue;
-            }
-            if col_num.is_none() && !from_eval_introducer && !matches_opt(&re.script_ext, file_part)
-            {
-                continue;
-            }
-
-            anchor_count += 1;
-            frames.push(StackFrame {
-                function_name: display_fn,
-                file_name: file_part.to_string(),
-                line_number: Some(line_num),
-                column_number: col_num,
-                in_app: is_app_code(file_part),
-            });
-            break;
+            frames.push(frame(function, file, at, "", is_app_code(file)));
         }
     }
-
-    if anchor_count == 0 {
-        return Vec::new();
-    }
     frames
+}
+
+/// A Go function without the arguments at its end: the receiver of a method
+/// (`main.(*Server).handle(0xc0001)`) is in parentheses too.
+fn without_go_arguments(line: &str) -> &str {
+    let arguments = line.strip_suffix(')').and_then(|line| {
+        let start = line.rfind('(').filter(|start| *start > 0)?;
+        (!line[start..].contains(')')).then_some(start)
+    });
+    arguments.map_or(line, |start| &line[..start])
+}
+
+/// A line of Ruby: ``file:12:in `fn'``, after `from ` in all but the first, whose message follows.
+fn read_ruby_frame(line: &str) -> Option<StackFrame> {
+    let patterns = frame_patterns();
+    let line = line
+        .strip_prefix("from")
+        .filter(|rest| rest.starts_with(is_whitespace))
+        .map_or(line, js_trim);
+    let [_, file, at, function] = patterns
+        .ruby_with_message
+        .groups(line)
+        .or_else(|| patterns.ruby.groups(line))?;
+    Some(frame(function, file, at, "", is_app_code(file)))
+}
+
+/// A line of .NET: `at Acme.Cart.Checkout(Int32 id) in file:line 12`, also without the file.
+fn read_csharp_frame(line: &str) -> Option<StackFrame> {
+    let patterns = frame_patterns();
+    if let Some([_, method, file, at]) = patterns.csharp.groups(line) {
+        return Some(frame(method, file, at, "", is_app_code(method)));
+    }
+    let [_, method] = patterns.csharp_without_file.groups(line)?;
+    Some(frame(method, "", "0", "", is_app_code(method)))
+}
+
+/// A line of PHP: `#0 file.php(42): Class->method()`, the last one `#7 {main}`.
+fn read_php_frame(line: &str) -> Option<StackFrame> {
+    let patterns = frame_patterns();
+    if patterns.php_main.is_in(line) {
+        return Some(frame("{main}", "", "0", "", true));
+    }
+    let [_, file, at, call] = patterns.php.groups(line)?;
+    let function = call.strip_suffix("()").unwrap_or(call);
+    Some(frame(function, file, at, "", is_app_code(file)))
+}
+
+/// The grammar of Firefox's and Safari's frames (`fn@https://app.example/main.js:12:34`).
+struct BrowserPatterns {
+    function: JsPattern,
+    pseudo_source: JsPattern,
+    with_column: JsPattern,
+    without_column: JsPattern,
+    eval_introducer: JsPattern,
+    source_scheme: JsPattern,
+    bare_authority: JsPattern,
+    script_extension: JsPattern,
+}
+
+fn browser_patterns() -> &'static BrowserPatterns {
+    static PATTERNS: OnceLock<BrowserPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| BrowserPatterns {
+        function: JsPattern::new(
+            r"^(?:[A-Za-z][A-Za-z0-9 ]{0,31}\*)?(?:(?:global|module|eval|function) code|(?:get|set|bound) [^\s:]{1,200}|[^\s:]{1,256})?$",
+            "",
+        ),
+        pseudo_source: JsPattern::new(r"^\[(?:native|wasm) code\]$", ""),
+        with_column: JsPattern::new(r"^(.*):(\d{1,9}):(\d{1,9})$", ""),
+        without_column: JsPattern::new(r"^(.*):(\d{1,9})$", ""),
+        eval_introducer: JsPattern::new(r"^(.*?) line (\d{1,9}) > ", ""),
+        source_scheme: JsPattern::new(
+            r"^(?:https?|file|blob|data|webpack(?:-internal)?|moz-extension|chrome-extension|safari-web-extension|safari-extension|ms-browser-extension|resource|chrome|about|jar|view-source|capacitor|ionic|wasm):",
+            "i",
+        ),
+        bare_authority: JsPattern::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^/]*$", ""),
+        script_extension: JsPattern::new(
+            r"\.(?:m?js|cjs|jsx|m?ts|tsx|html?|vue|svelte|astro)(?:[?#]|$)",
+            "i",
+        ),
+    })
+}
+
+/// A line of Firefox or Safari, and whether it could be nothing else: it names a URL and a line.
+/// Either side of the `@` may have one of its own, so the first that a source follows counts.
+fn read_browser_frame(line: &str) -> Option<(StackFrame, bool)> {
+    if utf16_len(line) > MAX_BROWSER_LINE_LEN {
+        return None;
+    }
+    let ats = line.match_indices('@').take(MAX_BROWSER_AT_SPLITS);
+    ats.map(|(at, _)| (&line[..at], &line[at + 1..]))
+        .filter(|(function, _)| {
+            utf16_len(function) <= MAX_BROWSER_FUNCTION_LEN
+                && browser_patterns().function.is_in(function)
+        })
+        .find_map(|(function, source)| read_browser_source(function, source))
+}
+
+/// What stands after the `@` of such a line; `None` when a browser would not name it.
+fn read_browser_source(function: &str, source: &str) -> Option<(StackFrame, bool)> {
+    let patterns = browser_patterns();
+    let function = if function.is_empty() {
+        "<anonymous>"
+    } else {
+        function
+    };
+    if patterns.pseudo_source.is_in(source) {
+        return Some((frame(function, source, "0", "", false), false));
+    }
+    let [_, mut file, mut at, mut column] = patterns.with_column.groups(source).or_else(|| {
+        let [all, file, at] = patterns.without_column.groups(source)?;
+        Some([all, file, at, ""])
+    })?;
+    // The place of evaluated code (`app.js line 12 > eval:1:5`) is where it was evaluated.
+    let introducer = patterns.eval_introducer.groups(file);
+    if let Some([_, evaluated_in, line]) = introducer {
+        (file, at, column) = (evaluated_in, line, "");
+    }
+    if at.bytes().all(|digit| digit == b'0') {
+        return None;
+    }
+    if file == "self-hosted" {
+        return Some((frame(function, file, at, column, false), false));
+    }
+    if !patterns.source_scheme.is_in(file) || patterns.bare_authority.is_in(file) {
+        return None;
+    }
+    // Without a column it may be a URL that ends in a number: only a script's is a frame.
+    let is_script = introducer.is_some() || patterns.script_extension.is_in(file);
+    if column.is_empty() && !is_script {
+        return None;
+    }
+    Some((frame(function, file, at, column, is_app_code(file)), true))
+}
+
+/// The frames of Firefox or Safari, none when no line is one beyond doubt.
+fn parse_browser(lines: &[&str]) -> Vec<StackFrame> {
+    let read = |line: &&str| read_browser_frame(line);
+    let is_v8_s = |line: &str| {
+        line.strip_prefix("at")
+            .is_some_and(|rest| rest.starts_with(is_whitespace))
+    };
+    let of_a_browser = lines.iter().filter(|line| !is_v8_s(line));
+    let (frames, sure): (Vec<StackFrame>, Vec<bool>) = of_a_browser.filter_map(read).unzip();
+    if sure.contains(&true) {
+        frames
+    } else {
+        Vec::new()
+    }
 }
 
 /// Parses a stack trace across all 9 supported languages (Apple, JS/V8, Python, Java,
 /// Go, Ruby, C#, PHP, Firefox/Safari), keeping the parser with the strictly largest
 /// number of frames (ties keep the earlier parser, matching Node's `StackTraceParser`).
 pub fn parse_stack_trace_all_languages(stack_trace: &str) -> Vec<StackFrame> {
-    if stack_trace.trim().is_empty() {
-        return Vec::new();
-    }
-    let lines: Vec<&str> = stack_trace.lines().map(str::trim).collect();
-
-    let mut best = parse_apple(stack_trace);
-
-    let candidates = [
-        parse_javascript(&lines),
-        parse_python(&lines),
-        parse_java(&lines),
+    let lines: Vec<&str> = stack_trace.split('\n').map(js_trim).collect();
+    let each_line = |read: fn(&str) -> Option<StackFrame>| -> Vec<StackFrame> {
+        lines.iter().filter_map(|line| read(line)).collect()
+    };
+    let mut best = parse_apple(&lines);
+    for frames in [
+        each_line(read_v8_frame),
+        each_line(read_python_frame),
+        each_line(read_java_frame),
         parse_go(&lines),
-        parse_ruby(&lines),
-        parse_csharp(&lines),
-        parse_php(&lines),
-        parse_javascript_browser(&lines),
-    ];
-    for candidate in candidates {
-        if candidate.len() > best.len() {
-            best = candidate;
+        each_line(read_ruby_frame),
+        each_line(read_csharp_frame),
+        each_line(read_php_frame),
+        parse_browser(&lines),
+    ] {
+        if frames.len() > best.len() {
+            best = frames;
         }
     }
-
     best
 }
 
@@ -1157,142 +835,98 @@ pub fn parse_stack_trace_all_languages(stack_trace: &str) -> Vec<StackFrame> {
 // Raw Log Body Pre-Check & Header Parsing (`LogExceptionText.ts`, `LogExceptionExtractor.ts`)
 // ============================================================================
 
-struct LogBodyRegexes {
-    panic: Option<Regex>,
-    goroutine: Option<Regex>,
+/// What a log body that holds a stack trace has in it (`looksLikeStackTrace`).
+struct SignsOfATrace {
+    signs: [JsPattern; 5],
+    /// A browser's frame. Its repeats are longer than [`JsPattern`] runs fast; the first class is
+    /// all but JavaScript's white space.
     browser_frame: Option<Regex>,
-    at_frame: Option<Regex>,
-    python_frame: Option<Regex>,
-    typed_error_anywhere: Option<Regex>,
-    typed_error_line: Option<Regex>,
-    java_thread_prefix: Option<Regex>,
-    qualified_type: Option<Regex>,
 }
 
-fn log_body_regexes() -> &'static LogBodyRegexes {
-    static RE: OnceLock<LogBodyRegexes> = OnceLock::new();
-    RE.get_or_init(|| LogBodyRegexes {
-        panic: Regex::new(r"\bpanic:\s").ok(),
-        goroutine: Regex::new(r"goroutine\s+\d+\s+\[").ok(),
+fn signs_of_a_trace() -> &'static SignsOfATrace {
+    static SIGNS: OnceLock<SignsOfATrace> = OnceLock::new();
+    SIGNS.get_or_init(|| SignsOfATrace {
+        signs: [
+            JsPattern::new(r"\bpanic:\s", ""),
+            JsPattern::new(r"goroutine\s+\d+\s+\[", ""),
+            JsPattern::new(r"\n\s+at\s+.+:\d+", ""),
+            JsPattern::new(r#"\n\s*File\s+"[^"]+",\s+line\s+\d+"#, ""),
+            JsPattern::new(r"\b[A-Za-z_][\w.$]*(?:Exception|Error)\b", ""),
+        ],
         browser_frame: Regex::new(
-            r"(?:^|\n)[^@:\n]{0,256}@[A-Za-z][A-Za-z0-9+.-]{0,31}:[^\s]{1,2048}:\d{1,9}",
+            r"(?:^|\n)[^@:\n]{0,256}@[A-Za-z][A-Za-z0-9+.-]{0,31}:[^\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]{1,2048}:[0-9]{1,9}",
         )
         .ok(),
-        at_frame: Regex::new(r"\n[ \t]+at[ \t]+[^\n]+:\d+").ok(),
-        python_frame: Regex::new(r#"\n[ \t]*File[ \t]+"[^"]+",[ \t]+line[ \t]+\d+"#).ok(),
-        typed_error_anywhere: Regex::new(r"\b[A-Za-z_][\w.$]*(?:Exception|Error)\b").ok(),
-        typed_error_line: Regex::new(
-            r"^((?:[A-Za-z_][\w.$]*)?(?:Error|Exception|Warning|Fault))(?::\s*([\s\S]*))?$",
-        )
-        .ok(),
-        java_thread_prefix: Regex::new(r#"^Exception in thread\s+"[^"]*"\s+(.*)$"#).ok(),
-        qualified_type: Regex::new(r"^([A-Za-z_][\w.$]*\.[A-Za-z_][\w.$]*):\s*(.*)$").ok(),
     })
 }
 
 /// Fast linear-time pre-check (`looksLikeStackTrace` in `LogExceptionText.ts`).
 pub fn looks_like_stack_trace(body: &str) -> bool {
-    if body.is_empty() {
-        return false;
-    }
-    if body.contains("Traceback (most recent call last)") {
-        return true;
-    }
-    let re = log_body_regexes();
-    matches_opt(&re.panic, body)
-        || matches_opt(&re.goroutine, body)
-        || matches_opt(&re.browser_frame, body)
-        || matches_opt(&re.at_frame, body)
-        || matches_opt(&re.python_frame, body)
-        || matches_opt(&re.typed_error_anywhere, body)
-        || body.contains("Thread 0 Crashed:")
-        || body.contains("Last Exception Backtrace:")
+    const TEXTS: [&str; 3] = [
+        "Traceback (most recent call last)",
+        "Thread 0 Crashed:",
+        "Last Exception Backtrace:",
+    ];
+    let of_a_trace = signs_of_a_trace();
+    let browser_frame = of_a_trace.browser_frame.as_ref();
+    TEXTS.iter().any(|text| body.contains(text))
+        || of_a_trace.signs.iter().any(|sign| sign.is_in(body))
+        || browser_frame.is_some_and(|frame| frame.is_match(body))
 }
 
-fn match_typed_error_line(line: &str) -> Option<(String, String)> {
-    let re = log_body_regexes().typed_error_line.as_ref()?;
-    let mut caps = re.create_captures();
-    re.captures(line, &mut caps);
-    let ty = caps.get_group(1)?;
-    let exception_type = line[ty.start..ty.end].to_string();
-    let message = caps
-        .get_group(2)
-        .map(|m| line[m.start..m.end].trim().to_string())
-        .unwrap_or_default();
-    Some((exception_type, message))
+/// The patterns of a trace's first line, or of the last of a Python one
+/// (`LogExceptionExtractor.parseHeader`): a type and the message after it.
+struct HeaderPatterns {
+    typed_error: JsPattern,
+    java_thread: JsPattern,
+    go_panic: JsPattern,
+    qualified_type: JsPattern,
+}
+
+fn header_patterns() -> &'static HeaderPatterns {
+    static PATTERNS: OnceLock<HeaderPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| HeaderPatterns {
+        typed_error: JsPattern::new(
+            r"^((?:[A-Za-z_][\w.$]*)?(?:Error|Exception|Warning|Fault))(?::\s*([\s\S]*))?$",
+            "",
+        ),
+        java_thread: JsPattern::new(r#"^Exception in thread\s+"[^"]*"\s+(.*)$"#, ""),
+        go_panic: JsPattern::new(r"^(panic):\s*(.*)$", ""),
+        qualified_type: JsPattern::new(r"^([A-Za-z_][\w.$]*\.[A-Za-z_][\w.$]*):\s*(.*)$", ""),
+    })
 }
 
 /// Extracts `(exception_type, message)` from a raw stack-trace log body (`parseHeader`).
 pub fn parse_log_error_header(body: &str) -> (String, String) {
-    let lines: Vec<&str> = body
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let Some(&first) = lines.first() else {
+    let patterns = header_patterns();
+    let typed = |pattern: &JsPattern, line: &str| -> Option<(String, String)> {
+        let [_, error, message] = pattern.groups(line)?;
+        Some((error.to_string(), js_trim(message).to_string()))
+    };
+    let lines = body.split('\n').map(js_trim);
+    let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    let (Some(&first), Some(&last)) = (lines.first(), lines.last()) else {
         return (String::new(), String::new());
     };
 
-    // 1. Python traceback: scan upward from bottom for typed error line.
+    // Python's type and message are at the bottom.
     if first.starts_with("Traceback (most recent call last):") {
-        for &line in lines.iter().rev() {
-            if let Some(pair) = match_typed_error_line(line) {
-                return pair;
-            }
-        }
-        return (
-            String::new(),
-            lines.last().copied().unwrap_or(first).to_string(),
-        );
+        let mut from_below = lines.iter().rev();
+        return from_below
+            .find_map(|line| typed(&patterns.typed_error, line))
+            .unwrap_or_else(|| (String::new(), last.to_string()));
     }
 
-    // 2. Strip Java `Exception in thread "..." ` prefix.
-    let effective_first = log_body_regexes()
-        .java_thread_prefix
-        .as_ref()
-        .and_then(|re| {
-            let mut caps = re.create_captures();
-            re.captures(first, &mut caps);
-            caps.get_group(1).map(|m| first[m.start..m.end].trim())
-        })
-        .unwrap_or(first);
-
-    // 3. Go `panic: ...`
-    if let Some(rest) = effective_first.strip_prefix("panic:") {
-        return ("panic".to_string(), rest.trim().to_string());
-    }
-
-    // 4. Typed Error/Exception/Warning/Fault
-    if let Some(pair) = match_typed_error_line(effective_first) {
-        return pair;
-    }
-
-    // 5. Qualified dotted type `pkg.Type: message`
-    if let Some(re) = log_body_regexes().qualified_type.as_ref() {
-        let mut caps = re.create_captures();
-        re.captures(effective_first, &mut caps);
-        if let Some(ty) = caps.get_group(1) {
-            let msg = caps
-                .get_group(2)
-                .map(|m| effective_first[m.start..m.end].trim().to_string())
-                .unwrap_or_default();
-            return (effective_first[ty.start..ty.end].to_string(), msg);
-        }
-    }
-
-    // 6. Fallback: first non-empty line as message.
-    (String::new(), effective_first.to_string())
-}
-
-/// Truncates `s` to at most `max_chars` Unicode scalar values on a valid UTF-8 boundary.
-pub fn clamp_str(s: &str, max_chars: usize) -> String {
-    if s.len() <= max_chars {
-        return s.to_string();
-    }
-    match s.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => s[..byte_idx].to_string(),
-        None => s.to_string(),
-    }
+    let after_thread = patterns.java_thread.groups(first);
+    let first = after_thread.map_or(first, |[_, rest]| js_trim(rest));
+    [
+        &patterns.go_panic,
+        &patterns.typed_error,
+        &patterns.qualified_type,
+    ]
+    .into_iter()
+    .find_map(|pattern| typed(pattern, first))
+    .unwrap_or_else(|| (String::new(), first.to_string()))
 }
 
 #[cfg(test)]
@@ -1303,7 +937,8 @@ mod tests {
     fn parses_all_languages_and_edge_cases() {
         assert!(parse_stack_trace_all_languages("   \n  ").is_empty());
 
-        // JavaScript / V8: eval, line-only, anonymous line-only, blank at.
+        // JavaScript / V8: eval, line-only, anonymous, blank at. One without a function and a
+        // column is none.
         let js = "\
 Error: boom
     at
@@ -1312,7 +947,7 @@ Error: boom
     at /app/src/anon.js:99
     at /app/src/anon2.js:10:5";
         let js_frames = parse_stack_trace_all_languages(js);
-        assert_eq!(js_frames.len(), 4);
+        assert_eq!(js_frames.len(), 3);
         assert_eq!(js_frames[0].function_name, "eval at runExpr");
         assert_eq!(js_frames[1].column_number, None);
         assert_eq!(js_frames[2].function_name, "<anonymous>");
@@ -1335,10 +970,11 @@ Traceback (most recent call last):
         assert_eq!(py_frames[0].function_name, "<module>");
         assert_eq!(py_frames[1].function_name, "handler");
 
-        // Java: Native Method, Unknown Source, module-qualified, bad line.
+        // Java: Native Method, Unknown Source, bad line. One that names its module is not read.
         let java = "\
 Exception in thread \"main\" java.lang.RuntimeException: fail
-    at java.base/java.lang.Thread.run(Native Method)
+    at java.base/java.lang.Thread.run(Thread.java:833)
+    at java.lang.Thread.sleep(Native Method)
     at com.acme.App.run(Unknown Source)
     at com.acme.App.main(App.java:42)
     at no_parens_here)";
@@ -1348,7 +984,7 @@ Exception in thread \"main\" java.lang.RuntimeException: fail
         assert!(!java_frames[0].in_app);
         assert_eq!(java_frames[1].file_name, "Unknown Source");
 
-        // Go: goroutine, missing prev, receiver without trailing args, bad hex tail.
+        // Go: the line before is the function, whatever it is; bad hex tail.
         let go_trace = "\
 /app/first.go:10
 goroutine 1 [running]:
@@ -1362,9 +998,9 @@ main.badTail()
         let go_frames = parse_stack_trace_all_languages(go_trace);
         assert_eq!(go_frames.len(), 4);
         assert_eq!(go_frames[0].function_name, "<unknown>");
-        assert_eq!(go_frames[1].function_name, "<unknown>");
+        assert_eq!(go_frames[1].function_name, "goroutine 1 [running]:");
         assert_eq!(go_frames[2].function_name, "main.(*Server).handle");
-        assert_eq!(go_frames[3].function_name, "<unknown>");
+        assert_eq!(go_frames[3].function_name, "()");
 
         // Ruby: `from `, single quote, trailing `: msg`, malformed lines.
         let ruby = "\
@@ -1421,7 +1057,7 @@ bad2@https://app.example/noext:10";
     }
 
     #[test]
-    fn looks_like_stack_trace_header_parsing_and_clamp_str_cover_all_branches() {
+    fn a_body_with_a_trace_is_known_and_its_header_read() {
         assert!(!looks_like_stack_trace(""));
         assert!(looks_like_stack_trace(
             "Traceback (most recent call last):\n  x"
@@ -1465,9 +1101,5 @@ bad2@https://app.example/noext:10";
             parse_log_error_header("plain error line without type"),
             ("".to_string(), "plain error line without type".to_string())
         );
-
-        assert_eq!(clamp_str("hello", 10), "hello");
-        assert_eq!(clamp_str("héllo", 2), "hé");
-        assert_eq!(clamp_str("éé", 3), "éé");
     }
 }
