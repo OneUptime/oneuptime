@@ -54,7 +54,6 @@ fn step(id: &str, name: &str, step_type: RunbookStepType) -> RunbookStep {
         script: "echo working".to_string(),
         payload: json!({}),
         runner_id: None,
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(5_000),
         timeout_in_ms: 10_000,
         continue_on_error: false,
@@ -117,18 +116,16 @@ impl Harness {
 
     /// The project's Runner takes its next job.
     fn claim(&self) -> Result<RunnerJob, Box<dyn std::error::Error>> {
-        let (job, _) = self
+        Ok(self
             .engine
             .claim_next_runner_job(
                 self.runner_id,
-                false,
                 false,
                 &[RunnerJobOrigin::Runbook],
                 &[RunbookStepType::Bash, RunbookStepType::McpProxy],
                 self.now,
             )
-            .ok_or("no job to claim")?;
-        Ok(job)
+            .ok_or("no job to claim")?)
     }
 
     async fn report(

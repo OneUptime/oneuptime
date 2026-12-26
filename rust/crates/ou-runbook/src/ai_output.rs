@@ -113,7 +113,6 @@ mod tests {
             status: RunnerJobStatus::Running,
             script: String::new(),
             payload,
-            secret_variable_names: Vec::new(),
             inputs: json!({}),
             trigger: None,
             timeout_in_ms: 30_000,
