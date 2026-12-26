@@ -131,7 +131,7 @@ Hendelsestypene er `Incident`, `Announcement` og `Scheduled Event`.
 
 **En monitorgruppe står for hver monitor i den.** En ressurs på siden er enten en monitor eller en monitorgruppe, og en abonnent som velger en monitorgruppe, blir varslet om hendelser, vedlikeholdshendelser (inkludert notatene deres) og kunngjøringer for enhver monitor i gruppen, akkurat som om vedkommende hadde valgt den monitoren, og det er også slik statussiden viser dem. Den som bare har valgt andre ressurser, blir ikke varslet, og den som har valgt en monitor og gruppen som inneholder den, får én varsling, ikke to.
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**Den som valgte alle ressursene i en gruppe, får det du legger til i gruppen.** Påmeldingsskjemaet viser sidens ressurser gruppe for gruppe. En abonnent som har alle ressursene i en gruppe, hører også om en du senere legger til i den eller flytter dit, og trenger ikke å oppdatere noe. En abonnent som utelot noen av dem, beholder nøyaktig det de valgte, og en ressurs uten gruppe legges ikke til i noens valg.
 
 Valgene havner i abonnentposten som **Is Subscribed to All Resources** (`isSubscribedToAllResources`, standard true), **Is Subscribed to All Event Types** (`isSubscribedToAllEventTypes`, standard true), **Subscribed to Resources** og **Subscribed to Event Types**.
 

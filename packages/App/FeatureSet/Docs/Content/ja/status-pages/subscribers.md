@@ -131,7 +131,7 @@ Docker Compose では、`config.env` で設定してから `npm start` をもう
 
 **モニターグループは、そこに含まれるすべてのモニターを表します。** ページのリソースはモニターかモニターグループのどちらかで、モニターグループを選んだ購読者は、グループ内のどのモニターのインシデント、メンテナンスイベント（そのメモを含む）、お知らせについても、そのモニターを選んだのとまったく同じように通知を受けます。ステータスページもそのように表示します。ほかのリソースだけを選んだ人には通知されず、モニターとそれを含むグループの両方を選んだ人が受け取る通知は 2 件ではなく 1 件です。
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**グループのすべてのリソースを選んだ人には、そのグループに追加したものも届きます。** 購読フォームは、ページのリソースをグループごとに並べます。グループのすべてのリソースを購読している購読者には、後からそこに追加または移動したリソースの通知も届き、本人が更新する必要はありません。一部を外した購読者は、選んだものをそのまま保ちます。どのグループにも属さないリソースは、誰の選択にも追加されません。
 
 選択は、購読者のレコードに **すべてのリソースを購読**（`isSubscribedToAllResources`、既定は true）、 **すべてのイベントの種類を購読**（`isSubscribedToAllEventTypes`、既定は true）、 **購読しているリソース**、 **購読しているイベントの種類** として記録されます。
 
