@@ -9,7 +9,7 @@ use crate::retry_hints::judged_criteria;
 /// Where they are kept, as Node keeps them: a key for each step of a monitor, with their
 /// fingerprints as a JSON array. Beyond Node an object may stand behind them, with the labels
 /// that name the resource of each series the check acted on; Node reads over it.
-const NAMESPACE: &str = "monitor-series-behind-status";
+pub(super) const NAMESPACE: &str = "monitor-series-behind-status";
 
 /// Every check that finds a series behind the status keeps them again: they are lost only once
 /// the monitor is not checked for this long.

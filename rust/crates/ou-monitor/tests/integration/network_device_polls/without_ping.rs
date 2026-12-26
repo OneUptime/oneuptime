@@ -5,6 +5,7 @@
 use super::*;
 use chrono::Duration as ChronoDuration;
 use ou_cache::CacheBackend;
+use ou_monitor::evaluator::LEFT_FOR_NEXT_CHECK;
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 
@@ -244,6 +245,27 @@ async fn a_walk_says_whether_a_device_that_nobody_pinged_is_up() -> TestResult {
             assert_eq!(lost.is_empty(), ping != Lost, "{at}: {lost:?}");
         }
     }
+    Ok(())
+}
+
+/// A server that is killed leaves the next one what it has copied (#18722).
+#[tokio::test]
+async fn the_next_server_knows_which_devices_answered_a_connection() -> TestResult {
+    let Some(mut network) = Network::open().await? else {
+        return Ok(());
+    };
+    let copied = Arc::new(LocalCacheBackend::new(100).with_a_copy_of(LEFT_FOR_NEXT_CHECK));
+    network.evaluator = network.evaluator.with_cache(copied.clone());
+    let device = network.device().await?;
+    network.watched_for(device, down()).await?;
+    network.heard(device, pinged(&Answered.reported())).await?;
+
+    let next = LocalCacheBackend::new(100);
+    next.take_back(copied.changed());
+    network.evaluator = network.evaluator.with_cache(Arc::new(next));
+    network.heard(device, pinged(&Silent.reported())).await?;
+    assert_eq!(network.shown(device).await?.0, Some(false));
+    assert_eq!(network.open_now().await?, 1);
     Ok(())
 }
 
