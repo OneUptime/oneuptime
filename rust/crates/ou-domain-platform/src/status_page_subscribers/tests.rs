@@ -1226,7 +1226,7 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
 }
 
 #[derive(Debug)]
-struct FailingRateLimitStore;
+pub(super) struct FailingRateLimitStore;
 
 #[async_trait]
 impl RateLimitStore for FailingRateLimitStore {

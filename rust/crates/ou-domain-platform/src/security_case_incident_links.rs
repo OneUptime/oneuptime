@@ -303,6 +303,7 @@ fn map_declare_db_error(err: DbError) -> DeclareIncidentError {
         | DbError::NameTaken { message: msg, .. }
         | DbError::ValueTaken { message: msg, .. }
         | DbError::ReauthenticationRequired { message: msg, .. }
+        | DbError::TooManyRequestsWithRetryAfter { message: msg, .. }
         | DbError::Conflict(msg) => DeclareIncidentError::BadData(msg),
         DbError::NotAuthorized(msg)
         | DbError::Forbidden(msg)

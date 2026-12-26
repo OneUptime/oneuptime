@@ -133,6 +133,7 @@ mod status_pages_maintenance_forms;
 mod subscriber_confirmation_links_pg;
 mod subscriber_contacts_pg;
 mod subscriber_language_and_templates;
+mod team_subscriber_limits_pg;
 mod teams_app_package;
 mod teams_connect;
 mod threat_intel_feed_hooks;

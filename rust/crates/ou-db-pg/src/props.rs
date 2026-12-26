@@ -755,6 +755,14 @@ pub enum DbError {
     /// Authenticated caller lacks permission or is blocked (`422` in OneUptime!).
     #[error("{0}")]
     NotAuthorized(String),
+    /// Rate limit exceeded (`429`), with when to try again (`Retry-After`).
+    #[error("{message}")]
+    TooManyRequestsWithRetryAfter {
+        /// Human-readable message shown to the user.
+        message: String,
+        /// Whole seconds until the caller may try again.
+        retry_after_secs: u64,
+    },
     /// Rate limit exceeded (`429`).
     #[error("{0}")]
     TooManyRequests(String),
@@ -790,6 +798,7 @@ impl DbError {
             Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
+            Self::TooManyRequestsWithRetryAfter { .. } => ExceptionCode::TooManyRequestsException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::Database(_) | Self::Failed(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
@@ -854,14 +863,21 @@ impl DbError {
             Some(&details)
         };
         let retry_after = matches!(self, Self::ServiceUnavailable(_)).then_some(5.0);
-        build_error_response(
+        let mut answer = build_error_response(
             self.exception_code(),
             &self.to_string(),
             field,
             details_opt,
             request_id,
             retry_after,
-        )
+        );
+        if let Self::TooManyRequestsWithRetryAfter {
+            retry_after_secs, ..
+        } = self
+        {
+            answer.retry_after = Some(retry_after_secs.to_string());
+        }
+        answer
     }
 }
 
@@ -1037,6 +1053,17 @@ mod tests {
             let wire = err.to_wire_error(ErrorField::Message, Some("deadbeef-1234"));
             assert_eq!(wire.status, expected_status);
         }
+        // One that says when to try again.
+        let wire = DbError::TooManyRequestsWithRetryAfter {
+            message: "slow down".into(),
+            retry_after_secs: 90,
+        }
+        .to_wire_error(ErrorField::Error, None);
+        assert_eq!(
+            (wire.status, wire.retry_after.as_deref()),
+            (429, Some("90"))
+        );
+        assert_eq!(Value::Object(wire.body), json!({ "error": "slow down" }));
         // The answers Node sends (NameTakenException, ValueTakenException): the
         // code, the field when there is one, and never the index or its columns.
         let nt_wire = DbError::NameTaken {

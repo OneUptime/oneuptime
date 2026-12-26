@@ -11,6 +11,7 @@
 //! - Audit log (`AuditEmitter`), workflow trigger (`WorkflowTriggerEmitter`), realtime
 //!   (`RealtimeEventEmitter`), and team unsubscribe notice (`notifyTeamOfUnsubscribe`)
 
+mod added_by_team;
 mod notifier;
 mod routes;
 #[cfg(test)]
@@ -155,6 +156,16 @@ impl SubscriberMessageKind {
             Self::SignUp => "status-page-sign-up",
             Self::ManageLink => "status-page-manage-link",
         }
+    }
+
+    /// The key of the count of this kind of message to `contact` in `window`, whoever asks for
+    /// the message (`getContactCounterKey`).
+    pub(super) fn count_of(self, contact: &SubscriberRateLimitContact, window: u64) -> String {
+        format!(
+            "pubmsg:rl:{}:k:{}:{window}",
+            self.as_str(),
+            contact.key_hash()
+        )
     }
 
     /// What a client refused by its own kind counter is told (`CLIENT_REFUSALS`).

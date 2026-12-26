@@ -449,6 +449,9 @@ pub(super) fn map_pg_db_error(err: DbError) -> DomainError {
         | DbError::NameTaken { message: msg, .. }
         | DbError::ValueTaken { message: msg, .. }
         | DbError::Conflict(msg) => DomainError::BadData(msg),
+        DbError::TooManyRequestsWithRetryAfter { message, .. } => {
+            DomainError::TooManyRequests(message)
+        }
         DbError::NotAuthenticated(msg) => DomainError::NotAuthenticated(msg),
         DbError::NotAuthorized(msg)
         | DbError::Forbidden(msg)

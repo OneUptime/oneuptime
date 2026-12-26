@@ -8,11 +8,39 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use ou_db_pg::DbError;
+
+/// A subscriber the team is about to add, as the messages it is sent are decided by.
+#[derive(Debug, Clone, Copy)]
+pub struct AddedSubscriber<'a> {
+    /// What it is reached at: each a column of the subscriber's, and what is written to it.
+    pub contacts: &'a [(&'static str, String)],
+    /// Whether it is confirmed already (`isSubscriptionConfirmed`).
+    pub is_confirmed: bool,
+    /// Whether it is told that it is subscribed (`sendYouHaveSubscribedMessage`).
+    pub is_told: bool,
+}
+
+/// The counts that an added subscriber's messages were counted on, by their keys.
+#[derive(Debug, Default)]
+pub struct CountedMessages(pub Vec<String>);
 
 /// What sends a new status page subscriber its own messages: the status page domain's
 /// (`ou-domain-platform`), which the app puts in the [`StatusPageSubscriberMessagesRelay`].
 #[async_trait]
 pub trait StatusPageSubscriberMessages: Send + Sync {
+    /// Counts the messages `subscriber` will be sent, one for each contact that is sent one, with
+    /// the sign-ups of the same contact (Node's `assertTeamMaySend`). Refused (`429`) when a
+    /// contact was sent enough of them. The team is never counted, and while the counts cannot be
+    /// kept nothing is refused.
+    async fn count_messages(
+        &self,
+        subscriber: AddedSubscriber<'_>,
+    ) -> Result<CountedMessages, DbError>;
+
+    /// Gives back what [`Self::count_messages`] counted for a subscriber that was not created.
+    async fn give_back(&self, counted: CountedMessages);
+
     /// The subscriber `subscriber_id`, just created, is sent what Node sent a new subscriber:
     /// the link that confirms it while it is not confirmed (an email address, a phone number),
     /// else its welcome when it was created to be sent one (`sendYouHaveSubscribedMessage`).
