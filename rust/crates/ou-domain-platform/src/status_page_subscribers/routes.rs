@@ -1,5 +1,6 @@
 //! Public sign-up, confirmation, management, and unsubscribe HTTP routes.
 
+use super::added_by_team::{count_messages, give_back};
 use super::validation::*;
 use super::*;
 use crate::caller::RequestHeaders;
@@ -21,11 +22,13 @@ use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::DbError;
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::resource_defaults::{
     domain_not_allowed_message, free_plan_subscriber_limit, is_email_at_allowed_domain,
     subscriber_phone, SubscriberContactLimit,
 };
+use ou_model_hooks::{AddedSubscriber, CountedMessages};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -537,11 +540,10 @@ async fn make_subscription(
     })))
 }
 
-/// What a new subscriber is sent (`StatusPageSubscriberService.onCreateSuccess`): the link
-/// that confirms it while it is not confirmed - an email address, a phone number - else its
-/// welcome when it was created to be sent one (`sendYouHaveSubscribedMessage`); in its language,
-/// else its page's, with the page's own templates where Node used them. A visitor's sign-up
-/// (`is_sign_up`) is never held to the rule for the team's own webhooks
+/// What a new subscriber is sent on each of its contacts
+/// (`StatusPageSubscriberService.onCreateSuccess`, [`SubscriberContact::first_message`]): in its
+/// language, else its page's, with the page's own templates where Node used them. A visitor's
+/// sign-up (`is_sign_up`) is never held to the rule for the team's own webhooks
 /// (`isAddedByTeam: !signUp && createdItem.isAddedByTeam`).
 pub(super) async fn send_new_subscriber_messages(
     state: &PlatformDomainState,
@@ -549,16 +551,27 @@ pub(super) async fn send_new_subscriber_messages(
     policy: &StatusPageSubscriberPolicy,
     is_sign_up: bool,
 ) {
-    let Some((channel, destination)) = destination_of_subscriber(sub) else {
-        return;
-    };
-    let kind = if !sub.record.is_confirmed && matches!(channel, "email" | "sms") {
-        SubscriberNotificationKind::Confirmation
-    } else if sub.send_you_have_subscribed_message {
-        SubscriberNotificationKind::Subscribed
-    } else {
-        return;
-    };
+    let (is_confirmed, is_told) = (
+        sub.record.is_confirmed,
+        sub.send_you_have_subscribed_message,
+    );
+    for contact in SubscriberContact::all_of(sub) {
+        if let Some(kind) = contact.first_message(is_confirmed, is_told) {
+            send_first_message(state, sub, policy, &contact, kind, is_sign_up).await;
+        }
+    }
+}
+
+async fn send_first_message(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    policy: &StatusPageSubscriberPolicy,
+    contact: &SubscriberContact,
+    kind: SubscriberNotificationKind,
+    is_sign_up: bool,
+) {
+    let channel = contact.channel();
+    let destination = contact.text().trim().to_string();
     let id = &sub.record.id;
     let token = &sub.record.unsubscribe_token;
     let base_url = resolve_status_page_base_url(state, policy, &sub.record.status_page_id);
@@ -629,6 +642,17 @@ impl NewSubscriberMessages {
 
 #[async_trait]
 impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
+    async fn count_messages(
+        &self,
+        subscriber: AddedSubscriber<'_>,
+    ) -> Result<CountedMessages, DbError> {
+        count_messages(&self.state, subscriber).await
+    }
+
+    async fn give_back(&self, counted: CountedMessages) {
+        give_back(&self.state, counted).await;
+    }
+
     async fn subscriber_created(&self, subscriber_id: &str) {
         let sub = match self.state.store.get_subscriber_full(subscriber_id).await {
             Ok(Some(sub)) => sub,

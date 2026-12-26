@@ -126,6 +126,13 @@ pub(crate) fn map_db_error(err: DbError) -> PlatformError {
         | DbError::ValueTaken { message: msg, .. }
         | DbError::ReauthenticationRequired { message: msg, .. }
         | DbError::Conflict(msg) => PlatformError::BadData(msg),
+        DbError::TooManyRequestsWithRetryAfter {
+            message,
+            retry_after_secs,
+        } => PlatformError::TooManyRequests {
+            message,
+            retry_after_secs,
+        },
         DbError::NotAuthenticated(msg) => PlatformError::NotAuthenticated(msg),
         DbError::NotAuthorized(msg)
         | DbError::Forbidden(msg)
