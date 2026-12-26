@@ -1,5 +1,8 @@
 use super::*;
 use ou_db_pg::announce_insert;
+use ou_db_pg::column_lineage::{
+    mappings_json, merge_column_mappings, read_column_mappings, ColumnMapping,
+};
 
 struct RecordedPipelineRun {
     is_new_run: bool,
@@ -674,56 +677,118 @@ impl PgSecondaryFeedStore {
         })
     }
 
-    pub(super) async fn upsert_lineage_edge(
+    /// Keeps the edges that one pipeline drew, [`LINEAGE_EDGES_PER_WRITE`] a statement.
+    pub(super) async fn upsert_lineage_edges(
         &self,
         project_id: &str,
         pipeline_id: Uuid,
-        upstream_asset_id: Option<Uuid>,
-        downstream_asset_id: Uuid,
+        edges: &[PipelineEdge],
         at: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
-        let upstream_part = upstream_asset_id
-            .map(|u| u.to_string())
-            .unwrap_or_else(|| "writes".to_string());
-        let edge_key = truncate_chars(
-            &format!("{upstream_part}:{downstream_asset_id}:{pipeline_id}"),
-            500,
-        );
+        for chunk in edges.chunks(LINEAGE_EDGES_PER_WRITE) {
+            self.write_lineage_edges(project_id, pipeline_id, chunk, at)
+                .await?;
+        }
+        Ok(())
+    }
 
-        let updated = sqlx::query(
-            r#"UPDATE "DataAssetLineage"
-               SET "lastSeenAt" = GREATEST("lastSeenAt", $3),
-                   "updatedAt" = now(),
-                   "version" = "version" + 1
-               WHERE "projectId" = $1::uuid
-                 AND "edgeKey" = $2
-                 AND "deletedAt" IS NULL"#,
+    /// Creates the edges that are new. One that is kept already takes the columns that it did
+    /// not have, and its last sighting moves on, at most once in [`EDGE_SEEN_PRECISION`].
+    async fn write_lineage_edges(
+        &self,
+        project_id: &str,
+        pipeline_id: Uuid,
+        edges: &[PipelineEdge],
+        at: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let keys: Vec<String> = edges.iter().map(|edge| edge.key(pipeline_id)).collect();
+        let rows = sqlx::query(
+            r#"SELECT "_id", "edgeKey", "lastSeenAt", "columnMappings"
+               FROM "DataAssetLineage"
+               WHERE "projectId" = $1::uuid AND "edgeKey" = ANY($2) AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .bind(&edge_key)
-        .bind(at)
-        .execute(&self.pool)
+        .bind(&keys)
+        .fetch_all(&self.pool)
         .await?;
-
-        if updated.rows_affected() > 0 {
-            return Ok(());
+        let mut kept: HashMap<String, (Uuid, DateTime<Utc>, Vec<ColumnMapping>)> = HashMap::new();
+        for row in &rows {
+            let columns: Option<Value> = row.try_get("columnMappings")?;
+            let columns = columns.as_ref().map(read_column_mappings);
+            kept.insert(
+                row.try_get("edgeKey")?,
+                (
+                    row.try_get("_id")?,
+                    row.try_get("lastSeenAt")?,
+                    columns.unwrap_or_default(),
+                ),
+            );
         }
 
-        let new_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "DataAssetLineage"
-                 ("_id", "projectId", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId", "source", "edgeKey", "firstSeenAt", "lastSeenAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $5, 'Pipeline', $6, $7, $7, 1, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(upstream_asset_id)
-        .bind(downstream_asset_id)
-        .bind(pipeline_id)
-        .bind(&edge_key)
-        .bind(at)
-        .execute(&self.pool)
-        .await?;
+        let mut new_edges: Vec<(&PipelineEdge, &str)> = Vec::new();
+        let mut seen_ids: Vec<Uuid> = Vec::new();
+        let mut seen_columns: Vec<Option<Value>> = Vec::new();
+        for (edge, key) in edges.iter().zip(&keys) {
+            let Some((id, last_seen_at, columns)) = kept.get(key) else {
+                new_edges.push((edge, key.as_str()));
+                continue;
+            };
+            let merged = merge_column_mappings(columns, Some(&mappings_json(&edge.columns)));
+            let has_new_columns = merged != *columns;
+            if has_new_columns || at - *last_seen_at >= EDGE_SEEN_PRECISION {
+                seen_ids.push(*id);
+                seen_columns.push(has_new_columns.then(|| mappings_json(&merged)));
+            }
+        }
+
+        if !new_edges.is_empty() {
+            let upstreams: Vec<Option<Uuid>> =
+                new_edges.iter().map(|(edge, _)| edge.upstream).collect();
+            let downstreams: Vec<Uuid> =
+                new_edges.iter().map(|(edge, _)| edge.downstream).collect();
+            let new_keys: Vec<&str> = new_edges.iter().map(|(_, key)| *key).collect();
+            let new_columns: Vec<Option<Value>> = new_edges
+                .iter()
+                .map(|(edge, _)| merge_column_mappings(&edge.columns, None))
+                .map(|columns| (!columns.is_empty()).then(|| mappings_json(&columns)))
+                .collect();
+            sqlx::query(
+                r#"INSERT INTO "DataAssetLineage"
+                     ("projectId", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId",
+                      "source", "edgeKey", "firstSeenAt", "lastSeenAt", "columnMappings", "version",
+                      "createdByActorType")
+                   SELECT $1::uuid, edge."upstream", edge."downstream", $2, 'Pipeline', edge."key",
+                          $3, $3, edge."columns", 1, 'System'
+                   FROM UNNEST($4::uuid[], $5::uuid[], $6::text[], $7::jsonb[])
+                        AS edge("upstream", "downstream", "key", "columns")
+                   ON CONFLICT ("projectId", "edgeKey") DO NOTHING"#,
+            )
+            .bind(project_id)
+            .bind(pipeline_id)
+            .bind(at)
+            .bind(&upstreams)
+            .bind(&downstreams)
+            .bind(&new_keys)
+            .bind(&new_columns)
+            .execute(&self.pool)
+            .await?;
+        }
+        if !seen_ids.is_empty() {
+            sqlx::query(
+                r#"UPDATE "DataAssetLineage" AS edge
+                   SET "lastSeenAt" = GREATEST(edge."lastSeenAt", $1),
+                       "columnMappings" = COALESCE(seen."columns", edge."columnMappings"),
+                       "updatedAt" = now(),
+                       "version" = edge."version" + 1
+                   FROM UNNEST($2::uuid[], $3::jsonb[]) AS seen("id", "columns")
+                   WHERE edge."_id" = seen."id""#,
+            )
+            .bind(at)
+            .bind(&seen_ids)
+            .bind(&seen_columns)
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(())
     }
 }
@@ -732,8 +797,9 @@ impl PgSecondaryFeedStore {
 // Internal helpers
 // ============================================================================
 
+/// The first `max_chars` characters of `s`, without NUL, which PostgreSQL keeps in no text.
 pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
+    s.chars().filter(|c| *c != '\0').take(max_chars).collect()
 }
 
 pub(super) fn read_json_text(val: Option<&Value>, max_chars: usize) -> Option<String> {
@@ -779,47 +845,6 @@ pub(super) fn merge_dataset_labels(existing: Option<&Value>, incoming: &[String]
         }
     }
     out
-}
-
-pub(super) fn extract_openlineage_datasets(value: Option<&Value>) -> Vec<(String, String)> {
-    let Some(arr) = value.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr.iter().take(MAX_DATASETS_KEPT) {
-        let Some(ns) = item
-            .get("namespace")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let Some(name) = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        out.push((ns.to_string(), name.to_string()));
-    }
-    out
-}
-
-/// `OpenLineageIngest.matchDatasets`: the watched tables the datasets are, each once, in the
-/// order they were first named.
-pub(super) fn match_datasets(datasets: &[(String, String)], catalog: &DatasetCatalog) -> Vec<Uuid> {
-    let mut matched: Vec<Uuid> = Vec::new();
-    for (namespace, name) in datasets {
-        if let Some(asset) = catalog.match_dataset(namespace, name) {
-            if !matched.contains(&asset.id) {
-                matched.push(asset.id);
-            }
-        }
-    }
-    matched
 }
 
 pub(super) fn deterministic_run_id(raw: &str) -> String {
@@ -1012,8 +1037,33 @@ pub(super) fn kept_text(text: Option<&String>) -> Option<&str> {
 pub(super) const DBT_NODES_PER_WRITE: usize = 1000;
 /// The most lineage edges kept of one upload (`MAX_DBT_LINEAGE_EDGES`).
 pub(super) const MAX_DBT_LINEAGE_EDGES: usize = 10_000;
-/// The lineage edges kept together (`DBT_LINEAGE_EDGES_PER_UPSERT`).
-pub(super) const DBT_LINEAGE_EDGES_PER_UPSERT: usize = 1000;
+/// The lineage edges that one statement writes.
+pub(super) const LINEAGE_EDGES_PER_WRITE: usize = 1000;
+/// How exactly an edge's last sighting is kept: a pipeline does not write all of its edges each
+/// time that it runs.
+const EDGE_SEEN_PRECISION: ChronoDuration = ChronoDuration::hours(1);
+
+/// An edge of the lineage map that a pipeline drew.
+#[derive(Debug, Clone)]
+pub(super) struct PipelineEdge {
+    /// The table that the pipeline read; none for the edge that says only what it writes.
+    pub(super) upstream: Option<Uuid>,
+    /// The table that it wrote.
+    pub(super) downstream: Uuid,
+    /// Which column of the one fed which of the other, where that was said.
+    pub(super) columns: Vec<ColumnMapping>,
+}
+
+impl PipelineEdge {
+    /// What the edge is kept by, once in a project (`getPipelineEdgeKey`).
+    fn key(&self, pipeline_id: Uuid) -> String {
+        let downstream = self.downstream;
+        match self.upstream {
+            Some(upstream) => format!("{upstream}:{downstream}:{pipeline_id}"),
+            None => format!("writes:{downstream}:{pipeline_id}"),
+        }
+    }
+}
 
 /// A watched table's dbt node, and dbt's description of it where none is written.
 #[derive(Debug)]
@@ -1096,25 +1146,30 @@ impl PgSecondaryFeedStore {
             }
         }
         let project = project_id.to_string();
-        for chunk in edges.chunks(DBT_LINEAGE_EDGES_PER_UPSERT) {
-            for (upstream, downstream, _) in chunk {
-                if let Err(error) = self
-                    .upsert_lineage_edge(&project, pipeline_id, *upstream, *downstream, now)
-                    .await
-                {
-                    let mut tables: Vec<&str> = Vec::new();
-                    for (_, _, table) in chunk {
-                        if !tables.contains(table) {
-                            tables.push(table);
-                        }
+        for chunk in edges.chunks(LINEAGE_EDGES_PER_WRITE) {
+            let drawn: Vec<PipelineEdge> = chunk
+                .iter()
+                .map(|(upstream, downstream, _)| PipelineEdge {
+                    upstream: *upstream,
+                    downstream: *downstream,
+                    columns: Vec::new(),
+                })
+                .collect();
+            if let Err(error) = self
+                .upsert_lineage_edges(&project, pipeline_id, &drawn, now)
+                .await
+            {
+                let mut tables: Vec<&str> = Vec::new();
+                for (_, _, table) in chunk {
+                    if !tables.contains(table) {
+                        tables.push(table);
                     }
-                    tracing::error!(
-                        "Data Observability: could not record the lineage of {} dbt node(s) of project {project_id}, among them {}: {error}",
-                        tables.len(),
-                        tables.iter().take(5).copied().collect::<Vec<_>>().join(", ")
-                    );
-                    break;
                 }
+                tracing::error!(
+                    "Data Observability: could not record the lineage of {} dbt node(s) of project {project_id}, among them {}: {error}",
+                    tables.len(),
+                    tables.iter().take(5).copied().collect::<Vec<_>>().join(", ")
+                );
             }
         }
         Ok(())
