@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
+use super::which_project::ask_elsewhere;
 use crate::chat_ai::{
     build_teams_history, format_teams_answer, parse_teams_thread_root_message_id,
     teams_ai_answer_activity, teams_answer_project_cache_key, teams_with_help_pointer,
@@ -40,14 +41,26 @@ async fn teams_graph_token_for_project(
     bot_token_of(state, project_id, "MicrosoftTeams").await
 }
 
-/// Answers `question` as the member who asked it.
+/// A question, and who asks it.
+pub(super) struct Question {
+    pub(super) member: ChatMember,
+    pub(super) typed: String,
+    /// The name of its project, where they chose it.
+    pub(super) chosen_project: Option<String>,
+}
+
+/// Answers a question as the member who asked it.
 pub(super) async fn answer_question(
     state: &NotificationRouterState,
     message: &TeamsMessage,
-    member: ChatMember,
     place: &TeamsPlace<'_>,
-    question: String,
+    question: Question,
 ) {
+    let Question {
+        member,
+        typed,
+        chosen_project,
+    } = question;
     let Some(chat_ai) = state.chat_ai.as_deref() else {
         place.say(CHAT_AI_NOT_AVAILABLE).await;
         return;
@@ -102,7 +115,7 @@ pub(super) async fn answer_question(
             project_id: member.project_id,
             user_id: member.user_id,
             props: member.props,
-            question,
+            question: typed,
             history,
             surface: ChatAiSurface::MicrosoftTeams { bot_name },
             channel_id: teams_channel_id,
@@ -110,8 +123,14 @@ pub(super) async fn answer_question(
         .await
     {
         ChatAiOutcome::Answered(answer) => {
-            let text = format_teams_answer(&answer, product_name, None, is_personal);
-            (teams_ai_answer_activity(&text), true)
+            let chosen_project = chosen_project.as_deref();
+            let text = format_teams_answer(&answer, product_name, chosen_project, is_personal);
+            let mut answer = teams_ai_answer_activity(&text);
+            // In a channel the text says how: Teams draws no suggestions there.
+            if is_personal && chosen_project.is_some() {
+                answer["suggestedActions"] = ask_elsewhere(message);
+            }
+            (answer, true)
         }
         ChatAiOutcome::Refused(refusal) => (
             json!({

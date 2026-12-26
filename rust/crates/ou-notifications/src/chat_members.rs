@@ -170,7 +170,7 @@ impl ChatRefusal {
 }
 
 /// A database read that failed: the person is asked to try again, the cause logged.
-fn unreadable(error: &sqlx::Error) -> ChatRefusal {
+pub(crate) fn unreadable(error: &sqlx::Error) -> ChatRefusal {
     tracing::warn!(error = %error, "Could not read who acts on a chat action.");
     ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
 }
@@ -254,7 +254,7 @@ pub async fn member_props(
                     project_id = %project,
                     "Could not read the plan of a project for a chat action."
                 );
-                return Err(ChatRefusal::said(PLAN_UNKNOWN_MESSAGE));
+                return Err(ChatRefusal::Unavailable(PLAN_UNKNOWN_MESSAGE.to_owned()));
             }
         }
     }
@@ -351,6 +351,17 @@ pub async fn member_in_project(
     {
         return Err(ChatRefusal::NotConnected);
     }
+    member_of_connected(pool, auth, workspace, project_id, chat_user_id).await
+}
+
+/// The same, of a project that is known to be connected to `workspace`.
+pub(crate) async fn member_of_connected(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    workspace: ChatWorkspace<'_>,
+    project_id: Uuid,
+    chat_user_id: &str,
+) -> Result<ChatMember, ChatRefusal> {
     let Some(user_id) = connected_account(pool, workspace, project_id, chat_user_id).await? else {
         return Err(ChatRefusal::NotConnected);
     };
@@ -362,55 +373,77 @@ pub async fn member_in_project(
     })
 }
 
-/// The member `chat_user_id` acts as when nothing they did names a project - a command, a
-/// message to the bot, their Home: of the projects connected to `workspace` that they connected
-/// their account in, the one they connected last first, the first they are a member of. When
-/// none lets them act, what the first said.
-pub async fn member_in_workspace(
+/// What somebody is in the projects their chat account is connected in, in the order these
+/// projects were connected to the workspace.
+#[derive(Debug, Default)]
+pub(crate) struct Memberships {
+    pub(crate) members: Vec<ChatMember>,
+    /// The projects they may do nothing in, and why.
+    pub(crate) refused: Vec<(Uuid, ChatRefusal)>,
+}
+
+/// Where `chat_user_id` is a member, of `projects` connected to `workspace`.
+pub(crate) async fn memberships(
+    pool: &PgPool,
+    auth: Option<&dyn AuthResolver>,
+    workspace: ChatWorkspace<'_>,
+    projects: &[Uuid],
+    chat_user_id: &str,
+) -> Result<Memberships, ChatRefusal> {
+    let mut found = Memberships::default();
+    let chat_user_id = chat_user_id.trim();
+    if chat_user_id.is_empty() || projects.is_empty() {
+        return Ok(found);
+    }
+    let accounts: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "projectId", "userId" FROM (
+               SELECT DISTINCT ON (u."projectId") u."projectId", u."userId",
+                      (SELECT MIN(p."createdAt") FROM "WorkspaceProjectAuthToken" p
+                       WHERE p."projectId" = u."projectId"
+                         AND p."workspaceType" = u."workspaceType"
+                         AND p."deletedAt" IS NULL) AS "connectedAt"
+               FROM "WorkspaceUserAuthToken" u
+               WHERE u."projectId" = ANY($1) AND u."workspaceType" = $2
+                 AND u."workspaceUserId" = $3 AND u."deletedAt" IS NULL
+                 AND u."userId" IS NOT NULL
+               ORDER BY u."projectId", u."updatedAt" DESC
+           ) AS "account"
+           ORDER BY "connectedAt", "projectId""#,
+    )
+    .bind(projects)
+    .bind(workspace.workspace_type())
+    .bind(chat_user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| unreadable(&e))?;
+    for (project_id, user_id) in accounts {
+        match member_props(pool, auth, project_id, user_id).await {
+            Ok(props) => found.members.push(ChatMember {
+                project_id,
+                user_id,
+                props,
+            }),
+            Err(refusal) => found.refused.push((project_id, refusal)),
+        }
+    }
+    Ok(found)
+}
+
+/// The member `chat_user_id` is in the first of the projects connected to `workspace` that has
+/// them, for what is the same in each of them, such as a hello. What is done in a project is
+/// done in the one it is for ([`crate::chat_project::member_of_request`]). When none lets them
+/// act, what the first said.
+pub(crate) async fn member_in_workspace(
     pool: &PgPool,
     auth: Option<&dyn AuthResolver>,
     workspace: ChatWorkspace<'_>,
     chat_user_id: &str,
 ) -> Result<ChatMember, ChatRefusal> {
-    if chat_user_id.trim().is_empty() || workspace.id().trim().is_empty() {
-        return Err(ChatRefusal::NotConnected);
-    }
-    let accounts: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT u."projectId", u."userId"
-           FROM "WorkspaceUserAuthToken" u
-           INNER JOIN "WorkspaceProjectAuthToken" p
-             ON p."projectId" = u."projectId"
-            AND p."workspaceType" = u."workspaceType"
-            AND p."workspaceProjectId" = $2
-            AND p."deletedAt" IS NULL
-           WHERE u."workspaceType" = $1
-             AND u."workspaceUserId" = $3
-             AND u."deletedAt" IS NULL
-             AND u."userId" IS NOT NULL
-           ORDER BY u."updatedAt" DESC"#,
-    )
-    .bind(workspace.workspace_type())
-    .bind(workspace.id())
-    .bind(chat_user_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| unreadable(&e))?;
-    let mut first_refusal = None;
-    for (project_id, user_id) in accounts {
-        match member_props(pool, auth, project_id, user_id).await {
-            Ok(props) => {
-                return Ok(ChatMember {
-                    project_id,
-                    user_id,
-                    props,
-                })
-            }
-            Err(refusal) => {
-                first_refusal.get_or_insert(refusal);
-            }
-        }
-    }
-    Err(first_refusal.unwrap_or(ChatRefusal::NotConnected))
+    let projects = connected_projects(pool, workspace).await?;
+    let found = memberships(pool, auth, workspace, &projects, chat_user_id).await?;
+    let refusal = found.refused.into_iter().next();
+    let refusal = refusal.map_or(ChatRefusal::NotConnected, |(_, refusal)| refusal);
+    found.members.into_iter().next().ok_or(refusal)
 }
 
 /// A kind of record a chat action is about.
@@ -577,15 +610,7 @@ pub async fn member_for_record(
     {
         return Err(not_found_refusal(kind, action));
     }
-    let Some(user_id) = connected_account(pool, workspace, project_id, chat_user_id).await? else {
-        return Err(ChatRefusal::NotConnected);
-    };
-    let props = member_props(pool, auth, project_id, user_id).await?;
-    Ok(ChatMember {
-        project_id,
-        user_id,
-        props,
-    })
+    member_of_connected(pool, auth, workspace, project_id, chat_user_id).await
 }
 
 /// What an action on a table this build does not know is answered with.

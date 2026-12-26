@@ -63,7 +63,7 @@ impl OnCallWorld {
 }
 
 /// `place` as a record keeps the channel it posts to.
-fn channel_of(place: Place) -> Value {
+pub(crate) fn channel_of(place: Place) -> Value {
     json!({
         "id": place.id(), "name": "its-channel", "teamId": PLATFORM,
         "workspaceType": "MicrosoftTeams",
@@ -475,7 +475,7 @@ async fn what_is_open_is_listed() -> TestResult {
 
 #[tokio::test]
 async fn a_product_that_is_switched_off_says_so() -> TestResult {
-    let teams = ou_testkit::or_skip!(Teams::on_a_server_with("incidents").await?);
+    let teams = ou_testkit::or_skip!(Teams::on_a_server_with("incidents", None).await?);
     for (typed, product) in [
         ("oncall", "On-Call"),
         ("page", "On-Call"),

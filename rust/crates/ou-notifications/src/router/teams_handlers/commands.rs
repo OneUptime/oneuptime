@@ -8,21 +8,24 @@ use std::time::Duration;
 
 use ou_crypto::sha256_hex;
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
-use super::{create, home, page, questions};
+use super::which_project::{ask, asked_elsewhere, member_asking, member_of};
+use super::{create, home, page, questions, value_of_press};
 use crate::chat_ai::remove_teams_mentions;
 use crate::chat_answers::ChatAnswer;
 use crate::chat_commands::{
     one_line_title, parse, ChatCommand, CommandInput, CommandStyle, ExtraCommands, Misspelling,
 };
 use crate::chat_incident::{names_an_incident, AskedIncident};
-use crate::chat_members::{member_in_workspace, ChatRefusal};
+use crate::chat_members::ChatRefusal;
 use crate::chat_open_records::OpenKind;
+use crate::chat_project::{ask_in_its_channel, connect_in_one_first, NoMember};
 use crate::chat_reader::ChatReader;
 use crate::connect_requests::{ConnectPress, WorkspaceConnectRequestAgainKind};
 use crate::router::workspace_common::{base_url_of, chat_reader_of, database_of, product_name_of};
@@ -71,6 +74,8 @@ pub(super) enum Asked<'a> {
     Home,
     /// Their Home, drawn again.
     RefreshHome,
+    /// Their Home, of another project: by its id.
+    SwitchHome(&'a str),
     List(OpenKind),
     Misspelt(Misspelling<'a>),
     Question(&'a str),
@@ -80,7 +85,7 @@ pub(super) enum Asked<'a> {
 
 impl<'a> Asked<'a> {
     /// A list is only what is typed exactly: "show active incidents in eu-west-1" is a question.
-    fn read(typed: &'a str) -> Self {
+    pub(super) fn read(typed: &'a str) -> Self {
         let typed = typed.trim();
         if home::is_home(typed) {
             return Self::Home;
@@ -116,6 +121,7 @@ impl<'a> Asked<'a> {
             home::PAGE_SOMEONE => Self::Command(ChatCommand::Page, ""),
             home::WHO_IS_ON_CALL => Self::Command(ChatCommand::OnCall, ""),
             home::REFRESH => Self::RefreshHome,
+            home::SWITCH_PROJECT => Self::SwitchHome(value_of_press(sent)),
             _ => return None,
         })
     }
@@ -137,6 +143,7 @@ impl<'a> Asked<'a> {
             Self::Command(ChatCommand::Ask | ChatCommand::Help, _)
             | Self::Home
             | Self::RefreshHome
+            | Self::SwitchHome(_)
             | Self::Misspelt(_)
             | Self::Question(_) => None,
         }
@@ -164,6 +171,7 @@ impl<'a> Asked<'a> {
             Self::Command(ChatCommand::Ask | ChatCommand::Help, _)
             | Self::DeclareIncident
             | Self::RefreshHome
+            | Self::SwitchHome(_)
             | Self::Misspelt(_)
             | Self::Question(_)
             | Self::Sent(..) => return None,
@@ -193,7 +201,9 @@ impl<'a> Asked<'a> {
             Self::Command(ChatCommand::Page, _) | Self::Sent(Form::Page, _) => {
                 ("page someone", ChatCommand::Page.name())
             }
-            Self::Home | Self::RefreshHome => return home::connect_press(),
+            Self::Home | Self::RefreshHome | Self::SwitchHome(_) => {
+                return home::connect_press();
+            }
             Self::List(OpenKind::Incidents) => ("see the open incidents", "show active incidents"),
             Self::List(OpenKind::Alerts) => ("see the open alerts", "show active alerts"),
             Self::List(OpenKind::UpcomingMaintenance) => (
@@ -227,7 +237,11 @@ pub(super) async fn answer_typed_message(
     }
     // The model takes longer than Teams waits before it delivers a message again.
     let (state, message, typed) = (Arc::clone(state), message.clone(), typed.clone());
-    ou_runtime::requests::spawn(async move { answer(&state, &message, Asked::read(&typed)).await });
+    ou_runtime::requests::spawn(async move {
+        if !asked_elsewhere(&state, &message, &typed).await {
+            answer(&state, &message, Asked::read(&typed)).await;
+        }
+    });
 }
 
 pub(super) async fn answer(
@@ -235,7 +249,7 @@ pub(super) async fn answer(
     message: &TeamsMessage,
     asked: Asked<'_>,
 ) {
-    let Some(place) = TeamsPlace::of(state, message).await else {
+    let Some(mut place) = TeamsPlace::of(state, message).await else {
         return;
     };
     let product_name = product_name_of(state);
@@ -257,21 +271,21 @@ pub(super) async fn answer(
             place.answer(&answer, &[]).await;
         }
         _ => {
-            if let Err(refusal) = act(state, message, &place, asked).await {
-                refuse(state, message, &place, asked, &refusal).await;
+            if let Err(nobody) = act(state, message, &mut place, asked).await {
+                refuse(state, message, &place, asked, nobody).await;
             }
         }
     }
 }
 
-/// Does what was asked, as the member who asked it.
+/// Does what was asked, as the member who asked it, in the project it is for.
 async fn act(
     state: &NotificationRouterState,
     message: &TeamsMessage,
-    place: &TeamsPlace<'_>,
+    place: &mut TeamsPlace<'_>,
     asked: Asked<'_>,
-) -> Result<(), ChatRefusal> {
-    let refuse = |why: &str| Err(ChatRefusal::Said(why.to_owned()));
+) -> Result<(), NoMember> {
+    let refuse = |why: &str| Err(NoMember::from(ChatRefusal::Said(why.to_owned())));
     if message.tenant_id().is_empty() {
         return refuse(NO_ORGANIZATION);
     }
@@ -294,13 +308,14 @@ async fn act(
     let Some((pool, _)) = database_of(state) else {
         return Ok(());
     };
-    let member = member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        message.workspace(),
-        message.sender_id(),
-    )
-    .await?;
+    let (member, chosen_project) = match asked {
+        Asked::Home | Asked::RefreshHome | Asked::SwitchHome(_) => {
+            return home::answer(state, pool, message, place, asked).await;
+        }
+        Asked::Question(_) => member_asking(state, pool, message).await?,
+        _ => (member_of(state, pool, message).await?, None),
+    };
+    place.project_id = Some(member.project_id);
     let Some(reader) = chat_reader_of(state, &member) else {
         return Ok(());
     };
@@ -323,8 +338,6 @@ async fn act(
         Asked::Sent(Form::Page, sent) => {
             page::submit_form(state, message, &member, place, sent).await?;
         }
-        Asked::Home => home::show(&reader, place, false).await,
-        Asked::RefreshHome => home::show(&reader, place, true).await,
         Asked::Command(ChatCommand::OnCall, _) => {
             let answer = reader.on_call_now().await;
             let answer = answer.map_err(|error| unread("who is on call", &error))?;
@@ -342,10 +355,18 @@ async fn act(
             place.answer(&answer, &[]).await;
         }
         Asked::Question(question) => {
-            let (member, question) = (member.clone(), question.to_owned());
-            questions::answer_question(state, message, member, place, question).await;
+            let asked = questions::Question {
+                member: member.clone(),
+                typed: question.to_owned(),
+                chosen_project,
+            };
+            questions::answer_question(state, message, place, asked).await;
         }
-        Asked::Command(ChatCommand::Ask | ChatCommand::Help, _) | Asked::Misspelt(_) => {}
+        Asked::Command(ChatCommand::Ask | ChatCommand::Help, _)
+        | Asked::Home
+        | Asked::RefreshHome
+        | Asked::SwitchHome(_)
+        | Asked::Misspelt(_) => {}
     }
     Ok(())
 }
@@ -389,20 +410,23 @@ fn unread(what: &str, error: &DbError) -> ChatRefusal {
     ))
 }
 
-/// Tells why not. Somebody not connected who asks one question after another is asked to connect
-/// once in a conversation, as long as that button works; a command is answered every time.
+/// Tells why not, or asks which project it is for. Somebody not connected who asks one question
+/// after another is asked to connect once in a conversation, as long as that button works; a
+/// command is answered every time.
 async fn refuse(
     state: &NotificationRouterState,
     message: &TeamsMessage,
     place: &TeamsPlace<'_>,
     asked: Asked<'_>,
-    refusal: &ChatRefusal,
+    nobody: NoMember,
 ) {
-    let press = asked.press(product_name_of(state));
-    let is_asked_once =
-        matches!(asked, Asked::Question(_)) && matches!(refusal, ChatRefusal::NotConnected);
-    if !is_asked_once {
-        place.refuse(refusal, &press, None).await;
+    let is_told_once = matches!(asked, Asked::Question(_))
+        && matches!(
+            nobody,
+            NoMember::ConnectedInNone | NoMember::Refused(ChatRefusal::NotConnected, _)
+        );
+    if !is_told_once {
+        tell(state, message, place, asked, nobody).await;
         return;
     }
     // Node's key of the same (`WorkspaceConnectPromptOnce`).
@@ -416,10 +440,37 @@ async fn refuse(
     let key = format!("workspace-connect-prompt-{person}");
     let (seen, cache) = (&state.seen_teams_messages, state.cache.as_deref());
     if seen.is_first(cache, &key, ASKED_TO_CONNECT_FOR).await
-        && !place.refuse(refusal, &press, None).await
+        && !tell(state, message, place, asked, nobody).await
     {
         seen.forget(cache, &key).await;
     }
+}
+
+/// Tells whoever sent `message` why nothing was done, or what comes first; whether they were.
+async fn tell(
+    state: &NotificationRouterState,
+    message: &TeamsMessage,
+    place: &TeamsPlace<'_>,
+    asked: Asked<'_>,
+    nobody: NoMember,
+) -> bool {
+    let (teams, product_name) = (WorkspaceType::MicrosoftTeams, product_name_of(state));
+    let answer = match nobody {
+        NoMember::Refused(refusal, project_id) => {
+            let press = asked.press(product_name);
+            return place.refuse(&refusal, &press, project_id).await;
+        }
+        NoMember::ConnectedInNone => connect_in_one_first(teams, product_name),
+        NoMember::InSeveral(projects) => {
+            // What an older card's form holds is of one project, which the card does not name.
+            let is_form = matches!(asked, Asked::Sent(..));
+            if !is_form && ask(state, message, place, &projects).await {
+                return true;
+            }
+            ask_in_its_channel(teams, product_name)
+        }
+    };
+    place.answer(&answer, &[]).await
 }
 
 /// The help: what the app is for, the commands, and the way forward. Microsoft's store wants all

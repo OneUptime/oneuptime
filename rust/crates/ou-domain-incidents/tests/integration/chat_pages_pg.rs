@@ -13,10 +13,12 @@ use axum::http::{Request, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_cache::CacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::chat_ai::ChatAiAnswerer;
 use ou_notifications::on_call_pages::OnCallPagesRelay;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::slack::SlackClient;
@@ -233,11 +235,15 @@ pub(crate) struct Chat {
 impl Chat {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
-        Self::on_a_server_with("everything").await
+        Self::on_a_server_with("everything", None).await
     }
 
-    /// The same on a server that has only these products switched on.
-    pub(crate) async fn on_a_server_with(products: &str) -> TestResult<Option<Self>> {
+    /// The same on a server that has only these products switched on, and answers questions with
+    /// `chat_ai`.
+    pub(crate) async fn on_a_server_with(
+        products: &str,
+        chat_ai: Option<Arc<dyn ChatAiAnswerer>>,
+    ) -> TestResult<Option<Self>> {
         let Some(on_call) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -269,7 +275,10 @@ impl Chat {
             on_call.run_messages.clone(),
         )));
         let products = ServerProducts::new(Arc::clone(&service), products, false);
+        let shared: Arc<dyn CacheBackend> = on_call.cache.clone();
         let state = NotificationRouterState {
+            cache: Some(shared),
+            chat_ai,
             server_products: Some(products),
             slack_client: Some(Arc::new(client)),
             slack_signing_secret: Some(SIGNING_SECRET.to_string()),
@@ -288,27 +297,42 @@ impl Chat {
             answers: format!("{address}/answers"),
             requests: AtomicI64::new(0),
         };
-        let connection = json!({
-            "projectId": PROJECT, "workspaceType": "Slack", "workspaceProjectId": WORKSPACE,
-            "authToken": "xoxb-acme", "miscData": { "teamId": WORKSPACE, "botUserId": "U0BOT" },
-        });
-        let world = &chat.on_call;
-        world
-            .create_row("WorkspaceProjectAuthToken", connection)
-            .await?;
+        chat.connect_project(PROJECT).await?;
         chat.connect(ADA, "U0ADA").await?;
         chat.connect(BOB, "U0BOB").await?;
         let owns = json!({
             "projectId": PROJECT, "teamId": TEAM, "permission": "ProjectOwner",
             "isBlockPermission": false,
         });
-        world.create_row("TeamPermission", owns).await?;
+        chat.on_call.create_row("TeamPermission", owns).await?;
         Ok(Some(chat))
     }
 
-    pub(crate) async fn connect(&self, person: Uuid, account: &str) -> TestResult {
+    /// Connects the workspace to a project.
+    pub(crate) async fn connect_project(&self, project: Uuid) -> TestResult {
         let connection = json!({
-            "projectId": PROJECT, "userId": person, "workspaceType": "Slack",
+            "projectId": project, "workspaceType": "Slack", "workspaceProjectId": WORKSPACE,
+            "authToken": "xoxb-acme", "miscData": { "teamId": WORKSPACE, "botUserId": "U0BOT" },
+        });
+        self.on_call
+            .create_row("WorkspaceProjectAuthToken", connection)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn connect(&self, person: Uuid, account: &str) -> TestResult {
+        self.connect_in(PROJECT, person, account).await
+    }
+
+    /// Connects somebody's Slack account in a project.
+    pub(crate) async fn connect_in(
+        &self,
+        project: Uuid,
+        person: Uuid,
+        account: &str,
+    ) -> TestResult {
+        let connection = json!({
+            "projectId": project, "userId": person, "workspaceType": "Slack",
             "workspaceUserId": account, "authToken": "xoxp", "miscData": {},
         });
         self.on_call
@@ -363,7 +387,12 @@ impl Chat {
     }
 
     /// Submits the form to page someone as Ada, and answers what Slack does with it.
-    async fn submit(&self, form: &Form, picked: &[&str], message: &str) -> TestResult<Value> {
+    pub(crate) async fn submit(
+        &self,
+        form: &Form,
+        picked: &[&str],
+        message: &str,
+    ) -> TestResult<Value> {
         let submission = form.submitted("U0ADA", picked, message);
         self.sends("/api/slack/actions", "application/json", submission)
             .await
