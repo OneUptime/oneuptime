@@ -4,6 +4,7 @@
 //! - `NetworkPathMonitor`: bounded concurrent DNS lookup + traceroute diagnostics (`NetworkPathTrace`)
 
 use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::ntp_failures::{why_not_synchronized, NtpFailure, NtpServer};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::smtp_egress::SmtpEgress;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
@@ -229,8 +230,12 @@ pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
 /// Maps a `std::io::Error` to Node/POSIX's standard symbolic error code (e.g. `"ECONNREFUSED"`),
 /// falling back to `"OS_<errno>"` only for unrecognized OS error numbers.
 pub(crate) fn io_error_code(error: &std::io::Error) -> Option<String> {
-    if error.raw_os_error() == Some(EAFNOSUPPORT) {
-        return Some("EAFNOSUPPORT".to_string());
+    match error.raw_os_error() {
+        Some(EAFNOSUPPORT) => return Some("EAFNOSUPPORT".to_string()),
+        // A firewall on the probe's own host.
+        Some(1) => return Some("EPERM".to_string()),
+        Some(13) => return Some("EACCES".to_string()),
+        _ => {}
     }
     #[cfg(target_os = "linux")]
     if error.raw_os_error() == Some(100) {
@@ -788,20 +793,20 @@ async fn run_port_check(
 // NtpMonitor (RFC 4330 / RFC 5905 48-byte SNTP v4 packet codec + UDP client)
 // ---------------------------------------------------------------------------
 
-/// Errors decoding or validating an NTP reply packet.
+/// Why a packet is no reply to the request, in the Node probe's words.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NtpError {
     /// Datagram shorter than 48 bytes.
-    #[error("NTP packet shorter than 48 bytes ({0} bytes)")]
+    #[error("a {0}-byte packet, shorter than an NTP packet (48 bytes)")]
     TooShort(usize),
     /// Packet mode was not Server (4).
-    #[error("unexpected NTP mode {0} (expected server mode 4)")]
+    #[error("a packet in NTP mode {0}, not a server reply (mode 4)")]
     UnexpectedMode(u8),
     /// NTP version out of supported range `1..=4`.
-    #[error("unsupported NTP version {0}")]
+    #[error("a reply in NTP version {0}, which is not a version this probe reads")]
     UnsupportedVersion(u8),
     /// Origin timestamp did not match client transmit nonce (stale or spoofed packet).
-    #[error("NTP origin timestamp mismatch")]
+    #[error("a reply to a different request (its origin timestamp does not match), so a stale or spoofed packet")]
     OriginMismatch,
 }
 
@@ -942,6 +947,30 @@ pub struct NtpEvaluationContext<'a> {
 }
 
 impl NtpPacket {
+    /// The code that a server sends instead of the time: a kiss-o'-death.
+    pub(super) fn kiss_code(&self) -> Option<String> {
+        (self.stratum == 0).then(|| self.reference_name()).flatten()
+    }
+
+    /// The reference ID as up to four characters, where it is that (`decodeAscii`).
+    fn reference_name(&self) -> Option<String> {
+        let name = std::str::from_utf8(&self.reference_id).ok()?;
+        let name = name.trim_end_matches('\0');
+        let is_readable = name.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+        (is_readable && !name.trim().is_empty()).then(|| name.trim().to_string())
+    }
+
+    /// The reference ID as a person reads it (`decodeReferenceId`): the source of a primary
+    /// server, such as `GPS`, a code, or the address of the server that a secondary one follows.
+    fn reference(&self) -> Option<String> {
+        if self.reference_id == [0; 4] {
+            return None;
+        }
+        let follows_another = (2..=15).contains(&self.stratum);
+        let name = self.reference_name().filter(|_| !follows_another);
+        Some(name.unwrap_or_else(|| Ipv4Addr::from(self.reference_id).to_string()))
+    }
+
     /// Evaluates clock offset, round-trip delay, reference ID, and synchronization status.
     pub fn evaluate(&self, ctx: NtpEvaluationContext<'_>) -> NtpMonitorResponse {
         let NtpEvaluationContext {
@@ -953,35 +982,6 @@ impl NtpPacket {
             port,
             dns_lookup_in_ms,
         } = ctx;
-        let kiss_code = if self.stratum == 0 {
-            Some(
-                self.reference_id
-                    .iter()
-                    .filter(|b| b.is_ascii_graphic())
-                    .map(|&b| b as char)
-                    .collect::<String>(),
-            )
-        } else {
-            None
-        };
-
-        let reference_id_str = if self.stratum <= 1 {
-            self.reference_id
-                .iter()
-                .take_while(|&&b| b != 0)
-                .filter(|b| b.is_ascii_graphic())
-                .map(|&b| b as char)
-                .collect::<String>()
-        } else {
-            format!(
-                "{}.{}.{}.{}",
-                self.reference_id[0],
-                self.reference_id[1],
-                self.reference_id[2],
-                self.reference_id[3]
-            )
-        };
-
         let t2 = Self::ntp_timestamp_to_unix_ms(&self.receive_timestamp);
         let t3 = Self::ntp_timestamp_to_unix_ms(&self.transmit_timestamp);
         let has_usable_time = t2.is_some()
@@ -1004,9 +1004,7 @@ impl NtpPacket {
             .and_then(|ms| DateTime::<Utc>::from_timestamp_millis(ms.round() as i64))
             .map(|d| d.to_rfc3339_opts(SecondsFormat::Millis, true));
 
-        let is_synchronized = (1..=15).contains(&self.stratum)
-            && self.leap_indicator != NtpLeapIndicator::Unsynchronized
-            && has_usable_time;
+        let why_not = why_not_synchronized(self, has_usable_time);
 
         let root_delay_in_ms = if self.stratum > 0 {
             Some((f64::from(self.root_delay_raw) / 65536.0) * 1000.0)
@@ -1021,9 +1019,9 @@ impl NtpPacket {
 
         NtpMonitorResponse {
             is_online: true,
-            is_synchronized,
+            is_synchronized: why_not.is_none(),
             response_time_in_ms,
-            failure_cause: String::new(),
+            failure_cause: why_not.unwrap_or_default(),
             is_timeout: Some(false),
             request_failed_details: None,
             server_address: Some(server_address),
@@ -1032,8 +1030,8 @@ impl NtpPacket {
             version: Some(self.version),
             leap_indicator: Some(self.leap_indicator),
             stratum: Some(self.stratum),
-            kiss_code,
-            reference_id: Some(reference_id_str),
+            kiss_code: self.kiss_code(),
+            reference_id: self.reference(),
             poll_interval_in_seconds: Some(2f64.powi(i32::from(self.poll))),
             precision_in_ms: Some(2f64.powi(i32::from(self.precision)) * 1000.0),
             root_delay_in_ms,
@@ -1112,50 +1110,14 @@ async fn check_ntp_with(
     port: u16,
     timeout: Duration,
 ) -> NtpMonitorResponse {
-    let exchange = ntp_exchange(resolver, host, port, timeout);
-    match unreadable::attempt("The time server", exchange).await {
-        Ok(response) => response,
-        Err(failure) => ntp_error_response(
-            failure.cause,
-            failure.is_timeout,
-            failure.phase,
-            failure.error_code,
-            failure.raw_error_message,
-        ),
-    }
-}
-
-/// Why an SNTP exchange failed (reported through [`ntp_error_response`]).
-struct NtpFailure {
-    cause: String,
-    is_timeout: bool,
-    phase: RequestFailedPhase,
-    error_code: Option<String>,
-    raw_error_message: Option<String>,
-    /// The request could not leave this probe (`EADDRNOTAVAIL`, `EAFNOSUPPORT`,
-    /// `ENETUNREACH`): the only failure the TS `NtpMonitor` tries another address after.
-    could_not_send: bool,
-}
-
-impl From<Unreadable> for NtpFailure {
-    fn from(unreadable: Unreadable) -> Self {
-        Self::new(unreadable.to_string(), false, RequestFailedPhase::Unknown)
-    }
-}
-
-impl NtpFailure {
-    fn new(cause: String, is_timeout: bool, phase: RequestFailedPhase) -> Self {
-        let error_code = is_timeout.then(|| "ETIMEDOUT".to_string());
-        let raw_error_message = Some(cause.clone());
-        Self {
-            cause,
-            is_timeout,
-            phase,
-            error_code,
-            raw_error_message,
-            could_not_send: false,
-        }
-    }
+    let server = NtpServer {
+        host,
+        port,
+        timeout,
+    };
+    unreadable::attempt("The time server", ntp_exchange(resolver, server))
+        .await
+        .unwrap_or_else(NtpFailure::into_response)
 }
 
 /// `EAFNOSUPPORT`, which `std::io::ErrorKind` has no kind for.
@@ -1167,7 +1129,7 @@ const EAFNOSUPPORT: i32 = 47;
 
 /// Whether `error` means the request could not leave this probe rather than that the
 /// server did not take it: the TS `NtpMonitor`'s `PROBE_SIDE_ERROR_CODES`.
-fn could_not_send(error: &std::io::Error) -> bool {
+pub(super) fn could_not_send(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::NetworkUnreachable
@@ -1202,38 +1164,11 @@ pub(crate) fn write_probe_seconds(timeout: Duration) -> String {
     }
 }
 
-/// Formats `host` and `port` matching Node's `HostAddressUtil.formatHostAndPort`
-/// (IPv6 literals get brackets).
-fn format_host_and_port(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-/// Builds Node's `NtpNoReply` or `NtpNoReplyIgnoredPackets` failure cause.
-fn ntp_no_reply_cause(target: &str, timeout: Duration, ignored_replies: &[String]) -> String {
-    let seconds = write_probe_seconds(timeout);
-    match ignored_replies {
-        [] => format!("No NTP reply from {target} within {seconds}."),
-        [first] => format!(
-            "No NTP reply from {target} within {seconds}. The probe ignored a packet that did not answer its request: {first}."
-        ),
-        [first, ..] => format!(
-            "No NTP reply from {target} within {seconds}. The probe ignored {} packets that did not answer its request: {first}.",
-            ignored_replies.len()
-        ),
-    }
-}
-
 /// Asks `candidates` in turn until `deadline`, as the TS `NtpMonitor.exchange` does: the next
 /// one only when the request could not even leave this probe for the one before. A missing
 /// reply, a refusal or a bad answer ends the attempt.
 async fn first_answer<T, F, Fut>(
-    host: &str,
-    port: u16,
-    full_timeout: Duration,
+    server: NtpServer<'_>,
     candidates: &[SocketAddr],
     deadline: tokio::time::Instant,
     mut exchange: F,
@@ -1253,66 +1188,32 @@ where
             Err(failure) => return Err(failure),
         }
     }
-    let target = format_host_and_port(host, port);
-    Err(last_failure.unwrap_or_else(|| {
-        NtpFailure::new(
-            ntp_no_reply_cause(&target, full_timeout, &[]),
-            true,
-            RequestFailedPhase::RequestTimeout,
-        )
-    }))
+    Err(last_failure.unwrap_or_else(|| server.no_reply(None)))
 }
 
-/// Resolves `host` and runs one SNTP exchange; the lookup and the exchange share `timeout`.
+/// Finds `server` by its name and runs one SNTP exchange; both share its timeout.
 async fn ntp_exchange(
     resolver: &dyn HostResolver,
-    host: &str,
-    port: u16,
-    timeout: Duration,
+    server: NtpServer<'_>,
 ) -> Result<NtpMonitorResponse, NtpFailure> {
+    let NtpServer { host, port, .. } = server;
     let started = Instant::now();
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + server.timeout;
     let (addrs, dns_ms) = if let Ok(ip) = host.parse::<IpAddr>() {
         (vec![SocketAddr::new(ip, port)], None)
     } else {
         match tokio::time::timeout_at(deadline, resolver.lookup(host, port)).await {
             Ok(Ok(addrs)) => (addrs, Some(started.elapsed().as_secs_f64() * 1000.0)),
-            Ok(Err(e)) => {
-                let raw = e.to_string();
-                let mut f = NtpFailure::new(
-                    format!("DNS resolution failed for '{host}': {raw}"),
-                    false,
-                    RequestFailedPhase::DnsResolution,
-                );
-                f.error_code = io_error_code(&e).or_else(|| Some("ENOTFOUND".to_string()));
-                f.raw_error_message = Some(raw);
-                return Err(f);
-            }
-            Err(_) => {
-                return Err(NtpFailure::new(
-                    format!(
-                        "Looking up {host} did not finish within {}.",
-                        write_probe_seconds(timeout)
-                    ),
-                    true,
-                    RequestFailedPhase::DnsResolution,
-                ));
-            }
+            Ok(Err(error)) => return Err(server.not_resolved(Some(&error))),
+            Err(_) => return Err(server.lookup_timed_out()),
         }
     };
     let candidates = ntp_candidates(&addrs);
     if candidates.is_empty() {
-        let mut f = NtpFailure::new(
-            format!("DNS returned no addresses for '{host}'"),
-            false,
-            RequestFailedPhase::DnsResolution,
-        );
-        f.error_code = Some("ENOTFOUND".to_string());
-        return Err(f);
+        return Err(server.not_resolved(None));
     }
-    let target_label = format_host_and_port(host, port);
-    first_answer(host, port, timeout, &candidates, deadline, |target| {
-        ntp_exchange_with(host, target, &target_label, timeout, deadline, dns_ms)
+    first_answer(server, &candidates, deadline, |target| {
+        ntp_exchange_with(server, target, deadline, dns_ms)
     })
     .await
 }
@@ -1321,44 +1222,32 @@ async fn ntp_exchange(
 /// `NtpMonitor`: the kernel then delivers only the server's datagrams, and reports an ICMP
 /// port unreachable as a refusal instead of leaving the check to wait out its time.
 async fn ntp_exchange_with(
-    host: &str,
+    server: NtpServer<'_>,
     target: SocketAddr,
-    target_label: &str,
-    full_timeout: Duration,
     deadline: tokio::time::Instant,
     dns_ms: Option<f64>,
 ) -> Result<NtpMonitorResponse, NtpFailure> {
-    let socket = UdpSocket::bind(wildcard_bind_addr(target))
-        .await
-        .map_err(ntp_socket_error(host, "bind", target))?;
-    socket
-        .connect(target)
-        .await
-        .map_err(ntp_socket_error(host, "connect", target))?;
+    let not_asked = |error| server.not_asked(target, &error);
+    let bound = UdpSocket::bind(wildcard_bind_addr(target)).await;
+    let socket = bound.map_err(not_asked)?;
+    socket.connect(target).await.map_err(not_asked)?;
 
     let nonce = NtpPacket::random_transmit_nonce();
     let req_bytes = NtpPacket::build_client_request(nonce);
     let t1_ms = Utc::now().timestamp_millis() as f64;
     let send_start = Instant::now();
 
-    socket
-        .send(&req_bytes)
-        .await
-        .map_err(ntp_socket_error(host, "send", target))?;
+    socket.send(&req_bytes).await.map_err(not_asked)?;
 
     let mut recv_buf = [0u8; 256];
-    let mut ignored_replies: Vec<String> = Vec::new();
+    // Why the first packet that was no reply was none, and how many there were.
+    let mut ignored: Option<(NtpError, usize)> = None;
     loop {
-        let len = tokio::time::timeout_at(deadline, socket.recv(&mut recv_buf))
-            .await
-            .map_err(|_| {
-                NtpFailure::new(
-                    ntp_no_reply_cause(target_label, full_timeout, &ignored_replies),
-                    true,
-                    RequestFailedPhase::RequestTimeout,
-                )
-            })?
-            .map_err(ntp_socket_error(host, "recv", target))?;
+        let received = tokio::time::timeout_at(deadline, socket.recv(&mut recv_buf)).await;
+        let Ok(received) = received else {
+            return Err(server.no_reply(ignored));
+        };
+        let len = received.map_err(not_asked)?;
         let t4_ms = Utc::now().timestamp_millis() as f64;
         let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         match NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
@@ -1373,83 +1262,14 @@ async fn ntp_exchange_with(
                     dns_lookup_in_ms: dns_ms,
                 }));
             }
+            // Not this request's reply: keep waiting for the real one until the deadline.
             Err(reason) => {
-                // Not this request's reply: keep waiting for the real one until the deadline.
-                ignored_replies.push(reason.to_string());
+                ignored = Some(match ignored {
+                    Some((first, count)) => (first, count + 1),
+                    None => (reason, 1),
+                });
             }
         }
-    }
-}
-
-/// Maps a UDP socket error during `step` (`bind`, `connect`, `send`, `recv`) with `target` to
-/// an NTP failure.
-fn ntp_socket_error(
-    host: &str,
-    step: &'static str,
-    target: SocketAddr,
-) -> impl FnOnce(std::io::Error) -> NtpFailure {
-    let host_owned = host.to_string();
-    move |e| {
-        let raw = e.to_string();
-        let error_code = io_error_code(&e);
-        let cause = if e.kind() == std::io::ErrorKind::ConnectionRefused {
-            format!(
-                "{target} refused the request: nothing is listening for NTP on UDP port {} there (ICMP port unreachable)",
-                target.port()
-            )
-        } else if let Some(probe_side) =
-            describe_probe_network_failure(&host_owned, &e, Some(target), false)
-        {
-            probe_side
-        } else {
-            format!("UDP {step} failed: {raw}")
-        };
-        NtpFailure {
-            could_not_send: could_not_send(&e),
-            error_code,
-            raw_error_message: Some(raw),
-            ..NtpFailure::new(cause, false, RequestFailedPhase::NetworkError)
-        }
-    }
-}
-
-fn ntp_error_response(
-    cause: String,
-    is_timeout: bool,
-    phase: RequestFailedPhase,
-    error_code: Option<String>,
-    raw_error_message: Option<String>,
-) -> NtpMonitorResponse {
-    NtpMonitorResponse {
-        is_online: false,
-        is_synchronized: false,
-        response_time_in_ms: 0.0,
-        failure_cause: cause.clone(),
-        is_timeout: Some(is_timeout),
-        request_failed_details: Some(RequestFailedDetails {
-            failed_phase: phase,
-            error_code,
-            error_description: cause,
-            raw_error_message,
-        }),
-        server_address: None,
-        port: None,
-        dns_lookup_in_ms: None,
-        version: None,
-        leap_indicator: None,
-        stratum: None,
-        kiss_code: None,
-        reference_id: None,
-        poll_interval_in_seconds: None,
-        precision_in_ms: None,
-        root_delay_in_ms: None,
-        root_dispersion_in_ms: None,
-        reference_time: None,
-        server_time: None,
-        clock_offset_in_ms: None,
-        round_trip_delay_in_ms: None,
-        probe_attempts: None,
-        total_attempts: Some(1),
     }
 }
 
@@ -2522,7 +2342,7 @@ mod tests {
         assert_eq!(
             ntp_res.failure_cause,
             format!(
-                "No NTP reply from {addr} within 0.1 seconds. The probe ignored a packet that did not answer its request: NTP packet shorter than 48 bytes (10 bytes)."
+                "No NTP reply from {addr} within 0.1 seconds. The probe ignored a packet that did not answer its request: a 10-byte packet, shorter than an NTP packet (48 bytes)."
             )
         );
         Ok(())
@@ -2639,7 +2459,7 @@ mod tests {
         assert_eq!(ntp_res.is_timeout, Some(false));
         assert_eq!(
             ntp_res.failure_cause,
-            "UDP connect failed: Permission denied (os error 13)"
+            "The NTP request to 255.255.255.255:123 failed: Permission denied (EACCES)."
         );
         assert_eq!(
             ntp_res.request_failed_details.map(|d| d.failed_phase),
@@ -2682,12 +2502,20 @@ mod tests {
         }
     }
 
-    /// A failed exchange, `could_not_send` or not.
-    fn ntp_failure(could_not_send: bool) -> NtpFailure {
-        NtpFailure {
-            could_not_send,
-            ..NtpFailure::new(String::new(), false, RequestFailedPhase::NetworkError)
-        }
+    const NTP_SERVER: NtpServer<'static> = NtpServer {
+        host: "ntp.example",
+        port: 123,
+        timeout: Duration::from_secs(5),
+    };
+
+    /// An exchange with `address` whose request could not be sent, or was refused.
+    fn ntp_failure(address: SocketAddr, could_not_send: bool) -> NtpFailure {
+        let kind = if could_not_send {
+            std::io::ErrorKind::NetworkUnreachable
+        } else {
+            std::io::ErrorKind::ConnectionRefused
+        };
+        NTP_SERVER.not_asked(address, &kind.into())
     }
 
     #[tokio::test]
@@ -2698,7 +2526,7 @@ mod tests {
         let answering_over_v4 = |v6_could_not_send: bool| {
             move |addr: SocketAddr| {
                 std::future::ready(if addr.is_ipv6() {
-                    Err(ntp_failure(v6_could_not_send))
+                    Err(ntp_failure(addr, v6_could_not_send))
                 } else {
                     Ok(addr)
                 })
@@ -2706,45 +2534,26 @@ mod tests {
         };
 
         // The IPv6 request never left the probe: the IPv4 address is asked and answers.
-        let answered = first_answer(
-            "ntp.example",
-            123,
-            Duration::from_secs(5),
-            &[v6, v4],
-            deadline,
-            answering_over_v4(true),
-        )
-        .await;
+        let answered = first_answer(NTP_SERVER, &[v6, v4], deadline, answering_over_v4(true)).await;
         assert_eq!(answered.ok(), Some(v4));
 
         // The IPv6 request went out and was refused or met silence: that is the verdict.
         let mut asked = Vec::new();
         let v6_exchange = answering_over_v4(false);
-        let answered = first_answer(
-            "ntp.example",
-            123,
-            Duration::from_secs(5),
-            &[v6, v4],
-            deadline,
-            |addr| {
-                asked.push(addr);
-                v6_exchange(addr)
-            },
-        )
+        let answered = first_answer(NTP_SERVER, &[v6, v4], deadline, |addr| {
+            asked.push(addr);
+            v6_exchange(addr)
+        })
         .await;
         assert!(answered.is_err_and(|failure| !failure.could_not_send));
         assert_eq!(asked, [v6]);
 
         // Neither could be sent: the last failure is the verdict.
-        let answered: Result<SocketAddr, NtpFailure> = first_answer(
-            "ntp.example",
-            123,
-            Duration::from_secs(5),
-            &[v6, v4],
-            deadline,
-            |_| std::future::ready(Err(ntp_failure(true))),
-        )
-        .await;
+        let answered: Result<SocketAddr, NtpFailure> =
+            first_answer(NTP_SERVER, &[v6, v4], deadline, |addr| {
+                std::future::ready(Err(ntp_failure(addr, true)))
+            })
+            .await;
         assert!(answered.is_err_and(|failure| failure.could_not_send));
         Ok(())
     }
@@ -2789,8 +2598,8 @@ mod tests {
         assert_eq!(
             ntp_res.failure_cause,
             format!(
-                "[::1]:{port} refused the request: nothing is listening for NTP on UDP port \
-                 {port} there (ICMP port unreachable)"
+                "time.example:{port} refused the request: nothing is listening for NTP on UDP port \
+                 {port} there (ICMP port unreachable)."
             )
         );
         let mut buf = [0u8; 64];
@@ -2805,14 +2614,14 @@ mod tests {
             (
                 FakeResolver::answering(&[]),
                 Duration::from_secs(5),
-                "DNS returned no addresses for 'time.example'",
+                "Could not resolve time.example (ENOTFOUND).",
                 false,
                 RequestFailedPhase::DnsResolution,
             ),
             (
                 FakeResolver::failing("Name or service not known"),
                 Duration::from_secs(5),
-                "DNS resolution failed for 'time.example': Name or service not known",
+                "Could not resolve time.example (ENOTFOUND).",
                 false,
                 RequestFailedPhase::DnsResolution,
             ),

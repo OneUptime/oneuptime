@@ -10,6 +10,7 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores};
 use ou_app::probes::{self, ClickHouseInserts};
 use ou_app::telemetry_import::ServerTelemetryImporter;
+use ou_app::workers;
 use ou_config::{DatastoreConfig, EnvSource};
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalRecord};
@@ -311,6 +312,61 @@ async fn what_a_probe_was_let_in_with_counts_no_more_once_it_changed() -> TestRe
             .await?;
         assert_eq!(let_in(&servers, deleted, &key).await?, refused, "deleted");
     }
+    Ok(())
+}
+
+/// A check that a probe is too old for says which release to update it to: the one that this
+/// server runs (#18152).
+#[tokio::test]
+async fn a_check_that_a_probe_is_too_old_for_names_the_servers_release() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[
+        ("REGISTER_PROBE_KEY", REGISTER_PROBE_KEY),
+        ("APP_VERSION", "18.8.1"),
+    ]);
+    let servers = [Server::start(&env).await?];
+    let (probe, key) = a_probe(&servers).await?;
+    let pool = &servers[0].datastores.postgres;
+    workers::ensure_queue(pool).await?;
+    let (project, test) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("shop-{project}"))
+    .execute(pool)
+    .await?;
+    let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
+        { "_type": "MonitorStep", "value": { "id": "step-1", "requestBody": "[1, 2, 3]" } }
+    ] } });
+    sqlx::query(
+        r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId",
+             "monitorSteps", "isInQueue") VALUES ($1, 1, $2, 'API', $3, $4, true)"#,
+    )
+    .bind(test)
+    .bind(project)
+    .bind(probe)
+    .bind(steps)
+    .execute(pool)
+    .await?;
+
+    // The request of a probe that says nothing of what it can do.
+    let request = json!({ "probeId": probe.to_string(), "probeKey": key });
+    let answer = post_json(&servers[0].routes, "/monitor-test/list", &request, &[]).await?;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let queued: Vec<Value> = sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs""#)
+        .fetch_all(pool)
+        .await?;
+    let of_test = |job: &&Value| job["testId"] == test.to_string();
+    let report = queued.iter().find(of_test).ok_or("no report of the step")?;
+    assert_eq!(
+        report["probeMonitorResponse"]["failureCause"],
+        "This probe is too old to send a request body that is a JSON array, a single value or \
+         text, so the check did not run. Update the probe to OneUptime 18.8.1, the release this \
+         OneUptime runs."
+    );
     Ok(())
 }
 

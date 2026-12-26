@@ -20,8 +20,8 @@ use crate::probe_secrets::{
     MonitorSecretCache,
 };
 use crate::probe_step_gate::{
-    is_capability_declared, keep_steps_from_probes_too_old, probe_capability, ItemForProbeKind,
-    WithheldStepReport,
+    is_capability_declared, keep_steps_from_probes_too_old, probe_capability, release_of,
+    ItemForProbeKind, WithheldStepReport,
 };
 use crate::schedule::{interval_in_ms, MonitorProbeSchedules};
 use chrono::{DateTime, Duration, Utc};
@@ -834,6 +834,8 @@ pub struct PgProbeStore {
     secret_cache: Arc<MonitorSecretCache>,
     auth_cache: Option<ProbeAuthCache>,
     pending_work_hints: Option<ProbePendingWorkHints>,
+    /// The release that this server runs, which a probe too old for a check is told to update to.
+    release: Option<String>,
 }
 
 impl std::fmt::Debug for PgProbeStore {
@@ -860,7 +862,15 @@ impl PgProbeStore {
             secret_cache: Arc::new(MonitorSecretCache::new()),
             auth_cache: None,
             pending_work_hints: None,
+            release: None,
         }
+    }
+
+    /// Tells a probe that is too old for a check to update to this `version` of OneUptime, where
+    /// that is a release.
+    pub fn with_server_version(mut self, version: &str) -> Self {
+        self.release = release_of(version);
+        self
     }
 
     /// Remembers in the server's `cache` which probes were let in (`ProbeAuthCache`) and what
@@ -1244,6 +1254,7 @@ impl PgProbeStore {
             probe_id,
             request_body,
             ItemForProbeKind::Monitor,
+            self.release.as_deref(),
             now_in_ms(),
         );
         claim.monitors = gated.items;

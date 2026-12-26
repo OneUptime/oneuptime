@@ -9,6 +9,7 @@ pub mod dns_domain;
 pub(crate) mod dns_monitor;
 pub(crate) mod icmp_capability;
 pub mod network;
+mod ntp_failures;
 pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
@@ -1800,6 +1801,7 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     mod private_networks;
+    mod time_servers;
     mod unreadable_answers;
     mod words_of_failures;
 
@@ -5306,7 +5308,7 @@ mod tests {
                 "Port" => "no such host",
                 "Ping" => "This probe could not resolve db.corp.example: ping: db.corp.example: Name or service not known",
                 "SSL Certificate" => "Cannot Find Host.",
-                "NTP" => "DNS resolution failed for 'db.corp.example': no such host",
+                "NTP" => "Could not resolve db.corp.example (ENOTFOUND).",
                 "DNS" => "Could not resolve DNS server 'db.corp.example'",
                 "DNSSEC" => "Could not resolve DNSSEC resolver 'db.corp.example'",
                 _ => "Could not resolve 'db.corp.example'",
