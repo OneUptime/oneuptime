@@ -22,7 +22,7 @@ use ou_auth::router::{
     PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
     SamlProviderConfig, SessionRenewal, UserRecord,
 };
-use ou_auth::{AuthConfig, HttpProtocol};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
