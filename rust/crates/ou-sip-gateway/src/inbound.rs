@@ -1188,7 +1188,7 @@ impl InboundInner {
     /// Reads a text to the caller. The call goes on without one that no voice here can read.
     async fn say(&self, dialog: &ActiveInboundDialog, speech: &Speech<'_>) {
         let pcm = match self.config.tts.speak(speech).await {
-            Ok(pcm) => pcm,
+            Ok(spoken) => spoken.samples,
             Err(why) => {
                 let call_id = &dialog.call_id;
                 tracing::error!("Inbound call {call_id}: the caller was not read a text. {why}");

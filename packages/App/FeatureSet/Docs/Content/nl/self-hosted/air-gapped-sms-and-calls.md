@@ -62,7 +62,7 @@ De zelfstandige **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) maakt van e
 - **Signalering:** RFC 3261 SIP over UDP, TCP of TLS met RFC 2617 MD5- en RFC 7616 SHA-256-Digest-authenticatie.
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) en PCMA (`PT 8`) RTP-streaming. De gateway spreekt alleen G.711, dus uw PBX moet een van de twee formaten aanbieden. Een oproep zonder deze formaten weigert hij, en zijn log noemt de aangeboden formaten.
 - **Beltijd:** De telefoon van iemand die wordt opgeroepen, gaat 30 seconden over. Neemt in die tijd niemand op, dan stopt de gateway het bellen en meldt hij OneUptime dat niemand heeft opgenomen.
-- **Interactieve DTMF:** Legt zowel RFC 4733 `telephone-event`-pakketten als in-band Goertzel-audiotonen vast met directe onderbreking van het afspelen (`1` Bevestigen, `2` Escaleren, `3` Oplossen).
+- **Interactieve DTMF:** Legt zowel RFC 4733 `telephone-event`-pakketten als in-band Goertzel-audiotonen vast met directe onderbreking van het afspelen (`1` Bevestigen, `2` Escaleren, `3` Oplossen). Het gesprek zegt wat de toets heeft gedaan, bijvoorbeeld dat het incident is bevestigd of dat je het niet mag oplossen, en eindigt dan. Doet een toets niets, dan zegt het dat en vraagt het opnieuw, hooguit twee keer. Drukt niemand op een toets, dan zegt het alles een tweede keer.
 - **Offline spraaksynthese:** Gebruikt lokale neurale Piper ONNX-stemmodellen op `/voices` voor de talen die ze spreken, en de ingebouwde eSpeak-NG voor elke andere taal. Als geen van beide de taal van een persoon kan lezen, spreekt de oproep Engels.
 - **Authenticatie:** Alle verzoeken voor `/call`, `/test`, actielinks en oproepstatuswebhooks worden ondertekend met HMAC-SHA256 (`X-OneUptime-Signature`).
 

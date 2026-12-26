@@ -61,6 +61,31 @@ impl OnCallKeypadAnswers for Domain {
     }
 }
 
+/// The gateway answered the key while the call went on, and tells of it with the end of the call
+/// only for the log.
+#[tokio::test]
+async fn a_key_that_was_answered_during_the_call_is_not_answered_again() -> TestResult {
+    let installation = ou_testkit::or_skip!(Installation::new().await?);
+    for key in ["1", "2", "3"] {
+        let call = installation.paged_through(GATEWAY, true).await?;
+        let report = json!({
+            "callId": call.id, "status": "answered", "sipStatusCode": 200, "dtmfDigit": key,
+            "keyIsAnswered": true, "durationSeconds": 9,
+        });
+        let path = format!("/call/sip-status-callback/{}/{TOKEN}", call.id);
+        let report = Webhook::with_json(GATEWAY, SECRET, &path, &report)?;
+        assert_eq!(installation.answers(&report).await?, StatusCode::OK);
+        assert!(installation.domain.asked.lock().is_empty());
+        let says: Option<String> =
+            sqlx::query_scalar(r#"SELECT "statusMessage" FROM "CallLog" WHERE "_id" = $1"#)
+                .bind(call.id)
+                .fetch_one(&installation.pool)
+                .await?;
+        assert!(says.is_some_and(|says| says.contains(&format!("DTMF {key}"))));
+    }
+    Ok(())
+}
+
 /// `provider`'s report that `key` was pressed on the call whose log is `id`.
 fn pressed(provider: &str, id: Uuid, key: &str) -> Result<Webhook, String> {
     match provider {

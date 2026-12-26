@@ -11,12 +11,36 @@ use super::{filled, missing, not_sent, object, refused, taken, CallScript, Messa
 use crate::voice_sms::alternative_providers::{failed_sip_call, provider_message_id, sip_call_end};
 use crate::voice_sms::provider_words::provider_name;
 use crate::voice_sms::{
-    sign_sip_voice_gateway_payload, AlternativeProviderConfig, ProviderDispatchResult,
-    TelephonyError,
+    sign_sip_voice_gateway_payload, AlternativeCallGather, AlternativeProviderConfig,
+    ProviderDispatchResult, TelephonyError,
 };
 
-/// Has the gateway call somebody. It reads out all of it and listens for a key, which it tells
-/// with the call's status.
+/// How often a call says all of it while nobody presses a key.
+const SAID_TIMES: u32 = 2;
+
+/// Where a call brings a key, and what it says without one. An older gateway does not know of
+/// this: it tells of the key with the call's status, and so does a call that is no page.
+fn keypad(question: &AlternativeCallGather, times: u32) -> Option<Value> {
+    let url = question.action_url.as_deref()?;
+    let no_key = filled(question.no_input_message.as_deref());
+    Some(object([
+        ("url", Some(json!(url))),
+        ("times", Some(json!(times))),
+        ("waitMs", Some(json!(question.wait_seconds() * 1_000))),
+        ("noKey", no_key.map(Into::into)),
+    ]))
+}
+
+/// What a call goes on with after a key.
+pub(super) fn goes_on(script: &CallScript<'_>) -> Value {
+    object([
+        ("say", Some(json!(script.words()))),
+        ("language", filled(script.language).map(Into::into)),
+        ("keypad", script.question.and_then(|asked| keypad(asked, 1))),
+    ])
+}
+
+/// Has the gateway call somebody. It reads out all of it, and listens for a key.
 pub(super) async fn call(
     asker: &Asker,
     message: &Message<'_>,
@@ -43,8 +67,17 @@ pub(super) async fn call(
             voice: None,
             language: None,
         };
-        json!({ "message": script.words() })
+        object([
+            ("message", Some(json!(script.words()))),
+            (
+                "keypad",
+                question
+                    .as_ref()
+                    .and_then(|asked| keypad(asked, SAID_TIMES)),
+            ),
+        ])
     });
+    let keys = message.keypad.as_ref();
     let id =
         filled(config.call_id.as_deref()).map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
     let payload = object([
@@ -55,6 +88,7 @@ pub(super) async fn call(
         ("language", language.map(Into::into)),
         ("english", english),
         ("statusCallbackUrl", message.callback_url().map(Into::into)),
+        ("keypad", keys.and_then(|asked| keypad(asked, SAID_TIMES))),
         ("sip", config.sip_override.clone()),
     ]);
     let answer = ask(asker, config, "call", Purpose::Call, &payload).await?;

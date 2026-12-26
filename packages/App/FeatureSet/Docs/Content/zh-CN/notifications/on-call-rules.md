@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-如果你按了电话没有提供的键，例如 3、# 或 *，电话会说 "That key does nothing." 并再次请你按键。它最多再问两次，与你一个键也不按时它说按键说明的次数相同；之后再按错键，电话就会挂断，这次呼叫将保持未确认状态。按 1 和按 2 的作用和以前一样。
+如果你按了电话没有提供的键，例如 3、# 或 *，电话会说 "That key does nothing." 并再次请你按键。它最多再问两次，与你一个键也不按时它说按键说明的次数相同；之后再按错键，电话就会挂断，这次呼叫将保持未确认状态。按 1 和按 2 的作用和以前一样。通过你自己的 [SIP 语音网关](/docs/self-hosted/air-gapped-sms-and-calls) 拨打的电话还提供按键 3，按 3 会解决这次呼叫所涉及的事项。
 
 电话会说出你的项目名称。不属于某个项目的电话（例如验证码电话）会说出 OneUptime，或你的自托管安装所使用的名称。超过大约 100 个字符的标题会在一个完整的单词之后截断，完整标题保留在 OneUptime 中。像 `INC-42` 这样的编号中的字母会逐个读出，这样语音就不会把它们读成一个单词。
 

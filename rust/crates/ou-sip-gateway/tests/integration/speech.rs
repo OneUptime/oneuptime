@@ -18,12 +18,12 @@ const JAPANESE: &str = "データベースに接続できません。";
 const ENGLISH: &str = "The database is unreachable.";
 
 /// The engines of a gateway with a voice of Piper's for each of `languages`.
-struct Engines {
+pub(super) struct Engines {
     files: TempDir,
 }
 
 impl Engines {
-    fn with_voices(languages: &[&str]) -> Result<Self, TestError> {
+    pub(super) fn with_voices(languages: &[&str]) -> Result<Self, TestError> {
         let engines = Self {
             files: tempfile::tempdir()?,
         };
@@ -67,8 +67,29 @@ impl Engines {
         })
     }
 
+    /// A gateway that speaks with them and calls through `system`: it, and where it is asked.
+    pub(super) async fn gateway(
+        &self,
+        system: &TelephoneSystem,
+        secret: Option<&str>,
+    ) -> Result<(SipVoiceGatewayServer, String), TestError> {
+        let gateway = SipVoiceGatewayServer::new(GatewayServerConfig {
+            port: 0,
+            host: Some("127.0.0.1".to_string()),
+            gateway_secret: secret.map(str::to_string),
+            tts_engine: TtsPreference::Auto,
+            piper_binary: Some(self.text("piper")),
+            piper_voices_dir: Some(self.files.path().to_string_lossy().into_owned()),
+            espeak_binary: Some(self.text("espeak-ng")),
+            default_sip: Some(system.endpoint()),
+            ..GatewayServerConfig::default()
+        });
+        let url = format!("http://127.0.0.1:{}", gateway.start().await?);
+        Ok((gateway, url))
+    }
+
     /// What was said since this was last asked, after the engine and its voice.
-    fn said(&self) -> Vec<String> {
+    pub(super) fn said(&self) -> Vec<String> {
         let said = std::fs::read_to_string(self.path("said")).unwrap_or_default();
         let _ = std::fs::remove_file(self.path("said"));
         said.lines().map(str::to_string).collect()
@@ -120,7 +141,9 @@ async fn words_are_read_by_a_voice_of_their_language_or_said_in_english() -> Tes
         ),
     ] {
         let engines = Engines::with_voices(&voices)?;
-        assert!(!engines.tts().speak(&speech).await?.is_empty());
+        let spoken = engines.tts().speak(&speech).await?;
+        assert!(!spoken.samples.is_empty());
+        assert_eq!(spoken.in_english, said.ends_with(ENGLISH));
         assert_eq!(engines.said(), [said]);
     }
 
@@ -141,17 +164,7 @@ async fn a_gateway_that_cannot_speak_says_why_and_calls_nobody() -> TestResult {
     engines.breaks("espeak-ng", "no space left on device")?;
     let system = TelephoneSystem::over_udp(Phone::PicksUp).await?;
     let oneuptime = HttpRecorder::start().await?;
-    let gateway = SipVoiceGatewayServer::new(GatewayServerConfig {
-        port: 0,
-        host: Some("127.0.0.1".to_string()),
-        tts_engine: TtsPreference::Auto,
-        piper_binary: Some(engines.text("piper")),
-        piper_voices_dir: Some(engines.files.path().to_string_lossy().into_owned()),
-        espeak_binary: Some(engines.text("espeak-ng")),
-        default_sip: Some(system.endpoint()),
-        ..GatewayServerConfig::default()
-    });
-    let url = format!("http://127.0.0.1:{}", gateway.start().await?);
+    let (gateway, url) = engines.gateway(&system, None).await?;
     let page = json!({
         "to": "+14155550100",
         "message": "Die Datenbank ist nicht erreichbar.",
