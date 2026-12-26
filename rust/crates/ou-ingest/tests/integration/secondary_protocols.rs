@@ -314,7 +314,7 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
 
         // QoS 1 JSON metrics publish -> PUBACK
         let pub1 = MqttPacket::Publish {
-            topic: "oneuptime/sensors/gw-1/metrics".to_string(),
+            topic: "oneuptime/sensors/gw-1/telemetry".to_string(),
             qos: 1,
             packet_id: Some(11),
             payload: br#"{"temp_c":23.5,"humidity":45}"#.to_vec(),
@@ -429,7 +429,7 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     let before_count = buffer.rows_for_table("MetricItemV3").len();
     dev1.write_all(
         &MqttPacket::Publish {
-            topic: "oneuptime/sensors/therm-1/battery".to_string(),
+            topic: "oneuptime/sensors/therm-1/metrics/battery".to_string(),
             qos: 1,
             packet_id: Some(30),
             payload: b"87.5".to_vec(),
@@ -446,7 +446,7 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
 
     dev1.write_all(
         &MqttPacket::Publish {
-            topic: "oneuptime/other-fleet/therm-1/battery".to_string(),
+            topic: "oneuptime/other-fleet/therm-1/metrics/battery".to_string(),
             qos: 1,
             packet_id: Some(31),
             payload: b"99.0".to_vec(),
@@ -469,7 +469,7 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     store.upsert_iot_device(revoked_cred);
     dev1.write_all(
         &MqttPacket::Publish {
-            topic: "oneuptime/sensors/therm-1/battery".to_string(),
+            topic: "oneuptime/sensors/therm-1/metrics/battery".to_string(),
             qos: 1,
             packet_id: Some(32),
             payload: b"50".to_vec(),
@@ -563,7 +563,10 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
             client_id: "ws-will".to_string(),
             username: None,
             password: Some(server_secret.as_bytes().to_vec()),
-            will: Some(("oneuptime/sensors/ws-will/lwt".to_string(), b"0".to_vec())),
+            will: Some((
+                "oneuptime/sensors/ws-will/status".to_string(),
+                b"0".to_vec(),
+            )),
             keep_alive: 30,
         }
         .encode();
@@ -1977,7 +1980,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         ] {
             s.write_all(
                 &MqttPacket::Publish {
-                    topic: "iot/edge".to_string(),
+                    topic: "oneuptime/iot/edge/telemetry".to_string(),
                     qos: 0,
                     packet_id: None,
                     payload,
@@ -2064,7 +2067,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         store.upsert_iot_device(dev_rev);
         s.write_all(
             &MqttPacket::Publish {
-                topic: "oneuptime/fleet-a/d-act/metrics".to_string(),
+                topic: "oneuptime/fleet-a/d-act/metrics/temp".to_string(),
                 qos: 0,
                 packet_id: None,
                 payload: b"1".to_vec(),
@@ -3341,7 +3344,7 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     let metrics_before = buffer.rows_for_table("MetricItemV3").len();
     for (id, topic, payload) in [
         (1, "oneuptime/fleet/dev/status", &b"maybe"[..]),
-        (2, "oneuptime/fleet/dev/temp", &b"NaN"[..]),
+        (2, "oneuptime/fleet/dev/metrics/temp", &b"NaN"[..]),
     ] {
         client.write_all(&mqtt_publish(topic, id, payload)).await?;
         let mut ack = [0u8; 4];
@@ -3366,7 +3369,7 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
             store.remove_key(key_id);
         }
         client
-            .write_all(&mqtt_publish("oneuptime/fleet/dev/temp", 3, b"21"))
+            .write_all(&mqtt_publish("oneuptime/fleet/dev/metrics/temp", 3, b"21"))
             .await?;
         let mut rest = Vec::new();
         client.read_to_end(&mut rest).await?;
@@ -3591,7 +3594,7 @@ async fn an_mqtt_publish_the_writer_refuses_is_not_acknowledged_so_the_device_se
         let (mut client, session, rc) = mqtt_connect(&broker, None, key_secret).await?;
         assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
         let publish = MqttPacket::Publish {
-            topic: "oneuptime/fleet/dev/temp".to_string(),
+            topic: "oneuptime/fleet/dev/metrics/temp".to_string(),
             qos,
             packet_id: Some(7),
             payload: b"21".to_vec(),
@@ -3608,7 +3611,7 @@ async fn an_mqtt_publish_the_writer_refuses_is_not_acknowledged_so_the_device_se
     let (mut client, session, rc) = mqtt_connect(&broker, None, key_secret).await?;
     assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
     client
-        .write_all(&mqtt_publish("oneuptime/fleet/dev/temp", 7, b"21"))
+        .write_all(&mqtt_publish("oneuptime/fleet/dev/metrics/temp", 7, b"21"))
         .await?;
     let mut ack = [0u8; 4];
     client.read_exact(&mut ack).await?;
@@ -3668,7 +3671,11 @@ async fn a_session_ended_over_a_refused_publish_still_publishes_its_last_will() 
     client.read_exact(&mut connack).await?;
     assert_eq!(connack[3], MQTT_CONNACK_ACCEPTED);
     client
-        .write_all(&mqtt_publish("oneuptime/fleet/gw-will/temp", 9, b"21"))
+        .write_all(&mqtt_publish(
+            "oneuptime/fleet/gw-will/metrics/temp",
+            9,
+            b"21",
+        ))
         .await?;
     let mut rest = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut rest)).await??;
@@ -4877,7 +4884,7 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
 
     dev.write_all(
         &MqttPacket::Publish {
-            topic: "oneuptime/fleet/gw-transient/temp".to_string(),
+            topic: "oneuptime/fleet/gw-transient/metrics/temp".to_string(),
             qos: 1,
             packet_id: Some(41),
             payload: b"22.5".to_vec(),
