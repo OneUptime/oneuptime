@@ -2,12 +2,9 @@
 //! - AWS Firehose (OTLP 1.0 length-delimited metric streams, CloudWatch JSON metrics)
 //! - Probe Network Flows (`NetworkFlowV1`)
 
-use crate::otlp_bridge::{format_ch_datetime, format_ch_datetime64, kv_str};
+use crate::otlp_bridge::{format_ch_datetime, format_ch_datetime64};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
-use ou_telemetry::otlp_codec::{
-    InstrumentationScope, OtlpLogRecord, OtlpLogsRequest, OtlpResource, ResourceLogs, ScopeLogs,
-};
 use serde_json::{json, Map, Value};
 
 mod pyroscope;
@@ -173,45 +170,13 @@ pub fn build_network_flow_rows(
     rows
 }
 
-/// Builds an `OtlpLogsRequest` from a single `OtlpLogRecord` slice under an optional service name.
-pub fn wrap_scope_logs(
-    scope_name: &str,
-    service_name: Option<&str>,
-    records: Vec<OtlpLogRecord>,
-) -> OtlpLogsRequest {
-    if records.is_empty() {
-        return OtlpLogsRequest::default();
-    }
-    let resource = service_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| OtlpResource {
-            attributes: vec![kv_str("service.name", s)],
-            dropped_attributes_count: 0,
-        });
-    OtlpLogsRequest {
-        resource_logs: vec![ResourceLogs {
-            resource,
-            scope_logs: vec![ScopeLogs {
-                scope: Some(InstrumentationScope {
-                    name: scope_name.to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                log_records: records,
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        }],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn epoch_numbers_and_wrap_scope_logs_cover_edges() {
+    fn an_events_time_is_read_as_a_text_or_in_the_unit_its_number_says() {
         let now = Utc::now();
         // Epoch numbers, whose size says their unit
         assert_eq!(epoch_to_ns(-1.0), None);
@@ -222,9 +187,6 @@ mod tests {
             epoch_to_ns(1_700_000_000.0),
             Some(1_700_000_000_000_000_000)
         );
-        assert!(wrap_scope_logs("s", None, Vec::new())
-            .resource_logs
-            .is_empty());
 
         // parse_event_time
         assert_ne!(

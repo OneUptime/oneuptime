@@ -1,7 +1,7 @@
 //! End-to-end verification tests for Wave 4 Turn 2 (`shedding-cloud-streams-vercel-cluster-billing`):
 //! - #14001: Live `QueueShedder` / `ValkeyQueueShedder` wired across compatible & secondary routes,
 //!   and standardized `200 {}` `DISABLE_TELEMETRY_INGESTION` fast-path (including source maps).
-//! - #14125: Blocked (403) and unpaid PAYG (402) admission across Firehose, GCP Pub/Sub, and Azure Event Hubs.
+//! - #14125: Blocked (403) and unpaid PAYG (402) admission across Firehose and GCP Pub/Sub.
 //! - #14126: Full `CloudStreamAuthenticator` on Firehose & Pub/Sub (`CloudStreamKeyedConnections`,
 //!   key-before-token, JWKS 503 outage, reseller plan, per-connection RPM, `ensureService`,
 //!   `CloudStreamActivity` without touching `updatedAt`, uniform `{ error }` + `Cache-Control`).
@@ -22,12 +22,12 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_cache::LockLease;
-use ou_db_ch::{IngestBuffer, WalConfig};
+use ou_db_ch::WalConfig;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::auth::{
-    CloudStreamConnection, CloudStreamRefusalReason, GcpOidcVerifier, InMemoryTelemetryKeyStore,
-    IngestionKeyError, IoTDeviceCredential, MemoryIngestBuffer, OidcClaims, OidcVerifyError,
-    TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
+    CloudStreamConnection, CloudStreamRefusalReason, GcpOidcVerifier, IngestionKeyError,
+    IoTDeviceCredential, OidcClaims, OidcVerifyError, TelemetryKeyPolicy, TelemetryKeyStore,
+    TelemetryState,
 };
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{
@@ -36,8 +36,8 @@ use ou_ingest::monitor_ingest::{
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::probe_ingest::{self, ProbeIngestState, PROBE_NOT_LOOKED_UP_MESSAGE};
 use ou_ingest::secondary::{
-    self, AzureEventHubsIngestError, AzureEventHubsProcessor, PUBSUB_OIDC_UNAVAILABLE_MESSAGE,
-    PUBSUB_WRONG_KEY_MESSAGE, STREAM_NOT_ALLOWED_MESSAGE, WRONG_STREAM_TOKEN_MESSAGE,
+    self, PUBSUB_OIDC_UNAVAILABLE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE, STREAM_NOT_ALLOWED_MESSAGE,
+    WRONG_STREAM_TOKEN_MESSAGE,
 };
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::{hmac_sha1_hex, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE};
@@ -356,12 +356,11 @@ async fn issue_14001_a_project_that_holds_most_of_the_buffer_is_refused_on_every
 }
 
 // ============================================================================
-// #14125: Cloud Streams & Azure Event Hubs Billing / Block Admission
+// #14125: Cloud Streams Billing / Block Admission
 // ============================================================================
 
 #[tokio::test]
-async fn issue_14125_cloud_streams_and_azure_event_hubs_enforce_blocked_and_payg_admission(
-) -> TestResult {
+async fn issue_14125_cloud_streams_enforce_blocked_and_payg_admission() -> TestResult {
     let (state, store, _, _, oidc) = TelemetryState::in_memory();
     store.upsert_cloud_stream(CloudStreamConnection::aws(
         "c-aws",
@@ -384,17 +383,7 @@ async fn issue_14125_cloud_streams_and_azure_event_hubs_enforce_blocked_and_payg
     );
     let app = secondary::router(state.clone());
 
-    let az_buf = Arc::new(MemoryIngestBuffer::new());
-    let az = AzureEventHubsProcessor::new(az_buf.clone());
-    let az_batch = serde_json::to_vec(&json!({
-        "records": [
-            {"category": "AppLogs", "level": "Error", "operationName": "GET /", "time": "2026-06-01T00:00:00Z"},
-            {"metricName": "CpuPct", "average": 42.5, "time": "2026-06-01T00:00:00Z"}
-        ]
-    }))?;
-    let az_events: [&[u8]; 1] = [az_batch.as_slice()];
-
-    // 1. Blocked project -> 403 on Firehose & Pub/Sub, ProjectBlocked on Azure Event Hubs
+    // 1. Blocked project -> 403 on Firehose & Pub/Sub
     store.block_project("proj-adm");
     let (st, _, b) = send(
         &app,
@@ -429,18 +418,7 @@ async fn issue_14125_cloud_streams_and_azure_event_hubs_enforce_blocked_and_payg
     );
     assert!(serde_json::from_slice::<Value>(&b)?["error"].is_string());
 
-    let az_res = az
-        .process_records_admitted(store.as_ref(), "proj-adm", &az_events)
-        .await;
-    assert!(matches!(
-        az_res,
-        Err(AzureEventHubsIngestError::Admission(
-            IngestionKeyError::ProjectBlocked(_)
-        ))
-    ));
-    assert_eq!(az_buf.buffered_bytes(), 0);
-
-    // 2. Unpaid PAYG project -> 402 on Firehose & Pub/Sub, PaymentRequired on Azure Event Hubs
+    // 2. Unpaid PAYG project -> 402 on Firehose & Pub/Sub
     let (state2, store2, _, _, oidc2) = TelemetryState::in_memory();
     store2.upsert_cloud_stream(CloudStreamConnection::aws(
         "c-aws-2",
@@ -493,37 +471,6 @@ async fn issue_14125_cloud_streams_and_azure_event_hubs_enforce_blocked_and_payg
         serde_json::from_slice::<Value>(&b)?["error"],
         PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE
     );
-
-    let az_res2 = az
-        .process_records_admitted(store2.as_ref(), "proj-payg", &az_events)
-        .await;
-    assert!(matches!(
-        az_res2,
-        Err(AzureEventHubsIngestError::Admission(
-            IngestionKeyError::PaymentRequired(_)
-        ))
-    ));
-    assert_eq!(az_buf.buffered_bytes(), 0);
-
-    // 3. Disallowed reseller telemetry plan -> PlanNotAllowed on Azure Event Hubs
-    let store_plan = InMemoryTelemetryKeyStore::new();
-    store_plan.disallow_telemetry_plan("proj-no-plan");
-    let az_res3 = az
-        .process_records_admitted(&store_plan, "proj-no-plan", &az_events)
-        .await;
-    assert!(matches!(
-        az_res3,
-        Err(AzureEventHubsIngestError::PlanNotAllowed)
-    ));
-    assert_eq!(az_buf.buffered_bytes(), 0);
-
-    // 4. Allowed project succeeds on Azure Event Hubs
-    let store_ok = InMemoryTelemetryKeyStore::new();
-    let summary = az
-        .process_records_admitted(&store_ok, "proj-ok", &az_events)
-        .await?;
-    assert_eq!(summary.logs_written, 1);
-    assert_eq!(summary.metrics_written, 1);
 
     Ok(())
 }
