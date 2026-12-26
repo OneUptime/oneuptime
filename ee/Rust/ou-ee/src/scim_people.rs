@@ -788,7 +788,7 @@ impl PgScimStore {
 
     /// Gives the account `address` to sign in with, where this project's SCIM may: never on the
     /// hosted service, only to an account this project manages, and only an address no other
-    /// account signs in with. The record keeps it either way, and nobody is told.
+    /// account has. The record keeps it either way, and nobody is told.
     async fn give_address(
         &self,
         conn: &PgScimConnection,
@@ -802,25 +802,31 @@ impl PgScimStore {
         if !may_change.map_err(db_fail)? {
             return Ok(());
         }
-        let is_taken: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "User"
-                   WHERE lower(email) = $1 AND _id <> $2 AND "deletedAt" IS NULL)"#,
-        )
-        .bind(address)
-        .bind(person.id)
-        .fetch_one(self.pool())
-        .await
-        .map_err(db_fail)?;
-        if is_taken {
+        if self.is_anothers_address(address, person.id).await? {
             return Ok(());
         }
         let update = scim_email_update_by(person.id, address);
-        self.service()
-            .update_by(table("User")?, update)
-            .await
-            .map_err(write_fail)?;
-        Ok(())
+        let Err(refusal) = self.service().update_by(table("User")?, update).await else {
+            return Ok(());
+        };
+        // Another account may have taken it since. It is that account's then, as one it had before.
+        if self.is_anothers_address(address, person.id).await? {
+            return Ok(());
+        }
+        Err(write_fail(refusal))
+    }
+
+    /// Whether another account has `address`. One that was deleted keeps its own for as long as
+    /// its row is there.
+    async fn is_anothers_address(&self, address: &str, user: Uuid) -> Result<bool, ScimFailure> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "User" WHERE lower(email) = $1 AND _id <> $2)"#,
+        )
+        .bind(address)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await
+        .map_err(db_fail)
     }
 
     /// The person's invitations into the project that still wait take the identity provider's new
