@@ -53,6 +53,9 @@ use ou_database_agent::connection_string::{
 use ou_database_agent::js::{
     is_js_uuid, is_js_white_space, js_number, js_string_to_number, js_trim, utf16_len, utf16_prefix,
 };
+use ou_database_agent::probe_variable::{
+    is_valid_probe_connection_variable, why_a_variable_is_not_read,
+};
 use ou_database_agent::rows::{
     assemble_tables, filter_lineage, is_table_excluded, read_check_rows, read_column_row,
     read_count, read_exclusions, read_freshness_age, Cell, CheckValue, ColumnRow, RawTable, Row,
@@ -133,8 +136,6 @@ pub const MAX_FAILING_ROW_VALUE_LENGTH: usize = 200;
 pub const MAX_FAILING_ROW_COLUMNS: usize = 30;
 /// Maximum ClickHouse statement timeout in seconds (`CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS`).
 pub const CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS: u64 = 30;
-/// Maximum environment variable name length accepted for connection strings.
-pub const MAX_CONNECTION_VARIABLE_LENGTH: usize = 64;
 
 /// Exact warning emitted when connected to a PostgreSQL or SQL Server read replica.
 pub const READ_REPLICA_WARNING: &str = "This is a read replica. It does not count the writes it replays, or the reads on its primary, so a table's last change comes from its rows and size, and its reads are left out. Connect the primary to count both.";
@@ -161,19 +162,6 @@ pub const DATA_OBSERVABILITY_ENGINES: &[&str] = &[
     "mongodb",
     "dataverse",
 ];
-
-/// Validates that a server-provided environment variable name is strictly safe to read
-/// (`isValidProbeConnectionVariable` in `DataSecurityProbeScan.ts` plus probe-runtime and
-/// ambient cloud/Kubernetes credential guards).
-///
-/// Rules:
-/// - Matches `^[A-Z_][A-Z0-9_]{0,63}$` (1..=64 ASCII uppercase / digits / underscores).
-/// - Rejects probe runtime, proxy (`HTTP_PROXY*`, `HTTPS_PROXY*`, `ALL_PROXY*`, `NO_PROXY*`),
-///   TLS/runtime (`SSL_CERT_*`, `RUST_*`, `NODE_*`, `LD_*`, `PATH`), and ambient cloud/cluster
-///   credential prefixes (`AWS_*`, `AZURE_*`, `GCP_*`, `GOOGLE_*`, `KUBERNETES_*`).
-pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    crate::data_security::is_valid_probe_connection_variable(name)
-}
 
 /// Maps a `DataStoreKind` string to its Data Observability collector engine
 /// (`getCollectorEngineOfKind` in `DataObservabilityEngines.ts`).
@@ -1275,10 +1263,7 @@ pub async fn collect_parsed_store_with_policy(
             data_store_id: work.data_store_id.clone(),
             started_at,
             snapshot: None,
-            error: Some(format!(
-                "The probe does not read the environment variable \"{}\": name a variable of upper-case letters, digits and underscores that is not one of the probe's own settings.",
-                utf16_prefix(var_name, MAX_CONNECTION_VARIABLE_LENGTH),
-            )),
+            error: Some(why_a_variable_is_not_read(var_name)),
         };
     }
 

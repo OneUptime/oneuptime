@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 const CONNECTION: &str = "postgres://reader:secret@orders.example.com:5432/app";
+/// What somebody is asked for who names a variable that no probe reads.
+const NAME_ONE_THE_PROBE_READS: &str = "Name the probe's environment variable that holds the connection string: upper-case letters, digits and underscores, not a setting such as PATH, and not starting with AWS_, AZURE_, GCP_, GOOGLE_, KUBERNETES_, NODE_, ONEUPTIME_ or PROBE_.";
 
 fn ids(stores: &Value) -> Vec<&str> {
     stores["stores"]
@@ -357,6 +359,10 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
             json!({ "name": "Orders", "kind": "PostgreSQL", "probeId": probe, "probeConnectionVariable": "PROBE_KEY" }),
             "Name the probe's environment variable",
         ),
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL", "probeId": probe, "probeConnectionVariable": "AZURE_ORDERS_DB" }),
+            NAME_ONE_THE_PROBE_READS,
+        ),
     ] {
         let (status, answer) = platform.post(&ada, "/stores/connect", body.clone()).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -387,7 +393,18 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
     assert_eq!(listed["stores"][0]["databaseServerName"], "orders-db");
     assert_eq!(listed["stores"][0]["agentState"], "Ready");
 
-    // A probe reads it instead.
+    // A probe reads it instead, from a variable that it reads.
+    let (status, answer) = platform
+        .post(
+            &ada,
+            &format!("/stores/{store}/update"),
+            json!({ "connection": { "collector": "Probe", "probeId": probe, "probeConnectionVariable": "AWS_ORDERS_DB" } }),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused(NAME_ONE_THE_PROBE_READS))
+    );
     platform
         .ask(
             &ada,

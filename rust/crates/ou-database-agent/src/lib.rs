@@ -12,13 +12,15 @@
 //! - [`catalog`]: a catalog read with them;
 //! - [`reader`]: one database read for a work item, on the agent;
 //! - `connection_string`: how to connect as a string people saved asks, which only the server
-//!   and the probe do.
+//!   and the probe do;
+//! - [`probe_variable`]: the environment variable of a probe that holds such a string.
 
 pub mod catalog;
 pub mod check_types;
 #[cfg(feature = "openssl")]
 pub mod connection_string;
 pub mod js;
+pub mod probe_variable;
 pub mod reader;
 pub mod rows;
 pub mod session;
