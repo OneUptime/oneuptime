@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 /// `SecurityWatchlistSource.ThreatIntelFeed`.
 const FROM_A_FEED: &str = "Threat Intel Feed";
+const WATCHLISTS_UNREAD: &str = "The watchlists could not be read:";
+const OTHER_RULES_UNREAD: &str = "The project's other detection rules could not be read:";
 /// `SecurityEntityType.Other`.
 const ANY_ENTITY: &str = "Other";
 
@@ -36,7 +38,7 @@ pub async fn load_watchlists(
     if keys.is_empty() {
         return Ok(lists);
     }
-    let unread = |e: sqlx::Error| format!("The watchlists could not be read: {e}");
+    let unread = |e: sqlx::Error| format!("{WATCHLISTS_UNREAD} {e}");
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "entityType", "source", "threatIntelFeedId"
            FROM "SecurityWatchlist"
@@ -121,6 +123,14 @@ pub async fn load_watchlists(
     Ok(lists)
 }
 
+/// Whether `error`, which a [`RuleReader`] gave, says that the database did not answer: nothing
+/// is known of the rule then, which may be right as it is written.
+pub fn is_unread(error: &str) -> bool {
+    [WATCHLISTS_UNREAD, OTHER_RULES_UNREAD]
+        .iter()
+        .any(|unread| error.starts_with(unread))
+}
+
 /// Reads detection rules for one project, each watchlist and each other rule once however many
 /// rules name it (`SecurityWatchlistReader`, `ProjectSigmaRules`).
 #[derive(Debug)]
@@ -170,7 +180,7 @@ impl<'a> RuleReader<'a> {
         .bind(rule_id)
         .fetch_all(self.pool)
         .await
-        .map_err(|e| format!("The project's other detection rules could not be read: {e}"))?;
+        .map_err(|e| format!("{OTHER_RULES_UNREAD} {e}"))?;
         let index = SigmaRuleIndex::of(others.iter().flatten().map(String::as_str));
         parse_definition(yaml, Some(&|reference| index.resolve(reference)))
     }
