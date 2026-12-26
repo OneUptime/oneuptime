@@ -1,10 +1,13 @@
 //! The collector itself, its health, the memory peaks and where the engine serves its prices.
 
 use super::corrections::{Corrections, SentHour};
+use super::engine_pods::shown;
 use super::engines::{CostEngines, Engine};
+use super::prometheus::MemoryPeaks;
 use super::*;
 use crate::health::HealthState;
 use crate::k8s_logs::api::{address_in_cluster, KubernetesApi};
+use std::sync::Arc;
 
 /// Inputs for evaluating Kubernetes cost collector health (`assess_cost_health`).
 #[derive(Debug, Clone, Copy)]
@@ -124,73 +127,6 @@ pub(super) async fn probe_engine_metrics_url(
     })
 }
 
-/// Fetches per-container peak working-set RAM bytes from Prometheus `/api/v1/query`.
-/// Never fails the cost pipeline: returns an empty map on unreachable/erroring Prometheus.
-pub async fn fetch_prometheus_memory_peaks(
-    http: &Client,
-    prometheus_url: &str,
-    cadvisor_job: &str,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-) -> HashMap<String, f64> {
-    let window_secs = (window_end.timestamp() - window_start.timestamp()).max(1);
-    let promql = build_memory_peak_promql(cadvisor_job, None, window_secs);
-    let Ok(mut url) = Url::parse(&format!(
-        "{}/api/v1/query",
-        prometheus_url.trim_end_matches('/')
-    )) else {
-        return HashMap::new();
-    };
-    {
-        let mut q = url.query_pairs_mut();
-        q.append_pair("query", &promql);
-        q.append_pair("time", &window_end.timestamp().to_string());
-    }
-    let Ok(resp) = http.get(url).send().await else {
-        return HashMap::new();
-    };
-    if !resp.status().is_success() {
-        return HashMap::new();
-    }
-    let Ok(parsed) = resp.json::<Value>().await else {
-        return HashMap::new();
-    };
-    if parsed.get("status").and_then(Value::as_str) != Some("success") {
-        return HashMap::new();
-    }
-    let mut peaks = HashMap::new();
-    if let Some(results) = parsed.pointer("/data/result").and_then(Value::as_array) {
-        for sample in results {
-            let val = sample
-                .pointer("/value/1")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<f64>().ok());
-            let Some(v) = val else {
-                continue;
-            };
-            if !v.is_finite() || v < 0.0 {
-                continue;
-            }
-            let ns = sample
-                .pointer("/metric/namespace")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let pod = sample
-                .pointer("/metric/pod")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let container = sample
-                .pointer("/metric/container")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !ns.is_empty() && !pod.is_empty() && !container.is_empty() {
-                peaks.insert(peak_key(ns, pod, container), v);
-            }
-        }
-    }
-    peaks
-}
-
 /// Native Kubernetes Cost Collector (`--collector=k8s-cost`).
 #[derive(Debug)]
 pub struct K8sCostCollector {
@@ -232,8 +168,9 @@ impl K8sCostCollector {
             Duration::from_secs(60),
             true,
         )?;
-        let mut engines =
-            CostEngines::new(&cfg, engine_http.clone(), kubernetes_api(&cfg, &ctx.env));
+        let api = kubernetes_api(&cfg, &ctx.env).map(Arc::new);
+        let mut engines = CostEngines::new(&cfg, engine_http.clone(), api.clone());
+        let mut peaks = MemoryPeaks::new(&cfg, engine_http.clone(), api);
         let look_again_after = Duration::from_secs(cfg.rediscovery_seconds);
 
         let shipper = CostShipper::new(
@@ -245,24 +182,6 @@ impl K8sCostCollector {
             cfg.export_max_retries,
             ship_http,
         );
-
-        let prom_origin = if cfg.prometheus_url.is_some() {
-            if cfg.prometheus_bundled {
-                Some(CostPrometheusHealth {
-                    origin: "bundled".to_string(),
-                    note: None,
-                })
-            } else {
-                Some(CostPrometheusHealth {
-                    origin: "configured".to_string(),
-                    note: None,
-                })
-            }
-        } else {
-            None
-        };
-        ctx.health
-            .set_cost_prometheus(cfg.prometheus_url.clone(), prom_origin, None);
 
         let interval = self
             .poll_interval_override
@@ -299,6 +218,7 @@ impl K8sCostCollector {
                             consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
                             last_poll_error = Some(why.clone());
                             ctx.health.set_cost_engine(None, None);
+                            ctx.health.set_cost_prometheus(None, None, None);
                             ctx.health.set_cost_engine_metrics(None, None);
                             ctx.health.set_scrape_targets(Vec::new());
                             ctx.health.set_cost_status(Some(why), last_ship_error.clone(), windows_completed);
@@ -321,6 +241,7 @@ impl K8sCostCollector {
                     };
                     tell_health(engine, &ctx.health);
                     look_for_prices(engine, &engine_http, look_again_after, &ctx.health).await;
+                    peaks.look_when_due(engine, &ctx.health).await;
 
                     let mut next_end_ms = match last_shipped_end_ms {
                         Some(prev) => prev + window_ms,
@@ -345,20 +266,10 @@ impl K8sCostCollector {
                                     .iter()
                                     .map(|a| map_allocation_to_row(a, ws, we))
                                     .collect();
-                                if let Some(prom_url) = &cfg.prometheus_url {
-                                    let peaks = fetch_prometheus_memory_peaks(
-                                        &engine_http,
-                                        prom_url,
-                                        &cfg.cadvisor_job,
-                                        ws,
-                                        we,
-                                    )
-                                    .await;
-                                    attach_memory_peaks(&mut rows, &peaks);
-                                }
+                                peaks.add_to(&mut rows, ws, we).await;
                                 // Its answer may have told which engine it is, and whose prices it has.
                                 tell_health(engine, &ctx.health);
-                                let engine_info = describe(engine, &cfg);
+                                let engine_info = describe(engine, &peaks);
                                 if !rows.is_empty() {
                                     let costs = correction_fingerprint(&rows);
                                     if let Err(err) = shipper.ship(rows, Some(engine_info), false).await {
@@ -397,7 +308,7 @@ impl K8sCostCollector {
                         }
                     }
 
-                    let engine_info = describe(engine, &cfg);
+                    let engine_info = describe(engine, &peaks);
                     corrections
                         .read_due(engine, &engine_info, &shipper, &shutdown, now_ms)
                         .await;
@@ -480,13 +391,9 @@ async fn look_for_prices(
 
 /// What OneUptime is told with the costs: the engine that priced them, and whose Prometheus the
 /// memory peaks came from.
-fn describe(engine: &Engine, cfg: &K8sCostConfig) -> KubernetesCostEngineInfo {
+fn describe(engine: &Engine, peaks: &MemoryPeaks) -> KubernetesCostEngineInfo {
     let mut told = engine.told();
-    told.memory_peaks_from = Some(match cfg.prometheus_url {
-        Some(_) if cfg.prometheus_bundled => "bundled".to_string(),
-        Some(_) => "configured".to_string(),
-        None => String::new(),
-    });
+    told.memory_peaks_from = Some(peaks.origin().to_string());
     told
 }
 
@@ -494,7 +401,7 @@ fn describe(engine: &Engine, cfg: &K8sCostConfig) -> KubernetesCostEngineInfo {
 fn tell_health(engine: &Engine, health: &HealthState) {
     let told = engine.told();
     health.set_cost_engine(
-        Some(engine.client.base_url.clone()),
+        Some(shown(&engine.client.base_url)),
         Some(CostEngineHealth {
             engine: told.engine,
             service: told.service,
