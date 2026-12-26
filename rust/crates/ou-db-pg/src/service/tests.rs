@@ -1903,6 +1903,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             hard_delete: false,
             props: root.clone(),
             jobs: vec![],
+            reads: vec![],
         })
         .await
         .is_err());
