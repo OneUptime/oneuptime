@@ -166,7 +166,7 @@ Ping モニターのチェックを入れると、モニター自身のプロー
 
 プローブは、ポーリングが同時に始まる IPv4 デバイスに 1 つの `fping` プロセスから ping を送り、各デバイスには `ping` と同じく 1 秒間隔で 2 回のエコーを送ります。どちらにも応答しなかったデバイスには OS の `ping` でもう一度 ping を送り、その理由を報告します。ホスト名や IPv6 アドレスで指定されたデバイスと、`fping` のないプローブのすべてのデバイスには `ping` で ping を送るため、プローブの CPU をより多く使います。
 
-A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+ping を送れないプローブは、代わりにデバイスの TCP ポート `80` に接続します。接続を受け入れるか拒否したデバイスは **アップ** で、以前そこで応答し、今は応答しなくなったデバイスは **ダウン** です。そこで一度も応答したことのないデバイスの沈黙は、誰も ping していないので何も示しません。SNMP の認証情報があればウォークだけで判定し、なければデバイスはそれまでのステータスのままで、そのモニターは判定されず、15 分後に所有者へ知らされます。ping なしでは、往復時間とパケットロスは測定されません。[プローブが ping するために必要なもの](/docs/probe/custom-probe#what-a-probe-needs-to-ping) を参照してください。
 
 | 結果 | ping のみのデバイス | SNMP 認証情報のあるデバイス |
 | --- | --- | --- |
@@ -1243,7 +1243,7 @@ PDF には次のものが含まれます。
 - **モニターなし**: デバイスは何も紐付けられていない [紐付けモニターによる上書き](#紐付けモニターによる上書き) を使っています。モニターを紐付けるか、**プローブによるポーリングに切り替え** でプローブに ping させます。
 - 補足がまったくない: デバイスにはプローブがあり、最初のポーリングを待っています。大規模なフリートでは、プローブはサイクルごとに限られた数のデバイスを処理するため、最初のポーリングがデバイスの間隔より長くかかることがあります。
 
-A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
+ping だけを受けるデバイスは、プローブが ping を送れず、デバイスが TCP ポート `80` でも応答しない場合も保留中のままです。プローブのページの **セルフチェック** に、送れるかどうかと、送れない理由が表示されます。
 
 同じプローブ上で認証情報を持つデバイスは正常なのに、ping のみのデバイスが何時間も保留中のままの場合は、そのプローブのバージョンを確認してください。ping を優先するポーリングより前のプローブはデバイスに ping を送れず、認証情報のないデバイスを渡すと、デフォルトのコミュニティでウォークして正常なデバイスをダウンと報告してしまいます。そのため、サーバーは古いプローブには ping のみのデバイスを渡さず、プローブ名と保留したデバイス数を含む警告をバッチごとに 1 つログに記録します。これらのデバイスは、誤ってダウンになることなく、目に見える形で待機したまま保留中となり、プローブが更新されると、ほかに何もしなくても次のサイクルで報告を始めます。
 :::

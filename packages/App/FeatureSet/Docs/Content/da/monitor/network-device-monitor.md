@@ -166,7 +166,7 @@ Hver polling af en sonde-pollet enhed er et ping. Når enheden har brugbare SNMP
 
 Sonden pinger de IPv4-enheder, hvis pollinger starter samtidig, fra én `fping`-proces med de to ekkoer med et sekunds mellemrum, som `ping` ville sende hver af dem. En enhed, der ikke svarer på nogen af dem, pinges igen med operativsystemets `ping`, som rapporterer hvorfor. Enheder angivet med et værtsnavn eller en IPv6-adresse og alle enheder på en sonde uden `fping` pinges med `ping`, hvilket koster sonden mere CPU.
 
-A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+En sonde, der ikke kan sende ping, opretter i stedet forbindelse til enhedens TCP-port `80`. En enhed, der accepterer eller afviser forbindelsen, er **Oppe**, og en, der har svaret der før og nu er tavs, er **Nede**. Tavsheden fra en enhed, der aldrig har svaret der, siger intet, for ingen har pinget den: med SNMP-legitimationsoplysninger afgør walket det alene, og uden dem beholder enheden den status, den havde, dens monitorer vurderes ikke, og efter 15 minutter får deres ejere besked. Rundturstid og pakketab måles ikke uden ping. Se [Hvad en sonde skal bruge for at pinge](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 
 | Resultat | Enhed kun med ping | Enhed med SNMP-loginoplysninger |
 | --- | --- | --- |
@@ -1243,7 +1243,7 @@ En enhed viser **Afventer**, så længe intet har rapporteret om den endnu. Læs
 - **Ingen monitor**: enheden er på [tilsidesættelsen med bundet monitor](#tilsidesættelsen-med-bundet-monitor) uden noget bundet. Bind en monitor, eller brug **Switch to Probe Polling** for at få dens sonde til at pinge den.
 - Ingen tilføjelse overhovedet: enheden har en sonde og venter på sin første polling. På en stor flåde deler en sonde et begrænset antal enheder ud pr. cyklus, så den første polling kan tage længere tid end enhedens interval.
 
-A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
+En enhed, der kun pinges, bliver også i Afventer, når dens sonde ikke kan sende ping, og enheden heller ikke svarer på TCP-port `80`. Sondens side siger under **Selvtjek**, om den kan, og hvorfor ikke.
 
 Hvis en enhed kun med ping bliver ved med at stå som Afventer i timevis, mens enheder med loginoplysninger på den samme sonde er fine, så tjek sondens version. En sonde fra før polling med ping først kan ikke pinge en enhed, og at give den en enhed uden loginoplysninger ville få den til at walke med et standard-community og rapportere en sund enhed som Down. Derfor holder serveren enheder kun med ping tilbage fra en gammel sonde og logger én advarsel pr. batch, der nævner sonden, og hvor mange enheder den holdt tilbage. De enheder bliver ved med at stå som Afventer, synligt ventende og aldrig fejlagtigt Down, indtil sonden opgraderes; så rapporterer de ved næste cyklus uden at skulle gøre andet.
 :::
