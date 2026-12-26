@@ -487,7 +487,7 @@ impl EscalationEngine {
                 }
 
                 // An answer, or a move to another level, that came while it paged stands.
-                cur_log.status_message = level_paged_message(&cur_log);
+                cur_log.status_message = level_paged_message(&cur_log, rules);
                 let status = if self
                     .oncall_store
                     .write_run_progress(&cur_log, &place)
@@ -1180,14 +1180,21 @@ fn paging_level_message(log: &ExecutionLogRecord, rule: &EscalationRuleRecord) -
     }
 }
 
-/// What a run says once its level was paged: the same on every level. Whom each of them paged is
-/// in its lines.
-pub(super) fn level_paged_message(log: &ExecutionLogRecord) -> String {
-    if log.tests_first_level_only() {
+/// What a run says once the level it is on was paged: on every level, that the first one was. On
+/// that first of its policy's `rules`, a test page has a sentence of its own. Whom each level
+/// paged is in the run's lines.
+pub(super) fn level_paged_message(
+    log: &ExecutionLogRecord,
+    rules: &[EscalationRuleRecord],
+) -> String {
+    let is_on_first_level = rules
+        .iter()
+        .all(|rule| rule.order >= log.last_executed_escalation_rule_order);
+    if log.is_test_page && is_on_first_level {
         return TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE.to_string();
     }
     log.page_again_line()
-        .unwrap_or_else(|| ON_CALL_RUN_EXECUTION_STARTED_MESSAGE.to_string())
+        .unwrap_or_else(|| RUN_FIRST_LEVEL_PAGED_MESSAGE.to_string())
 }
 
 /// How long a run waits on a level for an answer before it moves on. A test page never waits

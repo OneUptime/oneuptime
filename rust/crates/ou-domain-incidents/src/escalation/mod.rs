@@ -255,6 +255,10 @@ pub struct NotDeliveredLevel {
     pub is_escalated: bool,
 }
 
+/// What a run says once its first level was paged, there and on every level after it
+/// (`ON_CALL_RUN_FIRST_LEVEL_PAGED_MESSAGE`, `OnCallRunStart.ts`).
+const RUN_FIRST_LEVEL_PAGED_MESSAGE: &str = "First escalation rule executed...";
+
 /// How a run that reached nobody at all ends (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,
 /// `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
@@ -282,7 +286,7 @@ pub(crate) const TEST_PAGE_SENT_TO_ONE_MESSAGE: &str =
 pub(crate) const TEST_PAGE_REACHED_NOBODY_MESSAGE: &str =
     "Test page reached nobody. Each person's line says why.";
 
-/// The run of a test of the first level alone, once that level was paged
+/// The run of a test page, once the first level was paged
 /// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE`).
 const TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE: &str =
     "Test page sent to the first escalation level. Waiting for somebody to acknowledge it.";

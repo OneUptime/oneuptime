@@ -584,7 +584,7 @@ impl World {
         for _ in 0..200 {
             let on: Option<Uuid> = sqlx::query_scalar(
                 r#"SELECT "lastExecutedEscalationRuleId" FROM "OnCallDutyPolicyExecutionLog"
-                   WHERE "_id" = $1::uuid AND "statusMessage" = 'Execution started...'"#,
+                   WHERE "_id" = $1::uuid AND "statusMessage" = 'First escalation rule executed...'"#,
             )
             .bind(run_id)
             .fetch_optional(&self.pool)

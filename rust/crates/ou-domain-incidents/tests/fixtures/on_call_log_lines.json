@@ -2,6 +2,7 @@
   "runs": [
     "Scheduled.",
     "Execution started...",
+    "First escalation rule executed...",
     "Paging started...",
     "Nobody was paged.",
     "Policy Execution timed out.",
@@ -59,6 +60,7 @@
     "Test page sent to 1 person. Waiting for them to acknowledge it.",
     "Test page reached nobody. Each person's line says why.",
     "Test page sent to the first escalation level. Waiting for somebody to acknowledge it.",
+    "First escalation rule executed...",
     "Test ended: the first escalation level reached nobody. Each person's line says why.",
     "Test ended: nobody acknowledged it within 15 minutes.",
     "Test ended: it went through every escalation level and nobody acknowledged it.",
