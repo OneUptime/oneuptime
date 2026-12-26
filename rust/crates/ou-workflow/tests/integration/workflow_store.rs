@@ -627,7 +627,7 @@ fn run(project: &str, workflow: &str, values: Value) -> WorkflowLogRecord {
         workflow_status: WorkflowStatus::Scheduled,
         logs: "Workflow Scheduled.".to_string(),
         step_trace: Vec::new(),
-        trigger_values: values,
+        trigger_values: values.into(),
         resume_data: None,
         resume_at: None,
         created_at: now,
@@ -1237,7 +1237,7 @@ pub(crate) struct RunRow {
     pub(crate) step_trace: Value,
     pub(crate) resume_data: Option<Value>,
     can_run_again: bool,
-    trigger_values: Option<String>,
+    pub(crate) trigger_values: Option<String>,
 }
 
 impl RunRow {
@@ -1314,7 +1314,7 @@ pub(crate) fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow.to_string(),
         workflow_log_id: None,
-        data,
+        data: data.into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: Vec::new(),
@@ -1509,7 +1509,7 @@ async fn a_run_can_be_run_again_only_with_what_it_started_with() -> TestResult {
             let row = RunRow::read(pool, &run).await?;
             let read = store.store.get_log(&run).await?.ok_or("the run is gone")?;
             assert_eq!(row.trigger_values.is_some(), row.can_run_again);
-            kept.push((row.can_run_again, read.trigger_values));
+            kept.push((row.can_run_again, Value::from(read.trigger_values)));
         }
     }
     let with_values = (true, json!({ "a": 1 }));

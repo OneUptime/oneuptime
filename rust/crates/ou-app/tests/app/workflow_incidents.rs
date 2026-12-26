@@ -147,7 +147,7 @@ impl Office {
             .execute(ExecuteWorkflowRequest {
                 workflow_id: self.run.workflow_id.clone(),
                 workflow_log_id: None,
-                data: json!({}),
+                data: json!({}).into(),
                 is_test_run: false,
                 is_dry_run: false,
                 call_chain: Vec::new(),

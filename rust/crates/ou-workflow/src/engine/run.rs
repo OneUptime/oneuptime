@@ -28,9 +28,10 @@ use crate::types::{
     WorkflowStepTraceWarning, WorkflowVariable,
 };
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_config::TextRoom;
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,7 +50,7 @@ enum PreflightOutcome {
 
 /// Outcome of resolving a single step's arguments (OAuth refresh + templates).
 struct ResolvedStepArguments {
-    resolved_args: Map<String, Value>,
+    resolved_args: JsObject,
     empty_opts: EmptyValueOptions,
     step_warnings: Vec<WorkflowStepTraceWarning>,
 }
@@ -503,7 +504,7 @@ impl<'a> WorkflowRunState<'a> {
                 // whether it tests one step or all: only objects, as Node takes them.
                 let mut pinned = Vec::new();
                 for (k, v) in &self.req.pinned_step_outputs {
-                    if v.is_object() {
+                    if v.as_object().is_some() {
                         self.storage.components.insert(k.clone(), v.clone());
                         pinned.push(k.as_str());
                     }
@@ -774,7 +775,7 @@ impl<'a> WorkflowRunState<'a> {
 
         // Single-pass template interpolation (with JSONValueSlots for JSON/Query/Select args).
         let storage_obj = self.storage.to_json_object();
-        let mut resolved_args = Map::new();
+        let mut resolved_args = JsObject::new();
         let mut empty_opts = EmptyValueOptions::default();
         let mut unreadable_argument = None;
         let room = TextRoom::of_megabytes(self.engine.config.max_settings_mb);
@@ -801,7 +802,7 @@ impl<'a> WorkflowRunState<'a> {
             let unresolved = match &rendered {
                 Ok(value) => unresolved_references(raw_val, value),
                 Err(UnusableArgument::Unreadable(unreadable)) => {
-                    unresolved_references(raw_val, &Value::String(unreadable.text.clone()))
+                    unresolved_references(raw_val, &unreadable.text.as_str().into())
                 }
                 Err(UnusableArgument::TooLong(_)) => Vec::new(),
             };
@@ -864,8 +865,10 @@ impl<'a> WorkflowRunState<'a> {
         // A trigger's values are handed to it as they came, over its own
         // arguments: they are never read as templates (as in Node).
         if node.is_trigger {
-            if let Value::Object(trigger_map) = std::mem::take(&mut self.req.data) {
-                resolved_args.extend(trigger_map);
+            if let JsValue::Object(values) = std::mem::take(&mut self.req.data) {
+                for (key, value) in values {
+                    resolved_args.insert(key, value);
+                }
             }
         }
 
@@ -880,7 +883,7 @@ impl<'a> WorkflowRunState<'a> {
         &self,
         node: &WorkflowNode,
         desc: &ComponentDescriptor,
-        resolved_args: &Map<String, Value>,
+        resolved_args: &JsObject,
         child_invoker: &Arc<dyn ChildWorkflowInvoker>,
         principal: &RunPrincipal,
         step_logs: &mut Vec<String>,
@@ -903,16 +906,14 @@ impl<'a> WorkflowRunState<'a> {
             step_logs.push(format!(
                 "{summary} — skipped external side effect in dry-run mode."
             ));
+            let shown = redact_sensitive_fields(&resolved_args.clone().into(), &sens_arg_ids);
             return Ok(ComponentRunOutcome::ok(
                 dry_run_port(desc),
-                json!({
-                    "dryRun": true,
-                    "simulatedMessage": summary,
-                    "resolvedArguments": redact_sensitive_fields(
-                        &Value::Object(resolved_args.clone()),
-                        &sens_arg_ids,
-                    ),
-                }),
+                JsObject::from([
+                    ("dryRun", JsValue::Bool(true)),
+                    ("simulatedMessage", summary.into()),
+                    ("resolvedArguments", shown),
+                ]),
             ));
         }
 
@@ -976,7 +977,7 @@ impl<'a> WorkflowRunState<'a> {
             .carry(&outcome.return_values, &sens_ret_ids);
 
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let args = Value::Object(resolved.resolved_args);
+        let args = resolved.resolved_args.into();
         let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
         drop(args);
         let redacted_rv =
@@ -984,7 +985,7 @@ impl<'a> WorkflowRunState<'a> {
         let error_msg = outcome
             .return_values
             .get("error")
-            .and_then(Value::as_str)
+            .and_then(JsValue::as_str)
             .map(|m| redact_secrets_from_string(m, &all_redaction_texts));
 
         // RequestApproval waits to run this step again; any other
@@ -1065,11 +1066,11 @@ impl<'a> WorkflowRunState<'a> {
     }
 
     /// A step's arguments, or what it returned, as the run writes them down.
-    fn redacted(&self, values: &Value, sensitive_ids: &[&str], texts: &[String]) -> Value {
+    fn redacted(&self, values: &JsValue, sensitive_ids: &[&str], texts: &[String]) -> Value {
         let without_fields = redact_sensitive_fields(values, sensitive_ids);
         let without_carried = self.sensitive_values.redact_carried_values(&without_fields);
         drop(without_fields);
-        redact_secrets_from_json(&without_carried, texts)
+        redact_secrets_from_json(&without_carried, texts).into()
     }
 
     fn effective_outgoing_port(&self, node: &WorkflowNode, execute_port: &str) -> String {
@@ -1202,7 +1203,7 @@ impl<'a> WorkflowRunState<'a> {
         &mut self,
         node: &WorkflowNode,
         desc: &ComponentDescriptor,
-        resolved_args: Map<String, Value>,
+        resolved_args: JsObject,
         step_warnings: &[WorkflowStepTraceWarning],
         recorded_empty_paths: &[String],
         step_logs: Vec<String>,
@@ -1215,7 +1216,7 @@ impl<'a> WorkflowRunState<'a> {
             .map(String::as_str)
             .collect();
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let args = Value::Object(resolved_args);
+        let args = resolved_args.into();
         let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
         drop(args);
         let redacted_err = redact_secrets_from_string(&err.to_string(), &all_redaction_texts);

@@ -513,7 +513,7 @@ mod tests {
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
             step_trace: entries,
-            trigger_values: json!({}),
+            trigger_values: json!({}).into(),
             resume_data: None,
             resume_at: None,
             created_at: now,

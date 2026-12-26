@@ -11,7 +11,7 @@ fn answer(result: &SandboxResult) -> Value {
     let mut answer = Map::new();
     answer.insert("returned".to_string(), json!(result.has_return_value));
     if result.has_return_value {
-        answer.insert("ret".to_string(), result.return_value.clone());
+        answer.insert("ret".to_string(), result.return_value.clone().into());
     }
     if let Some(error) = &result.script_error {
         answer.insert("err".to_string(), json!(error));
@@ -1550,7 +1550,7 @@ async fn args_are_the_json_the_run_was_given() {
         .run_code(
             "return [args.a, args.b, args.c, args.d, typeof args.a, typeof args.b, Array.isArray(args.c), args.e];",
             SandboxOptions {
-                args: json!({ "a": null, "b": true, "c": [false, 1.5, "x", null], "d": { "e": false, "f": [] }, "e": "s" }),
+                args: json!({ "a": null, "b": true, "c": [false, 1.5, "x", null], "d": { "e": false, "f": [] }, "e": "s" }).into(),
                 ..SandboxOptions::default()
             },
         )

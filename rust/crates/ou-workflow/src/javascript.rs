@@ -9,10 +9,10 @@
 //! - Arguments that are text but not JSON fail the step with `serde_json`'s
 //!   reason, not V8's.
 
+use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::SandboxOptions;
-use serde_json::{json, Map, Value};
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
@@ -27,15 +27,15 @@ const MAX_REASON_LENGTH: usize = 1_000;
 /// Leaves `returnValue` out when the script returns nothing (`undefined`),
 /// matching Node's `JavaScript.ts`.
 pub(crate) async fn run_javascript(
-    args: &Map<String, Value>,
+    args: &JsObject,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let remaining_ms = ctx.remaining_workflow_ms;
     Ok(match run_script(args, ctx, Some(remaining_ms)).await {
         Ok(Some(returned)) => {
-            ComponentRunOutcome::ok("success", json!({ "returnValue": returned }))
+            ComponentRunOutcome::ok("success", JsObject::from([("returnValue", returned)]))
         }
-        Ok(None) => ComponentRunOutcome::ok("success", json!({})),
+        Ok(None) => ComponentRunOutcome::ok("success", JsObject::new()),
         Err(error) => script_failed(error, ctx.logs),
     })
 }
@@ -45,16 +45,20 @@ pub(crate) async fn run_javascript(
 /// when it gives one). Its script runs for the script time limit alone, as
 /// Node's does.
 pub(crate) async fn run_javascript_check(
-    args: &Map<String, Value>,
+    args: &JsObject,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let (mut outcome, reason) = match run_script(args, ctx, None).await {
         Ok(returned) => {
-            let returned = returned.unwrap_or(Value::Null);
+            let returned = returned.unwrap_or_default();
             let (is_yes, reason) = decide(&returned);
             let (port, said) = if is_yes { ("yes", "Yes") } else { ("no", "No") };
             ctx.logs.push(format!("{said}: {reason}"));
-            let values = json!({ "returnValue": returned, "reason": reason.clone() });
+            let values = [
+                ("returnValue", returned),
+                ("reason", reason.as_str().into()),
+            ];
+            let values = JsObject::from(values);
             (ComponentRunOutcome::ok(port, values), reason)
         }
         Err(error) => (script_failed(error.clone(), ctx.logs), error),
@@ -69,10 +73,10 @@ pub(crate) async fn run_javascript_check(
 /// `Ok(Some(value))` when it returned a JSON value (`null` included), and
 /// `Err` for why the script did not run or what it threw.
 async fn run_script(
-    args: &Map<String, Value>,
+    args: &JsObject,
     ctx: &mut ComponentRunContext<'_>,
     remaining_ms: Option<u64>,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<JsValue>, String> {
     let script_args = script_args(args)?;
     if remaining_ms == Some(0) {
         return Err(NO_TIME_LEFT.to_string());
@@ -89,7 +93,10 @@ async fn run_script(
         project_id: Some(ctx.project_id.to_string()),
         ..SandboxOptions::default()
     };
-    let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
+    let code = args
+        .get("code")
+        .and_then(JsValue::as_str)
+        .unwrap_or_default();
     let result = ctx.sandbox_runner.run_code(code, options).outside().await;
     ctx.logs.extend(result.log_messages);
     // The sandbox, as Node's, says "Sandbox script failed" when what was
@@ -102,13 +109,11 @@ async fn run_script(
 }
 
 /// `args.arguments || {}`, text read as JSON.
-fn script_args(args: &Map<String, Value>) -> Result<Value, String> {
+fn script_args(args: &JsObject) -> Result<JsValue, String> {
     match args.get("arguments") {
-        Some(Value::String(text)) if !text.is_empty() => {
-            serde_json::from_str(text).map_err(|err| err.to_string())
-        }
+        Some(JsValue::String(text)) if !text.is_empty() => js::json_parse(text),
         Some(value) if js::is_truthy(value) => Ok(value.clone()),
-        _ => Ok(json!({})),
+        _ => Ok(JsObject::new().into()),
     }
 }
 
@@ -116,19 +121,19 @@ fn script_args(args: &Map<String, Value>) -> Result<Value, String> {
 fn script_failed(error: String, logs: &mut Vec<String>) -> ComponentRunOutcome {
     logs.push("Error running script".to_string());
     logs.push(error.clone());
-    ComponentRunOutcome::ok("error", json!({ "error": error }))
+    ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]))
 }
 
 /// `decideJavaScriptCheck`: whether to go on Yes, and why.
-fn decide(returned: &Value) -> (bool, String) {
+fn decide(returned: &JsValue) -> (bool, String) {
     match returned {
-        Value::Bool(true) => (true, "The script returned true.".to_string()),
-        Value::Object(object) => {
+        JsValue::Bool(true) => (true, "The script returned true.".to_string()),
+        JsValue::Object(object) => {
             let given = match object.get("reason") {
-                Some(Value::String(text)) => shortened(js::js_trim(text)),
+                Some(JsValue::String(text)) => shortened(js::js_trim(text)),
                 _ => String::new(),
             };
-            let is_yes = object.get("proceed") == Some(&Value::Bool(true));
+            let is_yes = object.get("proceed") == Some(&JsValue::Bool(true));
             let fallback = if is_yes {
                 "The script returned proceed: true."
             } else {
@@ -141,7 +146,7 @@ fn decide(returned: &Value) -> (bool, String) {
             };
             (is_yes, reason)
         }
-        Value::Bool(false) => (false, "The script returned false.".to_string()),
+        JsValue::Bool(false) => (false, "The script returned false.".to_string()),
         _ => (
             false,
             "The script returned neither true nor proceed: true.".to_string(),
@@ -175,6 +180,7 @@ mod tests {
 
     use super::*;
     use crate::test_step_context::StepHarness;
+    use serde_json::{json, Map, Value};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -183,7 +189,8 @@ mod tests {
         component_id: &str,
         args: Value,
     ) -> Result<ComponentRunOutcome, WorkflowError> {
-        let args = args.as_object().cloned().unwrap_or_default();
+        let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        let args = args.into();
         let mut ctx = harness.context();
         if component_id == "javascript" {
             run_javascript(&args, &mut ctx).await
@@ -205,7 +212,7 @@ mod tests {
         let outcome = run(&mut harness, component_id, args).await?;
         Ok((
             outcome.execute_port,
-            outcome.return_values,
+            outcome.return_values.into(),
             outcome.execute_port_reason,
             harness.logs,
         ))

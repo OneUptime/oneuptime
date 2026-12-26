@@ -32,7 +32,7 @@ async fn eval_ok(code: &str) -> Value {
         "unexpected JS error: {:?}",
         res.script_error
     );
-    res.return_value
+    res.return_value.into()
 }
 
 #[tokio::test]

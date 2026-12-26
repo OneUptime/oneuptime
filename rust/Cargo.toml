@@ -134,6 +134,8 @@ http-body-util = "0.1"
 icu_properties = "2"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+# JSON objects whose fields keep their order (ou-config; already built for others).
+indexmap = "2"
 # The IANA time zone database the server works out times in (ou-tz): jiff reads the copy
 # jiff-tzdb bundles, never the host's zoneinfo. jiff-tzdb is released with every IANA
 # release, so `cargo update -p jiff-tzdb` brings it up to date (#14528).

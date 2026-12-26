@@ -14,10 +14,10 @@
 //!   `Dec 25, 2025` and `2025/12/25`, which are not read here.
 //! - Join reads a list written as JSON; Node also reads JSON5 there.
 
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use regex_automata::meta::{BuildError, Regex};
 use regex_automata::Input;
-use serde_json::{json, Map, Value};
 
 use crate::components::{
     ComponentRunOutcome, MAX_MADE_MB, TRANSFORM_MAX_REGEX_INPUT_LEN,
@@ -39,24 +39,30 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-fn success(result: Value, matched: bool) -> ComponentRunOutcome {
-    ComponentRunOutcome::ok("success", json!({ "result": result, "matched": matched }))
+fn success(result: impl Into<JsValue>, matched: bool) -> ComponentRunOutcome {
+    let values = [
+        ("result", result.into()),
+        ("matched", JsValue::Bool(matched)),
+    ];
+    ComponentRunOutcome::ok("success", JsObject::from(values))
 }
 
-fn failure(result: Value, error: String) -> ComponentRunOutcome {
-    ComponentRunOutcome::ok(
-        "error",
-        json!({ "result": result, "matched": false, "error": error }),
-    )
+fn failure(result: impl Into<JsValue>, error: String) -> ComponentRunOutcome {
+    let values = [
+        ("result", result.into()),
+        ("matched", JsValue::Bool(false)),
+        ("error", error.into()),
+    ];
+    ComponentRunOutcome::ok("error", JsObject::from(values))
 }
 
 /// `isEmptyValue`: nothing, blank text or an empty list. An object, even an
 /// empty one, is a value.
-fn is_empty_value(value: Option<&Value>) -> bool {
+fn is_empty_value(value: Option<&JsValue>) -> bool {
     match value {
-        None | Some(Value::Null) => true,
-        Some(Value::String(text)) => js::js_trim(text).is_empty(),
-        Some(Value::Array(items)) => items.is_empty(),
+        None | Some(JsValue::Null) => true,
+        Some(JsValue::String(text)) => js::js_trim(text).is_empty(),
+        Some(JsValue::Array(items)) => items.is_empty(),
         Some(_) => false,
     }
 }
@@ -244,10 +250,10 @@ fn is_numeric_text(text: &str) -> bool {
 
 /// `parseDateInput`: milliseconds since 1970 for a number (seconds when
 /// under 1e11), numeric text, or date text.
-fn parse_date_input(value: &Value) -> Option<i64> {
+fn parse_date_input(value: &JsValue) -> Option<i64> {
     match value {
-        Value::Number(_) => date_from_number(js::value_to_number(value)),
-        Value::String(text) => {
+        JsValue::Number(number) => date_from_number(*number),
+        JsValue::String(text) => {
             let text = js::js_trim(text);
             if is_numeric_text(text) {
                 date_from_number(js::string_to_number(text))
@@ -298,15 +304,15 @@ fn utc_string(ms: i64) -> String {
 }
 
 /// `formatDateValue`.
-fn format_date_value(ms: i64, format: &str) -> Value {
+fn format_date_value(ms: i64, format: &str) -> JsValue {
     let iso = iso_string(ms);
     match format {
-        "date-only" => json!(&iso[..10]),
-        "time-only" => json!(&iso[11..19]),
-        "utc" => json!(utc_string(ms)),
-        "unix-seconds" => json!(ms.div_euclid(1000)),
-        "unix-ms" => json!(ms),
-        _ => json!(iso),
+        "date-only" => iso[..10].into(),
+        "time-only" => iso[11..19].into(),
+        "utc" => utc_string(ms).into(),
+        "unix-seconds" => JsValue::Number(ms.div_euclid(1000) as f64),
+        "unix-ms" => JsValue::Number(ms as f64),
+        _ => iso.into(),
     }
 }
 
@@ -335,7 +341,7 @@ fn compile(
     Regex::new(pattern).map_err(|err| {
         let message = pattern_problem(pattern, flags, &err);
         logs.push(format!("Transform Data failed: {message}"));
-        failure(json!(""), message)
+        failure("", message)
     })
 }
 
@@ -368,27 +374,24 @@ fn replace_all(
 }
 
 fn regex_extract(
-    args: &Map<String, Value>,
-    input: Option<&Value>,
+    args: &JsObject,
+    input: Option<&JsValue>,
     logs: &mut Vec<String>,
 ) -> ComponentRunOutcome {
     let pattern = js::truthy_to_string(args.get("pattern"));
     if pattern.is_empty() {
-        return failure(
-            json!(""),
-            "Regular Expression Pattern is required.".to_string(),
-        );
+        return failure("", "Regular Expression Pattern is required.".to_string());
     }
     if js::utf16_len(&pattern) > TRANSFORM_MAX_REGEX_PATTERN_LEN {
         return failure(
-            json!(""),
+            "",
             format!("Regular Expression Pattern cannot exceed {TRANSFORM_MAX_REGEX_PATTERN_LEN} characters."),
         );
     }
     let text = js::to_text(input);
     if js::utf16_len(&text) > TRANSFORM_MAX_REGEX_INPUT_LEN {
         return failure(
-            json!(""),
+            "",
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex extraction."),
         );
     }
@@ -399,7 +402,7 @@ fn regex_extract(
     let mut captures = regex.create_captures();
     regex.captures(text.as_str(), &mut captures);
     if !captures.is_match() {
-        return success(json!(""), false);
+        return success("", false);
     }
     let groups: Vec<Option<&str>> = (0..captures.group_len())
         .map(|group| captures.get_group(group).map(|span| &text[span.range()]))
@@ -416,12 +419,12 @@ fn regex_extract(
         None => usize::from(groups.len() > 1),
     };
     let result = groups.get(index).copied().flatten().unwrap_or("");
-    success(json!(result), true)
+    success(result, true)
 }
 
 fn replace(
-    args: &Map<String, Value>,
-    input: Option<&Value>,
+    args: &JsObject,
+    input: Option<&JsValue>,
     logs: &mut Vec<String>,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
@@ -431,25 +434,22 @@ fn replace(
     let text = js::to_text(input);
     if search.is_empty() {
         let no_search = "Find Text or Pattern is required.";
-        return Ok(failure(json!(text), no_search.to_string()));
+        return Ok(failure(text, no_search.to_string()));
     }
     if !use_regex {
         let found = text.matches(&search).count();
         room.take(found.saturating_mul(replacement.len()))?;
-        return Ok(success(
-            json!(text.replace(&search, &replacement)),
-            found > 0,
-        ));
+        return Ok(success(text.replace(&search, &replacement), found > 0));
     }
     if js::utf16_len(&search) > TRANSFORM_MAX_REGEX_PATTERN_LEN {
         return Ok(failure(
-            json!(text),
+            text,
             format!("Pattern cannot exceed {TRANSFORM_MAX_REGEX_PATTERN_LEN} characters."),
         ));
     }
     if js::utf16_len(&text) > TRANSFORM_MAX_REGEX_INPUT_LEN {
         return Ok(failure(
-            json!(text),
+            text,
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex replace."),
         ));
     }
@@ -458,24 +458,24 @@ fn replace(
         Err(failed) => return Ok(failed),
     };
     if !regex.is_match(text.as_str()) {
-        return Ok(success(json!(text), false));
+        return Ok(success(text, false));
     }
     // The replacement is used as it is: Node hands it over through a
     // function, so `$1` is not expanded.
     let replaced = replace_all(&regex, &text, &replacement, room)?;
-    Ok(success(json!(replaced), true))
+    Ok(success(replaced, true))
 }
 
 /// `toArrayForJoin`: a list, a list written as JSON, or one value; nothing
 /// and blank text are no values.
-fn to_array_for_join(value: Option<&Value>) -> Vec<Value> {
+fn to_array_for_join(value: Option<&JsValue>) -> Vec<JsValue> {
     match value {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::String(text)) if js::js_trim(text).is_empty() => Vec::new(),
-        Some(Value::String(text)) => match serde_json::from_str(js::js_trim(text)) {
-            Ok(Value::Array(items)) => items,
-            _ => vec![Value::String(text.clone())],
+        None | Some(JsValue::Null) => Vec::new(),
+        Some(JsValue::Array(items)) => items.clone(),
+        Some(JsValue::String(text)) if js::js_trim(text).is_empty() => Vec::new(),
+        Some(JsValue::String(text)) => match js_json::parse(js::js_trim(text)) {
+            Some(JsValue::Array(items)) => items,
+            _ => vec![text.as_str().into()],
         },
         Some(other) => vec![other.clone()],
     }
@@ -483,7 +483,7 @@ fn to_array_for_join(value: Option<&Value>) -> Vec<Value> {
 
 /// `value?.toString()` unless that is "", else `default`, with `\n`, `\r`
 /// and `\t` written out read as the characters.
-fn delimiter(value: Option<&Value>, default: &str) -> String {
+fn delimiter(value: Option<&JsValue>, default: &str) -> String {
     let raw = js::to_string_unless_null(value)
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| default.to_string());
@@ -491,17 +491,14 @@ fn delimiter(value: Option<&Value>, default: &str) -> String {
 }
 
 /// Runs the Transform Data step.
-pub(crate) fn run_transform_data(
-    args: &Map<String, Value>,
-    logs: &mut Vec<String>,
-) -> ComponentRunOutcome {
+pub(crate) fn run_transform_data(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
     transform_data(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
-        .unwrap_or_else(|too_long| failure(json!(""), format!("The result comes to {too_long}.")))
+        .unwrap_or_else(|too_long| failure("", format!("The result comes to {too_long}.")))
 }
 
 /// The step, with `room` for the text it makes.
 fn transform_data(
-    args: &Map<String, Value>,
+    args: &JsObject,
     logs: &mut Vec<String>,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
@@ -519,14 +516,14 @@ fn transform_data(
                     .get("fallback")
                     .filter(|fallback| !fallback.is_null())
                     .cloned()
-                    .unwrap_or_else(|| json!("")),
+                    .unwrap_or_else(|| "".into()),
             };
             success(result, has_value)
         }
         "format-date" => {
             let Some(ms) = input.and_then(parse_date_input) else {
                 let no_date = "Input Value could not be parsed as a valid date.";
-                return Ok(failure(json!(""), no_date.to_string()));
+                return Ok(failure("", no_date.to_string()));
             };
             let format = js::to_string_unless_null(args.get("date-format"))
                 .map(|text| js::js_trim(&text).to_lowercase())
@@ -541,32 +538,30 @@ fn transform_data(
             let mut parts = Vec::new();
             for part in text.split(delimiter.as_str()).filter(|_| !text.is_empty()) {
                 room.take(PART)?;
-                parts.push(js::js_trim(part));
+                parts.push(js::js_trim(part).into());
             }
-            success(json!(parts), !parts.is_empty())
+            let has_parts = !parts.is_empty();
+            success(JsValue::Array(parts), has_parts)
         }
         "join" => {
             let list = to_array_for_join(input);
             let delimiter = delimiter(args.get("join-delimiter"), ", ");
             let joined = js::join_texts(&list, &delimiter, room)?;
-            success(json!(joined), !list.is_empty())
+            success(joined, !list.is_empty())
         }
         "lowercase" => {
             let text = js::to_text(input);
-            success(json!(text.to_lowercase()), !text.is_empty())
+            success(text.to_lowercase(), !text.is_empty())
         }
         "uppercase" => {
             let text = js::to_text(input);
-            success(json!(text.to_uppercase()), !text.is_empty())
+            success(text.to_uppercase(), !text.is_empty())
         }
         "trim" => {
             let text = js::to_text(input);
-            success(json!(js::js_trim(&text)), !text.is_empty())
+            success(js::js_trim(&text), !text.is_empty())
         }
-        other => failure(
-            json!(""),
-            format!("Unsupported transform operation: {other}"),
-        ),
+        other => failure("", format!("Unsupported transform operation: {other}")),
     })
 }
 
@@ -576,13 +571,14 @@ mod tests {
     //! same arguments (run with the server's time zone, UTC).
 
     use super::*;
+    use serde_json::{json, Map, Value};
 
     /// The port, values and log of one run.
     fn transform(args: Value) -> (String, Value, Vec<String>) {
         let mut logs = Vec::new();
-        let args = args.as_object().cloned().unwrap_or_default();
-        let outcome = run_transform_data(&args, &mut logs);
-        (outcome.execute_port, outcome.return_values, logs)
+        let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        let outcome = run_transform_data(&args.into(), &mut logs);
+        (outcome.execute_port, outcome.return_values.into(), logs)
     }
 
     /// Runs each case and checks the result, `matched` and port it gives.
@@ -648,7 +644,7 @@ mod tests {
         let commas = ",".repeat(50_000);
         let made = |args: Value| {
             let args = args.as_object().cloned().unwrap_or_default();
-            transform_data(&args, &mut Vec::new(), &TextRoom::of_megabytes(1)).is_ok()
+            transform_data(&args.into(), &mut Vec::new(), &TextRoom::of_megabytes(1)).is_ok()
         };
         let replace = |input: &str, by_pattern: bool| {
             json!({

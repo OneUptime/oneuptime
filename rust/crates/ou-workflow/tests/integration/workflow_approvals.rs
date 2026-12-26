@@ -97,7 +97,7 @@ fn start(is_test_run: bool) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: WORKFLOW.to_string(),
         workflow_log_id: None,
-        data: json!({ "from": "trigger" }),
+        data: json!({ "from": "trigger" }).into(),
         is_test_run,
         is_dry_run: false,
         call_chain: Vec::new(),

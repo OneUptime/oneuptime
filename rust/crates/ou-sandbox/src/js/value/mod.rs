@@ -12,8 +12,8 @@ pub(super) use crate::js::heap::{
 pub(super) use crate::js::json;
 pub(super) use crate::js::regexp::JsRegExp;
 pub(super) use crate::js::source::SourceText;
+pub(super) use ou_config::js_json::{JsObject as JsonObject, JsValue as Json};
 pub(super) use parking_lot::Mutex;
-pub(super) use serde_json::{Map, Number, Value};
 pub(super) use std::cell::RefCell;
 pub(super) use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub(super) use std::mem::size_of;

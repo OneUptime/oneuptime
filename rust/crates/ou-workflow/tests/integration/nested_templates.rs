@@ -2,6 +2,7 @@
 //! blocks, and past that left as they are written, not a step of the thread's stack for every
 //! level the text holds.
 
+use ou_config::js_json::JsObject;
 use ou_testkit::{block_on_a_server_thread, on_a_server_thread};
 use ou_workflow::{
     ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, TemplateEngine,
@@ -30,8 +31,7 @@ fn in_loops(levels: usize, inner: &str) -> String {
 /// first finds again.
 fn rendered(template: String) -> std::io::Result<String> {
     on_a_server_thread(move || {
-        let mut storage: Map<String, Value> = Map::new();
-        storage.insert("orders".to_owned(), json!([{"id": 42}]));
+        let storage = JsObject::from([("orders", json!([{"id": 42}]).into())]);
         TemplateEngine::render_string(&storage, &template, false, None)
     })
 }
@@ -122,7 +122,7 @@ fn run_handing_on(value: &str) -> Result<WorkflowLogRecord, Box<dyn std::error::
             .execute(ExecuteWorkflowRequest {
                 workflow_id: "nested".to_owned(),
                 workflow_log_id: None,
-                data: json!({}),
+                data: json!({}).into(),
                 is_test_run: false,
                 is_dry_run: false,
                 call_chain: vec![],
