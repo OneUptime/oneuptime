@@ -138,6 +138,8 @@ pub const CALL_VOICE_VALUES: &[&str] = &[
 ];
 
 pub(super) const MAX_TELEMETRY_RETENTION_DAYS: i64 = 3650;
+/// What the settings call the days a project keeps telemetry without days of its own.
+pub(super) const DEFAULT_TELEMETRY_RETENTION_TITLE: &str = "Default Telemetry Retention (Days)";
 pub(super) const MAX_NUMBER_PREFIX_LENGTH: usize = 20;
 pub(super) const MAX_NEXT_NUMBER: i64 = 1_000_000_000;
 pub(super) const MAX_AI_CONTEXT_CHARACTERS: usize = 20_000;
@@ -346,7 +348,7 @@ pub fn validate_project_settings(
     apply_ai_daily_limit_rules(data, billing_enabled)?;
     apply_ai_run_limit_rules(data)?;
     apply_telemetry_ingestion_budget_rules(data)?;
-    apply_project_max_telemetry_retention_rule(data)?;
+    apply_telemetry_retention_days_rules(data)?;
     apply_ai_context_rules(data)?;
     apply_security_risk_rules(data)?;
     apply_security_automatic_response_limit_rules(data)?;
@@ -648,30 +650,43 @@ pub(super) fn apply_telemetry_ingestion_budget_rules(data: &mut PgRow) -> Result
     Ok(())
 }
 
-pub(super) fn apply_project_max_telemetry_retention_rule(data: &mut PgRow) -> Result<(), DbError> {
-    let Some(raw) = data.get("maxTelemetryRetentionInDays").cloned() else {
-        return Ok(());
-    };
-    if raw.is_null() {
-        return Ok(());
-    }
-    if let Some(s) = raw.as_str() {
-        if s.trim().is_empty() {
-            data.insert("maxTelemetryRetentionInDays".to_string(), Value::Null);
-            return Ok(());
+/// How long a project may keep its telemetry, where 0 is no limit and empty follows the server,
+/// and how long it keeps what has no days of its own (`getTelemetryRetentionLimitProblem`).
+pub(super) fn apply_telemetry_retention_days_rules(data: &mut PgRow) -> Result<(), DbError> {
+    for (column, title, fewest, too_few) in [
+        (
+            "maxTelemetryRetentionInDays",
+            "Maximum Telemetry Retention (Days)",
+            0,
+            "must be 0 or more days. Use 0 for no limit, or leave it empty for the server maximum.",
+        ),
+        (
+            "defaultTelemetryRetentionInDays",
+            DEFAULT_TELEMETRY_RETENTION_TITLE,
+            1,
+            "must be at least 1\u{a0}day. Leave it empty for 15\u{a0}days.",
+        ),
+    ] {
+        let Some(raw) = data.get(column).filter(|days| !days.is_null()) else {
+            continue;
+        };
+        if raw.as_str().is_some_and(|text| text.trim().is_empty()) {
+            data.insert(column.to_string(), Value::Null);
+            continue;
         }
+        let refused = |why: String| Err(DbError::BadData(format!("{title} {why}")));
+        let Some(days) = coerce_i64(raw) else {
+            return refused("must be a whole number of days.".to_string());
+        };
+        if days < fewest {
+            return refused(too_few.to_string());
+        }
+        if days > MAX_TELEMETRY_RETENTION_DAYS {
+            let most = format_commas(MAX_TELEMETRY_RETENTION_DAYS);
+            return refused(format!("can be at most {most}\u{a0}days."));
+        }
+        data.insert(column.to_string(), json!(days));
     }
-    let Some(days) = coerce_i64(&raw) else {
-        return Err(DbError::BadData(format!(
-            "maxTelemetryRetentionInDays must be a whole number between 1 and {MAX_TELEMETRY_RETENTION_DAYS}."
-        )));
-    };
-    if !(1..=MAX_TELEMETRY_RETENTION_DAYS).contains(&days) {
-        return Err(DbError::BadData(format!(
-            "maxTelemetryRetentionInDays must be a whole number between 1 and {MAX_TELEMETRY_RETENTION_DAYS}."
-        )));
-    }
-    data.insert("maxTelemetryRetentionInDays".to_string(), json!(days));
     Ok(())
 }
 

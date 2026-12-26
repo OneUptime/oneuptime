@@ -3,6 +3,8 @@
 use super::*;
 use ou_db_pg::typed_values::{email, phone};
 use ou_telemetry::budget_ceiling::refuse_shares_above_project;
+use ou_telemetry::retention_limits::RetentionMaximum;
+use ou_telemetry::validation::TelemetryValidationError;
 
 /// Validates and normalizes `Project.callVoice` (including the server's
 /// `letProjectsChooseCallVoice` switch and Cloud restriction).
@@ -812,9 +814,39 @@ pub async fn check_security_case_ai_hold_priority(
     Ok(())
 }
 
-/// Checks `defaultTelemetryRetentionInDays` and `telemetryRetentionConfig`
-/// against the effective telemetry retention maximum (`Project.maxTelemetryRetentionInDays`
-/// or `GlobalConfig.maxTelemetryRetentionInDays`) for non-root callers.
+/// The column of the most days telemetry may be kept, of the server and of a project.
+const MOST_TELEMETRY_DAYS: &str = "maxTelemetryRetentionInDays";
+
+/// The most days telemetry may be kept as the row says that `which` finds: the server's own
+/// (`GlobalConfig`), or a project's (`Project`).
+///
+/// # Errors
+///
+/// When it cannot be read: a number of days that nothing was compared with may not be saved.
+pub async fn most_telemetry_days(
+    service: &PgService,
+    table: &str,
+    which: PgRow,
+) -> Result<Option<i64>, DbError> {
+    let Some(table) = find_table(table) else {
+        return Ok(None);
+    };
+    let select = Map::from_iter([(MOST_TELEMETRY_DAYS.to_string(), Value::Bool(true))]);
+    let props = root_no_hooks();
+    let found = service
+        .find_by(table, which, Some(&select), None, 0, 1, &props, false)
+        .await?;
+    let days = found
+        .rows
+        .first()
+        .and_then(|row| row.get(MOST_TELEMETRY_DAYS));
+    Ok(days.and_then(coerce_i64))
+}
+
+/// Refuses days in `patch` that are longer than the project may keep its telemetry: its default
+/// and those of each type of telemetry, held to the project's own maximum or else to the
+/// server's (`assertProjectTelemetryRetentionWithinLimit`). The server's own writes are not held
+/// to it.
 pub async fn assert_project_telemetry_retention_within_limit(
     service: &PgService,
     project_table: &'static PgTableDescriptor,
@@ -822,95 +854,41 @@ pub async fn assert_project_telemetry_retention_within_limit(
     update_by: Option<&mut UpdateBy>,
     is_root: bool,
 ) -> Result<(), DbError> {
-    if is_root {
-        return Ok(());
-    }
-    let touches_default = patch.contains_key("defaultTelemetryRetentionInDays");
-    let touches_config = patch.contains_key("telemetryRetentionConfig");
-    if !touches_default && !touches_config {
+    let default = patch
+        .get("defaultTelemetryRetentionInDays")
+        .and_then(coerce_i64);
+    let config = patch
+        .get("telemetryRetentionConfig")
+        .filter(|config| config.is_object());
+    if is_root || (default.is_none() && config.is_none()) {
         return Ok(());
     }
 
-    let mut server_max: Option<i64> = None;
-    if let Some(gc_table) = find_table("GlobalConfig") {
-        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
-        if let Ok(found) = service
-            .find_by(
-                gc_table,
-                Map::new(),
-                Some(&sel),
-                None,
-                0,
-                1,
-                &root_no_hooks(),
-                false,
-            )
-            .await
-        {
-            server_max = found
-                .rows
-                .first()
-                .and_then(|r| r.get("maxTelemetryRetentionInDays"))
-                .and_then(coerce_i64)
-                .filter(|&d| d > 0);
+    let server_max = most_telemetry_days(service, "GlobalConfig", Map::new()).await?;
+    let check_against = |own_max: Option<&Value>| -> Result<(), DbError> {
+        let Some(max) = RetentionMaximum::of(own_max.and_then(coerce_i64), server_max) else {
+            return Ok(());
+        };
+        let refused = |why: TelemetryValidationError| DbError::BadData(why.to_string());
+        if let Some(days) = default {
+            max.check(days as f64, DEFAULT_TELEMETRY_RETENTION_TITLE)
+                .map_err(refused)?;
         }
-    }
-
-    let check_against_max = |effective_max: i64| -> Result<(), DbError> {
-        if let Some(days) = patch
-            .get("defaultTelemetryRetentionInDays")
-            .and_then(coerce_i64)
-        {
-            if days > effective_max {
-                return Err(DbError::BadData(format!(
-                    "Default telemetry retention ({days} days) cannot exceed the maximum allowed retention of {effective_max} days."
-                )));
-            }
-        }
-        if let Some(cfg) = patch
-            .get("telemetryRetentionConfig")
-            .and_then(Value::as_object)
-        {
-            for (signal, val) in cfg {
-                if let Some(days) = coerce_i64(val) {
-                    if days > effective_max {
-                        return Err(DbError::BadData(format!(
-                            "Telemetry retention for {signal} ({days} days) cannot exceed the maximum allowed retention of {effective_max} days."
-                        )));
-                    }
-                }
-            }
-        }
-        Ok(())
+        config.map_or(Ok(()), |config| max.check_config(config).map_err(refused))
     };
 
-    let patch_max = patch
-        .get("maxTelemetryRetentionInDays")
-        .and_then(coerce_i64)
-        .filter(|&d| d > 0);
-
-    if let Some(upd) = update_by {
-        let sel = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("maxTelemetryRetentionInDays".to_string(), Value::Bool(true)),
-        ]);
-        let projects = service
-            .find_rows_and_hold_update_to_them(project_table, upd, &sel)
-            .await?;
-        for row in &projects {
-            let effective_max = patch_max
-                .or_else(|| {
-                    row.get("maxTelemetryRetentionInDays")
-                        .and_then(coerce_i64)
-                        .filter(|&d| d > 0)
-                })
-                .or(server_max);
-            if let Some(max_days) = effective_max {
-                check_against_max(max_days)?;
-            }
-        }
-    } else if let Some(max_days) = patch_max.or(server_max) {
-        check_against_max(max_days)?;
+    // A maximum that the same save sets or clears holds already.
+    let set_with_it = patch.get(MOST_TELEMETRY_DAYS);
+    let (Some(update_by), None) = (update_by, set_with_it) else {
+        return check_against(set_with_it);
+    };
+    let columns = ["_id", MOST_TELEMETRY_DAYS].map(|name| (name.to_string(), Value::Bool(true)));
+    let select = Map::from_iter(columns);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+    for project in &projects {
+        check_against(project.get(MOST_TELEMETRY_DAYS))?;
     }
     Ok(())
 }

@@ -22,6 +22,7 @@ mod openstack;
 mod probe_work;
 mod security_case_ai;
 mod storage_arrays;
+mod telemetry_retention;
 mod vcenters;
 mod video_calls;
 mod xcp_ng;
