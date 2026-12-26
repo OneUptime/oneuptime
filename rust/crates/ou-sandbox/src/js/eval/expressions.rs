@@ -40,8 +40,7 @@ impl Evaluator {
                     JsValue::string(s.clone())
                 }
                 Expr::RegExp { pattern, flags } => {
-                    let re = JsRegExp::compile(pattern, flags)?;
-                    JsValue::RegExp(re)
+                    JsValue::RegExp(JsRegExp::compile_with_host(pattern, flags, &self.host)?)
                 }
                 Expr::Template(parts) => {
                     let mut out = String::new();
