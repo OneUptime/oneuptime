@@ -1166,12 +1166,31 @@ pub async fn judge_snmp_trap(
     }
 }
 
-/// The steps that name a device, of the `Network Device` monitors that watch it.
+/// By what a trap of `device` is judged.
 async fn find_trap_evaluations(
     pool: &PgPool,
     device: &TrapCandidateDevice,
 ) -> Result<Vec<TrapEvaluation>, sqlx::Error> {
-    let monitor_ids = find_monitors_for_network_device(pool, device.project_id, device.id).await?;
+    let steps = find_steps_of_device(pool, device.project_id, device.id).await?;
+    let evaluations = steps.into_iter();
+    let evaluations = evaluations.map(|(monitor_id, monitor_step_id)| TrapEvaluation {
+        monitor_id,
+        monitor_step_id,
+        project_id: device.project_id,
+        network_device_id: device.id,
+        network_device_name: device.name.clone(),
+    });
+    Ok(evaluations.collect())
+}
+
+/// The steps that name a device, each with its monitor, of the `Network Device` monitors that
+/// watch it. A step that was saved before steps had ids has none.
+pub(crate) async fn find_steps_of_device(
+    pool: &PgPool,
+    project_id: Uuid,
+    device_id: Uuid,
+) -> Result<Vec<(Uuid, Option<String>)>, sqlx::Error> {
+    let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
     if monitor_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -1180,8 +1199,8 @@ async fn find_trap_evaluations(
             .bind(&monitor_ids)
             .fetch_all(pool)
             .await?;
-    let device_id = device.id.to_string();
-    let mut evaluations = Vec::new();
+    let device_id = device_id.to_string();
+    let mut found = Vec::new();
     for (monitor_id, steps) in monitors {
         let steps = steps.unwrap_or_default();
         let steps = steps
@@ -1191,20 +1210,14 @@ async fn find_trap_evaluations(
             let named = step.pointer("/value/networkDeviceMonitor/networkDeviceId");
             stored_id(named).is_some_and(|named| named.eq_ignore_ascii_case(&device_id))
         });
-        evaluations.extend(of_device.map(|step| TrapEvaluation {
-            monitor_id,
-            monitor_step_id: stored_id(step.pointer("/value/id")),
-            project_id: device.project_id,
-            network_device_id: device.id,
-            network_device_name: device.name.clone(),
-        }));
+        found.extend(of_device.map(|step| (monitor_id, stored_id(step.pointer("/value/id")))));
     }
-    Ok(evaluations)
+    Ok(found)
 }
 
 /// Finds active `Network Device` monitors watching `device_id` via `"MonitorNetworkDevice"`
 /// (falling back to scanning `Monitor.monitorSteps` if the join table has no rows).
-pub async fn find_monitors_for_network_device(
+async fn find_monitors_for_network_device(
     pool: &PgPool,
     project_id: Uuid,
     device_id: Uuid,

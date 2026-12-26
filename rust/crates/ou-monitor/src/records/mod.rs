@@ -314,11 +314,21 @@ pub(crate) fn step_ids(steps: &Value) -> HashSet<String> {
 pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
     items(steps.pointer("/value/monitorStepsInstanceArray"))
         .iter()
-        .flat_map(|step| {
-            items(step.pointer("/value/monitorCriteria/value/monitorCriteriaInstanceArray"))
-        })
-        .filter_map(|criteria| criteria.get("value").and_then(Value::as_object))
+        .filter_map(|step| step.get("value").and_then(Value::as_object))
+        .flat_map(criteria_of_step)
         .collect()
+}
+
+/// Every criteria of one step.
+pub(crate) fn criteria_of_step(
+    step: &Map<String, Value>,
+) -> impl Iterator<Item = &Map<String, Value>> {
+    let criteria = step
+        .get("monitorCriteria")
+        .and_then(|criteria| criteria.pointer("/value/monitorCriteriaInstanceArray"));
+    items(criteria)
+        .iter()
+        .filter_map(|criteria| criteria.get("value").and_then(Value::as_object))
 }
 
 /// The templates each criteria resolves its records with when it is no
