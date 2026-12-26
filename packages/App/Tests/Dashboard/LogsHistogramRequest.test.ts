@@ -7,12 +7,14 @@ import {
   test,
 } from "@jest/globals";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import NotContains from "Common/Types/BaseDatabase/NotContains";
 import Search from "Common/Types/BaseDatabase/Search";
 import Wildcard from "Common/Types/BaseDatabase/Wildcard";
 import { JSONObject } from "Common/Types/JSON";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Query from "Common/Types/BaseDatabase/Query";
 import Log from "Common/Models/AnalyticsModels/Log";
+import queryStringToFilter from "Common/Types/Log/LogQueryToFilter";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import OneUptimeDate from "Common/Types/Date";
@@ -21,6 +23,7 @@ import {
   applyTypedLogFilterToRequest,
   buildLogsAggregateScope,
   buildLogsHistogramRequest,
+  getLogFiltersOfTheListAlone,
   getLogsChosenFacetKeys,
   parseLogsHistogramResponse,
   pickTypedLogFilter,
@@ -797,13 +800,13 @@ describe("preserveBaseAttributesInTypedFilter", () => {
 });
 
 /*
- * Two filters on one attribute key (`@k:a* @k:*b`, or a mixed chip group)
- * compile to an ARRAY of operators, which the list evaluates one by one but
- * the aggregate endpoints read as `IN (...)` — and an operator stringified
- * into an IN list is '[object Object]', a chart of nothing under a table of
- * rows. Such a value is left to the list on both paths.
+ * Two filters on one attribute key (`@k:>=500 @k:<=599`, or a mixed chip
+ * group) compile to an ARRAY of operators. The aggregate endpoints AND them
+ * as the list does, so the chart, the counts and Analytics hold the same
+ * logs. They used to be left out of the request, and the chart counted every
+ * log above a list of a few.
  */
-describe("attribute values the aggregate endpoints cannot express", () => {
+describe("several conditions on one attribute", () => {
   beforeEach(() => {
     freezeClock();
   });
@@ -812,45 +815,104 @@ describe("attribute values the aggregate endpoints cannot express", () => {
     jest.useRealTimers();
   });
 
-  test("a typed array of operators on one key is not forwarded", () => {
+  // The request as it is sent.
+  function attributesOnTheWire(request: JSONObject): JSONObject {
+    return JSON.parse(JSON.stringify(request))["attributes"] as JSONObject;
+  }
+
+  test("a typed range is sent as its two halves", () => {
     const request: JSONObject = build({
       attributes: { pinned: "yes" } as never,
-      typedFilter: {
-        attributes: {
-          "http.route": [new Wildcard(["/api%"]), new Wildcard(["%users"])],
-          env: "prod",
-        },
-      },
+      typedFilter: queryStringToFilter(
+        "@http.status_code:>=500 @http.status_code:<=599 @env:prod",
+      ),
     });
-    const attributes: JSONObject = request["attributes"] as JSONObject;
 
-    expect(attributes["http.route"]).toBeUndefined();
-    // The keys that CAN be expressed still travel.
-    expect(attributes["env"]).toBe("prod");
-    expect(attributes["pinned"]).toBe("yes");
+    expect(attributesOnTheWire(request)).toEqual({
+      pinned: "yes",
+      env: "prod",
+      "http.status_code": [
+        { _type: "GreaterThanOrEqual", value: 500 },
+        { _type: "LessThanOrEqual", value: 599 },
+      ],
+    });
   });
 
-  test("a mixed chip group (glob + contains) on one key is not forwarded either", () => {
+  test("so is a two-sided pattern", () => {
+    const request: JSONObject = build({
+      typedFilter: queryStringToFilter("@k:a* @k:*z"),
+    });
+
+    expect(attributesOnTheWire(request)).toEqual({
+      k: [
+        { _type: "Wildcard", value: ["a*"] },
+        { _type: "Wildcard", value: ["*z"] },
+      ],
+    });
+  });
+
+  test("and a mixed chip group (glob + contains) on one key", () => {
     const request: JSONObject = build({
       appliedFacetFilters: facets({
         "attributes.http.route": ["/api*", "~users"],
         "attributes.env": ["prod"],
       }),
     });
-    const attributes: JSONObject = request["attributes"] as JSONObject;
 
-    expect(attributes["http.route"]).toBeUndefined();
-    expect(attributes["env"]).toBe("prod");
+    expect(attributesOnTheWire(request)).toEqual({
+      env: "prod",
+      "http.route": [
+        { _type: "Wildcard", value: ["/api*"] },
+        { _type: "Search", value: "users" },
+      ],
+    });
+  });
+});
+
+/*
+ * A filter of a column that the endpoints have no field for narrows the list
+ * alone. The page names it under the chart (LogsViewer's chartNote).
+ */
+describe("getLogFiltersOfTheListAlone", () => {
+  function listAlone(search: string): Array<string> {
+    return getLogFiltersOfTheListAlone(queryStringToFilter(search));
+  }
+
+  test("what the request can carry is not named", () => {
+    expect(getLogFiltersOfTheListAlone(undefined)).toEqual([]);
+    expect(
+      listAlone(
+        "severity:error service:checkout trace:abc span:(d OR e) timeout @k:>=5 @k:<=9 -@k:7",
+      ),
+    ).toEqual([]);
+    expect(listAlone("-severity:(debug OR trace) -service:checkout")).toEqual(
+      [],
+    );
+    // A page of no trace, span or session.
+    expect(
+      getLogFiltersOfTheListAlone({
+        traceId: new Includes([]),
+        spanId: "",
+        sessionId: undefined,
+      }),
+    ).toEqual([]);
   });
 
-  test("a typed array on the ONLY key sends no attributes field at all", () => {
-    const request: JSONObject = build({
-      typedFilter: {
-        attributes: { k: [new Search("a"), new Search("b")] },
-      },
-    });
+  test("a pattern on a column, a trace left out and an exact message are", () => {
+    expect(listAlone("severity:err*")).toEqual(["severityText"]);
+    expect(listAlone("-trace:abc")).toEqual(["!traceId"]);
+    expect(listAlone("service:check* span:*9 message:timeout")).toEqual([
+      "primaryEntityId",
+      "spanId",
+      "body",
+    ]);
+  });
 
-    expect(request["attributes"]).toBeUndefined();
+  test("so are two texts searched for apart, and a text left out", () => {
+    expect(listAlone("refused severity:error timeout")).toEqual(["body"]);
+    expect(
+      getLogFiltersOfTheListAlone({ body: new NotContains("health") }),
+    ).toEqual(["!body"]);
   });
 });
 

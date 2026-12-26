@@ -1,6 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import NotWildcard from "Common/Types/BaseDatabase/NotWildcard";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -137,14 +140,17 @@ describe("MetricsSearchQuery repeated attribute keys", () => {
     expect(operators[1]).toBeInstanceOf(Search);
   });
 
-  test("two plain equalities keep the first — they can only contradict", () => {
+  test("two plain equalities both apply: they contradict, so no metric matches", () => {
     /*
-     * A bare string cannot join an operator array (the analytics compiler
-     * reads an array as operators), and a second exact value on a key already
-     * pinned to one string matches nothing. Keeping the first is the same
-     * reading the logs compiler takes.
+     * Every filter in the bar has to match (#18819). Keeping the first alone
+     * listed the metrics of `a` under a search that also asks for `b`.
      */
-    expect(attributeOf("@k:a @k:b")).toBe("a");
+    expect(attributeOf("@k:a @k:b")).toStrictEqual([
+      new EqualTo("a"),
+      new EqualTo("b"),
+    ]);
+    // The same one twice is one filter.
+    expect(attributeOf("@k:a @k:a")).toBe("a");
   });
 });
 
@@ -327,6 +333,19 @@ describe("mergeMetricsAttributeFilters", () => {
 
     expect(merged["k"]).toBeInstanceOf(Wildcard);
     expect(merged["other"]).toBe("b");
+  });
+
+  test("a chip applies beside what is typed for its attribute", () => {
+    const merged: Record<string, MetricsAttributeFilterValue> =
+      mergeMetricsAttributeFilters({
+        parsed: parseMetricsSearch("@http.status_code:<=599").attributes,
+        chips: [{ facetKey: "attributes.http.status_code", value: ">=500" }],
+      });
+
+    expect(merged["http.status_code"]).toStrictEqual([
+      new LessThanOrEqual(599),
+      new GreaterThanOrEqual(500),
+    ]);
   });
 });
 

@@ -213,7 +213,8 @@ export interface TelemetryViewerProps<T> {
   // -- Toolbar: search --
   searchValue: string;
   onSearchChange: (value: string) => void;
-  onSearchSubmit: () => void;
+  // Search for `search`, or left out, for what the bar holds.
+  onSearchSubmit: (search?: string) => void;
   searchPlaceholder?: string | undefined;
   searchSuggestions?: Array<string> | undefined;
   searchAttributeSuggestions?: Array<string> | undefined;

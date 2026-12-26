@@ -134,6 +134,21 @@ describe("LogChartData.getExactAttributeFilters", () => {
     });
   });
 
+  test("two filters on one attribute of a typed query both narrow the chart", () => {
+    expect(
+      getExactAttributeFilters({
+        attributeFilterQuery:
+          "@http.status_code:>=500 @http.status_code:<=599 @method:POST",
+      }),
+    ).toEqual({
+      "http.status_code": [
+        { _type: "GreaterThanOrEqual", value: 500 },
+        { _type: "LessThanOrEqual", value: 599 },
+      ],
+      method: "POST",
+    });
+  });
+
   test("an explicitly cleared structured filter does not resurrect legacy input", () => {
     expect(
       getExactAttributeFilters({

@@ -15,6 +15,7 @@ import {
   SearchTokenType,
   SearchValueOperator,
   SearchQueryValue,
+  joinAttributeConditions,
   parseSearchQuery,
   predicateToQueryValue,
 } from "../Telemetry/TelemetrySearchQuery";
@@ -116,11 +117,12 @@ type AssignFunction = (
 ) => void;
 
 /*
- * Two filters on one key AND together rather than the second overwriting the
- * first — `@k:a* @k:*b` is "starts with a and ends with b". The compilers
- * accept an array of operators on a column and on a map sub-key and compile
- * each one; a bare string cannot join such an array, so the first wins in
- * that case (a plain equality already pins the value).
+ * Two filters on one column AND together rather than the second overwriting
+ * the first: `trace:a* trace:*b` is "starts with a and ends with b". The
+ * compilers accept an array of operators on a column and compile each one; a
+ * bare string cannot join such an array, so the first wins in that case (a
+ * plain equality already pins the value). An attribute's filters are joined
+ * by joinAttributeConditions, which holds a bare string too.
  */
 const assign: AssignFunction = (
   target: Record<string, unknown>,
@@ -199,7 +201,13 @@ export function queryStringToFilter(queryString: string): LogFilter {
       filter.attributes = {};
     }
 
-    assign(filter.attributes, canonical.key, compiled);
+    filter.attributes[canonical.key] = joinAttributeConditions(
+      filter.attributes[canonical.key] as
+        | SearchQueryValue
+        | Array<SearchQueryValue>
+        | undefined,
+      compiled,
+    );
   }
 
   return filter;

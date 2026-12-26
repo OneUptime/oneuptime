@@ -1,4 +1,5 @@
 import EndsWith from "../BaseDatabase/EndsWith";
+import EqualTo from "../BaseDatabase/EqualTo";
 import GreaterThan from "../BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
 import Includes from "../BaseDatabase/Includes";
@@ -715,6 +716,7 @@ const parseNumericOrString: ParseNumericOrStringFunction = (
 
 export type SearchQueryValue =
   | string
+  | EqualTo<string>
   | Search<string>
   | NotEqual<string>
   | NotContains<string>
@@ -1116,8 +1118,134 @@ export const compileAttributeChipValues: CompileAttributeChipValuesFunction = (
     );
   }
 
-  return predicates.map((predicate: SearchValuePredicate) => {
-    return predicateToQueryValue(predicate);
+  return joinAttributeConditions(...predicates.map(predicateToQueryValue));
+};
+
+// A condition as a page or a search holds it: a page may pin a number.
+type AttributeCondition = SearchQueryValue | number | boolean;
+
+type JoinAttributeConditionsFunction = (
+  ...conditions: Array<
+    AttributeCondition | Array<AttributeCondition> | undefined
+  >
+) => SearchQueryValue | Array<SearchQueryValue> | undefined;
+
+/**
+ * Every condition on one attribute, as the one value a query holds for it: a
+ * row has to meet all of them. `@k:>=500 @k:<=599` is a range, `@k:a* @k:*z`
+ * a two-sided pattern, and a chip applies beside what is typed for its
+ * attribute.
+ *
+ * The server reads a list as "all of these" when each of its entries is an
+ * operator, and as "any of these" otherwise, so a plain text joins the list
+ * as an EqualTo. A condition given twice is one condition, and one that
+ * leaves out values which the others rule out already adds nothing.
+ */
+export const joinAttributeConditions: JoinAttributeConditionsFunction = (
+  ...conditions: Array<
+    AttributeCondition | Array<AttributeCondition> | undefined
+  >
+): SearchQueryValue | Array<SearchQueryValue> | undefined => {
+  const byContent: Map<string, SearchQueryValue> = new Map<
+    string,
+    SearchQueryValue
+  >();
+
+  for (const condition of conditions.flat()) {
+    if (condition === undefined) {
+      continue;
+    }
+
+    const value: SearchQueryValue =
+      typeof condition === "object" ? condition : String(condition);
+    const content: string = JSON.stringify(asOperator(value));
+
+    if (!byContent.has(content)) {
+      byContent.set(content, value);
+    }
+  }
+
+  const all: Array<SearchQueryValue> = Array.from(byContent.values());
+  const needed: Array<SearchQueryValue> = all.filter(
+    (condition: SearchQueryValue): boolean => {
+      return !isLeftOutAlready(condition, all);
+    },
+  );
+
+  return needed.length < 2 ? needed[0] : needed.map(asOperator);
+};
+
+// A condition as a list of conditions holds it.
+const asOperator: (condition: SearchQueryValue) => SearchQueryValue = (
+  condition: SearchQueryValue,
+): SearchQueryValue => {
+  return typeof condition === "string"
+    ? new EqualTo<string>(condition)
+    : condition;
+};
+
+type ConditionValuesFunction = (
+  condition: SearchQueryValue,
+) => Array<string> | undefined;
+
+// The values a condition keeps, when it names each of them.
+const getKeptValues: ConditionValuesFunction = (
+  condition: SearchQueryValue,
+): Array<string> | undefined => {
+  if (typeof condition === "string") {
+    return [condition];
+  }
+
+  if (condition instanceof EqualTo) {
+    return [String(condition.value ?? "")];
+  }
+
+  return condition instanceof Includes
+    ? condition.values.map(String)
+    : undefined;
+};
+
+// The values a condition leaves out, when that is all it does.
+const getLeftOutValues: ConditionValuesFunction = (
+  condition: SearchQueryValue,
+): Array<string> | undefined => {
+  if (condition instanceof NotEqual) {
+    return [String(condition.value ?? "")];
+  }
+
+  return condition instanceof IncludesNone
+    ? condition.values.map(String)
+    : undefined;
+};
+
+type IsLeftOutAlreadyFunction = (
+  condition: SearchQueryValue,
+  others: Array<SearchQueryValue>,
+) => boolean;
+
+/*
+ * Whether a condition leaves out only values that another one does not keep:
+ * beside "k is a", "k is not b" says nothing more.
+ */
+const isLeftOutAlready: IsLeftOutAlreadyFunction = (
+  condition: SearchQueryValue,
+  others: Array<SearchQueryValue>,
+): boolean => {
+  const leftOut: Array<string> | undefined = getLeftOutValues(condition);
+
+  if (!leftOut) {
+    return false;
+  }
+
+  return others.some((other: SearchQueryValue): boolean => {
+    const kept: Array<string> | undefined = getKeptValues(other);
+
+    return (
+      kept !== undefined &&
+      !kept.some((value: string): boolean => {
+        return leftOut.includes(value);
+      })
+    );
   });
 };
 
@@ -1199,6 +1327,11 @@ export const queryValueToChipValues: QueryValueToChipValuesFunction = (
 
   if (typeof value === "number" || typeof value === "boolean") {
     return [String(value)];
+  }
+
+  // A plain value beside another condition (joinAttributeConditions).
+  if (value instanceof EqualTo) {
+    return queryValueToChipValues(value.value);
   }
 
   if (value instanceof Wildcard || value instanceof NotWildcard) {

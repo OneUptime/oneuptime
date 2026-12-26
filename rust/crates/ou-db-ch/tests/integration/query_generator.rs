@@ -411,6 +411,20 @@ fn map_attributes_json_columns_and_attribute_prefilters() -> Result<(), Box<dyn 
     append_attribute_filters(&mut map_stmt, &filter_map, |_| Ok(()))?;
     assert!(map_stmt.sql.contains("lowerUTF8(k)"));
 
+    // A range on one attribute is the filter of each half, one after the other.
+    let halves = [
+        json!({"_type": "GreaterThanOrEqual", "value": 500}),
+        json!({"_type": "LessThanOrEqual", "value": 599}),
+    ];
+    let mut range_stmt = Statement::from_sql("1=1");
+    let range = as_map(json!({ "http.status_code": halves }))?;
+    append_attribute_filters(&mut range_stmt, &range, |_| Ok(()))?;
+    let mut both_stmt = Statement::from_sql("1=1");
+    for half in &halves {
+        append_attribute_operator_filter(&mut both_stmt, "http.status_code", half)?;
+    }
+    assert_eq!(range_stmt, both_stmt);
+
     let g =
         granules_with_any_attribute_key(&["http.method".to_string(), "service.name".to_string()]);
     assert!(g.sql.contains("indexHint(hasAny(attributeKeys,"));

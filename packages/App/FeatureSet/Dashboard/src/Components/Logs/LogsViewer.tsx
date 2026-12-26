@@ -3,7 +3,12 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  composedValue,
+  formatList,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import LogsViewer, {
   LogsSortField,
   LiveLogsOptions,
@@ -34,6 +39,7 @@ import {
   applyTypedLogFilterToRequest,
   buildLogsAggregateScope,
   buildLogsHistogramRequest,
+  getLogFiltersOfTheListAlone,
   getLogsChosenFacetKeys,
   parseLogsHistogramResponse,
   pickTypedLogFilter,
@@ -199,6 +205,7 @@ import {
   dropSessionScopeFromPivot,
   extractTraceIdFromSpans,
   formatDroppedScopeHint,
+  getDroppedFieldLabel,
   LogsPivotScopeInput,
   LogsPivotScopeResult,
   mergeDroppedScopeFields,
@@ -845,6 +852,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     return applyLogsFacetFiltersToQuery(
       withTypedSearch,
       initialUrlState?.facetFilters || new Map(),
+      pinnedAttributes,
     );
   });
   // Render-time mirror, so a list answer can tell whether it is still current.
@@ -1155,7 +1163,13 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
      * `timeRange` above: chip CHANGES flow through the interaction
      * handlers, not through this effect.
      */
-    setFilterOptions(applyLogsFacetFiltersToQuery(base, appliedFacetFilters));
+    setFilterOptions(
+      applyLogsFacetFiltersToQuery(
+        base,
+        appliedFacetFilters,
+        (base as any).attributes,
+      ),
+    );
     setPage(1);
   }, [scopeKey, pinnedTimeRangeKey]);
 
@@ -1778,6 +1792,41 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
        * equal content must be the same identity.
        */
     }, [typedAggregateFilterKey]);
+
+  /*
+   * What a submitted search is laid over: the page's own scope and the
+   * window on screen. Not the list's query, which still holds the search
+   * before it - a filter taken out of the bar went on filtering.
+   */
+  const searchBase: Query<Log> = useMemo((): Query<Log> => {
+    return {
+      ...buildBaseQuery(props),
+      time: filterOptions.time,
+    } as Query<Log>;
+  }, [scopeKey, filterOptions]);
+
+  /*
+   * Named under the chart: the filters only the list can apply, so the bars
+   * and the counts hold more logs than it shows.
+   */
+  const listOnlyFilters: Array<string> =
+    getLogFiltersOfTheListAlone(typedAggregateFilter);
+  const chartNote: string | undefined =
+    listOnlyFilters.length > 0
+      ? translator.translateTemplate(
+          "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
+          {
+            filters: composedValue((sentence: Translator): string => {
+              return formatList(
+                listOnlyFilters.map((field: string): string => {
+                  return getDroppedFieldLabel(field, sentence);
+                }),
+                sentence,
+              );
+            }),
+          },
+        )
+      : undefined;
 
   /*
    * The addresses the search also matched by the project's IP Address Hash
@@ -2485,7 +2534,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           dateRange.endValue,
         );
         setFilterOptions(
-          applyLogsFacetFiltersToQuery(base, appliedFacetFilters),
+          applyLogsFacetFiltersToQuery(
+            base,
+            appliedFacetFiltersRef.current,
+            logQueryAttributes,
+          ),
         );
       } else {
         /*
@@ -2493,28 +2546,24 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
          * query, which would drop the page's pinned attributes from the list
          * while the locked chips still show them — keep them underneath, then
          * re-apply the chips on top: a chip the user can see stays true (it
-         * wins over a typed value for the same column, as it always has), and
-         * a typed value for any other key survives. Without this second pass a
-         * typed `@env:prod` silently dropped an applied `k8s.namespace` chip
-         * from the list and the facets while the chart still honoured it.
+         * wins over a typed value for the same column, as it always has, and
+         * applies beside one for the same attribute), and a typed value for
+         * any other key survives. Without this second pass a typed
+         * `@env:prod` silently dropped an applied `k8s.namespace` chip from
+         * the list and the facets while the chart still honoured it.
          */
         setFilterOptions(
           applyLogsFacetFiltersToQuery(
             preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
-            appliedFacetFilters,
+            appliedFacetFiltersRef.current,
+            logQueryAttributes,
           ),
         );
       }
       setPage(1);
       disableLiveMode();
     },
-    [
-      disableLiveMode,
-      logQueryAttributes,
-      appliedFacetFilters,
-      props,
-      timeRange,
-    ],
+    [disableLiveMode, logQueryAttributes, props, timeRange],
   );
 
   const handlePageChange: (nextPage: number) => void = useCallback(
@@ -2646,7 +2695,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
        * interaction path AND the URL-hydration paths above, so a deep link
        * and a hand-applied chip always produce the same list query.
        */
-      return applyLogsFacetFiltersToQuery(withTypedSearch, facets);
+      return applyLogsFacetFiltersToQuery(
+        withTypedSearch,
+        facets,
+        logQueryAttributes,
+      );
     },
     [props, timeRange, logQueryAttributes],
   );
@@ -3671,7 +3724,8 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             void fetchFacets();
           }}
           onFilterChanged={handleFilterChanged}
-          filterData={filterOptions}
+          filterData={searchBase}
+          chartNote={chartNote}
           hashedAddresses={hashedAddresses}
           logs={logs}
           showFilters={props.showFilters}
