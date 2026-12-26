@@ -206,6 +206,10 @@ pub enum EmailSendError {
     /// A `BadDataException`: a setting or a field the caller can fix.
     #[error("{0}")]
     BadData(String),
+    /// Answered as [`Self::BadData`], for a reason that passes: the mail server's name was not
+    /// found, or what signs the email in was not reached.
+    #[error("{0}")]
+    NotNow(String),
     /// The mail service's refusal, or a failure to reach it.
     #[error("{}", mail_error_message(.0))]
     Mail(EmailError),
@@ -230,8 +234,12 @@ impl EmailSendError {
     pub const fn exception_code(&self) -> Option<ExceptionCode> {
         match self {
             Self::BadData(_)
+            | Self::NotNow(_)
             | Self::Mail(
-                EmailError::Validation(_) | EmailError::Provider { .. } | EmailError::OAuth(_),
+                EmailError::Validation(_)
+                | EmailError::Provider { .. }
+                | EmailError::OAuth(_)
+                | EmailError::SignInNotAnswered(_),
             ) => Some(ExceptionCode::BadDataException),
             Self::ProjectBlocked(_) => Some(ExceptionCode::ForbiddenException),
             Self::Mail(_) | Self::Render(_) | Self::Failed(_) => None,
@@ -246,15 +254,31 @@ fn mail_error_message(error: &EmailError) -> &str {
         EmailError::Template(message)
         | EmailError::Validation(message)
         | EmailError::OAuth(message)
+        | EmailError::SignInNotAnswered(message)
         | EmailError::Transport(message)
+        | EmailError::Unanswered(message)
         | EmailError::Provider { message, .. }
         | EmailError::Smtp { message, .. } => message,
+    }
+}
+
+/// Why an email cannot be handed to its mail service, in these `words`: for good, or for now.
+fn not_ready(passes: bool, words: String) -> EmailSendError {
+    if passes {
+        EmailSendError::NotNow(words)
+    } else {
+        EmailSendError::BadData(words)
     }
 }
 
 /// What an email that was not sent says of itself (the `catch` of `sendInternal`).
 fn failure_status(error: &EmailSendError) -> String {
     failure_status_message(&error.to_string())
+}
+
+/// The server's log says it when nothing else can.
+fn not_written(what: &str, error: &DbError) {
+    tracing::error!(%error, "It could not be written down that {what}");
 }
 
 /// A setting JavaScript reads as filled in: set, and not empty.
@@ -374,7 +398,7 @@ impl ProviderMailTransports {
         }
         allowed_addresses(host, SMTP_SERVER_LABEL, self.egress, self.resolver.as_ref())
             .await
-            .map_err(EmailSendError::BadData)
+            .map_err(|refusal| not_ready(refusal.may_pass, refusal.words))
     }
 
     /// The OAuth settings a server signs in with (`SMTPOAuthService.getAccessToken`'s
@@ -514,7 +538,7 @@ impl ProviderMailTransports {
                 .resolve_server_credentials(&region)
                 .await
                 .map_err(|problem| {
-                    EmailSendError::BadData(format!(
+                    EmailSendError::NotNow(format!(
                         "Amazon SES could not sign in with this server's IAM role. {problem}"
                     ))
                 })?;
@@ -546,7 +570,7 @@ impl ProviderMailTransports {
                     checks_afresh,
                 })
                 .await
-                .map_err(|err| EmailSendError::BadData(err.message))?;
+                .map_err(|err| not_ready(err.is_retryable, err.message))?;
             return Ok(AmazonSesTransport {
                 region,
                 access_key_id: creds.access_key_id,
@@ -924,7 +948,9 @@ impl MailService {
             .await
         {
             Ok(sender) => sender.transport.check_credentials().await,
-            Err(EmailSendError::BadData(words)) => Some(CredentialsCheckOutcome::unchecked(words)),
+            Err(EmailSendError::BadData(words) | EmailSendError::NotNow(words)) => {
+                Some(CredentialsCheckOutcome::unchecked(words))
+            }
             Err(err) => {
                 tracing::warn!("Could not check the credentials of this server's email: {err}");
                 None
@@ -1066,10 +1092,15 @@ impl MailService {
         self.record_sending_outcome(options, false, Some(&status_message))
             .await;
         tracing::error!("An email was not sent: {status_message}");
-        if let Some(timeline) = timeline {
-            self.store
+        // A page's email that may go out another time stays on its way: who sent it tries again.
+        if let Some(timeline) = timeline.filter(|_| !error.another_try().is_due()) {
+            let written = self
+                .store
                 .record_send_result(timeline, false, &status_message)
-                .await?;
+                .await;
+            if let Err(error) = written {
+                not_written("a page's email was not sent", &error);
+            }
         }
         self.record_in_server_email_log(
             email,
@@ -1082,7 +1113,8 @@ impl MailService {
         if let Some(mut row) = email_log {
             row.status = MailStatus::Error;
             row.status_message = status_message;
-            self.store.create_email_log(&row).await?;
+            let written = self.store.create_email_log(&row).await;
+            written.unwrap_or_else(|error| not_written("an email was not sent", &error));
         }
         Err(error)
     }
@@ -1234,7 +1266,8 @@ impl MailService {
                 &render_settings,
             )
             .await?;
-        // The mail service took it: sent, whatever fails after (`markSucceeded`).
+        // The mail service took it: sent, whatever fails after (`markSucceeded`). A log that
+        // cannot be written makes it no failure, for it would be sent again.
         dispatch.mark_sent();
         let status_message = sent_status_message(images_refused.as_deref());
         self.record_in_server_email_log(email, options, server_log_subject, true, &status_message)
@@ -1246,12 +1279,17 @@ impl MailService {
             if sender.is_server_settings {
                 row.provider_message_id.clone_from(&provider_message_id);
             }
-            self.store.create_email_log(row).await?;
+            let written = self.store.create_email_log(row).await;
+            written.unwrap_or_else(|error| not_written("an email was sent", &error));
         }
         if let Some(timeline) = options.about.user_on_call_log_timeline_id.as_deref() {
-            self.store
+            let written = self
+                .store
                 .record_send_result(timeline, true, &status_message)
-                .await?;
+                .await;
+            if let Err(error) = written {
+                not_written("a page's email was sent", &error);
+            }
         }
         Ok(())
     }

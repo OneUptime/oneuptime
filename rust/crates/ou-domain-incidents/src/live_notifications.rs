@@ -8,6 +8,8 @@
 mod calendar;
 mod delivery;
 mod loading;
+mod on_its_way;
+mod waiting;
 
 pub use calendar::{
     normalize_external_calendar_link, parse_calendar_read_error, parse_ics_holidays,
@@ -16,6 +18,8 @@ pub use calendar::{
     MAX_EXTERNAL_CALENDAR_LINK_LENGTH, MAX_HOLIDAY_CALENDAR_BYTES, MAX_HOLIDAY_CALENDAR_REDIRECTS,
 };
 pub(crate) use delivery::LaterRule;
+pub(crate) use on_its_way::sent_right_now;
+pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
 
 use crate::page_links::short_link_url;
 use crate::paging_feed::PagingFeed;
@@ -66,7 +70,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use ou_runtime::app_metrics::notification::TriggerType;
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout, SendResultObserver};
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map};
 use sqlx::postgres::PgRow;
@@ -75,6 +79,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
+use waiting::FeedOfSendResults;
 
 type UserPushRow = (
     Uuid,
@@ -152,19 +157,6 @@ pub struct LiveNotificationDispatcher {
     /// and nobody is added.
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
     milestones: Option<Arc<ProjectMilestones>>,
-}
-
-/// Tells the feed of a run's pages of each send result a [`ChannelDispatcher`] writes.
-#[derive(Debug)]
-struct FeedOfSendResults(PagingFeed);
-
-#[async_trait]
-impl SendResultObserver for FeedOfSendResults {
-    async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str) {
-        self.0
-            .notification_status_written(timeline_id, status, Some(status_before))
-            .await;
-    }
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -356,8 +348,10 @@ impl LiveNotificationDispatcher {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());
         }
         if let Some(feed) = &self.paging_feed {
-            dispatcher =
-                dispatcher.with_send_result_observer(Arc::new(FeedOfSendResults(feed.clone())));
+            dispatcher = dispatcher.with_send_result_observer(Arc::new(FeedOfSendResults {
+                feed: feed.clone(),
+                told_before: HashSet::new(),
+            }));
         }
         dispatcher
     }
@@ -980,7 +974,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         };
 
         mail.send(&email, &options).await.map_err(|err| match err {
-            EmailSendError::BadData(m) => DomainError::BadData(m),
+            EmailSendError::BadData(m) | EmailSendError::NotNow(m) => DomainError::BadData(m),
             EmailSendError::ProjectBlocked(m) => DomainError::Forbidden(m),
             _ => DomainError::ServiceUnavailable(SETUP_REMINDER_NOT_SENT_MESSAGE.to_string()),
         })

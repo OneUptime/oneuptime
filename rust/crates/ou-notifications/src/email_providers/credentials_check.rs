@@ -385,7 +385,9 @@ pub(crate) fn mail_error_words(err: &EmailError) -> String {
     let words = match err {
         EmailError::Provider { message, .. } | EmailError::Smtp { message, .. } => message.clone(),
         EmailError::OAuth(words)
+        | EmailError::SignInNotAnswered(words)
         | EmailError::Transport(words)
+        | EmailError::Unanswered(words)
         | EmailError::Validation(words)
         | EmailError::Template(words) => words.clone(),
     };

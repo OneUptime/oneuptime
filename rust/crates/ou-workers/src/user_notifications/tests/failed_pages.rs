@@ -1,5 +1,6 @@
-//! A page whose provider did not send it: the log of the SMS or call and the timeline of the
-//! person on call say so, with the provider's reason (#17196, #17197).
+//! A page whose provider did not send it: the log of the SMS or call says so, with the provider's
+//! reason (#17196, #17197), and so does the timeline of the person on call when the provider
+//! refused it for good. One that is worth another try is left there as it is (#17752).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19,6 +20,7 @@ struct Page {
     /// What the provider answers, in turn.
     answers: Vec<(u16, Value)>,
     why: &'static str,
+    another_try: AnotherTry,
 }
 
 /// A provider that gives `answers` in turn, and an answer of a sent message after them: where it
@@ -79,6 +81,7 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
                 json!({ "messages": [{ "status": "2", "error-text": "No the-secret-of-vonage" }] }),
             )],
             why: "Vonage did not send the SMS (No [redacted]). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to.",
+            another_try: AnotherTry::Never,
         },
         Page {
             provider: "Azure Communication Services",
@@ -90,6 +93,7 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
                 json!({ "value": [{ "successful": false, "errorMessage": "Invalid To phone number format." }] }),
             )],
             why: "Azure Communication Services did not send the SMS (Invalid To phone number format.). Check the provider's From Number and the number the SMS was sent to.",
+            another_try: AnotherTry::Never,
         },
         Page {
             provider: "Telnyx",
@@ -98,6 +102,7 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
             is_call: false,
             answers: busy(503),
             why: "Telnyx returned HTTP 503: 1 - Third.",
+            another_try: AnotherTry::Soon,
         },
         Page {
             provider: "Telnyx",
@@ -106,6 +111,7 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
             is_call: true,
             answers: busy(429),
             why: "Telnyx returned HTTP 429: 1 - Third.",
+            another_try: AnotherTry::Soon,
         },
     ] {
         let account = json!({
@@ -140,6 +146,7 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
         };
         assert!(!outcome.sent, "{}", page.why);
         assert_eq!(outcome.status_message, page.why);
+        assert_eq!(outcome.another_try, page.another_try, "{}", page.why);
         assert_eq!(asked.load(Ordering::SeqCst), times, "{}", page.why);
 
         let log = if page.is_call {
@@ -149,12 +156,18 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
         };
         let shown =
             r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#;
-        for written in [log, shown] {
+        let failed = ("Error", page.why);
+        let on_page = if page.another_try == AnotherTry::Never {
+            failed
+        } else {
+            ("Sending", "Sending")
+        };
+        for (written, (status, line)) in [(log, failed), (shown, on_page)] {
             let written: (String, String) = sqlx::query_as(written)
                 .bind(timeline)
                 .fetch_one(&pool)
                 .await?;
-            assert_eq!(written, ("Error".to_owned(), page.why.to_owned()));
+            assert_eq!(written, (status.to_owned(), line.to_owned()));
         }
     }
     Ok(())

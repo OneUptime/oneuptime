@@ -1,14 +1,21 @@
-//! Settling stuck `UserOnCallLogTimeline` notifications past the look-back window.
+//! Settling the notifications that say Sending and that nobody sends any more: those of test
+//! pages, which are sent once, and what is left of the others after the day they are tried
+//! ([`super::send_again`]).
 
+use super::send_again::TRIED_FOR_HOURS;
 use super::*;
 
-/// How long a notification may say Sending before the stuck check settles it
+/// How long a notification of a test page may say Sending before the stuck check settles it
 /// (`STUCK_NOTIFICATION_AFTER_MINUTES`).
 pub const STUCK_NOTIFICATION_AFTER_MINUTES: i64 = STUCK_TIMELINE_MINUTES;
 
+/// After how many hours the check settles every other notification that says Sending: by then
+/// whoever sends them again has ended them, unless it did not run.
+const LEFT_BEHIND_AFTER_HOURS: i64 = TRIED_FOR_HOURS as i64 + 1;
+
 /// How far back the check reads through the records' service: a notification written before is
 /// settled straight to the table (`STUCK_NOTIFICATION_LOOK_BACK_HOURS`).
-pub const STUCK_NOTIFICATION_LOOK_BACK_HOURS: i64 = 24;
+pub const STUCK_NOTIFICATION_LOOK_BACK_HOURS: i64 = LEFT_BEHIND_AFTER_HOURS + 1;
 
 /// The most notifications one run settles through the records' service
 /// (`MAX_STUCK_NOTIFICATIONS_PER_RUN`).
@@ -122,9 +129,10 @@ pub async fn write_notification_status_while_still(
     Ok(false)
 }
 
-/// Settles the notifications still Sending fifteen minutes after they were written, within the
-/// last day (`settleStuckNotifications`): the oldest first, at most 500 a run, each as Error
-/// with the check's verdict - over Sending only, at the version read, so a result or an
+/// Settles the notifications that say Sending and that nobody sends any more, those written
+/// within the look-back (`settleStuckNotifications`): a test page's fifteen minutes after it was
+/// written, another once the day it is tried is over. The oldest first, at most 500 a run, each as
+/// Error with the check's verdict - over Sending only, at the version read, so a result or an
 /// acknowledgement landing meanwhile stays - through the records' service, whose hooks tell
 /// the record's feed that the page could not be sent, the step's channel list and the run's
 /// chat message. Never fails for one notification: it is logged and tried again by the next
@@ -140,12 +148,14 @@ pub async fn settle_stuck_notifications(
         r#"SELECT "_id" FROM "UserOnCallLogTimeline"
            WHERE "status" = 'Sending' AND "deletedAt" IS NULL
              AND "createdAt" >= $1 AND "createdAt" <= $2
+             AND ("userNotificationEventType" = 'Test Page' OR "createdAt" <= $4)
            ORDER BY "createdAt" ASC
            LIMIT $3"#,
     )
     .bind(look_back_from)
     .bind(stuck_before)
     .bind(MAX_STUCK_NOTIFICATIONS_PER_RUN)
+    .bind(now - ChronoDuration::hours(LEFT_BEHIND_AFTER_HOURS))
     .fetch_all(pool)
     .await
     .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
@@ -168,14 +178,14 @@ pub async fn settle_stuck_notifications(
             Err(err) => {
                 summary.failed += 1;
                 tracing::error!(
-                    "On-call notification {id}: could not settle it as not sent after {STUCK_NOTIFICATION_AFTER_MINUTES} minutes at Sending: {err}"
+                    "On-call notification {id}: could not settle it as not sent: {err}"
                 );
             }
         }
     }
     if summary.found > 0 {
         tracing::info!(
-            "Stuck on-call notifications: {} still Sending after {STUCK_NOTIFICATION_AFTER_MINUTES} minutes, {} settled as not sent, {} moved on meanwhile, {} failed.",
+            "Stuck on-call notifications: {} still Sending that nobody sends any more, {} settled as not sent, {} moved on meanwhile, {} failed.",
             summary.found,
             summary.settled,
             summary.moved_on,

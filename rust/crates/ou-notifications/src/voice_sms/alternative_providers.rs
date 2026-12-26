@@ -181,7 +181,9 @@ async fn server_of(
     );
     let (url, addresses) = allowed_target(&asker.ssrf_policy, "Webhook URL", &url)
         .await
-        .map_err(|refusal| TelephonyError::Validation(not_allowed(cfg.kind, is_call, &refusal)))?;
+        .map_err(|refusal| {
+            target_error(&refusal, not_allowed(cfg.kind, is_call, &refusal.words))
+        })?;
     let own_ca = match cfg.kind {
         TelephonyProviderKind::Twilio => std::env::var_os(TWILIO_CA_BUNDLE),
         _ => None,
@@ -189,7 +191,7 @@ async fn server_of(
     let builder = match own_ca {
         Some(path) => trusting_only(
             Client::builder(),
-            &ca_bundle_contents(&path).map_err(TelephonyError::Transport)?,
+            &ca_bundle_contents(&path).map_err(TelephonyError::NotReached)?,
         ),
         None => trusting_process_roots(Client::builder()),
     };
@@ -520,11 +522,14 @@ impl AlternativeTelephonyDispatcher {
                 external_id: Some(id),
                 status_code,
             }),
-            status_code => Err(TelephonyError::Provider {
+            Some(status_code) => Err(TelephonyError::Provider {
                 provider: "Gateway".to_owned(),
-                status_code: status_code.unwrap_or(502),
+                status_code,
                 message: outcome.message,
             }),
+            // Too long to be sent at all.
+            None if outcome.attempts == 0 => Err(TelephonyError::Validation(outcome.message)),
+            None => Err(TelephonyError::Transport(outcome.message)),
         }
     }
 }

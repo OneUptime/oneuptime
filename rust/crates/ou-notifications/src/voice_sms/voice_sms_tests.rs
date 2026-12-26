@@ -161,7 +161,7 @@ async fn twilio_trusts_its_ca_bundle_alone_directly_and_inside_a_proxys_tunnel(
             assert_eq!(sent?, "SM1");
         } else {
             assert!(
-                matches!(sent, Err(TelephonyError::Transport(_))),
+                matches!(sent, Err(TelephonyError::NotReached(_))),
                 "{sent:?}"
             );
         }

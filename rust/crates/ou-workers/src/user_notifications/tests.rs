@@ -2936,12 +2936,16 @@ async fn a_message_to_a_person_on_call_goes_through_a_proxy_named_by_its_host_na
         let server = CheckedMattermostServer {
             url: base.to_owned(),
             token: "bot-token".to_owned(),
-            addresses: dispatcher.checked_addresses(base).await?,
+            addresses: dispatcher
+                .checked_addresses(base)
+                .await
+                .map_err(|refused| refused.words)?,
         };
         let policy = &dispatcher.webhook_ssrf_policy;
         server
             .call(policy, reqwest::Method::POST, "/api/v4/posts", None)
-            .await?;
+            .await
+            .map_err(|not_sent| not_sent.why)?;
         return Ok(());
     }
     let asked = run_behind_a_proxy(
