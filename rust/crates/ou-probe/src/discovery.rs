@@ -14,6 +14,7 @@
 
 mod resolvers;
 mod scanner;
+mod status_message;
 
 #[cfg(test)]
 mod coverage_tests;
@@ -57,10 +58,10 @@ pub use resolvers::{
     NetbiosConfig, NetbiosOutcome, ReverseDnsConfig, ReverseDnsOutcome,
 };
 pub use scanner::{
-    build_scan_progress_message, build_scan_status_message, execute_and_report_discovery_scan,
-    host_list_digest, sweep_subnet, DiscoveryRunOverrides, ScanProgressReporter, SubnetScanParams,
-    SubnetScanProgress, SubnetScanResult,
+    execute_and_report_discovery_scan, host_list_digest, sweep_subnet, DiscoveryRunOverrides,
+    ScanProgressReporter, SubnetScanParams, SubnetScanProgress, SubnetScanResult,
 };
+pub use status_message::{build_scan_progress_message, build_scan_status_message};
 
 /// Hard ceiling on how many addresses one discovery scan may sweep (`ScanTargetUtil.MAX_SCAN_HOSTS`).
 pub const MAX_SCAN_HOSTS: usize = 32_768;
@@ -934,5 +935,7 @@ pub fn order_configs_by_success(
 
 #[cfg(test)]
 mod reverse_dns_tests;
+#[cfg(test)]
+mod status_message_tests;
 #[cfg(test)]
 mod tests;

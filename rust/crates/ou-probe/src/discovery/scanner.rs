@@ -1,10 +1,12 @@
 //! Subnet sweep orchestration, SNMP probing, progress reporting, and scan execution.
 
 use super::resolvers::{count_unnamed_hosts_whose_rdns_failed, stamp_netbios_skipped_global_probe};
+use super::status_message::clip_status_message;
 use super::*;
+use tokio::time::MissedTickBehavior;
 
 // ============================================================================
-// 7. SubnetScanner, Progress Reporting, and Status Messages
+// 7. SubnetScanner and Progress Reporting
 // ============================================================================
 
 /// Incremental snapshot emitted during a discovery sweep (`SubnetScanProgress` parity).
@@ -22,7 +24,7 @@ pub struct SubnetScanProgress {
 }
 
 /// Complete sweep result before/after post-sweep enrichment (`SubnetScanResult` parity).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SubnetScanResult {
     pub discovered_hosts: Vec<DiscoveredHost>,
     pub scanned_host_count: usize,
@@ -70,15 +72,6 @@ pub(super) fn truncate_str(s: &str, max_chars: usize) -> String {
     out
 }
 
-pub(super) fn clip_status_message(s: &str) -> String {
-    if s.chars().count() <= MAX_STATUS_MESSAGE_LEN {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(MAX_STATUS_MESSAGE_LEN - 1).collect();
-    out.push('…');
-    out
-}
-
 /// Computes SHA-256 hex digest of the serialized host list (`getHostListDigest` parity).
 pub fn host_list_digest(hosts: &[DiscoveredHost]) -> String {
     let json = serde_json::to_vec(hosts).unwrap_or_default();
@@ -88,195 +81,6 @@ pub fn host_list_digest(hosts: &[DiscoveredHost]) -> String {
         let _ = write!(&mut hex, "{b:02x}");
     }
     hex
-}
-
-/// Builds the operator-facing in-progress status message (`buildScanProgressMessage` parity).
-pub fn build_scan_progress_message(progress: &SubnetScanProgress) -> String {
-    let swept = format_number_en_us(progress.swept_host_count as u64);
-    let total = format_number_en_us(progress.total_host_count as u64);
-    let phase_label = match progress.phase {
-        "icmp" => "Checking ping reachability",
-        "snmp" => "Checking SNMP credentials",
-        "snmp-fallback" => "Checking SNMP on addresses that did not answer ping",
-        _ => "",
-    };
-    let phase_msg = if phase_label.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "{phase_label} ({} of {}). ",
-            format_number_en_us(progress.phase_completed_host_count as u64),
-            format_number_en_us(progress.phase_total_host_count as u64),
-        )
-    };
-    if progress.is_icmp_only_sweep {
-        return clip_status_message(&format!(
-            "Scan in progress: {swept} of {total} addresses swept so far. {phase_msg}{} answered ICMP ping (Scan method is ICMP, so no SNMP). These results update as the sweep continues.",
-            progress.responded_to_ping_count.unwrap_or(0),
-        ));
-    }
-    let ping_part = match progress.responded_to_ping_count {
-        None => "the ICMP pre-sweep is unavailable on this probe, so every address is being probed over SNMP".to_string(),
-        Some(n) => format!("{n} answered ICMP ping"),
-    };
-    clip_status_message(&format!(
-        "Scan in progress: {swept} of {total} addresses swept so far. {phase_msg}{ping_part}, {} answered SNMP. These results update as the sweep continues.",
-        progress.snmp_responder_count,
-    ))
-}
-
-/// Builds the final operator-facing status summary (`buildScanStatusMessage` parity), <= 500 chars.
-pub fn build_scan_status_message(
-    result: &SubnetScanResult,
-    snmp_configs: &[DiscoverySnmpConfig],
-) -> String {
-    let snmp_responders = result
-        .discovered_hosts
-        .iter()
-        .filter(|h| h.snmp_reachable)
-        .count();
-    let mut parts: Vec<String> = Vec::new();
-
-    if result.is_icmp_only_sweep {
-        let alive = result.responded_to_ping_count.unwrap_or(0);
-        if result.is_icmp_sweep_incomplete {
-            parts.push(
-                "This ping sweep stopped early - the probe could not keep sending ICMP echo requests, so an unknown part of the range was never checked. The hosts reported are the ones confirmed before it stopped.".to_string(),
-            );
-        }
-        parts.push(format!(
-            "Swept {} hosts with ICMP ping only (Scan method is ICMP, so no SNMP): {alive} answered ping.",
-            result.scanned_host_count,
-        ));
-        if alive == 0 {
-            parts.push(
-                "Nothing answered ICMP ping. Check that this probe can reach the range and that ICMP echo is permitted to it.".to_string(),
-            );
-        }
-    } else {
-        if let Some(ping_count) = result.responded_to_ping_count {
-            parts.push(format!(
-                "Swept {} hosts: {ping_count} answered ICMP ping, {snmp_responders} answered SNMP.",
-                result.scanned_host_count,
-            ));
-        } else {
-            parts.push(format!(
-                "Swept {} hosts via SNMP (ICMP pre-sweep unavailable on this probe): {snmp_responders} answered SNMP.",
-                result.scanned_host_count,
-            ));
-        }
-
-        if result.icmp_filtered_fallback_host_count > 0 {
-            parts.push(format!(
-                "No host answered SNMP among those that replied to ICMP, so all {} ICMP-silent hosts were probed over SNMP as well (ICMP is likely filtered on this network).",
-                result.icmp_filtered_fallback_host_count,
-            ));
-        }
-
-        if result.snmp_error_host_count > 0 {
-            if let Some(err) = &result.most_common_snmp_error {
-                parts.push(format!(
-                    "{} host(s) replied with an SNMP error rather than silence; most common: {err}.",
-                    result.snmp_error_host_count,
-                ));
-            }
-        }
-
-        if snmp_configs.len() > 1 {
-            let mut answered = Vec::new();
-            let mut silent = Vec::new();
-            for cfg in snmp_configs {
-                let count = result
-                    .responder_count_by_config_id
-                    .get(&cfg.id)
-                    .copied()
-                    .unwrap_or(0);
-                if count > 0 {
-                    answered.push(format!("{} on {count}", cfg.label));
-                } else {
-                    silent.push(cfg.label.clone());
-                }
-            }
-            if !answered.is_empty() {
-                parts.push(format!("Answered by credentials: {}.", answered.join(", ")));
-            }
-            if !silent.is_empty() {
-                parts.push(format!("No host answered: {}.", silent.join(", ")));
-            }
-        }
-
-        if snmp_responders == 0 && result.snmp_error_host_count == 0 {
-            let ports: Vec<String> = if result.scanned_ports.is_empty() {
-                vec!["161".to_string()]
-            } else {
-                result
-                    .scanned_ports
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect()
-            };
-            let port_list = ports.join(", ");
-            let label = if ports.len() > 1 { "ports" } else { "port" };
-            parts.push(format!(
-                "Nothing answered SNMP on {label} {port_list}. Check that this probe can reach the range, that UDP/{port_list} is permitted to it, and that the devices' SNMP ACL allows the probe's IP address."
-            ));
-        }
-    }
-
-    // Append host naming notes if Reverse DNS or NetBIOS was cut short or refused.
-    if let Some(rdns) = &result.reverse_dns_outcome {
-        if rdns.address_count > 0 {
-            if !rdns.is_reverse_dns_available {
-                let reason = rdns
-                    .failure_reason
-                    .as_deref()
-                    .map(|r| format!(" ({r})"))
-                    .unwrap_or_default();
-                parts.push(format!(
-                    "Reverse DNS lookups from this probe got no answers{reason} - check the probe's DNS resolver and the reverse DNS zone for this range."
-                ));
-            } else {
-                if rdns.is_time_budget_exhausted {
-                    parts.push(format!(
-                        "Reverse DNS hit its time limit after naming {} of {} hosts.",
-                        rdns.named_address_count, rdns.address_count
-                    ));
-                }
-                if rdns.failed_address_count > 0 {
-                    parts.push(format!(
-                        "Reverse DNS lookups failed for {} of {} hosts; rescan to retry.",
-                        rdns.failed_address_count, rdns.address_count
-                    ));
-                }
-            }
-        }
-    }
-
-    if result.is_netbios_lookup_skipped_on_global_probe {
-        parts.push(
-            "NetBIOS names were not looked up: this is a global probe, and global probes never send NetBIOS queries.".to_string(),
-        );
-    } else if let Some(nb) = &result.netbios_outcome {
-        if nb.is_host_cap_reached {
-            let left_out = nb.eligible_address_count.saturating_sub(nb.max_hosts);
-            parts.push(format!(
-                "NetBIOS lookups are capped at {} hosts per scan, so {left_out} were not asked.",
-                nb.max_hosts
-            ));
-        }
-        if let Some(reason) = &nb.failure_reason {
-            parts.push(format!(
-                "NetBIOS lookups stopped because the probe's UDP socket failed ({reason})."
-            ));
-        } else if nb.is_time_budget_exhausted {
-            parts.push(format!(
-                "NetBIOS hit its time limit after naming {} hosts.",
-                nb.named_address_count
-            ));
-        }
-    }
-
-    clip_status_message(&parts.join(" "))
 }
 
 pub(super) fn is_snmp_timeout_error(msg: &str) -> bool {
@@ -340,11 +144,121 @@ pub(super) async fn probe_host_with_snmp_config(
     (None, err)
 }
 
-/// Runs the segmented ICMP + multi-credential SNMP sweep (`SubnetScanner.scan` parity).
+/// How often a running sweep says how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// The step a sweep is in, and how many of the step's addresses are done.
+#[derive(Debug, Default)]
+struct SweepStep {
+    phase: &'static str,
+    done: usize,
+    total: usize,
+}
+
+/// What a sweep has done and found so far. Its workers write it down as they go, and each report
+/// is read from it.
+#[derive(Debug, Default)]
+struct SweepRecord {
+    step: Mutex<SweepStep>,
+    is_ping_broken: AtomicBool,
+    ping_failure_reason: Mutex<String>,
+    ping_alive: Mutex<HashSet<String>>,
+    discovered: Mutex<Vec<DiscoveredHost>>,
+    probed_hosts: Mutex<HashSet<String>>,
+    swept_hosts: Mutex<HashSet<String>>,
+    snmp_error_counts: Mutex<HashMap<String, usize>>,
+    success_by_config: Mutex<HashMap<String, usize>>,
+    snmp_responder_count: AtomicUsize,
+    snmp_error_host_count: AtomicUsize,
+}
+
+impl SweepRecord {
+    fn of(params: &SubnetScanParams) -> Self {
+        let no_success = params.snmp_configs.iter().map(|c| (c.id.clone(), 0));
+        Self {
+            is_ping_broken: AtomicBool::new(params.force_ping_unavailable_for_tests),
+            success_by_config: Mutex::new(no_success.collect()),
+            ..Self::default()
+        }
+    }
+
+    fn begin_step(&self, phase: &'static str, total: usize) {
+        *self.step.lock() = SweepStep {
+            phase,
+            done: 0,
+            total,
+        };
+    }
+
+    /// From now on the reports count the address as swept.
+    fn mark_swept(&self, host: &str) {
+        self.swept_hosts.lock().insert(host.to_string());
+    }
+
+    fn is_ping_available(&self) -> bool {
+        !self.is_ping_broken.load(Ordering::Relaxed)
+    }
+
+    fn mark_ping_broken(&self, reason: &str) {
+        if !self.is_ping_broken.swap(true, Ordering::Relaxed) {
+            *self.ping_failure_reason.lock() = truncate_str(reason, SNMP_ERROR_EXCERPT_LEN);
+        }
+    }
+
+    /// One address's answer to ping, however it was pinged. One that answered is still to be asked
+    /// over SNMP when the scan does that.
+    fn note_ping(&self, host: &str, is_alive: bool, is_snmp_enabled: bool) {
+        if is_alive {
+            self.ping_alive.lock().insert(host.to_string());
+            if !is_snmp_enabled {
+                let found = DiscoveredHost::ping_only(host.to_string());
+                self.discovered.lock().push(found);
+            }
+        }
+        if !is_alive || !is_snmp_enabled {
+            self.mark_swept(host);
+        }
+        self.step.lock().done += 1;
+    }
+
+    /// How many hosts answered ping, while this probe can ping at all.
+    fn responded_to_ping_count(&self) -> Option<usize> {
+        self.is_ping_available()
+            .then(|| self.ping_alive.lock().len())
+    }
+
+    fn hosts_by_address(&self) -> Vec<DiscoveredHost> {
+        let mut found = self.discovered.lock().clone();
+        sort_hosts_by_address(&mut found);
+        found
+    }
+
+    fn progress(&self, is_snmp_enabled: bool, total_host_count: usize) -> SubnetScanProgress {
+        let (phase, done, total) = {
+            let step = self.step.lock();
+            (step.phase, step.done, step.total)
+        };
+        SubnetScanProgress {
+            swept_host_count: self.swept_hosts.lock().len(),
+            phase,
+            phase_completed_host_count: done,
+            phase_total_host_count: total,
+            total_host_count,
+            discovered_hosts: self.hosts_by_address(),
+            snmp_responder_count: self.snmp_responder_count.load(Ordering::Relaxed),
+            responded_to_ping_count: self.responded_to_ping_count(),
+            is_icmp_only_sweep: !is_snmp_enabled,
+        }
+    }
+}
+
+/// Runs the segmented ICMP + multi-credential SNMP sweep (`SubnetScanner.scan` parity). While it
+/// runs, `on_progress` is told each second how far it is, so that one slow host does not hide what
+/// is done, and at the end of each segment.
 pub async fn sweep_subnet<F>(
     params: &SubnetScanParams,
     cancel: Arc<AtomicBool>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<SubnetScanResult, String>
 where
     F: FnMut(SubnetScanProgress) + Send,
@@ -363,6 +277,36 @@ where
         );
     }
 
+    let record = SweepRecord::of(params);
+    let on_progress = Mutex::new(on_progress);
+    let report = || {
+        if !cancel.load(Ordering::Relaxed) {
+            let progress = record.progress(params.is_snmp_enabled, hosts.len());
+            let mut on_progress = on_progress.lock();
+            (*on_progress)(progress);
+        }
+    };
+    let mut sweep = std::pin::pin!(sweep_hosts(params, &hosts, &cancel, &record, &report));
+    let mut each_second = tokio::time::interval(PROGRESS_EVERY);
+    each_second.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // The first tick is at once, when there is nothing to tell yet.
+    each_second.reset();
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut sweep => return result,
+            _ = each_second.tick() => report(),
+        }
+    }
+}
+
+async fn sweep_hosts(
+    params: &SubnetScanParams,
+    hosts: &[String],
+    cancel: &AtomicBool,
+    record: &SweepRecord,
+    report: &(dyn Fn() + Sync),
+) -> Result<SubnetScanResult, String> {
     let icmp_concurrency = get_sweep_concurrency(
         hosts.len(),
         MAX_ICMP_SWEEP_CONCURRENCY,
@@ -374,29 +318,24 @@ where
         params.max_concurrency_override,
     );
     let segment_size = get_segment_size(icmp_concurrency.max(snmp_concurrency));
-    let icmp_batch_host_count = segment_size * (ICMP_BATCH_SIZE / segment_size).max(1);
-    let icmp_batch_interval_ms = get_icmp_batch_interval_ms(icmp_concurrency);
-
-    let mut is_ping_available = !params.force_ping_unavailable_for_tests;
-    let mut ping_failure_reason = String::new();
-    let mut is_batch_ping_available = !params.force_ping_unavailable_for_tests;
-    let mut batch_pinged_until = 0usize;
-    let mut batch_answered: HashSet<String> = HashSet::new();
-
-    let ping_alive: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let discovered: Arc<Mutex<Vec<DiscoveredHost>>> = Arc::default();
-    let probed_hosts: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let swept_hosts: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let snmp_error_counts: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
-    let success_by_config: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(
-        params
-            .snmp_configs
-            .iter()
-            .map(|c| (c.id.clone(), 0usize))
-            .collect(),
-    ));
-    let snmp_responder_count = Arc::new(AtomicUsize::new(0));
-    let snmp_error_host_count = Arc::new(AtomicUsize::new(0));
+    let mut ping = PingSweep {
+        params,
+        hosts,
+        cancel,
+        record,
+        concurrency: icmp_concurrency,
+        batch_host_count: segment_size * (ICMP_BATCH_SIZE / segment_size).max(1),
+        batch_interval_ms: get_icmp_batch_interval_ms(icmp_concurrency),
+        is_batch_available: true,
+        batch_answered: HashSet::new(),
+        batch_pinged_until: 0,
+    };
+    let snmp = SnmpSweep {
+        params,
+        cancel,
+        record,
+        concurrency: snmp_concurrency,
+    };
 
     let mut segment_start = 0usize;
     while segment_start < hosts.len() {
@@ -407,37 +346,15 @@ where
         let segment = &hosts[segment_start..segment_end];
 
         // Phase 1: ICMP pre-sweep (fping batch -> per-host ping fallback).
-        if is_ping_available {
-            sweep_segment_icmp(
-                IcmpSegmentSweepInput {
-                    hosts: &hosts,
-                    segment_start,
-                    segment,
-                    icmp_batch_host_count,
-                    icmp_batch_interval_ms,
-                    icmp_concurrency,
-                    params,
-                    cancel: &cancel,
-                    ping_alive: &ping_alive,
-                    discovered: &discovered,
-                    swept_hosts: &swept_hosts,
-                },
-                IcmpSweepState {
-                    is_ping_available: &mut is_ping_available,
-                    is_batch_ping_available: &mut is_batch_ping_available,
-                    batch_answered: &mut batch_answered,
-                    batch_pinged_until: &mut batch_pinged_until,
-                    ping_failure_reason: &mut ping_failure_reason,
-                },
-            )
-            .await;
+        if record.is_ping_available() {
+            record.begin_step("icmp", segment.len());
+            ping.sweep_segment(segment_start, segment).await;
         }
 
         // Phase 2: SNMP probing of ping-alive hosts (or entire segment if ping unavailable).
-        let mut snmp_phase_total = 0usize;
         if params.is_snmp_enabled {
-            let first_pass_hosts: Vec<String> = if is_ping_available {
-                let alive_g = ping_alive.lock();
+            let first_pass_hosts: Vec<String> = if record.is_ping_available() {
+                let alive_g = record.ping_alive.lock();
                 segment
                     .iter()
                     .filter(|h| alive_g.contains(*h))
@@ -446,54 +363,14 @@ where
             } else {
                 segment.to_vec()
             };
-            snmp_phase_total = first_pass_hosts.len();
-            probe_snmp_hosts_concurrently(SnmpHostProbeBatch {
-                hosts: &first_pass_hosts,
-                snmp_configs: &params.snmp_configs,
-                timeout_ms: params.snmp_timeout_ms,
-                concurrency: snmp_concurrency,
-                cancel: &cancel,
-                ping_alive: &ping_alive,
-                discovered: &discovered,
-                probed_hosts: &probed_hosts,
-                swept_hosts: &swept_hosts,
-                snmp_error_counts: &snmp_error_counts,
-                success_by_config: &success_by_config,
-                snmp_responder_count: &snmp_responder_count,
-                snmp_error_host_count: &snmp_error_host_count,
-            })
-            .await;
+            if !first_pass_hosts.is_empty() {
+                record.begin_step("snmp", first_pass_hosts.len());
+                snmp.probe(&first_pass_hosts).await;
+            }
         }
+        report();
 
-        if !cancel.load(Ordering::Relaxed) {
-            let mut snap = discovered.lock().clone();
-            sort_hosts_by_address(&mut snap);
-            on_progress(SubnetScanProgress {
-                swept_host_count: swept_hosts.lock().len(),
-                phase: if params.is_snmp_enabled {
-                    "snmp"
-                } else {
-                    "icmp"
-                },
-                phase_completed_host_count: if params.is_snmp_enabled {
-                    snmp_phase_total
-                } else {
-                    segment.len()
-                },
-                phase_total_host_count: if params.is_snmp_enabled {
-                    snmp_phase_total
-                } else {
-                    segment.len()
-                },
-                total_host_count: hosts.len(),
-                discovered_hosts: snap,
-                snmp_responder_count: snmp_responder_count.load(Ordering::Relaxed),
-                responded_to_ping_count: is_ping_available.then(|| ping_alive.lock().len()),
-                is_icmp_only_sweep: !params.is_snmp_enabled,
-            });
-        }
-
-        if !params.is_snmp_enabled && !is_ping_available {
+        if !params.is_snmp_enabled && !record.is_ping_available() {
             break;
         }
         segment_start = segment_end;
@@ -504,39 +381,13 @@ where
     }
 
     if !params.is_snmp_enabled {
-        let alive_count = ping_alive.lock().len();
-        if !is_ping_available && alive_count == 0 {
-            return Err(format!(
-                "This scan checks ICMP only, but this probe could not send ICMP echo requests at all, so it has no way to find anything. The probe needs the ping binary and the NET_RAW capability - OneUptime's own compose file and Helm chart grant both, so this usually means a hardened runtime dropped the capability, or a custom probe image left iputils-ping out. Edit the scan and pick SNMP if this probe cannot be given ICMP at all. Ping reported: {}",
-                if ping_failure_reason.is_empty() {
-                    "unknown error"
-                } else {
-                    &ping_failure_reason
-                }
-            ));
-        }
-        let mut final_hosts = discovered.lock().clone();
-        sort_hosts_by_address(&mut final_hosts);
-        return Ok(SubnetScanResult {
-            discovered_hosts: final_hosts,
-            scanned_host_count: hosts.len(),
-            scanned_ports: Vec::new(),
-            responder_count_by_config_id: BTreeMap::new(),
-            responded_to_ping_count: Some(alive_count),
-            snmp_error_host_count: 0,
-            most_common_snmp_error: None,
-            icmp_filtered_fallback_host_count: 0,
-            is_icmp_only_sweep: true,
-            is_icmp_sweep_incomplete: !is_ping_available,
-            reverse_dns_outcome: None,
-            netbios_outcome: None,
-            is_netbios_lookup_skipped_on_global_probe: false,
-        });
+        return result_of_ping_sweep(hosts, record);
     }
 
     // Phase 3: ICMP-filtered fallback OR unprobed addresses when ping broke partway.
+    let is_ping_available = record.is_ping_available();
     let skipped_hosts: Vec<String> = {
-        let probed_g = probed_hosts.lock();
+        let probed_g = record.probed_hosts.lock();
         hosts
             .iter()
             .filter(|h| !probed_g.contains(*h))
@@ -545,52 +396,21 @@ where
     };
     let mut icmp_filtered_fallback_host_count = 0usize;
     if !skipped_hosts.is_empty()
-        && (!is_ping_available || snmp_responder_count.load(Ordering::Relaxed) == 0)
+        && (!is_ping_available || record.snmp_responder_count.load(Ordering::Relaxed) == 0)
     {
         if is_ping_available {
             icmp_filtered_fallback_host_count = skipped_hosts.len();
         }
-        let mut fb_start = 0usize;
-        while fb_start < skipped_hosts.len() {
+        record.begin_step("snmp-fallback", skipped_hosts.len());
+        for segment in skipped_hosts.chunks(segment_size) {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan cancelled.".to_string());
             }
-            let fb_end = (fb_start + segment_size).min(skipped_hosts.len());
-            probe_snmp_hosts_concurrently(SnmpHostProbeBatch {
-                hosts: &skipped_hosts[fb_start..fb_end],
-                snmp_configs: &params.snmp_configs,
-                timeout_ms: params.snmp_timeout_ms,
-                concurrency: snmp_concurrency,
-                cancel: &cancel,
-                ping_alive: &ping_alive,
-                discovered: &discovered,
-                probed_hosts: &probed_hosts,
-                swept_hosts: &swept_hosts,
-                snmp_error_counts: &snmp_error_counts,
-                success_by_config: &success_by_config,
-                snmp_responder_count: &snmp_responder_count,
-                snmp_error_host_count: &snmp_error_host_count,
-            })
-            .await;
-            let mut snap = discovered.lock().clone();
-            sort_hosts_by_address(&mut snap);
-            on_progress(SubnetScanProgress {
-                swept_host_count: swept_hosts.lock().len(),
-                phase: "snmp-fallback",
-                phase_completed_host_count: fb_end,
-                phase_total_host_count: skipped_hosts.len(),
-                total_host_count: hosts.len(),
-                discovered_hosts: snap,
-                snmp_responder_count: snmp_responder_count.load(Ordering::Relaxed),
-                responded_to_ping_count: is_ping_available.then(|| ping_alive.lock().len()),
-                is_icmp_only_sweep: false,
-            });
-            fb_start = fb_end;
+            snmp.probe(segment).await;
+            report();
         }
     }
 
-    let mut final_hosts = discovered.lock().clone();
-    sort_hosts_by_address(&mut final_hosts);
     let scanned_ports: Vec<u16> = params
         .snmp_configs
         .iter()
@@ -598,24 +418,26 @@ where
         .collect::<BTreeSet<u16>>()
         .into_iter()
         .collect();
-    let responder_count_by_config_id: BTreeMap<String, usize> = success_by_config
+    let responder_count_by_config_id: BTreeMap<String, usize> = record
+        .success_by_config
         .lock()
         .iter()
         .map(|(k, &v)| (k.clone(), v))
         .collect();
-    let most_common_snmp_error = snmp_error_counts
+    let most_common_snmp_error = record
+        .snmp_error_counts
         .lock()
         .iter()
         .max_by_key(|(_, &cnt)| cnt)
         .map(|(msg, _)| msg.clone());
 
     Ok(SubnetScanResult {
-        discovered_hosts: final_hosts,
+        discovered_hosts: record.hosts_by_address(),
         scanned_host_count: hosts.len(),
         scanned_ports,
         responder_count_by_config_id,
-        responded_to_ping_count: is_ping_available.then(|| ping_alive.lock().len()),
-        snmp_error_host_count: snmp_error_host_count.load(Ordering::Relaxed),
+        responded_to_ping_count: record.responded_to_ping_count(),
+        snmp_error_host_count: record.snmp_error_host_count.load(Ordering::Relaxed),
         most_common_snmp_error,
         icmp_filtered_fallback_host_count,
         is_icmp_only_sweep: false,
@@ -626,220 +448,180 @@ where
     })
 }
 
-struct IcmpSegmentSweepInput<'a> {
-    hosts: &'a [String],
-    segment_start: usize,
-    segment: &'a [String],
-    icmp_batch_host_count: usize,
-    icmp_batch_interval_ms: u64,
-    icmp_concurrency: usize,
-    params: &'a SubnetScanParams,
-    cancel: &'a Arc<AtomicBool>,
-    ping_alive: &'a Arc<Mutex<HashSet<String>>>,
-    discovered: &'a Arc<Mutex<Vec<DiscoveredHost>>>,
-    swept_hosts: &'a Arc<Mutex<HashSet<String>>>,
-}
-
-struct IcmpSweepState<'a> {
-    is_ping_available: &'a mut bool,
-    is_batch_ping_available: &'a mut bool,
-    batch_answered: &'a mut HashSet<String>,
-    batch_pinged_until: &'a mut usize,
-    ping_failure_reason: &'a mut String,
-}
-
-async fn sweep_segment_icmp(input: IcmpSegmentSweepInput<'_>, state: IcmpSweepState<'_>) {
-    let IcmpSegmentSweepInput {
-        hosts,
-        segment_start,
-        segment,
-        icmp_batch_host_count,
-        icmp_batch_interval_ms,
-        icmp_concurrency,
-        params,
-        cancel,
-        ping_alive,
-        discovered,
-        swept_hosts,
-    } = input;
-    let IcmpSweepState {
-        is_ping_available,
-        is_batch_ping_available,
-        batch_answered,
-        batch_pinged_until,
-        ping_failure_reason,
-    } = state;
-    let mut pinged_in_batch = false;
-    if *is_batch_ping_available {
-        if segment_start >= *batch_pinged_until {
-            let batch_end = (segment_start + icmp_batch_host_count).min(hosts.len());
-            match probe_hosts_fping(
-                &hosts[segment_start..batch_end],
-                icmp_batch_interval_ms,
-                &params.fping_bin,
-            )
-            .await
-            {
-                Ok(Some(ans)) => {
-                    *batch_answered = ans;
-                    *batch_pinged_until = batch_end;
-                    pinged_in_batch = true;
-                }
-                Ok(None) => {
-                    *is_batch_ping_available = false;
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "fping batch sweep failed; falling back to per-host ping");
-                    *is_batch_ping_available = false;
-                }
-            }
-        } else {
-            pinged_in_batch = true;
-        }
-    }
-
-    if pinged_in_batch {
-        let mut alive_g = ping_alive.lock();
-        let mut disc_g = discovered.lock();
-        let mut swept_g = swept_hosts.lock();
-        for host in segment {
-            if batch_answered.contains(host) {
-                alive_g.insert(host.clone());
-                if !params.is_snmp_enabled {
-                    disc_g.push(DiscoveredHost::ping_only(host.clone()));
-                    swept_g.insert(host.clone());
-                }
+/// What a scan that asks by ping alone found, or why it could not ask.
+fn result_of_ping_sweep(
+    hosts: &[String],
+    record: &SweepRecord,
+) -> Result<SubnetScanResult, String> {
+    let alive_count = record.ping_alive.lock().len();
+    if !record.is_ping_available() && alive_count == 0 {
+        let reason = record.ping_failure_reason.lock();
+        return Err(format!(
+            "This scan checks ICMP only, but this probe could not send ICMP echo requests at all, so it has no way to find anything. The probe needs the ping binary and the NET_RAW capability - OneUptime's own compose file and Helm chart grant both, so this usually means a hardened runtime dropped the capability, or a custom probe image left iputils-ping out. Edit the scan and pick SNMP if this probe cannot be given ICMP at all. Ping reported: {}",
+            if reason.is_empty() {
+                "unknown error"
             } else {
-                swept_g.insert(host.clone());
+                &reason
             }
+        ));
+    }
+    Ok(SubnetScanResult {
+        discovered_hosts: record.hosts_by_address(),
+        scanned_host_count: hosts.len(),
+        scanned_ports: Vec::new(),
+        responder_count_by_config_id: BTreeMap::new(),
+        responded_to_ping_count: Some(alive_count),
+        snmp_error_host_count: 0,
+        most_common_snmp_error: None,
+        icmp_filtered_fallback_host_count: 0,
+        is_icmp_only_sweep: true,
+        is_icmp_sweep_incomplete: !record.is_ping_available(),
+        reverse_dns_outcome: None,
+        netbios_outcome: None,
+        is_netbios_lookup_skipped_on_global_probe: false,
+    })
+}
+
+/// The part of a sweep that pings: many addresses with one `fping`, or each with a `ping` of its
+/// own where there is no `fping`.
+struct PingSweep<'a> {
+    params: &'a SubnetScanParams,
+    hosts: &'a [String],
+    cancel: &'a AtomicBool,
+    record: &'a SweepRecord,
+    concurrency: usize,
+    batch_host_count: usize,
+    batch_interval_ms: u64,
+    is_batch_available: bool,
+    batch_answered: HashSet<String>,
+    batch_pinged_until: usize,
+}
+
+impl PingSweep<'_> {
+    async fn sweep_segment(&mut self, segment_start: usize, segment: &[String]) {
+        let is_snmp_enabled = self.params.is_snmp_enabled;
+        if self.is_batch_available && segment_start >= self.batch_pinged_until {
+            self.ping_batch(segment_start).await;
         }
-    } else {
-        let ping_results: Vec<(String, Result<bool, String>)> =
-            stream::iter(segment.iter().cloned())
-                .map(|host| {
-                    let cancel_c = Arc::clone(cancel);
-                    async move {
-                        if cancel_c.load(Ordering::Relaxed) {
-                            return (host, Ok(false));
-                        }
-                        let r = probe_host_ping(&host).await;
-                        (host, r)
-                    }
-                })
-                .buffer_unordered(icmp_concurrency)
-                .collect()
-                .await;
-        let mut alive_g = ping_alive.lock();
-        let mut disc_g = discovered.lock();
-        let mut swept_g = swept_hosts.lock();
-        for (host, res) in ping_results {
-            match res {
-                Ok(true) => {
-                    alive_g.insert(host.clone());
-                    if !params.is_snmp_enabled {
-                        disc_g.push(DiscoveredHost::ping_only(host.clone()));
-                        swept_g.insert(host);
-                    }
+        if self.is_batch_available {
+            for host in segment {
+                let is_alive = self.batch_answered.contains(host);
+                self.record.note_ping(host, is_alive, is_snmp_enabled);
+            }
+            return;
+        }
+        let (cancel, record) = (self.cancel, self.record);
+        stream::iter(segment)
+            .for_each_concurrent(self.concurrency, |host| async move {
+                if cancel.load(Ordering::Relaxed) || !record.is_ping_available() {
+                    return;
                 }
-                Ok(false) => {
-                    swept_g.insert(host);
+                match probe_host_ping(host).await {
+                    Ok(is_alive) => record.note_ping(host, is_alive, is_snmp_enabled),
+                    Err(err) => record.mark_ping_broken(&err),
                 }
-                Err(err) => {
-                    if *is_ping_available {
-                        *is_ping_available = false;
-                        *ping_failure_reason = truncate_str(&err, SNMP_ERROR_EXCERPT_LEN);
-                    }
-                }
+            })
+            .await;
+    }
+
+    /// Pings the next addresses with one `fping`, from `start` on.
+    async fn ping_batch(&mut self, start: usize) {
+        let end = (start + self.batch_host_count).min(self.hosts.len());
+        let batch = &self.hosts[start..end];
+        let answered =
+            probe_hosts_fping(batch, self.batch_interval_ms, &self.params.fping_bin).await;
+        match answered {
+            Ok(Some(answered)) => {
+                self.batch_answered = answered;
+                self.batch_pinged_until = end;
+            }
+            Ok(None) => self.is_batch_available = false,
+            Err(err) => {
+                tracing::warn!(error = %err, "fping batch sweep failed; falling back to per-host ping");
+                self.is_batch_available = false;
             }
         }
     }
 }
 
-pub(super) struct SnmpHostProbeBatch<'a> {
-    pub(super) hosts: &'a [String],
-    pub(super) snmp_configs: &'a [DiscoverySnmpConfig],
-    pub(super) timeout_ms: u64,
-    pub(super) concurrency: usize,
-    pub(super) cancel: &'a Arc<AtomicBool>,
-    pub(super) ping_alive: &'a Arc<Mutex<HashSet<String>>>,
-    pub(super) discovered: &'a Arc<Mutex<Vec<DiscoveredHost>>>,
-    pub(super) probed_hosts: &'a Arc<Mutex<HashSet<String>>>,
-    pub(super) swept_hosts: &'a Arc<Mutex<HashSet<String>>>,
-    pub(super) snmp_error_counts: &'a Arc<Mutex<HashMap<String, usize>>>,
-    pub(super) success_by_config: &'a Arc<Mutex<HashMap<String, usize>>>,
-    pub(super) snmp_responder_count: &'a Arc<AtomicUsize>,
-    pub(super) snmp_error_host_count: &'a Arc<AtomicUsize>,
+/// The part of a sweep that asks over SNMP, with one set of credentials after the other until the
+/// host answers one.
+struct SnmpSweep<'a> {
+    params: &'a SubnetScanParams,
+    cancel: &'a AtomicBool,
+    record: &'a SweepRecord,
+    concurrency: usize,
 }
 
-pub(super) async fn probe_snmp_hosts_concurrently(batch: SnmpHostProbeBatch<'_>) {
-    let SnmpHostProbeBatch {
-        hosts,
-        snmp_configs,
-        timeout_ms,
-        concurrency,
-        cancel,
-        ping_alive,
-        discovered,
-        probed_hosts,
-        swept_hosts,
-        snmp_error_counts,
-        success_by_config,
-        snmp_responder_count,
-        snmp_error_host_count,
-    } = batch;
-    stream::iter(hosts.iter().cloned())
-        .for_each_concurrent(concurrency.max(1), |host| async move {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            probed_hosts.lock().insert(host.clone());
-            let ordered = {
-                let counts = success_by_config.lock();
-                order_configs_by_success(snmp_configs, &counts)
-            };
-            let mut host_errors: HashSet<String> = HashSet::new();
-            let mut matched = false;
-            for cfg in &ordered {
+impl SnmpSweep<'_> {
+    async fn probe(&self, hosts: &[String]) {
+        let Self {
+            params,
+            cancel,
+            record,
+            concurrency,
+        } = *self;
+        stream::iter(hosts.iter().cloned())
+            .for_each_concurrent(concurrency.max(1), |host| async move {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                let poll_cfg = poll_config_of(&host, cfg, timeout_ms);
-                let (found, err) = probe_host_with_snmp_config(&poll_cfg, &cfg.id).await;
-                if let Some(disc) = found {
-                    snmp_responder_count.fetch_add(1, Ordering::Relaxed);
-                    *success_by_config.lock().entry(cfg.id.clone()).or_insert(0) += 1;
-                    let sys_object_id = disc.sys_object_id.clone();
-                    discovered.lock().push(disc);
-                    // The host is found and counted by now, whatever it says of its hardware.
-                    let hardware = read_scanned_hardware(&poll_cfg, sys_object_id.as_deref()).await;
-                    let mut entries = discovered.lock();
-                    if let Some(entry) = entries.iter_mut().rfind(|e| e.ip_address == host) {
-                        entry.hardware = hardware;
+                record.probed_hosts.lock().insert(host.clone());
+                let ordered = {
+                    let counts = record.success_by_config.lock();
+                    order_configs_by_success(&params.snmp_configs, &counts)
+                };
+                let mut host_errors: HashSet<String> = HashSet::new();
+                let mut matched = false;
+                for cfg in &ordered {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
                     }
-                    matched = true;
-                    break;
-                }
-                if let Some(msg) = err {
-                    host_errors.insert(msg);
-                }
-            }
-            if !matched {
-                if !host_errors.is_empty() {
-                    snmp_error_host_count.fetch_add(1, Ordering::Relaxed);
-                    let mut err_g = snmp_error_counts.lock();
-                    for msg in host_errors {
-                        *err_g.entry(msg).or_insert(0) += 1;
+                    let poll_cfg = poll_config_of(&host, cfg, params.snmp_timeout_ms);
+                    let (found, err) = probe_host_with_snmp_config(&poll_cfg, &cfg.id).await;
+                    if let Some(disc) = found {
+                        record.snmp_responder_count.fetch_add(1, Ordering::Relaxed);
+                        *record
+                            .success_by_config
+                            .lock()
+                            .entry(cfg.id.clone())
+                            .or_insert(0) += 1;
+                        let sys_object_id = disc.sys_object_id.clone();
+                        record.discovered.lock().push(disc);
+                        // The host is found and counted by now, whatever it says of its hardware.
+                        let hardware =
+                            read_scanned_hardware(&poll_cfg, sys_object_id.as_deref()).await;
+                        let mut entries = record.discovered.lock();
+                        if let Some(entry) = entries.iter_mut().rfind(|e| e.ip_address == host) {
+                            entry.hardware = hardware;
+                        }
+                        matched = true;
+                        break;
+                    }
+                    if let Some(msg) = err {
+                        host_errors.insert(msg);
                     }
                 }
-                if ping_alive.lock().contains(&host) {
-                    discovered
-                        .lock()
-                        .push(DiscoveredHost::ping_only(host.clone()));
+                if !matched {
+                    if !host_errors.is_empty() {
+                        record.snmp_error_host_count.fetch_add(1, Ordering::Relaxed);
+                        let mut err_g = record.snmp_error_counts.lock();
+                        for msg in host_errors {
+                            *err_g.entry(msg).or_insert(0) += 1;
+                        }
+                    }
+                    if record.ping_alive.lock().contains(&host) {
+                        record
+                            .discovered
+                            .lock()
+                            .push(DiscoveredHost::ping_only(host.clone()));
+                    }
                 }
-            }
-            swept_hosts.lock().insert(host);
-        })
-        .await;
+                record.mark_swept(&host);
+                record.step.lock().done += 1;
+            })
+            .await;
+    }
 }
 
 // ============================================================================
