@@ -28,6 +28,8 @@ pub struct NoteFacts {
     pub response_deadline: Option<DateTime<Utc>>,
     /// The SLA's resolution deadline.
     pub resolution_deadline: Option<DateTime<Utc>>,
+    /// When the incident was acknowledged.
+    pub responded_at: Option<DateTime<Utc>>,
 }
 
 /// The template a note is written from: the rule's, or `default` when the rule's is empty.
@@ -56,9 +58,6 @@ fn minutes_between(a: DateTime<Utc>, b: DateTime<Utc>) -> i64 {
 
 /// A duration as Node's job writes it: "45 minutes", "2 hours 5 minutes", "3 days 4 hours".
 pub fn format_duration(minutes: i64) -> String {
-    if minutes < 0 {
-        return format!("Overdue by {}", format_duration(minutes.saturating_abs()));
-    }
     if minutes < 60 {
         return format!("{minutes} minutes");
     }
@@ -78,6 +77,28 @@ pub fn format_duration(minutes: i64) -> String {
     format!("{days} days")
 }
 
+/// The time left until a `deadline`, and from then on how long it has been missed: until `now`, or
+/// until what it asks for was `done`. "N/A" where there is none, or where it was met. Node gave the
+/// time since a missed deadline as if it were left.
+fn time_left(
+    deadline: Option<DateTime<Utc>>,
+    done: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> String {
+    let Some(deadline) = deadline else {
+        return "N/A".to_owned();
+    };
+    if now < deadline {
+        return format_duration(minutes_between(deadline, now));
+    }
+    // In whole seconds, as the SLA's status is worked out.
+    if done.is_some_and(|done| done.timestamp() <= deadline.timestamp()) {
+        return "N/A".to_owned();
+    }
+    let missed_by = minutes_between(done.unwrap_or(now), deadline);
+    format!("Overdue by {}", format_duration(missed_by))
+}
+
 /// `template` with its placeholders filled at `now`, in the order Node fills them. The title
 /// is escaped as Markdown wants a value a person typed (`FeedMarkdown.templateText`): the
 /// note is posted without anyone reading it first, a public one on the status page too.
@@ -85,20 +106,15 @@ pub fn fill_template(template: &str, facts: &NoteFacts, now: DateTime<Utc>) -> S
     let elapsed_minutes = facts
         .sla_started_at
         .map_or(0, |started| minutes_between(now, started));
-    let until = |deadline: Option<DateTime<Utc>>| {
-        deadline.map_or_else(
-            || "N/A".to_owned(),
-            |at| format_duration(minutes_between(at, now)),
-        )
-    };
     let written =
         |deadline: Option<DateTime<Utc>>| deadline.map_or_else(|| "N/A".to_owned(), server_date);
     let title = ou_markdown::escape::escape_markdown_value(&facts.incident_title, false);
     let elapsed = format_duration(elapsed_minutes);
     let response_deadline = written(facts.response_deadline);
     let resolution_deadline = written(facts.resolution_deadline);
-    let time_to_response = until(facts.response_deadline);
-    let time_to_resolution = until(facts.resolution_deadline);
+    let time_to_response = time_left(facts.response_deadline, facts.responded_at, now);
+    // Notes are posted only while the incident is open.
+    let time_to_resolution = time_left(facts.resolution_deadline, None, now);
     let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     ou_i18n::fill_placeholders(template, |key| match key {
         "incidentTitle" => {
@@ -130,7 +146,29 @@ mod tests {
         assert_eq!(format_duration(125), "2 hours 5 minutes");
         assert_eq!(format_duration(24 * 60), "1 days");
         assert_eq!(format_duration(3 * 24 * 60 + 4 * 60 + 59), "3 days 4 hours");
-        assert_eq!(format_duration(-5), "Overdue by 5 minutes");
+    }
+
+    #[test]
+    fn a_deadline_says_the_time_left_and_then_how_long_it_is_missed() {
+        let now = Utc::now();
+        let at = |minutes: i64| Some(now + Duration::minutes(minutes));
+        for (deadline, done, says) in [
+            (None, None, "N/A"),
+            (at(125), None, "2 hours 5 minutes"),
+            (at(0), None, "Overdue by 0 minutes"),
+            (at(-120), None, "Overdue by 2 hours"),
+            // Acknowledged in time, before the deadline and after it, and too late.
+            (at(30), at(-10), "30 minutes"),
+            (at(-120), at(-130), "N/A"),
+            (at(-120), at(-120), "N/A"),
+            (at(-120), at(-110), "Overdue by 10 minutes"),
+        ] {
+            assert_eq!(
+                time_left(deadline, done, now),
+                says,
+                "{deadline:?} {done:?}"
+            );
+        }
     }
 
     #[test]
@@ -144,7 +182,7 @@ mod tests {
             sla_status: "Response Breached".to_owned(),
             sla_started_at: Some(now - Duration::minutes(130)),
             response_deadline: Some(now - Duration::minutes(10)),
-            resolution_deadline: None,
+            ..NoteFacts::default()
         };
         assert_eq!(
             fill_template(DEFAULT_INTERNAL_NOTE_TEMPLATE, &facts, now),
@@ -164,7 +202,10 @@ mod tests {
             !filled.contains("![down]"),
             "the title is no image: {filled}"
         );
-        assert!(filled.ends_with(": 10 minutes / N/A"), "{filled}");
+        assert!(
+            filled.ends_with(": Overdue by 10 minutes / N/A"),
+            "{filled}"
+        );
 
         // Single-pass fill: a placeholder literal inside the incident title is never expanded.
         let tricky = NoteFacts {
