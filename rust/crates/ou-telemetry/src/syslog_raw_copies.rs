@@ -262,16 +262,24 @@ fn scrubbed_value_of(
             scrub(&mut read);
             read.body
         }
-        Some(attribute) => {
-            let only = BTreeMap::from([(attribute.clone(), part.value.clone())]);
-            let mut read = alone(scrubbed, only, None);
-            scrub(&mut read);
-            read.attributes.get(attribute).cloned()
-        }
+        Some(attribute) => scrub_value(scrubbed, attribute, &part.value, scrub),
     }
     .unwrap_or_else(|| part.value.clone());
     unkept.insert(key, value.clone());
     value
+}
+
+/// What the rules leave of `value`, read on its own as the attribute `key` of a log like `of`.
+pub(crate) fn scrub_value(
+    of: &LogItemV3,
+    key: &str,
+    value: &str,
+    scrub: &mut dyn FnMut(&mut LogItemV3),
+) -> Option<String> {
+    let only = BTreeMap::from([(key.to_string(), value.to_string())]);
+    let mut read = alone(of, only, None);
+    scrub(&mut read);
+    read.attributes.remove(key)
 }
 
 fn any_kept_value_changed(scrubbed: &LogItemV3, before: &KeptValues) -> bool {

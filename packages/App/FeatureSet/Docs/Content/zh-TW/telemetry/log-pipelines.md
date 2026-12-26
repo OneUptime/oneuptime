@@ -13,7 +13,7 @@
 
 ## 管道的執行方式
 
-管道會在 OneUptime 擷取的每筆日誌上執行（OpenTelemetry 日誌、syslog 與 Fluentd 都一樣），執行時機在捨棄過濾器與清除規則之後、日誌儲存之前：
+管道會在 OneUptime 擷取的每筆日誌上執行（OpenTelemetry 日誌、syslog、Fluentd 與 SNMP Trap 的日誌都一樣），執行時機在捨棄過濾器與清除規則之後、日誌儲存之前：
 
 ```mermaid title="擷取日誌時管道執行的位置"
 flowchart TB

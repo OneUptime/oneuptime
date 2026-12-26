@@ -73,8 +73,7 @@ pub(super) use crate::pipelines::{
     TracePipelineService, TraceScrubRuleService,
 };
 pub(super) use crate::security_vault::{
-    flush_security_vaults, hashes_ip_addresses, hashes_users, reads_project_telemetry,
-    SecurityVaultSignal,
+    flush_security_vaults, vault_capture_flags, SecurityVaultSignal,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
