@@ -252,10 +252,12 @@ async fn only_a_new_severity_moves_an_open_sla_and_no_edit_starts_one() -> TestR
         assert!(world.slas(&has_none).await?.is_empty(), "{save}");
     }
 
-    // Counted from when the SLA started, three hours ago.
+    // Counted from when the SLA started, three hours ago: it has missed both.
     let save = json!({ "incidentSeverityId": minor });
     world.saved(&incident, save.clone()).await?;
-    assert_eq!(world.slas(&incident).await?, [open(5, 60)]);
+    let mut late = open(5, 60);
+    late.0 = "Resolution Breached".to_string();
+    assert_eq!(world.slas(&incident).await?, [late]);
     world.saved(&has_none, save).await?;
     assert!(world.slas(&has_none).await?.is_empty());
     Ok(())

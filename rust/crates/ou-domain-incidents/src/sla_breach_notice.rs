@@ -23,6 +23,7 @@
 //! that marks the deadline as missed, and is tried again until each of them was told, once. Node
 //! marked it first and told them then, so what failed in between was told to nobody.
 
+use crate::sla::{IncidentSlaBreachType, IncidentSlaRecord};
 use chrono::{DateTime, Utc};
 use futures::{stream, StreamExt};
 use ou_db_pg::job_with_record::JobWithRecord;
@@ -73,6 +74,15 @@ impl SlaBreachType {
             Self::Response => "response",
             Self::Resolution => "resolution",
         }
+    }
+
+    /// The number that the notice of a missed `deadline` has among those of its SLA: even for a
+    /// response deadline and odd for a resolution one, by the deadline's minute. An SLA that moves
+    /// to another rule gets other deadlines, and its owners are told of each.
+    fn occurrence_at(self, deadline: DateTime<Utc>) -> Option<i32> {
+        let minute = i32::try_from(deadline.timestamp().div_euclid(60)).ok()?;
+        let is_resolution = i32::from(self == Self::Resolution);
+        minute.checked_mul(2)?.checked_add(is_resolution)
     }
 }
 
@@ -329,14 +339,47 @@ pub fn breach_request(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MissedDeadline {
-    pub(crate) incident_sla_id: Uuid,
-    pub(crate) breach_type: SlaBreachType,
-    pub(crate) deadline: Option<DateTime<Utc>>,
+    incident_sla_id: Uuid,
+    breach_type: SlaBreachType,
+    deadline: Option<DateTime<Utc>>,
     /// When it was found.
-    pub(crate) found_at: DateTime<Utc>,
+    found_at: DateTime<Utc>,
+    /// Its number among the notices of the SLA. A job that a version before this one queued has
+    /// none.
+    occurrence: Option<i32>,
 }
 
 impl MissedDeadline {
+    /// That `sla`, whose id is `sla_id`, has `missed` a deadline, as was found at `found_at`.
+    pub(crate) fn new(
+        sla_id: Uuid,
+        sla: &IncidentSlaRecord,
+        missed: IncidentSlaBreachType,
+        found_at: DateTime<Utc>,
+    ) -> Self {
+        let (breach_type, deadline) = match missed {
+            IncidentSlaBreachType::Response => (SlaBreachType::Response, sla.response_deadline),
+            IncidentSlaBreachType::Resolution => {
+                (SlaBreachType::Resolution, sla.resolution_deadline)
+            }
+        };
+        Self {
+            incident_sla_id: sla_id,
+            breach_type,
+            deadline,
+            found_at,
+            occurrence: deadline.and_then(|deadline| breach_type.occurrence_at(deadline)),
+        }
+    }
+
+    /// The number of the notice among those of its SLA: each is told of once.
+    fn occurrence(&self) -> i32 {
+        self.occurrence.unwrap_or(match self.breach_type {
+            SlaBreachType::Response => 1,
+            SlaBreachType::Resolution => 2,
+        })
+    }
+
     /// The job that tells of it, to be queued with the write that marks it.
     pub(crate) fn job(&self) -> JobWithRecord {
         JobWithRecord {
@@ -344,7 +387,7 @@ impl MissedDeadline {
             idempotency_key: format!(
                 "incident-sla-breach-{}-{}",
                 self.incident_sla_id,
-                self.breach_type.as_str()
+                self.occurrence()
             ),
             payload: json!({ "jobName": TELL_OWNERS_OF_BREACH_JOB, "data": self }),
             held_for: Duration::ZERO,
@@ -500,11 +543,7 @@ impl Breach {
             kind: SLA_BREACHED,
             resource_id: self.incident_id,
             event_id: self.missed.incident_sla_id,
-            // An SLA has two deadlines, and each is told of once.
-            occurrence: match self.missed.breach_type {
-                SlaBreachType::Response => 1,
-                SlaBreachType::Resolution => 2,
-            },
+            occurrence: self.missed.occurrence(),
             user_id,
             is_project_owner,
             writes_feed: false,
@@ -545,7 +584,9 @@ impl Breach {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sla::IncidentSlaStatus;
     use chrono::TimeZone;
+    use std::collections::BTreeSet;
 
     fn facts(breach_type: SlaBreachType) -> SlaBreachFacts {
         let now = Utc
@@ -658,5 +699,55 @@ mod tests {
         );
         assert_eq!(request.email_envelope.vars["currentState"], "Open");
         assert!(!request.email_envelope.vars.contains_key("isOwner"));
+    }
+
+    #[test]
+    fn each_deadline_of_an_sla_has_a_notice_of_its_own() -> Result<(), serde_json::Error> {
+        let started = facts(SlaBreachType::Response).now;
+        let sla_id = Uuid::nil();
+        let notice = |missed, minutes: i64| {
+            let deadline = Some(started + chrono::Duration::minutes(minutes));
+            let sla = IncidentSlaRecord {
+                id: sla_id.to_string(),
+                project_id: String::new(),
+                incident_id: String::new(),
+                incident_sla_rule_id: String::new(),
+                sla_started_at: started,
+                response_deadline: deadline,
+                resolution_deadline: deadline,
+                responded_at: None,
+                resolved_at: None,
+                status: IncidentSlaStatus::OnTrack,
+                last_internal_note_reminder_sent_at: None,
+                last_public_note_reminder_sent_at: None,
+                deleted_at: None,
+            };
+            MissedDeadline::new(sla_id, &sla, missed, started)
+        };
+        // Both of the rule the SLA started with, and both of the one it moved to a minute later.
+        let mut notices = Vec::new();
+        for missed in [
+            IncidentSlaBreachType::Response,
+            IncidentSlaBreachType::Resolution,
+        ] {
+            notices.extend([60, 61].map(|minutes| notice(missed, minutes)));
+        }
+        let told: BTreeSet<i32> = notices.iter().map(MissedDeadline::occurrence).collect();
+        assert_eq!(told.len(), 4, "{told:?}");
+        let jobs = notices.iter().map(|notice| notice.job().idempotency_key);
+        let jobs: BTreeSet<String> = jobs.collect();
+        assert_eq!(jobs.len(), 4, "{jobs:?}");
+
+        // A job is tried again as the notice it was. One that a version before this one queued was
+        // the first or the second of its SLA.
+        for (notice, number_before) in notices.into_iter().zip([1, 1, 2, 2]) {
+            let mut data = notice.job().payload["data"].take();
+            assert_eq!(MissedDeadline::deserialize(&data)?, notice);
+            let number = (data.as_object_mut()).and_then(|data| data.remove("occurrence"));
+            assert_eq!(number, Some(json!(notice.occurrence())));
+            let before = MissedDeadline::deserialize(&data)?;
+            assert_eq!(before.occurrence(), number_before);
+        }
+        Ok(())
     }
 }

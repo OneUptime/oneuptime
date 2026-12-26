@@ -6,6 +6,7 @@ use crate::common::{
     at, incident, state, three_states, TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_domain_incidents::sla::IncidentSlaBreachType::{Resolution, Response};
 use ou_domain_incidents::sla::{
     IncidentSlaBreachCheck, IncidentSlaBreachType, IncidentSlaEngine as Sla, IncidentSlaNoteKind,
     IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus as Status,
@@ -500,6 +501,96 @@ fn a_missed_resolution_deadline_takes_precedence() -> TestResult {
     let free = sla("5a000002-0000-4000-8000-000000000002", t0);
     assert_eq!(check(&free, None, t0 + m(500)), None);
     assert_eq!(DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE, 80);
+    Ok(())
+}
+
+#[test]
+fn the_deadlines_give_an_open_sla_its_status_whatever_it_said() -> TestResult {
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let m = Duration::minutes;
+    // When it was responded to, how long it is open, its status then, and what it missed.
+    for (responded, open_for, status, missed) in [
+        (None, 79, Status::OnTrack, None),
+        (None, 80, Status::AtRisk, None),
+        (None, 101, Status::ResponseBreached, Some(Response)),
+        (Some(100), 101, Status::OnTrack, None),
+        (Some(101), 200, Status::ResponseBreached, Some(Response)),
+        (Some(100), 800, Status::AtRisk, None),
+        (None, 1001, Status::ResolutionBreached, Some(Resolution)),
+        (
+            Some(101),
+            1001,
+            Status::ResolutionBreached,
+            Some(Resolution),
+        ),
+    ] {
+        for said in [
+            Status::OnTrack,
+            Status::AtRisk,
+            Status::ResponseBreached,
+            Status::ResolutionBreached,
+        ] {
+            let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+            record.response_deadline = Some(t0 + m(100));
+            record.resolution_deadline = Some(t0 + m(1000));
+            record.responded_at = responded.map(|minutes| t0 + m(minutes));
+            record.status = said;
+            let check = Sla::status_by_deadlines(&record, None, t0 + m(open_for));
+            assert_eq!(
+                (check.new_status, check.breach_type),
+                (status, missed),
+                "{said:?}, open for {open_for} minutes, responded to after {responded:?}"
+            );
+        }
+    }
+    // By the rule's own threshold, and with no deadline at all.
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    record.status = Status::ResolutionBreached;
+    let of = |record: &IncidentSlaRecord| {
+        Sla::status_by_deadlines(record, Some(50), t0 + m(50)).new_status
+    };
+    assert_eq!(of(&record), Status::OnTrack);
+    record.resolution_deadline = Some(t0 + m(100));
+    assert_eq!(of(&record), Status::AtRisk);
+    Ok(())
+}
+
+#[test]
+fn an_sla_says_which_missed_deadline_its_owners_were_told_of() -> TestResult {
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let m = Duration::minutes;
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    record.resolution_deadline = Some(t0 + m(60));
+    // Its status, when the owners were first told of a deadline, and which they were told of when
+    // it has a response deadline.
+    for (status, first_told, of_response, of_resolution) in [
+        (Status::OnTrack, None, false, false),
+        // Of one it had by another rule.
+        (Status::OnTrack, Some(16), false, false),
+        (Status::AtRisk, None, false, false),
+        // The notice may still be on its way.
+        (Status::ResponseBreached, None, true, false),
+        (Status::ResponseBreached, Some(16), true, false),
+        (Status::ResolutionBreached, Some(16), true, true),
+        // Both were missed when it was looked at: they were told of the worse one.
+        (Status::ResolutionBreached, Some(61), false, true),
+        (Status::ResolutionBreached, None, false, true),
+    ] {
+        record.status = status;
+        record.response_deadline = Some(t0 + m(15));
+        let first_told_at = first_told.map(|minutes| t0 + m(minutes));
+        let told =
+            |record: &IncidentSlaRecord, missed| Sla::was_told_of(record, missed, first_told_at);
+        assert_eq!(
+            (told(&record, Response), told(&record, Resolution)),
+            (of_response, of_resolution),
+            "{status:?}, first told after {first_told:?}"
+        );
+        if status == Status::ResolutionBreached {
+            record.response_deadline = None;
+            assert!(!told(&record, Response), "there was none to miss");
+        }
+    }
     Ok(())
 }
 
