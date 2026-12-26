@@ -132,6 +132,7 @@ use ou_domain_platform::data_security::telemetry::scrub_proof::{
 };
 use ou_domain_platform::data_security::telemetry_scrub_target::ScrubRuleSignal;
 use ou_model_hooks::DashboardUrl;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -470,9 +471,16 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     .bind(Uuid::new_v4()).bind(project_id).execute(&platform.pool).await?;
 
     // 1a. maxOpenFixPullRequests = 0 -> paused (`open_pr_cap_allows` returns false, proposes instead!)
-    let n0 =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
-    assert_eq!(n0, 1);
+    let n0 = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        Some(code_tasks),
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
+    assert_eq!(n0.proposed, 1);
     let at_the_limit = [Some("AtPullRequestCap".to_string())];
     assert_eq!(reasons_to_ask(&platform, project_id).await?, at_the_limit);
 
@@ -495,9 +503,16 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     .bind(repo_id)
     .execute(&platform.pool)
     .await?;
-    let n1 =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
-    assert_eq!(n1, 1);
+    let n1 = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        Some(code_tasks),
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
+    assert_eq!(n1.proposed, 1);
     assert_eq!(reasons_to_ask(&platform, project_id).await?, at_the_limit);
 
     // 1c. maxOpenFixPullRequests = 5 -> under cap (`open_pr_cap_allows` returns true -> calls apply_telemetry_leak_fix!)
@@ -509,8 +524,15 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         .bind(repo_id)
         .execute(&platform.pool)
         .await?;
-    let _n5 =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
+    let _n5 = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        Some(code_tasks),
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
     assert_eq!(reasons_to_ask(&platform, project_id).await?, [None]);
 
     // 1d. maxOpenFixPullRequests = NULL -> unlimited (`Some(None) => return true`)
@@ -522,8 +544,15 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         .bind(repo_id)
         .execute(&platform.pool)
         .await?;
-    let _n_null =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
+    let _n_null = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        Some(code_tasks),
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
 
     // 1e. Direct apply_telemetry_leak_fix with seeded LLM provider so start_telemetry_leak_fix creates an AIRun!
     // Also exercise execute_fix_with_ai with 1 askable repo (cloud + telemetry!) and read-only props!

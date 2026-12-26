@@ -1689,18 +1689,42 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     .bind(repo_id)
     .execute(&platform.pool)
     .await?;
-    let capped_out = propose_telemetry_fixes_for_project(&deps, None, None, project_id, now).await;
-    assert!(capped_out >= 1);
+    let capped_out = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        None,
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
+    assert!(capped_out.proposed >= 1);
     sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 0 WHERE "_id" = $1"#)
         .bind(repo_id)
         .execute(&platform.pool)
         .await?;
-    let _cap0_out = propose_telemetry_fixes_for_project(&deps, None, None, project_id, now).await;
+    let _cap0_out = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        None,
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
     sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 5 WHERE "_id" = $1"#)
         .bind(repo_id)
         .execute(&platform.pool)
         .await?;
-    let _uncap_out = propose_telemetry_fixes_for_project(&deps, None, None, project_id, now).await;
+    let _uncap_out = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        None,
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
 
     Ok(())
 }

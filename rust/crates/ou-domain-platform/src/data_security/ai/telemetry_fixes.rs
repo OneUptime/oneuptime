@@ -7,6 +7,8 @@ use super::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
     Switches,
 };
+use super::group_proposals::ProposedInTurn;
+use super::jobs::PROPOSE_TELEMETRY_FIXES_JOB;
 use super::owners::actions::{ChangeMade, Maker};
 use super::owners::writes::holds_any_of;
 use super::plan::{
@@ -37,17 +39,16 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::faults::caught;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// The most services one run proposes for (`MAX_TELEMETRY_FIX_SERVICES_PER_RUN`).
-pub const MAX_TELEMETRY_FIX_SERVICES_PER_RUN: usize = 10;
-const MAX_TELEMETRY_ISSUES_READ: i64 = 500;
 const MAX_PREVIEW_LEAKS: usize = 12;
 
 /// `TELEMETRY_FIX_APPROVE_REFUSED_MESSAGE`.
@@ -313,9 +314,11 @@ async fn open_pr_cap_allows(
     )))
 }
 
+/// A service that writes sensitive data to its telemetry, and the riskiest issue that says so.
 #[derive(Debug, Clone)]
 struct ServiceLeakSummary {
     service_id: Uuid,
+    risk_score: i32,
     issue_check_id: String,
     issue_check_group: String,
     issue_severity: String,
@@ -327,181 +330,75 @@ struct ServiceLeakSummary {
     store_label_ids: Vec<String>,
 }
 
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for ServiceLeakSummary {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let text = |column: &str| -> Result<String, sqlx::Error> {
+            Ok(row
+                .try_get::<Option<String>, _>(column)?
+                .unwrap_or_default())
+        };
+        let data_type_ids: Option<Value> = row.try_get("dataTypeIds")?;
+        let data_type_ids = data_type_ids.as_ref().and_then(Value::as_array);
+        let label_ids: Vec<Uuid> = row.try_get("labelIds")?;
+        Ok(Self {
+            service_id: row.try_get("serviceId")?,
+            risk_score: row.try_get("riskScore")?,
+            issue_check_id: text("checkId")?,
+            issue_check_group: text("checkGroup")?,
+            issue_severity: text("severity")?,
+            issue_data_type_ids: data_type_ids
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect(),
+            store_kind: text("kind")?,
+            store_provider: text("provider")?,
+            store_environment: text("environment")?,
+            store_sensitivity: text("sensitivity")?,
+            store_label_ids: label_ids.iter().map(Uuid::to_string).collect(),
+        })
+    }
+}
+
+impl ServiceLeakSummary {
+    /// Its place among the project's services, the riskiest first: a text a run can stop at, and
+    /// the next one go on after, also when the service is gone by then or its risk another.
+    fn place(&self) -> String {
+        let below = i64::from(i32::MAX) - i64::from(self.risk_score);
+        format!("{below:010}:{}", self.service_id)
+    }
+}
+
+/// The services whose code still writes sensitive data to their telemetry: those with an open
+/// issue about it, or one that a scrub rule resolved, which hides the data in OneUptime only.
 async fn find_services_with_leaks(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<ServiceLeakSummary>, sqlx::Error> {
-    let check_ids: Vec<String> = [SENSITIVE_DATA_IN_TELEMETRY, SECRETS_IN_TELEMETRY]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    let issue_rows = sqlx::query(
-        r#"SELECT "_id", "checkId", "checkGroup", "severity", "status", "resolution",
-                  "dataStoreId", "dataTypeIds"
-           FROM "DataSecurityIssue"
-           WHERE "projectId" = $1 AND "checkId" = ANY($2)
-             AND "status" IN ('Open', 'Resolved')
-             AND "deletedAt" IS NULL
-           ORDER BY "riskScore" DESC NULLS LAST
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(&check_ids)
-    .bind(MAX_TELEMETRY_ISSUES_READ)
-    .fetch_all(pool)
-    .await?;
-
-    struct LeakingIssue {
-        check_id: String,
-        check_group: String,
-        severity: String,
-        data_store_id: Uuid,
-        data_type_ids: Vec<String>,
-    }
-
-    let leaking: Vec<LeakingIssue> = issue_rows
-        .into_iter()
-        .filter_map(|row| {
-            let status: String = row.try_get::<Option<String>, _>("status").ok().flatten()?;
-            let resolution: Option<String> = row.try_get("resolution").ok().flatten();
-            if status != "Open" && resolution.as_deref() != Some("ContainedAtIngest") {
-                return None;
-            }
-            let data_store_id: Uuid = row.try_get("dataStoreId").ok()?;
-            let dt_val: Option<Value> = row.try_get("dataTypeIds").ok().flatten();
-            let data_type_ids = dt_val
-                .and_then(|v| v.as_array().cloned())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(LeakingIssue {
-                check_id: row
-                    .try_get::<Option<String>, _>("checkId")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                check_group: row
-                    .try_get::<Option<String>, _>("checkGroup")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                severity: row
-                    .try_get::<Option<String>, _>("severity")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                data_store_id,
-                data_type_ids,
-            })
-        })
-        .collect();
-    if leaking.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let store_ids: Vec<Uuid> = leaking
-        .iter()
-        .map(|i| i.data_store_id)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let kind_list: Vec<String> = SERVICE_TELEMETRY_STORE_KINDS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    let store_rows = sqlx::query(
-        r#"SELECT store."_id", store."kind", store."provider", store."environment",
-                  store."sensitivity", store."serviceId",
+    sqlx::query_as(
+        r#"SELECT DISTINCT ON (store."serviceId") store."serviceId", issue."riskScore",
+                  issue."checkId", issue."checkGroup", issue."severity", issue."dataTypeIds",
+                  store."kind", store."provider", store."environment", store."sensitivity",
                   ARRAY(SELECT link."labelId" FROM "DataStoreLabel" link
                         JOIN "Label" label ON label."_id" = link."labelId" AND label."deletedAt" IS NULL
                         WHERE link."dataStoreId" = store."_id"
                         ORDER BY link."labelId") AS "labelIds"
-           FROM "DataStore" store
-           WHERE store."projectId" = $1 AND store."_id" = ANY($2)
-             AND store."kind" = ANY($3)
-             AND COALESCE(store."isArchived", false) = false
-             AND store."deletedAt" IS NULL"#,
+           FROM "DataSecurityIssue" issue
+           JOIN "DataStore" store
+             ON store."_id" = issue."dataStoreId" AND store."projectId" = issue."projectId"
+           WHERE issue."projectId" = $1 AND issue."checkId" = ANY($2)
+             AND (issue."status" = 'Open'
+               OR issue."status" = 'Resolved' AND issue."resolution" = 'ContainedAtIngest')
+             AND issue."deletedAt" IS NULL
+             AND store."serviceId" IS NOT NULL AND store."kind" = ANY($3)
+             AND COALESCE(store."isArchived", false) = false AND store."deletedAt" IS NULL
+           ORDER BY store."serviceId", issue."riskScore" DESC, issue."_id""#,
     )
     .bind(project_id)
-    .bind(&store_ids)
-    .bind(&kind_list)
+    .bind(vec![SENSITIVE_DATA_IN_TELEMETRY, SECRETS_IN_TELEMETRY])
+    .bind(SERVICE_TELEMETRY_STORE_KINDS.to_vec())
     .fetch_all(pool)
-    .await?;
-
-    struct StoreInfo {
-        kind: String,
-        provider: String,
-        environment: String,
-        sensitivity: String,
-        service_id: Uuid,
-        label_ids: Vec<String>,
-    }
-
-    let mut store_by_id: HashMap<Uuid, StoreInfo> = HashMap::new();
-    for row in store_rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Some(service_id) = row.try_get::<Option<Uuid>, _>("serviceId").ok().flatten() else {
-            continue;
-        };
-        let label_uuids: Vec<Uuid> = row.try_get("labelIds").unwrap_or_default();
-        store_by_id.insert(
-            id,
-            StoreInfo {
-                kind: row
-                    .try_get::<Option<String>, _>("kind")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                provider: row
-                    .try_get::<Option<String>, _>("provider")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                environment: row
-                    .try_get::<Option<String>, _>("environment")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                sensitivity: row
-                    .try_get::<Option<String>, _>("sensitivity")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                service_id,
-                label_ids: label_uuids.iter().map(Uuid::to_string).collect(),
-            },
-        );
-    }
-
-    let mut seen_services: HashSet<Uuid> = HashSet::new();
-    let mut out = Vec::new();
-    for issue in leaking {
-        let Some(store) = store_by_id.get(&issue.data_store_id) else {
-            continue;
-        };
-        if !seen_services.insert(store.service_id) {
-            continue;
-        }
-        out.push(ServiceLeakSummary {
-            service_id: store.service_id,
-            issue_check_id: issue.check_id,
-            issue_check_group: issue.check_group,
-            issue_severity: issue.severity,
-            issue_data_type_ids: issue.data_type_ids,
-            store_kind: store.kind.clone(),
-            store_provider: store.provider.clone(),
-            store_environment: store.environment.clone(),
-            store_sensitivity: store.sensitivity.clone(),
-            store_label_ids: store.label_ids.clone(),
-        });
-    }
-    Ok(out)
+    .await
 }
 
 async fn decide_fix_work(
@@ -734,39 +631,44 @@ async fn proposed_of(
     0
 }
 
-/// `TelemetryLeakFixProposals.proposeForProject` (`DataSecurity:ProposeTelemetryFixes`).
+/// `TelemetryLeakFixProposals.proposeForProject` (`DataSecurity:ProposeTelemetryFixes`): the fixes
+/// of all the project's services that write sensitive data to their telemetry, the riskiest
+/// first. Past `deadline` it stops, and the next run goes on there.
 pub async fn propose_telemetry_fixes_for_project(
     deps: &ExecutorDeps,
     clickhouse: Option<&ClickHouseClient>,
     code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     now: DateTime<Utc>,
-) -> usize {
+    deadline: &JobDeadline,
+) -> ProposedInTurn {
     let pool = &deps.pool;
+    let nothing = ProposedInTurn::default();
+    let unread = |error: sqlx::Error| {
+        tracing::error!(
+            "DataSecurity AI: could not propose the telemetry fixes of project {project_id}: {error}"
+        );
+        nothing
+    };
     let switches = match read_switches(pool, project_id).await {
         Ok(Some(switches)) if switches.are_on() => switches,
-        _ => return 0,
+        Ok(_) => return nothing,
+        Err(error) => return unread(error),
     };
-
     let services = match find_services_with_leaks(pool, project_id).await {
-        Ok(s) if !s.is_empty() => s,
-        _ => return 0,
+        Ok(services) if services.is_empty() => return nothing,
+        Ok(services) => services,
+        Err(error) => return unread(error),
     };
-
     let Some(rules) = read_rules(pool, project_id).await else {
-        return 0;
+        return nothing;
     };
     let category_of = if rules.is_empty() {
         HashMap::new()
     } else {
         match read_data_types(pool, project_id).await {
             Ok((_, categories)) => categories,
-            Err(error) => {
-                tracing::error!(
-                    "DataSecurity AI: could not propose the telemetry fixes of project {project_id}: {error}"
-                );
-                return 0;
-            }
+            Err(error) => return unread(error),
         }
     };
 
@@ -788,16 +690,35 @@ pub async fn propose_telemetry_fixes_for_project(
         category_of: &category_of,
         now,
     };
+    let turn = format!("{PROPOSE_TELEMETRY_FIXES_JOB}:{project_id}");
+    let last = read_cursor(deps.cache.as_ref(), &turn).await;
+    let mut rotation = RotationRun::new(deps.cache.as_ref(), &turn);
     let mut opened_this_run: HashMap<Uuid, i64> = HashMap::new();
-    let mut proposed = 0usize;
-    for service in services
-        .into_iter()
-        .take(MAX_TELEMETRY_FIX_SERVICES_PER_RUN)
+    let mut done = ProposedInTurn {
+        proposed: 0,
+        left: services.len(),
+    };
+    for (place, service) in
+        order_for_rotation(services, |service| Some(service.place()), last.as_deref())
     {
+        if !rotation.begin(&place, deadline).await {
+            break;
+        }
         let proposing = run.propose_for_service(&service, &mut opened_this_run);
-        proposed += proposed_of(service.service_id, proposing).await;
+        done.proposed += proposed_of(service.service_id, proposing).await;
+        done.left -= 1;
     }
-    proposed
+    if done.left > 0 {
+        tracing::warn!(
+            %project_id,
+            left = done.left,
+            "DataSecurity AI: the time of this run is over; the next one proposes the telemetry fixes of the services that are left"
+        );
+    } else {
+        // Every service had its turn: the next run begins with the riskiest again.
+        rotation.go_on_after("").await;
+    }
+    done
 }
 
 // ---------------------------------------------------------------------------

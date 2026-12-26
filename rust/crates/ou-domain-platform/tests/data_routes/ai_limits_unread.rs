@@ -10,6 +10,7 @@ use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::data_security::ai::telemetry_fixes::propose_telemetry_fixes_for_project;
 use ou_domain_platform::data_security::checks::SENSITIVE_DATA_IN_TELEMETRY;
 use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -69,7 +70,7 @@ async fn one_pull_request_at_a_time(platform: &Platform) -> TestResult {
 }
 
 /// A service whose logs hold email addresses.
-async fn leaking_service(platform: &Platform, name: &str, risk_score: i32) -> TestResult {
+pub async fn leaking_service(platform: &Platform, name: &str, risk_score: i32) -> TestResult {
     let (service_id, store_id) = (Uuid::new_v4(), Uuid::new_v4());
     let store_key = telemetry_store_key(&service_id.to_string(), kind::TELEMETRY_LOGS);
     platform
@@ -120,9 +121,15 @@ async fn propose_fixes(platform: &Platform) -> TestResult<(usize, Vec<Value>)> {
     )])));
     let code_tasks = platform.state.code_tasks.as_deref().ok_or("code_tasks")?;
     let project_id = Uuid::parse_str(platform.project)?;
-    let proposed =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, Utc::now())
-            .await;
+    let done = propose_telemetry_fixes_for_project(
+        &deps,
+        None,
+        Some(code_tasks),
+        project_id,
+        Utc::now(),
+        &JobDeadline::none(),
+    )
+    .await;
     let fixes = platform
         .read(
             r#"SELECT "status" FROM "DataSecurityAiProposal"
@@ -130,7 +137,7 @@ async fn propose_fixes(platform: &Platform) -> TestResult<(usize, Vec<Value>)> {
                ORDER BY "status""#,
         )
         .await?;
-    Ok((proposed, fixes))
+    Ok((done.proposed, fixes))
 }
 
 #[tokio::test]

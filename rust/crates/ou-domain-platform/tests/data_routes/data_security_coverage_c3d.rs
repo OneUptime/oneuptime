@@ -1985,12 +1985,28 @@ async fn telemetry_scrub_it_scrub_action_telemetry_fixes_and_proof_evaluator() -
     .bind(project_id)
     .execute(&platform.pool)
     .await?;
-    let _p0 = propose_telemetry_fixes_for_project(&deps, Some(&ch), None, project_id, now).await;
+    let _p0 = propose_telemetry_fixes_for_project(
+        &deps,
+        Some(&ch),
+        None,
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
     sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 5 WHERE "_id" = $1"#)
         .bind(repo_id)
         .execute(&platform.pool)
         .await?;
-    let _p5 = propose_telemetry_fixes_for_project(&deps, Some(&ch), None, project_id, now).await;
+    let _p5 = propose_telemetry_fixes_for_project(
+        &deps,
+        Some(&ch),
+        None,
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
 
     let maker = Maker {
         service,

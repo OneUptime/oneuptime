@@ -1488,6 +1488,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
         platform.state.code_tasks.as_deref(),
         project_id,
         now,
+        &JobDeadline::none(),
     )
     .await;
     // Cap = 1 with 1 open PR -> capped (open_pr_cap_allows -> false)
@@ -1515,6 +1516,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
         platform.state.code_tasks.as_deref(),
         project_id,
         now,
+        &JobDeadline::none(),
     )
     .await;
     // Cap = 5 -> allowed -> tries apply_telemetry_leak_fix with code_tasks!
@@ -1532,6 +1534,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
         platform.state.code_tasks.as_deref(),
         project_id,
         now,
+        &JobDeadline::none(),
     )
     .await;
 

@@ -45,4 +45,5 @@ mod saves;
 mod stores;
 mod support;
 mod table_page;
+mod telemetry_fixes_in_turn;
 mod telemetry_proof_and_leaks;
