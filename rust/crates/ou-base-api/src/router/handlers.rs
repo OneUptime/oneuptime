@@ -293,7 +293,7 @@ async fn reader_of(
 /// A list's `skip` or `limit` as `BaseAPI.getList` reads it: the query string's when it is not
 /// empty, else the body's when it is there, as `parseInt(value, 10) || fallback`. There is no
 /// `offset`.
-pub(super) fn list_param(
+fn list_param(
     qp: &HashMap<String, String>,
     body: &Map<String, Value>,
     key: &str,
@@ -305,6 +305,31 @@ pub(super) fn list_param(
         (None, None) => return fallback,
     };
     js_parse_int(&text).filter(|n| *n != 0).unwrap_or(fallback)
+}
+
+/// The page a list is asked for, by its query string (`qp`) or its body, as `BaseAPI.getList`
+/// reads it. A limit of 0 is the default one; `new PositiveNumber(...)` refuses a negative skip or
+/// limit, then `getList` a limit over the most a list holds.
+pub fn page_asked(
+    qp: &HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<PaginationQuery, DbError> {
+    let skip = list_param(qp, body, "skip", 0);
+    let limit = list_param(qp, body, "limit", i64::from(DEFAULT_LIMIT));
+    if skip < 0 || limit < 0 {
+        return Err(DbError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        ));
+    }
+    if limit > i64::from(LIMIT_PER_PROJECT) {
+        return Err(DbError::BadData(format!(
+            "Limit should be less than {LIMIT_PER_PROJECT}"
+        )));
+    }
+    Ok(PaginationQuery {
+        skip: skip.unsigned_abs(),
+        limit: limit as u32,
+    })
 }
 
 pub(super) fn parse_bool_param(
@@ -497,25 +522,9 @@ pub(super) async fn handle_get_list(
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
-    // A limit of 0 is the default one; `new PositiveNumber(...)` refuses a negative skip or
-    // limit, then `getList` a limit over the most a list holds.
-    let skip = list_param(&qp, &body, "skip", 0);
-    let limit = list_param(&qp, &body, "limit", i64::from(DEFAULT_LIMIT));
-    if skip < 0 || limit < 0 {
-        return error_response(
-            &DbError::BadData("positiveNumber cannot be less than 0".to_string()),
-            req_id.as_deref(),
-        );
-    }
-    if limit > i64::from(LIMIT_PER_PROJECT) {
-        return error_response(
-            &DbError::BadData(format!("Limit should be less than {LIMIT_PER_PROJECT}")),
-            req_id.as_deref(),
-        );
-    }
-    let pagination = PaginationQuery {
-        skip: skip.unsigned_abs(),
-        limit: limit as u32,
+    let pagination = match page_asked(&qp, &body) {
+        Ok(page) => page,
+        Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
     let count_up_to = match parse_count_up_to(&qp, &body) {
