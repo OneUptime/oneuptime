@@ -467,7 +467,7 @@ impl ModelHooks for RunnerHooks {
         {
             create_by.data.insert(
                 "connectionStatus".to_string(),
-                Value::String("Disconnected".to_string()),
+                Value::String("disconnected".to_string()),
             );
         }
 

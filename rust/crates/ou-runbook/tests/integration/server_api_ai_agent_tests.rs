@@ -2,6 +2,7 @@
 //! `KubernetesAiAgentIngress.ts` / `ResourceAiAgentIngress.ts` and the
 //! services behind them (`KubernetesAiAgentService`, `ResourceAiAgentService`).
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     http::{header, HeaderMap, Method, Request, StatusCode},
@@ -426,7 +427,7 @@ async fn an_ai_agent_with_no_work_is_answered_no_job() -> TestResult {
 async fn every_ai_agent_route_refuses_a_caller_it_cannot_authenticate() -> TestResult {
     let ingress = Ingress::new();
     let job = Uuid::new_v4();
-    let required = json!({ "message": "agentId and agentKey are required." });
+    let required = refusal("agentId and agentKey are required.");
     for prefix in ["/kubernetes-ai-agent-ingest", "/resource-ai-agent-ingest"] {
         for path in [
             "/claim-next-job".to_string(),

@@ -603,10 +603,7 @@ async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
     assert_eq!(ran.version, cancelled.version);
     let stored = h.engine.get_execution(execution.id).ok_or("run gone")?;
     assert_eq!(stored.status, RunbookExecutionStatus::Cancelled);
-    assert_eq!(
-        stored.status_message.as_deref(),
-        Some("Execution cancelled by operator.")
-    );
+    assert_eq!(stored.status_message, None, "it did not fail");
     assert!(h.claim().is_err(), "the next step is not sent");
     Ok(())
 }

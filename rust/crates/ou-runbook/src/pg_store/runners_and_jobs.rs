@@ -61,18 +61,10 @@ impl PgRunbookStore {
         chosen_runner_id: Option<Uuid>,
         picked_global_choice: bool,
     ) -> Result<StepRunnerResolution, PgRunbookStoreError> {
-        let step_label = match step_type {
-            RunbookStepType::JavaScript => "JavaScript",
-            RunbookStepType::Bash => "Bash",
-            RunbookStepType::Ssh => "SSH",
-            RunbookStepType::Kubernetes => "Kubernetes",
-            RunbookStepType::Kubectl => "Kubectl",
-            RunbookStepType::McpProxy => "MCP",
-            _ => "runbook",
+        let refused = |why: RunnerChoiceRefusal<'_>| {
+            Ok(StepRunnerResolution::Refused(why.describe(step_type)))
         };
-        let step_subject = format!("This {step_label} step");
-
-        let mut picked_global = picked_global_choice;
+        let mut picks_global = picked_global_choice;
         if let Some(rid) = chosen_runner_id {
             let row: Option<(bool,)> = sqlx::query_as(
                 r#"
@@ -89,9 +81,7 @@ impl PgRunbookStore {
             .fetch_optional(&self.pool)
             .await?;
             let Some((is_global_runner,)) = row else {
-                return Ok(StepRunnerResolution::Refused(format!(
-                    "{step_subject} picked a Runner that is not one of this project's Runners any more. It may have been deleted. Open the step and pick another Runner."
-                )));
+                return refused(RunnerChoiceRefusal::RunnerNotFound);
             };
             if !is_global_runner {
                 return Ok(StepRunnerResolution::Custom(rid));
@@ -99,10 +89,10 @@ impl PgRunbookStore {
             // Picking a Global Runner UUID routes through the Global Runner policy checks below
             // (skipping project default, refusing Bash/SSH/Kubernetes, enforcing useGlobalRunners,
             // and returning `StepRunnerResolution::Global` so global caps & timeouts apply).
-            picked_global = true;
+            picks_global = true;
         }
 
-        if !picked_global {
+        if !picks_global {
             // Check project default Runner (`Runner.isProjectDefault = TRUE`).
             let project_default: Option<Uuid> = sqlx::query_scalar(
                 r#"
@@ -123,16 +113,7 @@ impl PgRunbookStore {
         }
 
         if !step_type.is_global_runner_allowed() {
-            let msg = if picked_global {
-                format!(
-                    "{step_subject} picked a global Runner, but {step_label} steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Open the step and pick one of your Runners."
-                )
-            } else {
-                format!(
-                    "{step_subject} has no Runner. {step_label} steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners."
-                )
-            };
-            return Ok(StepRunnerResolution::Refused(msg));
+            return refused(RunnerChoiceRefusal::NeedsOwnRunner { picks_global });
         }
 
         let uses_global: bool = sqlx::query_scalar(
@@ -147,16 +128,7 @@ impl PgRunbookStore {
         .await?
         .unwrap_or(true);
         if !uses_global {
-            let msg = if picked_global {
-                format!(
-                    "{step_subject} picked a global Runner, but this project does not use global Runners. Pick one of your Runners for the step, or turn global Runners on under Runbooks → Runners."
-                )
-            } else {
-                format!(
-                    "{step_subject} has no Runner of its own, and this project does not use global Runners. Pick one of your Runners for the step, make one the project's default Runner, or turn global Runners on under Runbooks → Runners."
-                )
-            };
-            return Ok(StepRunnerResolution::Refused(msg));
+            return refused(RunnerChoiceRefusal::GlobalRunnersOff { picks_global });
         }
 
         let has_global: bool = sqlx::query_scalar(
@@ -172,16 +144,7 @@ impl PgRunbookStore {
         .fetch_one(&self.pool)
         .await?;
         if !has_global {
-            let msg = if picked_global {
-                format!(
-                    "{step_subject} picked a global Runner, but there is no global Runner available to run it. Pick one of your Runners for the step under Runbooks → Runners."
-                )
-            } else {
-                format!(
-                    "{step_subject} has no Runner of its own, and there is no global Runner to run it. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners."
-                )
-            };
-            return Ok(StepRunnerResolution::Refused(msg));
+            return refused(RunnerChoiceRefusal::NoGlobalRunner { picks_global });
         }
 
         Ok(StepRunnerResolution::Global)
@@ -1205,7 +1168,6 @@ impl PgRunbookStore {
             r#"
             UPDATE "RunnerJob"
             SET "status" = 'Cancelled',
-                "errorMessage" = 'Runbook execution was cancelled.',
                 "leaseExpiresAt" = NULL,
                 "completedAt" = $2,
                 "updatedAt" = NOW(),

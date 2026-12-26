@@ -28,7 +28,6 @@ impl RunbookExecutionEngine {
             run.status = RunbookExecutionStatus::Cancelled;
             run.completed_at = Some(now);
             run.next_look_at = None;
-            run.status_message = Some("Execution cancelled by operator.".to_string());
             for state in &mut run.step_executions {
                 if !state.status.is_settled() {
                     state.status = RunbookStepExecutionStatus::Cancelled;
@@ -60,13 +59,6 @@ impl RunbookExecutionEngine {
         for job in guard.values_mut() {
             if job.runbook_execution_id == Some(execution_id) && !job.status.is_terminal() {
                 job.status = RunnerJobStatus::Cancelled;
-                job.result = Some(RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    structured_output: None,
-                    exit_code: None,
-                    error_message: Some("Runbook execution was cancelled.".to_string()),
-                });
                 count += 1;
             }
         }
@@ -501,17 +493,6 @@ pub(super) fn runs_on_global_runner(runner_id: Option<Uuid>, step_type: RunbookS
     runner_id.is_none() && step_type.is_global_runner_allowed()
 }
 
-/// Timeout category for a `RunnerJob` (`RunnerJobTimeoutKind` in `RunnerJobService.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StepJobTimeoutKind {
-    /// Claim window elapsed before any Runner claimed the job.
-    Unclaimed,
-    /// Runner stopped heartbeating and its lease expired while holding the job.
-    LeaseExpired,
-    /// Overall execution timeout elapsed while the job was Claimed/Running.
-    Overall,
-}
-
 /// How long the sweep over stuck runs waits past the time a run's step may take, and past the
 /// run's last write (`STUCK_EXECUTION_GRACE_IN_MS`).
 const STUCK_EXECUTION_GRACE: Duration = Duration::from_secs(5 * 60);
@@ -552,30 +533,22 @@ fn longest_step_time(step: &RunbookStep) -> Duration {
     })
 }
 
-/// Formats `ms` as whole seconds (at least `1s`), matching Node's `describeSeconds`.
-pub(super) fn describe_seconds(ms: u64) -> String {
-    format!("{}s", (ms.saturating_add(500) / 1_000).max(1))
-}
-
-/// Why a runbook step's job timed out, matching Node's `describeRunnerJobTimeout`
-/// (`RunnerJobService.ts`, `A4-T6-10`).
-pub(super) fn describe_step_job_timeout(job: &RunnerJob, kind: StepJobTimeoutKind) -> String {
-    if runs_on_global_runner(job.runner_id, job.step_type) {
-        return match kind {
-            StepJobTimeoutKind::Unclaimed => "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string(),
-            StepJobTimeoutKind::LeaseExpired => "The global Runner running this step stopped responding. It may have restarted. Check what the step was doing before you run the runbook again, or pick one of your own Runners for the step.".to_string(),
-            StepJobTimeoutKind::Overall => format!(
-                "This step did not finish within its execution timeout ({}) on a global Runner, which runs a step for {} minutes at most. Make the script finish sooner, raise the step's timeout, or pick one of your own Runners for the step.",
-                describe_seconds(job.timeout_in_ms),
-                GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS / 60_000
-            ),
-        };
-    }
-    match kind {
-        StepJobTimeoutKind::Unclaimed => "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.".to_string(),
-        StepJobTimeoutKind::LeaseExpired => "The runbook agent stopped responding while this step was running. The agent may have crashed or lost its network connection — check that it is still online, then try running the runbook again.".to_string(),
-        StepJobTimeoutKind::Overall => "This step ran longer than the allowed execution window. Increase the timeout on the step or make the script complete faster.".to_string(),
-    }
+/// Why a runbook step's job timed out: who did not answer, and what the person can do about it.
+pub(super) fn describe_step_job_timeout(
+    job: &RunnerJob,
+    claim_timeout_ms: u64,
+    kind: RunnerJobTimeoutKind,
+) -> String {
+    let timed_out = TimedOutRunnerJob {
+        origin: "Runbook",
+        step_type: job.step_type.name(),
+        runs_on_global_runner: runs_on_global_runner(job.runner_id, job.step_type),
+        is_for_kubernetes_ai_agent: false,
+        resource_type: None,
+        claim_timeout_ms,
+        execution_timeout_ms: job.timeout_in_ms,
+    };
+    timed_out.describe(kind)
 }
 
 /// A runbook pass counted in OneUptime's own metrics, as Node's `RunRunbook` counted each

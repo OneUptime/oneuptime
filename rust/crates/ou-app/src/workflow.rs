@@ -22,6 +22,9 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_domain_platform::production_health::LiveProductionHealth;
+use ou_domain_security::playbook::respond::{
+    describe_runbook_refusal, RunbookStartRefusal, RUNBOOK_RUN_NOT_QUEUED_REASON,
+};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
@@ -429,8 +432,16 @@ impl PgWorkflowRunbookBackend {
 }
 
 const WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
-const WORKFLOW_RUNBOOK_NOT_QUEUED_REASON: &str =
-    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+
+/// A runbook that was not started, and why, in the words a playbook says it in too.
+fn runbook_not_started(refusal: RunbookStartRefusal, runbook_id: &str) -> RunbookStartResult {
+    RunbookStartResult {
+        started: false,
+        execution_id: String::new(),
+        status: String::new(),
+        error: Some(describe_runbook_refusal(refusal, runbook_id)),
+    }
+}
 
 fn build_workflow_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
     let parsed = read_runbook_steps(steps);
@@ -486,12 +497,10 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
                 .await
                 .is_some()
             {
-                return Ok(RunbookStartResult {
-                    started: false,
-                    execution_id: String::new(),
-                    status: String::new(),
-                    error: Some("Runbooks is switched off on this server.".to_string()),
-                });
+                return Ok(runbook_not_started(
+                    RunbookStartRefusal::ProductSwitchedOff,
+                    &request.runbook_id,
+                ));
             }
         }
 
@@ -526,32 +535,23 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         .map_err(|e| WorkflowError::Internal(format!("Runbook lookup failed: {e}")))?;
 
         let Some((is_enabled, runbook_name, steps_json)) = row else {
-            return Ok(RunbookStartResult {
-                started: false,
-                execution_id: String::new(),
-                status: String::new(),
-                error: Some(format!("Runbook {} was not found.", request.runbook_id)),
-            });
+            return Ok(runbook_not_started(
+                RunbookStartRefusal::NotFound,
+                &request.runbook_id,
+            ));
         };
         if !is_enabled {
-            return Ok(RunbookStartResult {
-                started: false,
-                execution_id: String::new(),
-                status: String::new(),
-                error: Some(format!("Runbook {} is disabled.", request.runbook_id)),
-            });
+            return Ok(runbook_not_started(
+                RunbookStartRefusal::TurnedOff,
+                &request.runbook_id,
+            ));
         }
         let Some(step_executions) = build_workflow_runbook_step_executions(steps_json.as_ref())
         else {
-            return Ok(RunbookStartResult {
-                started: false,
-                execution_id: String::new(),
-                status: String::new(),
-                error: Some(format!(
-                    "Runbook {} has no steps to run.",
-                    request.runbook_id
-                )),
-            });
+            return Ok(runbook_not_started(
+                RunbookStartRefusal::NoSteps,
+                &request.runbook_id,
+            ));
         };
 
         let exec_table = find_table("RunbookExecution").ok_or_else(|| {
@@ -631,7 +631,8 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             })
             .await
         {
-            let _ = sqlx::query(
+            tracing::error!(execution_id = %exec_uuid, error = %err, "a workflow's runbook could not be queued");
+            let failed = sqlx::query(
                 r#"UPDATE "RunbookExecution"
                    SET "status" = 'Failed',
                        "completedAt" = $2,
@@ -642,12 +643,17 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             )
             .bind(exec_uuid)
             .bind(now)
-            .bind(WORKFLOW_RUNBOOK_NOT_QUEUED_REASON)
+            .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
             .execute(&self.pool)
             .await;
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "Could not queue runbook: {err}"
-            )));
+            if let Err(error) = failed {
+                tracing::error!(execution_id = %exec_uuid, %error, "nor could its run be ended");
+            }
+            return Ok(RunbookStartResult {
+                execution_id: exec_id_str,
+                status: "Failed".to_string(),
+                ..runbook_not_started(RunbookStartRefusal::NotQueued, &request.runbook_id)
+            });
         }
 
         Ok(RunbookStartResult {
@@ -801,6 +807,10 @@ mod tests {
             })
             .await?;
         assert!(!missing_rb.started);
+        assert_eq!(
+            missing_rb.error.as_deref(),
+            Some("The runbook this step runs no longer exists.")
+        );
 
         let rb_disabled = Uuid::new_v4();
         let rb_empty = Uuid::new_v4();
@@ -840,10 +850,10 @@ mod tests {
             })
             .await?;
         assert!(!dis_res.started);
-        assert!(dis_res
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("disabled")));
+        assert_eq!(
+            dis_res.error,
+            Some(format!("The runbook \"{rb_disabled}\" is turned off. Turn it on, or pick another runbook on the playbook."))
+        );
 
         // #16599: empty-steps runbook must be refused rather than creating NULL stepExecutions.
         let empty_res = rb_backend
@@ -857,10 +867,10 @@ mod tests {
             })
             .await?;
         assert!(!empty_res.started);
-        assert!(empty_res
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("no steps")));
+        assert_eq!(
+            empty_res.error,
+            Some(format!("The runbook \"{rb_empty}\" has no steps to run."))
+        );
 
         // #16599: blocked project must be refused.
         sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1::uuid"#)
