@@ -1176,7 +1176,8 @@ fn custom_number_ranges(
 pub(super) enum HeldValue {
     /// A text: a body, a name, an attribute's text, the JSON text of a list or a map among them.
     Text,
-    /// A number sent as one, as an event's or a link's attributes keep it.
+    /// A number that is read as one: one with decimals, one of a session replay, and to a Credit
+    /// Card rule a whole one too. To any other rule a whole number is the text of its digits.
     Number,
     /// A list or a map sent as one, and stored as its JSON text: every rule reads its texts one by
     /// one, and never a key.

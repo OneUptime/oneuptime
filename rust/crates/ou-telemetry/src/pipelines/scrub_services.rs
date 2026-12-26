@@ -595,16 +595,18 @@ impl LogScrubRuleService {
                             &mut hidden.room,
                         )
                     } else {
-                        scrub_kv_value(
-                            k,
-                            k,
-                            held_value(sent_as),
-                            v,
-                            compiled,
-                            &log.project_id,
-                            encryption_secret,
-                            &mut hidden,
-                        )
+                        held_value(sent_as, v, compiled).map_or(0, |held| {
+                            scrub_kv_value(
+                                k,
+                                k,
+                                held,
+                                v,
+                                compiled,
+                                &log.project_id,
+                                encryption_secret,
+                                &mut hidden,
+                            )
+                        })
                     };
                     if changed_n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
@@ -768,16 +770,18 @@ impl TraceScrubRuleService {
                     }
                     let sent_as = span.sent.own.get(k).copied();
                     let n = if reads_text {
-                        scrub_kv_value(
-                            k,
-                            k,
-                            held_value(sent_as),
-                            v,
-                            compiled,
-                            &span.project_id,
-                            encryption_secret,
-                            &mut hidden,
-                        )
+                        held_value(sent_as, v, compiled).map_or(0, |held| {
+                            scrub_kv_value(
+                                k,
+                                k,
+                                held,
+                                v,
+                                compiled,
+                                &span.project_id,
+                                encryption_secret,
+                                &mut hidden,
+                            )
+                        })
                     } else {
                         hide_by_key(
                             k,
@@ -831,8 +835,8 @@ impl TraceScrubRuleService {
             }
             for part in maps {
                 for (k, val) in part.attributes.iter_mut() {
+                    let digits_are_numbers = part.numbers.is_some_and(|keys| keys.contains(k));
                     if !reads_text {
-                        let digits_are_numbers = part.numbers.is_some_and(|keys| keys.contains(k));
                         let n = hide_json_by_key(
                             k,
                             val,
@@ -856,7 +860,13 @@ impl TraceScrubRuleService {
                     };
                     let nested = val.is_array() || val.is_object();
                     let (mut owned, held) = match val {
-                        serde_json::Value::String(text) => (text.clone(), HeldValue::Text),
+                        serde_json::Value::String(text) => {
+                            let sent_as = digits_are_numbers.then_some(SentAs::WholeNumber);
+                            let Some(held) = held_value(sent_as, text, compiled) else {
+                                continue;
+                            };
+                            (text.clone(), held)
+                        }
                         serde_json::Value::Number(number)
                             if reads_under_key
                                 || compiled.rule.pattern_type == ScrubPatternType::Custom =>
@@ -1127,7 +1137,7 @@ fn stays_under_a_secret_key(
 ) -> bool {
     match sent_as {
         Some(SentAs::Flag) => matches!(value, "true" | "false"),
-        Some(SentAs::Number) => value.parse::<f64>().is_ok_and(|number| {
+        Some(SentAs::WholeNumber | SentAs::Decimal) => value.parse::<f64>().is_ok_and(|number| {
             !number.is_finite()
                 || (room.has_time_for(value.len())
                     && !is_sensitive_number(key, &FieldValue::from(value)))
@@ -1219,11 +1229,11 @@ fn hide_json_by_key(
     let sent_as = match value {
         serde_json::Value::Null => return 0,
         serde_json::Value::String(text) => {
-            let sent_as = digits_are_numbers.then_some(SentAs::Number);
+            let sent_as = digits_are_numbers.then_some(SentAs::WholeNumber);
             return hide_by_key(key, sent_as, text, compiled, project_id, secret, room);
         }
         serde_json::Value::Bool(_) => SentAs::Flag,
-        serde_json::Value::Number(_) => SentAs::Number,
+        serde_json::Value::Number(_) => SentAs::Decimal,
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
             SentAs::Nested { digits_are_numbers }
         }
@@ -1243,18 +1253,34 @@ fn hide_json_by_key(
             SentAs::Nested { .. } => {
                 serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
             }
-            SentAs::Number | SentAs::Flag => serde_json::Value::String(text),
+            SentAs::WholeNumber | SentAs::Decimal | SentAs::Flag => serde_json::Value::String(text),
         };
     }
     hidden
 }
 
-/// What an attribute of a log or a span is to a pattern rule: it reads the texts of a list or a
-/// map one by one, and a number as the text a row keeps of it.
-fn held_value(sent_as: Option<SentAs>) -> HeldValue {
+/// What an attribute's `value` is to a pattern rule; none for true and false, which it leaves.
+///
+/// It reads the texts of a list or a map one by one, and a whole number as its digits: they may be
+/// a customer's number (#17438). A number with decimals is no such text, and neither is a whole one
+/// to a Credit Card rule: a time in microseconds has a card's sixteen digits. What was written over
+/// any of them since it was sent is a text.
+fn held_value(
+    sent_as: Option<SentAs>,
+    value: &str,
+    compiled: &CompiledScrubRule,
+) -> Option<HeldValue> {
+    let is_number = || value.parse::<f64>().is_ok();
     match sent_as {
-        Some(SentAs::Nested { .. }) => HeldValue::Nested,
-        Some(SentAs::Number | SentAs::Flag) | None => HeldValue::Text,
+        Some(SentAs::Nested { .. }) => Some(HeldValue::Nested),
+        Some(SentAs::Flag) if matches!(value, "true" | "false") => None,
+        Some(SentAs::Decimal) if is_number() => Some(HeldValue::Number),
+        Some(SentAs::WholeNumber)
+            if compiled.rule.pattern_type == ScrubPatternType::CreditCard && is_number() =>
+        {
+            Some(HeldValue::Number)
+        }
+        _ => Some(HeldValue::Text),
     }
 }
 
