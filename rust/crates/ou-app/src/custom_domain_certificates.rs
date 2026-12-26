@@ -260,13 +260,7 @@ pub fn register_executors(
     };
     let certs = Arc::new(parts.certificates());
     jobs::register_executors(executors, &certs);
-    jobs::register_notify_executor(
-        executors,
-        &certs,
-        Arc::clone(&deps.service),
-        Some(deps.effective_mail_service()),
-        jobs::NoticeSettings::from_env(&deps.env),
-    );
+    jobs::register_notify_executor(executors, &certs, deps);
     jobs::register_primary_host_executor(
         executors,
         &certs,

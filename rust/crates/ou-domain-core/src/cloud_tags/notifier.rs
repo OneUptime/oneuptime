@@ -10,23 +10,33 @@
 //! An alert, when the project asks for one: one for each account a run found new resources in,
 //! to the on-call policies it names, at its severity (the project's least severe when it names
 //! none), never twice for one account and hour (its fingerprint).
+//!
+//! The watcher writes down what people are owed ([`NewResources`]); its job tells them. A resource
+//! counts as told once nobody waits to hear of it any more.
 
 use super::catalog::{provider_label, type_display_name};
-use super::rules::{rules_for_account, Problem, Rule};
-use super::suggestions::Missing;
+use super::coverage::read_rules;
+use super::rules::{read_tags, rules_for_account, Problem, Rule};
+use super::suggestions::{read_missing_list, Missing};
+use super::watcher::{setting_of, Setting};
 use crate::cloud_budgets::alerts::{create_alert, open_alert, severity_id, NewAlert};
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_code_host::declared_code::managed_as_code;
 use ou_db_pg::find_table;
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member};
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::{describe, failed};
+use ou_workers::owed_notices::{simple_message, Notice as NoticeToTell, Telling};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -68,15 +78,340 @@ pub struct Notice {
     pub declared_code: Option<String>,
 }
 
+impl Notice {
+    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let text = |column: &str| {
+            let text = row.try_get::<Option<String>, _>(column);
+            text.map(Option::unwrap_or_default)
+        };
+        // `one`, or `other` when it is empty.
+        let either = |one: &str, other: &str| -> Result<String, sqlx::Error> {
+            let one = text(one)?;
+            let named = if one.is_empty() { text(other)? } else { one };
+            Ok(js::trim(&named).to_string())
+        };
+        let missing: Option<Value> = row.try_get("missingTags")?;
+        let tags: Option<Value> = row.try_get("cloudTags")?;
+        let creator_actor: Option<String> = row.try_get("creatorActor")?;
+        Ok(Self {
+            finding_id: row.try_get("_id")?,
+            resource_id: row.try_get("cloudResourceId")?,
+            resource_name: either("name", "providerResourceId")?,
+            provider: text("cloudProvider")?,
+            resource_type: text("cloudResourceType")?,
+            account_row_id: row.try_get("cloudAccountId")?,
+            account_name: either("accountName", "accountId")?,
+            creator_actor: creator_actor.filter(|actor| !actor.is_empty()),
+            creator_user_id: row.try_get("creatorUserId")?,
+            missing: read_missing_list(missing.as_ref()),
+            declared_code: managed_as_code(read_tags(tags.as_ref())),
+        })
+    }
+}
+
 /// A person told, with the resources told to them (`CloudTagRecipient`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recipient {
+struct Recipient {
     /// Their user.
-    pub user_id: Uuid,
+    user_id: Uuid,
     /// Their address.
-    pub email: String,
+    email: String,
     /// What they are told of.
-    pub notices: Vec<Notice>,
+    notices: Vec<Notice>,
+}
+
+/// The members of a project who may be told, and those of whom that could not be read.
+#[derive(Debug, Default)]
+struct Members {
+    /// Each with their address.
+    tellable: Vec<(Uuid, String)>,
+    unknown: Vec<Uuid>,
+}
+
+/// New resources without their tags of which people are to hear: those that one run of the
+/// watcher found due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NewResources {
+    /// Their project.
+    pub(super) project_id: Uuid,
+    /// Their findings.
+    pub(super) findings: Vec<Uuid>,
+    /// Whether each is emailed by itself.
+    pub(super) is_one_each: bool,
+    /// When the run found them due.
+    pub(super) at: DateTime<Utc>,
+}
+
+/// A finding of which nobody is told yet, and that no notice tells of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Untold {
+    /// The finding.
+    pub(super) id: Uuid,
+    /// Who created its resource, as its change log says.
+    pub(super) creator_actor: Option<String>,
+    /// When it was found.
+    pub(super) found_at: DateTime<Utc>,
+}
+
+/// How it is kept that a notice tells of a finding, so that no second one does: as the reader
+/// [`A_NOTICE`] of this name, which ends with the finding's id.
+const FINDING: &str = "cloud-tag-finding:";
+
+/// The one reader of a [`FINDING`].
+const A_NOTICE: &str = "notice";
+
+/// The first `limit` open findings of a project that no notice tells of yet.
+pub(super) async fn untold_findings(
+    pool: &PgPool,
+    project_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Untold>, sqlx::Error> {
+    let rows: Vec<(Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT f."_id", f."creatorActor", f."foundAt"
+           FROM "CloudTagFinding" f
+           JOIN "CloudResource" r ON r."_id" = f."cloudResourceId" AND r."deletedAt" IS NULL
+           WHERE f."projectId" = $1 AND f."resolvedAt" IS NULL AND f."notifiedAt" IS NULL
+             AND f."deletedAt" IS NULL
+             AND NOT EXISTS (SELECT 1 FROM "ou_notice_readers" n
+                             WHERE n."notice" = $3 || f."_id"::text AND n."reader" = $4)
+           ORDER BY f."foundAt" ASC, f."_id" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(limit)
+    .bind(FINDING)
+    .bind(A_NOTICE)
+    .fetch_all(pool)
+    .await?;
+    let untold = rows
+        .into_iter()
+        .map(|(id, creator_actor, found_at)| Untold {
+            id,
+            creator_actor,
+            found_at,
+        });
+    Ok(untold.collect())
+}
+
+impl NewResources {
+    /// Writes down that people are owed this notice, and with it that no other tells of its
+    /// findings.
+    pub(super) async fn write_down(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        let mut transaction = pool.begin().await?;
+        sqlx::query(
+            r#"INSERT INTO "ou_notice_readers" ("notice", "reader")
+               SELECT $2 || finding::text, $3 FROM unnest($1::uuid[]) AS finding
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(&self.findings)
+        .bind(FINDING)
+        .bind(A_NOTICE)
+        .execute(&mut *transaction)
+        .await?;
+        let at = self.at.timestamp_millis();
+        self.owed(format!("cloud-tags:{}:{at}", self.project_id))
+            .write_on(&mut transaction)
+            .await?;
+        transaction.commit().await
+    }
+
+    /// What there is to say of its findings: of those that are open still, and whose resource is
+    /// there.
+    async fn read_open(&self, pool: &PgPool) -> Result<Vec<Notice>, sqlx::Error> {
+        let rows = sqlx::query(
+            r#"SELECT f."_id", f."cloudResourceId", f."cloudAccountId", f."missingTags",
+                      f."creatorActor", f."creatorUserId", r."name", r."cloudProvider",
+                      r."cloudResourceType", r."providerResourceId", r."cloudTags",
+                      a."name" AS "accountName", a."accountId"
+               FROM "CloudTagFinding" f
+               JOIN "CloudResource" r ON r."_id" = f."cloudResourceId" AND r."deletedAt" IS NULL
+               LEFT JOIN "CloudAccount" a ON a."_id" = f."cloudAccountId"
+                    AND a."projectId" = f."projectId" AND a."deletedAt" IS NULL
+               WHERE f."projectId" = $1 AND f."_id" = ANY($2) AND f."resolvedAt" IS NULL
+                 AND f."deletedAt" IS NULL
+               ORDER BY f."foundAt" ASC, f."_id" ASC"#,
+        )
+        .bind(self.project_id)
+        .bind(&self.findings)
+        .fetch_all(pool)
+        .await?;
+        rows.iter().map(Notice::of_row).collect()
+    }
+
+    /// Emails who created each resource and who owns it, in one email or one a resource.
+    async fn email(
+        &self,
+        deps: &ExecutorDeps,
+        notices: &[Notice],
+        rules: &[Rule],
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let link = tags_link(
+            &format!("{}/dashboard", deps.public_base_url()),
+            self.project_id,
+        );
+        let told = recipients(&deps.pool, self.project_id, notices, telling)
+            .await
+            .map_err(failed)?;
+        for person in told {
+            let in_one = if self.is_one_each {
+                1
+            } else {
+                person.notices.len()
+            };
+            for notices in person.notices.chunks(in_one.max(1)) {
+                let html = email_html(notices, Some(&link), rules);
+                let email = simple_message(&email_subject(notices), &html);
+                let of_one = notices.first().filter(|_| self.is_one_each);
+                let what = of_one.map_or_else(String::new, |only| format!(":{}", only.finding_id));
+                telling
+                    .email_person_one(self.project_id, person.user_id, &what, &person.email, email)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    /// `raiseAlerts`: one alert for each account of these resources.
+    async fn raise_alerts(
+        &self,
+        deps: &ExecutorDeps,
+        setting: &Setting,
+        notices: Vec<Notice>,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let policies = read_policies(&deps.pool, setting.id)
+            .await
+            .map_err(failed)?;
+        let mut by_account: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
+        for notice in notices {
+            let account = notice
+                .account_row_id
+                .map_or_else(|| "none".to_string(), |id| id.to_string());
+            by_account.entry(account).or_default().push(notice);
+        }
+        for (account, notices) in by_account {
+            let alert = AccountAlert {
+                project_id: self.project_id,
+                words: alert_words(&notices),
+                severity_id: setting.alert_severity_id,
+                fingerprint: alert_fingerprint(&account, self.at),
+                on_call_policy_ids: policies.clone(),
+            };
+            let raise = alert.raise(deps.clone());
+            telling.tell(&format!("alert:{account}"), raise).await;
+        }
+        Ok(())
+    }
+
+    /// Notes that people were told of these.
+    async fn note_told(&self, pool: &PgPool, notices: &[Uuid]) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "CloudTagFinding" SET "notifiedAt" = now(), "updatedAt" = now()
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "notifiedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .bind(notices)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+}
+
+/// The alert of an account's new resources.
+struct AccountAlert {
+    project_id: Uuid,
+    /// Its title and its description.
+    words: (String, String),
+    /// The severity that the project names, else its least severe.
+    severity_id: Option<Uuid>,
+    fingerprint: String,
+    on_call_policy_ids: Vec<Uuid>,
+}
+
+impl AccountAlert {
+    /// Raises it, unless one of its fingerprint is open already.
+    async fn raise(self, deps: ExecutorDeps) -> Result<(), String> {
+        let (pool, project_id) = (&deps.pool, self.project_id);
+        let severity_id = severity_id(pool, project_id, self.severity_id)
+            .await
+            .map_err(describe)?
+            .ok_or("the project has no alert severity")?;
+        let open = open_alert(pool, project_id, &self.fingerprint).await;
+        if open.map_err(describe)?.is_some() {
+            return Ok(());
+        }
+        let (title, description) = self.words;
+        let alert = NewAlert {
+            project_id,
+            title,
+            description,
+            root_cause: None,
+            severity_id,
+            fingerprint: self.fingerprint,
+            on_call_policy_ids: self.on_call_policy_ids,
+            owner_user_ids: Vec::new(),
+            owner_teams_ids: Vec::new(),
+            open_stack_cloud_ids: Vec::new(),
+            label_ids: Vec::new(),
+        };
+        create_alert(&deps, &alert).await.map_err(describe)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl NoticeToTell for NewResources {
+    const JOB: &'static str = "Cloud:TellOfNewResources";
+    const DOMAIN: JobDomain = JobDomain::Cloud;
+
+    /// By email, and by an alert per account when the project asks for one. A resource that was
+    /// tagged by now, or that needs no tag any more, is left out.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let pool = &deps.pool;
+        let rules = read_rules(pool, self.project_id).await.map_err(failed)?;
+        let notices = self.read_open(pool).await.map_err(failed)?;
+        if rules.is_empty() || notices.is_empty() {
+            return Ok(());
+        }
+        let findings: Vec<Uuid> = notices.iter().map(|notice| notice.finding_id).collect();
+        let setting = setting_of(pool, self.project_id).await.map_err(failed)?;
+        let mut done = Ok(());
+        if setting.notify_people {
+            done = self.email(deps, &notices, &rules, telling).await;
+        }
+        if setting.raise_alert {
+            done = done.and(self.raise_alerts(deps, &setting, notices, telling).await);
+        }
+        done?;
+        let is_told = if setting.notify_people {
+            telling.people_told().await? > 0
+        } else {
+            telling.has_told_somebody().await?
+        };
+        if is_told && telling.is_over() {
+            self.note_told(pool, &findings).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+/// The on-call policies a project's alert pages.
+async fn read_policies(pool: &PgPool, setting_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT j."onCallDutyPolicyId" FROM "CloudTagSettingOnCallDutyPolicy" j
+           JOIN "OnCallDutyPolicy" p ON p."_id" = j."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+           WHERE j."cloudTagSettingId" = $1
+           ORDER BY j."onCallDutyPolicyId""#,
+    )
+    .bind(setting_id)
+    .fetch_all(pool)
+    .await
 }
 
 fn count(value: usize, one: &str, other: &str) -> String {
@@ -309,13 +644,15 @@ async fn read_owners(
 
 /// `readTellable`: the members who may be told - on the project, holding one of `must_hold`
 /// (any, with none), and able to read its cloud resources - their addresses by user, in the
-/// order the project's members are read.
+/// order the project's members are read. The next run asks again about those of whom it could not
+/// be read what they may do.
 async fn read_tellable(
     pool: &PgPool,
     project_id: Uuid,
     user_ids: Option<&[Uuid]>,
     must_hold: Option<&[&str]>,
-) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    telling: &mut Telling<'_>,
+) -> Result<Members, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT m."userId", u."email"
            FROM "TeamMember" m
@@ -334,7 +671,7 @@ async fn read_tellable(
         .map(|table| table.read_permissions())
         .unwrap_or_default();
     let project = project_id.to_string();
-    let mut tellable: Vec<(Uuid, String)> = Vec::new();
+    let mut members = Members::default();
     for row in rows {
         let Some(user_id) = row.try_get::<Option<Uuid>, _>("userId")? else {
             continue;
@@ -343,15 +680,18 @@ async fn read_tellable(
             .try_get::<Option<String>, _>("email")?
             .map(|email| js::trim(&email).to_string())
             .unwrap_or_default();
-        if email.is_empty() || tellable.iter().any(|(seen, _)| *seen == user_id) {
+        let is_known = members.tellable.iter().any(|(seen, _)| *seen == user_id);
+        if email.is_empty() || is_known || members.unknown.contains(&user_id) {
             continue;
         }
         let props = match props_of_person_in_project(pool, &user_id.to_string(), &project).await {
             Ok(props) => props,
             Err(error) => {
-                tracing::error!(
-                    "CloudTagNotifier: could not read user {user_id}'s permissions in project {project_id}: {error}"
+                telling.ask_again_about(
+                    user_id,
+                    format!("what they may read could not be found out: {error}"),
                 );
+                members.unknown.push(user_id);
                 continue;
             }
         };
@@ -359,18 +699,19 @@ async fn read_tellable(
             && holds_any_of(&props, &project, readers)
             && must_hold.is_none_or(|must_hold| holds_any_of(&props, &project, must_hold))
         {
-            tellable.push((user_id, email));
+            members.tellable.push((user_id, email));
         }
     }
-    Ok(tellable)
+    Ok(members)
 }
 
 /// `getRecipients`: who is told of each resource, and what - its creator and owners who may
 /// read the project's cloud resources, else the project's owners.
-pub async fn recipients(
+async fn recipients(
     pool: &PgPool,
     project_id: Uuid,
     notices: &[Notice],
+    telling: &mut Telling<'_>,
 ) -> Result<Vec<Recipient>, sqlx::Error> {
     let resource_ids: Vec<Uuid> = notices.iter().map(|notice| notice.resource_id).collect();
     let owners = read_owners(pool, project_id, &resource_ids).await?;
@@ -387,34 +728,40 @@ pub async fn recipients(
         wanted.push((notice.finding_id, users));
     }
     let everyone: Vec<Uuid> = everyone.into_iter().collect();
-    let tellable = if everyone.is_empty() {
-        Vec::new()
+    let members = if everyone.is_empty() {
+        Members::default()
     } else {
-        read_tellable(pool, project_id, Some(everyone.as_slice()), None).await?
+        read_tellable(pool, project_id, Some(everyone.as_slice()), None, telling).await?
     };
     let mut project_owners: Option<Vec<(Uuid, String)>> = None;
     let mut by_user: Vec<Recipient> = Vec::new();
     for notice in notices {
-        let users: Vec<Uuid> = wanted
+        let answer_for_it = wanted
             .iter()
             .find(|(finding, _)| *finding == notice.finding_id)
             .map(|(_, users)| users.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|user| tellable.iter().any(|(id, _)| id == user))
+            .unwrap_or_default();
+        let users: Vec<Uuid> = answer_for_it
+            .iter()
+            .filter(|user| members.tellable.iter().any(|(id, _)| id == *user))
+            .copied()
             .collect();
+        let is_unknown = |user: &Uuid| members.unknown.contains(user);
+        if users.is_empty() && answer_for_it.iter().any(is_unknown) {
+            // The next run says whether they can be told.
+            continue;
+        }
         let (users, emails): (Vec<Uuid>, &[(Uuid, String)]) = if users.is_empty() {
             // Nobody who made or owns it can be told: the project's owners are.
             if project_owners.is_none() {
-                project_owners = Some(
-                    read_tellable(pool, project_id, None, Some(["ProjectOwner"].as_slice()))
-                        .await?,
-                );
+                let holds = Some(["ProjectOwner"].as_slice());
+                let owners = read_tellable(pool, project_id, None, holds, telling).await?;
+                project_owners = Some(owners.tellable);
             }
             let owners = project_owners.as_deref().unwrap_or_default();
             (owners.iter().map(|(id, _)| *id).collect(), owners)
         } else {
-            (users, &tellable)
+            (users, &members.tellable)
         };
         for user in users {
             let Some((_, email)) = emails.iter().find(|(id, _)| *id == user) else {
@@ -437,72 +784,11 @@ pub async fn recipients(
 }
 
 /// `getTagsLink`: Cloud > Tags of the project.
-pub fn tags_link(dashboard_url: &str, project_id: Uuid) -> String {
+fn tags_link(dashboard_url: &str, project_id: Uuid) -> String {
     format!(
         "{}/{project_id}/cloud/tags",
         dashboard_url.trim_end_matches('/')
     )
-}
-
-/// `email`: each recipient's resources, in one email or - each resource on its own - one email
-/// a resource. Returns the emails sent.
-pub async fn email(
-    mail: &MailService,
-    project_id: Uuid,
-    recipients: &[Recipient],
-    email_each_resource: bool,
-    rules: &[Rule],
-    tags_link: Option<&str>,
-) -> u64 {
-    let mut sent = 0;
-    for recipient in recipients {
-        let batches: Vec<Vec<Notice>> = if email_each_resource {
-            recipient
-                .notices
-                .iter()
-                .map(|notice| vec![notice.clone()])
-                .collect()
-        } else {
-            vec![recipient.notices.clone()]
-        };
-        for notices in batches.iter().filter(|notices| !notices.is_empty()) {
-            let subject = email_subject(notices);
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), json!(subject));
-            vars.insert(
-                "message".to_string(),
-                json!(email_html(notices, tags_link, rules)),
-            );
-            let message = OutgoingEmail {
-                to_email: recipient.email.clone(),
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
-                ..OutgoingEmail::default()
-            };
-            let options = EmailSendOptions {
-                project_id: Some(project_id.to_string()),
-                about: EmailAbout {
-                    user_id: Some(recipient.user_id.to_string()),
-                    ..EmailAbout::default()
-                },
-                ..EmailSendOptions::default()
-            };
-            match mail.send(&message, &options).await {
-                Ok(()) => sent += 1,
-                Err(error) => tracing::error!(
-                    "CloudTagNotifier: could not email user {} of project {project_id}: {error}",
-                    recipient.user_id
-                ),
-            }
-        }
-    }
-    sent
 }
 
 /// `getAlertFingerprint`: an account's alert for an hour, never raised twice -
@@ -564,82 +850,152 @@ pub fn alert_words(notices: &[Notice]) -> (String, String) {
     (title, description)
 }
 
-/// `raiseAlerts`: one alert for each account of these resources, unless one of its
-/// fingerprint is open already. Returns the alerts raised.
-pub async fn raise_alerts(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    notices: &[Notice],
-    alert_severity_id: Option<Uuid>,
-    on_call_policy_ids: &[Uuid],
-    now: DateTime<Utc>,
-) -> u64 {
-    let mut by_account: Vec<(String, Vec<Notice>)> = Vec::new();
-    for notice in notices {
-        let key = notice
-            .account_row_id
-            .map_or_else(|| "none".to_string(), |id| id.to_string());
-        match by_account.iter_mut().find(|(seen, _)| *seen == key) {
-            Some(entry) => entry.1.push(notice.clone()),
-            None => by_account.push((key, vec![notice.clone()])),
-        }
-    }
-    let severity = match severity_id(&deps.pool, project_id, alert_severity_id).await {
-        Ok(Some(severity)) => severity,
-        Ok(None) => {
-            tracing::error!(
-                "CloudTagNotifier: project {project_id} has no alert severity, so its alert could not be raised."
-            );
-            return 0;
-        }
-        Err(error) => {
-            tracing::error!(
-                "CloudTagNotifier: the alert severity of project {project_id} could not be read: {error}"
-            );
-            return 0;
-        }
-    };
-    let mut raised = 0;
-    for (account_row_id, notices) in by_account {
-        let fingerprint = alert_fingerprint(&account_row_id, now);
-        match open_alert(&deps.pool, project_id, &fingerprint).await {
-            Ok(Some(_)) => continue,
-            Ok(None) => {}
-            Err(error) => {
-                tracing::error!(
-                    "CloudTagNotifier: an alert for project {project_id} could not be raised: {error}"
-                );
-                continue;
-            }
-        }
-        let (title, description) = alert_words(&notices);
-        let alert = NewAlert {
-            project_id,
-            title,
-            description,
-            root_cause: None,
-            severity_id: severity,
-            fingerprint,
-            on_call_policy_ids: on_call_policy_ids.to_vec(),
-            owner_user_ids: Vec::new(),
-            owner_teams_ids: Vec::new(),
-            open_stack_cloud_ids: Vec::new(),
-            label_ids: Vec::new(),
-        };
-        match create_alert(deps, &alert).await {
-            Ok(_) => raised += 1,
-            Err(error) => tracing::error!(
-                "CloudTagNotifier: an alert for project {project_id} could not be raised: {error}"
-            ),
-        }
-    }
-    raised
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cloud_tags::rules::{Suggestion, SuggestionSource};
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_notifications::test_mail::TestMail;
+    use ou_workers::catalog::DomainExecutorRegistry;
+    use ou_workers::owed_notices::register_notice;
+    use ou_workers::testing::{run_owed_notices, seed, seed_project};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    const SUBJECT: &str = "A new cloud resource is missing required tags: web-1";
+
+    /// The project Acme of Ada and Ben, which requires the tag team, and a resource without it
+    /// that nobody owns: the two are owed a notice of it, as the watcher writes it down.
+    struct World {
+        pool: PgPool,
+        mail: TestMail,
+        jobs: DomainExecutorRegistry,
+        project: Uuid,
+        finding: Uuid,
+    }
+
+    impl World {
+        async fn over(pool: PgPool) -> TestResult<Self> {
+            let (project, _) = seed_project(&pool, &["ada", "ben"]).await?;
+            let tag = json!({ "tagKey": "team" });
+            seed(&pool, project, "CloudRequiredTag", tag).await?;
+            let resource = json!({
+                "name": "web-1", "cloudProvider": "aws",
+                "cloudResourceType": "AWS::EC2::Instance", "cloudTags": {},
+            });
+            let resource = seed(&pool, project, "CloudResource", resource).await?;
+            let finding = json!({
+                "cloudResourceId": resource, "foundAt": Utc::now(),
+                "missingTags": [{ "key": "team", "problem": "missing" }],
+            });
+            let finding = seed(&pool, project, "CloudTagFinding", finding).await?;
+
+            let mail = TestMail::default();
+            let service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let cache = Arc::new(LocalCacheBackend::new(100));
+            let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache)
+                .with_mail_service(mail.service(service));
+            let mut jobs = DomainExecutorRegistry::ported_only();
+            register_notice::<NewResources>(&mut jobs, &deps);
+
+            let untold = untold_findings(&pool, project, 10).await?;
+            assert_eq!(
+                untold.iter().map(|one| one.id).collect::<Vec<_>>(),
+                [finding]
+            );
+            let owed = NewResources {
+                project_id: project,
+                findings: vec![finding],
+                is_one_each: false,
+                at: Utc::now(),
+            };
+            owed.write_down(&pool).await?;
+            // No second notice tells of it, whatever becomes of the first.
+            assert!(untold_findings(&pool, project, 10).await?.is_empty());
+            Ok(Self {
+                pool,
+                mail,
+                jobs,
+                project,
+                finding,
+            })
+        }
+
+        /// Runs the notice, as long as it is owed: what it failed with.
+        async fn tell(&self) -> TestResult<Vec<String>> {
+            Ok(run_owed_notices(&self.jobs, &self.pool).await?)
+        }
+
+        /// Whether the finding counts as told.
+        async fn is_told(&self) -> TestResult<bool> {
+            let told = sqlx::query_scalar(
+                r#"SELECT "notifiedAt" IS NOT NULL FROM "CloudTagFinding" WHERE "_id" = $1"#,
+            );
+            Ok(told.bind(self.finding).fetch_one(&self.pool).await?)
+        }
+    }
+
+    fn emails(to: &[&str]) -> Vec<(String, String)> {
+        let email = |name: &&str| (format!("{name}@example.com"), SUBJECT.to_string());
+        to.iter().map(email).collect()
+    }
+
+    #[tokio::test]
+    async fn whoever_could_not_be_told_of_a_new_resource_is_told_by_the_next_run() -> TestResult {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world = World::over(pool).await?;
+
+        // What they may read cannot be found out: nobody is left out for it.
+        let rename = |from: &str, to: &str| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"ALTER TABLE "{from}" RENAME TO "{to}""#
+            )))
+        };
+        rename("TeamPermission", "TeamPermissionAway")
+            .execute(&world.pool)
+            .await?;
+        assert_eq!(world.tell().await?.len(), 1);
+        assert!(world.mail.taken().is_empty());
+        rename("TeamPermissionAway", "TeamPermission")
+            .execute(&world.pool)
+            .await?;
+
+        // Ada's address refuses the email: Ben has his, and the resource does not count as told.
+        world.mail.refuse_address("ada@example.com");
+        assert_eq!(world.tell().await?.len(), 1);
+        assert_eq!(world.mail.taken(), emails(&["ben"]));
+        assert!(!world.is_told().await?);
+
+        world.mail.take_every_address();
+        assert!(world.tell().await?.is_empty());
+        assert_eq!(world.mail.taken(), emails(&["ben", "ada"]));
+        assert!(world.is_told().await?);
+        assert!(world.tell().await?.is_empty());
+        assert_eq!(world.mail.taken().len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nobody_is_told_of_a_resource_that_was_tagged_in_the_meantime() -> TestResult {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world = World::over(pool).await?;
+        world.mail.refuse(2);
+        assert_eq!(world.tell().await?.len(), 1);
+        sqlx::query(r#"UPDATE "CloudTagFinding" SET "resolvedAt" = now() WHERE "projectId" = $1"#)
+            .bind(world.project)
+            .execute(&world.pool)
+            .await?;
+        assert!(world.tell().await?.is_empty());
+        assert!(world.mail.taken().is_empty());
+        assert!(!world.is_told().await?);
+        Ok(())
+    }
 
     fn notice(name: &str, missing: Vec<Missing>) -> Notice {
         Notice {

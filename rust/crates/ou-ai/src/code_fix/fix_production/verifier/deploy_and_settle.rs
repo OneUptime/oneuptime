@@ -22,6 +22,7 @@ use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_ch::statement::{ChParamType, ParamOptions, Statement};
 use ou_db_ch::QuerySettings;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
 use std::collections::hash_map::Entry;
@@ -559,6 +560,27 @@ impl FixProductionVerifier {
         section: &str,
         value: Value,
     ) -> Result<(), AiError> {
+        self.write_baseline(fix, section, value, None).await
+    }
+
+    /// [`Self::save_baseline`], and with it what people are `owed` of the fix from then on.
+    pub async fn save_baseline_owing(
+        &self,
+        fix: &mut FollowedFix,
+        section: &str,
+        value: Value,
+        owed: &OwedNotice,
+    ) -> Result<(), AiError> {
+        self.write_baseline(fix, section, value, Some(owed)).await
+    }
+
+    async fn write_baseline(
+        &self,
+        fix: &mut FollowedFix,
+        section: &str,
+        value: Value,
+        owed: Option<&OwedNotice>,
+    ) -> Result<(), AiError> {
         let mut baseline: Map<String, Value> = PRESERVED_BASELINE_SECTIONS
             .iter()
             .filter(|key| **key != section)
@@ -575,12 +597,19 @@ impl FixProductionVerifier {
         } else {
             SAVE_BASELINE_SQL
         };
+        let mut transaction = self.pool.begin().await.map_err(database_error)?;
         sqlx::query(statement)
             .bind(fix.id)
             .bind(Value::Object(baseline.clone()))
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(database_error)?;
+        if let Some(owed) = owed {
+            owed.write_on(&mut transaction)
+                .await
+                .map_err(database_error)?;
+        }
+        transaction.commit().await.map_err(database_error)?;
         fix.production_baseline = baseline;
         Ok(())
     }

@@ -17,22 +17,26 @@
 //! the installation's own rate limit) is never told to a project. Each domain's row keeps what
 //! was found (`certificateNotice`), written only on a change and without touching the row's
 //! `updatedAt`, which the CNAME sweep reads; the owners hear of each domain once for each
-//! change, in one email per project, marked told before it is sent.
+//! change, in one email per project. The rows that count as told are written with what the
+//! owners are owed, which a job of its own sends them ([`ou_workers::owed_notices`]).
 
+use super::jobs::NoticeSettings;
 use super::orders::{
     failed_at, failures_of, find_certificates_by_domain, CertificateOrderFailureCause,
 };
 use crate::custom_domains::{normalize_dns_name, CertificateOrderFailure};
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_db_pg::project_people::owners;
-use ou_db_pg::PgService;
 use ou_markdown::safe_html_escape;
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
-use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use ou_workers::executors::support::failed;
+use ou_workers::owed_notices::{Notice as NoticeToTell, Telling};
+use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{Acquire as _, PgExecutor, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -465,9 +469,9 @@ pub struct NoticeRow {
 pub struct NoticeRunResult {
     /// Rows whose notice changed.
     pub written: usize,
-    /// Domains whose owners were emailed of them.
+    /// Domains whose owners are told of them.
     pub told: usize,
-    /// Projects emailed, one email each.
+    /// Projects whose owners are told, by one email each.
     pub emailed_projects: usize,
 }
 
@@ -480,18 +484,12 @@ pub struct NoticeRun<'a> {
     pub may_tell: bool,
     /// HOST's name, whose certificate only the admin can fix.
     pub primary_host: &'a str,
-    /// The Dashboard's address (`{HTTP_PROTOCOL}://{HOST}/dashboard`); `None` without HOST.
-    pub dashboard_url: Option<&'a str>,
     /// Past it, no other domain is started (#12154).
     pub deadline: Option<&'a JobDeadline>,
 }
 
-/// Every status page, dashboard and form domain (`readRows`).
-///
-/// # Errors
-///
-/// The database's.
-pub async fn read_rows(pool: &PgPool) -> Result<Vec<NoticeRow>, sqlx::Error> {
+/// Every status page, dashboard and form domain, or a project's (`readRows`).
+async fn read_rows(pool: &PgPool, project_id: Option<Uuid>) -> Result<Vec<NoticeRow>, sqlx::Error> {
     let mut rows = Vec::new();
     for kind in PageKind::ALL {
         let (pages, page_column) = kind.pages();
@@ -501,11 +499,12 @@ pub async fn read_rows(pool: &PgPool) -> Result<Vec<NoticeRow>, sqlx::Error> {
                       d."customCertificateExpiresAt", d."certificateNotice"
                FROM "{}" d
                LEFT JOIN "{pages}" p ON p."_id" = d."{page_column}" AND p."deletedAt" IS NULL
-               WHERE d."deletedAt" IS NULL
+               WHERE d."deletedAt" IS NULL AND ($1::uuid IS NULL OR d."projectId" = $1)
                ORDER BY d."createdAt" DESC"#,
             kind.table()
         );
         for row in sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
             .fetch_all(pool)
             .await?
         {
@@ -538,12 +537,8 @@ pub async fn read_rows(pool: &PgPool) -> Result<Vec<NoticeRow>, sqlx::Error> {
 
 /// Keeps `notice` on the domain's row: one statement, no hooks, and the row's `updatedAt` left
 /// as it is, which the CNAME sweep reads (`writeNotice`).
-///
-/// # Errors
-///
-/// The database's.
-pub async fn write_notice(
-    pool: &PgPool,
+async fn write_notice(
+    executor: impl PgExecutor<'_>,
     row: &NoticeRow,
     notice: Option<&Notice>,
 ) -> Result<(), sqlx::Error> {
@@ -554,7 +549,7 @@ pub async fn write_notice(
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(notice.map(Notice::to_json))
         .bind(row.id)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(())
 }
@@ -658,69 +653,117 @@ pub fn html(dashboard_url: Option<&str>, project_id: Uuid, told: &[(NoticeRow, N
     paragraphs.join(" <br/> <br/> ")
 }
 
-/// One email to the project's owners, naming every domain to tell of (`tellOwners`): to each
-/// owner, as every owner email goes (`ProjectService.sendEmailToProjectOwners`).
-///
-/// # Errors
-///
-/// The owners or the project could not be read.
-async fn tell_owners(
-    pool: &PgPool,
-    service: &PgService,
-    mail: &MailService,
-    dashboard_url: Option<&str>,
+/// What a project's owners are owed of the domains a run found something new of, until each of
+/// them has the email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DomainsNotice {
     project_id: Uuid,
-    told: &[(NoticeRow, Notice)],
-) -> Result<(), String> {
-    let project_name: Option<String> =
-        sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
-            .bind(project_id)
-            .fetch_optional(pool)
+    /// When the run found it: the `told_at` of each of those domains' notices.
+    told_at: String,
+}
+
+impl DomainsNotice {
+    /// The domains whose notice is still the run's, and whose certificate is still the one it
+    /// tells of.
+    async fn still_to_tell(&self, pool: &PgPool) -> Result<Vec<(NoticeRow, Notice)>, sqlx::Error> {
+        let mut told: Vec<(NoticeRow, Notice)> = read_rows(pool, Some(self.project_id))
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                let notice = row.notice.clone()?;
+                (notice.told_at.as_ref() == Some(&self.told_at)).then_some((row, notice))
+            })
+            .collect();
+        let names: Vec<String> = told.iter().map(|(row, _)| row.domain.clone()).collect();
+        let certificates = find_certificates_by_domain(pool, &names).await?;
+        told.retain(|(row, notice)| {
+            let ends = if row.is_custom_certificate {
+                row.uploaded_certificate_expires_at
+            } else {
+                certificates.get(&row.domain).map(|cert| cert.expires_at)
+            };
+            ends.map(iso).as_ref() == Some(&notice.stops_working_at)
+        });
+        Ok(told)
+    }
+}
+
+#[async_trait]
+impl NoticeToTell for DomainsNotice {
+    const JOB: &'static str = "Certificates:TellCustomDomainOwners";
+    const DOMAIN: JobDomain = JobDomain::Certificates;
+
+    /// One email to the project's owners, naming every domain that is still about to stop
+    /// working (`tellOwners`).
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let settings = NoticeSettings::from_env(&deps.env);
+        let told = self.still_to_tell(&deps.pool).await.map_err(failed)?;
+        if told.is_empty() || !settings.may_tell {
+            return Ok(());
+        }
+        let project_name: Option<Option<String>> =
+            sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
+                .bind(self.project_id)
+                .fetch_optional(&deps.pool)
+                .await
+                .map_err(failed)?;
+        let subject = subject(project_name.flatten().as_deref(), &told);
+        let message = html(settings.dashboard_url.as_deref(), self.project_id, &told);
+        telling
+            .email_project_owners(self.project_id, &subject, &message)
             .await
-            .map_err(|err| err.to_string())?;
-    let subject = subject(project_name.as_deref(), told);
-    let message = html(dashboard_url, project_id, told);
-    let people = owners(service, project_id)
-        .await
-        .map_err(|err| err.to_string())?;
-    for owner in people {
-        let Some(email) = owner.email.filter(|email| !email.trim().is_empty()) else {
-            continue;
+    }
+}
+
+/// Notes the domains of `found` as told at `told_at`, and with them what the owners of
+/// `project_id` are owed. How many it noted.
+async fn note_told(
+    pool: &PgPool,
+    project_id: Uuid,
+    told_at: &str,
+    found: Vec<(NoticeRow, Notice)>,
+) -> Result<usize, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let mut noted = 0;
+    for (row, notice) in found {
+        let told = Notice {
+            told_at: Some(told_at.to_string()),
+            ..notice
         };
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(subject));
-        vars.insert("message".to_string(), json!(message));
-        let outgoing = OutgoingEmail {
-            to_email: email,
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            about: EmailAbout {
-                user_id: Some(owner.id.to_string()),
-                ..EmailAbout::default()
-            },
-            ..EmailSendOptions::default()
-        };
-        if let Err(err) = mail.send(&outgoing, &options).await {
-            tracing::error!(project_id = %project_id, "The owner email of project {project_id} was not sent: {err}");
+        // One domain that cannot be written never stops the others.
+        let mut savepoint = transaction.begin().await?;
+        match write_notice(&mut *savepoint, &row, Some(&told)).await {
+            Ok(()) => {
+                savepoint.commit().await?;
+                noted += 1;
+            }
+            Err(err) => {
+                savepoint.rollback().await?;
+                tracing::error!("CustomDomainCertificateNotices: could not keep the certificate notice of {}: {err}", row.domain);
+            }
         }
     }
-    Ok(())
+    if noted > 0 {
+        let notice = DomainsNotice {
+            project_id,
+            told_at: told_at.to_string(),
+        };
+        let name = format!("domains:{project_id}:{told_at}");
+        notice.owed(name).write_on(&mut transaction).await?;
+        transaction.commit().await?;
+    }
+    Ok(noted)
 }
 
 /// The daily run (`CustomDomainCertificateNotices.run`): reads every custom domain, the free
 /// certificate each has, the last failed order of each and of HOST, and whose move each failure
-/// is; keeps what it finds on each row; emails each project whose owners have something new to
-/// hear.
+/// is; keeps what it finds on each row; has the owners of each project told that have something
+/// new to hear.
 ///
 /// # Errors
 ///
@@ -728,11 +771,9 @@ async fn tell_owners(
 pub async fn run(
     pool: &PgPool,
     cache: &dyn ou_cache::CacheBackend,
-    service: &PgService,
-    mail: Option<&MailService>,
     run: NoticeRun<'_>,
 ) -> Result<NoticeRunResult, String> {
-    let rows = read_rows(pool).await.map_err(|err| err.to_string())?;
+    let rows = read_rows(pool, None).await.map_err(|err| err.to_string())?;
     let primary_host = normalize_dns_name(run.primary_host);
     let mut seen = HashSet::new();
     let names: Vec<String> = rows
@@ -760,7 +801,7 @@ pub async fn run(
     let mut result = NoticeRunResult::default();
     let mut to_tell: BTreeMap<Uuid, Vec<(NoticeRow, Notice)>> = BTreeMap::new();
     for row in rows {
-        // Past the deadline no other domain is started; those kept to tell of are still told.
+        // Past the deadline no other domain is started; those found are still told of.
         if run.deadline.is_some_and(JobDeadline::has_passed) {
             break;
         }
@@ -776,22 +817,16 @@ pub async fn run(
         let step = next(row.notice.as_ref(), found, &facts, run.now, run.may_tell);
         match (step.tell, step.notice) {
             (true, Some(notice)) => {
-                let told = Notice {
-                    told_at: Some(iso(run.now)),
-                    ..notice
-                };
-                if let Err(err) = write_notice(pool, &row, Some(&told)).await {
-                    // One domain that cannot be written never stops the others.
-                    tracing::error!("CustomDomainCertificateNotices: could not keep the certificate notice of {}: {err}", row.domain);
-                    continue;
-                }
-                result.written += 1;
-                to_tell.entry(row.project_id).or_default().push((row, told));
+                to_tell
+                    .entry(row.project_id)
+                    .or_default()
+                    .push((row, notice));
             }
             (_, notice) => {
                 if row.notice != notice {
                     match write_notice(pool, &row, notice.as_ref()).await {
                         Ok(()) => result.written += 1,
+                        // One domain that cannot be written never stops the others.
                         Err(err) => tracing::error!("CustomDomainCertificateNotices: could not keep the certificate notice of {}: {err}", row.domain),
                     }
                 }
@@ -799,17 +834,17 @@ pub async fn run(
         }
     }
 
-    for (project_id, told) in to_tell {
-        let Some(mail) = mail else {
-            tracing::error!("CustomDomainCertificateNotices: no mail service to email the owners of project {project_id}");
-            continue;
-        };
-        match tell_owners(pool, service, mail, run.dashboard_url, project_id, &told).await {
-            Ok(()) => {
-                result.told += told.len();
+    let told_at = iso(run.now);
+    for (project_id, found) in to_tell {
+        match note_told(pool, project_id, &told_at, found).await {
+            Ok(0) => {}
+            Ok(noted) => {
+                result.written += noted;
+                result.told += noted;
                 result.emailed_projects += 1;
             }
-            Err(err) => tracing::error!("CustomDomainCertificateNotices: could not email the owners of project {project_id}: {err}"),
+            // Nothing of it is written, so the next run finds it again.
+            Err(err) => tracing::error!("CustomDomainCertificateNotices: could not have the owners of project {project_id} told: {err}"),
         }
     }
     Ok(result)

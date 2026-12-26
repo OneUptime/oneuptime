@@ -6,7 +6,6 @@
 //! key's, a team's and the project's total, each with the limit in force
 //! for it.
 
-use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use futures::FutureExt;
 use ou_cache::testing::{each_server_cache, ValkeyAway};
@@ -17,23 +16,18 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::telemetry_ingestion_budget_metrics::{
     metric, stop, PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS,
 };
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::test_mail::TestMail;
 use ou_telemetry::{budget_active_set_key, budget_day_key, compute_budget_day};
 use ou_testkit::{or_skip, TestClickHouseDatabase};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -46,71 +40,14 @@ const TIMEZONE: &str = "Asia/Kathmandu";
 /// How long the test's counters are kept.
 const KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 
-#[derive(Debug, Default)]
-struct Mailbox {
-    sent: Mutex<Vec<EmailMessage>>,
-}
-
-impl Mailbox {
-    fn subjects(&self) -> Vec<String> {
-        self.sent
-            .lock()
-            .map(|sent| sent.iter().map(|message| message.subject.clone()).collect())
-            .unwrap_or_default()
-    }
-}
-
-#[derive(Debug)]
-struct ToMailbox(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for ToMailbox {
-    fn provider_name(&self) -> &'static str {
-        "Mailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        if let Ok(mut sent) = self.0.sent.lock() {
-            sent.push(message.clone());
-        }
-        Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
-    }
-}
-
-#[async_trait]
-impl MailTransports for ToMailbox {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<std::time::Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(ToMailbox(Arc::clone(&self.0)))
-    }
-}
-
-/// The worker's stores, with a mailbox for what the owners are told, on a
+/// The worker's stores, with a mail server for what the owners are told, on a
 /// server whose cache is `cache`.
-fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
+fn deps(pool: &PgPool, mail: &TestMail, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
-        Arc::new(ToMailbox(Arc::clone(mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://app.example.com/admin".to_owned(),
-    ));
+    let mail = mail.service(Arc::clone(&service));
     ExecutorDeps::new(pool.clone(), service, cache)
         .with_env(EnvSource::from_pairs([
             ("HTTP_PROTOCOL", "https"),
@@ -119,11 +56,17 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, cache: Arc<dyn CacheBackend>) -> 
         .with_mail_service(mail)
 }
 
-/// The job, as the server runs it: the executor its registry resolves.
-async fn run(deps: &ExecutorDeps) -> Result<Result<JobExecutionResult, HandlerError>, AnyError> {
+/// The server's jobs, each with the executor that runs it.
+fn registry(deps: &ExecutorDeps) -> DomainExecutorRegistry {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
     ou_domain_core::register_executors(&mut registry, deps);
+    registry
+}
+
+/// The job, as the server runs it: the executor its registry resolves.
+async fn run(deps: &ExecutorDeps) -> Result<Result<JobExecutionResult, HandlerError>, AnyError> {
+    let registry = registry(deps);
     let spec = find_job_spec(PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS, false)
         .ok_or("the catalog has the job")?;
     assert!(registry.runs(spec), "the server runs the job");
@@ -204,7 +147,7 @@ async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
     let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
 
     // The instance: 1 GB of logs a day, 10 GB across every signal, warned
-    // at 80%, the series kept a week, and email sent by SMTP (the mailbox
+    // at 80%, the series kept a week, and email sent by SMTP (the test's mail
     // stands in for it).
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)
         .execute(&pool)
@@ -362,8 +305,8 @@ async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
     }
 
     let outcome = AssertUnwindSafe(async {
-        let mailbox = Arc::new(Mailbox::default());
-        let on = |cache| deps(&pool, &mailbox, cache);
+        let mail = TestMail::default();
+        let on = |cache| deps(&pool, &mail, cache);
         let with_stores = on(Arc::clone(&cache)).with_clickhouse(ch.clone());
 
         let first = run(&with_stores).await??;
@@ -402,24 +345,24 @@ async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
         assert_eq!(team_row["attributes"]["teamName"], "Payments");
 
         // The owners are told of the warning and of the key's budget used
-        // up - and nothing else.
-        let mut subjects = mailbox.subjects();
-        subjects.sort();
+        // up - and nothing else. The mail server is away at first.
+        let jobs = registry(&with_stores);
+        mail.refuse(2);
+        assert_eq!(run_owed_notices(&jobs, &pool).await?.len(), 2);
+        assert!(mail.taken().is_empty());
+        assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+        let mut told = mail.taken();
+        told.sort();
         assert_eq!(
-            subjects,
+            told,
             [
-                "Logs ingestion budget 87% used in Acme".to_string(),
-                "Logs ingestion budget used up for ingestion key \"edge\" in Acme".to_string(),
+                "Logs ingestion budget 87% used in Acme",
+                "Logs ingestion budget used up for ingestion key \"edge\" in Acme",
             ]
+            .map(|subject| ("owner@example.com".to_string(), subject.to_string()))
         );
-        let told = mailbox
-            .sent
-            .lock()
-            .map(|sent| sent.iter().map(|message| format!("{message:?}")).collect::<Vec<_>>())
-            .unwrap_or_default();
-        assert!(told.iter().all(|message| message.contains("owner@example.com")), "{told:?}");
         let link = format!("https://app.example.com/dashboard/{project}/settings/usage-history");
-        assert!(told.iter().all(|message| message.contains(&link)), "{told:?}");
+        assert!(mail.bodies().iter().all(|body| body.contains(&link)), "{:?}", mail.bodies());
         // Each is claimed on its day hash: the key's warning with its
         // exhaustion, so it never follows it.
         for (day_key, fields) in [
@@ -454,7 +397,8 @@ async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
             second.summary,
             format!("{PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS}: done, 10 row(s) for 6 scope(s), 0 notice(s).")
         );
-        assert_eq!(mailbox.subjects().len(), 2);
+        assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+        assert_eq!(mail.taken().len(), 2);
 
         // While the counters cannot be read nothing is known of today, and
         // nothing - never a 0 - is posted.

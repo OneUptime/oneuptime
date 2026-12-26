@@ -480,11 +480,8 @@ pub(super) fn fix_production_verifier(
     .with_atomic_cache(composition.datastores.atomic_cache())
     .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
     .with_data_security(crate::database::data_security_fix_verifier(
-        &composition.env,
-        &composition.database.service(),
         &composition.datastores,
         &composition.database.emitters().realtime,
-        &composition.config.base_url(),
     ));
     if let Some(github_app) = crate::features::github_app(&composition.env) {
         verifier = verifier.with_github_app(Arc::new(github_app));

@@ -48,6 +48,7 @@ use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -600,12 +601,18 @@ impl World {
         self.run(RUN_SCHEDULED_HUNTS_JOB, json!({})).await
     }
 
-    /// Runs `job` with `data`, handed over as the queue does, as the server's registry resolves
-    /// it: its summary.
-    async fn run(&self, job: &str, data: Value) -> TestResult<String> {
+    /// The server's jobs, each with what carries it out.
+    fn registry(&self) -> DomainExecutorRegistry {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
+        registry
+    }
+
+    /// Runs `job` with `data`, handed over as the queue does, as the server's registry resolves
+    /// it: its summary.
+    async fn run(&self, job: &str, data: Value) -> TestResult<String> {
+        let registry = self.registry();
         let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
         assert!(registry.runs(spec), "{job} runs on the server");
         let entry = json!({ "jobName": job, "data": data });
@@ -1347,7 +1354,8 @@ async fn a_run_that_finds_events_tells_the_hunt_s_people_and_teams_who_may_read_
     let summary = w
         .run(SECURITY_HUNT_NOTIFICATION_JOB, queued[0].clone())
         .await?;
-    assert!(summary.contains("Told 3 people"), "{summary}");
+    // Three people, and the channels.
+    assert!(summary.contains("4 told"), "{summary}");
     // Noor and Pat, named, and Sam, on SOC: each can read hunts and security events. Not Cy,
     // whose role reads no security events; not Tia, who has not joined; not Maya, not named.
     let mail = w.mailbox.take();
@@ -1472,10 +1480,63 @@ async fn only_a_recorded_run_that_found_events_tells_anybody_and_only_while_its_
         .await?;
     assert!(w.mailbox.take().is_empty());
     assert!(w.channels.take().is_empty());
-    // A notification without its count is dropped.
+    // A notification without its count tells nobody anything, and fails.
     let mut no_count = queued[0].clone();
     no_count["eventCount"] = json!(0);
-    let summary = w.run(SECURITY_HUNT_NOTIFICATION_JOB, no_count).await?;
-    assert!(summary.contains("was dropped"), "{summary}");
+    let refused = w.run(SECURITY_HUNT_NOTIFICATION_JOB, no_count).await;
+    assert!(refused.is_err(), "{refused:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn somebody_of_whom_it_is_not_known_whether_they_may_read_hunts_is_asked_about_again(
+) -> TestResult {
+    let Some(w) = world().await? else {
+        return Ok(());
+    };
+    let hunt = w
+        .save_hunt(
+            w.maya,
+            json!({
+                "name": "Encoded PowerShell",
+                "searchQuery": SEARCH,
+                "schedule": "Every Hour",
+                "notifyUsers": [{ "_id": w.noor.to_string() }, { "_id": w.cy.to_string() }],
+            }),
+        )
+        .await?;
+    w.pass_time(hunt, 61).await?;
+    let arrived = Utc::now() - Duration::minutes(20);
+    w.store(&[process_event(
+        w.project,
+        w.payments,
+        "alice",
+        "powershell.exe",
+        "-enc SQBFAFgA",
+        "Success",
+        arrived,
+        arrived,
+    )])
+    .await?;
+    w.run_job().await?;
+
+    // What anybody may read cannot be read for a while: only the channels hear of it.
+    let jobs = w.registry();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&w.pool).await
+    };
+    rename("TeamPermission", "TeamPermissionAway").await?;
+    let failures = run_owed_notices(&jobs, &w.pool).await?;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(w.mailbox.take().is_empty());
+    assert_eq!(w.channels.take().len(), 1);
+
+    // Then Noor hears of it, once, and Cy may not; the channels had it.
+    rename("TeamPermissionAway", "TeamPermission").await?;
+    let failures = run_owed_notices(&jobs, &w.pool).await?;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(recipients(&w.mailbox.take()), to(&["Noor"]));
+    assert!(w.channels.take().is_empty());
     Ok(())
 }

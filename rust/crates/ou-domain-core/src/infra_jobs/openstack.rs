@@ -88,4 +88,5 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     ] {
         registry.register_job(job_name, Arc::clone(&exec));
     }
+    crate::openstack_notice_writer::register_executors(registry, deps);
 }

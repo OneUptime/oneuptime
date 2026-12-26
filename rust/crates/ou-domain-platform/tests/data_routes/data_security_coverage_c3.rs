@@ -59,8 +59,8 @@ use ou_domain_platform::data_security::ai::record_dossier::{
     read_impact_assessment_dossier, read_paperwork_store, read_record_dossier, read_store_flows,
 };
 use ou_domain_platform::data_security::ai::scrub_action::{
-    apply_scrub_telemetry, approve_refusal, on_scrub_telemetry_made_without_asking,
-    plan_scrub_telemetry, undo_refusal, undo_scrub_telemetry, ScrubIssueContext,
+    apply_scrub_telemetry, approve_refusal, containment_of_scrub, plan_scrub_telemetry,
+    undo_refusal, undo_scrub_telemetry, ScrubIssueContext,
 };
 use ou_domain_platform::data_security::ai::scrub_plan::{
     ScrubPlace, ScrubPlan, SCRUB_PLAN_VERSION,
@@ -1688,16 +1688,20 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
     )
     .await?;
     assert!(made.summary_markdown.contains("Scrub rules made"));
-    on_scrub_telemetry_made_without_asking(
-        &deps,
+    let told = containment_of_scrub(
+        &platform.pool,
         project_id,
-        Some(log_store),
-        Some(issue_log),
+        log_store,
         &log_change.title,
         Some(&log_change.plan),
-        &made.result,
+        Some(&made.result),
     )
-    .await;
+    .await?
+    .ok_or("a rule was made, of which the owners are told")?;
+    assert_eq!(told.store_name, "Auth Logs");
+    assert_eq!(told.service_id, Some(svc_id));
+    assert_eq!(told.content.title, log_change.title);
+    assert!(!told.content.rule_lines.is_empty());
     // Second apply sees covering rules already exist
     let made_again = apply_scrub_telemetry(
         service,

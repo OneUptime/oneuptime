@@ -13,6 +13,7 @@
 //! always wait for a person, whatever a rule says: nothing here makes a change. A person approves,
 //! dismisses or undoes one ([`super::proposal_actions`]).
 
+use super::containment_notice::ChangeMadeWithoutAsking;
 use super::decision::{DecisionEntry, DecisionReason};
 use super::facts::sha256_hex;
 use super::finding_verdicts::apply_confirm_findings;
@@ -20,7 +21,7 @@ use super::group_fix_actions::apply_fix_group_in_code;
 use super::jobs::queue_owner_rule_proposals;
 use super::owners::actions::Maker;
 use super::plan::{AskReason, ChangeSafety, ProposalKind, WithoutAskingVerdict, WorkDecision};
-use super::scrub_action::{apply_scrub_telemetry, on_scrub_telemetry_made_without_asking};
+use super::scrub_action::apply_scrub_telemetry;
 use super::telemetry_fixes::apply_telemetry_leak_fix;
 use crate::data_security::ai::analysis::PURPLE_500;
 use crate::data_security::feed::{DATA_STORE_FEED, GREEN_500, ISSUE_FEED, RED_500};
@@ -35,6 +36,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::owed_notices::Notice as _;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -639,18 +641,7 @@ where
 
     match applied {
         Ok((result, summary_markdown, details_markdown)) => {
-            if let Err(error) = sqlx::query(
-                r#"UPDATE "DataSecurityAiProposal"
-                   SET "status" = 'AppliedWithoutAsking', "appliedAt" = $2, "result" = $3,
-                       "version" = "version" + 1, "updatedAt" = now()
-                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
-            )
-            .bind(proposal_id)
-            .bind(Utc::now())
-            .bind(&result)
-            .execute(&deps.pool)
-            .await
-            {
+            if let Err(error) = note_made(&deps.pool, proposal, proposal_id, &result).await {
                 tracing::error!(
                     "DataSecurity AI: could not mark autonomous proposal {proposal_id} applied: {error}"
                 );
@@ -676,19 +667,6 @@ where
                 details_markdown.as_deref(),
             )
             .await;
-
-            if proposal.kind == ProposalKind::ScrubTelemetry {
-                on_scrub_telemetry_made_without_asking(
-                    deps,
-                    proposal.project_id,
-                    proposal.data_store_id,
-                    proposal.issue.map(|i| i.id),
-                    title,
-                    Some(&proposal.change.plan),
-                    &result,
-                )
-                .await;
-            }
 
             Ok(entry(DecisionReason::AppliedWithoutAsking, Some(pid_str)))
         }
@@ -741,6 +719,37 @@ where
             Ok(failed_entry)
         }
     }
+}
+
+/// Notes on the proposal that its change was made, and with it what the owners of a store that it
+/// hid data in are owed: that OneUptime AI did so without asking.
+async fn note_made(
+    pool: &PgPool,
+    proposal: &Proposal<'_>,
+    proposal_id: Uuid,
+    result: &Value,
+) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let noted = sqlx::query(
+        r#"UPDATE "DataSecurityAiProposal"
+           SET "status" = 'AppliedWithoutAsking', "appliedAt" = $2, "result" = $3,
+               "version" = "version" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+    )
+    .bind(proposal_id)
+    .bind(Utc::now())
+    .bind(result)
+    .execute(&mut *transaction)
+    .await?;
+    if noted.rows_affected() > 0 && proposal.kind == ProposalKind::ScrubTelemetry {
+        let notice = ChangeMadeWithoutAsking {
+            project_id: proposal.project_id,
+            proposal_id,
+        };
+        let owed = notice.owed(format!("data-security-ai-change:{proposal_id}"));
+        owed.write_on(&mut transaction).await?;
+    }
+    transaction.commit().await
 }
 
 /// `DataSecurityAiProposalService.expireWaitingInLane`: expires all `Proposed` proposals of

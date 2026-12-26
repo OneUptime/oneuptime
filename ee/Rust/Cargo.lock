@@ -5242,7 +5242,6 @@ dependencies = [
  "ou-markdown",
  "ou-message-queues",
  "ou-model-hooks",
- "ou-notifications",
  "ou-runtime",
  "ou-schema-ir",
  "ou-sqlx",

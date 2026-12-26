@@ -1,9 +1,9 @@
 //! Telling people what a scheduled hunt found (Node's `SecurityHuntNotifications`):
 //! `SecurityHunts:SendNotification`.
 //!
-//! A scheduled run that finds events ([`super::scheduler`]) queues one job; the job tells the
-//! people the hunt names and the members of the teams it names, each through their own
-//! notification settings for [`EVENT_SECURITY_HUNT_FOUND`] - email, SMS, call, push, WhatsApp,
+//! A scheduled run that finds events ([`super::scheduler`]) is recorded with what people are owed
+//! of it ([`HuntFound`]); its job tells the people the hunt names and the members of the teams it
+//! names, each once, through their own notification settings for [`EVENT_SECURITY_HUNT_FOUND`] - email, SMS, call, push, WhatsApp,
 //! Telegram, Slack and Microsoft Teams messages, webhooks - as they chose.
 //!
 //! Only people who can read the project's hunts and its security events are told: a hunt's
@@ -19,9 +19,11 @@ use super::hunt::{
     SecurityHuntRunWindow,
 };
 use super::scheduler::SECURITY_EVENT_TABLE;
-use crate::security_data_hooks::common::{enqueue, holds_any_of, table, worker_job};
+use crate::security_data_hooks::common::{holds_any_of, table};
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessage, WorkspaceRecord};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::cloud_cost_report::is_project_member;
@@ -30,7 +32,10 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::workspace_message_time;
 use ou_schema_ir::find_ch_table;
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
 use ou_workers::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use ou_workers::owed_notices::{Notice, Telling, CHANNELS};
 use ou_workers::owner_words::{PUSH_DATA_VAR, PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -38,9 +43,11 @@ use ou_workers::user_notifications::{
 };
 use ou_workers::ExecutorDeps;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::time::Duration;
+use std::num::NonZeroU64;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The job (`SECURITY_HUNT_NOTIFICATION_JOB`).
@@ -52,9 +59,6 @@ pub const EVENT_SECURITY_HUNT_FOUND: &str =
 
 /// The email it is sent in.
 pub const SECURITY_HUNT_FOUND_TEMPLATE: &str = "SecurityHuntFound.hbs";
-
-/// How many times a queued notification is tried (`attempts: 3`).
-const NOTIFICATION_ATTEMPTS: i32 = 3;
 
 /// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -330,93 +334,60 @@ pub fn build_hunt_found_channel_text(facts: &HuntFoundFacts) -> String {
     )
 }
 
-/// A scheduled run found events: queue the job that tells people (`huntFound`). Never fails (a
-/// run's record must not fail because nobody could be told); whether the job was queued.
-pub async fn queue_hunt_found(
-    pool: &PgPool,
-    project_id: Uuid,
-    hunt_id: Uuid,
-    event_count: u64,
-    window: &SecurityHuntRunWindow,
-) -> bool {
-    let mut job = worker_job(
-        SECURITY_HUNT_NOTIFICATION_JOB,
-        json!({
-            "projectId": project_id.to_string(),
-            "securityHuntId": hunt_id.to_string(),
-            "eventCount": event_count,
-            "startTime": iso(window.start_time),
-            "endTime": iso(window.end_time),
-        }),
-        Duration::ZERO,
-        None,
-    );
-    job.max_attempts = NOTIFICATION_ATTEMPTS;
-    enqueue(
-        Some(pool),
-        &job,
-        "SecurityHuntNotifications: could not queue the notification for a hunt:",
-    )
-    .await
-}
-
-/// What a notification's job names (`runJob`): its project, hunt, window and count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a scheduled run found (`huntFound`), as its job is queued with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HuntFound {
     /// The project.
     pub project_id: Uuid,
     /// The hunt.
+    #[serde(rename = "securityHuntId")]
     pub hunt_id: Uuid,
     /// How many events its run found.
-    pub event_count: u64,
+    pub event_count: NonZeroU64,
     /// When they arrived.
+    #[serde(flatten)]
     pub window: SecurityHuntRunWindow,
 }
 
 impl HuntFound {
-    /// The job's data read (`runJob`): `None` without its project, hunt, window or a count of
-    /// one or more.
-    pub fn read(data: &Value) -> Option<Self> {
-        let id = |key: &str| {
-            data.get(key)
-                .and_then(Value::as_str)
-                .and_then(|id| Uuid::try_parse(id).ok())
-        };
-        let date = |key: &str| {
-            data.get(key)
-                .and_then(Value::as_str)
-                .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-                .map(|at| at.with_timezone(&Utc))
-        };
-        let event_count = data
-            .get("eventCount")
-            .and_then(Value::as_u64)
-            .filter(|count| *count > 0)?;
-        Some(Self {
-            project_id: id("projectId")?,
-            hunt_id: id("securityHuntId")?,
-            event_count,
-            window: SecurityHuntRunWindow {
-                start_time: date("startTime")?,
-                end_time: date("endTime")?,
-            },
-        })
+    /// What people are owed of the run, named by where its window ends: no other run of the hunt
+    /// ends there.
+    pub fn of_the_run(&self) -> OwedNotice {
+        let end = self.window.end_time.timestamp();
+        self.owed(format!("hunt:{}:{end}", self.hunt_id))
+    }
+}
+
+#[async_trait]
+impl Notice for HuntFound {
+    const JOB: &'static str = SECURITY_HUNT_NOTIFICATION_JOB;
+    const DOMAIN: JobDomain = JobDomain::SecuritySiem;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        SecurityHuntNotifications::new(deps)
+            .notify_hunt_found(self, telling)
+            .await
+            .map_err(HandlerError::Failed)
     }
 }
 
 /// Tells people what hunts found ([`SecurityHuntNotifications::notify_hunt_found`]).
-#[derive(Debug, Clone)]
-pub struct SecurityHuntNotifications {
-    deps: ExecutorDeps,
+struct SecurityHuntNotifications<'a> {
+    deps: &'a ExecutorDeps,
     notifications: UserNotificationService,
     dashboard: DashboardUrl,
 }
 
-impl SecurityHuntNotifications {
+impl<'a> SecurityHuntNotifications<'a> {
     /// Over `deps`, with the dashboard the server's environment names.
-    pub fn new(deps: &ExecutorDeps) -> Self {
+    fn new(deps: &'a ExecutorDeps) -> Self {
         Self {
-            deps: deps.clone(),
+            deps,
             notifications: UserNotificationService::from_executor_deps(deps),
             dashboard: DashboardUrl::from_env(&deps.env),
         }
@@ -428,8 +399,12 @@ impl SecurityHuntNotifications {
 
     /// Tells the people a hunt names, and its teams' members, who can read it, that a run found
     /// events, and posts it to the channels of the Security Hunt rules the hunt matches
-    /// (`notifyHuntFound`): who was told.
-    pub async fn notify_hunt_found(&self, found: &HuntFound) -> Result<Vec<HuntRecipient>, String> {
+    /// (`notifyHuntFound`).
+    async fn notify_hunt_found(
+        &self,
+        found: &HuntFound,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), String> {
         let row = sqlx::query(
             r#"SELECT "name", "searchQuery", "filters", "schedule" FROM "SecurityHunt"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -441,18 +416,17 @@ impl SecurityHuntNotifications {
         .map_err(|error| format!("The hunt could not be read: {error}"))?;
         // Deleted, or taken off its schedule, since it ran: nobody is waiting to hear.
         let Some(row) = row else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let schedule: Option<String> = row.try_get("schedule").ok().flatten();
         if !is_scheduled(schedule.as_deref()) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let name: Option<String> = row.try_get("name").ok().flatten();
         let search_query: Option<String> = row.try_get("searchQuery").ok().flatten();
         let filters: Option<Value> = row.try_get("filters").ok().flatten();
 
         let people = self.people_of(found).await?;
-        let recipients = self.who_can_read(found.project_id, people).await;
         let project_name: Option<String> =
             sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
                 .bind(found.project_id)
@@ -475,18 +449,24 @@ impl SecurityHuntNotifications {
                 found.hunt_id,
                 Some(&found.window),
             ),
-            event_count: found.event_count,
+            event_count: found.event_count.get(),
             start_time: found.window.start_time,
             end_time: found.window.end_time,
         };
-        let notified = if recipients.is_empty() {
-            Vec::new()
-        } else {
-            self.send_to_people(&facts, &recipients).await
-        };
+        let mut requests = Vec::new();
+        for person in self.who_can_read(found.project_id, people, telling).await {
+            // A member who joined before this event existed gets it now.
+            match ensure_hunt_setting(self.pool(), found.project_id, person.user_id).await {
+                Ok(()) => requests.push(hunt_found_request(&facts, &person)),
+                Err(error) => telling.ask_again_about(person.user_id, error),
+            }
+        }
+        telling
+            .tell_people(&self.notifications, requests, false)
+            .await;
         // The channels too, whoever of the people could be told.
-        self.post_to_channels(&facts).await;
-        Ok(notified)
+        self.post_to_channels(&facts, telling).await;
+        Ok(())
     }
 
     /// The people the hunt names, then each member of each team it names who joined, each with
@@ -540,11 +520,13 @@ impl SecurityHuntNotifications {
     }
 
     /// The people among `people`, each once, who can read the project's hunts and its security
-    /// events, by the check their own reads go through (`whoCanRead`).
+    /// events, by the check their own reads go through (`whoCanRead`). Whoever it could not be
+    /// told of is asked about again.
     async fn who_can_read(
         &self,
         project_id: Uuid,
         people: Vec<HuntRecipient>,
+        telling: &mut Telling<'_>,
     ) -> Vec<HuntRecipient> {
         let mut readers: Vec<HuntRecipient> = Vec::new();
         let mut seen: Vec<Uuid> = Vec::new();
@@ -553,8 +535,10 @@ impl SecurityHuntNotifications {
                 continue;
             }
             seen.push(person.user_id);
-            if self.can_read_hunts(person.user_id, project_id).await {
-                readers.push(person);
+            match self.can_read_hunts(person.user_id, project_id).await {
+                Ok(true) => readers.push(person),
+                Ok(false) => {}
+                Err(error) => telling.ask_again_about(person.user_id, error),
             }
         }
         readers
@@ -562,98 +546,21 @@ impl SecurityHuntNotifications {
 
     /// Whether `user_id` is in the project, holding a role that reads its hunts and one that
     /// reads its security events (`canReadHunts`).
-    async fn can_read_hunts(&self, user_id: Uuid, project_id: Uuid) -> bool {
+    async fn can_read_hunts(&self, user_id: Uuid, project_id: Uuid) -> Result<bool, String> {
         let project = project_id.to_string();
-        let props = match props_of_person_in_project(self.pool(), &user_id.to_string(), &project)
+        let props = props_of_person_in_project(self.pool(), &user_id.to_string(), &project)
             .await
-        {
-            Ok(props) => props,
-            Err(error) => {
-                tracing::error!(%user_id, %project_id, error = %error, "SecurityHuntNotifications: could not tell whether a user can read hunts");
-                return false;
-            }
-        };
+            .map_err(|error| error.to_string())?;
         let reads_hunts = table("SecurityHunt")
             .is_ok_and(|hunts| holds_any_of(&props, &project, hunts.read_permissions()));
         let reads_events = find_ch_table(SECURITY_EVENT_TABLE)
             .is_some_and(|events| holds_any_of(&props, &project, events.read_permissions()));
-        is_project_member(&props, &project) && reads_hunts && reads_events
-    }
-
-    /// Each person as they chose to hear; one person's failure is nobody else's
-    /// (`sendToPeople`).
-    async fn send_to_people(
-        &self,
-        facts: &HuntFoundFacts,
-        recipients: &[HuntRecipient],
-    ) -> Vec<HuntRecipient> {
-        let mut notified = Vec::new();
-        for recipient in recipients {
-            let message = build_hunt_found_message(facts, &recipient.reader);
-            // A member who joined before this event existed gets it now.
-            if let Err(error) =
-                ensure_hunt_setting(self.pool(), facts.project_id, recipient.user_id).await
-            {
-                tracing::error!(user_id = %recipient.user_id, hunt_id = %facts.hunt_id, error = %error, "SecurityHuntNotifications: could not tell a user what a hunt found");
-                continue;
-            }
-            let mut vars = message.email_vars;
-            // The push opens the hunt's page (`createSecurityHuntNotification`).
-            vars.insert(
-                PUSH_DATA_VAR.into(),
-                json!({
-                    "type": "security-hunt-found",
-                    "entityType": "security-hunt",
-                    "entityId": facts.hunt_id.to_string(),
-                    "projectId": facts.project_id.to_string(),
-                    "url": facts.url,
-                }),
-            );
-            vars.insert(
-                PUSH_TAG_VAR.into(),
-                json!(format!("security-hunt-{}", facts.hunt_id)),
-            );
-            vars.insert(PUSH_REQUIRE_INTERACTION_VAR.into(), json!(false));
-            let request = SendUserNotificationRequest {
-                project_id: facts.project_id,
-                user_id: recipient.user_id,
-                event_type: EVENT_SECURITY_HUNT_FOUND.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: message.subject,
-                    is_subject_literal: true,
-                    template_type: Some(SECURITY_HUNT_FOUND_TEMPLATE.to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
-                sms_message: message.sms,
-                call_message: message.call,
-                push_title: message.push_title,
-                push_body: message.push_body,
-                push_url: Some(facts.url.clone()),
-                whatsapp: None,
-                telegram_html: None,
-                workspace_markdown: None,
-                about: NotificationAbout {
-                    project_id: Some(facts.project_id),
-                    user_id: Some(recipient.user_id),
-                    ..NotificationAbout::default()
-                },
-            };
-            match self.notifications.start_user_notification(&request).await {
-                Ok(_) => notified.push(recipient.clone()),
-                Err(error) => {
-                    tracing::error!(user_id = %recipient.user_id, hunt_id = %facts.hunt_id, error = %error, "SecurityHuntNotifications: could not tell a user what a hunt found")
-                }
-            }
-        }
-        notified
+        Ok(is_project_member(&props, &project) && reads_hunts && reads_events)
     }
 
     /// The find, posted to the channels and chats of the project's Security Hunt rules that
-    /// match the hunt as it is now (`postToChannels`). Never fails: the people were told already.
-    async fn post_to_channels(&self, facts: &HuntFoundFacts) {
+    /// match the hunt as it is now (`postToChannels`).
+    async fn post_to_channels(&self, facts: &HuntFoundFacts, telling: &mut Telling<'_>) {
         let mut message = WorkspaceMessage::new(
             WorkspaceRecord::new(
                 facts.project_id.to_string(),
@@ -663,7 +570,64 @@ impl SecurityHuntNotifications {
             build_hunt_found_channel_markdown(facts).into_string(),
         );
         message.notification_text = Some(build_hunt_found_channel_text(facts));
-        self.deps.workspace_messaging.post_message(&message).await;
+        let messaging = Arc::clone(&self.deps.workspace_messaging);
+        let post = async move {
+            messaging.post_message(&message).await;
+            Ok(())
+        };
+        telling.tell(CHANNELS, post).await;
+    }
+}
+
+/// What a person is told of the find, by every method they chose (`sendToPeople`).
+fn hunt_found_request(
+    facts: &HuntFoundFacts,
+    recipient: &HuntRecipient,
+) -> SendUserNotificationRequest {
+    let message = build_hunt_found_message(facts, &recipient.reader);
+    let mut vars = message.email_vars;
+    // The push opens the hunt's page (`createSecurityHuntNotification`).
+    vars.insert(
+        PUSH_DATA_VAR.into(),
+        json!({
+            "type": "security-hunt-found",
+            "entityType": "security-hunt",
+            "entityId": facts.hunt_id.to_string(),
+            "projectId": facts.project_id.to_string(),
+            "url": facts.url,
+        }),
+    );
+    vars.insert(
+        PUSH_TAG_VAR.into(),
+        json!(format!("security-hunt-{}", facts.hunt_id)),
+    );
+    vars.insert(PUSH_REQUIRE_INTERACTION_VAR.into(), json!(false));
+    SendUserNotificationRequest {
+        project_id: facts.project_id,
+        user_id: recipient.user_id,
+        event_type: EVENT_SECURITY_HUNT_FOUND.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: message.subject,
+            is_subject_literal: true,
+            template_type: Some(SECURITY_HUNT_FOUND_TEMPLATE.to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        sms_message: message.sms,
+        call_message: message.call,
+        push_title: message.push_title,
+        push_body: message.push_body,
+        push_url: Some(facts.url.clone()),
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(facts.project_id),
+            user_id: Some(recipient.user_id),
+            ..NotificationAbout::default()
+        },
     }
 }
 

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# What the tests of the jobs that tell people share (`ou_workers::testing`).
+testkit = ["ou-db-pg/testing"]
+
 [lints]
 workspace = true
 

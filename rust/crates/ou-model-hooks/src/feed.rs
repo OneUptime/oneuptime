@@ -145,6 +145,22 @@ pub async fn create_feed_item_once(
     create_feed_item(service, feed, item).await
 }
 
+/// [`create_feed_item_once`] for a caller that writes the item again when it was not written.
+pub async fn try_create_feed_item_once(
+    service: &PgService,
+    feed: FeedTable,
+    item: FeedItem,
+) -> Result<(), DbError> {
+    let (record_id, event_type) = (&item.record_id, &item.event_type);
+    let is_written = has_feed_item(service, feed, record_id, event_type, None, |said| {
+        said == item.feed_info_in_markdown
+    });
+    if !is_written.await? {
+        try_create_feed_item(service, feed, item).await?;
+    }
+    Ok(())
+}
+
 /// Whether the record's feed holds an item of `event_type` whose words `is_the_one` knows: one
 /// written since `since`, where that is given.
 pub async fn has_feed_item(

@@ -3,15 +3,15 @@
 //!
 //! What a part's notices tell is decided where a monitor opens an incident on it, before the
 //! incident exists, and handed over with its create (`miscDataProps.monitorCreateAdditions
-//! .openStackNotices`): the incident's first steps write it down here, one delivery per recipient,
-//! `Pending`, for `OpenStack:SendProjectNotices` to send. Each is written at most once, however
-//! often this runs, and so is the line in the incident's feed: a step run again after a stop
-//! writes what the first run did not.
+//! .openStackNotices`): a job that is owed with the incident writes it down here, one delivery per
+//! recipient, `Pending`, for `OpenStack:SendProjectNotices` to send. Each is written at most once,
+//! however often this runs, and so is the line in the incident's feed: a run after one that failed
+//! writes what that one did not.
 
-use crate::feed::{create_feed_item_once, FeedItem};
+use crate::feed::{try_create_feed_item_once, FeedItem};
 use crate::incident_feed::INCIDENT_FEED;
 use crate::note_entries::INDIGO_500;
-use ou_db_pg::PgService;
+use ou_db_pg::{DbError, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -124,24 +124,19 @@ fn read_incident_notices(notices: &Map<String, Value>) -> Option<IncidentNotices
 }
 
 /// `recordPreparedForIncident`: writes down the notices a monitor decided on, once the incident
-/// exists, and says so in its feed. Never fails the incident: a failure is logged. False when they
-/// could not be written, and another try may do it.
+/// exists, and says so in its feed.
 pub async fn record_prepared_for_incident(
     service: &PgService,
     pool: &PgPool,
-    project_id: &str,
-    incident_id: &str,
+    project: Uuid,
+    incident: Uuid,
     notices: &Map<String, Value>,
-) -> bool {
-    let (Ok(project), Ok(incident)) = (Uuid::parse_str(project_id), Uuid::parse_str(incident_id))
-    else {
-        return true;
-    };
+) -> Result<(), DbError> {
     let Some(notices) = read_incident_notices(notices) else {
         tracing::error!(
             "Could not write down who to tell about an OpenStack incident: what was handed over is not a notice"
         );
-        return true;
+        return Ok(());
     };
     let rows: Vec<DeliveryToRecord> = notices
         .told
@@ -161,24 +156,18 @@ pub async fn record_prepared_for_incident(
             },
         )
         .collect();
-    if let Err(error) = record_if_new(pool, &rows).await {
-        tracing::error!("Could not write down who to tell about an OpenStack incident: {error}");
-        return false;
-    }
+    let recorded = record_if_new(pool, &rows).await;
+    recorded.map_err(|error| DbError::Database(error.to_string()))?;
     if let Some(line) = notices.line {
-        create_feed_item_once(
-            service,
-            INCIDENT_FEED,
-            FeedItem {
-                record_id: incident_id.to_string(),
-                project_id: project_id.to_string(),
-                event_type: SUBSCRIBER_NOTIFICATION_SENT.to_string(),
-                feed_info_in_markdown: line,
-                display_color: Some(INDIGO_500.to_string()),
-                ..FeedItem::default()
-            },
-        )
-        .await;
+        let said = FeedItem {
+            record_id: incident.to_string(),
+            project_id: project.to_string(),
+            event_type: SUBSCRIBER_NOTIFICATION_SENT.to_string(),
+            feed_info_in_markdown: line,
+            display_color: Some(INDIGO_500.to_string()),
+            ..FeedItem::default()
+        };
+        try_create_feed_item_once(service, INCIDENT_FEED, said).await?;
     }
-    true
+    Ok(())
 }

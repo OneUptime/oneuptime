@@ -21,7 +21,6 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
-use crate::security_hunts::notifications::{HuntFound, SecurityHuntNotifications};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
@@ -519,25 +518,6 @@ impl SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityHunts:SendNotification" => {
-                let Some(found) = HuntFound::read(job_data(ctx)) else {
-                    let dropped = "A notification job without its project, hunt, window or count was dropped.";
-                    tracing::warn!("SecurityHuntNotifications: {dropped}");
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary: dropped.to_string(),
-                    });
-                };
-                let told = SecurityHuntNotifications::new(&self.deps)
-                    .notify_hunt_found(&found)
-                    .await
-                    .map_err(HandlerError::Failed)?;
-                let people = if told.len() == 1 { "person" } else { "people" };
-                Ok(JobExecutionResult {
-                    records_processed: u64::try_from(told.len()).unwrap_or(u64::MAX),
-                    summary: format!("Told {} {people} what a scheduled hunt found", told.len()),
-                })
-            }
             "SecurityWatchlists:ReadListsFromUrls" => {
                 // Lists are read while a minute of the job's time is left; a list left over is
                 // still due next minute.
@@ -690,16 +670,10 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityBlocklist:CheckFeedsAreRead" => {
-                let mail = self.deps.effective_mail_service();
-                let checked = crate::security_blocklist_feed_health::check_feeds(
-                    &self.deps.pool,
-                    &self.deps.service,
-                    &mail,
-                    &ou_model_hooks::DashboardUrl::from_env(&self.deps.env),
-                    now,
-                )
-                .await
-                .map_err(HandlerError::Failed)?;
+                let checked =
+                    crate::security_blocklist_feed_health::check_feeds(&self.deps.pool, now)
+                        .await
+                        .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: checked.checked,
                     summary: format!(
@@ -748,7 +722,6 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
             "ThreatIntel:PollThreatIntelFeeds"
             | "ThreatIntel:MatchThreatIntelIndicators"
             | "SecurityHunts:RunScheduledHunts"
-            | "SecurityHunts:SendNotification"
             | "SecurityWatchlists:ReadListsFromUrls"
             | "SecurityWatchlists:RemoveExpiredValues"
             | "SecurityEntityRisk:Refresh"
