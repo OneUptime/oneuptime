@@ -107,6 +107,7 @@ mod security_hunts_pg_ch;
 mod security_log_scan_pg_ch;
 mod security_p0_regressions_pg;
 mod security_p1_regressions_pg;
+mod security_playbook_approval_evidence_pg_ch;
 mod security_playbook_chat_approvals;
 mod security_playbook_undo_pg;
 mod security_protected_addresses_pg;

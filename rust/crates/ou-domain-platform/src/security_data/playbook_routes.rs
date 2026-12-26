@@ -9,7 +9,8 @@ use crate::security_data_hooks::security_blocklist_jobs::queue_reconcile;
 use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
 use crate::security_playbook_decision::{
-    assert_playbook_run_readable, assert_playbook_run_updatable, decide_step, StepDecision,
+    assert_playbook_run_readable, assert_playbook_run_updatable, decide_step,
+    PlatformPlaybookApprovalEvidenceReader, StepDecision,
 };
 use crate::state::{CallerPrincipal, PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
 use crate::{
@@ -27,10 +28,10 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::playbook_approval::{
-    acts_on_entities, read_run_approval, undo_action_of, ApprovalCase, ApprovalEvidence,
-    ApprovalSource, ApprovalTargetView, ApprovalWords, RunApproval, Standing, StoredRun,
+    acts_on_entities, read_approval_evidence, read_run_approval, undo_action_of, ApprovalCase,
+    ApprovalSource, ApprovalTargetView, ApprovalWords, EvidenceOf, PlaybookApprovalEvidenceReader,
+    RunApproval, Standing, StoredRun,
 };
-use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -310,7 +311,7 @@ pub(super) async fn playbook_run_approval_readout(
             .clone()
             .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
         assert_playbook_run_readable(&service, project_uuid, run_uuid, headers.props()?).await?;
-        let payload = build_pg_approval_readout(pool, project_uuid, run_uuid).await?;
+        let payload = build_pg_approval_readout(&state, pool, project_uuid, run_uuid).await?;
         return Ok(Json(payload));
     }
     let run = state
@@ -399,6 +400,7 @@ async fn lookup_person_name(pool: &PgPool, user_id: Option<Uuid>) -> Option<Stri
 }
 
 async fn build_pg_approval_readout(
+    state: &PlatformDomainState,
     pool: &PgPool,
     project_id: Uuid,
     run_id: Uuid,
@@ -487,7 +489,7 @@ async fn build_pg_approval_readout(
     };
 
     let Some(case_row) = sqlx::query(
-        r#"SELECT "title", "caseNumber", "caseNumberWithPrefix"
+        r#"SELECT "title", "caseNumber", "caseNumberWithPrefix", "entities"
            FROM "SecurityCase"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -557,8 +559,34 @@ async fn build_pg_approval_readout(
     let source = words
         .source(&approval_source(pool, project_id, &approval).await)
         .text;
-    let (targets, left_alone, evidence) =
-        collect_approval_targets_and_evidence(pool, project_id, &approval, words).await;
+    let (targets, left_alone) = collect_approval_targets(pool, &approval, words).await;
+    // The evidence the approval's messages in the chats give, read as they read it.
+    let case_entities: Option<Value> = case_row.try_get("entities").ok().flatten();
+    let evidence_reader = state.store.protected_addresses().map(|protected| {
+        PlatformPlaybookApprovalEvidenceReader::new(
+            state.store.clickhouse_client().cloned(),
+            protected,
+        )
+    });
+    let evidence = read_approval_evidence(
+        pool,
+        evidence_reader
+            .as_ref()
+            .map(|reader| reader as &dyn PlaybookApprovalEvidenceReader),
+        &EvidenceOf {
+            project_id,
+            case_id: approval.round.security_case_id,
+            action: &approval.action,
+            targets: &approval.targets,
+            case_entities: case_entities.as_ref(),
+        },
+    )
+    .await;
+    let evidence: Vec<String> = words
+        .evidence(&evidence)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
     let acts_on = acts_on_entities(&approval.action);
     let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
 
@@ -625,12 +653,13 @@ async fn approval_source(
     }
 }
 
-async fn collect_approval_targets_and_evidence(
+/// The step's targets as the approval names them: the ones it acts on, and the protected ones it
+/// leaves alone.
+async fn collect_approval_targets(
     pool: &PgPool,
-    project_id: Uuid,
     approval: &RunApproval,
     words: ApprovalWords,
-) -> (Vec<String>, Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>) {
     let mut targets = Vec::new();
     let mut left_alone = Vec::new();
     for raw_target in &approval.targets {
@@ -687,60 +716,7 @@ async fn collect_approval_targets_and_evidence(
         }
     }
 
-    let mut evidence_items = Vec::new();
-    if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
-        r#"SELECT "matchedEvents" FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-           LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(approval.round.security_case_id)
-    .fetch_all(pool)
-    .await
-    {
-        let (mut rejected, mut reached_app, mut errored, mut reached_database) =
-            (0_u64, 0_u64, 0_u64, 0_u64);
-        for matched in det_rows.into_iter().flatten() {
-            if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
-                let count_of = |key: &str| {
-                    outcomes
-                        .get(key)
-                        .and_then(|v| {
-                            v.as_u64().or_else(|| {
-                                v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
-                            })
-                        })
-                        .unwrap_or(0)
-                };
-                rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
-                reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
-                errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
-                reached_database += count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
-            }
-        }
-        if rejected + reached_app + errored + reached_database > 0 {
-            evidence_items.push(ApprovalEvidence::Requests {
-                rejected,
-                reached_app,
-                errored,
-                reached_database,
-            });
-        }
-    }
-    let acts_on = acts_on_entities(&approval.action);
-    let acts_on_some = approval
-        .targets
-        .iter()
-        .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
-    if acts_on && acts_on_some {
-        evidence_items.push(ApprovalEvidence::NotProtected);
-    }
-    let evidence = words
-        .evidence(&evidence_items)
-        .into_iter()
-        .map(|line| line.text)
-        .collect();
-    (targets, left_alone, evidence)
+    (targets, left_alone)
 }
 
 /// How many times an undo is written before it gives up on a run that keeps
