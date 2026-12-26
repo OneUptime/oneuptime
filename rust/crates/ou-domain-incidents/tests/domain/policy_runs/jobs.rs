@@ -117,7 +117,14 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         .copied()
         .partition(|job| job.name.starts_with("OnCallDutyPolicy:Tell"));
     let tell: Vec<&str> = tell.iter().map(|job| job.name).collect();
-    assert_eq!(tell, ["OnCallDutyPolicy:TellAddedOrRemoved"]);
+    assert_eq!(
+        tell,
+        [
+            "OnCallDutyPolicy:TellAddedOrRemoved",
+            "OnCallDutyPolicy:TellWhoJoined",
+            "OnCallDutyPolicy:TellWhoLeft"
+        ]
+    );
     expected.extend(tell);
     let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
     assert_eq!(names, ["Monitor:GiveBackMonitorsNothingPauses"]);

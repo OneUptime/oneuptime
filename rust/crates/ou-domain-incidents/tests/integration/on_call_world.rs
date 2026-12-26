@@ -51,6 +51,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_testkit::TestPgDatabase;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -750,6 +753,56 @@ impl OnCallWorld {
             .iter()
             .filter(|mail| mail.to.split('@').next() == Some(person));
         theirs.map(|mail| mail.html.clone()).collect()
+    }
+
+    /// Has each of `people` emailed at once when a policy pages them from now on, and when it no
+    /// longer does.
+    pub(crate) async fn hear_of_policies(&self, people: &[Uuid]) -> TestResult {
+        for person in people {
+            let settings = format!(
+                r#"INSERT INTO "UserNotificationEmailRollupSetting" ("version", "projectId", "userId", "isEnabled")
+                   VALUES (1, '{PROJECT}', '{person}', false);
+                   INSERT INTO "UserNotificationSetting" ("version", "projectId", "userId", "eventType", "alertByEmail")
+                   VALUES (1, '{PROJECT}', '{person}', 'When user is added to on-call policy', true),
+                          (1, '{PROJECT}', '{person}', 'When user is removed from on-call policy', true);"#
+            );
+            run_sql(&self.pool, settings).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs the jobs that wait to tell people which policies page them, and what those queue, as
+    /// the workers do: whom they emailed what.
+    pub(crate) async fn told_of_policies(&self) -> TestResult<Vec<(String, String)>> {
+        let mut registry = DomainExecutorRegistry::ported_only();
+        ou_domain_incidents::register_executors(&mut registry, &self.workers());
+        let before = self.mail.sent().len();
+        loop {
+            let waiting: Vec<Value> = sqlx::query_scalar(
+                r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' LIKE 'OnCallDutyPolicy:Tell%'
+                   RETURNING "payload""#,
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            if waiting.is_empty() {
+                break;
+            }
+            for payload in waiting {
+                let job = registry
+                    .extra_jobs()
+                    .iter()
+                    .copied()
+                    .find(|job| payload.get("jobName") == Some(&json!(job.name)))
+                    .ok_or("no such job")?;
+                assert!(registry.runs(job));
+                let context =
+                    WorkerJobContext::new(job.name, job.queue, payload, JobDeadline::none());
+                registry.resolve(job).execute(job, &context).await?;
+            }
+        }
+        let mut sent = self.mail.sent().split_off(before);
+        sent.sort();
+        Ok(sent)
     }
 
     /// An on-call rule of the project: it pages `policies` about `kind`'s records of `severity`.
