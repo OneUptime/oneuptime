@@ -418,6 +418,15 @@ impl FakeProvider {
     }
 }
 
+/// Waits for what a server does behind an answer: until `is_done`, at most 20 seconds. Whoever
+/// waits looks at what was done once more, to say what is missing.
+pub async fn until(is_done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !is_done() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// Serves `app` on `127.0.0.1:0` and returns its base URL.
 pub async fn serve(app: Router) -> Result<String, std::io::Error> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;

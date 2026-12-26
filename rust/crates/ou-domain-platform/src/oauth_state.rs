@@ -9,16 +9,20 @@ use crate::request_transport::is_https_request;
 use crate::state::{PlatformConfig, PlatformDomainState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_base_api::extract_cookie_value;
-use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_cache::AtomicCacheBackend;
 use ou_crypto::timing_safe_equal;
 use ou_notifications::chat_members::{
     create_as_member, member_props, read_as_member, ChatMember, ChatRecordKind, ChatRefusal,
 };
-use rand::RngCore;
+pub use ou_notifications::connect_requests::{
+    create_connect_request, generate_oauth_token, is_well_formed_token, peek_connect_request,
+    take_connect_request, WorkspaceConnectRequestAgain, WorkspaceConnectRequestAgainKind,
+    WorkspaceConnectRequestData, WorkspaceConnectRequestRecord, WorkspaceConnectRequestSlackPlace,
+    WorkspaceConnectRequestTeamsPlace, WorkspacePendingAction, WorkspacePendingActionKind,
+    CONNECT_REQUEST_QUERY_PARAM,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -54,15 +58,6 @@ pub const CONNECT_CONNECTED_QUERY_PARAM: &str = "connected";
 
 /// Query parameter carrying the originating page (`CONNECT_START_PAGE_QUERY_PARAM`).
 pub const CONNECT_START_PAGE_QUERY_PARAM: &str = "from";
-
-/// Cache key prefix matching Node's `GlobalCache("workspace-connect-request", sha256(token))`.
-pub const WORKSPACE_CONNECT_REQUEST_PREFIX: &str = "workspace-connect-request-";
-
-/// Connect-button request lifetime in seconds (30 minutes, matching `WorkspaceConnectRequest.EXPIRES_IN_SECONDS`).
-pub const WORKSPACE_CONNECT_REQUEST_TTL_SECS: u64 = 30 * 60;
-
-/// Query parameter carrying the one-use Connect-button request token (`CONNECT_REQUEST_QUERY_PARAM`).
-pub const CONNECT_REQUEST_QUERY_PARAM: &str = "connect";
 
 /// Query parameter carrying what became of the Connect-button press (`CONNECT_REQUEST_OUTCOME_QUERY_PARAM`).
 pub const CONNECT_REQUEST_OUTCOME_QUERY_PARAM: &str = "pressed";
@@ -262,235 +257,12 @@ impl ConnectRequestOutcome {
     }
 }
 
-/// What a pending Connect-button press does once the account is connected (`WorkspacePendingActionKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkspacePendingActionKind {
-    Acknowledge,
-    Resolve,
-    MarkAsOngoing,
-    MarkAsComplete,
-    SavePrivateNote,
-    SavePublicNote,
-    ApprovePublicNote,
-}
-
-/// What to press/run/ask again when OneUptime cannot automatically complete the press (`WorkspaceConnectRequestAgainKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkspaceConnectRequestAgainKind {
-    Button,
-    MenuItem,
-    Command,
-    Question,
-}
-
-/// Follow-up prompt for a Connect-button press OneUptime cannot execute automatically.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConnectRequestAgain {
-    pub kind: WorkspaceConnectRequestAgainKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-/// Message reference for pending note-save presses (`WorkspacePendingMessage`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspacePendingMessage {
-    pub channel_id: String,
-    pub message_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team_id: Option<String>,
-}
-
-/// Action queued behind an in-chat Connect button (`WorkspacePendingAction`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspacePendingAction {
-    pub kind: WorkspacePendingActionKind,
-    pub event_type: String,
-    pub event_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<WorkspacePendingMessage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub public_note_approval: Option<String>,
-}
-
-/// Slack conversation location where the Connect button was pressed (`WorkspaceConnectRequestSlackPlace`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConnectRequestSlackPlace {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_ts: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub direct_message_channel_id: Option<String>,
-}
-
-/// Microsoft Teams conversation location where the Connect button was pressed (`WorkspaceConnectRequestTeamsPlace`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConnectRequestTeamsPlace {
-    pub service_url: String,
-    pub conversation_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tenant_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_teams_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_name: Option<String>,
-}
-
-/// Input for recording a new Connect-button press (`WorkspaceConnectRequest.create`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConnectRequestData {
-    pub workspace_type: String,
-    pub project_id: String,
-    pub workspace_user_id: String,
-    pub purpose: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_action: Option<WorkspacePendingAction>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub again: Option<WorkspaceConnectRequestAgain>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<WorkspaceConnectRequestSlackPlace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub teams: Option<WorkspaceConnectRequestTeamsPlace>,
-}
-
-/// Stored Connect-button press record (`WorkspaceConnectRequestRecord`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceConnectRequestRecord {
-    pub workspace_type: String,
-    pub project_id: String,
-    pub workspace_user_id: String,
-    pub purpose: String,
-    pub expires_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_action: Option<WorkspacePendingAction>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub again: Option<WorkspaceConnectRequestAgain>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<WorkspaceConnectRequestSlackPlace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub teams: Option<WorkspaceConnectRequestTeamsPlace>,
-}
-
 /// Returns `true` iff `value` matches Node's `SLACK_ID_PATTERN` (`/^[A-Z0-9]{2,32}$/`).
 pub fn is_valid_slack_id(value: &str) -> bool {
     (2..=32).contains(&value.len())
         && value
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
-/// Cache key matching Node's `GlobalCache("workspace-connect-request", sha256(token))`.
-pub fn cache_key_for_connect_request(token: &str) -> String {
-    format!("{WORKSPACE_CONNECT_REQUEST_PREFIX}{}", sha256_hex(token))
-}
-
-/// Records an in-chat Connect button press (`WorkspaceConnectRequest.create`) and returns its
-/// 43-character opaque base64url token.
-pub async fn create_connect_request(
-    cache: &dyn CacheBackend,
-    now: DateTime<Utc>,
-    data: WorkspaceConnectRequestData,
-) -> Result<String, String> {
-    let token = generate_oauth_token();
-    let expires_at = now + chrono::Duration::seconds(WORKSPACE_CONNECT_REQUEST_TTL_SECS as i64);
-    let record = WorkspaceConnectRequestRecord {
-        workspace_type: data.workspace_type,
-        project_id: data.project_id,
-        workspace_user_id: data.workspace_user_id,
-        purpose: data.purpose,
-        expires_at: expires_at.to_rfc3339(),
-        pending_action: data.pending_action,
-        again: data.again,
-        slack: data.slack,
-        teams: data.teams,
-    };
-    let raw = serde_json::to_string(&record)
-        .map_err(|err| format!("Failed to serialize connect request: {err}"))?;
-    cache
-        .set(
-            &cache_key_for_connect_request(&token),
-            raw,
-            Duration::from_secs(WORKSPACE_CONNECT_REQUEST_TTL_SECS),
-        )
-        .await
-        .map_err(|err| format!("Failed to persist connect request: {err}"))?;
-    Ok(token)
-}
-
-fn parse_connect_request(
-    raw: &str,
-    now: DateTime<Utc>,
-    expected_workspace_type: &str,
-    expected_project_id: &str,
-) -> Option<WorkspaceConnectRequestRecord> {
-    let record: WorkspaceConnectRequestRecord = serde_json::from_str(raw).ok()?;
-    if record.workspace_type != expected_workspace_type
-        || !record.project_id.eq_ignore_ascii_case(expected_project_id)
-        || record.workspace_user_id.trim().is_empty()
-        || record.purpose.trim().is_empty()
-    {
-        return None;
-    }
-    let exp = DateTime::parse_from_rfc3339(&record.expires_at)
-        .ok()?
-        .with_timezone(&Utc);
-    if now >= exp {
-        return None;
-    }
-    Some(record)
-}
-
-/// Reads a `WorkspaceConnectRequest` without spending it (`WorkspaceConnectRequest.peek`),
-/// returning `None` if malformed, unknown, expired, or belonging to another workspace/project.
-pub async fn peek_connect_request(
-    cache: &dyn CacheBackend,
-    now: DateTime<Utc>,
-    raw_token: &str,
-    expected_workspace_type: &str,
-    expected_project_id: &str,
-) -> Option<WorkspaceConnectRequestRecord> {
-    let token = raw_token.trim();
-    if !is_well_formed_token(token) {
-        return None;
-    }
-    let raw = cache
-        .get(&cache_key_for_connect_request(token))
-        .await
-        .ok()??;
-    parse_connect_request(&raw, now, expected_workspace_type, expected_project_id)
-}
-
-/// Atomically consumes a `WorkspaceConnectRequest` (`WorkspaceConnectRequest.take`, single-use
-/// `GETDEL`), returning `None` if malformed, unknown, expired, already spent, or wrong project.
-pub async fn take_connect_request(
-    cache: &dyn AtomicCacheBackend,
-    now: DateTime<Utc>,
-    raw_token: &str,
-    expected_workspace_type: &str,
-    expected_project_id: &str,
-) -> Option<WorkspaceConnectRequestRecord> {
-    let token = raw_token.trim();
-    if !is_well_formed_token(token) {
-        return None;
-    }
-    let raw = cache
-        .take(&cache_key_for_connect_request(token))
-        .await
-        .ok()??;
-    parse_connect_request(&raw, now, expected_workspace_type, expected_project_id)
 }
 
 fn again_outcome(again: Option<&WorkspaceConnectRequestAgain>) -> ConnectRequestOutcome {
@@ -886,21 +658,6 @@ pub struct CreatedOAuthState {
     pub oidc_nonce: Option<String>,
     /// `Set-Cookie` header value binding the starting browser.
     pub set_cookie: String,
-}
-
-/// Generates a 32-byte cryptographically random base64url (43-char) token.
-pub fn generate_oauth_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-/// Checks `/^[A-Za-z0-9_-]{43}$/` matching `WorkspaceOAuthState.isWellFormedToken`.
-pub fn is_well_formed_token(value: &str) -> bool {
-    value.len() == 43
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// SHA-256 lowercase hex digest of a token.
@@ -1498,7 +1255,6 @@ pub async fn handle_mattermost_auth_user(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_cache::LocalCacheBackend;
 
     #[test]
     fn provider_error_outcome_and_pending_state_move_mappings() {
@@ -1661,40 +1417,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_request_and_mattermost_callback_edge_paths(
+    async fn a_mattermost_callback_goes_back_to_the_page_with_what_came_of_it(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let cache = LocalCacheBackend::new(64);
-        let now = Utc::now();
-
-        // Malformed token fails fast on peek and take.
-        assert!(peek_connect_request(&cache, now, "short", "Slack", "p1")
-            .await
-            .is_none());
-        assert!(take_connect_request(&cache, now, "short", "Slack", "p1")
-            .await
-            .is_none());
-
-        // Stored record with unparseable expires_at returns None.
-        let bad_tok = generate_oauth_token();
-        cache
-            .set(
-                &cache_key_for_connect_request(&bad_tok),
-                json!({
-                    "workspaceType": "Slack",
-                    "projectId": "p1",
-                    "workspaceUserId": "U1",
-                    "purpose": "act",
-                    "expiresAt": "not-rfc3339",
-                })
-                .to_string(),
-                Duration::from_secs(60),
-            )
-            .await?;
-        assert!(peek_connect_request(&cache, now, &bad_tok, "Slack", "p1")
-            .await
-            .is_none());
-
-        // Mattermost callback without PG store: provider error, invalid mm id, empty team, valid redirect.
+        // Refused there, an account that is none, no team, and connected.
         let state = PlatformDomainState::in_memory();
         let valid_mm = "abcdefghijklmnopqrstuvwxyz";
         for (payload_val, extra_q, expected_sub) in [

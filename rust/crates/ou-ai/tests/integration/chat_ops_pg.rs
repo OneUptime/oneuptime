@@ -131,7 +131,7 @@ impl MockHttpServer {
     }
 
     async fn wait_for_calls(&self, expected: usize) -> Result<(), Box<dyn std::error::Error>> {
-        for _ in 0..100 {
+        for _ in 0..800 {
             if self.calls.lock().len() >= expected {
                 return Ok(());
             }
@@ -1100,6 +1100,8 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     .await?;
     assert_eq!(status, StatusCode::OK);
 
+    // A question is answered behind the request that brought it.
+    bot_framework.wait_for_calls(2).await?;
     let bf_calls = bot_framework.calls();
     assert_eq!(bf_calls.len(), 2, "expected typing + AI answer activity");
     let typing_payload: Value = serde_json::from_str(&bf_calls[0].body)?;
@@ -1196,6 +1198,7 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     .await?;
     assert_eq!(ch_status, StatusCode::OK);
 
+    bot_framework.wait_for_calls(5).await?;
     let bf_calls_after = bot_framework.calls();
     assert_eq!(
         bf_calls_after.len(),
@@ -1543,6 +1546,7 @@ async fn refusals_before_placeholder_private_isolation_and_stop_note() -> TestRe
     )
     .await?;
     assert_eq!(t_status, StatusCode::OK);
+    bot_framework.wait_for_calls(1).await?;
     let t_calls = bot_framework.calls();
     assert_eq!(
         t_calls.len(),

@@ -486,7 +486,7 @@ pub fn slack_channel_label(channel_name: &str) -> String {
 }
 
 /// "A", "A and B", "A, B and C" (`joinNames`).
-pub(super) fn join_names(names: &[MarkdownText]) -> MarkdownText {
+pub(crate) fn join_names(names: &[MarkdownText]) -> MarkdownText {
     match names {
         [] => MarkdownText::default(),
         [only] => only.clone(),
