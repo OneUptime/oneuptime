@@ -259,7 +259,8 @@ fn iso(at: Option<DateTime<Utc>>) -> Option<String> {
 }
 
 /// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`).
-/// Postgres only.
+/// Postgres only. What was merged into another exception counts on that one already, so it
+/// is no finding of its own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewExceptionDetector;
 
@@ -277,6 +278,8 @@ impl InsightDetector for NewExceptionDetector {
                FROM "TelemetryException"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
+                 AND "mergedIntoTelemetryExceptionId" IS NULL
+                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                  AND "firstSeenAt" >= $2
                  AND "isResolved" = FALSE
                  AND "isArchived" = FALSE
@@ -562,7 +565,8 @@ async fn count_occurrences_in_windows(
 }
 
 /// An established exception whose last hour is well above its usual rate (Node's
-/// `ExceptionSpikeDetector`). Counts its occurrences in ClickHouse.
+/// `ExceptionSpikeDetector`). Counts its occurrences in ClickHouse, with those of the
+/// exceptions merged into it, which are no findings of their own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExceptionSpikeDetector;
 
@@ -585,6 +589,8 @@ impl InsightDetector for ExceptionSpikeDetector {
                FROM "TelemetryException"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
+                 AND "mergedIntoTelemetryExceptionId" IS NULL
+                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                  AND "lastSeenAt" >= $2
                  AND "firstSeenAt" < $3
                  AND "isResolved" = FALSE

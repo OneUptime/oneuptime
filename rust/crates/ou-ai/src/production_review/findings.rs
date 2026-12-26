@@ -1378,7 +1378,7 @@ impl FindingsReads {
     /// The groups whose stack traces name one of `file_names`, of `service_ids`, seen since
     /// `since` - and, for a change of scripts, the most thrown of the services with source
     /// maps, whose bundle paths no file name finds. An archived group is one the team chose to
-    /// stop hearing about.
+    /// stop hearing about, and one merged into another counts on that one.
     async fn read_groups(
         &self,
         project_id: Uuid,
@@ -1391,6 +1391,8 @@ impl FindingsReads {
             r#"SELECT {EXCEPTION_COLUMNS} FROM "TelemetryException"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "primaryEntityId" = ANY($2)
                  AND "lastSeenAt" >= $3 AND CAST("stackTrace" AS TEXT) ILIKE $4
+                 AND "mergedIntoTelemetryExceptionId" IS NULL
+                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                ORDER BY "occuranceCount" DESC
                LIMIT $5"#
         );
@@ -1439,6 +1441,8 @@ impl FindingsReads {
                     r#"SELECT {EXCEPTION_COLUMNS} FROM "TelemetryException"
                        WHERE "projectId" = $1 AND "deletedAt" IS NULL
                          AND "primaryEntityId" = ANY($2) AND "lastSeenAt" >= $3
+                         AND "mergedIntoTelemetryExceptionId" IS NULL
+                         AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                        ORDER BY "occuranceCount" DESC
                        LIMIT $4"#
                 );
