@@ -1228,6 +1228,7 @@ mod tests {
         );
 
         // Same user updates traits without repeating ref
+        env.chunk_index = 1;
         if let Some(ref mut meta) = env.meta {
             meta.identified_user_ref = None;
             meta.identified_user_traits =
@@ -1261,6 +1262,7 @@ mod tests {
         );
 
         // Switching to a different user with empty traits clears prior user's traits
+        env.chunk_index = 2;
         if let Some(ref mut meta) = env.meta {
             meta.identified_user_ref = Some("bob@example.com".to_string());
             meta.identified_user_traits.clear();

@@ -388,6 +388,22 @@ async fn a_visit_is_known_by_its_first_piece_whichever_server_takes_the_next() -
         ] {
             assert_eq!(went_on.session[counted], both, "{counted}");
         }
+        // The first piece arrives again, at the server that has not seen it, and a page that was
+        // opened beside this one numbers its own pieces from 0.
+        let again = second.take(0, &page(), of(0, 1_000)).await?.session;
+        assert_eq!(
+            (&again["chunkCount"], &again["clickCount"]),
+            (&json!(2), &json!(4))
+        );
+        assert_eq!(again["exitUrl"], went_on.session["exitUrl"]);
+        let mut beside = of(3_000, 4_000);
+        beside["tabId"] = json!("another page");
+        let beside = first.take(0, &page(), beside).await?.session;
+        assert_eq!(
+            (&beside["chunkCount"], &beside["clickCount"]),
+            (&json!(3), &json!(6))
+        );
+
         let start = &opened.chunk["sessionStartTime"];
         assert_eq!(&went_on.chunk["sessionStartTime"], start, "{cache:?}");
         // The second piece begins where the first one ends.

@@ -26,6 +26,10 @@ const KEPT_FOR: Duration = Duration::from_secs(SESSION_SIDECAR_TTL_SECONDS);
 /// The most fidelity notices kept of a session.
 const MAX_FIDELITY_NOTICES: usize = 32;
 
+/// The most tabs of a session of which it is known which pieces are counted. A page that loads
+/// is a new tab, and what a tab sends again it sends soon after the first time.
+const MAX_TABS_COUNTED: usize = 50;
+
 pub(super) fn form_fields_key(
     project_id: &str,
     rum_application_id: &str,
@@ -233,6 +237,40 @@ fn add_new<T: PartialEq + Clone>(list: &mut Vec<T>, items: &[T], most: usize) {
     }
 }
 
+/// Which pieces of a tab are counted: a bit for each number.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct CountedPieces {
+    tab: String,
+    numbers: Vec<u64>,
+}
+
+impl CountedPieces {
+    /// Notes that the piece `number` is counted. Whether it was not yet.
+    fn count(&mut self, number: u32) -> bool {
+        // Nothing sends more: the gate lets no piece in that has a higher number.
+        if number >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION {
+            return true;
+        }
+        let (word, bit) = (number as usize / 64, 1_u64 << (number % 64));
+        if self.numbers.len() <= word {
+            self.numbers.resize(word + 1, 0);
+        }
+        let is_new = self.numbers[word] & bit == 0;
+        self.numbers[word] |= bit;
+        is_new
+    }
+
+    /// Adds the pieces that `other` counted of the same tab.
+    fn take_in(&mut self, other: &Self) {
+        if self.numbers.len() < other.numbers.len() {
+            self.numbers.resize(other.numbers.len(), 0);
+        }
+        for (word, counted) in self.numbers.iter_mut().zip(&other.numbers) {
+            *word |= counted;
+        }
+    }
+}
+
 /// What the pieces of a session so far say of it, for the header row that each of them writes
 /// (matches Node's `SessionHeaderCarry` in `SessionReplayIngestService.ts`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -253,6 +291,8 @@ pub(super) struct SessionHeaderCarry {
     pub(super) payload_bytes: i64,
     pub(super) chunk_count: i32,
     pub(super) max_chunk_index: i32,
+    /// The pieces that are counted, the tab that sent something last at the end.
+    counted: Vec<CountedPieces>,
     pub(super) chunk_end_offset_ms: u64,
     /// Where the last chunk ends that there is something to play in.
     pub(super) footage_end_offset_ms: u64,
@@ -279,9 +319,35 @@ pub(super) struct SessionHeaderCarry {
 }
 
 impl SessionHeaderCarry {
-    /// Adds what a piece of the recording says.
+    /// Notes that a piece is counted. Whether it was not yet.
+    fn count_piece(&mut self, tab: &str, number: u32) -> bool {
+        let at = self.counted.iter().position(|of| of.tab == tab);
+        let mut pieces = at.map_or_else(
+            || CountedPieces {
+                tab: tab.to_string(),
+                numbers: Vec::new(),
+            },
+            |at| self.counted.remove(at),
+        );
+        let is_new = pieces.count(number);
+        self.counted.push(pieces);
+        self.forget_old_tabs();
+        is_new
+    }
+
+    fn forget_old_tabs(&mut self) {
+        let too_many = self.counted.len().saturating_sub(MAX_TABS_COUNTED);
+        self.counted.drain(..too_many);
+    }
+
+    /// Adds what a piece of the recording says. One that is counted already says nothing new: a
+    /// recorder sends a piece again when it had no answer to it, or when another piece of the
+    /// same request could not be stored.
     pub(super) fn add_piece(&mut self, piece: &ProvisionalHeaderInput<'_>) {
         let env = piece.env;
+        if !self.count_piece(&env.tab_id, env.chunk_index) {
+            return;
+        }
         let chunk_index = i32::try_from(env.chunk_index).unwrap_or(i32::MAX);
         self.chunk_count = self.chunk_count.saturating_add(1);
         self.max_chunk_index = self.max_chunk_index.max(chunk_index);
@@ -297,6 +363,7 @@ impl SessionHeaderCarry {
             (&mut self.error_click_count, signals.error_click_count),
             (&mut self.refresh_rage_count, signals.refresh_rage_count),
             (&mut self.click_count, signals.click_count),
+            (&mut self.page_count, signals.route_count),
             (&mut self.custom_event_count, signals.custom_event_count),
             (&mut self.custom_signal_count, signals.custom_signal_count),
             (
@@ -306,9 +373,6 @@ impl SessionHeaderCarry {
         ] {
             *count = count.saturating_add(more);
         }
-        // Not their sum: a chunk can arrive twice, and Product Analytics keeps the highest
-        // number any header of the session ever had.
-        self.page_count = self.page_count.max(signals.route_count);
         self.chunk_end_offset_ms = self.chunk_end_offset_ms.max(env.chunk_end_offset_ms);
         if has_footage(env) {
             self.footage_end_offset_ms = self.footage_end_offset_ms.max(env.chunk_end_offset_ms);
@@ -449,6 +513,14 @@ impl Remembered for SessionHeaderCarry {
         ] {
             *count = (*count).max(counted);
         }
+        let since = std::mem::replace(&mut self.counted, other.counted);
+        for mut pieces in since {
+            if let Some(at) = self.counted.iter().position(|of| of.tab == pieces.tab) {
+                pieces.take_in(&self.counted.remove(at));
+            }
+            self.counted.push(pieces);
+        }
+        self.forget_old_tabs();
         self.event_count = self.event_count.max(other.event_count);
         self.payload_bytes = self.payload_bytes.max(other.payload_bytes);
         self.chunk_end_offset_ms = self.chunk_end_offset_ms.max(other.chunk_end_offset_ms);
@@ -562,6 +634,48 @@ mod tests {
             assert_eq!(serde_json::to_value(one)?, agreed);
         }
         Ok(())
+    }
+
+    /// What two servers counted of a session is known together, and of its pages the newest: a
+    /// piece that either has seen is not new.
+    #[test]
+    fn a_piece_that_either_server_counted_is_not_new() {
+        let piece = |tab: usize, number: u32| (format!("page {tab}"), number);
+        let count = |known: &mut SessionHeaderCarry, (tab, number): (String, u32)| {
+            known.chunk_count += 1;
+            known.count_piece(&tab, number)
+        };
+        let (mut one, mut other) = <(SessionHeaderCarry, SessionHeaderCarry)>::default();
+        for (is_the_one, of) in [
+            (true, piece(1, 0)),
+            (true, piece(1, 130)),
+            (false, piece(1, 1)),
+            (false, piece(2, 0)),
+            (false, piece(1, 479)),
+        ] {
+            let known = if is_the_one { &mut one } else { &mut other };
+            assert!(count(known, of.clone()), "{of:?}");
+            assert!(!count(known, of.clone()), "{of:?}");
+        }
+        one.take_in(other);
+        for of in [
+            piece(1, 0),
+            piece(1, 1),
+            piece(1, 130),
+            piece(1, 479),
+            piece(2, 0),
+        ] {
+            assert!(!count(&mut one, of.clone()), "{of:?}");
+        }
+        assert!(count(&mut one, piece(1, 2)));
+
+        // Of a visit that loads page after page, the last ones are remembered.
+        for tab in 3..200 {
+            assert!(count(&mut one, piece(tab, 0)));
+        }
+        assert_eq!(one.counted.len(), MAX_TABS_COUNTED);
+        assert!(!count(&mut one, piece(199, 0)) && !count(&mut one, piece(150, 0)));
+        assert!(count(&mut one, piece(1, 0)));
     }
 
     /// Two pieces that one server takes at the same time both count.
