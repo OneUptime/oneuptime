@@ -1485,3 +1485,133 @@ async fn fix_data_security_issue_with_ai_chooses_repo_and_starts_infra_and_telem
     assert!(!told.contains("<!channel>"), "{told}");
     Ok(())
 }
+
+/// The person, the team and the labels asked for are older than a thousand others.
+#[tokio::test]
+async fn people_teams_and_labels_are_found_by_name_however_many_there_are() -> TestResult {
+    let label_rule = json!({
+        "rule": {
+            "kind": "label",
+            "name": "Orders are personal data",
+            "description": "Label the stores of orders.",
+            "nameRegexPattern": "^orders-",
+            "matchLabels": ["In Production"],
+            "labelsToAdd": ["personal data", "Ghost Label"]
+        },
+        "reason": "Drafted a label rule."
+    })
+    .to_string();
+    let model = ScriptedModel::answering(&[&label_rule]);
+    let Some(platform) = Platform::start_asking(model).await? else {
+        return Ok(());
+    };
+    let member = platform.member("SecurityMember,ProjectMember").await?;
+    let store = insert_store(
+        &platform,
+        "orders-db",
+        "PostgreSQL",
+        "aws",
+        "us-east-1",
+        None,
+        None,
+    )
+    .await?;
+    let issue = insert_issue(
+        &platform,
+        store,
+        "no-encryption",
+        "Database is unencrypted",
+        "Open",
+        "High",
+    )
+    .await?;
+    let grace = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+                   VALUES ('{grace}', 1, 'grace@example.com', 'Grace Hopper', 'grace-{grace}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt")
+                   VALUES ('{team}', 1, '{{project}}', 'Platform Team', 'platform-{team}',
+                           NOW() - INTERVAL '1 year')"#
+            ),
+            &format!(
+                r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                       "hasAcceptedInvitation", "createdAt")
+                   VALUES (gen_random_uuid(), 1, '{{project}}', '{team}', '{grace}', TRUE,
+                           NOW() - INTERVAL '1 year')"#
+            ),
+            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt")
+                VALUES (gen_random_uuid(), 1, '{project}', 'In production', 'in-production', '#00ff00',
+                        NOW() - INTERVAL '1 year'),
+                       (gen_random_uuid(), 1, '{project}', 'Personal data', 'personal-data', '#ff0000',
+                        NOW() - INTERVAL '1 year')"##,
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               SELECT md5('user' || n)::uuid, 1, 'person-' || n || '@example.com', 'Person ' || n,
+                      'person-' || n
+               FROM generate_series(1, 1100) n"#,
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               SELECT md5('team' || n)::uuid, 1, '{project}', 'Team ' || n, 'team-of-many-' || n
+               FROM generate_series(1, 1100) n"#,
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               SELECT gen_random_uuid(), 1, '{project}', md5('team' || n)::uuid,
+                      md5('user' || n)::uuid, TRUE
+               FROM generate_series(1, 1100) n"#,
+            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                SELECT gen_random_uuid(), 1, '{project}', 'Label ' || n, 'label-' || n, '#0000ff'
+                FROM generate_series(1, 1100) n"##,
+        ])
+        .await?;
+
+    for (assignee, column, id) in [
+        ("grace hopper", "assignedToUserId", grace),
+        ("Platform team", "assignedToTeamId", team),
+        ("GRACE@example.com", "assignedToUserId", grace),
+    ] {
+        let (status, body) = run_action(
+            &platform,
+            &member,
+            json!({
+                "action": "change_data_security_issue",
+                "arguments": {
+                    "dataSecurityIssueId": issue.to_string(),
+                    "change": "assign",
+                    "assignee": assignee
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{assignee}: {body}");
+        let rows = platform
+            .read(&format!(
+                r#"SELECT "{column}" FROM "DataSecurityIssue" WHERE "_id" = '{issue}'"#
+            ))
+            .await?;
+        assert_eq!(rows[0][column], json!(id.to_string()), "{assignee}");
+    }
+
+    let (status, body) = run_action(
+        &platform,
+        &member,
+        json!({
+            "action": "draft_data_security_rule",
+            "arguments": { "sentence": "The stores of orders in production hold personal data" }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let told = body["message"].as_str().unwrap_or_default();
+    let missing = told
+        .lines()
+        .find(|line| line.starts_with("Not found in the project"))
+        .unwrap_or_default();
+    assert!(missing.contains("Ghost Label"), "{told}");
+    for label in ["In Production", "personal data"] {
+        assert!(!missing.contains(label), "{label}: {told}");
+    }
+    Ok(())
+}

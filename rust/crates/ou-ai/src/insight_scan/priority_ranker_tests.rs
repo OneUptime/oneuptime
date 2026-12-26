@@ -511,3 +511,64 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
 
     Ok(())
 }
+
+/// Of 302 services the two asked for are read, one by its name and one by its id.
+#[tokio::test]
+async fn the_services_of_an_insight_are_read_by_name_and_id_however_many_there_are() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, checkout, payments) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceTier")
+           SELECT gen_random_uuid(), 1, $1, 'service-' || n, 'service-' || n, 'Tier 3 (Standard)'
+           FROM generate_series(1, 300) n"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceTier")
+           VALUES ($1, 1, $3, 'Checkout', 'checkout', 'Tier 1 (Critical)'),
+                  ($2, 1, $3, 'payments', 'payments', 'Tier 4 (Low)')"#,
+    )
+    .bind(checkout)
+    .bind(payments)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let mut signals = EnrichedProjectImpactSignals::default();
+    read_service_metadata(
+        &pool,
+        project_id,
+        &[payments.to_string()],
+        &["checkout".to_string(), "unknown".to_string()],
+        None,
+        &mut signals,
+    )
+    .await;
+    let mut found: Vec<(String, String)> = signals.service_id_by_name.into_iter().collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("checkout".to_string(), checkout.to_string()),
+            ("payments".to_string(), payments.to_string()),
+        ]
+    );
+    let tiers = &signals.service_tier_by_id;
+    assert_eq!(tiers.len(), 2);
+    assert_ne!(
+        tiers.get(&checkout.to_string()),
+        tiers.get(&payments.to_string())
+    );
+    Ok(())
+}
