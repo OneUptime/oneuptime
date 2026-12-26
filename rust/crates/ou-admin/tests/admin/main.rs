@@ -19,6 +19,7 @@ mod migrations_health;
 mod postgres_session_and_disk;
 mod process_ends;
 mod realtime_connections;
+mod record_service;
 mod server_setup_backups;
 mod status_health;
 mod stored_answer;

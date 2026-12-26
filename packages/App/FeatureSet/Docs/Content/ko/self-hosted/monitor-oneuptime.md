@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime 프로젝트에서는 선택기를 뺀 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만들고, 비교 부분은 **알릴 조건**으로 옮기세요.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 `WorkerCritical` 큐의 작업이 15분 동안 3번 이상 실패하거나 시간 초과되었습니다. 이 큐는 온콜 호출, 에스컬레이션, 그리고 하트비트, 온라인 상태, SLA 검사를 실행하므로 호출과 인시던트가 나가지 않을 수 있습니다. 5분이 지나면 심각도 critical로 발생합니다.

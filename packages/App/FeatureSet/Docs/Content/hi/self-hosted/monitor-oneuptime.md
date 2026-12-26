@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime प्रोजेक्ट में, एक [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) बनाएँ जो एक्सप्रेशन पर नज़र रखे, सिलेक्टर हटाकर, और उसकी तुलना को **कब अलर्ट करें** में ले जाकर।
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 `WorkerCritical` क्यू का कोई जॉब 15 मिनट में 3 या उससे ज़्यादा बार विफल हुआ या उसका समय समाप्त हो गया। वह क्यू ऑन-कॉल पेजिंग, एस्केलेशन, और हार्टबीट, ऑनलाइन-स्थिति और SLA जाँच चलाती है, इसलिए हो सकता है कि पेज और घटनाएं न जाएँ। यह 5 मिनट बाद, critical गंभीरता के साथ, सक्रिय होता है।

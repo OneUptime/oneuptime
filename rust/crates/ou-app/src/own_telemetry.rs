@@ -1203,6 +1203,8 @@ mod tests {
     use ou_admin::health_findings::HealthThresholds;
     use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
     use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+    use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::{register_model_hooks, ModelHookDeps};
     use ou_runtime::app_metrics::{health, probe};
     use ou_runtime::own_telemetry::{OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus};
     use ou_runtime::ShutdownController;
@@ -2224,6 +2226,16 @@ mod tests {
             Arc::new(WrongClusterKeyLimit::new(rl)),
             ClientIpResolver::new(1),
         ));
+        let mut hooks = PgHookRegistry::default();
+        let hook_deps = ModelHookDeps::default().with_postgres(pool.clone());
+        register_model_hooks(&mut hooks, &hook_deps)?;
+        let config = PgServiceConfig {
+            encryption_secret: enc_secret.to_string(),
+            hooks,
+            ..PgServiceConfig::without_key()
+        };
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        let records = Arc::new(PgService::new(executor, config));
         let state = AdminState::new(
             pool.clone(),
             AdminSettings {
@@ -2238,7 +2250,8 @@ mod tests {
             },
         )
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
-        .with_pg_installation_health(HealthThresholds::default());
+        .with_pg_installation_health(HealthThresholds::default())
+        .with_record_service(records);
 
         let router = build_admin_router(state);
         let req = Request::builder()

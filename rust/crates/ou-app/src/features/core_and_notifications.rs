@@ -117,6 +117,7 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
         },
     )
     .with_auth_resolver(context.auth.clone())
+    .with_record_service(context.database.service())
     .with_app_version(app_version(env))
     .with_read_replica(context.datastores.read_replica.clone())
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
