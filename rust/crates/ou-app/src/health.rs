@@ -10,6 +10,10 @@
 //! them, it names those ([`not_ready_answer`]). `/status/database`, `/status/global-cache`
 //! and `/status/analytics-database` (and their `/api/` twins) ask the
 //! datastore itself, as Node's do.
+//!
+//! These addresses are open to anybody, so they say which datastore is away, and
+//! `/status/ready` which kind of failure it is. What the datastore's client said,
+//! with its names and settings, is in the log.
 
 use ou_runtime::faults::caught;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,10 +31,11 @@ use ou_runtime::app_metrics::health::{record_dependency_check, Dependency};
 use ou_runtime::{GoesOnWithoutFn, HealthCheckFn};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use tokio::sync::watch;
 
 use crate::boot::Boot;
+use crate::datastore_wait::DatastoreFailure;
 use crate::datastores::{describe_postgres_tls_error_with_info, Datastores, PostgresTlsInfo};
 
 mod starting;
@@ -39,6 +44,9 @@ pub use starting::not_ready_answer;
 
 /// How long one datastore check may take.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a connection beside the pool may take to say why the pool gets none.
+const OWN_CONNECTION_TIMEOUT: Duration = Duration::from_millis(2_500);
 
 /// The key a Valkey check reads: nothing writes it.
 const CACHE_CHECK_KEY: &str = "oneuptime:status:global-cache";
@@ -56,8 +64,8 @@ pub struct Health {
 /// What the last checks found.
 #[derive(Debug)]
 struct Board {
-    /// `None` when PostgreSQL answered.
-    postgres: watch::Sender<Option<String>>,
+    /// `None` when PostgreSQL answered, else what went wrong, in words that anybody may read.
+    postgres: watch::Sender<Option<&'static str>>,
     /// Whether ClickHouse did not answer.
     is_clickhouse_away: AtomicBool,
 }
@@ -72,7 +80,7 @@ impl Health {
             clickhouse: datastores.clickhouse.clone(),
             cache: datastores.cache.clone(),
             board: Arc::new(Board {
-                postgres: watch::Sender::new(Some("not checked yet".to_string())),
+                postgres: watch::Sender::new(Some("not checked yet")),
                 is_clickhouse_away: AtomicBool::new(false),
             }),
         }
@@ -98,12 +106,15 @@ impl Health {
         });
     }
 
-    /// Checks PostgreSQL once, and keeps what it answered.
+    /// Checks PostgreSQL once, and keeps in short what went wrong. The log says it whole as it
+    /// begins, and again when it becomes another failure.
     pub async fn check_now(&self) {
-        let postgres = check_postgres_with_tls(&self.postgres, &self.postgres_tls)
-            .await
-            .err();
-        self.board.postgres.send_replace(postgres);
+        let away = ask_postgres(&self.postgres, &self.postgres_tls).await.err();
+        let found = away.as_ref().map(|away| away.in_short);
+        let before = self.board.postgres.send_replace(found);
+        if let Some(PostgresAway { in_short, detail }) = away.filter(|_| found != before) {
+            tracing::error!(%detail, "PostgreSQL is not ready: {in_short}");
+        }
     }
 
     /// Checks ClickHouse once, and keeps whether it answered.
@@ -139,8 +150,8 @@ impl Health {
             if let Some(waiting_for) = boot.waiting_for() {
                 return Err(format!("The server is starting: {waiting_for}."));
             }
-            if let Some(error) = board.postgres.borrow().as_ref() {
-                return Err(format!("PostgreSQL is not ready: {error}"));
+            if let Some(in_short) = *board.postgres.borrow() {
+                return Err(format!("PostgreSQL is not ready: {in_short}"));
             }
             Ok(())
         })
@@ -183,21 +194,46 @@ pub async fn check_postgres(pool: &PgPool) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// Asks PostgreSQL for `SELECT 1`, logging and returning the structured TLS
-/// verification explanation whenever certificate verification fails (`#14274`).
+/// Asks PostgreSQL for `SELECT 1`: what its client said when it does not answer, or, of a
+/// certificate that was refused, how to put that right (`#14274`). For the log.
 pub async fn check_postgres_with_tls(pool: &PgPool, tls: &PostgresTlsInfo) -> Result<(), String> {
-    match tokio::time::timeout(CHECK_TIMEOUT, sqlx::query("SELECT 1").execute(pool)).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => {
-            if let Some(explained) = describe_postgres_tls_error_with_info(&error, tls) {
-                tracing::error!("{explained}");
-                Err(explained)
-            } else {
-                Err(error.to_string())
-            }
+    ask_postgres(pool, tls).await.map_err(|away| away.detail)
+}
+
+/// Why PostgreSQL did not answer a check.
+struct PostgresAway {
+    /// What went wrong, in words that anybody may read.
+    in_short: &'static str,
+    /// What its client said, or how to put a refused certificate right: for the log.
+    detail: String,
+}
+
+/// Asks PostgreSQL for `SELECT 1`. A pool tries a connection that is refused again and again
+/// until its time is over, and says only that: so then a connection of the check's own says why.
+async fn ask_postgres(pool: &PgPool, tls: &PostgresTlsInfo) -> Result<(), PostgresAway> {
+    let asked = sqlx::query("SELECT 1").execute(pool);
+    let error = match tokio::time::timeout(CHECK_TIMEOUT, asked).await {
+        Ok(Ok(_)) => return Ok(()),
+        Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) => {
+            let own = connect_beside(pool).await;
+            own.err().unwrap_or(sqlx::Error::PoolTimedOut)
         }
-        Err(_) => Err("it did not answer in time".to_string()),
-    }
+        Ok(Err(error)) => error,
+    };
+    let explained = describe_postgres_tls_error_with_info(&error, tls);
+    Err(PostgresAway {
+        in_short: DatastoreFailure::of_postgres(&error).in_short,
+        detail: explained.unwrap_or_else(|| error.to_string()),
+    })
+}
+
+/// Opens a connection as `pool` does, beside it, and closes it again.
+async fn connect_beside(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let options = pool.connect_options();
+    let own = async { PgConnection::connect_with(&options).await?.close().await };
+    tokio::time::timeout(OWN_CONNECTION_TIMEOUT, own)
+        .await
+        .unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
 /// Reads a key from Valkey; without a Valkey there is nothing to check.
