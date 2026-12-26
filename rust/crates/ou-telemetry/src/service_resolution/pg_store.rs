@@ -1,5 +1,6 @@
 use super::*;
 use ou_db_pg::announce_insert;
+use ou_model_hooks::owner_feeds::record_automatic_assignments_in;
 
 /// The `Service` (and non-service resource) store in OneUptime's Postgres database.
 #[derive(Clone)]
@@ -565,6 +566,56 @@ impl PgTelemetryServiceStore {
         }
         ids
     }
+
+    /// Gives the row `id` of `table` the `labels` its telemetry sends, beside those it has.
+    /// `<table>Label` joins them, by its column `id_column`.
+    async fn attach_labels(
+        &self,
+        project_id: &str,
+        (table, id_column): (&'static str, &'static str),
+        id: &str,
+        labels: &[String],
+    ) {
+        if labels.is_empty() {
+            return;
+        }
+        let label_ids = self.ensure_label_ids(project_id, labels).await;
+        if let Err(error) = self
+            .attach_label_ids((table, id_column), id, &label_ids)
+            .await
+        {
+            tracing::warn!(
+                "{table} {id} did not get the labels of its telemetry, a later batch tries again: {error}"
+            );
+        }
+    }
+
+    /// Attaches the labels the row does not have, and records them as attached on their own, in one
+    /// transaction. A database that nobody looked after is archived once it is silent, and a label
+    /// counts as a person's unless it is recorded so; one the row has already may be a person's.
+    async fn attach_label_ids(
+        &self,
+        (table, id_column): (&'static str, &'static str),
+        id: &str,
+        label_ids: &[String],
+    ) -> Result<(), sqlx::Error> {
+        let id = Uuid::parse_str(id).map_err(|error| sqlx::Error::Decode(error.into()))?;
+        let attach = format!(
+            r#"INSERT INTO "{table}Label" ("{id_column}", "labelId")
+               SELECT $1, "_id" FROM "Label" WHERE "_id" = ANY($2::uuid[]) ORDER BY "_id"
+               ON CONFLICT DO NOTHING
+               RETURNING "labelId"::text"#
+        );
+        let mut transaction = self.pool.begin().await?;
+        let attached: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(attach))
+            .bind(id)
+            .bind(label_ids)
+            .fetch_all(&mut *transaction)
+            .await?;
+        record_automatic_assignments_in(&mut *transaction, table, id, "labelIds", &attached)
+            .await?;
+        transaction.commit().await
+    }
 }
 
 pub(super) type ServiceRow = (String, Option<i32>, Option<Value>);
@@ -837,18 +888,8 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         if let Err(err) = seen {
             tracing::warn!(service_id, error = %err, "a service was not marked as seen");
         }
-        if labels.is_empty() {
-            return;
-        }
-        for label_id in self.ensure_label_ids(project_id, labels).await {
-            let _ = sqlx::query(
-                r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#,
-            )
-            .bind(service_id)
-            .bind(&label_id)
-            .execute(&self.pool)
+        self.attach_labels(project_id, ("Service", "serviceId"), service_id, labels)
             .await;
-        }
     }
 
     async fn touch_resource_maintenance(
@@ -1071,24 +1112,10 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         resource_id: &str,
         labels: &[String],
     ) {
-        if labels.is_empty() {
-            return;
-        }
-        let ResourceTable {
-            table,
-            label_column,
-            ..
-        } = kind.table();
-        let join = format!(
-            r#"INSERT INTO "{table}Label" ("{label_column}", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
-        );
-        for label_id in self.ensure_label_ids(project_id, labels).await {
-            let _ = sqlx::query(sqlx::AssertSqlSafe(join.as_str()))
-                .bind(resource_id)
-                .bind(&label_id)
-                .execute(&self.pool)
-                .await;
-        }
+        let table = kind.table();
+        let labelled = (table.table, table.label_column);
+        self.attach_labels(project_id, labelled, resource_id, labels)
+            .await;
     }
 
     async fn index_metrics(&self, project_id: &str, metrics: &[MetricTypeEntry]) {
