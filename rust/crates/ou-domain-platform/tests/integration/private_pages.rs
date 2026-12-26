@@ -1291,6 +1291,91 @@ async fn a_requests_follow_up_is_for_who_may_read_and_edit_its_record() -> TestR
     Ok(())
 }
 
+/// A reply and a change of the people are answered with the conversation, so they ask for the
+/// record's private notes as reading it does, before anything is written.
+#[tokio::test]
+async fn a_change_of_a_requests_follow_up_asks_for_the_private_notes_of_its_record() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, owner, editor) = (id(), id(), id());
+    let incident = seed_reported_incident(&platform, &project, json!({})).await?;
+    let follow_up = format!("/api/form-follow-up/Incident/{incident}");
+    let added = platform
+        .post(
+            &format!("{follow_up}/people"),
+            &user_headers(&owner, &project),
+            &json!({ "email": "kim@elsewhere.test" }),
+        )
+        .await?;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text()?);
+    let view = added.json()?;
+    let kim = view["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|person| person["email"] == "kim@elsewhere.test")
+        .and_then(|person| person["id"].as_str())
+        .ok_or("Kim does not follow the request")?;
+
+    let editor_headers = member_headers(&editor, &project, "EditProjectIncident");
+    let may = |permissions: &[&str]| {
+        let permissions = permissions.iter().copied().map(UserPermission::allow);
+        resolver().set_user_tenant_permissions(
+            &editor,
+            &project,
+            UserTenantAccessPermission {
+                permissions: permissions.collect(),
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    };
+    let stored = async || -> TestResult<(i64, i64, i64)> {
+        let rows = sqlx::query_as(
+            r#"SELECT
+                 (SELECT COUNT(*) FROM "FormSubmissionFollower" WHERE "deletedAt" IS NULL),
+                 (SELECT COUNT(*) FROM "FormSubmissionMessage"),
+                 (SELECT COUNT(*) FROM "IncidentInternalNote")"#,
+        );
+        Ok(rows.fetch_one(&pool).await?)
+    };
+    let changes = [
+        ("reply".to_string(), json!({ "message": "We are on it" })),
+        (
+            "people".to_string(),
+            json!({ "email": "lou@elsewhere.test" }),
+        ),
+        (format!("people/{kim}/remove"), json!({})),
+    ];
+
+    let edits = [
+        "ReadProjectIncident",
+        "EditProjectIncident",
+        "CreateIncidentInternalNote",
+    ];
+    may(&edits);
+    let before = stored().await?;
+    for (change, body) in &changes {
+        let path = format!("{follow_up}/{change}");
+        let refused = platform.post(&path, &editor_headers, body).await?;
+        let said = refused.text()?;
+        assert_ne!(refused.status, StatusCode::OK, "{change}: {said}");
+        assert!(!said.contains("elsewhere.test"), "{change}: {said}");
+        assert_eq!(stored().await?, before, "{change}: {said}");
+    }
+
+    may(&[&edits[..], &["ReadIncidentInternalNote"][..]].concat());
+    for (change, body) in &changes {
+        let path = format!("{follow_up}/{change}");
+        let done = platform.post(&path, &editor_headers, body).await?;
+        assert_eq!(done.status, StatusCode::OK, "{change}: {}", done.text()?);
+        let view = done.json()?;
+        assert_eq!(view["submitterEmail"], "customer@elsewhere.test");
+    }
+    assert_eq!(stored().await?, (before.0, before.1 + 1, before.2 + 1));
+    Ok(())
+}
+
 #[tokio::test]
 async fn where_a_record_shows_is_told_to_who_may_write_it_on_its_projects_pages() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

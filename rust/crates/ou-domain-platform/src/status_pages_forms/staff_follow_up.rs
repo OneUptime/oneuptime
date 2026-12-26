@@ -31,7 +31,8 @@ pub(super) fn follow_up_record_not_found() -> PlatformError {
     PlatformError::NotFound("Follow-up record not found.".to_string())
 }
 
-/// What a caller does with the follow-up of a record.
+/// What a caller does with the follow-up of a record. Each of them is answered with the
+/// conversation, so each asks for the record and for its private notes, which hold it as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FollowUpUse {
     /// Reads who sent the request, who follows it and what they wrote.
@@ -77,22 +78,6 @@ async fn authorize_staff_follow_up(
             .await
             .map_err(map_db_error)?
             .ok_or_else(follow_up_record_not_found)?;
-        if usage == FollowUpUse::Read {
-            let of_record = Map::from_iter([(notes_column.to_string(), json!(id.to_string()))]);
-            service
-                .find_by(
-                    notes_model,
-                    of_record,
-                    Some(&only_id),
-                    None,
-                    0,
-                    1,
-                    props,
-                    false,
-                )
-                .await
-                .map_err(map_db_error)?;
-        }
         let may_edit = principal.user_id.is_some()
             && !principal.is_read_only
             && service
@@ -102,6 +87,20 @@ async fn authorize_staff_follow_up(
         if usage == FollowUpUse::Change && !may_edit {
             return Err(may_not_edit());
         }
+        let of_record = Map::from_iter([(notes_column.to_string(), json!(id.to_string()))]);
+        service
+            .find_by(
+                notes_model,
+                of_record,
+                Some(&only_id),
+                None,
+                0,
+                1,
+                props,
+                false,
+            )
+            .await
+            .map_err(map_db_error)?;
         may_edit
     } else {
         if !principal.may(record_table, DatabaseRequestType::Read) {
