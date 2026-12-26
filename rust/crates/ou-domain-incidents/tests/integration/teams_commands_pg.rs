@@ -11,9 +11,10 @@ use crate::chat_pages_pg::until;
 use crate::on_call_world::{
     Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, EVE, FAY, PROJECT,
 };
+use crate::slack_commands_pg::pick_it_again;
 use crate::teams_world::{
-    buttons, field, offers, said, told, Place, Teams, GROUP_CHAT, OPS, ORGANIZATION, OWN_CHAT,
-    PLATFORM, WAR_ROOM,
+    buttons, field, offers, picks, said, told, Place, Teams, GROUP_CHAT, OPS, ORGANIZATION,
+    OWN_CHAT, PLATFORM, WAR_ROOM,
 };
 
 impl OnCallWorld {
@@ -433,6 +434,57 @@ async fn maintenance_is_planned_from_the_card() -> TestResult {
     );
     let in_progress = teams.ask(ADA, OPS, "ongoing maintenance").await?;
     assert_eq!(told(&in_progress), "🔧 No maintenance in progress.");
+    Ok(())
+}
+
+/// What a card lists can be deleted before the card is sent. Whoever sent it is asked to pick
+/// again, and reads no id of what is gone (#18692).
+#[tokio::test]
+async fn a_card_with_a_monitor_that_is_gone_asks_to_pick_again() -> TestResult {
+    let teams = ou_testkit::or_skip!(Teams::new().await?);
+    let w = &teams.on_call;
+    w.maintenance_states().await?;
+    let [monitor, ..] = w.monitor_status_and_label().await?;
+    let incident = teams.ask(ADA, OPS, "incident Checkout is down").await?;
+    let event = teams.ask(ADA, OPS, "maintenance Database upgrade").await?;
+    w.delete_monitor(monitor).await?;
+
+    let next_week = (Utc::now() + Duration::days(7)).format("%Y-%m-%d");
+    let next_week = next_week.to_string();
+    let monitors = |card: &Value, list: &str| picks(card, list, &["Checkout API"]);
+    let declared = json!({
+        "incidentTitle": "Checkout is down",
+        "incidentDescription": "Nobody can pay.",
+        "incidentSeverity": Kind::Incident.severity(Severity::Low),
+        "incidentMonitors": monitors(&incident, "incidentMonitors"),
+    });
+    let planned = json!({
+        "scheduledMaintenanceTitle": "Database upgrade",
+        "scheduledMaintenanceDescription": "A new version.",
+        "startDate": next_week, "startTime": "10:00", "endDate": next_week, "endTime": "12:30",
+        "scheduledMaintenanceMonitors": monitors(&event, "scheduledMaintenanceMonitors"),
+    });
+    for (card, button, fields, what) in [
+        (
+            incident,
+            "Create Incident",
+            declared,
+            "declare the incident",
+        ),
+        (
+            event,
+            "Create Maintenance Event",
+            planned,
+            "create the maintenance event",
+        ),
+    ] {
+        teams.press(ADA, OPS, &card, (button, fields)).await?;
+        let cards = teams.microsoft.cards_in(OPS);
+        let answer = cards.last().ok_or("no answer")?;
+        assert_eq!(told(answer), pick_it_again(what));
+    }
+    assert_eq!(w.count("Incident").await?, 0);
+    assert_eq!(w.count("ScheduledMaintenance").await?, 0);
     Ok(())
 }
 
