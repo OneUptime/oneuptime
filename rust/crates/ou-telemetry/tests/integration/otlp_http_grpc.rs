@@ -63,7 +63,7 @@ use tower::ServiceExt;
 
 /// Services and applications named by their names: each resource is filed under `service-<name>`,
 /// or `application-<name>` when a browser or an app sent it.
-struct NamedServices;
+pub(crate) struct NamedServices;
 
 #[async_trait::async_trait]
 impl TelemetryServiceStore for NamedServices {

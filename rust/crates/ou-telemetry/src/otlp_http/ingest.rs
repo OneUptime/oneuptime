@@ -383,6 +383,7 @@ impl OtlpIngestService {
             for sl in &rl.scope_logs {
                 let shared = shared_bytes(rl.resource.as_ref(), sl.scope.as_ref());
                 for rec in &sl.log_records {
+                    rows.next_record().await;
                     let mut row =
                         log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
 
@@ -659,6 +660,7 @@ impl OtlpIngestService {
             for ss in &rs.scope_spans {
                 let shared = shared_bytes(rs.resource.as_ref(), ss.scope.as_ref());
                 for sp in &ss.spans {
+                    rows.next_record().await;
                     let mut row = span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
 
                     // OpenStack OSProfiler/oslo.messaging & eBPF OBI/Beyla span repair
@@ -1058,6 +1060,7 @@ impl OtlpIngestService {
 
             for sm in &rm.scope_metrics {
                 for m in &sm.metrics {
+                    rows.next_record().await;
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
                     if is_reserved_metric_name(&m.name) {
@@ -1103,6 +1106,7 @@ impl OtlpIngestService {
                         iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
                     let points = metric_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
                     for (index, mut raw_row) in points.enumerate() {
+                        rows.next_record().await;
                         // One row is made of each point, in their order.
                         let point = number_points.get(index);
                         let is_left_out =
@@ -1335,6 +1339,7 @@ impl OtlpIngestService {
 
             for sp in &rp.scope_profiles {
                 for prof in &sp.profiles {
+                    rows.next_record().await;
                     let (p_row, s_rows, st_rows) = profile_to_rows(
                         prof,
                         &req.dictionary,
@@ -1346,6 +1351,7 @@ impl OtlpIngestService {
                     stats.accepted_rows += 1;
                     rows.add(TABLE_PROFILE_V3, &p_row)?;
                     for sample in s_rows {
+                        rows.next_record().await;
                         meter.record_row(metered, None, &sample);
                         rows.add(TABLE_PROFILE_SAMPLE_V3, &sample)?;
                     }

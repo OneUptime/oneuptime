@@ -10,6 +10,7 @@
 //! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
 //! - How much of one kind of work it does at a time, shared fairly among probes or projects
 //!   ([`keyed_limiter`])
+//! - Long work that lets others have their turn on its thread ([`turns`])
 //! - The first line of every program's `main` ([`start_program`])
 
 pub mod app_metrics;
@@ -28,6 +29,7 @@ pub mod requests;
 mod start;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod turns;
 
 use app_metrics::{database, health, http};
 use axum::{
