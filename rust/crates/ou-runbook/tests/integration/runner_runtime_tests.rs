@@ -640,7 +640,6 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         script: "echo hello-live-$ONEUPTIME_INPUT_TARGET".to_string(),
         payload: json!({}),
         runner_id: Some(live_runner_id),
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(30_000),
         timeout_in_ms: 10_000,
         continue_on_error: false,

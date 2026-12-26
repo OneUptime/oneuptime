@@ -6,7 +6,8 @@ use ou_db_pg::InteractionProps;
 use ou_runbook::engine::EngineError;
 use ou_runbook::{
     AiCommandQuotaKind, Runbook, RunbookExecutionEngine, RunbookStep, RunbookStepType,
-    RunbookTriggerType, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, StartRunbookRequest,
+    RunbookTriggerType, RunbookVariableRecord, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus,
+    StartRunbookRequest,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -38,7 +39,6 @@ fn step(step_type: RunbookStepType, runner_id: Option<Uuid>) -> RunbookStep {
         script: "echo working".to_string(),
         payload: json!({}),
         runner_id,
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 0,
         continue_on_error: false,
@@ -128,15 +128,8 @@ impl Jobs {
         step_types: &[RunbookStepType],
     ) -> Option<Uuid> {
         self.engine
-            .claim_next_runner_job(
-                runner_id,
-                is_global_runner,
-                false,
-                origins,
-                step_types,
-                self.now,
-            )
-            .map(|(job, _)| job.job_id)
+            .claim_next_runner_job(runner_id, is_global_runner, origins, step_types, self.now)
+            .map(|job| job.job_id)
     }
 }
 
@@ -215,57 +208,36 @@ async fn a_clusters_ai_agent_is_handed_its_oldest_command_first() -> TestResult 
     Ok(())
 }
 
+/// The engine hands a job over with its step as it was saved. The variables it names are filled in
+/// by the claim route, which asks each of them for its Runners.
 #[tokio::test]
-async fn a_job_is_handed_only_the_secrets_its_project_has() -> TestResult {
+async fn a_job_leaves_the_engine_with_its_step_as_it_was_saved() -> TestResult {
     let j = jobs();
     let runner = Uuid::new_v4();
-    j.engine
-        .set_project_secret(j.project_id, "DB_PASSWORD", "hunter2");
-    j.engine.set_project_secret(j.project_id, "EMPTY", "");
-    let mut psql = step(RunbookStepType::Bash, Some(runner));
-    psql.script = "psql -W {{variables.DB_PASSWORD}} -c '{{variables.EMPTY}}'".to_string();
-    psql.payload = json!({
-        "auth": "{{variables.DB_PASSWORD}}",
-        "list": ["user:{{variables.DB_PASSWORD}}", "plain"],
-        "port": 5432,
-        "tls": true,
-        "proxy": null,
+    j.engine.upsert_runbook_variable(RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id: j.project_id,
+        runbook_id: None,
+        name: "DB_PASSWORD".to_string(),
+        is_secret: true,
+        value: None,
+        secret_value: Some("hunter2".to_string()),
+        is_available_to_global_runners: true,
+        allow_all_project_runners: true,
+        runner_ids: vec![runner],
     });
-    psql.secret_variable_names = vec![
-        "DB_PASSWORD".to_string(),
-        "EMPTY".to_string(),
-        "NOT_SET".to_string(),
-    ];
+    let mut psql = step(RunbookStepType::Bash, Some(runner));
+    psql.script = "psql -W {{global.variables.DB_PASSWORD}} -f {{variables.file}}".to_string();
+    psql.payload = json!({ "auth": "{{global.variables.DB_PASSWORD}}", "port": 5432 });
+    let (script, payload) = (psql.script.clone(), psql.payload.clone());
     j.park(psql, j.now).await?;
-    let (job, secrets) = j
+    let job = j
         .engine
-        .claim_next_runner_job(
-            runner,
-            false,
-            false,
-            RUNBOOK_ONLY,
-            &[RunbookStepType::Bash],
-            j.now,
-        )
+        .claim_next_runner_job(runner, false, RUNBOOK_ONLY, &[RunbookStepType::Bash], j.now)
         .ok_or("no job handed")?;
-    assert_eq!(secrets.script, "psql -W hunter2 -c ''");
-    assert_eq!(
-        secrets.payload,
-        json!({
-            "auth": "hunter2",
-            "list": ["user:hunter2", "plain"],
-            "port": 5432,
-            "tls": true,
-            "proxy": null,
-        })
-    );
-    // Only a value there is to hide is hidden; a secret the project does
-    // not have is handed over as nothing. (Node refuses such a step at
-    // claim - the variables port is a follow-up.)
-    assert_eq!(secrets.secret_values, vec!["hunter2".to_string()]);
-    assert_eq!(job.resolved_secret_values, vec!["hunter2".to_string()]);
-    // The stored job keeps its placeholders.
-    assert!(job.script.contains("{{variables.DB_PASSWORD}}"));
+    assert_eq!(job.script, script);
+    assert_eq!(job.payload, payload);
+    assert!(job.resolved_secret_values.is_empty());
     Ok(())
 }
 

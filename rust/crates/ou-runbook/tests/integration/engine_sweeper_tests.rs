@@ -20,7 +20,6 @@ fn manual_step() -> RunbookStep {
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 0,
         continue_on_error: false,

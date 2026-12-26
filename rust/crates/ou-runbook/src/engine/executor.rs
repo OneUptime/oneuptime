@@ -19,7 +19,6 @@ impl RunbookExecutionEngine {
             executions: RwLock::new(HashMap::new()),
             jobs: RwLock::new(HashMap::new()),
             linked_record_projects: RwLock::new(HashMap::new()),
-            project_secrets: RwLock::new(HashMap::new()),
             runbook_variables: RwLock::new(HashMap::new()),
             records: RwLock::new(None),
             runner_heartbeats: RwLock::new(HashMap::new()),
@@ -116,18 +115,6 @@ impl RunbookExecutionEngine {
         self.linked_record_projects
             .write()
             .insert(record_id, project_id);
-    }
-
-    /// Stores a project secret variable (resolved ONLY ephemerally at claim time for `Runbook` origin on non-k8s runners).
-    pub fn set_project_secret(
-        &self,
-        project_id: Uuid,
-        name: impl Into<String>,
-        value: impl Into<String>,
-    ) {
-        self.project_secrets
-            .write()
-            .insert((project_id, name.into()), value.into());
     }
 
     /// Registers or updates a `RunbookVariable` record (global or runbook-scoped, plain or secret,
@@ -410,7 +397,6 @@ impl RunbookExecutionEngine {
             script,
             payload,
             // NEVER attach project secret variable references to AI-origin jobs.
-            secret_variable_names: Vec::new(),
             inputs: Value::Object(Map::new()),
             trigger: None,
             timeout_in_ms: timeout_in_ms.clamp(1_000, MAX_CLAIM_TIMEOUT_MS),
