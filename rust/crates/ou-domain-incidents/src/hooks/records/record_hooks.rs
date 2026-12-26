@@ -112,11 +112,16 @@ impl ModelHooks for RecordHooks {
                         .for_paging(is_rule_input_written)
                 });
             }
+            let owed = self
+                .lines_owed_by(ctx, &update_by, &before, &scope_changes)
+                .await?;
+            let owed = owed.queue_with(&mut update_by);
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
                 CarryForward::new(EditedRecords {
                     before,
                     scope_changes,
+                    owed,
                 }),
             ));
         }
@@ -134,10 +139,10 @@ impl ModelHooks for RecordHooks {
         }
         let data = &on_update.update_by.data;
         let props = &on_update.update_by.props;
-        let (before, scope_changes) = on_update
+        let (before, scope_changes, owed) = on_update
             .carry_forward
             .take::<EditedRecords>()
-            .map(|edited| (edited.before, edited.scope_changes))
+            .map(|edited| (edited.before, edited.scope_changes, edited.owed))
             .unwrap_or_default();
         let project_of = |record_id: &str| {
             before
@@ -156,33 +161,18 @@ impl ModelHooks for RecordHooks {
                 continue;
             }
             let record = self.record.workspace(&id_of(row, "projectId"), &id);
-            self.feeds
-                .tell_edited(ctx.service, &record, data, row, props)
-                .await;
+            owed.tell(ctx.service, &self.feeds, &id).await;
             if self.record == Record::Incident && is_postmortem_note_changed(row, data) {
-                self.tell_postmortem_note_changed(ctx, &record, data, props)
-                    .await;
+                self.take_postmortem_note_in(&record, data, props).await;
             }
             topic_follows_edit(&self.feeds, &record, data).await;
         }
 
-        // Status-page scope-change feed entries & missed added-pages requeue (`A4-T2-18`).
-        if self.record == Record::Incident && !scope_changes.is_empty() {
-            for &rec_id in updated_ids {
-                let rec_key = rec_id.to_string().to_lowercase();
-                if let (Some(scope_change), Some(project_id)) =
-                    (scope_changes.get(&rec_key), project_of(&rec_key))
-                {
-                    finish_status_page_scope_update(
-                        ctx,
-                        &self.feeds.dashboard_url,
-                        &project_id,
-                        rec_id,
-                        scope_change,
-                        props,
-                    )
+        // Missed added-pages requeue (`A4-T2-18`).
+        for &rec_id in updated_ids {
+            if let Some(scope_change) = scope_changes.get(&rec_id.to_string()) {
+                requeue_created_notification_if_added_pages_were_missed(ctx, rec_id, scope_change)
                     .await;
-                }
             }
         }
 
@@ -739,35 +729,70 @@ impl ModelHooks for RecordHooks {
     }
 }
 
+/// Whether an update writes back what is in the postmortem editor. Its note is told once, when the
+/// editing session closes, and the editor holds it already. Only the props say so, which the server
+/// sets. What a request sends beside its change (`miscDataProps`) is its caller's to write: a mark
+/// there would let anybody who may edit an incident change its postmortem with nothing said.
+fn is_written_by_postmortem_editor(props: &InteractionProps) -> bool {
+    props.write_source == Some(WriteSource::PostmortemEditor)
+}
+
+fn postmortem_note_in(written: &PgRow) -> &str {
+    let note = written.get("postmortemNote").and_then(Value::as_str);
+    note.unwrap_or_default()
+}
+
 impl RecordHooks {
-    /// What follows from a postmortem note that reads differently now
-    /// (`IncidentService.applyPostmortemUpdate`): the incident's feed and channels say it was
-    /// updated or cleared, and the postmortem as people are editing it takes the note in, without
-    /// holding the update up.
-    ///
-    /// Neither follows from what the postmortem editor writes back: the note comes from there,
-    /// and its entry is written once, when the editing session closes. Only the props say so,
-    /// which the server sets. What a request sends beside its change (`miscDataProps`) is its
-    /// caller's to write: a mark there would let anybody who may edit an incident change its
-    /// postmortem with nothing said.
-    async fn tell_postmortem_note_changed(
+    /// What an update of the records that were `before` owes their feeds and channels: what it
+    /// changes of each, and of an incident that its postmortem note reads differently now
+    /// (`IncidentService.applyPostmortemUpdate`) and which status pages it is shown on.
+    async fn lines_owed_by(
         &self,
         ctx: HookContext<'_>,
+        update_by: &UpdateBy,
+        before: &[PgRow],
+        scope_changes: &HashMap<String, StatusPageScopeCarry>,
+    ) -> Result<OwedLines, DbError> {
+        let (written, props) = (&update_by.data, &update_by.props);
+        let record_type = self.record.workspace("", "").event_type;
+        let mut owed = OwedLines::of_edits(record_type, written, before, props);
+        if self.record != Record::Incident {
+            return Ok(owed);
+        }
+        for row in before {
+            let incident = self
+                .record
+                .workspace(&id_of(row, "projectId"), &id_of(row, "_id"));
+            if is_postmortem_note_changed(row, written) && !is_written_by_postmortem_editor(props) {
+                let note = js::trim(postmortem_note_in(written));
+                let has_note = !note.trim().is_empty();
+                owed.add(&incident, Says::PostmortemNote { has_note }, props);
+            }
+            if let Some(change) = scope_changes.get(&incident.id.to_lowercase()) {
+                let dashboard_url = &self.feeds.dashboard_url;
+                let project_id = &incident.project_id;
+                if let Some(markdown) =
+                    status_page_scope_markdown(ctx, dashboard_url, project_id, change).await?
+                {
+                    owed.add(&incident, Says::EditedAs { markdown }, props);
+                }
+            }
+        }
+        Ok(owed)
+    }
+
+    /// Has the postmortem as people are editing it take in a note that was written past the
+    /// editor, without holding the update up.
+    async fn take_postmortem_note_in(
+        &self,
         incident: &WorkspaceRecord,
         written: &PgRow,
         props: &InteractionProps,
     ) {
-        let is_collab_writeback = props.write_source == Some(WriteSource::PostmortemEditor);
-        if is_collab_writeback {
+        if is_written_by_postmortem_editor(props) {
             return;
         }
-        let note = written
-            .get("postmortemNote")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        self.feeds
-            .tell_postmortem_note(ctx.service, incident, js::trim(note), props)
-            .await;
+        let note = postmortem_note_in(written);
         if let Some(merge) = &self.postmortem_external_note_change {
             in_the_background(merge(
                 incident.project_id.clone(),

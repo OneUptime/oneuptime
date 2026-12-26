@@ -33,6 +33,7 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -43,7 +44,8 @@ pub const OWNER_TEAM_EMOJI: &str =
     "\u{1F468}\u{1F3FB}\u{200D}\u{1F469}\u{1F3FB}\u{200D}\u{1F466}\u{1F3FB}";
 
 /// A kind of owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum OwnerKind {
     /// A person (`<Resource>OwnerUser`).
     User,

@@ -31,6 +31,7 @@ use ou_model_hooks::openstack_scoped_rules::{
     add_labels, finish, read as read_scoped_rules, ReachedProject, ScopedRecord, ScopedRuleOwners,
     ScopedRulesMatch,
 };
+use ou_model_hooks::owed_lines::{OwedLine, Says};
 use ou_model_hooks::packet_capture::{
     inspect_pcap, record_completion_pg, record_failure_pg, record_probe_capability_pg,
     sanitize_capability, CompletionRecordResult, PacketCaptureDbError,
@@ -833,7 +834,7 @@ async fn episode_members_notes_state_changes_and_edits_pg() -> TestResult {
         )
         .await;
 
-    // 4. edit_entries: tell_edited + tell_postmortem_note
+    // 4. owed_lines: what an edit changed, and that the postmortem note is another
     let before = row_obj(json!({
         "title": "API latency spike",
         "description": "High p99",
@@ -850,12 +851,14 @@ async fn episode_members_notes_state_changes_and_edits_pg() -> TestResult {
         "incidentSeverityId": inc_sev2,
         "customFields": { "region": "eu-west", "tickets": 3 }
     }));
-    feeds
-        .tell_edited(&service, &inc_rec, &written, &before, &props)
-        .await;
-    feeds
-        .tell_postmortem_note(&service, &inc_rec, "Added root cause summary.", &props)
-        .await;
+    for says in [
+        Says::Edited { written, before },
+        Says::PostmortemNote { has_note: true },
+    ] {
+        OwedLine::new(&inc_rec, says, None, &props)
+            .tell(&service, &feeds)
+            .await;
+    }
 
     let total_inc_feeds: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1"#)
@@ -4235,14 +4238,12 @@ async fn audit_batch7_slo_owner_rules_cloud_pass_global_config_and_feeds() -> Te
         )
         .await;
     assert!(posted.is_some());
-    feeds
-        .tell_edited(
-            &service,
-            &inc_rec,
-            &row_obj(json!({ "customFields": { "Region": "us-east" } })),
-            &row_obj(json!({ "customFields": { "Region": "eu-west" } })),
-            &root,
-        )
+    let says = Says::Edited {
+        written: row_obj(json!({ "customFields": { "Region": "us-east" } })),
+        before: row_obj(json!({ "customFields": { "Region": "eu-west" } })),
+    };
+    OwedLine::new(&inc_rec, says, None, &root)
+        .tell(&service, &feeds)
         .await;
     let sc = StateChange {
         record: inc_rec.clone(),
