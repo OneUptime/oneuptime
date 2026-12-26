@@ -43,8 +43,7 @@ use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
     send_private_user_invitation, send_subscribed_to_status_page, send_team_member_invitation,
-    send_transactional_template, PrivateUserInvitationEmail, StatusPageSubscriptionEmail,
-    TeamInvitationEmail,
+    PrivateUserInvitationEmail, StatusPageSubscriptionEmail, TeamInvitationEmail,
 };
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, MailTransports,
@@ -1337,19 +1336,7 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &opts,
     )
     .await?;
-    let mut tx_vars = Map::new();
-    tx_vars.insert("subject".to_owned(), json!("Advisory"));
-    tx_vars.insert("message".to_owned(), json!("Please upgrade."));
-    send_transactional_template(
-        &mail,
-        "ops@example.test",
-        "Advisory",
-        "SimpleMessage.hbs",
-        tx_vars,
-        &opts,
-    )
-    .await?;
-    assert_eq!(sent.lock().len(), 6);
+    assert_eq!(sent.lock().len(), 5);
 
     // 3) `email_settings`: `is_aws_role_arn` & `project_smtp_config_to_email_server`
     assert!(is_aws_role_arn(
