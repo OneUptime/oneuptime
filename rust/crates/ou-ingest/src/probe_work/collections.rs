@@ -8,6 +8,7 @@ impl PgProbeWorkStore {
     // never tried (it has no status): the rest are halted - the login was refused, and trying it
     // again could lock the account - or not a probe's any more, until an edit makes them due.
     // An archived record is only hidden from the lists, and is collected as before.
+    // When a record was last collected is written as its probe reports, not here.
     //
     // A connection test is handed out once, and the secrets it carried for its probe are wiped
     // from its row by the same statement, so none waits in the table for a report.
@@ -49,8 +50,7 @@ impl PgProbeWorkStore {
                    ),
                    "claimed" AS (
                      UPDATE "Host" AS h
-                     SET "lastCollectionAt" = $2,
-                         "collectionClaimedAt" = $2,
+                     SET "collectionClaimedAt" = $2,
                          "collectionClaimedByProbeId" = $1,
                          "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
@@ -341,8 +341,7 @@ impl PgProbeWorkStore {
                    ),
                    "claimed" AS (
                      UPDATE "VMwareVCenter" AS v
-                     SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
+                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE v."_id" = "due"."_id"
@@ -508,8 +507,7 @@ impl PgProbeWorkStore {
                    ),
                    "claimed" AS (
                      UPDATE "XcpNgConnection" AS c
-                     SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
+                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE c."_id" = "due"."_id"
@@ -664,8 +662,7 @@ impl PgProbeWorkStore {
                    ),
                    "claimed" AS (
                      UPDATE "StorageArrayConnection" AS s
-                     SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
+                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE s."_id" = "due"."_id"
@@ -801,8 +798,7 @@ impl PgProbeWorkStore {
                    ),
                    "claimed" AS (
                      UPDATE "OpenStackCloud" AS o
-                     SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
+                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE o."_id" = "due"."_id"
