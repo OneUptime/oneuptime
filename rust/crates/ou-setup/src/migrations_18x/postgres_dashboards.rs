@@ -5,6 +5,8 @@
 //! - `GroupHostsDashboardChartsByHost`
 
 use crate::error_text;
+use crate::migrated_version::parse_version_parts;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,10 +15,12 @@ use uuid::Uuid;
 const PAGE_SIZE: i64 = 1000;
 const LEGACY_HOST_GROUP_BY_KEY: &str = "host.name";
 const HOST_GROUP_BY_KEY: &str = "resource.host.name";
-const VARIABLE_TYPE_TELEMETRY_ATTRIBUTE: &str = "TelemetryAttribute";
+const VARIABLE_TYPE_TELEMETRY_ATTRIBUTE: &str = "Telemetry Attribute";
 const COMPONENT_TYPE_TEXT: &str = "Text";
 const COMPONENT_TYPE_CHART: &str = "Chart";
 const TITLE_ARGUMENTS: &[&str] = &["title", "chartTitle", "gaugeTitle", "tableTitle"];
+/// The first release of this server. Those before are the Node release's.
+const FIRST_RELEASE: [u64; 3] = [18, 8, 0];
 
 #[derive(Debug, Clone, Copy)]
 struct ScopedVariableSig {
@@ -873,6 +877,7 @@ pub(super) fn repair_hosts_dashboard_charts(config: &Value) -> Option<Value> {
 async fn collect_dashboards_containing(
     pool: &PgPool,
     containment: &Value,
+    made_before: Option<DateTime<Utc>>,
     out: &mut BTreeSet<Uuid>,
 ) -> Result<(), String> {
     let mut cursor: Option<Uuid> = None;
@@ -883,12 +888,14 @@ async fn collect_dashboards_containing(
                WHERE "deletedAt" IS NULL
                  AND "dashboardViewConfig" @> $1::jsonb
                  AND ($3::uuid IS NULL OR "_id" > $3::uuid)
+                 AND ($4::timestamptz IS NULL OR "createdAt" < $4::timestamptz)
                ORDER BY "_id" ASC
                LIMIT $2"#,
         )
         .bind(containment)
         .bind(PAGE_SIZE)
         .bind(cursor)
+        .bind(made_before)
         .fetch_all(pool)
         .await
         .map_err(error_text)?;
@@ -905,73 +912,138 @@ async fn collect_dashboards_containing(
     Ok(())
 }
 
+/// Puts the dashboards right that hold one of `signs`, of those made before `made_before` if there
+/// is one. A dashboard that fails is logged and stays as it is. Answers how many were put right.
+async fn repair_dashboards(
+    pool: &PgPool,
+    migration: &str,
+    signs: &[Value],
+    made_before: Option<DateTime<Utc>>,
+    repair: fn(&Value) -> Option<Value>,
+) -> Result<usize, String> {
+    let mut candidate_ids: BTreeSet<Uuid> = BTreeSet::new();
+    for sign in signs {
+        collect_dashboards_containing(pool, sign, made_before, &mut candidate_ids).await?;
+    }
+    let mut repaired_count: usize = 0;
+    for dashboard_id in candidate_ids {
+        match repair_dashboard(pool, dashboard_id, repair).await {
+            Ok(true) => repaired_count += 1,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::error!("{migration}: failed on dashboard {dashboard_id}: {err}");
+            }
+        }
+    }
+    Ok(repaired_count)
+}
+
+/// Stores what `repair` makes of one dashboard, unless somebody has saved it meanwhile. Whether it
+/// has.
+async fn repair_dashboard(
+    pool: &PgPool,
+    dashboard_id: Uuid,
+    repair: fn(&Value) -> Option<Value>,
+) -> Result<bool, sqlx::Error> {
+    let stored: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(dashboard_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let Some(repaired) = repair(&stored) else {
+        return Ok(false);
+    };
+
+    let done = sqlx::query(
+        r#"UPDATE "Dashboard"
+           SET "dashboardViewConfig" = $1::jsonb, "updatedAt" = now()
+           WHERE "_id" = $2 AND "deletedAt" IS NULL AND "dashboardViewConfig" = $3::jsonb"#,
+    )
+    .bind(&repaired)
+    .bind(dashboard_id)
+    .bind(&stored)
+    .execute(pool)
+    .await?;
+
+    Ok(done.rows_affected() > 0)
+}
+
 /// `ScopeTemplateDashboardVariablesToTheirResources` (`#11258`).
 pub(super) async fn scope_template_dashboard_variables_to_their_resources(
     pool: &PgPool,
 ) -> Result<(), String> {
-    let mut seen_sigs: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
-    let mut candidate_ids: BTreeSet<Uuid> = BTreeSet::new();
+    scope_template_variables(pool, None).await
+}
 
+/// The same once more, on a server whose first build passed over every dashboard (#20430): those
+/// that were there when it ran get their Resource Type. One without it that was made since, or
+/// that the Node release went through, has none because somebody chose that.
+pub async fn scope_template_variables_passed_over(pool: &PgPool) -> Result<(), String> {
+    match scoped_by_this_server_at(pool).await.map_err(error_text)? {
+        Some(ran_at) => scope_template_variables(pool, Some(ran_at)).await,
+        None => Ok(()),
+    }
+}
+
+/// When `ScopeTemplateDashboardVariablesToTheirResources` ran, if this server ran it and not the
+/// Node release. Each release records its version before the first migrations that it runs; those
+/// of Node before 18.5 did not.
+async fn scoped_by_this_server_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    let ran: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(
+        r#"SELECT ran."executedAt",
+                  (SELECT release."name" FROM "DataMigrations" release
+                   WHERE release."name" LIKE 'MigratedBy:%'
+                     AND release."executedAt" <= ran."executedAt"
+                   ORDER BY release."executedAt" DESC LIMIT 1)
+           FROM "DataMigrations" ran
+           WHERE ran."name" = 'ScopeTemplateDashboardVariablesToTheirResources'
+             AND ran."executed"
+           ORDER BY ran."executedAt" LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(ran.and_then(|(ran_at, release)| {
+        // `MigratedBy:<its newest schema migration>:<version>`
+        let version = parse_version_parts(release?.splitn(3, ':').nth(2))?;
+        (version >= FIRST_RELEASE).then_some(ran_at)
+    }))
+}
+
+async fn scope_template_variables(
+    pool: &PgPool,
+    made_before: Option<DateTime<Utc>>,
+) -> Result<(), String> {
+    let mut seen_sigs: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    let mut signs: Vec<Value> = Vec::new();
     for template in SCOPED_TEMPLATES {
         for sig in template.variables {
             if !seen_sigs.insert((sig.name, sig.attribute_key, sig.resource_scope)) {
                 continue;
             }
-            let containment = json!({
+            signs.push(json!({
                 "variables": [{
                     "type": VARIABLE_TYPE_TELEMETRY_ATTRIBUTE,
                     "name": sig.name,
                     "attributeKey": sig.attribute_key,
                 }]
-            });
-            collect_dashboards_containing(pool, &containment, &mut candidate_ids).await?;
+            }));
         }
     }
 
-    let mut repaired_count: usize = 0;
-    for dashboard_id in candidate_ids {
-        let result: Result<bool, sqlx::Error> = async {
-            let stored: Option<Value> = sqlx::query_scalar(
-                r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(dashboard_id)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-
-            let Some(stored) = stored else {
-                return Ok(false);
-            };
-            let Some(repaired) = repair_template_variable_scopes(&stored) else {
-                return Ok(false);
-            };
-
-            let done = sqlx::query(
-                r#"UPDATE "Dashboard"
-                   SET "dashboardViewConfig" = $1::jsonb, "updatedAt" = now()
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL AND "dashboardViewConfig" = $3::jsonb"#,
-            )
-            .bind(&repaired)
-            .bind(dashboard_id)
-            .bind(&stored)
-            .execute(pool)
-            .await?;
-
-            Ok(done.rows_affected() > 0)
-        }
-        .await;
-
-        match result {
-            Ok(true) => repaired_count += 1,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::error!(
-                    "ScopeTemplateDashboardVariablesToTheirResources: failed on dashboard {dashboard_id}: {err}"
-                );
-            }
-        }
-    }
-
+    let repaired_count = repair_dashboards(
+        pool,
+        "ScopeTemplateDashboardVariablesToTheirResources",
+        &signs,
+        made_before,
+        repair_template_variable_scopes,
+    )
+    .await?;
     if repaired_count > 0 {
         tracing::info!(
             "ScopeTemplateDashboardVariablesToTheirResources: named the resource kind of the template variable on {repaired_count} dashboard(s)."
@@ -982,7 +1054,7 @@ pub(super) async fn scope_template_dashboard_variables_to_their_resources(
 
 /// `GroupHostsDashboardChartsByHost`.
 pub(super) async fn group_hosts_dashboard_charts_by_host(pool: &PgPool) -> Result<(), String> {
-    let containment = json!({
+    let sign = json!({
         "components": [{
             "componentType": COMPONENT_TYPE_CHART,
             "arguments": {
@@ -995,53 +1067,14 @@ pub(super) async fn group_hosts_dashboard_charts_by_host(pool: &PgPool) -> Resul
         }]
     });
 
-    let mut candidate_ids: BTreeSet<Uuid> = BTreeSet::new();
-    collect_dashboards_containing(pool, &containment, &mut candidate_ids).await?;
-
-    let mut repaired_count: usize = 0;
-    for dashboard_id in candidate_ids {
-        let result: Result<bool, sqlx::Error> = async {
-            let stored: Option<Value> = sqlx::query_scalar(
-                r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(dashboard_id)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-
-            let Some(stored) = stored else {
-                return Ok(false);
-            };
-            let Some(repaired) = repair_hosts_dashboard_charts(&stored) else {
-                return Ok(false);
-            };
-
-            let done = sqlx::query(
-                r#"UPDATE "Dashboard"
-                   SET "dashboardViewConfig" = $1::jsonb, "updatedAt" = now()
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL AND "dashboardViewConfig" = $3::jsonb"#,
-            )
-            .bind(&repaired)
-            .bind(dashboard_id)
-            .bind(&stored)
-            .execute(pool)
-            .await?;
-
-            Ok(done.rows_affected() > 0)
-        }
-        .await;
-
-        match result {
-            Ok(true) => repaired_count += 1,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::error!(
-                    "GroupHostsDashboardChartsByHost: failed on dashboard {dashboard_id}: {err}"
-                );
-            }
-        }
-    }
-
+    let repaired_count = repair_dashboards(
+        pool,
+        "GroupHostsDashboardChartsByHost",
+        &[sign],
+        None,
+        repair_hosts_dashboard_charts,
+    )
+    .await?;
     if repaired_count > 0 {
         tracing::info!(
             "GroupHostsDashboardChartsByHost: grouped the Hosts Dashboard's charts by host on {repaired_count} dashboard(s)."
@@ -1053,52 +1086,25 @@ pub(super) async fn group_hosts_dashboard_charts_by_host(pool: &PgPool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migrations_18x::migrations_18x_tests::dashboards_of_older_releases;
+    use crate::test_support::TestResult;
 
     #[test]
-    fn template_variable_scope_repairs_only_matching_template_dashboards() {
-        let k8s_board = json!({
-            "variables": [{
-                "type": "TelemetryAttribute",
-                "name": "cluster",
-                "attributeKey": "resource.k8s.cluster.name"
-            }],
-            "components": [{
-                "componentType": "Chart",
-                "arguments": {
-                    "chartTitle": "Pod CPU Cores Over Time",
-                    "metricQueryConfig": {
-                        "metricQueryData": {
-                            "filterData": { "metricName": "k8s.pod.cpu.usage" }
-                        }
-                    }
-                }
-            }]
-        });
-        let repaired = repair_template_variable_scopes(&k8s_board);
-        assert_eq!(
-            repaired
-                .as_ref()
-                .and_then(|c| c["variables"][0]["resourceScope"].as_str()),
-            Some("KubernetesCluster")
-        );
-        // Second run is a no-op.
-        if let Some(ref updated) = repaired {
-            assert_eq!(repair_template_variable_scopes(updated), None);
-        }
+    fn a_dashboard_of_an_older_template_becomes_what_the_template_makes_now() -> TestResult {
+        for (template, older, now) in dashboards_of_older_releases()? {
+            let scoped = repair_template_variable_scopes(&older).ok_or(template)?;
+            let repaired = repair_hosts_dashboard_charts(&scoped).unwrap_or(scoped);
+            assert_eq!(repaired, now, "{template}");
+            assert_eq!(repair_template_variable_scopes(&now), None, "{template}");
 
-        // Custom dashboard without any template widget is untouched.
-        let custom_board = json!({
-            "variables": [{
-                "type": "TelemetryAttribute",
-                "name": "cluster",
-                "attributeKey": "resource.k8s.cluster.name"
-            }],
-            "components": [{
-                "componentType": "Chart",
-                "arguments": { "chartTitle": "My Own Chart" }
-            }]
-        });
-        assert_eq!(repair_template_variable_scopes(&custom_board), None);
+            // Somebody's own dashboard has such a variable too, and no widget of the template.
+            let mut own = older;
+            for widget in own["components"].as_array_mut().ok_or(template)? {
+                widget["arguments"] = json!({ "chartTitle": "My own chart" });
+            }
+            assert_eq!(repair_template_variable_scopes(&own), None, "{template}");
+        }
+        Ok(())
     }
 
     #[test]
