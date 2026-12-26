@@ -4,6 +4,7 @@ use super::builder::*;
 use super::targets::*;
 use super::validation::*;
 use super::*;
+use crate::node_rows::LIMIT_PER_PROJECT;
 use crate::pg_store::{failed, id_of, id_text, SYSTEM_ACTOR};
 use crate::state::FormRecord;
 use crate::PlatformError;
@@ -360,10 +361,13 @@ pub(super) fn slug_of(name: &str, fallback: &str) -> String {
 // ============================================================================
 
 /// Loads project custom field definitions, record options, and default option
-/// values for `form` from PostgreSQL (`FormService.buildPublicFormFor`).
+/// values for `form` from PostgreSQL (`FormService.buildPublicFormFor`). A record that is named in
+/// `answers`, or in those of a template of the form, is looked up by its id when the list of
+/// options ends before it.
 pub async fn pg_load_form_build_inputs(
     pool: Option<&PgPool>,
     form: &FormRecord,
+    answers: Option<&Value>,
 ) -> Result<FormBuildInputs, PlatformError> {
     let mut inputs = FormBuildInputs {
         default_option_values: default_option_values_for_form(form),
@@ -390,7 +394,7 @@ pub async fn pg_load_form_build_inputs(
                FROM "{cf_table}"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "name" ASC
-               LIMIT 1000"#
+               LIMIT {LIMIT_PER_PROJECT}"#
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
@@ -413,8 +417,13 @@ pub async fn pg_load_form_build_inputs(
         }
     }
 
+    let templates = read_form_templates(form.templates.as_ref());
+    let mut answers: Vec<_> = answers.and_then(Value::as_object).into_iter().collect();
+    answers.extend(templates.iter().map(|template| &template.answers));
+
     // Per option source: None means load all rows, Some(set) means load only those IDs.
     let mut wanted: BTreeMap<FormTargetOptionsSource, Option<HashSet<Uuid>>> = BTreeMap::new();
+    let mut named: BTreeMap<FormTargetOptionsSource, HashSet<Uuid>> = BTreeMap::new();
     for field in &parsed_fields {
         if field.source != FormFieldSource::TargetField {
             continue;
@@ -428,6 +437,9 @@ pub async fn pg_load_form_build_inputs(
         let Some(source) = def.options_source else {
             continue;
         };
+        let answered = answers.iter().filter_map(|answers| answers.get(&field.id));
+        let ids = answered.flat_map(records_named);
+        named.entry(source).or_default().extend(ids);
         if field.allowed_option_ids.is_empty() {
             if !def.must_choose_options {
                 wanted.insert(source, None);
@@ -448,11 +460,33 @@ pub async fn pg_load_form_build_inputs(
     }
 
     for (source, id_filter) in wanted {
-        let loaded = pg_load_record_options(pool, project_uuid, source, id_filter).await?;
+        let mut loaded = pg_load_record_options(pool, project_uuid, source, id_filter).await?;
+        // Only a full list can lack a record that an answer names.
+        if loaded.len() >= LIMIT_PER_PROJECT as usize {
+            let mut missing = named.remove(&source).unwrap_or_default();
+            for listed in &loaded {
+                if let Some(id) = id_of(&listed.id) {
+                    missing.remove(&id);
+                }
+            }
+            loaded.extend(pg_load_record_options(pool, project_uuid, source, Some(missing)).await?);
+        }
         inputs.record_options.insert(source, loaded);
     }
 
     Ok(inputs)
+}
+
+/// The records that `answer` names by their ids: the one it chose, or each of those it chose.
+fn records_named(answer: &Value) -> Vec<Uuid> {
+    let choices = match answer {
+        Value::Array(choices) => choices.as_slice(),
+        choice => std::slice::from_ref(choice),
+    };
+    let texts = choices.iter().filter_map(Value::as_str);
+    texts
+        .filter_map(|text| id_of(&clean_scalar_answer(text)))
+        .collect()
 }
 
 pub(super) async fn pg_load_record_options(
@@ -498,7 +532,7 @@ pub(super) async fn pg_load_record_options(
                WHERE "projectId" = $1 AND "deletedAt" IS NULL{archived_where}
                  AND "_id" = ANY($2)
                ORDER BY {order_by}
-               LIMIT 1000"#
+               LIMIT {LIMIT_PER_PROJECT}"#
         );
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
@@ -512,7 +546,7 @@ pub(super) async fn pg_load_record_options(
                FROM "{table}"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL{archived_where}
                ORDER BY {order_by}
-               LIMIT 1000"#
+               LIMIT {LIMIT_PER_PROJECT}"#
         );
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
@@ -948,7 +982,7 @@ mod tests {
                 ],
                 ..FormRecord::default()
             };
-            let loaded = pg_load_form_build_inputs(Some(&pool), &form).await?;
+            let loaded = pg_load_form_build_inputs(Some(&pool), &form, None).await?;
             assert_eq!(loaded.custom_fields.len(), 1);
             assert!(loaded
                 .record_options
@@ -957,7 +991,7 @@ mod tests {
         }
 
         // No pool -> returns defaults cleanly without touching DB.
-        let empty = pg_load_form_build_inputs(None, &FormRecord::default()).await?;
+        let empty = pg_load_form_build_inputs(None, &FormRecord::default(), None).await?;
         assert!(empty.custom_fields.is_empty());
         Ok(())
     }

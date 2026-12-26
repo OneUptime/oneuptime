@@ -1,7 +1,7 @@
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::file_response::attachment_response;
-use crate::node_rows::object_id;
+use crate::node_rows::{object_id, LIMIT_PER_PROJECT};
 use crate::pg_store::{failed, id_of};
 use crate::request_transport::is_https_request;
 use crate::state::{
@@ -84,9 +84,10 @@ pub(super) async fn load_subscribable_resources(
                  AND r."deletedAt" IS NULL
                  AND (r."monitorId" IS NULL OR COALESCE(m."isArchived", FALSE) = FALSE)
                ORDER BY r."order" ASC NULLS LAST, r."createdAt" ASC
-               LIMIT 1000"#,
+               LIMIT $2"#,
         )
         .bind(page_uuid)
+        .bind(i64::from(LIMIT_PER_PROJECT))
         .fetch_all(pool)
         .await
         .map_err(failed)?;
@@ -129,7 +130,7 @@ pub(super) fn entity_array_response(items: Vec<Value>) -> Value {
     json!({
         "data": items,
         "count": count,
-        "limit": 1000,
+        "limit": LIMIT_PER_PROJECT,
         "skip": 0,
     })
 }
@@ -734,9 +735,10 @@ pub(super) async fn status_page_sso(
                  AND "isEnabled" = TRUE
                  AND "deletedAt" IS NULL
                ORDER BY "name" ASC
-               LIMIT 1000"#,
+               LIMIT $2"#,
         )
         .bind(page_uuid)
+        .bind(i64::from(LIMIT_PER_PROJECT))
         .fetch_all(pool)
         .await
         .map_err(failed)?;
@@ -783,9 +785,10 @@ pub(super) async fn status_page_oidc(
                  AND "isEnabled" = TRUE
                  AND "deletedAt" IS NULL
                ORDER BY "name" ASC
-               LIMIT 1000"#,
+               LIMIT $2"#,
         )
         .bind(page_uuid)
+        .bind(i64::from(LIMIT_PER_PROJECT))
         .fetch_all(pool)
         .await
         .map_err(failed)?;
