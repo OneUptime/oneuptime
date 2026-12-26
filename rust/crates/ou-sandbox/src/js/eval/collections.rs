@@ -81,13 +81,13 @@ impl Evaluator {
         &self,
         args: Vec<JsValue>,
         depth: usize,
-    ) -> Result<Vec<JsValue>, SandboxError> {
+    ) -> Result<Tracked<Vec<JsValue>>, SandboxError> {
         let Some(source) = args
             .into_iter()
             .next()
             .filter(|source| !matches!(source, JsValue::Undefined | JsValue::Null))
         else {
-            return Ok(Vec::new());
+            return Ok(Tracked::default());
         };
         let items = self
             .iterated_async(source.clone(), false, depth + 1)
@@ -103,7 +103,7 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         let cell = heap::new_map_cell();
-        for entry in self.items_for(args, depth).await? {
+        for entry in self.items_for(args, depth).await?.iter() {
             if !entry.is_object() {
                 return Err(SandboxError::RuntimeError(format!(
                     "TypeError: Iterator value {} is not an entry object",
@@ -111,10 +111,10 @@ impl Evaluator {
                 )));
             }
             let key = self
-                .get_index_async(&entry, &JsValue::Number(0.0), depth + 1)
+                .get_index_async(entry, &JsValue::Number(0.0), depth + 1)
                 .await?;
             let value = self
-                .get_index_async(&entry, &JsValue::Number(1.0), depth + 1)
+                .get_index_async(entry, &JsValue::Number(1.0), depth + 1)
                 .await?;
             if is_weak {
                 check_weak_key(&key)?;
@@ -136,7 +136,7 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         let cell = heap::new_set_cell();
-        for value in self.items_for(args, depth).await? {
+        for value in self.items_for(args, depth).await?.into_inner() {
             if is_weak {
                 check_weak_value(&value)?;
             }
@@ -297,9 +297,9 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         let others = heap::new_set_cell();
         let values = match &other {
-            JsValue::Native(NativeHandle::Map(map)) => {
-                Some(ListIterator::over_map(map, Part::Keys).collect())
-            }
+            JsValue::Native(NativeHandle::Map(map)) => Some(Tracked::new(
+                ListIterator::over_map(map, Part::Keys).collect(),
+            )),
             _ => self.iterated_async(other.clone(), false, depth + 1).await?,
         };
         let Some(values) = values else {
@@ -308,7 +308,7 @@ impl Evaluator {
                 other.to_js_string()
             )));
         };
-        for value in values {
+        for value in values.into_inner() {
             self.set_entry(&others, value, ())?;
         }
         let mine: Vec<JsValue> = ListIterator::over_set(cell, Part::Values).collect();
@@ -441,9 +441,11 @@ impl Evaluator {
                     Some(other) => self
                         .iterated_async(other.clone(), false, depth + 1)
                         .await?
-                        .unwrap_or_default(),
+                        .unwrap_or_default()
+                        .into_inner(),
                     None => Vec::new(),
                 };
+                let _held = Charged::new(arg_list.footprint());
                 self.call_value(func, this_arg, arg_list, depth + 1, Callee::Callback(func))
                     .await
             }
@@ -454,9 +456,11 @@ impl Evaluator {
                     Some(other) => self
                         .iterated_async(other.clone(), false, depth + 1)
                         .await?
-                        .unwrap_or_default(),
+                        .unwrap_or_default()
+                        .into_inner(),
                     None => Vec::new(),
                 };
+                let _held = Charged::new(arg_list.footprint());
                 let dummy = Expr::Ident("Reflect.construct".to_string());
                 Box::pin(self.eval_new(&dummy, target, arg_list, depth + 1)).await
             }
@@ -486,7 +490,7 @@ impl Evaluator {
                 let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
                 let desc = args.get(2).cloned().unwrap_or(JsValue::Undefined);
                 if let JsValue::Object(cell) = target {
-                    apply_property_descriptor(&cell, key, desc)?;
+                    apply_property_descriptor(&cell, key.to_string(), desc)?;
                     Ok(JsValue::Bool(true))
                 } else {
                     Ok(JsValue::Bool(false))
@@ -711,47 +715,29 @@ impl Evaluator {
             "map" => {
                 let cb = callback(args.first())?.clone();
                 self.charge_scan_count(ta.length)?;
-                self.host
-                    .memory
-                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
-                let snapshot: Vec<JsValue> = {
-                    let bytes = ta.buffer.lock();
-                    (0..ta.length)
-                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
-                        .collect()
-                };
-                let mut out = Vec::with_capacity(snapshot.len());
+                let mut out = Tracked::new(Vec::new());
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
-                for (i, v) in snapshot.into_iter().enumerate() {
+                for (i, v) in ta.walk() {
                     self.host.check_budget(1)?;
-                    out.push(
-                        self.call_value(
+                    let mapped = self
+                        .call_value(
                             &cb,
                             JsValue::Undefined,
                             vec![v, JsValue::Number(i as f64), self_val.clone()],
                             depth + 1,
                             Callee::Callback(&cb),
                         )
-                        .await?,
-                    );
+                        .await?;
+                    out.edit(|out| out.push(mapped));
                 }
                 self.typed_array_from_values(ta.kind, &out)
             }
             "filter" => {
                 let cb = callback(args.first())?.clone();
                 self.charge_scan_count(ta.length)?;
-                self.host
-                    .memory
-                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
-                let snapshot: Vec<JsValue> = {
-                    let bytes = ta.buffer.lock();
-                    (0..ta.length)
-                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
-                        .collect()
-                };
-                let mut out = Vec::new();
+                let mut out = Tracked::new(Vec::new());
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
-                for (i, v) in snapshot.into_iter().enumerate() {
+                for (i, v) in ta.walk() {
                     self.host.check_budget(1)?;
                     if self
                         .call_value(
@@ -764,7 +750,7 @@ impl Evaluator {
                         .await?
                         .is_truthy()
                     {
-                        out.push(v);
+                        out.edit(|out| out.push(v));
                     }
                 }
                 self.typed_array_from_values(ta.kind, &out)
@@ -772,27 +758,13 @@ impl Evaluator {
             "reduce" => {
                 let cb = callback(args.first())?.clone();
                 self.charge_scan_count(ta.length)?;
-                self.host
-                    .memory
-                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
-                let snapshot: Vec<JsValue> = {
-                    let bytes = ta.buffer.lock();
-                    (0..ta.length)
-                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
-                        .collect()
-                };
-                let mut iter = snapshot.into_iter().enumerate();
+                let mut iter = ta.walk();
                 let mut acc = if args.len() >= 2 {
                     args[1].clone()
                 } else {
                     match iter.next() {
                         Some((_, first)) => first,
-                        None => {
-                            return Err(SandboxError::RuntimeError(
-                                "TypeError: Reduce of empty array with no initial value"
-                                    .to_string(),
-                            ));
-                        }
+                        None => return Err(array_methods::reduce_of_nothing()),
                     }
                 };
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
@@ -813,17 +785,8 @@ impl Evaluator {
             "forEach" => {
                 let cb = callback(args.first())?.clone();
                 self.charge_scan_count(ta.length)?;
-                self.host
-                    .memory
-                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
-                let snapshot: Vec<JsValue> = {
-                    let bytes = ta.buffer.lock();
-                    (0..ta.length)
-                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
-                        .collect()
-                };
                 let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
-                for (i, v) in snapshot.into_iter().enumerate() {
+                for (i, v) in ta.walk() {
                     self.host.check_budget(1)?;
                     let _ = self
                         .call_value(

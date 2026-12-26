@@ -448,7 +448,7 @@ impl Evaluator {
                 .await?
                 .ok_or_else(|| not_iterable(target, is_await))?
         } else {
-            Iteration::List(self.enumerated_keys(val)?.into_iter())
+            Iteration::List(self.enumerated_keys(val)?.into())
         };
         let awaits_items = is_await && !iteration.awaits_its_steps();
         let item_name = Expr::Ident(".for".to_string());
@@ -603,7 +603,7 @@ impl Evaluator {
                             ),
                         }));
                     }
-                    let mut excluded: Vec<String> = Vec::new();
+                    let mut excluded: Vec<Shared<String>> = Vec::new();
                     for item in items {
                         match item {
                             ObjectPatternItem::Prop {
@@ -611,7 +611,7 @@ impl Evaluator {
                                 pattern: sub_pat,
                                 default,
                             } => {
-                                excluded.push(key.clone());
+                                excluded.push(Shared::new(key.clone()));
                                 let mut prop_val =
                                     self.get_property_async(&value, key, depth + 1).await?;
                                 if matches!(prop_val, JsValue::Undefined) {
@@ -649,7 +649,7 @@ impl Evaluator {
                             ObjectPatternItem::Rest(rest_name) => {
                                 let mut rest_data = JsObjectData::new();
                                 for (k, v) in self.own_entries(&value)? {
-                                    if !excluded.iter().any(|ex| ex == &k) {
+                                    if !excluded.iter().any(|name| **name == k) {
                                         rest_data.insert(k, v);
                                     }
                                 }
@@ -714,7 +714,7 @@ impl Evaluator {
             _ => return self.iteration(value, false, depth).await,
         };
         let items: Vec<JsValue> = items;
-        Ok(Some(Iteration::List(items.into_iter())))
+        Ok(Some(Iteration::List(items.into())))
     }
 
     /// Binds each item of an array pattern to the next one of `iteration`.
@@ -735,14 +735,13 @@ impl Evaluator {
                 }
                 ArrayPatternItem::Item { pattern, default } => (pattern, default),
                 ArrayPatternItem::Rest(rest) => {
-                    let mut items = Vec::new();
+                    let mut items = Tracked::new(Vec::new());
                     while let Some(item) = self.next_unless_done(iteration, is_done, depth).await? {
-                        self.host
-                            .memory
-                            .ensure_room(items.len().saturating_mul(size_of::<JsValue>()))?;
-                        items.push(item);
+                        items.edit(|items| items.push(item));
+                        self.host.memory.check()?;
                     }
-                    self.bind_pattern(rest, JsValue::array(items), None, kind, env, depth)
+                    let items = JsValue::array(items.into_inner());
+                    self.bind_pattern(rest, items, None, kind, env, depth)
                         .await?;
                     continue;
                 }
@@ -822,6 +821,7 @@ impl Evaluator {
                 self.eval_expr(key_expr, Arc::clone(&env), depth + 1)
                     .await?
                     .to_property_key()
+                    .to_string()
             } else {
                 member.name.clone()
             };
@@ -860,13 +860,13 @@ impl Evaluator {
                         .await?
                         .to_property_key()
                 } else {
-                    field.name.clone()
+                    Shared::new(field.name.clone())
                 };
                 let val = match &field.init {
                     Some(init) => self.eval_expr(init, Arc::clone(&env), depth + 1).await?,
                     None => JsValue::Undefined,
                 };
-                define_field(&static_obj, field_key, val);
+                define_field(&static_obj, field_key.to_string(), val);
             } else {
                 instance_fields.push(Arc::clone(field));
             }

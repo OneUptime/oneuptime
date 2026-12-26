@@ -919,10 +919,8 @@ pub(super) fn value_has_to_json_inner(
             if !seen.insert(cell.addr()) {
                 return false;
             }
-            let items = cell.snapshot();
-            items
-                .iter()
-                .any(|v| value_has_to_json_inner(v, seen, depth + 1))
+            cell.walk()
+                .any(|(_, v)| value_has_to_json_inner(&v, seen, depth + 1))
         }
         _ => false,
     }

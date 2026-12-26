@@ -43,19 +43,20 @@ impl Evaluator {
                     JsValue::RegExp(JsRegExp::compile_with_host(pattern, flags, &self.host)?)
                 }
                 Expr::Template(parts) => {
-                    let mut out = String::new();
+                    let mut out = Tracked::new(String::new());
                     for part in parts {
                         match part {
-                            TemplatePart::Text(t) => out.push_str(t),
+                            TemplatePart::Text(t) => out.edit(|out| out.push_str(t)),
                             TemplatePart::Expr(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
                                 let s = self.to_string_async(&v, depth + 1).await?;
-                                out.push_str(&s);
+                                self.host.memory.ensure_room(s.len())?;
+                                out.edit(|out| out.push_str(&s));
                             }
                         }
-                        self.host.memory.ensure_room(out.len())?;
+                        self.host.memory.check()?;
                     }
-                    JsValue::string(out)
+                    JsValue::string(out.into_inner())
                 }
                 Expr::TaggedTemplate {
                     tag,
@@ -112,7 +113,7 @@ impl Evaluator {
                                     .iterated_async(v, false, depth + 1)
                                     .await?
                                     .ok_or_else(|| not_iterable(e, false))?;
-                                cell.edit(|d| d.items.extend(items));
+                                cell.edit(|d| d.items.extend(items.into_inner()));
                             }
                         }
                         self.host.memory.check()?;
@@ -204,7 +205,7 @@ impl Evaluator {
                 }
                 Expr::New { callee, args } => {
                     let target = self.eval_expr(callee, Arc::clone(&env), depth + 1).await?;
-                    let eval_args = self.eval_arg_list(args, env, depth + 1).await?;
+                    let (eval_args, _held) = self.eval_arg_list(args, env, depth + 1).await?;
                     self.eval_new(callee, target, eval_args, depth + 1).await?
                 }
                 Expr::Await(inner) => {
@@ -233,6 +234,7 @@ impl Evaluator {
             let template_obj = JsValue::array_with_extra(cooked_arr, extra);
             let mut call_args = Vec::with_capacity(1 + exprs.len());
             call_args.push(template_obj);
+            let _held = Charged::new(call_args.footprint());
             for e in exprs {
                 call_args.push(self.eval_expr(e, Arc::clone(&env), depth + 1).await?);
             }
@@ -299,7 +301,7 @@ impl Evaluator {
                         let v = self
                             .eval_expr(val_expr, Arc::clone(&env), depth + 1)
                             .await?;
-                        cell.insert(key, v);
+                        cell.insert(key.to_string(), v);
                     }
                     ObjEntry::Getter(key, def) | ObjEntry::Setter(key, def) => {
                         let key = match key {
@@ -307,7 +309,8 @@ impl Evaluator {
                             PropertyKey::Computed(expr) => self
                                 .eval_expr(expr, Arc::clone(&env), depth + 1)
                                 .await?
-                                .to_property_key(),
+                                .to_property_key()
+                                .to_string(),
                         };
                         let func = Some(self.make_function(def, &env, None));
                         let (getter, setter) = match entry {
@@ -920,9 +923,10 @@ impl Evaluator {
                 _ => JsValue::Bool(left.to_number() >= right.to_number()),
             },
             BinOp::In => {
-                let key = left.to_property_key();
+                let name = left.to_property_key();
+                let key = name.as_str();
                 JsValue::Bool(match right {
-                    JsValue::Object(cell) => has_property_in_chain(cell, &key),
+                    JsValue::Object(cell) => has_property_in_chain(cell, key),
                     JsValue::Array(cell) => {
                         key == "length"
                             || array_index(left).is_some_and(|index| index < cell.len())
@@ -930,19 +934,19 @@ impl Evaluator {
                                 .lock()
                                 .extra
                                 .as_ref()
-                                .is_some_and(|extra| extra.contains(&key))
+                                .is_some_and(|extra| extra.contains(key))
                     }
                     JsValue::Native(NativeHandle::TypedArray(ta)) => {
                         key == "length" || array_index(left).is_some_and(|i| i < ta.length)
                     }
                     JsValue::Native(NativeHandle::GlobalThis(weak)) => weak
                         .upgrade()
-                        .is_some_and(|env| key != "this" && env.lock().vars.contains(&key)),
-                    JsValue::Class(class) => class.static_obj.contains_key(&key),
+                        .is_some_and(|env| key != "this" && env.lock().vars.contains(key)),
+                    JsValue::Class(class) => class.static_obj.contains_key(key),
                     JsValue::Function(f) => {
                         key == "name"
                             || key == "length"
-                            || f.props_if_init().is_some_and(|p| p.contains_key(&key))
+                            || f.props_if_init().is_some_and(|p| p.contains_key(key))
                     }
                     JsValue::RegExp(_)
                     | JsValue::Promise(_)
@@ -1060,7 +1064,7 @@ impl Evaluator {
                 if let (AssignOp::AddAssign, JsValue::String(text)) = (op, &current) {
                     match &obj {
                         JsValue::Object(cell) => {
-                            let name = key.to_js_string();
+                            let name = key.shared_text();
                             if self.find_setter_for_object(cell, &name).is_none() {
                                 let text = text.clone();
                                 drop(current);
