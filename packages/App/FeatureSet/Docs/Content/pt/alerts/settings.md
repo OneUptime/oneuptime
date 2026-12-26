@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["O que ele recebe"]
         direction LR
-        label["Regras de<br/>rótulos"] --> oncall["Regras de<br/>plantão"]
+        label["Regras de<br/>rótulos"] --> oncall["Regras de<br/>plantão"] --> grouping["Regras de<br/>agrupamento"]
     end
     subgraph page["O que ele inicia"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Depois"]
         direction LR
-        grouping["Regras de<br/>agrupamento"] --> reminder["Regras de<br/>lembrete"]
+        reminder["Regras de<br/>lembrete"]
     end
     shape --> more
     more --> page

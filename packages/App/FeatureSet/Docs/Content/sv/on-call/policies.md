@@ -152,7 +152,7 @@ flowchart TB
 | **Utförs** | Körningen larmar. OneUptime för den ett steg vidare varje minut. Ett steg som misslyckas en kort stund, till exempel för att databasen inte gick att nå, försöks igen en minut senare, sedan efter 2 och 4 minuter och därefter var 5:e minut. |
 | **Exekvering slutförd** | Någon bekräftade, incidenten eller larmet löstes, varje regel och upprepning användes, eller policyn arkiverades. |
 | **Exekvering slutförd - ingen aviserad** | Körningen gick igenom varje regel och larmade ingen: oftast ett schema där ingen har jour, eller en nivå utan mottagare. |
-| **Fel** | Körningen misslyckades: ett steg misslyckades på ett sätt som ett nytt försök inte kan rätta, till exempel en borttagen eskaleringsregel, eller misslyckades 10 försök i rad under ungefär 37 minuter. **Visa statusmeddelande** säger varför. |
+| **Fel** | Körningen misslyckades: ett steg misslyckades 10 försök i rad under ungefär 37 minuter, oavsett orsak. **Visa statusmeddelande** säger varför. En borttagen eskaleringsregel avslutar inte körningen: nästa regel larmar. |
 
 Du hittar exekveringsloggar på tre ställen:
 

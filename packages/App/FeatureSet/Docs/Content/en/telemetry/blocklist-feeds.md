@@ -61,10 +61,10 @@ The feed's page opens with its secret, shown once: OneUptime keeps only its hash
 A feed's URL is `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, and the feed's page shows it filled in for your firewall. With `?comments=1`, the list reads:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 A feed serves the active blocks whose action is **Block**. It never serves a challenge, which a firewall cannot do, and a feed that serves IPv4 only or IPv6 only leaves the other addresses out. The nftables file leaves out an address that a range in the list already holds, since nftables refuses overlapping entries in a set.

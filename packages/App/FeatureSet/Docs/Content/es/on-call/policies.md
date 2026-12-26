@@ -152,7 +152,7 @@ flowchart TB
 | **Ejecutándose** | La ejecución está avisando. OneUptime la hace avanzar cada minuto. Un paso que falla un momento, por ejemplo porque no se pudo llegar a la base de datos, se vuelve a intentar un minuto después, luego a los 2 y a los 4 minutos, y después cada 5 minutos. |
 | **Ejecución completada** | Alguien lo reconoció, el incidente o la alerta se resolvió, se usaron todas las reglas y repeticiones, o la política se archivó. |
 | **Ejecución completada - no se notificó a nadie** | La ejecución recorrió todas las reglas sin avisar a nadie: normalmente una programación sin nadie de guardia, o un nivel sin destinatarios. |
-| **Error** | La ejecución falló: un paso falló de una forma que un nuevo intento no puede arreglar, como una regla de escalado eliminada, o falló 10 intentos seguidos, durante unos 37 minutos. **Ver mensaje de estado** dice por qué. |
+| **Error** | La ejecución falló: un paso falló 10 intentos seguidos, durante unos 37 minutos, sea cual sea el motivo. **Ver mensaje de estado** dice por qué. Una regla de escalado eliminada no termina la ejecución: avisa la regla siguiente. |
 
 Encontrarás registros de ejecución en tres lugares:
 

@@ -61,10 +61,10 @@ Die Seite des Feeds öffnet sich mit seinem Geheimnis, das nur einmal angezeigt 
 Die URL eines Feeds lautet `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, und die Seite des Feeds zeigt sie für Ihre Firewall ausgefüllt. Mit `?comments=1` sieht die Liste so aus:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Ein Feed liefert die aktiven Sperren, deren Aktion **Sperren** ist. Eine Challenge liefert er nie, denn die kann eine Firewall nicht ausführen, und ein Feed, der nur IPv4 oder nur IPv6 liefert, lässt die anderen Adressen weg. Die nftables-Datei lässt eine Adresse weg, die ein Bereich der Liste bereits enthält, da nftables überlappende Einträge in einem Set ablehnt.

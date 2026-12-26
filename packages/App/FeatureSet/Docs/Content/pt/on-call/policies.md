@@ -152,7 +152,7 @@ flowchart TB
 | **Executando** | A execução está acionando. O OneUptime a avança a cada minuto. Uma etapa que falha por um momento, por exemplo porque não foi possível alcançar o banco de dados, é tentada de novo um minuto depois, depois de 2 e 4 minutos, e então a cada 5 minutos. |
 | **Execução concluída** | Alguém confirmou, o incidente ou alerta foi resolvido, todas as regras e repetições foram usadas, ou a política foi arquivada. |
 | **Execução concluída - ninguém foi notificado** | A execução passou por todas as regras sem acionar ninguém: em geral um agendamento sem ninguém de plantão, ou um nível sem destinatários. |
-| **Erro** | A execução falhou: uma etapa falhou de um jeito que uma nova tentativa não consegue corrigir, como uma regra de escalonamento excluída, ou falhou 10 tentativas seguidas, ao longo de cerca de 37 minutos. **Ver mensagem de status** diz por quê. |
+| **Erro** | A execução falhou: uma etapa falhou 10 tentativas seguidas, ao longo de cerca de 37 minutos, seja qual for o motivo. **Ver mensagem de status** diz por quê. Uma regra de escalonamento excluída não encerra a execução: a regra seguinte aciona. |
 
 Você encontra registros de execução em três lugares:
 

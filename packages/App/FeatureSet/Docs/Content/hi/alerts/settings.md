@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["उसमें क्या जुड़ता है"]
         direction LR
-        label["लेबल नियम"] --> oncall["ऑन-कॉल नियम"]
+        label["लेबल नियम"] --> oncall["ऑन-कॉल नियम"] --> grouping["समूहीकरण नियम"]
     end
     subgraph page["वह क्या शुरू करता है"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["उसके बाद"]
         direction LR
-        grouping["समूहीकरण नियम"] --> reminder["रिमाइंडर नियम"]
+        reminder["रिमाइंडर नियम"]
     end
     shape --> more
     more --> page

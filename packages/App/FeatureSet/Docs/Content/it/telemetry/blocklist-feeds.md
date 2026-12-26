@@ -61,10 +61,10 @@ La pagina del feed si apre con il suo segreto, mostrato una sola volta: OneUptim
 L'URL di un feed è `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, e la pagina del feed lo mostra compilato per il tuo firewall. Con `?comments=1`, la lista appare così:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Un feed serve i blocchi attivi la cui azione è **Blocca**. Non serve mai una verifica, che un firewall non può eseguire, e un feed che serve solo IPv4 o solo IPv6 tralascia gli altri indirizzi. Il file per nftables tralascia un indirizzo che un intervallo della lista contiene già, perché nftables rifiuta le voci sovrapposte in un set.

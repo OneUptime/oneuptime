@@ -61,10 +61,10 @@ flowchart TB
 フィードの URL は `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>` で、フィードのページにはファイアウォールに合わせた URL が表示されます。`?comments=1` を付けると、リストは次のようになります。
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 フィードが配信するのは、アクションが **ブロック** の有効なブロックです。ファイアウォールはチャレンジを行えないため、チャレンジは決して配信されません。IPv4 のみ、または IPv6 のみを配信するフィードは、もう一方のアドレスを含めません。nftables は 1 つのセット内で重なり合うエントリを受け付けないため、nftables のファイルでは、リスト内の別の範囲にすでに含まれるアドレスを省きます。

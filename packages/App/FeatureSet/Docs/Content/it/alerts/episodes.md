@@ -135,18 +135,18 @@ Un episodio attraversa i vostri stati di avviso, lo stesso elenco usato dagli av
 
 ## Chi chiama un episodio
 
-Le policy di reperibilità proprie di un avviso vengono eseguite quando viene creato, prima del raggruppamento, che entri o meno in un episodio. Un episodio aggiunge le sue:
+Un nuovo avviso viene prima raggruppato. Le policy di reperibilità proprie dell'avviso vengono eseguite subito dopo, che entri o meno in un episodio. Un episodio aggiunge le sue:
 
 ```mermaid title="Un avviso che apre un episodio chiama due volte; uno che vi entra, una volta"
 flowchart TB
-    alert["Nuovo avviso"] --> own["Le policy proprie<br/>dell'avviso partono"]
-    own --> grouped{"Raggruppamento"}
-    grouped -->|"Apre un episodio"| ep["Partono anche le<br/>policy dell'episodio"]
-    grouped -->|"Entra in un episodio"| none["Non parte altro"]
+    alert["Nuovo avviso"] --> grouped{"Raggruppamento"}
+    grouped -->|"Apre un episodio"| ep["Le policy<br/>dell'episodio partono"]
+    grouped -->|"Entra in un episodio"| own["Le policy proprie<br/>dell'avviso partono"]
+    ep --> own
 ```
 
 - **Un nuovo episodio** esegue le **Policy di reperibilità** della regola, più quelle di qualsiasi regola corrispondente nella scheda **Regole degli episodi** di **Avvisi → Regole → Regole di reperibilità**.
-- **Un avviso che entra in un episodio aperto** esegue solo le proprie policy. Quelle dell'episodio non vengono eseguite di nuovo.
+- **Un avviso che entra in un episodio aperto** esegue solo le proprie policy. Quelle dell'episodio non vengono eseguite di nuovo. Con **Notifica sull'episodio invece di ogni avviso** attivo, né esso né l'avviso che ha aperto l'episodio eseguono le proprie policy: chiama solo l'episodio.
 - **Un avviso che attende altri avvisi** esegue anch'esso solo le proprie policy. Quando **Attendi altri avvisi** è attivo e le policy della regola sono le uniche che chiamano, un avviso isolato non chiama nessuno finché non ce ne sono abbastanza in corso.
 - **Rispondere alla chiamata di un episodio** riconosce l'episodio, e con esso ogni avviso al suo interno.
 

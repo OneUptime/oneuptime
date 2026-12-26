@@ -152,7 +152,7 @@ flowchart TB
 | **In esecuzione** | L'esecuzione sta avvisando. OneUptime la fa avanzare ogni minuto. Un passo che fallisce per un momento, per esempio perché non è stato possibile raggiungere il database, viene ritentato un minuto dopo, poi dopo 2 e 4 minuti, poi ogni 5 minuti. |
 | **Esecuzione completata** | Qualcuno ha riconosciuto, l'incidente o l'avviso è stato risolto, sono state usate tutte le regole e le ripetizioni, oppure la policy è stata archiviata. |
 | **Esecuzione completata - nessuno è stato notificato** | L'esecuzione ha percorso ogni regola senza avvisare nessuno: di solito una pianificazione in cui nessuno è reperibile, o un livello senza destinatari. |
-| **Errore** | L'esecuzione non è riuscita: un passo è fallito in un modo che un nuovo tentativo non può correggere, come una regola di escalation eliminata, oppure è fallito per 10 tentativi di fila, in circa 37 minuti. **Visualizza messaggio di stato** dice perché. |
+| **Errore** | L'esecuzione non è riuscita: un passo è fallito per 10 tentativi di fila, in circa 37 minuti, qualunque fosse il motivo. **Visualizza messaggio di stato** dice perché. Una regola di escalation eliminata non termina l'esecuzione: avvisa la regola successiva. |
 
 Trovate i log di esecuzione in tre posti:
 

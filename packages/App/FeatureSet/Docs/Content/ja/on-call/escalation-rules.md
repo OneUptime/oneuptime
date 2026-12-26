@@ -180,7 +180,7 @@ OneUptime が送るほかの SMS（自分がオーナーのインシデントの
 
 プロジェクト所有者には、残高が補充されるかチャネルが再びオンになるまでの間に、この件のメールが 1 回送られます。
 
-OneUptime の通知サービスに届かなかった呼び出しには `Could not reach the Notification service to send this (ECONNREFUSED).` と表示され、括弧の中はネットワークエラーのコードです。送信が最後まで終わらなかった呼び出し（たとえば送信中にサーバーが再起動した場合）には `Sending did not finish within 15 minutes, so this notification may not have been sent.` と表示されます。その後に送信が終われば、その結果がこのメッセージに置き換わります。
+送信が最後まで終わらなかった呼び出し（たとえば送信中にサーバーが再起動した場合）には `Sending did not finish within 15 minutes, so this notification may not have been sent.` と表示されます。その後に送信が終われば、その結果がこのメッセージに置き換わります。
 
 OneUptime Cloud では、SMS、通話、WhatsApp、Telegram のメッセージはそれぞれ **プロジェクト設定 > 通知 > 通知チャネル** にあるプロジェクトの残高から支払われます。プロバイダーがメッセージを受け付けた時点で、正確な費用が残高から差し引かれます。同時に送られるメッセージの数は関係ありません。
 
