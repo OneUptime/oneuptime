@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-آن‌ها را با همان شیء `resource` بسازید تا لاگ‌ها و متریک‌هایشان هم زیر همان برنامه ثبت شوند.
+آن‌ها را با همان شیء `resource` بسازید تا لاگ‌ها و متریک‌هایشان هم زیر همان برنامه ثبت شوند. با `temporalityPreference`، هر صدور آنچه را از صدور قبلی تاکنون اندازه‌گیری شده در خود دارد، پس هر اندازه‌گیری یک بار فرستاده می‌شود.
 
 خط لوله لاگ فقط رکوردهایی را می‌فرستد که کدتان می‌نویسد، پس هر جا چیزی رخ می‌دهد که ارزش دانستن دارد، یکی بنویسید:
 

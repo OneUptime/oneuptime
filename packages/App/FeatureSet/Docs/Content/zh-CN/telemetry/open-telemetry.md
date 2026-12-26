@@ -437,6 +437,23 @@ OneUptime 会在你的 **日志** 中查找异常，并把它们汇入追踪错�
 
 检测默认开启。在自托管安装中，在 `app` 服务上设置 `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` 即可关闭；如果你运行了 Helm chart 的专用 worker，也要在 `worker` 上设置。
 
+## 累计总数与增量
+
+除非另行设置，OpenTelemetry SDK 会以累计总数的形式发送计数器和直方图：每次导出都包含自进程启动以来的全部内容。设置此变量后，每次导出只包含自上一次导出以来发生的内容，即增量：
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime 两种都能读取。区别在于图表和[指标监控](/docs/monitor/metrics-monitor)能告诉你什么：
+
+| 指标 | 以累计总数发送 | 以增量发送 |
+| --- | --- | --- |
+| 直方图，例如请求持续时间 | 一个时间范围的平均值、计数和百分位数来自在其中测量到的内容。最低值和最高值从桶中读取。 | 相同，并且最低值和最高值是精确的。 |
+| 计数器，例如下单数 | 图表显示自启动以来的总数。[指标浏览器](/docs/telemetry/metrics-explorer)中的 **转换为每秒速率** 显示它增长得多快。 | **Sum** 是图表每个步长内的数量。 |
+
+网页应当像 [浏览器端设置](/docs/rum/browser-setup#添加日志和指标) 中那样发送增量，因为它的标签页可能在两次导出之间休眠数小时。如果你的 Collector 还会把指标发送到需要累计总数的 Prometheus，请保留累计总数。
+
 ## 故障排除
 
 :::details 没有出现数据，导出器记录了 `401`

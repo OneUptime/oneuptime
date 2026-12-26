@@ -437,6 +437,23 @@ Die Durchsuchung des Texts eignet sich für Klartext-Logs wie rohes stdout, jour
 
 Die Erkennung ist standardmäßig aktiv. Bei einer selbst gehosteten Installation schalten Sie sie aus, indem Sie `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` am Dienst `app` setzen — und auch am `worker`, wenn Sie den dedizierten Worker des Helm-Charts betreiben.
 
+## Laufende Summen und Deltas
+
+Ein OpenTelemetry-SDK sendet Zähler und Histogramme als laufende Summen, wenn Sie nichts anderes einstellen: Jeder Export enthält alles seit dem Start Ihres Prozesses. Mit dieser Variable enthält jeder Export, was seit dem vorherigen geschehen ist, ein Delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime liest beides. Der Unterschied liegt darin, was ein Diagramm und eine [Metriken-Überwachung](/docs/monitor/metrics-monitor) Ihnen sagen können:
+
+| Metrik | Als laufende Summen | Als Deltas |
+| --- | --- | --- |
+| Ein Histogramm, etwa eine Anfragedauer | Durchschnitt, Anzahl und Perzentile eines Zeitraums sind die dessen, was in ihm gemessen wurde. Der niedrigste und der höchste Wert werden aus den Buckets gelesen. | Dasselbe, mit dem genauen niedrigsten und höchsten Wert. |
+| Ein Zähler, etwa aufgegebene Bestellungen | Ein Diagramm zeigt die Summe seit dem Start. **In Rate pro Sekunde umrechnen** im [Metrik-Explorer](/docs/telemetry/metrics-explorer) zeigt, wie schnell sie wächst. | **Sum** ist, wie viele es in jedem Schritt des Diagramms waren. |
+
+Eine Webseite sollte Deltas senden, wie in [Einrichtung für Browser](/docs/rum/browser-setup#logs-und-metriken-hinzufügen), weil ihr Tab zwischen zwei Exporten stundenlang ruhen kann. Behalten Sie laufende Summen bei, wenn Ihr Collector die Metriken auch an Prometheus sendet, das sie so erwartet.
+
 ## Fehlerbehebung
 
 :::details Es erscheinen keine Daten, und der Exporter protokolliert `401`

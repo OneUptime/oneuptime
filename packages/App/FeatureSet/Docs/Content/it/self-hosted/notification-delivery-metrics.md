@@ -52,7 +52,7 @@ OneUptime ha bisogno sia dell'endpoint sia delle intestazioni: senza un'intestaz
 
 ### Inviare delta a un progetto OneUptime
 
-OneUptime invia contatori e istogrammi come fa OpenTelemetry per impostazione predefinita: ogni punto contiene il totale progressivo dall'avvio di quel processo del server. L'esploratore di metriche somma i punti di ogni passo di un grafico, quindi legge con esattezza i conteggi e i percentili di un intervallo di tempo solo dai delta, punti che contengono ciò che è successo dal precedente. Quando le metriche vanno a un progetto OneUptime, invia delta:
+OneUptime invia contatori e istogrammi come fa OpenTelemetry per impostazione predefinita: ogni punto contiene il totale progressivo dall'avvio di quel processo del server. L'esploratore di metriche somma i punti di un contatore in ogni passo di un grafico, quindi conta ciò che è successo in un intervallo di tempo solo dai delta, punti che contengono ciò che è successo dal precedente. Quando le metriche vanno a un progetto OneUptime, invia delta:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ La formula `$b / $a * 100` è la quota non consegnata. Gli operatori e i telefon
 Controlla che `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` e `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` siano entrambe impostate, e in Docker Compose che `DISABLE_TELEMETRY_FOR_APP` sia `false`, poi riavvia OneUptime. All'avvio, OneUptime registra un avviso quando non riesce a leggere un'intestazione o quando non invia nulla. Una metrica compare solo dopo che qualcosa è stato registrato, quindi invia prima una notifica.
 :::
 
-:::details Un conteggio cresce soltanto, o un percentile si muove appena
+:::details Un conteggio cresce soltanto
 Le metriche arrivano come totali progressivi. Invia delta: vedi [Inviare delta a un progetto OneUptime](#inviare-delta-a-un-progetto-oneuptime).
 :::
 

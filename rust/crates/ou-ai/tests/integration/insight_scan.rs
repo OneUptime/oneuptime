@@ -3786,7 +3786,8 @@ fn rum_session_row(
 /// metrics and changes in ClickHouse, and files a page whose users rage-click far more than the
 /// day before and a page whose Largest Contentful Paint crossed into Poor, each with the deploy
 /// it came with (#14466 finding 6): an archived app is not read, a vital an SDK reports twice is
-/// one insight, a steady vital is none, and the next scan refreshes both.
+/// one insight, a steady vital is none, nor is one that was measured once and is sent again and
+/// again, and the next scan refreshes both.
 #[tokio::test]
 async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -3878,6 +3879,29 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
                 points.push(point);
             }
         }
+    }
+    // Its layout shifted far once in the last hour, on a page that sends all it has measured again
+    // every minute: one measurement, which is too few to tell anything.
+    let mut layout_shift = |at: DateTime<Utc>, shift: Value| {
+        let route = json!({ "app.route": "/checkout" });
+        let app = storefront.to_string();
+        let mut point = metric_row(project_id, &app, "web_vital.cls", at, route, shift);
+        point["primaryEntityType"] = json!("RealUserMonitor");
+        points.push(point);
+    };
+    for index in 0..64 {
+        let at = now - Duration::hours(2) - Duration::minutes(index * 20);
+        layout_shift(at, json!({ "value": 0.05 }));
+    }
+    let opened = now - Duration::minutes(52);
+    for minutes in 1..50 {
+        let measured = json!({
+            "metricPointType": "Histogram", "aggregationTemporality": "Cumulative",
+            "startTimeUnixNano": opened.timestamp_nanos_opt(),
+            "count": 1, "sum": 0.6, "value": 0.6, "min": 0.6, "max": 0.6,
+            "explicitBounds": [0.1, 0.25], "bucketCounts": [0, 0, 1],
+        });
+        layout_shift(opened + Duration::minutes(minutes), measured);
     }
     clickhouse
         .insert_json_each_row_bytes("MetricItemV3", ndjson(&points).as_bytes())

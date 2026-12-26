@@ -52,7 +52,7 @@ OneUptime 需要同時設定端點和標頭：沒有標頭時它什麼都不傳�
 
 ### 向 OneUptime 專案傳送差量
 
-OneUptime 依 OpenTelemetry 的預設方式傳送計數器和直方圖：每個資料點保存的是該伺服器程序啟動以來的累計總數。指標瀏覽器會把圖表每個步長內的資料點相加，因此只有從差量，也就是保存自上一個資料點以來所發生情況的資料點中，它才能準確讀出一個時間範圍的計數和百分位數。當指標送往 OneUptime 專案時，請傳送差量：
+OneUptime 依 OpenTelemetry 的預設方式傳送計數器和直方圖：每個資料點保存的是該伺服器程序啟動以來的累計總數。指標瀏覽器會把計數器在圖表每個步長內的資料點相加，因此只有從差量，也就是保存自上一個資料點以來所發生情況的資料點中，它才能數出一個時間範圍內發生了多少次。當指標送往 OneUptime 專案時，請傳送差量：
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ Twilio 為安裝自己的帳戶接受的待命簡訊中，最多 5% 未能傳遞
 檢查 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` 和 `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` 是否都已設定，在 Docker Compose 中還要檢查 `DISABLE_TELEMETRY_FOR_APP` 是否為 `false`，然後重新啟動 OneUptime。OneUptime 啟動時，如果有無法讀取的標頭，或者它什麼都不傳送，會在日誌中記錄一則警告。指標只有在記錄了內容之後才會出現，因此請先傳送一則通知。
 :::
 
-:::details 計數只增不減，或百分位數幾乎不動
+:::details 計數只增不減
 指標以累計總數的形式送達。請傳送差量：請參閱[向 OneUptime 專案傳送差量](#向-oneuptime-專案傳送差量)。
 :::
 

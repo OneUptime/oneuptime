@@ -52,7 +52,7 @@ OneUptime 需要同时设置端点和请求头：没有请求头时它什么都�
 
 ### 向 OneUptime 项目发送增量
 
-OneUptime 按 OpenTelemetry 的默认方式发送计数器和直方图：每个数据点保存的是该服务器进程启动以来的累计总数。指标浏览器会把图表每个步长内的数据点相加，因此只有从增量，即保存自上一个数据点以来所发生情况的数据点中，它才能准确读出一个时间范围的计数和百分位数。当指标发往 OneUptime 项目时，请发送增量：
+OneUptime 按 OpenTelemetry 的默认方式发送计数器和直方图：每个数据点保存的是该服务器进程启动以来的累计总数。指标浏览器会把计数器在图表每个步长内的数据点相加，因此只有从增量，即保存自上一个数据点以来所发生情况的数据点中，它才能数出一个时间范围内发生了多少次。当指标发往 OneUptime 项目时，请发送增量：
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ Twilio 为安装自己的账户接受的值班短信中，最多 5% 未能投递
 检查 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` 和 `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` 是否都已设置，在 Docker Compose 中还要检查 `DISABLE_TELEMETRY_FOR_APP` 是否为 `false`，然后重启 OneUptime。OneUptime 启动时，如果有无法读取的请求头，或者它什么都不发送，会在日志中记录一条警告。指标只有在记录了内容之后才会出现，因此请先发送一条通知。
 :::
 
-:::details 计数只增不减，或百分位数几乎不动
+:::details 计数只增不减
 指标以累计总数的形式到达。请发送增量：参见[向 OneUptime 项目发送增量](#向-oneuptime-项目发送增量)。
 :::
 

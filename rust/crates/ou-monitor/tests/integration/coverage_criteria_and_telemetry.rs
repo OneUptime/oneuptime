@@ -2829,13 +2829,21 @@ impl TestClickHouse {
                     ) ENGINE = MergeTree() ORDER BY (projectId, monitorId, time)",
                     "CREATE TABLE MetricItemV3 (
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
-                        name String, time DateTime64(9),
+                        primaryEntityType LowCardinality(Nullable(String)),
+                        name String, time DateTime64(9), timeUnixNano UInt64,
+                        startTime Nullable(DateTime64(9)), startTimeUnixNano Nullable(UInt64),
+                        aggregationTemporality LowCardinality(Nullable(String)),
+                        metricPointType LowCardinality(Nullable(String)),
                         attributes Map(String, String),
                         attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         entityKeys Array(String),
                         count Nullable(Int64), sum Nullable(Float64),
                         value Nullable(Float64), min Nullable(Float64), max Nullable(Float64),
                         bucketCounts Array(Int64), explicitBounds Array(Float64),
+                        scale Nullable(Int32), zeroCount Nullable(Int64),
+                        positiveOffset Nullable(Int32), positiveBucketCounts Array(Int64),
+                        negativeOffset Nullable(Int32), negativeBucketCounts Array(Int64),
+                        summaryQuantiles Array(Float64), summaryValues Array(Float64),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, name, time)",
                     "CREATE TABLE LogItemV3 (

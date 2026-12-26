@@ -5,12 +5,11 @@
 //! a chart and a metrics monitor show of the same metric.
 
 use super::recording_rules::{bound_text, chained};
+use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    distribution_aware_aggregation_expression, AggregationType, PercentileSamples, Statement,
-    DISTRIBUTION_POINT_TYPES,
+    distribution_aware_aggregation_expression, measured_rows, AggregationType, MeasuredFigure,
+    MeasuredPoints, MeasuredSteps, PercentileSamples, Statement, DISTRIBUTION_POINT_TYPES,
 };
-
-const METRICS: &str = "MetricItemV3";
 
 /// How a rule reads its sources: in which database, and for each value of which attribute.
 pub(super) struct MinuteValues<'a> {
@@ -27,31 +26,50 @@ impl MinuteValues<'_> {
         aggregate: &str,
         conditions: &[Statement],
     ) -> Statement {
-        let rows = self.rows(table, conditions);
+        let mut rows = self.table(table);
+        rows.push_sql(" WHERE ");
+        rows.append(&chained(conditions, " AND "));
         self.by_minute(time_column, "attributes", aggregate, &rows)
     }
 
-    /// The aggregation a rule names, of the metric `name` in each minute. `conditions` take the
-    /// data points, by their metric's name too.
+    /// The aggregation a rule names, of the metric `name` in each minute from `from` until before
+    /// `to`. `conditions` take the data points at any time, by their metric's name too.
     pub(super) fn of_metric(
         &self,
         name: impl AsRef<str>,
         aggregation: &str,
+        (from, to): (DateTime<Utc>, DateTime<Utc>),
         conditions: &[Statement],
     ) -> Statement {
-        let aggregation = aggregation_of(aggregation);
+        let (name, aggregation) = (name.as_ref(), aggregation_of(aggregation));
+        let mut taken_by = Statement::new();
+        for condition in conditions {
+            taken_by.push_sql(" AND ");
+            taken_by.append(condition);
+        }
+        let points = MeasuredPoints::between(self.table("MetricItemV3"), &taken_by, from, to);
+        let minute = Statement::from_sql("toStartOfMinute(time)");
+        let mut kept = vec!["metricPointType"];
+        kept.extend(self.group_by.map(|_| "attributes"));
+        // Of a histogram sent as running totals, what was measured in each minute.
+        let measured = measured_rows(
+            &points,
+            MeasuredSteps::From(&minute),
+            MeasuredFigure::of(aggregation, name),
+            &kept,
+        );
         match aggregation.percentile_level() {
-            Some(level) => self.percentile_of_metric(name.as_ref(), level, conditions),
+            Some(level) => self.percentile_of_metric(name, level, &measured),
             None => {
                 let aggregate = of_data_points(aggregation);
-                self.of_rows(METRICS, "time", &aggregate, conditions)
+                self.by_minute("time", "attributes", &aggregate, &measured)
             }
         }
     }
 
     /// The percentile `level` (0.95 for P95): of the measurements that a minute's data points hold
     /// between them, or else of their values, as it has always been worked out.
-    fn percentile_of_metric(&self, name: &str, level: f64, conditions: &[Statement]) -> Statement {
+    fn percentile_of_metric(&self, name: &str, level: f64, measured: &Statement) -> Statement {
         let samples = PercentileSamples::of_metric(name, level);
         let holds_many = holds_many();
         let (holds_many, by_scrape) = match samples.scrape {
@@ -66,7 +84,7 @@ impl MinuteValues<'_> {
             "(SELECT time, {holds_many} AS __holds_many, {} FROM ",
             samples.select
         ));
-        rows.append(&self.rows(METRICS, conditions));
+        rows.append(measured);
         rows.push_sql(&format!(
             "{by_scrape}) ARRAY JOIN __samples AS __sample WHERE {}",
             PercentileSamples::COUNTED
@@ -78,12 +96,11 @@ impl MinuteValues<'_> {
         self.by_minute("time", "__series", &percentile, &rows)
     }
 
-    fn rows(&self, table: &str, conditions: &[Statement]) -> Statement {
-        let mut rows = Statement::new();
-        rows.push_identifier(self.database);
-        rows.push_sql(&format!(".{table} WHERE "));
-        rows.append(&chained(conditions, " AND "));
-        rows
+    fn table(&self, name: &str) -> Statement {
+        let mut table = Statement::new();
+        table.push_identifier(self.database);
+        table.push_sql(&format!(".{name}"));
+        table
     }
 
     /// `aggregate` of `rows` in each minute, as `bucket_epoch`, `gval` and `val`.

@@ -52,7 +52,7 @@ OneUptime necesita tanto el endpoint como las cabeceras: sin una cabecera no env
 
 ### Enviar deltas a un proyecto de OneUptime
 
-OneUptime envía los contadores y los histogramas como lo hace OpenTelemetry de forma predeterminada: cada punto contiene el total acumulado desde que se inició ese proceso del servidor. El explorador de métricas suma los puntos de cada paso de un gráfico, así que solo lee con exactitud los recuentos y los percentiles de un intervalo de tiempo a partir de deltas, puntos que contienen lo ocurrido desde el anterior. Cuando las métricas van a un proyecto de OneUptime, envía deltas:
+OneUptime envía los contadores y los histogramas como lo hace OpenTelemetry de forma predeterminada: cada punto contiene el total acumulado desde que se inició ese proceso del servidor. El explorador de métricas suma los puntos de un contador en cada paso de un gráfico, así que solo cuenta lo que ocurrió en un intervalo de tiempo a partir de deltas, puntos que contienen lo ocurrido desde el anterior. Cuando las métricas van a un proyecto de OneUptime, envía deltas:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ La fórmula `$b / $a * 100` es la proporción no entregada. Los operadores y los
 Comprueba que `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` y `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` estén definidas, y en Docker Compose que `DISABLE_TELEMETRY_FOR_APP` sea `false`, y luego reinicia OneUptime. Al arrancar, OneUptime registra una advertencia cuando no puede leer una cabecera o cuando no envía nada. Una métrica solo aparece cuando se registra algo, así que envía primero una notificación.
 :::
 
-:::details Un recuento solo crece, o un percentil apenas se mueve
+:::details Un recuento solo crece
 Las métricas llegan como totales acumulados. Envía deltas: consulta [Enviar deltas a un proyecto de OneUptime](#enviar-deltas-a-un-proyecto-de-oneuptime).
 :::
 

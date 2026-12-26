@@ -562,29 +562,21 @@ pub(super) fn rule_window(
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
 ) -> Vec<Statement> {
-    let bound = |before: String, ty: ChParamType, value: String| {
-        let mut part = Statement::from_sql(before);
-        part.push_param(ty, value);
+    let bound = |compared: &str, at: DateTime<Utc>| {
+        let mut part = Statement::from_sql(format!("{time_column} {compared} "));
+        part.push_param(ChParamType::DateTime, format_clickhouse_datetime(at));
         part
     };
-    vec![
-        bound(
-            "projectId = ".to_string(),
-            ChParamType::String,
-            project_id.to_string(),
-        ),
-        bound(
-            format!("{time_column} >= "),
-            ChParamType::DateTime,
-            format_clickhouse_datetime(window_start),
-        ),
-        bound(
-            format!("{time_column} < "),
-            ChParamType::DateTime,
-            format_clickhouse_datetime(window_end),
-        ),
-        Statement::from_sql("retentionDate >= now()"),
-    ]
+    let mut conditions = kept_rows(project_id);
+    conditions.extend([bound(">=", window_start), bound("<", window_end)]);
+    conditions
+}
+
+/// The rows of the rule's project that are still kept.
+fn kept_rows(project_id: Uuid) -> Vec<Statement> {
+    let mut of_project = Statement::from_sql("projectId = ");
+    of_project.push_param(ChParamType::String, project_id.to_string());
+    vec![of_project, Statement::from_sql("retentionDate >= now()")]
 }
 
 /// What a recording rule's query is held to: it only reads, for 30 seconds.
@@ -932,7 +924,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     .get("aggregationType")
                     .and_then(Value::as_str)
                     .unwrap_or("Sum");
-                let mut conditions = rule_window(project_id, "time", window_start, window_end);
+                let mut conditions = kept_rows(project_id);
                 conditions.push(bound_text("name = ", &metric_name, ""));
                 let value = src_obj
                     .get("filterAttributeValue")
@@ -941,7 +933,8 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 if let (Some(key), Some(value)) = (text_in(src, "filterAttributeKey"), value) {
                     conditions.push(attribute_is(&key, value));
                 }
-                let statement = minutes.of_metric(metric_name, agg_type, &conditions);
+                let window = (window_start, window_end);
+                let statement = minutes.of_metric(metric_name, agg_type, window, &conditions);
                 (agg_type, statement)
             } else {
                 let agg_type = src_obj
@@ -1399,6 +1392,7 @@ mod tests {
             database: "oneuptime",
             group_by: None,
         };
+        let window = (DateTime::UNIX_EPOCH, Utc::now());
         for (agg, level) in [
             ("P50", "(0.5)"),
             ("p50", "(0.5)"),
@@ -1408,7 +1402,7 @@ mod tests {
             ("P99", "(0.99)"),
             ("p99", "(0.99)"),
         ] {
-            let read = minutes.of_metric("http.requests", agg, &[]).sql;
+            let read = minutes.of_metric("http.requests", agg, window, &[]).sql;
             for of_level in ["quantile", "quantileExactWeighted"] {
                 let expected = format!(" {of_level}{level}(__sample.1");
                 assert!(read.contains(&expected), "{agg}: {read}");

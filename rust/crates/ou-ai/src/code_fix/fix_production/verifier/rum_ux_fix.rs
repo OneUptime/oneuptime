@@ -44,7 +44,9 @@ use crate::insight_scan::rum_ux::{
     normalize_rum_route_for_fingerprint, product_analytics_page_of_url_sql, read_non_negative_int,
     read_optional_finite_number, read_trimmed_string, PRODUCT_ANALYTICS_SOURCE_APP_VERSION_SQL,
 };
-use crate::insight_scan::rum_web_vitals::CoreWebVital;
+use crate::insight_scan::rum_web_vitals::{
+    measured_vitals, CoreWebVital, MEASUREMENTS_SQL, MEASUREMENT_SQL,
+};
 use crate::AiError;
 
 /// The most routes a frustration reading reads (`MAX_FRUSTRATION_ROUTES_READ`).
@@ -976,13 +978,8 @@ pub(super) fn web_vitals_measure_statement(
             names.push(name.to_string());
         }
     }
-    let mut statement = Statement::new();
-    statement
-        .push_sql(
-            "SELECT toFloat64(quantile(0.75)(if(isNotNull(value), value, if(isNotNull(count) AND count > 0, sum / count, NULL)))) AS p75, \
-             toFloat64(countIf(isNotNull(value) OR (isNotNull(count) AND count > 0))) AS sampleCount \
-             FROM MetricItemV3 WHERE projectId = ",
-        )
+    let mut of_vital = Statement::from_sql(" AND projectId = ");
+    of_vital
         .push_param(ChParamType::String, project_id.to_string())
         .push_sql(" AND assumeNotNull(primaryEntityType) = ")
         .push_param(
@@ -992,14 +989,9 @@ pub(super) fn web_vitals_measure_statement(
         .push_sql(" AND primaryEntityId = ")
         .push_param(ChParamType::String, app_id.to_string())
         .push_sql(" AND name IN ")
-        .push_text_array_param(&names, ou_db_ch::ParamOptions::plain())
-        .push_sql(" AND time >= ")
-        .push_param(ChParamType::DateTime64, clickhouse_time(from))
-        .push_sql(" AND time <= ")
-        .push_param(ChParamType::DateTime64, clickhouse_time(to))
-        .push_sql(" AND (isNotNull(value) OR (isNotNull(count) AND count > 0))");
+        .push_text_array_param(&names, ou_db_ch::ParamOptions::plain());
     if let Some(route) = route.filter(|route| !route.is_empty()) {
-        statement
+        of_vital
             .push_sql(" AND multiIf(attributes[")
             .push_param(ChParamType::String, PRIMARY_ROUTE_ATTRIBUTE.to_string())
             .push_sql("] != '', attributes[")
@@ -1012,13 +1004,18 @@ pub(super) fn web_vitals_measure_statement(
             .push_param(ChParamType::String, route.to_string());
     }
     if let Some(version) = version {
-        statement
+        of_vital
             .push_sql(" AND (attributes['app.version'] = ")
             .push_param(ChParamType::String, version.to_string())
             .push_sql(" OR attributes['service.version'] = ")
             .push_param(ChParamType::String, version.to_string())
             .push_sql(")");
     }
+    let mut statement = Statement::from_sql(format!(
+        "SELECT toFloat64(quantileExactWeightedIf(0.75)({MEASUREMENT_SQL}, {MEASUREMENTS_SQL}, \
+         {MEASUREMENTS_SQL} > 0)) AS p75, toFloat64(sum({MEASUREMENTS_SQL})) AS sampleCount FROM "
+    ));
+    statement.append(&measured_vitals(&of_vital, (from, to), from));
     statement
 }
 

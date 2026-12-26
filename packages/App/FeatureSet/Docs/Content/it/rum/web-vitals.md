@@ -132,7 +132,7 @@ La scheda valuta ogni valore con le soglie Core Web Vitals pubblicate da Google:
 | FCP | sotto 1800 ms | da 1800 a 3000 ms | 3000 ms o più |
 | TTFB | sotto 800 ms | da 800 a 1800 ms | 1800 ms o più |
 
-La scheda mostra la **media** sull'intervallo selezionato, non il 75° percentile che riportano gli strumenti sul campo di Google. È voluto: OneUptime legge i percentili di un istogramma dai suoi bucket, quindi un percentile è preciso solo quanto i bucket, mentre la media deriva dalla somma e dal conteggio esatti dell'istogramma. Con i bucket predefiniti di OpenTelemetry (`0, 5, 10, 25, 50, …`) ogni valore di CLS finisce nel primo bucket, e un 75° percentile segnerebbe 2,5 per una pagina che quasi non si muove.
+La scheda mostra la **media** sull'intervallo selezionato, non il 75° percentile che riportano gli strumenti sul campo di Google. È voluto: OneUptime legge i percentili di un istogramma dai suoi bucket, quindi un percentile è preciso solo quanto i bucket, mentre la media deriva dalla somma e dal conteggio esatti dell'istogramma. Con i bucket predefiniti di OpenTelemetry (`0, 5, 10, 25, 50, …`) ogni valore di CLS finisce nel primo bucket, e un 75° percentile segnerebbe 2,5 per una pagina che quasi non si muove. Ogni valore conta una sola volta, quando è stato misurato, per quanto a lungo la pagina resti aperta nel browser.
 
 > [!TIP]
 > Leggi la scheda come un andamento. Per il 75° percentile, registra con i limiti dei bucket indicati sopra, poi traccia la metrica nella pagina **Metriche** con l'aggregazione **P75**. Un monitor di metriche offre la stessa scelta.
@@ -292,7 +292,7 @@ Registrare l'URL concreto invece del modello di route crea una serie temporale p
 
 ## Avvisi su un vital
 
-La pagina **Raccomandazioni** dell'applicazione offre un monitor pronto all'uso per ogni vital. Ognuno legge la media su cinque minuti della sua metrica e scatta quando raggiunge la soglia di scadente di Google:
+La pagina **Raccomandazioni** dell'applicazione offre un monitor pronto all'uso per ogni vital. Ognuno legge la media di ciò che è stato misurato negli ultimi cinque minuti e scatta quando raggiunge la soglia di scadente di Google:
 
 | Raccomandazione | Metrica | Scatta a | Gravità |
 | --- | --- | --- | --- |

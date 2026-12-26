@@ -52,7 +52,7 @@ OneUptime braucht sowohl den Endpunkt als auch die Header: Ohne Header sendet es
 
 ### Deltas an ein OneUptime-Projekt senden
 
-OneUptime sendet Zähler und Histogramme so, wie OpenTelemetry es standardmäßig tut: Jeder Punkt enthält die laufende Summe seit dem Start dieses Serverprozesses. Der Metrik-Explorer addiert die Punkte in jedem Schritt eines Diagramms, daher liest er die Anzahlen und Perzentile eines Zeitraums nur aus Deltas genau, aus Punkten, die enthalten, was seit dem vorherigen geschehen ist. Wenn die Metriken an ein OneUptime-Projekt gehen, senden Sie Deltas:
+OneUptime sendet Zähler und Histogramme so, wie OpenTelemetry es standardmäßig tut: Jeder Punkt enthält die laufende Summe seit dem Start dieses Serverprozesses. Der Metrik-Explorer addiert die Punkte eines Zählers in jedem Schritt eines Diagramms, daher zählt er das, was in einem Zeitraum geschah, nur aus Deltas, aus Punkten, die enthalten, was seit dem vorherigen geschehen ist. Wenn die Metriken an ein OneUptime-Projekt gehen, senden Sie Deltas:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ Die Formel `$b / $a * 100` ist der nicht zugestellte Anteil. Netzbetreiber und a
 Prüfen Sie, dass `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` und `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` beide gesetzt sind und in Docker Compose `DISABLE_TELEMETRY_FOR_APP` auf `false` steht, und starten Sie OneUptime dann neu. Beim Start protokolliert OneUptime eine Warnung, wenn es einen Header nicht lesen kann oder wenn es nichts sendet. Eine Metrik erscheint erst, wenn etwas erfasst wurde, senden Sie also zuerst eine Benachrichtigung.
 :::
 
-:::details Eine Anzahl wächst nur, oder ein Perzentil bewegt sich kaum
+:::details Eine Anzahl wächst nur
 Die Metriken kommen als laufende Summen an. Senden Sie Deltas: siehe [Deltas an ein OneUptime-Projekt senden](#deltas-an-ein-oneuptime-projekt-senden).
 :::
 

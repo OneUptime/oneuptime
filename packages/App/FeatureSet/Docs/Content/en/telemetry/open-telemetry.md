@@ -437,6 +437,23 @@ The body scan suits plain-text logs such as raw stdout, journald or syslog that 
 
 Detection is on by default. On a self-hosted installation, turn it off by setting `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` on the `app` service — and on the `worker` too, if you run the Helm chart's dedicated worker.
 
+## Running totals and deltas
+
+An OpenTelemetry SDK sends counters and histograms as running totals unless you tell it otherwise: each export holds everything since your process started. With this variable, each export holds what happened since the one before it, a delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime reads both. What differs is what a chart and a [Metrics monitor](/docs/monitor/metrics-monitor) can tell you:
+
+| Metric | As running totals | As deltas |
+| --- | --- | --- |
+| A histogram, such as a request duration | The average, the count and the percentiles of a time range are those of what was measured in it. The lowest and the highest value are read from the buckets. | The same, with the exact lowest and highest value. |
+| A counter, such as orders placed | A chart draws the total since the start. **Convert to per-second rate** in the [Metrics Explorer](/docs/telemetry/metrics-explorer) shows how fast it grows. | **Sum** is how many there were in each step of the chart. |
+
+A web page should send deltas, as in [Browser Setup](/docs/rum/browser-setup#add-logs-and-metrics), because its tab may sleep for hours between two exports. Keep running totals when your collector also sends the metrics to Prometheus, which expects them.
+
 ## Troubleshooting
 
 :::details No data appears, and the exporter logs `401`

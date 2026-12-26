@@ -52,7 +52,7 @@ OneUptime needs both the endpoint and the headers: it sends nothing without a he
 
 ### Send deltas to a OneUptime project
 
-OneUptime sends counters and histograms the way OpenTelemetry does by default: each point holds the running total since that server process started. The metrics explorer adds up the points in each step of a chart, so it reads the counts and percentiles of a time range exactly only from deltas, points that hold what happened since the previous one. When the metrics go to a OneUptime project, send deltas:
+OneUptime sends counters and histograms the way OpenTelemetry does by default: each point holds the running total since that server process started. The metrics explorer adds up the points of a counter in each step of a chart, so it counts what happened in a time range only from deltas, points that hold what happened since the previous one. When the metrics go to a OneUptime project, send deltas:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ The formula `$b / $a * 100` is the share not delivered. Carriers and phones that
 Check that `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` and `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` are both set, and in Docker Compose that `DISABLE_TELEMETRY_FOR_APP` is `false`, then restart OneUptime. As it starts, OneUptime logs a warning when it cannot read a header, or when it sends nothing. A metric appears only once something is recorded, so send a notification first.
 :::
 
-:::details A count only ever grows, or a percentile barely moves
+:::details A count only ever grows
 The metrics arrive as running totals. Send deltas: see [Send deltas to a OneUptime project](#send-deltas-to-a-oneuptime-project).
 :::
 

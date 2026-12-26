@@ -32,16 +32,17 @@ pub async fn answer_aggregate(
         }
     }
 
-    let metric_hints = if table.table_name == "MetricItemV3" {
+    let (metric_hints, is_distribution) = if table.table_name == "MetricItemV3" {
         resolve_metric_routing_hints(client, cache.backend().as_ref(), table, &req).await
     } else {
-        MetricRoutingHints::default()
+        (MetricRoutingHints::default(), false)
     };
     let compiled = compile_table_aggregate(table, client.database(), &req, &metric_hints)?;
     let rows = client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
-    let answer = answer_of_rows(&req, &rows);
+    let measured_per = is_distribution.then(|| measured_per(&req)).flatten();
+    let answer = answer_of_rows(&req, &rows, measured_per);
 
     if let Some(key) = &cache_key {
         cache.set_json(key, &answer, bucket).await;
@@ -82,8 +83,28 @@ fn cache_key_of(
     )
 }
 
+/// How long the steps of `req` are when each value of a histogram's chart is what was measured
+/// in its own step: how much, or how often. Such a value over the length of its step is a rate.
+/// A counter's value is the total it stood at, and its rate is what that grew by.
+fn measured_per(req: &AggregateRequest) -> Option<AggregationInterval> {
+    let is_amount = matches!(
+        req.aggregation_type,
+        AggregationType::Sum | AggregationType::Count
+    );
+    let interval = AggregationInterval::for_window(
+        req.start_timestamp,
+        req.end_timestamp,
+        req.aggregation_interval,
+    );
+    (is_amount && !interval.is_total()).then_some(interval)
+}
+
 /// The rows ClickHouse answered `req` with, as its reader gets them.
-fn answer_of_rows(req: &AggregateRequest, rows: &[Value]) -> Value {
+fn answer_of_rows(
+    req: &AggregateRequest,
+    rows: &[Value],
+    measured_per: Option<AggregationInterval>,
+) -> Value {
     let total_groups: Option<u64> =
         rows.first()
             .and_then(|r| r.get("__total_groups"))
@@ -140,5 +161,8 @@ fn answer_of_rows(req: &AggregateRequest, rows: &[Value]) -> Value {
         answer.insert("totalGroups".to_string(), json!(tg));
     }
     answer.insert("truncated".to_string(), Value::Bool(truncated));
+    if let Some(interval) = measured_per {
+        answer.insert("measuredPer".to_string(), json!(interval));
+    }
     Value::Object(answer)
 }
