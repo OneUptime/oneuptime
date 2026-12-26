@@ -1030,8 +1030,8 @@ pub fn format_cloud_dry_run_verdict(verdict: CloudDryRunVerdict) -> String {
     )
 }
 
-/// The longest first line the server reads a replaced value or a dry run's verdict from
-/// (`MAX_REPLACED_VALUE_LINE_LENGTH`), in UTF-16 code units.
+/// The longest first line the server reads a replaced value, a dry run's verdict or a write path
+/// from (`MAX_REPLACED_VALUE_LINE_LENGTH`), in UTF-16 code units.
 const MAX_REPLACED_VALUE_LINE_LENGTH: usize = 2048;
 
 /// The JSON object on the first line of `output` after `prefix`, when that line starts with it,
@@ -1050,6 +1050,14 @@ fn first_line_object(output: &str, prefix: &str) -> Option<Map<String, Value>> {
         Ok(Value::Object(object)) => Some(object),
         _ => None,
     }
+}
+
+/// `output` without its first line, when that starts with `prefix`.
+fn without_first_line<'o>(output: &'o str, prefix: &str) -> &'o str {
+    if !output.starts_with(prefix) {
+        return output;
+    }
+    output.split_once('\n').map_or("", |(_, rest)| rest)
 }
 
 /// The value a change's output says it replaced (`readCloudReplacedValue`): its first line,
@@ -1082,10 +1090,7 @@ pub fn read_cloud_dry_run_verdict(output: &str) -> Option<CloudDryRunVerdict> {
 /// A dry run's output without its verdict line (`withoutCloudDryRunVerdict`): what is left starts
 /// with the replaced-value line when the change would run.
 pub fn without_cloud_dry_run_verdict(output: &str) -> &str {
-    if !output.starts_with(CLOUD_DRY_RUN_PREFIX) {
-        return output;
-    }
-    output.split_once('\n').map_or("", |(_, rest)| rest)
+    without_first_line(output, CLOUD_DRY_RUN_PREFIX)
 }
 
 /// The line `cloud whoami` starts its output with: whether a change can run as the agent is set
@@ -1103,6 +1108,18 @@ pub enum CloudWritePathState {
     Unusable,
 }
 
+impl CloudWritePathState {
+    const ALL: [Self; 3] = [Self::Usable, Self::Unset, Self::Unusable];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CloudWritePathState::Usable => "usable",
+            CloudWritePathState::Unset => "unset",
+            CloudWritePathState::Unusable => "unusable",
+        }
+    }
+}
+
 /// Why every change fails (`CloudWritePathProblem`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudWritePathProblem {
@@ -1112,6 +1129,22 @@ pub enum CloudWritePathProblem {
     UnreadableSetting,
     /// It names one of another account, subscription or project than the one the agent serves.
     AnotherAccount,
+}
+
+impl CloudWritePathProblem {
+    const ALL: [Self; 3] = [
+        Self::CannotSignIn,
+        Self::UnreadableSetting,
+        Self::AnotherAccount,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CloudWritePathProblem::CannotSignIn => "cannot-sign-in",
+            CloudWritePathProblem::UnreadableSetting => "unreadable-setting",
+            CloudWritePathProblem::AnotherAccount => "another-account",
+        }
+    }
 }
 
 /// What `cloud whoami` reports of the write path (`CloudWritePath`).
@@ -1124,20 +1157,45 @@ pub struct CloudWritePath {
 
 /// The write-path line (`formatCloudWritePath`).
 pub fn format_cloud_write_path(path: CloudWritePath) -> String {
-    let state = match path.state {
-        CloudWritePathState::Usable => "usable",
-        CloudWritePathState::Unset => "unset",
-        CloudWritePathState::Unusable => "unusable",
-    };
+    let state = path.state.as_str();
     if path.state != CloudWritePathState::Unusable {
         return format!("{CLOUD_WRITE_PATH_PREFIX}{{\"state\":\"{state}\"}}");
     }
-    let problem = match path.problem.unwrap_or(CloudWritePathProblem::CannotSignIn) {
-        CloudWritePathProblem::CannotSignIn => "cannot-sign-in",
-        CloudWritePathProblem::UnreadableSetting => "unreadable-setting",
-        CloudWritePathProblem::AnotherAccount => "another-account",
-    };
+    let problem = path.problem.unwrap_or(CloudWritePathProblem::CannotSignIn);
+    let problem = problem.as_str();
     format!("{CLOUD_WRITE_PATH_PREFIX}{{\"state\":\"{state}\",\"problem\":\"{problem}\"}}")
+}
+
+/// What `cloud whoami`'s output says of the write path, from its first line
+/// (`readCloudWritePath`); none when it says nothing (an older agent, another command) or the
+/// line cannot be read. An unusable one always has a problem.
+pub fn read_cloud_write_path(output: &str) -> Option<CloudWritePath> {
+    let line = first_line_object(output, CLOUD_WRITE_PATH_PREFIX)?;
+    let says = |key: &str| line.get(key).and_then(Value::as_str);
+    let state = says("state")?;
+    let state = CloudWritePathState::ALL
+        .into_iter()
+        .find(|known| known.as_str() == state)?;
+    if state != CloudWritePathState::Unusable {
+        return Some(CloudWritePath {
+            state,
+            problem: None,
+        });
+    }
+    let problem = says("problem")?;
+    let problem = CloudWritePathProblem::ALL
+        .into_iter()
+        .find(|known| known.as_str() == problem)?;
+    Some(CloudWritePath {
+        state,
+        problem: Some(problem),
+    })
+}
+
+/// `cloud whoami`'s output without its write-path line, as a person reads it
+/// (`withoutCloudWritePath`).
+pub fn without_cloud_write_path(output: &str) -> &str {
+    without_first_line(output, CLOUD_WRITE_PATH_PREFIX)
 }
 
 /// How a change is undone (`CloudUndoResult`).

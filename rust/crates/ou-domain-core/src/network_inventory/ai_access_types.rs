@@ -7,6 +7,7 @@ use crate::state::CoreDomainState;
 use crate::DomainError;
 use ou_config::each_once;
 use ou_db_pg::server_products::ProductKey;
+use ou_resource_policy::cloud_catalog::CloudWritePathProblem;
 use ou_resource_policy::AiResourceType as PolicyKind;
 use serde_json::{json, Map, Value};
 
@@ -32,9 +33,6 @@ pub(super) const RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX: &str = "resource-ai-agent:
 
 /// Maximum accounts listed or keyed per AWS Organization call.
 pub(super) const CLOUD_ORGANIZATION_MAX_ACCOUNTS: usize = 500;
-
-/// Prefix of the first line `cloud whoami` prints to report whether the write path works.
-pub(super) const CLOUD_WRITE_PATH_PREFIX: &str = "ONEUPTIME_WRITE_PATH:";
 
 /// Supported `AiResourceType` enum values (exact wire & DB strings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -554,48 +552,23 @@ pub(super) fn split_command_argv(command: &str) -> (String, Vec<String>) {
     (program, args)
 }
 
-/// Reads an optional `ONEUPTIME_WRITE_PATH:<state>` header from `cloud whoami` output and strips
-/// that machine-readable header line from what the UI renders.
-pub(super) fn parse_cloud_write_path_output(raw_output: &str) -> (Option<String>, String) {
-    let Some(first_line) = raw_output.lines().next() else {
-        return (None, String::new());
-    };
-    let Some(rest) = first_line.strip_prefix(CLOUD_WRITE_PATH_PREFIX) else {
-        return (None, raw_output.to_string());
-    };
-    let cleaned = raw_output
-        .split_once('\n')
-        .map(|(_, tail)| tail.to_string())
-        .unwrap_or_default();
-    let token = rest.trim();
-    let problem = match token {
-        "unusable:unreadable-setting" | "unreadable-setting" => {
-            Some("unreadable-setting".to_string())
-        }
-        "unusable:another-account" | "another-account" => Some("another-account".to_string()),
-        "unusable:cannot-sign-in" | "cannot-sign-in" => Some("cannot-sign-in".to_string()),
-        _ => None,
-    };
-    (problem, cleaned)
-}
-
 /// Builds the amber warning message when a Cloud AI agent's read path works but its write path
 /// fails (`ResourceAiAccessAPI.getAccessTestWritePathMessage`).
 pub(super) fn cloud_write_path_message(
     kind: AiResourceKind,
-    problem: &str,
+    problem: CloudWritePathProblem,
     agent_name: &str,
 ) -> String {
     let (write_path, account) = kind.cloud_write_path().unwrap_or(("write role", "account"));
     let rerun = "Run its setup command again from Change on this page";
     match problem {
-        "unreadable-setting" => format!(
+        CloudWritePathProblem::UnreadableSetting => format!(
             "The {agent_name} reads this {account}, but it makes no change: the {write_path} it is set up with is not one it can use. {rerun}, which sets it. The output below says what is wrong."
         ),
-        "another-account" => format!(
+        CloudWritePathProblem::AnotherAccount => format!(
             "The {agent_name} reads this {account}, but it makes no change: its {write_path} belongs to another {account}. {rerun}, in this {account}. The output below says which."
         ),
-        _ => {
+        CloudWritePathProblem::CannotSignIn => {
             let fix = match kind {
                 AiResourceKind::AwsAccount => {
                     "it makes the write role and lets the agent's own role assume it"
@@ -617,7 +590,10 @@ pub(super) fn cloud_write_path_message(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_allowlist, split_command_argv, AiResourceKind};
+    use super::{
+        cloud_write_path_message, normalize_allowlist, split_command_argv, AiResourceKind,
+    };
+    use ou_resource_policy::cloud_catalog::CloudWritePathProblem;
     use ou_resource_policy::{evaluate_argv, AiResourceType, ResourceCommandTier};
 
     /// An agent refuses a command that its policy reads in other words than it was sent, and one
@@ -656,6 +632,52 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// What stands in the way of a cloud agent's changes, and what a person does about it, in the
+    /// words of each cloud.
+    #[test]
+    fn a_cloud_agent_whose_changes_fail_is_told_with_what_fixes_it() {
+        let rerun = "Run its setup command again from Change on this page";
+        for (kind, account, identity, fix) in [
+            (
+                AiResourceKind::AwsAccount,
+                "account",
+                "write role",
+                "it makes the write role and lets the agent's own role assume it",
+            ),
+            (
+                AiResourceKind::AzureSubscription,
+                "subscription",
+                "write identity",
+                "it makes the write identity and attaches it where the agent runs",
+            ),
+            (
+                AiResourceKind::GoogleCloudProject,
+                "project",
+                "write service account",
+                "it makes the write service account and lets the agent's own service account ask for its token. A grant made a few minutes ago can still be on its way",
+            ),
+        ] {
+            let reads = format!("The Cloud AI agent reads this {account}, but");
+            for (problem, says) in [
+                (
+                    CloudWritePathProblem::CannotSignIn,
+                    format!("{reads} every change will fail: it could not sign in as its {identity}. {rerun}: {fix}. The output below says what the cloud answered."),
+                ),
+                (
+                    CloudWritePathProblem::UnreadableSetting,
+                    format!("{reads} it makes no change: the {identity} it is set up with is not one it can use. {rerun}, which sets it. The output below says what is wrong."),
+                ),
+                (
+                    CloudWritePathProblem::AnotherAccount,
+                    format!("{reads} it makes no change: its {identity} belongs to another {account}. {rerun}, in this {account}. The output below says which."),
+                ),
+            ] {
+                let told = cloud_write_path_message(kind, problem, "Cloud AI agent");
+                assert_eq!(told, says);
+            }
+        }
     }
 
     #[test]

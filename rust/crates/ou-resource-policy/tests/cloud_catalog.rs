@@ -9,10 +9,10 @@
 use ou_resource_policy::cloud_catalog::{
     format_cloud_dry_run_verdict, format_cloud_replaced_value, format_cloud_write_path,
     get_cloud_undo_command, parse_cloud_command, read_cloud_dry_run_verdict,
-    read_cloud_replaced_value, without_cloud_dry_run_verdict, CloudDryRunVerdict,
-    CloudOperationRunsOn, CloudOperationSpec, CloudParamKind, CloudProvider, CloudUndoResult,
-    CloudWritePath, CloudWritePathProblem, CloudWritePathState, CLOUD_DRY_RUN_OPERATION,
-    CLOUD_OPERATIONS, CLOUD_RESOURCE_KINDS,
+    read_cloud_replaced_value, read_cloud_write_path, without_cloud_dry_run_verdict,
+    without_cloud_write_path, CloudDryRunVerdict, CloudOperationRunsOn, CloudOperationSpec,
+    CloudParamKind, CloudProvider, CloudUndoResult, CloudWritePath, CloudWritePathProblem,
+    CloudWritePathState, CLOUD_DRY_RUN_OPERATION, CLOUD_OPERATIONS, CLOUD_RESOURCE_KINDS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -221,6 +221,55 @@ fn an_agents_first_lines_read_as_nodes() -> TestResult {
         );
     }
     Ok(())
+}
+
+/// What `cloud whoami` says of the agent's changes reads back as it was written (#18544): from the
+/// first line only, which a person is not shown.
+#[test]
+fn the_write_path_of_an_agent_is_read_back_and_not_shown() {
+    let rest = "Cloud: AWS\noneuptime-write-path: {\"state\":\"unusable\",\"problem\":\"another-account\"}";
+    let unusable = [
+        CloudWritePathProblem::CannotSignIn,
+        CloudWritePathProblem::UnreadableSetting,
+        CloudWritePathProblem::AnotherAccount,
+    ]
+    .map(|problem| (CloudWritePathState::Unusable, Some(problem)));
+    for (state, problem) in [
+        (CloudWritePathState::Usable, None),
+        (CloudWritePathState::Unset, None),
+    ]
+    .into_iter()
+    .chain(unusable)
+    {
+        let path = CloudWritePath { state, problem };
+        let line = format_cloud_write_path(path);
+        let output = format!("{line}\n{rest}");
+        assert_eq!(read_cloud_write_path(&output), Some(path));
+        assert_eq!(read_cloud_write_path(&line), Some(path));
+        assert_eq!(without_cloud_write_path(&output), rest);
+        assert_eq!(without_cloud_write_path(&line), "");
+    }
+
+    // An older agent's output, another command's, and lines that say nothing it knows.
+    let too_long = format!(
+        "oneuptime-write-path: {{\"state\":\"usable\",\"x\":\"{}\"}}",
+        "a".repeat(3000)
+    );
+    for output in [
+        rest,
+        "",
+        "oneuptime-dry-run: {\"verdict\":\"would-run\"}",
+        "oneuptime-write-path: nope\nCloud: AWS",
+        "oneuptime-write-path: [\"usable\"]",
+        "oneuptime-write-path: {\"state\":\"fine\"}",
+        "oneuptime-write-path: {\"problem\":\"cannot-sign-in\"}",
+        "oneuptime-write-path: {\"state\":\"unusable\"}",
+        "oneuptime-write-path: {\"state\":\"unusable\",\"problem\":\"gremlins\"}",
+        &too_long,
+    ] {
+        assert_eq!(read_cloud_write_path(output), None, "{output}");
+    }
+    assert_eq!(without_cloud_write_path(rest), rest);
 }
 
 /// What an agent's first lines say reads back as Node's `readCloudReplacedValue`,

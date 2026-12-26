@@ -7,8 +7,9 @@
 //!   cloud & notice routes, `network-device/{id}/refresh`, network/host/site/latency summaries,
 //!   and saved connection `test`/`read-now`/`add-devices` routes + saved `provider` locking.
 //! - `#16548` (`R3-T2-06`): Exact Dashboard wire contracts across all 13 AI access routes,
-//!   real `RunnerJob`-backed `/test` execution (including `ONEUPTIME_WRITE_PATH:` amber verdict
-//!   and per-cluster `429` rate limit), `/logs` & `/insights` schemas with RBAC filtering.
+//!   real `RunnerJob`-backed `/test` execution (including the amber verdict on a cloud agent's
+//!   write path and the per-cluster `429` rate limit), `/logs` & `/insights` schemas with RBAC
+//!   filtering.
 //! - `#16549` (`R3-T2-07`): `POST /network-site-assignment-rule/{id}/run` and
 //!   `POST /network-device-label-rule/{id}/run` honoring JSONB `criteria`, `isEnabled`,
 //!   `reassignDevicesAlreadyInASite`, `sysName`/`dnsName`, priority & `createdAt` tie-breaks,
@@ -31,6 +32,9 @@ use ou_db_pg::{
 use ou_domain_core::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_resource_policy::cloud_catalog::{
+    format_cloud_write_path, CloudWritePath, CloudWritePathProblem, CloudWritePathState,
+};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1527,8 +1531,8 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
 }
 
 /// `#16548` (`R3-T2-06`): Exact Dashboard wire contracts across all 13 AI access routes, real
-/// `RunnerJob`-backed `/test` execution (including `ONEUPTIME_WRITE_PATH:` amber verdict and
-/// per-cluster `429` rate limit), and `/logs` + `/insights` schemas with RBAC filtering.
+/// `RunnerJob`-backed `/test` execution (including the amber verdict on a cloud agent's write path
+/// and the per-cluster `429` rate limit), and `/logs` + `/insights` schemas with RBAC filtering.
 #[tokio::test]
 async fn r3_t2_06_ai_access_wire_contracts_real_runner_jobs_and_rate_limits_pg() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);
@@ -1618,9 +1622,22 @@ async fn r3_t2_06_ai_access_wire_contracts_real_runner_jobs_and_rate_limits_pg()
     assert_eq!(res_status["isInvestigationReady"], true);
     assert_eq!(res_status["isRemediationReady"], true);
 
-    // 2. Real RunnerJob-backed K8s /test + Resource /test (with ONEUPTIME_WRITE_PATH amber verdict).
+    // 2. Real RunnerJob-backed K8s /test + Resource /test: a cloud agent that cannot sign in as its
+    // write role, then one that can (#18544).
     let worker_pool = pool.clone();
     let worker = tokio::spawn(async move {
+        let mut write_paths = [
+            CloudWritePath {
+                state: CloudWritePathState::Unusable,
+                problem: Some(CloudWritePathProblem::CannotSignIn),
+            },
+            CloudWritePath {
+                state: CloudWritePathState::Usable,
+                problem: None,
+            },
+        ]
+        .map(format_cloud_write_path)
+        .into_iter();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
         while tokio::time::Instant::now() < deadline {
             let rows = sqlx::query(
@@ -1637,9 +1654,10 @@ async fn r3_t2_06_ai_access_wire_contracts_real_runner_jobs_and_rate_limits_pg()
                 if let Ok(jid) = row.try_get::<Uuid, _>("_id") {
                     let step_type: String = row.try_get("stepType").unwrap_or_default();
                     let out = if step_type == "ResourceCommand" {
-                        "ONEUPTIME_WRITE_PATH:unusable:cannot-sign-in\nAccount: 111111111111"
+                        let write_path = write_paths.next().unwrap_or_default();
+                        format!("{write_path}\nAccount: 111111111111")
                     } else {
-                        "Client Version: v1.31.2"
+                        "Client Version: v1.31.2".to_string()
                     };
                     let _ = sqlx::query(
                         r#"UPDATE "RunnerJob"
@@ -1682,18 +1700,37 @@ async fn r3_t2_06_ai_access_wire_contracts_real_runner_jobs_and_rate_limits_pg()
     assert_eq!(k8s_test["status"]["clusterId"], cluster_id.to_string());
     assert!(k8s_test["status"]["lastVerifiedAt"].is_string());
 
-    let (st, res_test) = post_user(
-        &h.app,
-        "/resource-ai-access/test",
-        &owner_jwt,
-        project_id,
-        json!({ "resourceType": "AwsAccount", "resourceId": acct_a }),
-    )
-    .await?;
-    worker.abort();
+    let test_account = || {
+        post_user(
+            &h.app,
+            "/resource-ai-access/test",
+            &owner_jwt,
+            project_id,
+            json!({ "resourceType": "AwsAccount", "resourceId": acct_a }),
+        )
+    };
+    let (st, res_test) = test_account().await?;
     assert_eq!(st, StatusCode::OK, "res test: {res_test}");
     assert_eq!(res_test["ok"], true);
     assert_eq!(res_test["writePathProblem"], "cannot-sign-in");
+    let message = res_test["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("every change will fail: it could not sign in as its write role"),
+        "{res_test}"
+    );
+    assert_eq!(
+        res_test["results"][0]["output"], "Account: 111111111111",
+        "{res_test}"
+    );
+    let (st, can_change) = test_account().await?;
+    worker.abort();
+    assert_eq!(st, StatusCode::OK, "res test: {can_change}");
+    assert_eq!(can_change["ok"], true, "{can_change}");
+    assert_eq!(can_change.get("writePathProblem"), None, "{can_change}");
+    assert_eq!(
+        can_change["results"][0]["output"], "Account: 111111111111",
+        "{can_change}"
+    );
     let res_results = res_test["results"]
         .as_array()
         .ok_or("res results missing")?;
