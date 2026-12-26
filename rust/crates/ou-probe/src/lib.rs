@@ -27,6 +27,7 @@ pub mod outbound_proxy;
 pub mod packet_capture;
 pub mod pending_work;
 pub mod pinned_tls;
+mod private_network;
 pub mod proxy_tunnel;
 pub mod receivers;
 pub mod recent_problems;
