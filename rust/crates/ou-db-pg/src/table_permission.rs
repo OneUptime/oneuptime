@@ -801,6 +801,22 @@ pub const CLOUD_CONNECTION: ModelPermissions =
 pub const CLOUD_RESOURCE: ModelPermissions =
     ModelPermissions::from_ir(ir_table_permissions::CLOUD_RESOURCE);
 
+/// `CloudCostRecommendation` (`Models/DatabaseModels/CloudCostRecommendation.ts`): a saving.
+pub const CLOUD_COST_RECOMMENDATION: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::CLOUD_COST_RECOMMENDATION);
+
+/// `CodeRepository` (`Models/DatabaseModels/CodeRepository.ts`).
+pub const CODE_REPOSITORY: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::CODE_REPOSITORY);
+
+/// `DeviceManagementConnection` (`Models/DatabaseModels/DeviceManagementConnection.ts`).
+pub const DEVICE_MANAGEMENT_CONNECTION: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::DEVICE_MANAGEMENT_CONNECTION);
+
+/// `NetworkControllerConnection` (`Models/DatabaseModels/NetworkControllerConnection.ts`).
+pub const NETWORK_CONTROLLER_CONNECTION: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::NETWORK_CONTROLLER_CONNECTION);
+
 /// `NetworkDevice` (`Models/DatabaseModels/NetworkDevice.ts`).
 pub const NETWORK_DEVICE: ModelPermissions =
     ModelPermissions::from_ir(ir_table_permissions::NETWORK_DEVICE);
@@ -828,6 +844,10 @@ pub const DECLARED_MODELS: &[ModelPermissions] = &[
     ALERT,
     CLOUD_CONNECTION,
     CLOUD_RESOURCE,
+    CLOUD_COST_RECOMMENDATION,
+    CODE_REPOSITORY,
+    DEVICE_MANAGEMENT_CONNECTION,
+    NETWORK_CONTROLLER_CONNECTION,
     NETWORK_DEVICE,
     NETWORK_DEVICE_DISCOVERY_SCAN,
     NETWORK_ENDPOINT,

@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "इंटरनेट पर कोई इसे नहीं पढ़ सकता",
   "Nobody on the internet can write to it": "इंटरनेट पर कोई इसमें नहीं लिख सकता",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "इन नीतियों के पहले स्तरों पर अभी कोई यह फ़ायर ड्रिल प्राप्त नहीं कर सकता, इसलिए यह कुछ नहीं भेजेगी। बाद का कोई स्तर कर सकता है।",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "इस संसाधन का कोई मालिक नहीं है, इसलिए कोई प्रोजेक्ट स्वामी या प्रोजेक्ट एडमिन इसे स्वीकृत करता है।",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "इस संसाधन का कोई मालिक नहीं है, इसलिए कोई प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन या क्लाउड एडमिन इसे स्वीकृत करता है।",
   "Nobody owns this sensitive store": "इस संवेदनशील स्टोर का कोई मालिक नहीं है",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "अभी तक इस स्टोर का कोई मालिक नहीं है। मालिक को इसकी समस्याएं मिलती हैं; स्वामी नियम इसके जैसे हर स्टोर के लिए मालिक तय कर सकते हैं।",
   "Nobody owns this store.": "इस डेटा स्टोर का कोई मालिक नहीं है।",

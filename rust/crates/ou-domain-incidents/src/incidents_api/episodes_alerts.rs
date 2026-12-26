@@ -27,16 +27,12 @@ pub(super) async fn generate_episode_postmortem_from_ai(
     let episode_id = parse_uuid(&episode_id_raw, "Invalid Episode ID")?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    if !holds_any_permission(
+    assert_may_draft(
+        &INCIDENT_EPISODE_UPDATE,
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin", "EditIncidentEpisode"],
-    ) {
-        return Err(DomainError::BadData(
-            "You do not have permission to generate postmortem for this episode. You need to have one of these permissions: Project Owner, Project Admin, Edit Incident Episode."
-                .to_string(),
-        ));
-    }
+        "a postmortem for this episode",
+    )?;
 
     // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_EPISODE_READ.assert_held(&props, &project_id, "read")?;
@@ -835,20 +831,12 @@ pub(super) async fn generate_alert_note_from_ai(
     let alert_id = parse_uuid(&alert_id_raw, "Invalid Alert ID")?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    if !holds_any_permission(
+    assert_may_draft(
+        &ALERT_INTERNAL_NOTE_CREATE,
         &props,
         &project_id,
-        &[
-            "ProjectOwner",
-            "ProjectAdmin",
-            "EditAlert",
-            "CreateAlertInternalNote",
-        ],
-    ) {
-        return Err(DomainError::BadData(
-            "You do not have permission to generate notes for this alert.".to_string(),
-        ));
-    }
+        "a note for this alert",
+    )?;
 
     // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     ALERT_READ.assert_held(&props, &project_id, "read")?;
@@ -910,24 +898,18 @@ pub(super) async fn generate_scheduled_maintenance_note_from_ai(
     )?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    if !holds_any_permission(
-        &props,
-        &project_id,
-        &[
-            "ProjectOwner",
-            "ProjectAdmin",
-            "EditProjectScheduledMaintenance",
-            "CreateScheduledMaintenanceInternalNote",
-            "CreateScheduledMaintenancePublicNote",
-        ],
-    ) {
-        return Err(DomainError::BadData(
-            "You do not have permission to generate notes for this scheduled maintenance."
-                .to_string(),
-        ));
-    }
-
     let audience = note_audience_in(&body_map)?;
+    let (adding, note) = match audience {
+        NoteAudience::Public => (
+            &SCHEDULED_MAINTENANCE_PUBLIC_NOTE_CREATE,
+            "a public note for this maintenance event",
+        ),
+        NoteAudience::Internal => (
+            &SCHEDULED_MAINTENANCE_INTERNAL_NOTE_CREATE,
+            "an internal note for this maintenance event",
+        ),
+    };
+    assert_may_draft(adding, &props, &project_id, note)?;
 
     // `findOneById` with the caller's props: their permissions, labels and ownership.
     let not_found = || DomainError::NotFound("Scheduled Maintenance not found".to_string());

@@ -29,7 +29,7 @@ Le chat arrivano come le chiamate di IA delle tue app, quindi regole di scrub, f
 
 ## Prima di iniziare
 
-- Il ruolo Proprietario del progetto o Amministratore del progetto. Solo loro possono collegare, modificare o rimuovere uno strumento.
+- Il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore dell'IA / LLM. Solo loro possono collegare, modificare o rimuovere uno strumento.
 - Un amministratore dello strumento, per creare la credenziale: la sezione di ogni strumento, più sotto, dice quale.
 - Le tue persone avvisate, e la risposta del tuo ufficio legale o HR.
 
@@ -139,7 +139,7 @@ Per Copilot, concedi il consenso amministratore per le autorizzazioni Graph dell
 :::
 
 :::details Qualcuno non vede le conversazioni
-**Chi può leggere le conversazioni** è impostato su **Proprietari del progetto e Amministratori del progetto**. Un Proprietario del progetto o un Amministratore del progetto può cambiarlo con **Modifica** nella riga della connessione.
+**Chi può leggere le conversazioni** è impostato su **Proprietari del progetto e Amministratori del progetto**. Un Proprietario del progetto, un Amministratore del progetto o un Amministratore dell'IA / LLM può cambiarlo con **Modifica** nella riga della connessione.
 :::
 
 :::details Le conversazioni mostrano chi ha chiesto, ma non le parole

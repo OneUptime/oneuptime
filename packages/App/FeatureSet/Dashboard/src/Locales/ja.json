@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "インターネット上の誰も読み取れない",
   "Nobody on the internet can write to it": "インターネット上の誰も書き込めない",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "これらのポリシーの最初のレベルには今この障害対応訓練を受け取れる人がいないため、何も送信されません。後のレベルなら受け取れます。",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "このリソースには所有者がいないため、プロジェクト所有者またはプロジェクト管理者が承認します。",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "このリソースには所有者がいないため、プロジェクト所有者、プロジェクト管理者、またはクラウド管理者が承認します。",
   "Nobody owns this sensitive store": "この機密データストアには所有者がいない",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "このデータストアにはまだ所有者がいません。所有者には問題が届きます。所有者ルールを使えば、同様のすべてのデータストアに所有者を指定できます。",
   "Nobody owns this store.": "このデータストアには所有者がいません。",

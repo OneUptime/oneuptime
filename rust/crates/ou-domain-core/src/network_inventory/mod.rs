@@ -80,8 +80,9 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
-    ModelPermissions, CLOUD_CONNECTION, CLOUD_RESOURCE, MONITOR, NETWORK_DEVICE,
-    NETWORK_DEVICE_DISCOVERY_SCAN, NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
+    ModelPermissions, CLOUD_CONNECTION, CLOUD_RESOURCE, DEVICE_MANAGEMENT_CONNECTION, MONITOR,
+    NETWORK_CONTROLLER_CONNECTION, NETWORK_DEVICE, NETWORK_DEVICE_DISCOVERY_SCAN,
+    NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_kubernetes::js_builtins::serialize_number;
@@ -239,18 +240,18 @@ pub const SEE_DISCOVERED_DEVICES_REFUSED_MESSAGE: &str =
 /// Node's refusal of a person who may not connect, test or read the
 /// project's cloud accounts (`CloudConnectionAPI.assertCanOperate`).
 pub const OPERATE_CLOUD_REFUSED_MESSAGE: &str =
-    "Project Owners and Project Admins can connect, test and read cloud accounts.";
+    "Project Owners, Project Admins and Cloud Admins can connect, test and read cloud accounts.";
 
 /// Node's refusal of a person who may not change what a cloud connection
 /// reads (`CloudConnectionAPI.assertCanChangeReads`).
 pub const CHANGE_CLOUD_READS_REFUSED_MESSAGE: &str =
-    "Project Owners and Project Admins can change what a cloud connection reads.";
+    "Project Owners, Project Admins and Cloud Admins can change what a cloud connection reads.";
 
 /// Node's refusal of a person who may not connect, test or read the
 /// project's Meraki organizations
 /// (`NetworkControllerConnectionAPI.assertCanOperate`).
 pub const OPERATE_CONTROLLERS_REFUSED_MESSAGE: &str =
-    "Project Owners and Project Admins can connect, test and read Meraki organizations.";
+    "Project Owners, Project Admins and Network Admins can connect, test and read Meraki organizations.";
 
 /// Node's refusal of a person who may not create network devices asking
 /// for a Meraki organization's devices

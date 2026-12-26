@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "Никто в интернете не может его прочитать",
   "Nobody on the internet can write to it": "Никто в интернете не может в него записывать",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "Сейчас никто на первых уровнях этих политик не может получить эту учебную тревогу, поэтому она ничего не отправит. Более поздний уровень может.",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "У этого ресурса нет владельца, поэтому его одобряет Владелец проекта или Администратор проекта.",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "У этого ресурса нет владельца, поэтому его одобряет Владелец проекта, Администратор проекта или Администратор облака.",
   "Nobody owns this sensitive store": "У этого конфиденциального хранилища нет владельца",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "У этого хранилища пока нет владельца. Владелец получает его проблемы; правила владельца могут назначать владельцев для всех похожих хранилищ.",
   "Nobody owns this store.": "У этого хранилища данных нет владельца.",
