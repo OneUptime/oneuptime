@@ -126,7 +126,10 @@ impl ModelHooks for EpisodeTimelineHooks {
             data.insert("endsAt".to_string(), ends_at.clone());
         }
 
-        if self.episode == EpisodeRecord::Incident {
+        // An episode's first state says itself why it is not sent to subscribers.
+        let says_why =
+            create_by.props.is_root && is_set(data, "subscriberNotificationStatusMessage");
+        if self.episode == EpisodeRecord::Incident && !says_why {
             let is_told_by_note =
                 is_told_by_its_note(ctx, names.kind, &project_id, &side_effects).await?;
             decide_subscribers(

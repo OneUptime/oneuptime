@@ -118,8 +118,6 @@ struct AutoResolveEpisodeRow {
     is_flapping: bool,
     enable_flapping: bool,
     flapping_cooldown_mins: i32,
-    is_visible_sp: bool,
-    is_private: bool,
 }
 
 impl AutoResolveEpisodeRow {
@@ -128,15 +126,11 @@ impl AutoResolveEpisodeRow {
         let extra_select = if tables.is_incident {
             r#"FALSE AS "isFlapping",
                FALSE AS "enableFlappingDetection",
-               0::int AS "flappingCooldownMinutes",
-               COALESCE(ep."isVisibleOnStatusPage", FALSE) AS "isVisibleOnStatusPage",
-               COALESCE(ep."isPrivate", FALSE) AS "isPrivate""#
+               0::int AS "flappingCooldownMinutes""#
         } else {
             r#"COALESCE(ep."isFlapping", FALSE) AS "isFlapping",
                COALESCE(rule."enableFlappingDetection", FALSE) AS "enableFlappingDetection",
-               COALESCE(rule."flappingCooldownMinutes", 0)::int AS "flappingCooldownMinutes",
-               FALSE AS "isVisibleOnStatusPage",
-               COALESCE(ep."isPrivate", FALSE) AS "isPrivate""#
+               COALESCE(rule."flappingCooldownMinutes", 0)::int AS "flappingCooldownMinutes""#
         };
         format!(
             r#"SELECT ep."_id", ep."projectId", ep."{ep_state_col}" AS "currentStateId",
@@ -173,8 +167,6 @@ impl AutoResolveEpisodeRow {
             is_flapping: row.try_get("isFlapping").unwrap_or(false),
             enable_flapping: row.try_get("enableFlappingDetection").unwrap_or(false),
             flapping_cooldown_mins: row.try_get("flappingCooldownMinutes").unwrap_or(0),
-            is_visible_sp: row.try_get("isVisibleOnStatusPage").unwrap_or(false),
-            is_private: row.try_get("isPrivate").unwrap_or(false),
         })
     }
 
@@ -298,7 +290,6 @@ async fn acknowledge_with_its_records(
             episode_id: row.ep_id,
             target_state_id: &acknowledged.id,
             root_cause: tables.all_acknowledged,
-            notify_subscribers: tables.is_incident && row.is_visible_sp && !row.is_private,
         };
         let written = create_episode_timeline_via_service(service, write).await;
         // Somebody acknowledged or resolved it at the same moment.
@@ -511,7 +502,6 @@ async fn auto_resolve_single_episode(
             episode_id: row.ep_id,
             target_state_id: &resolved_state.id,
             root_cause: tables.all_resolved,
-            notify_subscribers: tables.is_incident && row.is_visible_sp && !row.is_private,
         },
     )
     .await;
@@ -651,18 +641,11 @@ pub async fn resolve_inactive_episodes(
         if deadline.has_passed() {
             break;
         }
-        let sp_col = if is_incident {
-            r#"COALESCE(ep."isVisibleOnStatusPage", FALSE) AS "isVisibleOnStatusPage""#
-        } else {
-            r#"FALSE AS "isVisibleOnStatusPage""#
-        };
         let sql = format!(
             r#"SELECT ep."_id", ep."projectId", ep."{ep_state_col}" AS "currentStateId",
                       ep."{ep_rule_col}" AS "groupingRuleId",
                       ep."groupingKey" AS "groupingKey",
-                      rule."inactivityTimeoutMinutes"::int AS "timeoutMins",
-                      {sp_col},
-                      COALESCE(ep."isPrivate", FALSE) AS "isPrivate"
+                      rule."inactivityTimeoutMinutes"::int AS "timeoutMins"
                FROM "{ep_table}" AS ep
                INNER JOIN "{rule_table}" AS rule
                  ON rule."_id" = ep."{ep_rule_col}" AND rule."deletedAt" IS NULL
@@ -701,8 +684,6 @@ pub async fn resolve_inactive_episodes(
             let grouping_rule_id: Option<Uuid> = row.try_get("groupingRuleId").ok().flatten();
             let grouping_key: Option<String> = row.try_get("groupingKey").ok().flatten();
             let timeout_mins: i32 = row.try_get("timeoutMins").unwrap_or(0);
-            let is_visible_sp: bool = row.try_get("isVisibleOnStatusPage").unwrap_or(false);
-            let is_private: bool = row.try_get("isPrivate").unwrap_or(false);
 
             let res: Result<bool, String> = async {
                 let states = load_state_definitions(&deps.pool, state_table, project_id)
@@ -763,7 +744,6 @@ pub async fn resolve_inactive_episodes(
                         episode_id: ep_id,
                         target_state_id: &resolved_state.id,
                         root_cause: no_new_record,
-                        notify_subscribers: is_incident && is_visible_sp && !is_private,
                     },
                 )
                 .await;
@@ -805,9 +785,10 @@ struct EpisodeTimelineWrite<'a> {
     episode_id: Uuid,
     target_state_id: &'a str,
     root_cause: &'a str,
-    notify_subscribers: bool,
 }
 
+/// Moves an episode as OneUptime. The job that tells status page subscribers of an incident
+/// episode's state sees whether they may hear of it, and says why when they may not.
 async fn create_episode_timeline_via_service(
     service: &PgService,
     write: EpisodeTimelineWrite<'_>,
@@ -821,7 +802,6 @@ async fn create_episode_timeline_via_service(
         episode_id,
         target_state_id,
         root_cause,
-        notify_subscribers,
     } = write;
     let tl_table = find_table(tl_table_name)
         .ok_or_else(|| format!("Table metadata missing for {tl_table_name}"))?;
@@ -834,16 +814,9 @@ async fn create_episode_timeline_via_service(
     if is_incident {
         row.insert(
             "shouldStatusPageSubscribersBeNotified".to_string(),
-            json!(notify_subscribers),
+            json!(true),
         );
-        row.insert(
-            "subscriberNotificationStatus".to_string(),
-            json!(if notify_subscribers {
-                "Pending"
-            } else {
-                "Skipped"
-            }),
-        );
+        row.insert("subscriberNotificationStatus".to_string(), json!("Pending"));
     }
     service
         .create(tl_table, row, &root(), Vec::new())
