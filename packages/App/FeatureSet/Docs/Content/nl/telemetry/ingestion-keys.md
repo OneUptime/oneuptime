@@ -90,7 +90,7 @@ Een browsersleutel staat in uw pagina, waar iedereen hem kan kopiëren. Alles wa
 | Instelling | Wat ze doet |
 | --- | --- |
 | **Toegestane origins** | De enige origins waarvandaan de sleutel wordt geaccepteerd. Een verzoek vanaf een andere origin, of helemaal zonder `Origin`-header, wordt geweigerd. Een browsersleutel moet er minstens één houden. |
-| **Vastgezette servicenaam** | Zet alles wat de sleutel via OTLP/HTTP verzendt onder deze ene applicatie, welke `service.name` de afzender ook instelde. Een kopie van de sleutel kan dan alleen in die applicatie schrijven. |
+| **Vastgezette servicenaam** | Zet alles wat de sleutel via OTLP/HTTP verzendt onder deze ene applicatie, welke `service.name` de afzender ook instelde. Een kopie van de sleutel kan dan alleen in die applicatie schrijven. Session Replays en productanalysegebeurtenissen worden alleen aangenomen van een recorder waarvan de `appIdentifier` deze naam is. |
 | **Limiet voor verzoeken per minuut** | Het maximale aantal verzoeken waarvoor de sleutel elke minuut wordt geaccepteerd, gedeeld door alle bezoekers. Een browsersleutel krijgt 6.000 als u het veld leeg laat. |
 | **Verloopt om** | De datum waarna de sleutel wordt geweigerd, zodat een gepubliceerde kopie niet meer werkt. |
 
@@ -123,7 +123,7 @@ De pagina van een sleutel toont zijn **Status**, zijn **Geheime sleutel** achter
 
 | Om | Doe dit | Wat afzenders zien |
 | --- | --- | --- |
-| Een sleutel direct te stoppen, en dat later terug te draaien | Klik op **Ingestiesleutel bewerken**, open **Toegang en limieten** en zet **Ingeschakeld** uit. De status toont **Disabled — telemetry refused**. | `422` totdat u hem weer aanzet |
+| Een sleutel direct te stoppen, en dat later terug te draaien | Klik op **Ingestiesleutel bewerken**, open **Toegang en limieten** en zet **Ingeschakeld** uit. De status toont **Disabled — telemetry refused**. | `422` totdat u hem weer aanzet. Een Session Replay-recorder krijgt `403` en stopt |
 | Een uitgelekt geheim te vervangen | Klik op **Geheime sleutel opnieuw instellen** en bevestig. De sleutel houdt zijn instellingen en krijgt een nieuw geheim. | `401` totdat ze het nieuwe geheim sturen |
 | Een sleutel voorgoed te stoppen | Klik op **Ingestiesleutel verwijderen** onderaan zijn pagina. | `401` |
 
@@ -145,13 +145,14 @@ De pagina van de sleutel houdt ook de telling bij: **Geweigerde telemetrie** too
 | `422` met `A browser ingestion key cannot be used for` | Een browsersleutel bereikte een endpoint dat alleen serversleutels accepteert. |
 | `422` met `did not send an Origin header` | Een browsersleutel werd van buiten een browser verzonden. Gebruik een mobiele sleutel in een mobiele app, en een serversleutel overal elders. |
 | `422` met `A mobile ingestion key cannot be used for` | Een mobiele sleutel bereikte een ander endpoint dan OTLP-traces, -logboeken en -metrieken via HTTP en Session Replay, zoals gRPC of profielen. |
-| `422` met `A mobile ingestion key can send session replays only` | Een mobiele sleutel verstuurde de opname van een webpagina, of die van een andere app. Geef de React Native-recorder de **Vastgezette servicenaam** van de sleutel als `appIdentifier`. |
+| `403` met `A mobile ingestion key can send session replays only` | Een mobiele sleutel verstuurde de opname van een webpagina, of die van een andere app. Geef de React Native-recorder de **Vastgezette servicenaam** van de sleutel als `appIdentifier`. |
+| `403` met `This browser ingestion key can send session replays and product analytics events only` | Een browsersleutel met een **Vastgezette servicenaam** werd gebruikt om een andere applicatie op te nemen. Geef de recorder die naam als `appIdentifier`, of verstuur met een sleutel van de applicatie die hij opneemt. |
 | `422` met `A mobile ingestion key cannot be used from a web page` | Een mobiele sleutel werd vanuit een browser verzonden. Gebruik op een webpagina een browsersleutel. |
 | `422` met `is not allowed for this browser ingestion key` | De origin van de pagina staat niet in **Toegestane origins**. |
 | `422` met `is pinned to a single service` | Een sleutel met een **Vastgezette servicenaam** werd gebruikt om een agent te registreren. Gebruik een serversleutel zonder vastgelegde naam. |
 | `429` met `Too many telemetry requests for this ingestion key` | De sleutel bereikte zijn **Limiet voor verzoeken per minuut**. Exporters proberen het opnieuw na de `Retry-After`-tijd. |
 
-Voor de andere antwoorden die een OTLP-exporter kan krijgen, zie [Antwoorden](/docs/telemetry/open-telemetry#antwoorden).
+Een Session Replay-recorder krijgt `403` waar deze tabel `422` noemt, voor opnamen en voor productanalysegebeurtenissen, en stopt. Voor de andere antwoorden die een OTLP-exporter kan krijgen, zie [Antwoorden](/docs/telemetry/open-telemetry#antwoorden).
 
 :::details Er komen nog gegevens binnen nadat ik de sleutel uitzette
 Elke OneUptime-server controleert minstens eens per seconde of een sleutel is gewijzigd, dus een wijziging bereikt ze allemaal binnen enkele seconden en verzoeken daarna worden geweigerd. Zolang een server de cache van OneUptime niet kan bereiken, kan hij hooguit een minuut uitgaan van wat hij over de sleutel wist. Een MQTT-client die met de sleutel verbonden is, wordt binnen een paar seconden afgesloten.

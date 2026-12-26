@@ -39,6 +39,11 @@ export enum TelemetryIngestRefusalReason {
   MobileKeyNotAllowedHere = "mobile-key-not-allowed-here",
   // A key pinned to one service on an identity registration surface.
   PinnedKeyNotAllowedHere = "pinned-key-not-allowed-here",
+  /*
+   * A Browser key pinned to one application, sent with the session replay or
+   * the product analytics events of another (issue #20412).
+   */
+  KeyPinnedToAnotherApp = "key-pinned-to-another-app",
   // Over the key's own requests-per-minute limit.
   KeyRequestsPerMinute = "key-requests-per-minute",
   // The key's own daily ingestion budget is used up.

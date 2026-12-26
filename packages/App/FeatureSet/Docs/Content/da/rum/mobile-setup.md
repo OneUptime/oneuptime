@@ -298,7 +298,7 @@ Native Android- og iOS-apps og de andre platforme har ingen sessionsoptager: Der
 :::details Nøgletjekket returnerer 401, eller nøglen afvises
 En `401` betyder, at nøglen er ukendt, tilbagekaldt, slået fra eller udløbet: Opret en Mobil-nøgle, og byg appen igen med den.
 
-En Browser-nøgle består tjekket, men hver eksport fra en mobilapp afvises med en `422`, der lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Brug en **Mobil**-nøgle. En Mobil-nøgle afvises også med en `422` over gRPC, fra en webside og for en sessionsafspilning, hvis `appIdentifier` ikke er dens **Fastgjort tjenestenavn**: Eksportér over OTLP/HTTP, og giv afspilnings-SDK'et nøglens fastgjorte navn.
+En Browser-nøgle består tjekket, men hver eksport fra en mobilapp afvises med en `422`, der lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Brug en **Mobil**-nøgle. En Mobil-nøgle afvises også med en `422` over gRPC og fra en webside, og med en `403` for en sessionsafspilning, hvis `appIdentifier` ikke er dens **Fastgjort tjenestenavn**: Eksportér over OTLP/HTTP, og giv afspilnings-SDK'et nøglens fastgjorte navn.
 :::
 
 :::details Appen vises under Tjenester i stedet for Overvågning af reelle brugere

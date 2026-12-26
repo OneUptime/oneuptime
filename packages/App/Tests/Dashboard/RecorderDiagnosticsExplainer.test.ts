@@ -256,6 +256,59 @@ describe("RecorderDiagnosticsExplainer same-origin-propagation reasons", () => {
   });
 });
 
+/*
+ * A recorder whose key may not send stops, and its record carries the
+ * server's own words (#20397). The copy sends the reader to them, and to the
+ * page where a key is put right.
+ */
+describe("RecorderDiagnosticsExplainer refusals of the key", () => {
+  test.each(["config-fetch-rejected", "chunk-rejected-terminal"])(
+    "%s names the message in the record, what it can say, and where the key is put right",
+    (code: string) => {
+      const copy: { explanation: string; action: string | null } =
+        explainRecorderDebugCode(code);
+
+      expect(copy.explanation).toContain("The message in the record's detail");
+
+      for (const cause of [
+        "expired",
+        "turned off",
+        "this page's origin",
+        "pinned to another application",
+      ]) {
+        expect(copy.explanation).toContain(cause);
+      }
+
+      expect(copy.action).toContain("Ingestion Keys");
+    },
+  );
+
+  test("analytics-stopped explains every status the recorder stops sending events at", () => {
+    const productAnalytics: string = fs.readFileSync(
+      nodePath.join(RECORDER_SRC_DIR, "ProductAnalytics.ts"),
+      "utf8",
+    );
+    const statuses: Array<string> = (
+      productAnalytics.match(
+        /const STOPPING_STATUSES: Array<number> = \[([\d, ]+)\]/,
+      )?.[1] || ""
+    )
+      .split(",")
+      .map((status: string): string => {
+        return status.trim();
+      });
+
+    expect(statuses).toContain("403");
+
+    const explanation: string =
+      explainRecorderDebugCode("analytics-stopped").explanation;
+
+    for (const status of statuses) {
+      expect(explanation).toMatch(new RegExp(`\\b${status} (?:means|that) `));
+    }
+  });
+});
+
 describe("explainRecorderDiagnostics input handling", () => {
   test("empty and non-JSON pastes are reported, not thrown", () => {
     const empty: RecorderDiagnosticsResult = explainRecorderDiagnostics("   ");

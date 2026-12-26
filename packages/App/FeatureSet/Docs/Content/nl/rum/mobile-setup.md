@@ -298,7 +298,7 @@ Native Android- en iOS-apps, en de andere platforms, hebben geen sessierecorder:
 :::details De sleutelcontrole geeft 401, of de sleutel wordt geweigerd
 Een `401` betekent dat de sleutel onbekend, ingetrokken, uitgeschakeld of verlopen is: maak een Mobiel-sleutel aan en bouw de app er opnieuw mee.
 
-Een Browser-sleutel doorstaat de controle, maar elke export vanuit een mobiele app wordt geweigerd met een `422` die luidt: `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Gebruik een **Mobiel**-sleutel. Ook een Mobiel-sleutel wordt met een `422` geweigerd via gRPC, vanaf een webpagina en voor een sessieherhaling waarvan de `appIdentifier` niet zijn **Vastgezette servicenaam** is: exporteer via OTLP/HTTP en geef de replay-SDK de vastgezette naam van de sleutel.
+Een Browser-sleutel doorstaat de controle, maar elke export vanuit een mobiele app wordt geweigerd met een `422` die luidt: `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Gebruik een **Mobiel**-sleutel. Ook een Mobiel-sleutel wordt met een `422` geweigerd via gRPC en vanaf een webpagina, en met een `403` voor een sessieherhaling waarvan de `appIdentifier` niet zijn **Vastgezette servicenaam** is: exporteer via OTLP/HTTP en geef de replay-SDK de vastgezette naam van de sleutel.
 :::
 
 :::details De app verschijnt onder Services in plaats van onder Real User Monitoring

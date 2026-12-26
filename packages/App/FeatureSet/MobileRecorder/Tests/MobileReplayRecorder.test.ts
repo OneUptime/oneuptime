@@ -33,6 +33,7 @@ import {
 import MobileReplayRecorder, {
   getReplayStorageNamespace,
   MobileReplayDiagnosticEvent,
+  MobileReplayDiagnostics,
   MobileReplayRecorderDependencies,
   MOBILE_POLICY_REFRESH_INTERVAL_MS,
 } from "../src/MobileReplayRecorder";
@@ -504,6 +505,58 @@ describe("MobileReplayRecorder end-to-end", () => {
         }),
     ).toBe(true);
   });
+
+  test.each([
+    ["at the start", 1, "config-disabled"],
+    ["when consent is given", 2, "config-disabled-after-consent"],
+  ])(
+    "says in the server's words why its key is refused %s",
+    async (_when: string, refusedCall: number, code: string) => {
+      let configCalls: number = 0;
+      const fetch: jest.MockedFunction<ReplayFetch> = jest.fn(
+        async (url: string) => {
+          if (!url.endsWith("/config")) {
+            throw new Error("a refused key must not upload");
+          }
+          configCalls += 1;
+          return configCalls === refusedCall
+            ? response(403, {
+                error: "key-disabled",
+                message: "This telemetry ingestion key has been disabled.",
+                directive: "stop",
+                reason: "key-disabled",
+                configEpoch: 0,
+              })
+            : response(200, enabledConfig({ consentMode: "RequireExplicit" }));
+        },
+      );
+      const recorder: MobileReplayRecorder = new MobileReplayRecorder({
+        storage: new MemoryStorage(),
+        nativeViewTree: new FakeNativeViewTree(),
+        appState: new FakeAppState(),
+        now: (): number => {
+          return 100_000;
+        },
+      });
+      recorder.setRootTag(101);
+      await recorder.start(startOptions({ fetch }));
+      if (refusedCall > 1) {
+        await recorder.grantConsent();
+      }
+
+      expect(configCalls).toBe(refusedCall);
+      const diagnostics: MobileReplayDiagnostics = recorder.getDiagnostics();
+      expect(diagnostics.status).toBe("disabled");
+      expect(
+        diagnostics.events.find((event: MobileReplayDiagnosticEvent) => {
+          return event.code === code;
+        })?.details,
+      ).toEqual({
+        reason: "config-http-403",
+        message: "This telemetry ingestion key has been disabled.",
+      });
+    },
+  );
 
   test("fails closed when the consent-time policy refresh cannot be fetched", async () => {
     let configCalls: number = 0;

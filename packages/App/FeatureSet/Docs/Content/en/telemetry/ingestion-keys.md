@@ -90,7 +90,7 @@ A Browser key sits in your page, where anyone can copy it. Everything it sends i
 | Setting | What it does |
 | --- | --- |
 | **Allowed Origins** | The only origins the key is accepted from. A request from any other origin, or with no `Origin` header at all, is refused. A Browser key must keep at least one. |
-| **Pinned Service Name** | Files everything the key sends over OTLP/HTTP under this one application, whatever `service.name` the sender set. A copy of the key can then only write into that application. |
+| **Pinned Service Name** | Files everything the key sends over OTLP/HTTP under this one application, whatever `service.name` the sender set. A copy of the key can then only write into that application. Session replays and product analytics events are taken only from a recorder whose `appIdentifier` is this name. |
 | **Requests Per Minute Limit** | The most requests the key is accepted for each minute, shared by every visitor. A Browser key gets 6,000 when you leave it empty. |
 | **Expires At** | The date after which the key is refused, so a published copy stops working. |
 
@@ -123,7 +123,7 @@ A key's page shows its **Status**, its **Secret Key** behind **Click to reveal**
 
 | To | Do this | What senders see |
 | --- | --- | --- |
-| Stop a key at once, and undo it later | Click **Edit Ingestion Key**, open **Access & Limits** and turn **Enabled** off. The status reads **Disabled — telemetry refused**. | `422` until you turn it back on |
+| Stop a key at once, and undo it later | Click **Edit Ingestion Key**, open **Access & Limits** and turn **Enabled** off. The status reads **Disabled — telemetry refused**. | `422` until you turn it back on. A session replay recorder gets `403` and stops |
 | Replace a leaked secret | Click **Reset Secret Key** and confirm. The key keeps its settings and gets a new secret. | `401` until they send the new secret |
 | Stop a key for good | Click **Delete Ingestion Key** at the bottom of its page. | `401` |
 
@@ -145,13 +145,14 @@ The key's page keeps count too: **Refused Telemetry** lists what was refused fro
 | `422` with `A browser ingestion key cannot be used for` | A Browser key reached an endpoint that takes only Server keys. |
 | `422` with `did not send an Origin header` | A Browser key was sent from outside a browser. Use a Mobile key in a mobile app, and a Server key anywhere else. |
 | `422` with `A mobile ingestion key cannot be used for` | A Mobile key reached an endpoint other than OTLP traces, logs and metrics over HTTP and session replay, such as gRPC or profiles. |
-| `422` with `A mobile ingestion key can send session replays only` | A Mobile key sent a web page's recording, or another app's. Give the React Native recorder the key's **Pinned Service Name** as its `appIdentifier`. |
+| `403` with `A mobile ingestion key can send session replays only` | A Mobile key sent a web page's recording, or another app's. Give the React Native recorder the key's **Pinned Service Name** as its `appIdentifier`. |
+| `403` with `This browser ingestion key can send session replays and product analytics events only` | A Browser key with a **Pinned Service Name** was used to record another application. Give the recorder that name as its `appIdentifier`, or send with a key of the application it records. |
 | `422` with `A mobile ingestion key cannot be used from a web page` | A Mobile key was sent from a browser. Use a Browser key in a web page. |
 | `422` with `is not allowed for this browser ingestion key` | The page's origin is not in **Allowed Origins**. |
 | `422` with `is pinned to a single service` | A key with a **Pinned Service Name** was used to register an agent. Use an unpinned Server key. |
 | `429` with `Too many telemetry requests for this ingestion key` | The key reached its **Requests Per Minute Limit**. Exporters retry after the `Retry-After` time. |
 
-For the other answers an OTLP exporter can get, see [Responses](/docs/telemetry/open-telemetry#responses).
+A session replay recorder gets `403` where this table says `422`, for recordings and for product analytics events, and stops. For the other answers an OTLP exporter can get, see [Responses](/docs/telemetry/open-telemetry#responses).
 
 :::details Data still arrives after I turned the key off
 Each OneUptime server checks for a change to a key at least once a second, so a change reaches all of them within a few seconds, and requests after that are refused. While a server cannot reach OneUptime's cache, it may go by what it knew of the key for up to a minute. An MQTT client that connected with the key is cut off within a few seconds.

@@ -127,6 +127,29 @@ async fn each_refusal_of_the_key_guard_is_counted_by_its_surface_and_reason() ->
     assert_eq!(rejected("fluent", "browser-key-not-allowed-here"), 1.0);
     assert_eq!(rejected("session-replay", "origin-not-allowed"), 1.0);
 
+    // A browser key that is pinned to one application, with another's recording.
+    let mut pinned = TelemetryKeyPolicy::browser("k-pinned", "p-1", "pinned");
+    pinned.allowed_origins = vec!["https://shop.example.com".to_string()];
+    pinned.pinned_service_name = Some("shop".to_string());
+    store.upsert_key(pinned);
+    let mut of_another_app = HeaderMap::new();
+    of_another_app.insert(
+        "origin",
+        HeaderValue::from_static("https://shop.example.com"),
+    );
+    of_another_app.insert(
+        "x-oneuptime-app-identifier",
+        HeaderValue::from_static("checkout"),
+    );
+    assert!(refuses(
+        "pinned",
+        TelemetryIngestSurface::SessionReplay,
+        of_another_app
+    )
+    .await
+    .is_some());
+    assert_eq!(rejected("session-replay", "key-pinned-to-another-app"), 1.0);
+
     // A mobile key on a surface it may not write to.
     let mobile = TelemetryKeyPolicy {
         key_type: KeyType::Mobile,
@@ -200,6 +223,12 @@ async fn each_refusal_of_the_key_guard_is_counted_by_its_surface_and_reason() ->
                 1
             ),
             ("k-off".to_string(), "key-disabled", "fluent", 1),
+            (
+                "k-pinned".to_string(),
+                "key-pinned-to-another-app",
+                "session-replay",
+                1
+            ),
             ("k-unpaid".to_string(), "payment-required", "fluent", 1),
         ]
     );

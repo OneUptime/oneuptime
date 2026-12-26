@@ -298,7 +298,7 @@ React Native 应用可以使用 `@oneuptime/react-native-replay` 录制会话。
 :::details 密钥检查返回 401，或密钥被拒绝
 `401` 表示密钥未知、已撤销、已关闭或已过期：请创建一个移动端密钥，并用它重新构建应用。
 
-Browser 密钥能通过检查，但移动应用的每次导出都会被拒绝，返回 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。请使用 **移动端** 密钥。移动端密钥通过 gRPC 发送、从网页发送，或发送 `appIdentifier` 不是其 **固定的服务名称** 的会话回放时，也会以 `422` 被拒绝：请通过 OTLP/HTTP 导出，并把密钥的固定名称交给回放 SDK。
+Browser 密钥能通过检查，但移动应用的每次导出都会被拒绝，返回 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。请使用 **移动端** 密钥。移动端密钥通过 gRPC 发送或从网页发送时，也会以 `422` 被拒绝；发送 `appIdentifier` 不是其 **固定的服务名称** 的会话回放时，会以 `403` 被拒绝：请通过 OTLP/HTTP 导出，并把密钥的固定名称交给回放 SDK。
 :::
 
 :::details 应用出现在服务下，而不是真实用户监控下

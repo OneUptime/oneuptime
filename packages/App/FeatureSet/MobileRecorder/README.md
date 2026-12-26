@@ -63,7 +63,8 @@ least two reverse-DNS labels. `appIdentifier` is the OneUptime RUM application
 identifier; the two identifiers are intentionally different. With a Mobile
 key, `appIdentifier` is the key's Pinned Service Name: a Mobile key records
 only the app it is pinned to, and a recording for any other application is
-refused with a `422`.
+refused with a `403`, which stops the recorder. A Browser key with a Pinned
+Service Name is held to its application in the same way.
 
 For manual lifecycle control, omit `options` from the provider and use the
 singleton:
@@ -218,8 +219,8 @@ in `src/ProductAnalyticsContract.ts` and held to it by `ContractParity`):
   returns to the foreground or a `connectivity` source says the device is
   back online, and nothing is tried while it says the device is offline.
   A batch sent again says when it was sent again, so its events are filed
-  when they happened. A 204, 400 or 403 stops them until the next `start()`,
-  and drops what was held.
+  when they happened. A 204, 400, 401, 403 or 404 stops them until the next
+  `start()`, and drops what was held.
 - **Kept across a relaunch.** What has not been sent is also kept in
   AsyncStorage, under its own key: an app used offline (on a plane, in a
   tunnel) and then killed, or stopped by the system in the background, sends
@@ -267,12 +268,12 @@ pre-roll is uploaded after a manual or JavaScript error trigger.
 A RUM application can name signals of its own on its **Frustration Signals**
 page in OneUptime, and this SDK detects four kinds of them with no code change:
 
-| signal | fires when                                                                                                                                                          |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| signal | fires when                                                                                                                                                           |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | tap    | a tap lands on a view whose `testID` is the one named, or starts with it when the pattern ends in `*` (`product-card-*`), or on anything inside it (case is ignored) |
-| page   | `setRoute()` moves to a route whose path matches the pattern (`*` stands for any characters; case, query and fragment are ignored)                                  |
-| event  | `track()` is called with that event name (case is ignored)                                                                                                          |
-| error  | a JavaScript error or `captureError()` carries a message containing the given words (case is ignored)                                                               |
+| page   | `setRoute()` moves to a route whose path matches the pattern (`*` stands for any characters; case, query and fragment are ignored)                                   |
+| event  | `track()` is called with that event name (case is ignored)                                                                                                           |
+| error  | a JavaScript error or `captureError()` carries a message containing the given words (case is ignored)                                                                |
 
 A hit is recorded as a marker carrying the signal's **name** only - never the
 route, the event's properties, the error's text or a view's `testID`, which
@@ -307,6 +308,9 @@ const diagnostics = OneUptimeReplay.getDiagnostics();
 
 Diagnostics contain recorder decisions and fixed reason codes, not view text.
 Pass `debug: true` at startup to mirror those codes to the development console.
+Where OneUptime refused the recorder (`config-disabled` with a reason such as
+`config-http-403`, `transport-disabled`, `analytics-stopped`), `message` holds
+the server's own sentence: which key or origin is at fault, and what to change.
 `status` is `"paused"` while capture is paused because nobody is using the app,
 and while a session that ended idle waits for the user to come back (see
 [Durability and lifecycle](#durability-and-lifecycle)). The codes

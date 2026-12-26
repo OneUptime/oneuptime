@@ -494,6 +494,68 @@ function push(
   }
 }
 
+const SERVER_REASON_PATTERN: RegExp = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+/*
+ * The code the server gives for a directive or a refusal: a closed vocabulary
+ * ("budget-exhausted", "not-sampled", "key-disabled"), but it arrives over
+ * the network and ends up in a console line a customer pastes into a support
+ * ticket, so anything outside this charset is dropped rather than printed.
+ *
+ * REJECTED rather than truncated when it is too long. Slicing first and
+ * testing the slice let a 300-character string made only of vocabulary
+ * characters through as its first 64 - which is not a member of the
+ * vocabulary, matches nothing a reader could branch on, and is 64
+ * characters of someone else's choosing landing in a console line.
+ */
+export function readServerReason(value: unknown): string | null {
+  return typeof value === "string" && SERVER_REASON_PATTERN.test(value)
+    ? value
+    : null;
+}
+
+/* One line of plain text: no page of whatever stands in front of OneUptime. */
+const SERVER_MESSAGE_PATTERN: RegExp = /^[^<>\r\n]{1,256}$/;
+
+/*
+ * What the server says is wrong, for a record beside the status it refused
+ * with: one status has several causes, and the sentence names the one it was
+ * and what to change. From the body's `message`, or from its `error` where a
+ * refusal has only that. It arrives over the network, so anything but a short
+ * line is left out.
+ */
+export function readServerMessage(body: unknown): string {
+  const said: Record<string, unknown> = Object(body) as Record<string, unknown>;
+  const message: unknown = said["message"] || said["error"];
+
+  return typeof message === "string" && SERVER_MESSAGE_PATTERN.test(message)
+    ? message
+    : "not-reported";
+}
+
+/*
+ * Both from the body of a refusal nobody has read yet, for the record of it.
+ * Never throws: what stands in front of OneUptime may answer without JSON.
+ */
+export async function fetchServerRefusal(
+  response: Response,
+): Promise<{ reason: string; message: string }> {
+  let body: unknown = null;
+
+  try {
+    body = await response.json();
+  } catch {
+    /* The status is all there is. */
+  }
+
+  return {
+    reason:
+      readServerReason((Object(body) as Record<string, unknown>)["reason"]) ||
+      "not-reported",
+    message: readServerMessage(body),
+  };
+}
+
 /* A step that went as intended. */
 export function debugLog(
   code: string,

@@ -20,12 +20,11 @@ use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
 use ou_telemetry::auth::{
-    browser_key_origin_refusal, browser_key_surface_refusal_message,
-    effective_requests_per_minute_limit, mobile_key_refusal_message,
-    resolve_telemetry_client_origin, InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType,
-    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY,
-    HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
-    MISSING_INGESTION_TOKEN_MESSAGE, RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    browser_key_refusal, effective_requests_per_minute_limit, mobile_key_refusal_message,
+    InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
+    EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN,
+    HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
+    RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
 use ou_telemetry::ingest_refusals::{
@@ -81,7 +80,8 @@ pub struct TelemetryKeyPolicy {
     /// Whether the key has expired (expired -> HTTP 401).
     pub expired: bool,
     /// Optional pinned service name: refused on OpAMP host management, and
-    /// the one app a mobile key may send session replays for.
+    /// the one application a mobile or browser key that has one may send
+    /// session replays and product analytics events for.
     pub pinned_service_name: Option<String>,
     /// Allowed browser origins (empty admits none).
     pub allowed_origins: Vec<String>,
@@ -498,6 +498,9 @@ pub struct AuthRefusal {
     pub field: RefusalField,
     /// The seconds the client is told to wait (`Retry-After`), when told.
     pub retry_after_seconds: Option<u64>,
+    /// Why the key itself may not send this: what the refusal is counted under. `None` for a key
+    /// that is missing or unknown, over its ceiling, or whose lookup threw.
+    pub reason: Option<TelemetryIngestRefusalReason>,
 }
 
 impl AuthRefusal {
@@ -508,6 +511,7 @@ impl AuthRefusal {
             message: message.into(),
             field: RefusalField::Message,
             retry_after_seconds: None,
+            reason: None,
         }
     }
 
@@ -540,6 +544,7 @@ impl AuthRefusal {
             message: message.to_string(),
             field: RefusalField::Error,
             retry_after_seconds: None,
+            reason: None,
         }
     }
 
@@ -1110,7 +1115,10 @@ pub async fn check_telemetry_token(
     let key = refused_key(&policy);
     let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
         count_key_refusal(Some(key), surface, reason);
-        refusal
+        AuthRefusal {
+            reason: Some(reason),
+            ..refusal
+        }
     };
 
     if !policy.enabled {
@@ -1132,20 +1140,13 @@ pub async fn check_telemetry_token(
     match policy.key_type {
         KeyType::Server => {}
         KeyType::Browser => {
-            if !surface.is_browser_allowed() {
-                return Err(refused(
-                    TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
-                    not_authorized(browser_key_surface_refusal_message(surface)),
-                ));
-            }
-            let origin = resolve_telemetry_client_origin(headers, surface, true);
-            if let Some(message) =
-                browser_key_origin_refusal(origin.as_deref(), &policy.allowed_origins)
-            {
-                return Err(refused(
-                    TelemetryIngestRefusalReason::OriginNotAllowed,
-                    not_authorized(message),
-                ));
+            if let Some((reason, message)) = browser_key_refusal(
+                headers,
+                surface,
+                &policy.allowed_origins,
+                policy.pinned_service_name.as_deref(),
+            ) {
+                return Err(refused(reason, not_authorized(message)));
             }
         }
         KeyType::Mobile => {

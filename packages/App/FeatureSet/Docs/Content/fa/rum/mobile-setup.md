@@ -298,7 +298,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 :::details بررسی کلید 401 برمی‌گرداند، یا کلید رد می‌شود
 `401` یعنی کلید ناشناخته، باطل‌شده، خاموش یا منقضی است: یک کلید موبایل بسازید و برنامه را با آن دوباره بسازید.
 
-کلید Browser از بررسی می‌گذرد، اما هر صدوری از برنامه موبایل با `422` رد می‌شود که می‌گوید `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` از کلید **موبایل** استفاده کنید. کلید موبایل هم با `422` رد می‌شود: از راه gRPC، از صفحه وب، و برای بازپخش نشستی که `appIdentifier` آن **نام سرویس سنجاق‌شده** کلید نیست. از راه OTLP/HTTP صادر کنید و نام سنجاق‌شدهٔ کلید را به SDK بازپخش بدهید.
+کلید Browser از بررسی می‌گذرد، اما هر صدوری از برنامه موبایل با `422` رد می‌شود که می‌گوید `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` از کلید **موبایل** استفاده کنید. کلید موبایل هم رد می‌شود: با `422` از راه gRPC و از صفحه وب، و با `403` برای بازپخش نشستی که `appIdentifier` آن **نام سرویس سنجاق‌شده** کلید نیست. از راه OTLP/HTTP صادر کنید و نام سنجاق‌شدهٔ کلید را به SDK بازپخش بدهید.
 :::
 
 :::details برنامه به‌جای پایش کاربر واقعی زیر سرویس‌ها پدیدار می‌شود

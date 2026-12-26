@@ -298,7 +298,7 @@ React Native 應用程式可以使用 `@oneuptime/react-native-replay` 錄製工
 :::details 金鑰檢查回傳 401，或金鑰被拒絕
 `401` 表示金鑰不明、已撤銷、已關閉或已過期：請建立行動裝置金鑰，並用它重新建置應用程式。
 
-Browser 金鑰能通過檢查，但行動應用程式的每次匯出都會被拒絕，回傳 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。請使用 **行動裝置** 金鑰。行動裝置金鑰透過 gRPC 傳送、從網頁傳送，或傳送 `appIdentifier` 不是其 **固定的服務名稱** 的工作階段重播時，也會以 `422` 被拒絕：請透過 OTLP/HTTP 匯出，並把金鑰的固定名稱交給重播 SDK。
+Browser 金鑰能通過檢查，但行動應用程式的每次匯出都會被拒絕，回傳 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。請使用 **行動裝置** 金鑰。行動裝置金鑰透過 gRPC 傳送或從網頁傳送時，也會以 `422` 被拒絕；傳送 `appIdentifier` 不是其 **固定的服務名稱** 的工作階段重播時，會以 `403` 被拒絕：請透過 OTLP/HTTP 匯出，並把金鑰的固定名稱交給重播 SDK。
 :::
 
 :::details 應用程式出現在服務下，而不是真實使用者監測下

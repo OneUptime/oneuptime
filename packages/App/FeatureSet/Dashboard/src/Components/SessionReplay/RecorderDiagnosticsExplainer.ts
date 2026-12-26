@@ -154,7 +154,7 @@ export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
   },
   "config-fetch-rejected": {
     explanation: translationKey(
-      "The policy endpoint refused the request: the ingestion token is wrong or revoked, or the origin is not allowed.",
+      "The policy endpoint refused the request. The message in the record's detail says why: the key is wrong, expired or turned off, does not allow this page's origin, or is pinned to another application.",
     ),
     action: translationKey(
       "Confirm the token under Project Settings > Telemetry & APM > Ingestion Keys and the origin allowlists on the key and the application.",
@@ -500,16 +500,19 @@ export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
   },
   "chunk-refused-terminal": {
     explanation: translationKey(
-      "The server will refuse every chunk from this recorder, so uploading stopped. Usually a revoked token, a refused origin, or a switched-off application.",
+      "Uploading stopped for good: the chunks were refused with a 400 that carries no instruction to stop. A current OneUptime server always sends one, so an older one answered, or something between the page and OneUptime.",
     ),
     action: translationKey(
-      "Read the reason in the record's detail; it matches the refusal counters on the health card.",
+      "Upgrade OneUptime, or find out what answers at the URL of the chunks.",
     ),
     isOutcome: true,
   },
   "chunk-rejected-terminal": {
     explanation: translationKey(
-      "Uploading stopped for good: the server rejected this recorder outright.",
+      "Uploading stopped for good: the server refused this recorder. The message in the record's detail says why: the key is wrong, expired or turned off, does not allow this page's origin, or is pinned to another application. When answeredBy is not-oneuptime, a firewall, CDN or proxy in front of OneUptime refused it.",
+    ),
+    action: translationKey(
+      "Confirm the token under Project Settings > Telemetry & APM > Ingestion Keys and the origin allowlists on the key and the application.",
     ),
     isOutcome: true,
   },
@@ -656,10 +659,10 @@ export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
   },
   "analytics-stopped": {
     explanation: translationKey(
-      "The server will not take this page's product analytics events, so none are sent from it again. The detail gives the status and the server's reason: 204 means the application has them or Session Replay off, 403 that the page's origin is not allowed, and 400 that the recorder sent a batch the server cannot read.",
+      "The server will not take this page's product analytics events, so none are sent from it again. The detail gives the status and what the server said: 204 means the application has them or Session Replay off, 400 that the recorder sent a batch the server cannot read, 401 that the key is wrong or expired, 403 that the key is turned off, does not allow the page's origin or is pinned to another application, or that the application does not allow the origin, and 404 that the host is wrong.",
     ),
     action: translationKey(
-      "For 204, turn product analytics events on under Analytics Settings and Session Replay on under Replay Policy. For 403, add this page's origin to the allowed origins under Replay Policy.",
+      "For 204, turn product analytics events on under Analytics Settings and Session Replay on under Replay Policy. For 401 and 403, the message says what to change: the key, its allowed origins, or the allowed origins under Replay Policy.",
     ),
   },
 };

@@ -166,7 +166,7 @@ Alt i snippet-et sendes til de besøkende, så hvem som helst kan kopiere tokene
 | --- | --- |
 | **Tillatte opprinnelser** | Forespørsler godtas bare fra disse opprinnelsene, hver med sitt skjema og eventuelle port. En vert kan begynne med ett jokertegn `*.`: `https://*.example.com` dekker alle underdomener av `example.com`, men ikke `example.com` selv. |
 | **Grense for forespørsler per minutt** | Ett tak for alle besøkende som bruker nøkkelen: 6000 forespørsler per minutt, med mindre du setter ditt eget. |
-| **Festet tjenestenavn** | Tvinger `service.name` på alt nøkkelen skriver, så en kopi bare kan skrive til den ene applikasjonen. |
+| **Festet tjenestenavn** | Tvinger `service.name` på alt nøkkelen skriver, så en kopi bare kan skrive til den ene applikasjonen. Øktavspillinger og produktanalysehendelser tas bare imot når opptakerens `appIdentifier` er dette navnet. |
 | **Utløper** | Etter denne datoen godtas ikke nøkkelen lenger. |
 | **Aktivert** | Slå den av for å stoppe en lekket nøkkel med en gang. |
 

@@ -90,7 +90,7 @@ Une clé de navigateur se trouve dans votre page, où n'importe qui peut la copi
 | Paramètre | Ce qu'il fait |
 | --- | --- |
 | **Origines autorisées** | Les seules origines depuis lesquelles la clé est acceptée. Une requête depuis toute autre origine, ou sans en-tête `Origin`, est refusée. Une clé de navigateur doit en garder au moins une. |
-| **Nom du service épinglé** | Range tout ce que la clé envoie sur OTLP/HTTP sous cette seule application, quel que soit le `service.name` défini par l'émetteur. Une copie de la clé ne peut alors écrire que dans cette application. |
+| **Nom du service épinglé** | Range tout ce que la clé envoie sur OTLP/HTTP sous cette seule application, quel que soit le `service.name` défini par l'émetteur. Une copie de la clé ne peut alors écrire que dans cette application. Les Session Replays et les événements d'analyse produit ne sont acceptés que d'un enregistreur dont l'`appIdentifier` est ce nom. |
 | **Limite de requêtes par minute** | Le nombre maximal de requêtes acceptées pour la clé chaque minute, partagé par tous les visiteurs. Une clé de navigateur en reçoit 6 000 si vous laissez le champ vide. |
 | **Expire le** | La date après laquelle la clé est refusée, pour qu'une copie publiée cesse de fonctionner. |
 
@@ -123,7 +123,7 @@ La page d'une clé affiche son **Statut**, sa **Clé secrète** derrière **Cliq
 
 | Pour | Faites ceci | Ce que voient les émetteurs |
 | --- | --- | --- |
-| Arrêter une clé tout de suite, et pouvoir revenir en arrière | Cliquez sur **Modifier : Clé d'ingestion**, ouvrez **Accès et limites** et désactivez **Activé**. Le statut indique **Désactivé — télémétrie refusée**. | `422` jusqu'à ce que vous la réactiviez |
+| Arrêter une clé tout de suite, et pouvoir revenir en arrière | Cliquez sur **Modifier : Clé d'ingestion**, ouvrez **Accès et limites** et désactivez **Activé**. Le statut indique **Désactivé — télémétrie refusée**. | `422` jusqu'à ce que vous la réactiviez. Un enregistreur Session Replay reçoit `403` et s'arrête |
 | Remplacer un secret qui a fuité | Cliquez sur **Réinitialiser la clé secrète** et confirmez. La clé garde ses paramètres et reçoit un nouveau secret. | `401` jusqu'à ce qu'ils envoient le nouveau secret |
 | Arrêter une clé définitivement | Cliquez sur **Supprimer : Clé d'ingestion** en bas de sa page. | `401` |
 
@@ -145,13 +145,14 @@ La page de la clé tient aussi le compte : **Télémétrie refusée** liste ce q
 | `422` avec `A browser ingestion key cannot be used for` | Une clé de navigateur a atteint un point de terminaison qui n'accepte que les clés de serveur. |
 | `422` avec `did not send an Origin header` | Une clé de navigateur a été envoyée hors d'un navigateur. Utilisez une clé mobile dans une application mobile, et une clé de serveur partout ailleurs. |
 | `422` avec `A mobile ingestion key cannot be used for` | Une clé mobile a atteint un autre point de terminaison que les traces, les journaux et les métriques OTLP sur HTTP et Session Replay, comme gRPC ou les profils. |
-| `422` avec `A mobile ingestion key can send session replays only` | Une clé mobile a envoyé l'enregistrement d'une page web, ou celui d'une autre application. Donnez à l'enregistreur React Native le **Nom du service épinglé** de la clé comme `appIdentifier`. |
+| `403` avec `A mobile ingestion key can send session replays only` | Une clé mobile a envoyé l'enregistrement d'une page web, ou celui d'une autre application. Donnez à l'enregistreur React Native le **Nom du service épinglé** de la clé comme `appIdentifier`. |
+| `403` avec `This browser ingestion key can send session replays and product analytics events only` | Une clé de navigateur avec un **Nom du service épinglé** a servi à enregistrer une autre application. Donnez ce nom à l'enregistreur comme `appIdentifier`, ou envoyez avec une clé de l'application qu'il enregistre. |
 | `422` avec `A mobile ingestion key cannot be used from a web page` | Une clé mobile a été envoyée depuis un navigateur. Utilisez une clé de navigateur dans une page web. |
 | `422` avec `is not allowed for this browser ingestion key` | L'origine de la page ne figure pas dans **Origines autorisées**. |
 | `422` avec `is pinned to a single service` | Une clé avec un **Nom du service épinglé** a servi à enregistrer un agent. Utilisez une clé de serveur non épinglée. |
 | `429` avec `Too many telemetry requests for this ingestion key` | La clé a atteint sa **Limite de requêtes par minute**. Les exportateurs réessaient après le délai `Retry-After`. |
 
-Pour les autres réponses qu'un exportateur OTLP peut recevoir, voir [Réponses](/docs/telemetry/open-telemetry#réponses).
+Un enregistreur Session Replay reçoit `403` là où ce tableau indique `422`, pour les enregistrements comme pour les événements d'analyse produit, et s'arrête. Pour les autres réponses qu'un exportateur OTLP peut recevoir, voir [Réponses](/docs/telemetry/open-telemetry#réponses).
 
 :::details Des données arrivent encore après la désactivation de la clé
 Chaque serveur OneUptime vérifie au moins une fois par seconde si une clé a changé, donc un changement les atteint tous en quelques secondes, et les requêtes suivantes sont refusées. Tant qu'un serveur ne peut pas joindre le cache de OneUptime, il peut s'en tenir à ce qu'il savait de la clé pendant une minute au plus. Un client MQTT connecté avec la clé est déconnecté en quelques secondes.

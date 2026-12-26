@@ -90,7 +90,7 @@ En nettlesernøkkel ligger i siden din, der alle kan kopiere den. Alt den sender
 | Innstilling | Hva den gjør |
 | --- | --- |
 | **Tillatte opprinnelser** | De eneste origins nøkkelen godtas fra. En forespørsel fra en hvilken som helst annen origin, eller helt uten `Origin`-header, avvises. En nettlesernøkkel må beholde minst én. |
-| **Festet tjenestenavn** | Legger alt nøkkelen sender over OTLP/HTTP, under denne ene applikasjonen, uansett hvilket `service.name` avsenderen har satt. En kopi av nøkkelen kan da bare skrive til den applikasjonen. |
+| **Festet tjenestenavn** | Legger alt nøkkelen sender over OTLP/HTTP, under denne ene applikasjonen, uansett hvilket `service.name` avsenderen har satt. En kopi av nøkkelen kan da bare skrive til den applikasjonen. Session Replays og produktanalysehendelser tas bare imot fra en opptaker der `appIdentifier` er dette navnet. |
 | **Grense for forespørsler per minutt** | Det største antallet forespørsler nøkkelen godtas for hvert minutt, delt av alle besøkende. En nettlesernøkkel får 6 000 når du lar feltet stå tomt. |
 | **Utløper** | Datoen nøkkelen avvises etter, slik at en publisert kopi slutter å virke. |
 
@@ -123,7 +123,7 @@ En nøkkels side viser **Status**, **Hemmelig nøkkel** bak **Klikk for å vise*
 
 | For å | Gjør dette | Hva avsendere ser |
 | --- | --- | --- |
-| Stoppe en nøkkel med en gang, og kunne angre senere | Klikk på **Rediger Inntaksnøkkel**, åpne **Tilgang og grenser**, og slå av **Aktivert**. Statusen viser **Disabled — telemetry refused**. | `422` til du slår den på igjen |
+| Stoppe en nøkkel med en gang, og kunne angre senere | Klikk på **Rediger Inntaksnøkkel**, åpne **Tilgang og grenser**, og slå av **Aktivert**. Statusen viser **Disabled — telemetry refused**. | `422` til du slår den på igjen. En Session Replay-opptaker får `403` og stopper |
 | Erstatte en lekket hemmelighet | Klikk på **Tilbakestill hemmelig nøkkel**, og bekreft. Nøkkelen beholder innstillingene sine og får en ny hemmelighet. | `401` til de sender den nye hemmeligheten |
 | Stoppe en nøkkel for godt | Klikk på **Slett Inntaksnøkkel** nederst på siden dens. | `401` |
 
@@ -145,13 +145,14 @@ Nøkkelens side teller også: **Avvist telemetri** viser hva som er avvist fra n
 | `422` med `A browser ingestion key cannot be used for` | En nettlesernøkkel nådde et endepunkt som bare tar servernøkler. |
 | `422` med `did not send an Origin header` | En nettlesernøkkel ble sendt fra utenfor en nettleser. Bruk en mobilnøkkel i en mobilapp og en servernøkkel alle andre steder. |
 | `422` med `A mobile ingestion key cannot be used for` | En mobilnøkkel nådde et annet endepunkt enn OTLP-spor, -logger og -målinger over HTTP og Session Replay, for eksempel gRPC eller profiler. |
-| `422` med `A mobile ingestion key can send session replays only` | En mobilnøkkel sendte opptaket til en nettside, eller til en annen app. Gi React Native-opptakeren nøkkelens **Festet tjenestenavn** som `appIdentifier`. |
+| `403` med `A mobile ingestion key can send session replays only` | En mobilnøkkel sendte opptaket til en nettside, eller til en annen app. Gi React Native-opptakeren nøkkelens **Festet tjenestenavn** som `appIdentifier`. |
+| `403` med `This browser ingestion key can send session replays and product analytics events only` | En nettlesernøkkel med et **Festet tjenestenavn** ble brukt til å ta opp en annen applikasjon. Gi opptakeren det navnet som `appIdentifier`, eller send med en nøkkel for applikasjonen den tar opp. |
 | `422` med `A mobile ingestion key cannot be used from a web page` | En mobilnøkkel ble sendt fra en nettleser. Bruk en nettlesernøkkel på en nettside. |
 | `422` med `is not allowed for this browser ingestion key` | Sidens origin står ikke i **Tillatte opprinnelser**. |
 | `422` med `is pinned to a single service` | En nøkkel med et **Festet tjenestenavn** ble brukt til å registrere en agent. Bruk en servernøkkel uten fastlåst navn. |
 | `429` med `Too many telemetry requests for this ingestion key` | Nøkkelen nådde sin **Grense for forespørsler per minutt**. Eksportører prøver igjen etter `Retry-After`-tiden. |
 
-For de andre svarene en OTLP-eksportør kan få, se [Svar](/docs/telemetry/open-telemetry#svar).
+En Session Replay-opptaker får `403` der denne tabellen sier `422`, både for opptak og for produktanalysehendelser, og stopper. For de andre svarene en OTLP-eksportør kan få, se [Svar](/docs/telemetry/open-telemetry#svar).
 
 :::details Det kommer fortsatt data etter at jeg slo av nøkkelen
 Hver OneUptime-server sjekker minst én gang i sekundet om en nøkkel er endret, så en endring når alle innen noen sekunder, og forespørsler etter det avvises. Mens en server ikke får kontakt med OneUptimes hurtigbuffer, kan den gå ut fra det den visste om nøkkelen i opptil ett minutt. En MQTT-klient som koblet til med nøkkelen, kobles fra innen noen sekunder.

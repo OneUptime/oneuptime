@@ -298,7 +298,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 :::details Проверка ключа возвращает 401, или ключ отклоняется
 `401` означает, что ключ неизвестен, отозван, выключен или истёк: создайте мобильный ключ и пересоберите с ним приложение.
 
-Ключ Browser проходит проверку, но каждый экспорт из мобильного приложения отклоняется с `422` и сообщением `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Используйте ключ **Мобильный**. Мобильный ключ тоже отклоняется с `422` по gRPC, с веб-страницы и для воспроизведения сеанса, у которого `appIdentifier` не совпадает с его полем **Закреплённое имя сервиса**: экспортируйте по OTLP/HTTP и передайте SDK воспроизведения закреплённое имя ключа.
+Ключ Browser проходит проверку, но каждый экспорт из мобильного приложения отклоняется с `422` и сообщением `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Используйте ключ **Мобильный**. Мобильный ключ тоже отклоняется с `422` по gRPC и с веб-страницы, а с `403` — для воспроизведения сеанса, у которого `appIdentifier` не совпадает с его полем **Закреплённое имя сервиса**: экспортируйте по OTLP/HTTP и передайте SDK воспроизведения закреплённое имя ключа.
 :::
 
 :::details Приложение появилось в разделе Сервисы, а не в Мониторинг реальных пользователей

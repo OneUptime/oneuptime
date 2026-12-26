@@ -22,6 +22,7 @@ import ReplayOutbox, {
   StoredReplayFrame,
 } from "./Outbox";
 import RetryAfter from "./RetryAfter";
+import { sanitizeServerMessage } from "./Sanitize";
 
 /*
  * Attempts a frame gets against a server that ANSWERS and fails (a 5xx with
@@ -111,6 +112,8 @@ export function encodeCompressedReplayFrame(
 interface ParsedDirective {
   directive: SessionReplayDirective | null;
   reason: string | null;
+  /* The server's own sentence on a refusal. */
+  message: string | null;
   retryAfterSeconds: number | null;
 }
 
@@ -135,6 +138,7 @@ async function readDirective(
         response.headers?.get("x-oneuptime-replay-directive"),
       ),
       reason: safeReason(response.headers?.get("x-oneuptime-replay-reason")),
+      message: null,
       retryAfterSeconds: parseRetryAfter(
         response.headers?.get("retry-after") ?? null,
       ),
@@ -144,7 +148,12 @@ async function readDirective(
   try {
     const value: unknown = await response.json();
     if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return { directive: null, reason: null, retryAfterSeconds: null };
+      return {
+        directive: null,
+        reason: null,
+        message: null,
+        retryAfterSeconds: null,
+      };
     }
 
     const body: Partial<SessionReplayChunkResponse> & { error?: unknown } =
@@ -152,6 +161,7 @@ async function readDirective(
     return {
       directive: parseDirectiveValue(body.directive),
       reason: safeReason(body.reason) ?? safeReason(body.error),
+      message: sanitizeServerMessage(body),
       retryAfterSeconds:
         typeof body.retryAfterSeconds === "number" &&
         Number.isFinite(body.retryAfterSeconds)
@@ -162,6 +172,7 @@ async function readDirective(
     return {
       directive: null,
       reason: null,
+      message: null,
       retryAfterSeconds: parseRetryAfter(
         response.headers?.get("retry-after") ?? null,
       ),
@@ -586,6 +597,24 @@ export default class ReplayTransport {
       this.options.onDiagnostic("back-online");
     }
 
+    if (
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 404 ||
+      (response.status === 400 && said.directive === "stop")
+    ) {
+      /* The next chunk would be refused as well: the message says why. */
+      this.options.onDiagnostic("transport-disabled", {
+        status: response.status,
+        reason: said.reason,
+        message: said.message,
+      });
+      this.options.onDirective("stop", said.reason ?? "transport-disabled");
+      this.stopped = true;
+      await this.options.outbox.clear();
+      return "stop";
+    }
+
     if (said.directive) {
       this.options.onDirective(said.directive, said.reason);
     }
@@ -625,21 +654,6 @@ export default class ReplayTransport {
         reason: said.reason,
       });
       return "remove";
-    }
-
-    if (
-      response.status === 401 ||
-      response.status === 403 ||
-      response.status === 404
-    ) {
-      this.options.onDiagnostic("transport-disabled", {
-        status: response.status,
-        reason: said.reason,
-      });
-      this.options.onDirective("stop", said.reason ?? "transport-disabled");
-      this.stopped = true;
-      await this.options.outbox.clear();
-      return "stop";
     }
 
     const baseRetryMs: number = Math.min(

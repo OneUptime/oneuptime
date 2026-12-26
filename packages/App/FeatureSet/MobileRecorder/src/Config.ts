@@ -20,6 +20,7 @@ import {
   normalizeProductAnalyticsUserPropertyKeys,
   readProductAnalyticsRecorderConfig,
 } from "./ProductAnalyticsContract";
+import { sanitizeServerMessage } from "./Sanitize";
 import { ReplayStorage } from "./Storage";
 
 export const CONFIG_FETCH_TIMEOUT_MS: number = 5_000;
@@ -119,6 +120,8 @@ export interface ResolvedReplayConfig {
    */
   readableEventPropertyKeys: Array<string>;
   disabledReason?: string;
+  /* The server's own sentence, when it refused the request for the policy. */
+  disabledMessage?: string;
 }
 
 export interface ValidatedStartOptions extends MobileReplayStartOptions {
@@ -305,6 +308,28 @@ function failClosed(reason: string): ResolvedReplayConfig {
     readableEventPropertyKeys: [],
     disabledReason: reason,
   };
+}
+
+/*
+ * A policy request the server refused: the status, and the sentence that says
+ * which of its causes it was (a 403 is a key that is switched off, or one of
+ * another app).
+ */
+async function refusedConfig(
+  response: ReplayFetchResponse,
+): Promise<ResolvedReplayConfig> {
+  const refused: ResolvedReplayConfig = failClosed(
+    `config-http-${response.status}`,
+  );
+  try {
+    const message: string | null = sanitizeServerMessage(await response.json());
+    if (message) {
+      refused.disabledMessage = message;
+    }
+  } catch {
+    /* No body OneUptime wrote: the status is all there is. */
+  }
+  return refused;
 }
 
 export function normalizeReplayConfig(value: unknown): ResolvedReplayConfig {
@@ -505,7 +530,7 @@ export async function fetchReplayConfig(
         );
 
         if (!response.ok) {
-          return failClosed(`config-http-${response.status}`);
+          return await refusedConfig(response);
         }
 
         return normalizeReplayConfig(await response.json());

@@ -647,7 +647,7 @@ function getMobileTroubleshootingTopics(): Array<SetupGuideTopic> {
       title: "The key check returns 401, or the key is refused",
       markdown: `A \`401\` means the key is unknown, revoked, disabled or expired: pick or create a Mobile key in step 1 and rebuild the app with it.
 
-A \`422\` says what was refused. A Mobile key sends only the app's OTLP traces, logs and metrics, over HTTP, and its session replays, and never from a web page: an SDK that exports over gRPC, a request that carries an \`Origin\` header, or another app's recording, is refused. A Browser key passes the check but is refused from a mobile app, because it needs an \`Origin\` header and mobile SDKs send none.`,
+A \`422\`, or a \`403\` for a recording, says what was refused. A Mobile key sends only the app's OTLP traces, logs and metrics, over HTTP, and its session replays, and never from a web page: an SDK that exports over gRPC, a request that carries an \`Origin\` header, or another app's recording, is refused. A Browser key passes the check but is refused from a mobile app, because it needs an \`Origin\` header and mobile SDKs send none.`,
     },
     {
       title: "The app shows up under Services instead of Real User Monitoring",

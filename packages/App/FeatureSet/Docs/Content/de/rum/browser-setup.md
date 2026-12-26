@@ -166,7 +166,7 @@ Alles im Snippet wird an Ihre Besucher ausgeliefert, daher kann jeder das Token 
 | --- | --- |
 | **Zulässige Ursprünge** | Anfragen werden nur von diesen Ursprüngen angenommen, jeweils mit Schema und gegebenenfalls Port. Ein Host darf mit einem einzelnen Platzhalter `*.` beginnen: `https://*.example.com` deckt jede Subdomain von `example.com` ab, aber nicht `example.com` selbst. |
 | **Limit für Anfragen pro Minute** | Eine Obergrenze für alle Besucher, die den Schlüssel verwenden: 6000 Anfragen pro Minute, sofern Sie keine eigene festlegen. |
-| **Festgelegter Dienstname** | Erzwingt `service.name` auf allem, was der Schlüssel schreibt, sodass eine Kopie nur in diese eine Anwendung schreiben kann. |
+| **Festgelegter Dienstname** | Erzwingt `service.name` auf allem, was der Schlüssel schreibt, sodass eine Kopie nur in diese eine Anwendung schreiben kann. Sitzungswiedergaben und Produktanalyse-Ereignisse werden nur angenommen, wenn der `appIdentifier` des Recorders dieser Name ist. |
 | **Läuft ab am** | Nach diesem Datum wird der Schlüssel nicht mehr angenommen. |
 | **Aktiviert** | Schalten Sie es aus, um einen durchgesickerten Schlüssel sofort zu stoppen. |
 

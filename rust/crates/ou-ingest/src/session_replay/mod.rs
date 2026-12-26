@@ -20,8 +20,8 @@ pub use storage::*;
 
 pub(super) use crate::auth::{
     authenticate_telemetry_token, ingestion_disabled_ok_response, read_oneuptime_token,
-    stamp_key_use, thrown_refusal, KeyType, TelemetryIngestSurface, TelemetryKeyPolicy,
-    TelemetryKeyStore,
+    stamp_key_use, thrown_refusal, AuthRefusal, KeyType, TelemetryIngestSurface,
+    TelemetryKeyPolicy, TelemetryKeyStore,
 };
 pub(super) use crate::product_analytics::product_analytics_events;
 pub(super) use crate::replay_artifacts::{
@@ -77,12 +77,13 @@ pub(super) use ou_runtime::ingest_metrics::{
     ingest_metrics_middleware, route_ending, IngestRoutes,
 };
 pub(super) use ou_telemetry::auth::{
-    extract_ingestion_token, is_mobile_key_pinned_to_app, parse_session_replay_recorder_kind,
-    resolve_telemetry_client_origin, OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE,
-    EXPIRED_INGESTION_KEY_MESSAGE, HEADER_SESSION_REPLAY_APP_ID,
-    HEADER_SESSION_REPLAY_MOBILE_APP_ID, HEADER_SESSION_REPLAY_RECORDER_KIND,
-    MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+    extract_ingestion_token, is_browser_key_pinned_to_another_app, is_mobile_key_pinned_to_app,
+    parse_session_replay_recorder_kind, resolve_telemetry_client_origin, OriginAllowList,
+    BROWSER_KEY_OTHER_APP_MESSAGE, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    HEADER_SESSION_REPLAY_APP_ID, HEADER_SESSION_REPLAY_MOBILE_APP_ID,
+    HEADER_SESSION_REPLAY_RECORDER_KIND, MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
+pub(super) use ou_telemetry::ingest_refusals::TelemetryIngestRefusalReason;
 pub(super) use ou_telemetry::pipelines::{
     replay_scrub_rules, CompiledScrubRule, LogScrubRuleService, ScrubRuleStore,
     ScrubRulesUnreadableError,
