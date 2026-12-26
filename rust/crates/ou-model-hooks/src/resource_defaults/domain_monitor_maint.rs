@@ -15,6 +15,7 @@ use crate::monitor_steps::{
 };
 use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
 use crate::openstack_alert_links::link_new_monitor;
+use crate::probe_status_monitors::judge_now;
 use crate::saved_monitor_steps::{
     complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
     written_steps, WrittenFor,
@@ -206,6 +207,7 @@ impl ModelHooks for DomainHooks {
 ///   (`MonitorService.handleWorkspaceOperationsAsync`).
 /// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
 ///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
+/// - Has a new Probe Status monitor judged at once, and one whose steps were written.
 /// - Archives a deleted monitor's channels where its rules say so, telling them first
 ///   (`MonitorService.onBeforeDelete`).
 #[derive(Clone, Default)]
@@ -904,6 +906,15 @@ impl ModelHooks for MonitorHooks {
             .write_created(ctx.service, &record, &on_create.create_by.props)
             .await;
         record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        // Last, with its first status, labels and owners in: a probe that is disconnected takes
+        // it offline, and may open an incident.
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
+        if let (Some(pool), Ok(monitor)) = (pool, Uuid::parse_str(&monitor_id)) {
+            judge_now(pool, &[monitor]).await;
+        }
         Ok(created)
     }
 
@@ -1134,12 +1145,16 @@ impl ModelHooks for MonitorHooks {
             }
         }
 
-        // 3. If monitorSteps was written, prune stale entries from MonitorProbe.lastMonitoringLog.
+        // 3. If monitorSteps was written, prune stale entries from MonitorProbe.lastMonitoringLog,
+        // and have a Probe Status monitor judged on the probes it names now.
         if let Some(steps) = data.get("monitorSteps").filter(|v| !v.is_null()) {
             let valid_step_ids = extract_monitor_step_ids(steps);
             for mid in updated_ids {
                 prune_stale_last_monitoring_log_entries(ctx, &mid.to_string(), &valid_step_ids)
                     .await;
+            }
+            if let Some(pool) = pool {
+                judge_now(pool, updated_ids).await;
             }
         }
 
