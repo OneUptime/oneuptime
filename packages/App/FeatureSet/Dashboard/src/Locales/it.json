@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Log Pipeline Processori",
   "Log Pipelines": "Log Pipeline",
   "Log Query": "Query dei log",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Regola di registrazione dei log",
+  "Log Recording Rules": "Regole di registrazione dei log",
   "Log Records": "Record di log",
   "Log Saved View": "Log Vista salvata",
   "Log Saved Views": "Log Viste salvate",
@@ -55429,8 +55429,8 @@
   "Trace Pipeline Processor": "Trace Pipeline Processore",
   "Trace Pipeline Processors": "Trace Pipeline Processori",
   "Trace Pipelines": "Trace Pipeline",
-  "Trace Recording Rule": "Trace Registrazione Regola",
-  "Trace Recording Rules": "Trace Registrazione Regole",
+  "Trace Recording Rule": "Regola di registrazione delle tracce",
+  "Trace Recording Rules": "Regole di registrazione delle tracce",
   "Trace Saved View": "Trace Saved View",
   "Trace Saved Views": "Trace Saved Views",
   "Trace Scrub Rule": "Trace Scrub Regola",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Porte su cui questa sonda non può restare in ascolto",
   "Syslog, TCP port {{port}}": "Syslog, porta TCP {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, porta UDP {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Il sistema della sonda ha indicato questo motivo: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Il sistema della sonda ha indicato questo motivo: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Un'altra regola di registrazione di questo progetto usa già il nome della metrica di output {{metric}}. Assegnane un altro a questa regola, così i valori delle due regole non si mescolano.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Più regole di registrazione scrivono {{metric}}, quindi i loro valori si mescolano in ogni grafico: {{rules}}. Assegna a ciascuna un proprio nome della metrica di output.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "La {{kind}} \"{{rule}}\" usa già il nome della metrica di output {{metric}}. Assegnane un altro a questa regola, così i valori delle due regole non si mescolano.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

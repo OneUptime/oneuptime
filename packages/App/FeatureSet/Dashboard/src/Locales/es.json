@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Procesadores de la canalización de registros",
   "Log Pipelines": "Canalizaciones de registros",
   "Log Query": "Consulta de registros",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Regla de grabación de registros",
+  "Log Recording Rules": "Reglas de grabación de registros",
   "Log Records": "Registros de log",
   "Log Saved View": "Vista guardada de registros",
   "Log Saved Views": "Vistas guardadas de registros",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Puertos en los que esta sonda no puede escuchar",
   "Syslog, TCP port {{port}}": "Syslog, puerto TCP {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, puerto UDP {{port}}",
-  "The probe's system gave this reason: {{code}}.": "El sistema de la sonda dio este motivo: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "El sistema de la sonda dio este motivo: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Otra regla de grabación de este proyecto ya usa el nombre de métrica de salida {{metric}}. Dale otro a esta regla, para que los valores de las dos reglas no se mezclen.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Varias reglas de grabación escriben {{metric}}, por lo que sus valores se mezclan en todos los gráficos: {{rules}}. Dale a cada una su propio nombre de métrica de salida.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "La {{kind}} \"{{rule}}\" ya usa el nombre de métrica de salida {{metric}}. Dale otro a esta regla, para que los valores de las dos reglas no se mezclen.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

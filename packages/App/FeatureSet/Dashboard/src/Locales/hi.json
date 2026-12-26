@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "लॉग पाइपलाइन प्रोसेसर",
   "Log Pipelines": "लॉग पाइपलाइन",
   "Log Query": "लॉग क्वेरी",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "लॉग रिकॉर्डिंग नियम",
+  "Log Recording Rules": "लॉग रिकॉर्डिंग नियम",
   "Log Records": "लॉग रिकॉर्ड",
   "Log Saved View": "लॉग सहेजी गई दृश्य",
   "Log Saved Views": "लॉग सहेजी गई दृश्य",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "वे पोर्ट जिन पर यह प्रोब नहीं सुन सकता",
   "Syslog, TCP port {{port}}": "Syslog, TCP पोर्ट {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP पोर्ट {{port}}",
-  "The probe's system gave this reason: {{code}}.": "प्रोब के सिस्टम ने यह कारण बताया: {{code}}।"
+  "The probe's system gave this reason: {{code}}.": "प्रोब के सिस्टम ने यह कारण बताया: {{code}}।",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "आउटपुट मेट्रिक नाम {{metric}} पहले से इस प्रोजेक्ट के एक दूसरे रिकॉर्डिंग नियम के पास है। इस नियम के लिए कोई दूसरा आउटपुट मेट्रिक नाम चुनें, ताकि दोनों नियमों के मान आपस में न मिलें।",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "कई रिकॉर्डिंग नियम {{metric}} लिखते हैं, इसलिए हर चार्ट में उनके मान आपस में मिल जाते हैं: {{rules}}। हर नियम को उसका अपना आउटपुट मेट्रिक नाम दें।",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "आउटपुट मेट्रिक नाम {{metric}} पहले से {{kind}} \"{{rule}}\" के पास है। इस नियम के लिए कोई दूसरा आउटपुट मेट्रिक नाम चुनें, ताकि दोनों नियमों के मान आपस में न मिलें।",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

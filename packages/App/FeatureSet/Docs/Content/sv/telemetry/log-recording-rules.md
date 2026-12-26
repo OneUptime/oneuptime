@@ -73,6 +73,8 @@ Raden längst ned i redigeraren säger vad regeln kommer att skriva, t.ex. `avg(
 
 En regel kan filtrera på högst 10 attribut och 100 telemetritjänster.
 
+Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+
 ### Aggregeringar
 
 | Aggregering | Varje minuts punkt |

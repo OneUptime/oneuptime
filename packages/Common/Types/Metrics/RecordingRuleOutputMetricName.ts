@@ -3,6 +3,11 @@ import {
   makeKeyFromName,
   makeUniqueKeyFromName,
 } from "../../Utils/KeyFromName";
+import {
+  readRefusalValues,
+  RefusalWithValues,
+} from "../Exception/RefusalWithValues";
+import { translationKey } from "../Translator";
 
 /*
  * The metric a recording rule writes: its Output Metric Name.
@@ -15,7 +20,9 @@ import {
  * Underscores, as metric names are written in OpenTelemetry and Prometheus
  * alike. Metric, trace and log recording rules write into the same metric
  * store, so a made name is kept clear of every rule of the project, of all
- * three kinds: two rules writing one series would mix their data.
+ * three kinds: two rules writing one series would mix their data. A name
+ * someone typed is held to the same rule (#18721): the server refuses one
+ * another rule has, where a rule is saved or switched on.
  *
  * Pure, so the dashboard and the server make the same name from the same
  * rule name.
@@ -71,3 +78,54 @@ export const generateOutputMetricName: GenerateOutputMetricNameFunction =
       format: RECORDING_RULE_OUTPUT_METRIC_NAME_FORMAT,
     });
   };
+
+/*
+ * AN OUTPUT METRIC NAME ANOTHER RECORDING RULE OF THE PROJECT HAS (#18721).
+ *
+ * The other rule may be of any of the three kinds, so the sentence says
+ * which kind it is, and its name. Kept as templates (RefusalWithValues): the
+ * server answers in English, and the Dashboard says the sentence in the
+ * reader's language, under the form's Output Metric Name.
+ */
+export const OUTPUT_METRIC_NAME_TAKEN_REFUSAL: RefusalWithValues = {
+  template: translationKey(
+    'The {{kind}} "{{rule}}" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.',
+  ),
+  terms: [],
+  kindTerms: ["kind"],
+};
+
+// For whoever may not read the other rule: it is not named.
+export const OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL: RefusalWithValues = {
+  template: translationKey(
+    "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.",
+  ),
+  terms: [],
+};
+
+export const OUTPUT_METRIC_NAME_TAKEN_REFUSALS: ReadonlyArray<RefusalWithValues> =
+  [
+    OUTPUT_METRIC_NAME_TAKEN_REFUSAL,
+    OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL,
+  ];
+
+// Whether the server refused a rule because another one has its metric's name.
+export const isOutputMetricNameTakenRefusal: (message: string) => boolean = (
+  message: string,
+): boolean => {
+  return OUTPUT_METRIC_NAME_TAKEN_REFUSALS.some(
+    (refusal: RefusalWithValues): boolean => {
+      return readRefusalValues(refusal, message) !== null;
+    },
+  );
+};
+
+/*
+ * The name as the metric store has it: without the spaces around it, and
+ * with its capital letters, so "Orders" and "orders" are two metrics.
+ */
+export const getStoredOutputMetricName: (name: unknown) => string = (
+  name: unknown,
+): string => {
+  return typeof name === "string" ? name.trim() : "";
+};
