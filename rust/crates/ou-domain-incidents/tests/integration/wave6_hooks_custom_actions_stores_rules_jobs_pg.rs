@@ -875,7 +875,7 @@ async fn wave6_hooks_oncall_feeds_records_lifecycle_and_public_notes_pg() -> Tes
         )
         .await?;
 
-    // Update episode fields -> triggers post_episode_update_feeds!
+    // Update episode fields -> its feed tells of them!
     let mut ep_q = Map::new();
     ep_q.insert("_id".into(), json!(ep_id.to_string()));
     let mut ep_upd = Map::new();

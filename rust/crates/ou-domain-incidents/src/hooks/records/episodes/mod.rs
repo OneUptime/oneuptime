@@ -1073,35 +1073,27 @@ impl ModelHooks for EpisodeHooks {
             .check_move(ctx, &mut update_by)
             .await?;
         let names = self.episode.names();
+        let record_type = self.episode.workspace("", "").event_type;
+        let told = select_to_tell(record_type, &update_by.data);
         let is_rule_input_written = writes_rule_input(&update_by.data, &names.severity_keys);
-        let needs_rows = has_record_feed_update(&update_by.data)
-            || is_rule_input_written
-            || update_by.data.contains_key("enableReminders");
-        if needs_rows {
-            let select = columns(&["_id", "projectId"]);
-            let rows = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
-            if is_rule_input_written && self.postgres.is_some() {
-                queue_pages_with_update(&mut update_by, names.triggered_kind, &rows, |_, _| {
-                    Changed::Details
-                });
-            }
-            let pairs: Vec<(String, String)> = rows
-                .iter()
-                .filter_map(|r| {
-                    let id = id_of(r, "_id");
-                    let pid = id_of(r, "projectId");
-                    (!id.is_empty() && !pid.is_empty()).then_some((id, pid))
-                })
-                .collect();
-            return Ok(OnUpdate::with_carry_forward(
-                update_by,
-                CarryForward::new(RecordUpdateCarry { rows: pairs }),
-            ));
+        if told.is_none() && !is_rule_input_written {
+            return Ok(OnUpdate::new(update_by));
         }
-        Ok(OnUpdate::new(update_by))
+        let mut select = told.unwrap_or_default();
+        select.extend(columns(&["_id", "projectId"]));
+        let before = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if is_rule_input_written && self.postgres.is_some() {
+            queue_pages_with_update(&mut update_by, names.triggered_kind, &before, |_, _| {
+                Changed::Details
+            });
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(EditedEpisodes { before }),
+        ))
     }
 
     async fn on_update_success(
@@ -1118,59 +1110,36 @@ impl ModelHooks for EpisodeHooks {
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
         let data = &on_update.update_by.data;
-        let carried_rows = on_update
+        let props = &on_update.update_by.props;
+        let before = on_update
             .carry_forward
-            .take::<RecordUpdateCarry>()
-            .map(|c| c.rows)
+            .take::<EditedEpisodes>()
+            .map(|edited| edited.before)
             .unwrap_or_default();
-
-        let feed_kind = match self.episode {
-            EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
-            EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
-        };
-        if has_record_feed_update(data) {
-            let updated_set: HashSet<String> = updated_ids
+        for row in &before {
+            let id = id_of(row, "_id");
+            let is_updated = updated_ids
                 .iter()
-                .map(|id| id.to_string().to_lowercase())
-                .collect();
-            let targets: Vec<(String, String)> = if !carried_rows.is_empty() {
-                carried_rows
-                    .iter()
-                    .filter(|(id, _)| updated_set.contains(&id.to_lowercase()))
-                    .cloned()
-                    .collect()
-            } else if let Some(tenant) = on_update.update_by.props.tenant_id.as_deref() {
-                updated_ids
-                    .iter()
-                    .map(|id| (id.to_string(), tenant.to_string()))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            for (rec_id, proj_id) in &targets {
-                post_episode_update_feeds(
-                    ctx,
-                    feed_kind,
-                    proj_id,
-                    rec_id,
-                    data,
-                    &on_update.update_by.props,
-                )
-                .await;
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id));
+            if is_updated {
+                let record = self.episode.workspace(&id_of(row, "projectId"), &id);
+                self.feeds
+                    .tell_edited(ctx.service, &record, data, row, props)
+                    .await;
             }
         }
 
         let names = self.episode.names();
-        if writes_rule_input(&on_update.update_by.data, &names.severity_keys) {
+        if writes_rule_input(data, &names.severity_keys) {
             if let Some(ref pool) = self.postgres {
                 for &rec_id in updated_ids {
                     let rec_id_str = rec_id.to_string();
-                    let proj_str = carried_rows
+                    let project_id = before
                         .iter()
-                        .find(|(id, _)| id.eq_ignore_ascii_case(&rec_id_str))
-                        .map(|(_, p)| p.as_str())
-                        .or(on_update.update_by.props.tenant_id.as_deref());
-                    if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
+                        .find(|row| id_of(row, "_id").eq_ignore_ascii_case(&rec_id_str))
+                        .map(|row| id_of(row, "projectId"))
+                        .or_else(|| props.tenant_id.clone());
+                    if let Some(proj_uuid) = project_id.and_then(|id| Uuid::parse_str(&id).ok()) {
                         let change = RecordChange {
                             kind: names.triggered_kind,
                             project_id: proj_uuid,

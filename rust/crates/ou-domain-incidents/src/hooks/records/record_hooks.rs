@@ -913,15 +913,17 @@ impl RecordHooks {
                 if self.record == Record::Incident
                     && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
                 {
-                    if let Err(err) =
-                        recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
-                    {
-                        tracing::error!(
-                            record_id = %rec_id,
-                            project_id = %proj_uuid,
-                            error = %err,
-                            "Failed to recalculate incident SLA on record update"
-                        );
+                    if changes.severity_changed {
+                        if let Err(err) =
+                            recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
+                        {
+                            tracing::error!(
+                                record_id = %rec_id,
+                                project_id = %proj_uuid,
+                                error = %err,
+                                "Failed to recalculate incident SLA on record update"
+                            );
+                        }
                     }
                     if !moved_state_ids.contains(&rec_id) {
                         let ws_record = self
