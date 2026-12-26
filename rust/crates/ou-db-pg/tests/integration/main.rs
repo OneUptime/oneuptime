@@ -16,6 +16,7 @@ mod empty_values;
 mod encrypted_columns;
 mod explicit_nulls;
 mod file_references;
+mod follow_up_turns;
 mod gathering_jobs;
 mod join_tables;
 mod kept_values;
