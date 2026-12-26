@@ -7,7 +7,7 @@ use crate::governance::{
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
     RunnerJobResult,
 };
-use crate::kubectl_policy::js_trim;
+use crate::kubectl_policy::{js_trim, KubectlCommandTier};
 use crate::kubectl_step::{
     build_in_cluster_kubeconfig, build_kubeconfig, describe_api_server,
     format_in_cluster_server_url, format_request_timeout, has_long_flag, in_cluster_api_server,
@@ -501,13 +501,18 @@ fn last_stderr_line(stderr: &str) -> String {
 
 /// Why a kubectl step was killed, as Node's `describeKill`: with no output
 /// at all, the API server it was trying to reach (the credential's, named
-/// by `api_server`, or the in-cluster one) is most likely out of reach.
+/// by `api_server`, or the in-cluster one) is most likely out of reach. Of
+/// a change, which Node tells like a read, it is said that it may be there.
 fn describe_kubectl_kill(
     timeout_in_ms: u64,
+    is_change: bool,
     produced_output: bool,
     api_server: Option<&str>,
 ) -> String {
     let killed = format!("Killed (timeout {timeout_in_ms}ms)");
+    if is_change {
+        return format!("{killed}. The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.");
+    }
     if produced_output {
         return killed;
     }
@@ -986,11 +991,11 @@ impl RunnerStepExecutor {
         let (api_server_url, token) = (field("apiServerUrl"), field("token"));
         let uses_credential = !api_server_url.is_empty() && !token.is_empty();
 
-        if let Err(err) =
-            evaluate_kubectl_argv(&args, job.origin, &self.kubectl_posture(), uses_credential)
-        {
-            return failure(err.to_string());
-        }
+        let posture = self.kubectl_posture();
+        let is_change = match evaluate_kubectl_argv(&args, job.origin, &posture, uses_credential) {
+            Ok(policy) => policy.tier != KubectlCommandTier::Read,
+            Err(err) => return failure(err.to_string()),
+        };
         let kubeconfig = if uses_credential {
             let ca = field("caCertificate");
             build_kubeconfig(&api_server_url, &token, Some(ca.as_str()))
@@ -1067,6 +1072,7 @@ impl RunnerStepExecutor {
                 output,
                 ..failure(describe_kubectl_kill(
                     job.timeout_in_ms,
+                    is_change,
                     produced_output,
                     api_server.as_deref(),
                 ))
