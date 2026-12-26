@@ -54,5 +54,6 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-testkit.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

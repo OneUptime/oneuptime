@@ -185,11 +185,11 @@ OneUptime 提供 122 个模板——12 个用于 FlashArray，8 个用于 FlashB
 | Capacity Above 90% | 容量 | 严重 | `powerstore_cap_physical_used_percent`，按 `appliance_id` 取 Max，过去 15 分钟 | > 90 — 某台专用设备即将拒绝写入；≤ 81 时恢复 |
 | High Read Latency | 性能 | 警告 | `powerstore_perf_avg_read_latency`，按 `appliance_id` 取 Avg，过去 15 分钟 | > 5000 µs (5 ms)；≤ 4500 时恢复 |
 | High Write Latency | 性能 | 警告 | `powerstore_perf_avg_write_latency`，按 `appliance_id` 取 Avg，过去 15 分钟 | > 5000 µs (5 ms)；≤ 4500 时恢复 |
-| Drive Failed | 硬件 | 严重 | `powerstore_hardware_Drive_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个驱动器发生故障或被移除；≥ 1 时恢复 |
+| Drive Failed | 硬件 | 严重 | `powerstore_hardware_drive_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个驱动器发生故障或被移除；≥ 1 时恢复 |
 | Node Unhealthy | 硬件 | 严重 | `powerstore_hardware_node_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个节点不是 Healthy；≥ 1 时恢复 |
-| Power Supply Unhealthy | 硬件 | 警告 | `powerstore_hardware_Power_Supply_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电源发生故障或断电；≥ 1 时恢复 |
-| Fan Unhealthy | 硬件 | 警告 | `powerstore_hardware_Fan_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个风扇发生故障；≥ 1 时恢复 |
-| Battery Unhealthy | 硬件 | 警告 | `powerstore_hardware_Battery_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电池备份模块出现故障；≥ 1 时恢复 |
+| Power Supply Unhealthy | 硬件 | 警告 | `powerstore_hardware_power_supply_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电源发生故障或断电；≥ 1 时恢复 |
+| Fan Unhealthy | 硬件 | 警告 | `powerstore_hardware_fan_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个风扇发生故障；≥ 1 时恢复 |
+| Battery Unhealthy | 硬件 | 警告 | `powerstore_hardware_battery_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电池备份模块出现故障；≥ 1 时恢复 |
 | Drive Wearing Out | 硬件 | 警告 | `powerstore_wear_metrics_by_drive`，按 `name` 取 Min，过去 15 分钟 | < 10 — 某个驱动器剩余的耐久度不足 10%；≥ 11 时恢复 |
 | NAS Server Not Started | 文件系统 | 警告 | `powerstore_nas_server_operational_status`，按 `name` 取 Max，过去 10 分钟 | < 1 — 某个 NAS 服务器已停止或已降级；≥ 1 时恢复 |
 | Volume Not Ready | 阵列健康状况 | 警告 | `powerstore_volume_state`，按 `name` 取 Max，过去 15 分钟 | < 1 — 某个卷处于离线状态；≥ 1 时恢复 |
@@ -511,17 +511,17 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powerstore_volume_state` | — | PowerStore | `count` | 卷为 Ready 时为 1，为 Initializing、Offline 或正在销毁时为 0。按 name 分组，找出主机无法访问的卷。 |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | 主机看到的每个卷的大小，以字节为单位。 |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | 主机写入每个卷的数据，以字节为单位，为重复数据删除和压缩之前的值。 |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | 每个卷的平均读取延迟，以微秒为单位。按 volume_id 分组（它包含卷的名称），找出慢的卷。 |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | 每个卷的平均写入延迟，以微秒为单位。 |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | 每个卷每秒的读取操作数。 |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | 每个卷每秒的写入操作数。 |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒从每个卷读取的字节数。 |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒写入每个卷的字节数。 |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | 每个卷的平均读取延迟，以微秒为单位。按 volume_id 分组（它包含卷的名称），找出慢的卷。 |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | 每个卷的平均写入延迟，以微秒为单位。 |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | 每个卷每秒的读取操作数。 |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | 每个卷每秒的写入操作数。 |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒从每个卷读取的字节数。 |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒写入每个卷的字节数。 |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | 为每个卷组中各卷预配的容量，以字节为单位。按 name 分组。 |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | 主机写入每个卷组中各卷的数据，以字节为单位，为重复数据删除和压缩之前的值。 |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均读取延迟，以微秒为单位。按 volume_group_id 分组，它包含卷组的名称。 |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均写入延迟，以微秒为单位。 |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | 每个卷组中各卷每秒的读写操作数。 |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均读取延迟，以微秒为单位。按 volume_group_id 分组，它包含卷组的名称。 |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均写入延迟，以微秒为单位。 |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | 每个卷组中各卷每秒的读写操作数。 |
 | `netapp_svm_new_status` | — | ONTAP | — | SVM 正在运行时为 1——按 `svm` 分组 |
 | `netapp_svm_labels` | `state=stopped`、`type=data` | ONTAP | — | 每个已停止的数据 SVM 一个序列 |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | 每个卷空间中已使用的比例，以 `volume show` 的报告为准——按 `volume` 和 `svm` 分组 |
@@ -624,22 +624,22 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | 每个以太网和光纤通道接口上的每秒错误数——持续出错通常意味着线缆、光模块或交换机端口有问题 |
 | `purefb_hardware_health` | — | FlashBlade | — | 每个硬件组件(刀片、交换模块、电源、风扇……)的健康状况：1 = 健康，2 = 未使用，0 = 不健康。按 `name` 取最小值 |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 专用设备的节点为 Healthy 时为 1，处于其他任何状态时为 0，状态由其 state 标签给出（Failed、Disconnected、Initializing...）。按 name 和 appliance_id 分组。 |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 驱动器为 Healthy 时为 1，发生故障、被移除或未就绪时为 0。按 name 分组，每个驱动器触发一个事件。 |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 驱动器为 Healthy 时为 1，发生故障、被移除或未就绪时为 0。按 name 分组，每个驱动器触发一个事件。 |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | 每个驱动器剩余的写入耐久度比例，以百分比表示。接近 0 的驱动器已接近寿命终点：请计划更换。 |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 节点的风扇模块为 Healthy 时为 1，发生故障或被移除时为 0。 |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 节点的电源为 Healthy 时为 1，发生故障、失去输入电源或断开连接时为 0。 |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 节点的电池备份模块为 Healthy 时为 1，出现故障或断开连接时为 0。 |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 节点的风扇模块为 Healthy 时为 1，发生故障或被移除时为 0。 |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 节点的电源为 Healthy 时为 1，发生故障、失去输入电源或断开连接时为 0。 |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 节点的电池备份模块为 Healthy 时为 1，出现故障或断开连接时为 0。 |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 光纤通道端口链路启动时为 1，断开时为 0；未连接任何线缆的端口始终处于断开状态。按 fc_port_id 分组，它包含端口的名称。 |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 以太网端口链路启动时为 1，断开时为 0。按 eth_port_id 分组，它包含端口的名称。 |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的读取的平均延迟，以微秒为单位。 |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的写入的平均延迟，以微秒为单位。 |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | 每秒经过每个光纤通道端口的读写操作数。 |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒经过每个光纤通道端口读取和写入的字节数。 |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒收到的 CRC 无效的帧数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒的链路故障数。出现任何一次都值得检查该端口的线缆、光模块和交换机。 |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒接收的字节数。 |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒发送的字节数。 |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每个以太网端口每秒收到的带 CRC 错误的数据包数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的读取的平均延迟，以微秒为单位。 |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的写入的平均延迟，以微秒为单位。 |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | 每秒经过每个光纤通道端口的读写操作数。 |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒经过每个光纤通道端口读取和写入的字节数。 |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒收到的 CRC 无效的帧数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒的链路故障数。出现任何一次都值得检查该端口的线缆、光模块和交换机。 |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒接收的字节数。 |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒发送的字节数。 |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每个以太网端口每秒收到的带 CRC 错误的数据包数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
 | `netapp_node_new_status` | — | ONTAP | — | ONTAP 报告节点健康时为 1——按 `node` 分组 |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | 每个节点处理器的繁忙程度 |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | 每个节点的故障风扇 |
@@ -707,16 +707,16 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | 每个文件系统占用的物理空间 |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | 每个文件系统预配大小中仍然空闲的比例，从 0 到 1——接近 0 时它即将用满配额 |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | NAS 服务器为 Started 时为 1，为 Stopped、Starting、Stopping、已故障转移或 Degraded（在没有备份节点的情况下运行）时为 0。按 name 分组。 |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的读取的平均延迟，以微秒为单位。按 nas_id 分组，它包含服务器的名称。 |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的写入的平均延迟，以微秒为单位。 |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | 每个 NAS 服务器每秒处理的读写操作数。 |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的读取的平均延迟，以微秒为单位。按 nas_id 分组，它包含服务器的名称。 |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的写入的平均延迟，以微秒为单位。 |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | 每个 NAS 服务器每秒处理的读写操作数。 |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | 每个文件系统大小的使用比例，以百分比表示：逻辑已用除以预配大小。按 name 分组。 |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | 客户端看到的每个文件系统的大小，以字节为单位。 |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | 客户端写入每个文件系统的数据，以字节为单位。 |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | 从每个文件系统读取的平均延迟，以微秒为单位。按 name 分组。 |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | 写入每个文件系统的平均延迟，以微秒为单位。 |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的读取操作数。 |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的写入操作数。 |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | 从每个文件系统读取的平均延迟，以微秒为单位。按 name 分组。 |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | 写入每个文件系统的平均延迟，以微秒为单位。 |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的读取操作数。 |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的写入操作数。 |
 
 ### 存储桶
 
