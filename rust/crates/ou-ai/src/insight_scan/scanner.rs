@@ -51,10 +51,10 @@ use super::store::{
 use super::traces::TraceLook;
 use super::turns::{come_first, StillFound};
 use super::{
-    DetectorContext, InsightCandidate, InsightDetector, DEPLOY_REGRESSION, LOG_ERROR_PATTERN,
-    LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS,
-    METRIC_MISSING_METRICS, METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION,
-    TRACE_LATENCY_REGRESSION, TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
+    DetectorContext, InsightCandidate, InsightDetector, SetApart, DEPLOY_REGRESSION,
+    LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY,
+    METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS, METRIC_MISSING_REQUEST_METRICS,
+    TRACE_FAILING_OPERATION, TRACE_LATENCY_REGRESSION, TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
 };
 use crate::adaptive_autonomy::detectors::LOWEST_BAR;
 use crate::adaptive_autonomy::kept::Kept;
@@ -684,6 +684,18 @@ impl InsightScanner {
             ),
         }
 
+        let set_apart = match SetApart::read(&self.pool, project.id).await {
+            Ok(set_apart) => set_apart,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not read which resources are set apart from somebody in the project; the next scan looks for findings again"
+                );
+                return (summary, Vec::new());
+            }
+        };
+
         // A look that runs less often than every scan runs on the project's first scan of its
         // period (`claimDueLooks`).
         let mut due: Vec<LookSchedule> = Vec::new();
@@ -711,6 +723,7 @@ impl InsightScanner {
             kept: self.cache.as_deref(),
             sensitivity_multiplier: LOWEST_BAR,
             suppressed_fingerprints: &[],
+            set_apart: &set_apart,
         };
         let kept = self.cache.as_deref().map(Kept);
         let mut candidates: Vec<InsightCandidate> = Vec::new();
@@ -765,10 +778,12 @@ impl InsightScanner {
             project.id,
             &candidates,
             now,
+            &set_apart,
         )
         .await;
 
-        let result = upsert_candidates(&self.pool, project.id, &ranked_candidates, now).await;
+        let result =
+            upsert_candidates(&self.pool, project.id, &ranked_candidates, now, &set_apart).await;
         summary.created = result.created.len() as u64;
         summary.refreshed = result.refreshed;
         summary.suppressed = result.suppressed;

@@ -12,6 +12,10 @@
 //! Secondary siblings are stamped with `isPrimary: false`, `primaryFingerprint`,
 //! `episodeKey`, and `suppressDuplicateFixDispatch: true` so only one fix PR /
 //! coordinated triage is dispatched per correlated episode.
+//!
+//! What an insight tells of its episode's other findings is what everybody who reads the insight
+//! may read: a finding of another service that is set apart from somebody is not among them
+//! ([`SetApart`]).
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -22,9 +26,9 @@ use serde_json::{Map, Value};
 
 use super::exception_text::slice_utf16;
 use super::{
-    DATA_DRIFT, DEPLOY_REGRESSION, ERROR_LOG_SPIKE, EXCEPTION_MISSING_STACK_TRACE, EXCEPTION_SPIKE,
-    FEATURE_FLAG_REGRESSION, LLM_BAD_ANSWER_SPIKE, LLM_COST_REGRESSION, LLM_TOOL_LOOP,
-    LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_DRIFT,
+    SetApart, DATA_DRIFT, DEPLOY_REGRESSION, ERROR_LOG_SPIKE, EXCEPTION_MISSING_STACK_TRACE,
+    EXCEPTION_SPIKE, FEATURE_FLAG_REGRESSION, LLM_BAD_ANSWER_SPIKE, LLM_COST_REGRESSION,
+    LLM_TOOL_LOOP, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_DRIFT,
     METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS,
     METRIC_MISSING_REQUEST_METRICS, NEW_EXCEPTION, PRODUCT_FUNNEL_DROP, PROFILE_HOTSPOT,
     RUM_FRUSTRATION_SPIKE, RUM_WEB_VITALS_REGRESSION, TRACE_FAILING_OPERATION,
@@ -138,6 +142,12 @@ impl CorrelationEvidence {
             && self.correlated_types == other.correlated_types
             && self.correlated_summaries == other.correlated_summaries
     }
+
+    /// Whether the insight's readers are told of the finding `fingerprint`.
+    pub fn tells_of(&self, fingerprint: &str) -> bool {
+        let mut findings = self.correlated_summaries.iter();
+        findings.any(|finding| finding.fingerprint == fingerprint)
+    }
 }
 
 /// True when `evidence.correlation.suppressDuplicateFixDispatch === true`
@@ -217,6 +227,7 @@ pub struct CorrelatorOptions {
     pub max_services: Option<usize>,
     pub max_title_length: Option<usize>,
     pub max_unified_summary_length: Option<usize>,
+    pub set_apart: SetApart,
 }
 
 /// Member of a materialized episode (`InsightEpisodeMember`).
@@ -279,6 +290,8 @@ struct NormalizedNode {
     severity: String,
     source: CorrelatorSource,
     insight_id: Option<String>,
+    /// The service whose readers read the insight; none for an insight that everybody reads.
+    read_through: Option<String>,
     service_id: String,
     service_name: String,
     display_service_name: String,
@@ -290,6 +303,29 @@ struct NormalizedNode {
     has_fix_dispatched: bool,
     fix_ai_run_id: Option<String>,
     existing_episode_key: Option<String>,
+}
+
+/// How much an episode's evidence holds.
+#[derive(Debug, Clone, Copy)]
+struct SummaryLimits {
+    summaries: usize,
+    services: usize,
+    title_length: usize,
+    unified_summary_length: usize,
+}
+
+/// What some of an episode's findings say together.
+#[derive(Debug, Clone, Default)]
+struct EpisodeSummary {
+    leading_fingerprint: String,
+    count: usize,
+    types: Vec<String>,
+    services: Vec<String>,
+    findings: Vec<CorrelatedFindingSummary>,
+    truncated_count: usize,
+    unified_summary: String,
+    commit_sha: Option<String>,
+    release_version: Option<String>,
 }
 
 struct WorkingEpisode {
@@ -608,22 +644,16 @@ pub fn correlate(
         .filter(|&m| m >= 0)
         .unwrap_or(DEFAULT_CORRELATION_WINDOW_MINUTES);
     let window_ms = window_minutes.saturating_mul(60 * 1000);
-    let max_summaries = options
-        .max_summaries
-        .filter(|&v| v >= 1)
-        .unwrap_or(MAX_CORRELATED_SUMMARIES);
-    let max_services = options
-        .max_services
-        .filter(|&v| v >= 1)
-        .unwrap_or(MAX_CORRELATED_SERVICES);
-    let max_title_length = options
-        .max_title_length
-        .filter(|&v| v >= 1)
-        .unwrap_or(MAX_CORRELATED_TITLE_LENGTH);
-    let max_unified_summary_length = options
-        .max_unified_summary_length
-        .filter(|&v| v >= 1)
-        .unwrap_or(MAX_UNIFIED_SUMMARY_LENGTH);
+    let at_least_one = |limit: Option<usize>, default| limit.filter(|&v| v >= 1).unwrap_or(default);
+    let limits = SummaryLimits {
+        summaries: at_least_one(options.max_summaries, MAX_CORRELATED_SUMMARIES),
+        services: at_least_one(options.max_services, MAX_CORRELATED_SERVICES),
+        title_length: at_least_one(options.max_title_length, MAX_CORRELATED_TITLE_LENGTH),
+        unified_summary_length: at_least_one(
+            options.max_unified_summary_length,
+            MAX_UNIFIED_SUMMARY_LENGTH,
+        ),
+    };
 
     let adjacency = normalize_adjacency(&options.connected_services);
     let default_timestamp_ms = options.now.map(|t| t.timestamp_millis());
@@ -693,10 +723,8 @@ pub fn correlate(
         let episode = build_episode(
             &working,
             &mut used_episode_keys,
-            max_summaries,
-            max_services,
-            max_title_length,
-            max_unified_summary_length,
+            limits,
+            &options.set_apart,
             correlated_at_iso.as_deref(),
         );
         if episode.is_correlated {
@@ -821,6 +849,7 @@ fn normalize_node(
         severity: input.severity.clone(),
         source: input.source,
         insight_id,
+        read_through: normalize_opt_lower(input.telemetry_service_id.as_deref()),
         service_id,
         service_name,
         display_service_name,
@@ -871,6 +900,10 @@ fn merge_duplicate_nodes(a: &NormalizedNode, b: &NormalizedNode) -> NormalizedNo
             .insight_id
             .clone()
             .or_else(|| fallback.insight_id.clone()),
+        read_through: preferred
+            .read_through
+            .clone()
+            .filter(|_| preferred.read_through == fallback.read_through),
         service_id: if !preferred.service_id.is_empty() {
             preferred.service_id.clone()
         } else {
@@ -1131,30 +1164,19 @@ fn build_unified_summary(
     truncate_text(&raw, max_length)
 }
 
-fn build_episode(
-    working: &WorkingEpisode,
-    used_keys: &mut HashSet<String>,
-    max_summaries: usize,
-    max_services: usize,
-    max_title_length: usize,
-    max_unified_summary_length: usize,
-    correlated_at_iso: Option<&str>,
-) -> InsightEpisode {
-    let primary_node = &working.members[0];
-    let episode_key = build_episode_key(working, primary_node, used_keys);
-    let is_correlated = working.members.len() >= 2;
-
-    let mut correlated_types: Vec<String> = Vec::new();
+/// Sums `members` of an episode up, the first of them as the leading one.
+fn summarize(members: &[&NormalizedNode], limits: SummaryLimits) -> EpisodeSummary {
+    let mut types: Vec<String> = Vec::new();
     let mut seen_types: HashSet<&str> = HashSet::new();
-    for member in &working.members {
+    for member in members {
         if seen_types.insert(member.insight_type.as_str()) {
-            correlated_types.push(member.insight_type.clone());
+            types.push(member.insight_type.clone());
         }
     }
 
-    let mut correlated_services: Vec<String> = Vec::new();
+    let mut services: Vec<String> = Vec::new();
     let mut seen_services: HashSet<String> = HashSet::new();
-    for member in &working.members {
+    for member in members {
         let label = if !member.display_service_name.is_empty() {
             member.display_service_name.as_str()
         } else {
@@ -1164,20 +1186,19 @@ fn build_episode(
             continue;
         }
         let norm_key = label.to_ascii_lowercase();
-        if seen_services.insert(norm_key) && correlated_services.len() < max_services {
-            correlated_services.push(label.to_string());
+        if seen_services.insert(norm_key) && services.len() < limits.services {
+            services.push(label.to_string());
         }
     }
 
-    let correlated_summaries: Vec<CorrelatedFindingSummary> = working
-        .members
+    let findings: Vec<CorrelatedFindingSummary> = members
         .iter()
-        .take(max_summaries)
+        .take(limits.summaries)
         .enumerate()
         .map(|(idx, member)| CorrelatedFindingSummary {
             fingerprint: member.fingerprint.clone(),
             insight_type: member.insight_type.clone(),
-            title: truncate_text(&member.title, max_title_length),
+            title: truncate_text(&member.title, limits.title_length),
             severity: member.severity.clone(),
             service_id: (!member.service_id.is_empty()).then(|| member.service_id.clone()),
             service_name: (!member.display_service_name.is_empty())
@@ -1185,20 +1206,72 @@ fn build_episode(
             is_primary: idx == 0,
         })
         .collect();
+    let Some((leading, siblings)) = findings.split_first() else {
+        return EpisodeSummary::default();
+    };
 
-    let truncated_sibling_count = working
+    let truncated_count = members.len().saturating_sub(findings.len());
+    EpisodeSummary {
+        leading_fingerprint: leading.fingerprint.clone(),
+        count: members.len(),
+        unified_summary: build_unified_summary(
+            members.len(),
+            leading,
+            siblings,
+            &services,
+            truncated_count,
+            limits.unified_summary_length,
+        ),
+        types,
+        services,
+        truncated_count,
+        commit_sha: members.iter().find_map(|member| member.commit_sha.clone()),
+        release_version: members
+            .iter()
+            .find_map(|member| member.release_version.clone()),
+        findings,
+    }
+}
+
+/// Whether everybody who reads the insight of `member` may read of the episode's finding `other`:
+/// it is the same one, or read by the same people, or of a service set apart from nobody.
+fn is_told_of(member: &NormalizedNode, other: &NormalizedNode, set_apart: &SetApart) -> bool {
+    other.fingerprint == member.fingerprint
+        || (member.read_through.is_some() && member.read_through == other.read_through)
+        || !set_apart.has(other.read_through.as_deref().unwrap_or_default())
+}
+
+/// What the insight of `member` tells of its episode, of which `whole` tells everything.
+fn told_to_readers_of(
+    member: &NormalizedNode,
+    working: &WorkingEpisode,
+    whole: &EpisodeSummary,
+    limits: SummaryLimits,
+    set_apart: &SetApart,
+) -> EpisodeSummary {
+    let told_of: Vec<&NormalizedNode> = working
         .members
-        .len()
-        .saturating_sub(correlated_summaries.len());
+        .iter()
+        .filter(|other| is_told_of(member, other, set_apart))
+        .collect();
+    if told_of.len() == working.members.len() {
+        whole.clone()
+    } else {
+        summarize(&told_of, limits)
+    }
+}
 
-    let unified_summary = build_unified_summary(
-        working.members.len(),
-        &correlated_summaries[0],
-        &correlated_summaries[1..],
-        &correlated_services,
-        truncated_sibling_count,
-        max_unified_summary_length,
-    );
+fn build_episode(
+    working: &WorkingEpisode,
+    used_keys: &mut HashSet<String>,
+    limits: SummaryLimits,
+    set_apart: &SetApart,
+    correlated_at_iso: Option<&str>,
+) -> InsightEpisode {
+    let primary_node = &working.members[0];
+    let episode_key = build_episode_key(working, primary_node, used_keys);
+    let is_correlated = working.members.len() >= 2;
+    let whole = summarize(&working.members.iter().collect::<Vec<_>>(), limits);
 
     let active_fix_member = working.members.iter().find(|m| m.has_fix_dispatched);
     let has_active_fix = active_fix_member.is_some();
@@ -1216,21 +1289,20 @@ fn build_episode(
                 .any(|other| other.fingerprint != member.fingerprint && other.has_fix_dispatched);
             let suppress_duplicate_fix_dispatch = !is_primary || other_has_fix;
 
+            let told = told_to_readers_of(member, working, &whole, limits, set_apart);
             let correlation = CorrelationEvidence {
                 episode_key: episode_key.clone(),
                 is_primary,
-                primary_fingerprint: primary_node.fingerprint.clone(),
-                correlated_count: working.members.len(),
-                correlated_types: correlated_types.clone(),
-                correlated_services: (!correlated_services.is_empty())
-                    .then(|| correlated_services.clone()),
-                correlated_summaries: correlated_summaries.clone(),
-                unified_summary: unified_summary.clone(),
+                primary_fingerprint: told.leading_fingerprint,
+                correlated_count: told.count,
+                correlated_types: told.types,
+                correlated_services: (!told.services.is_empty()).then_some(told.services),
+                correlated_summaries: told.findings,
+                unified_summary: told.unified_summary,
                 suppress_duplicate_fix_dispatch,
-                commit_sha: working.commit_sha.clone(),
-                release_version: working.release_version.clone(),
-                truncated_sibling_count: (truncated_sibling_count > 0)
-                    .then_some(truncated_sibling_count),
+                commit_sha: told.commit_sha,
+                release_version: told.release_version,
+                truncated_sibling_count: (told.truncated_count > 0).then_some(told.truncated_count),
                 correlated_at: correlated_at_iso.map(str::to_string),
             };
 
@@ -1275,11 +1347,11 @@ fn build_episode(
         correlated_count: members.len(),
         members,
         is_correlated,
-        correlated_types,
-        correlated_services,
-        correlated_summaries,
-        unified_summary,
-        truncated_sibling_count,
+        correlated_types: whole.types,
+        correlated_services: whole.services,
+        correlated_summaries: whole.findings,
+        unified_summary: whole.unified_summary,
+        truncated_sibling_count: whole.truncated_count,
         commit_sha: working.commit_sha.clone(),
         release_version: working.release_version.clone(),
         has_active_fix,
@@ -1372,6 +1444,94 @@ mod tests {
             assert!(!sibling.is_primary);
             assert!(sibling.suppress_duplicate_fix_dispatch);
         }
+    }
+
+    #[test]
+    fn an_insight_tells_of_the_findings_its_readers_read() {
+        let now = Utc::now();
+        let of_payroll = (Some("svc-payroll"), Some("payroll"));
+        let of_shop = (Some("svc-shop"), Some("shop"));
+        let input = |fp: &str, insight_type: &str, of: (Option<&str>, Option<&str>)| {
+            mk_input(fp, insight_type, of.0, of.1, now)
+        };
+        let mut deploy = input("fp-deploy", DEPLOY_REGRESSION, of_payroll);
+        deploy.commit_sha = Some("aaaa1111".to_string());
+        let inputs = [
+            deploy,
+            input("fp-exc", NEW_EXCEPTION, of_shop),
+            input("fp-log", ERROR_LOG_SPIKE, of_shop),
+            // Of a web application that has the service's name.
+            input("fp-rum", RUM_FRUSTRATION_SPIKE, (None, Some("shop"))),
+        ];
+        let next_to = |service: &str| HashSet::from([service.to_string()]);
+        let connected_services = HashMap::from([
+            ("svc-shop".to_string(), next_to("svc-payroll")),
+            ("svc-payroll".to_string(), next_to("svc-shop")),
+        ]);
+        let correlated = |set_apart: SetApart| {
+            let options = CorrelatorOptions {
+                connected_services: connected_services.clone(),
+                now: Some(now),
+                set_apart,
+                ..Default::default()
+            };
+            let result = correlate(&inputs, &options);
+            assert_eq!(result.correlated_episodes.len(), 1);
+            assert_eq!(result.correlated_episodes[0].correlated_count, 4);
+            result.correlation_by_fingerprint
+        };
+        let told = |correlation: &CorrelationEvidence| -> Vec<String> {
+            let findings = correlation.correlated_summaries.iter();
+            findings.map(|it| it.fingerprint.clone()).collect()
+        };
+        let everything = ["fp-deploy", "fp-exc", "fp-log", "fp-rum"];
+
+        // Where nothing is set apart, each of them tells of all.
+        let open = correlated(SetApart::default());
+        for fingerprint in everything {
+            let mut findings = told(&open[fingerprint]);
+            findings.sort_unstable();
+            assert_eq!(findings, everything);
+            assert_eq!(open[fingerprint].primary_fingerprint, "fp-deploy");
+            assert_eq!(open[fingerprint].commit_sha.as_deref(), Some("aaaa1111"));
+        }
+
+        let narrowed = correlated(SetApart::of(["SVC-PAYROLL"]));
+        let of_exception = &narrowed["fp-exc"];
+        let mut findings = told(of_exception);
+        findings.sort_unstable();
+        assert_eq!(findings, ["fp-exc", "fp-log"]);
+        assert_eq!(of_exception.correlated_count, 2);
+        assert_eq!(of_exception.primary_fingerprint, told(of_exception)[0]);
+        assert_eq!(
+            of_exception.correlated_services,
+            Some(vec!["shop".to_string()])
+        );
+        assert_eq!(of_exception.commit_sha, None);
+        let written = serde_json::to_string(of_exception).unwrap_or_default();
+        assert!(
+            !written.contains("payroll") && !written.contains("fp-deploy"),
+            "{written}"
+        );
+        // Which of them the episode's fix is for stays as it is.
+        assert_eq!(of_exception.episode_key, open["fp-exc"].episode_key);
+        assert!(!of_exception.is_primary && of_exception.suppress_duplicate_fix_dispatch);
+
+        // Whoever reads payroll's insight reads payroll, and the shop.
+        let mut findings = told(&narrowed["fp-deploy"]);
+        findings.sort_unstable();
+        assert_eq!(findings, ["fp-deploy", "fp-exc", "fp-log"]);
+        assert!(narrowed["fp-deploy"].is_primary);
+        assert_eq!(narrowed["fp-deploy"].primary_fingerprint, "fp-deploy");
+
+        // One that tells of no other stands alone.
+        let alone = correlated(SetApart::of(["svc-payroll", "svc-shop"]));
+        assert_eq!(told(&alone["fp-deploy"]), ["fp-deploy"]);
+        assert_eq!(
+            alone["fp-deploy"].unified_summary,
+            "Standalone finding across payroll: DeployRegression — Title fp-deploy."
+        );
+        assert_eq!(told(&alone["fp-rum"]), ["fp-rum"]);
     }
 
     #[test]

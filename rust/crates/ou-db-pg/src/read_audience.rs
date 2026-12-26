@@ -95,6 +95,11 @@ pub struct ReadAudience {
     /// leaves out: the ones set apart by an owner or a label on a kind some reader reads only by
     /// owner or label, the subject's own excepted. Lower case.
     pub telemetry_blocked_ids: Vec<String>,
+    /// The cloud accounts left out the same way, with what was changed in them and what they cost.
+    /// Told apart from the resources above, as a change made in the cloud names its account in an
+    /// attribute and no resource as its own. Lower case.
+    #[serde(default)]
+    pub cloud_account_blocked_ids: Vec<String>,
 }
 
 /// Whether the permissions of a record read through others are held only by owner or label

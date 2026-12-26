@@ -8,7 +8,7 @@
 //!   1. Service tier (`Service.serviceTier`)
 //!   2. SLO burn rate & remaining error budget (`ServiceLevelObjective` — both
 //!      direct service SLOs and monitor SLOs attached to the service's monitors)
-//!   3. Service Map blast radius (`connected_services::read_blast_radius_by_service_id`)
+//!   3. Service Map blast radius (`connected_services::read_service_graph`)
 //!   4. Unique affected users (`TelemetryException` + ClickHouse `ExceptionItemV3`)
 //!   5. RUM frustration & conversion drop (`RumApplication` + ClickHouse `RumProductAnalyticsSessionV1`)
 //!   6. FinOps cloud cost anomalies (`CloudAccount.costSummary`)
@@ -16,16 +16,21 @@
 //! Every signal reader is isolated and skipped when no relevant IDs/names exist
 //! or the store is unavailable, so one failing dependency never fails a scan or
 //! routing sweep, and projects without a pillar are never penalized.
+//!
+//! The order counts every signal. The figures a finding is filed with are what everybody who
+//! reads it may read: an SLO, a connected service, a RUM application or a cloud account that an
+//! owner or a label sets apart is not among them ([`SetApart`]).
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
 use ou_db_ch::{ChParamType, ClickHouseClient, ParamOptions, Statement};
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::connected_services::{read_blast_radius_by_service_id, ServiceBlastRadius};
+use super::connected_services::{read_service_graph, ServiceBlastRadius, ServiceGraph};
 use super::impact_priority::{
     attach_impact_priority_evidence, compare_impact_priority, extract_signals_from_insight,
     normalize_service_tier, score_impact_priority, to_impact_priority_evidence,
@@ -34,7 +39,7 @@ use super::impact_priority::{
     ImpactPrioritySloSignal, ImpactPriorityWeights,
 };
 use super::rum_ux::interactive_read_settings;
-use super::{clickhouse_time, InsightCandidate};
+use super::{clickhouse_time, InsightCandidate, SetApart};
 
 pub const MAX_SERVICES_ENRICHED: usize = 200;
 pub const MAX_MONITORS_ENRICHED: usize = 200;
@@ -84,7 +89,7 @@ pub struct PreloadedServiceMetadata {
     pub service_tier: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct EnrichedProjectImpactSignals {
     service_tier_by_id: HashMap<String, String>,
     service_id_by_name: HashMap<String, String>,
@@ -94,6 +99,63 @@ struct EnrichedProjectImpactSignals {
     affected_users_by_exception_id: HashMap<String, u64>,
     rum_by_service_name: HashMap<String, ImpactPriorityRumSignal>,
     cost_by_service_name: HashMap<String, ImpactPriorityCostSignal>,
+}
+
+impl EnrichedProjectImpactSignals {
+    /// Takes the signals of the resources that `counts` says to count.
+    fn weigh(&mut self, readings: &ImpactReadings, counts: &impl Fn(&str) -> bool) {
+        self.slo_by_service_id = slo_signals(&readings.slos, counts);
+        self.blast_radius_by_service_id = readings.service_map.blast_radius(counts);
+        self.rum_by_service_name = HashMap::new();
+        for rum in readings
+            .rum
+            .iter()
+            .filter(|rum| counts(&rum.application_id))
+        {
+            for service_name in &rum.service_names {
+                let signals = &mut self.rum_by_service_name;
+                signals.insert(service_name.clone(), rum.signal.clone());
+            }
+        }
+        self.cost_by_service_name = cost_signals(&readings.costs, counts);
+    }
+}
+
+/// What was read of the services' SLOs, neighbours, applications and costs, each figure with the
+/// resource it is of.
+#[derive(Debug, Default)]
+struct ImpactReadings {
+    slos: Vec<SloReading>,
+    service_map: ServiceGraph,
+    rum: Vec<RumReading>,
+    costs: Vec<CostReading>,
+}
+
+/// How an SLO stands that is measured on a service, or on a monitor of it.
+#[derive(Debug, Clone)]
+struct SloReading {
+    slo_id: Uuid,
+    service_id: String,
+    burn_rate: Option<f64>,
+    error_budget_remaining: Option<f64>,
+    status: Option<String>,
+}
+
+/// What the sessions of a RUM application say, and the services it is named as.
+#[derive(Debug, Clone)]
+struct RumReading {
+    application_id: String,
+    service_names: Vec<String>,
+    signal: ImpactPriorityRumSignal,
+}
+
+/// A day on which a cloud account paid more than usual for what a service is named as.
+#[derive(Debug, Clone)]
+struct CostReading {
+    account_id: String,
+    service_name: String,
+    daily_increase_usd: Option<f64>,
+    increase_percent: Option<f64>,
 }
 
 fn normalize_id(raw: Option<&str>) -> String {
@@ -234,8 +296,9 @@ pub fn candidate_occurrence_count(candidate: &InsightCandidate) -> u64 {
     0
 }
 
-/// Enrich, score, and rank scan candidates highest-impact first
-/// (`InsightPriorityRanker.rankCandidates`).
+/// Enrich, score, and rank scan candidates highest-impact first, each with
+/// `evidence.impactPriority` (`InsightPriorityRanker.rankCandidates`): the order counts what is
+/// `set_apart`, the evidence does not tell of it.
 pub async fn rank_candidates(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
@@ -243,7 +306,7 @@ pub async fn rank_candidates(
     candidates: &[InsightCandidate],
     now: DateTime<Utc>,
     weights: Option<ImpactPriorityWeights>,
-    attach_evidence: bool,
+    set_apart: &SetApart,
 ) -> Vec<RankedInsightCandidate> {
     if candidates.is_empty() {
         return Vec::new();
@@ -274,7 +337,7 @@ pub async fn rank_candidates(
         }
     }
 
-    let enriched = read_project_signals(
+    let (enriched, readings) = read_project_signals(
         pool,
         clickhouse,
         project_id,
@@ -285,26 +348,38 @@ pub async fn rank_candidates(
         None,
     )
     .await;
+    let told = (!set_apart.is_empty()).then(|| {
+        let mut told = enriched.clone();
+        told.weigh(&readings, &|id| !set_apart.has(id));
+        told
+    });
+    let score = |candidate: &InsightCandidate, enriched: &EnrichedProjectImpactSignals| {
+        let signals = build_signals_for_candidate(candidate, enriched);
+        let input = ImpactPriorityInput {
+            entity_kind: ImpactPriorityEntityKind::Insight,
+            id: None,
+            fingerprint: Some(candidate.fingerprint.clone()),
+            title: Some(candidate.title.clone()),
+            occurrence_count: Some(candidate_occurrence_count(candidate) as f64),
+            detected_at_ms: now.timestamp_millis(),
+            signals: signals.clone(),
+        };
+        (score_impact_priority(&input, weights), signals)
+    };
 
     let mut scored: Vec<RankedInsightCandidate> = candidates
         .iter()
         .map(|candidate| {
-            let signals = build_signals_for_candidate(candidate, &enriched);
-            let input = ImpactPriorityInput {
-                entity_kind: ImpactPriorityEntityKind::Insight,
-                id: None,
-                fingerprint: Some(candidate.fingerprint.clone()),
-                title: Some(candidate.title.clone()),
-                occurrence_count: Some(candidate_occurrence_count(candidate) as f64),
-                detected_at_ms: now.timestamp_millis(),
-                signals: signals.clone(),
+            let (priority, signals) = score(candidate, &enriched);
+            let evidence = match &told {
+                Some(told) => {
+                    let (priority, signals) = score(candidate, told);
+                    to_impact_priority_evidence(&priority, &signals, now)
+                }
+                None => to_impact_priority_evidence(&priority, &signals, now),
             };
-            let priority = score_impact_priority(&input, weights);
             let mut enriched_candidate = candidate.clone();
-            if attach_evidence {
-                let ev = to_impact_priority_evidence(&priority, &signals, now);
-                attach_impact_priority_evidence(&mut enriched_candidate.evidence, &ev);
-            }
+            attach_impact_priority_evidence(&mut enriched_candidate.evidence, &evidence);
             RankedInsightCandidate {
                 candidate: enriched_candidate,
                 priority,
@@ -325,12 +400,15 @@ pub async fn rank_candidates_for_scan(
     project_id: Uuid,
     candidates: &[InsightCandidate],
     now: DateTime<Utc>,
+    set_apart: &SetApart,
 ) -> Vec<InsightCandidate> {
-    rank_candidates(pool, clickhouse, project_id, candidates, now, None, true)
-        .await
-        .into_iter()
-        .map(|entry| entry.candidate)
-        .collect()
+    rank_candidates(
+        pool, clickhouse, project_id, candidates, now, None, set_apart,
+    )
+    .await
+    .into_iter()
+    .map(|entry| entry.candidate)
+    .collect()
 }
 
 /// Rank persisted `AIInsight` rows highest-impact first for routing and triage
@@ -372,7 +450,7 @@ pub async fn rank_insights_for_routing(
         }
     }
 
-    let enriched = read_project_signals(
+    let (enriched, _) = read_project_signals(
         pool,
         clickhouse,
         project_id,
@@ -592,6 +670,7 @@ fn build_signals_for_insight(
     base
 }
 
+/// The signals of the services and exceptions, every resource counted, and what they were read from.
 #[allow(clippy::too_many_arguments)]
 async fn read_project_signals(
     pool: &PgPool,
@@ -602,7 +681,7 @@ async fn read_project_signals(
     exception_ids: &[String],
     now: DateTime<Utc>,
     preloaded_services: Option<&HashMap<String, PreloadedServiceMetadata>>,
-) -> EnrichedProjectImpactSignals {
+) -> (EnrichedProjectImpactSignals, ImpactReadings) {
     let mut signals = EnrichedProjectImpactSignals::default();
 
     if let Some(preloaded) = preloaded_services {
@@ -643,7 +722,7 @@ async fn read_project_signals(
         && requested_service_names.is_empty()
         && requested_exception_ids.is_empty()
     {
-        return signals;
+        return (signals, ImpactReadings::default());
     }
 
     // Step 1: Resolve service metadata first so name-only findings gain their ID and vice versa.
@@ -666,9 +745,9 @@ async fn read_project_signals(
     let all_service_names = dedupe_bounded(&all_service_names_vec, MAX_SERVICES_ENRICHED);
 
     // Step 2: Gather SLO, Service Map, Affected Users, RUM, and FinOps in parallel.
-    let (slo_map, blast_map, users_map, rum_map, cost_map) = tokio::join!(
-        read_slo_signals_by_service(pool, project_id, &all_service_ids),
-        read_blast_radius(pool, project_id, &all_service_ids),
+    let (slos, service_map, users_map, rum, costs) = tokio::join!(
+        read_slos_by_service(pool, project_id, &all_service_ids),
+        read_service_map(pool, project_id, &all_service_ids),
         read_affected_users_by_exception(
             pool,
             clickhouse,
@@ -680,13 +759,16 @@ async fn read_project_signals(
         read_cost_delta_by_service(pool, project_id, &all_service_names, now),
     );
 
-    signals.slo_by_service_id = slo_map;
-    signals.blast_radius_by_service_id = blast_map;
     signals.affected_users_by_exception_id = users_map;
-    signals.rum_by_service_name = rum_map;
-    signals.cost_by_service_name = cost_map;
+    let readings = ImpactReadings {
+        slos,
+        service_map,
+        rum,
+        costs,
+    };
+    signals.weigh(&readings, &|_| true);
 
-    signals
+    (signals, readings)
 }
 
 fn dedupe_bounded(items: &[String], limit: usize) -> Vec<String> {
@@ -792,18 +874,18 @@ struct SloAccumulator {
     is_at_risk: bool,
 }
 
-async fn read_slo_signals_by_service(
+async fn read_slos_by_service(
     pool: &PgPool,
     project_id: Uuid,
     service_ids: &[String],
-) -> HashMap<String, ImpactPrioritySloSignal> {
-    let mut result = HashMap::new();
+) -> Vec<SloReading> {
+    let mut slos = Vec::new();
     let service_uuids: Vec<Uuid> = service_ids
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
     if service_uuids.is_empty() {
-        return result;
+        return slos;
     }
 
     let slo_limit = i64::try_from(MAX_SLOS_ENRICHED).unwrap_or(200);
@@ -846,60 +928,6 @@ async fn read_slo_signals_by_service(
         .fetch_all(pool),
     );
 
-    let mut accumulators: HashMap<String, SloAccumulator> = HashMap::new();
-
-    let record_slo = |accumulators: &mut HashMap<String, SloAccumulator>,
-                      service_id: String,
-                      slo_id: Uuid,
-                      burn_rate: Option<f64>,
-                      remaining: Option<f64>,
-                      slo_status: Option<&str>| {
-        if let Some(status) = slo_status {
-            if SLO_UNMEASURED_STATUSES.contains(&status) {
-                return;
-            }
-        }
-        let burn_rate = burn_rate.filter(|v| v.is_finite());
-        let remaining = remaining.filter(|v| v.is_finite());
-        let is_exhausted = slo_status == Some("Budget Exhausted");
-        let is_at_risk = slo_status == Some("At Risk");
-        let is_healthy = slo_status == Some("Healthy");
-
-        if burn_rate.is_none() && remaining.is_none() && !is_exhausted && !is_at_risk && !is_healthy
-        {
-            return;
-        }
-
-        let acc = accumulators.entry(service_id).or_default();
-        if !acc.seen_slo_ids.insert(slo_id) {
-            return;
-        }
-
-        if let Some(burn) = burn_rate {
-            let safe_burn = burn.max(0.0);
-            acc.max_burn_rate = Some(
-                acc.max_burn_rate
-                    .map_or(safe_burn, |prev| prev.max(safe_burn)),
-            );
-        }
-        if let Some(rem) = remaining {
-            let safe_rem = rem.clamp(0.0, 100.0);
-            acc.min_remaining = Some(
-                acc.min_remaining
-                    .map_or(safe_rem, |prev| prev.min(safe_rem)),
-            );
-        }
-        if is_exhausted {
-            acc.is_budget_exhausted = true;
-        }
-        if is_at_risk {
-            acc.is_at_risk = true;
-        }
-        if is_exhausted || is_at_risk || burn_rate.is_some_and(|b| b > 1.0) {
-            acc.affected_count += 1;
-        }
-    };
-
     match direct_res {
         Ok(rows) => {
             for row in rows {
@@ -909,17 +937,7 @@ async fn read_slo_signals_by_service(
                 ) else {
                     continue;
                 };
-                let burn: Option<f64> = row.try_get("currentBurnRate").ok().flatten();
-                let rem: Option<f64> = row.try_get("errorBudgetRemainingPercentage").ok().flatten();
-                let status: Option<String> = row.try_get("sloStatus").ok().flatten();
-                record_slo(
-                    &mut accumulators,
-                    service_id.to_string().to_ascii_lowercase(),
-                    slo_id,
-                    burn,
-                    rem,
-                    status.as_deref(),
-                );
+                slos.push(slo_reading(&row, slo_id, service_id.to_string()));
             }
         }
         Err(error) => {
@@ -983,21 +1001,8 @@ async fn read_slo_signals_by_service(
                             else {
                                 continue;
                             };
-                            let burn: Option<f64> = row.try_get("currentBurnRate").ok().flatten();
-                            let rem: Option<f64> = row
-                                .try_get("errorBudgetRemainingPercentage")
-                                .ok()
-                                .flatten();
-                            let status: Option<String> = row.try_get("sloStatus").ok().flatten();
                             for service_id in linked_services {
-                                record_slo(
-                                    &mut accumulators,
-                                    service_id.clone(),
-                                    slo_id,
-                                    burn,
-                                    rem,
-                                    status.as_deref(),
-                                );
+                                slos.push(slo_reading(&row, slo_id, service_id.clone()));
                             }
                         }
                     }
@@ -1020,39 +1025,100 @@ async fn read_slo_signals_by_service(
         }
     }
 
-    for (service_id, acc) in accumulators {
-        result.insert(
-            service_id,
-            ImpactPrioritySloSignal {
+    slos
+}
+
+fn slo_reading(row: &PgRow, slo_id: Uuid, service_id: String) -> SloReading {
+    let figure = |column: &str| row.try_get::<Option<f64>, _>(column).ok().flatten();
+    SloReading {
+        slo_id,
+        service_id,
+        burn_rate: figure("currentBurnRate"),
+        error_budget_remaining: figure("errorBudgetRemainingPercentage"),
+        status: row.try_get("sloStatus").ok().flatten(),
+    }
+}
+
+/// How the SLOs of each service stand, of the SLOs that `counts` says to count.
+fn slo_signals(
+    slos: &[SloReading],
+    counts: &impl Fn(&str) -> bool,
+) -> HashMap<String, ImpactPrioritySloSignal> {
+    let mut accumulators: HashMap<&str, SloAccumulator> = HashMap::new();
+    for slo in slos.iter().filter(|slo| counts(&slo.slo_id.to_string())) {
+        let slo_status = slo.status.as_deref();
+        if slo_status.is_some_and(|status| SLO_UNMEASURED_STATUSES.contains(&status)) {
+            continue;
+        }
+        let burn_rate = slo.burn_rate.filter(|v| v.is_finite());
+        let remaining = slo.error_budget_remaining.filter(|v| v.is_finite());
+        let is_exhausted = slo_status == Some("Budget Exhausted");
+        let is_at_risk = slo_status == Some("At Risk");
+        let is_healthy = slo_status == Some("Healthy");
+
+        if burn_rate.is_none() && remaining.is_none() && !is_exhausted && !is_at_risk && !is_healthy
+        {
+            continue;
+        }
+
+        let acc = accumulators.entry(&slo.service_id).or_default();
+        if !acc.seen_slo_ids.insert(slo.slo_id) {
+            continue;
+        }
+
+        if let Some(burn) = burn_rate {
+            let safe_burn = burn.max(0.0);
+            acc.max_burn_rate = Some(
+                acc.max_burn_rate
+                    .map_or(safe_burn, |prev| prev.max(safe_burn)),
+            );
+        }
+        if let Some(rem) = remaining {
+            let safe_rem = rem.clamp(0.0, 100.0);
+            acc.min_remaining = Some(
+                acc.min_remaining
+                    .map_or(safe_rem, |prev| prev.min(safe_rem)),
+            );
+        }
+        if is_exhausted {
+            acc.is_budget_exhausted = true;
+        }
+        if is_at_risk {
+            acc.is_at_risk = true;
+        }
+        if is_exhausted || is_at_risk || burn_rate.is_some_and(|b| b > 1.0) {
+            acc.affected_count += 1;
+        }
+    }
+
+    accumulators
+        .into_iter()
+        .map(|(service_id, acc)| {
+            let signal = ImpactPrioritySloSignal {
                 max_burn_rate: acc.max_burn_rate,
                 min_error_budget_remaining_percent: acc.min_remaining,
                 affected_slo_count: Some(acc.affected_count as f64),
                 is_budget_exhausted: Some(acc.is_budget_exhausted),
                 is_at_risk: Some(acc.is_at_risk),
-            },
-        );
-    }
-
-    result
+            };
+            (service_id.to_string(), signal)
+        })
+        .collect()
 }
 
-async fn read_blast_radius(
-    pool: &PgPool,
-    project_id: Uuid,
-    service_ids: &[String],
-) -> HashMap<String, ServiceBlastRadius> {
+async fn read_service_map(pool: &PgPool, project_id: Uuid, service_ids: &[String]) -> ServiceGraph {
     if service_ids.is_empty() {
-        return HashMap::new();
+        return ServiceGraph::default();
     }
-    match read_blast_radius_by_service_id(pool, project_id, service_ids).await {
-        Ok(map) => map,
+    match read_service_graph(pool, project_id, service_ids).await {
+        Ok(graph) => graph,
         Err(error) => {
             tracing::debug!(
                 project_id = %project_id,
                 error = %error,
                 "AI Insights: could not read Service Map blast radius for impact priority"
             );
-            HashMap::new()
+            ServiceGraph::default()
         }
     }
 }
@@ -1205,8 +1271,8 @@ async fn read_rum_impact_by_service(
     project_id: Uuid,
     service_names: &[String],
     now: DateTime<Utc>,
-) -> HashMap<String, ImpactPriorityRumSignal> {
-    let mut result = HashMap::new();
+) -> Vec<RumReading> {
+    let mut result = Vec::new();
     let Some(ch) = clickhouse else {
         return result;
     };
@@ -1363,7 +1429,7 @@ async fn read_rum_impact_by_service(
             }
         }
 
-        let rum_signal = ImpactPriorityRumSignal {
+        let signal = ImpactPriorityRumSignal {
             frustrated_session_rate_percent: Some(
                 (recent_frustrated as f64 / recent_sessions as f64) * 100.0,
             ),
@@ -1374,9 +1440,11 @@ async fn read_rum_impact_by_service(
             conversion_drop_percent,
         };
 
-        for service_name in mapped_services {
-            result.insert(service_name.clone(), rum_signal.clone());
-        }
+        result.push(RumReading {
+            service_names: mapped_services.clone(),
+            application_id: app_id,
+            signal,
+        });
     }
 
     result
@@ -1387,8 +1455,8 @@ async fn read_cost_delta_by_service(
     project_id: Uuid,
     service_names: &[String],
     now: DateTime<Utc>,
-) -> HashMap<String, ImpactPriorityCostSignal> {
-    let mut result: HashMap<String, ImpactPriorityCostSignal> = HashMap::new();
+) -> Vec<CostReading> {
+    let mut result = Vec::new();
     if service_names.is_empty() {
         return result;
     }
@@ -1398,7 +1466,7 @@ async fn read_cost_delta_by_service(
     let limit = i64::try_from(MAX_CLOUD_ACCOUNTS_ENRICHED).unwrap_or(100);
 
     let rows = match sqlx::query(
-        r#"SELECT "costSummary"
+        r#"SELECT "_id", "costSummary"
            FROM "CloudAccount"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "costSummary" IS NOT NULL
            LIMIT $2"#,
@@ -1420,6 +1488,9 @@ async fn read_cost_delta_by_service(
     };
 
     for row in rows {
+        let Ok(account_id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
         let Some(summary) = row
             .try_get::<Option<Value>, _>("costSummary")
             .ok()
@@ -1492,18 +1563,35 @@ async fn read_cost_delta_by_service(
                 continue;
             }
 
-            let entry = result.entry(service_key).or_default();
-            if let Some(d) = daily_usd_delta {
-                entry.daily_cost_increase_usd =
-                    Some(entry.daily_cost_increase_usd.map_or(d, |prev| prev.max(d)));
-            }
-            if let Some(p) = pct {
-                entry.cost_increase_percent =
-                    Some(entry.cost_increase_percent.map_or(p, |prev| prev.max(p)));
-            }
+            result.push(CostReading {
+                account_id: account_id.to_string(),
+                service_name: service_key,
+                daily_increase_usd: daily_usd_delta,
+                increase_percent: pct,
+            });
         }
     }
 
+    result
+}
+
+/// The steepest increase of each service, in the accounts that `counts` says to count.
+fn cost_signals(
+    costs: &[CostReading],
+    counts: &impl Fn(&str) -> bool,
+) -> HashMap<String, ImpactPriorityCostSignal> {
+    let mut result: HashMap<String, ImpactPriorityCostSignal> = HashMap::new();
+    for cost in costs.iter().filter(|cost| counts(&cost.account_id)) {
+        let entry = result.entry(cost.service_name.clone()).or_default();
+        if let Some(d) = cost.daily_increase_usd {
+            entry.daily_cost_increase_usd =
+                Some(entry.daily_cost_increase_usd.map_or(d, |prev| prev.max(d)));
+        }
+        if let Some(p) = cost.increase_percent {
+            entry.cost_increase_percent =
+                Some(entry.cost_increase_percent.map_or(p, |prev| prev.max(p)));
+        }
+    }
     result
 }
 
