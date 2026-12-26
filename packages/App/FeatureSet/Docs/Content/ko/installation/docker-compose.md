@@ -1938,10 +1938,10 @@ Admin Dashboard에서 **OneUptime 상태 > 진단 로그**를 열고 한 서비�
 :::
 
 :::details 오류 메시지에 참조가 표시됨
-`1a2b3c4d` 같은 참조는 실패한 요청 ID의 앞부분이며, 그 요청에 대한 OneUptime의 응답은 `X-Request-Id` 헤더에 전체 ID를 담습니다. ingress와 앱은 모두 그 요청의 줄에 ID를 기록합니다. ingress는 접근 로그 줄 끝에 `req=`와 ID로, 앱은 요청에 응답하는 동안 쓰는 각 줄의 시각과 수준 뒤에 `[ref 1a2b3c4d]`로 기록합니다. 앱은 오류를 스택과 함께 참조가 들어 있는 별도의 줄에 기록하므로, 두 로그에서 참조를 검색하면 무엇이 어디서 실패했는지 알 수 있습니다:
+`1a2b3c4d` 같은 참조는 실패한 요청 ID의 앞부분이며, 그 요청에 대한 OneUptime의 응답은 `X-Request-Id` 헤더에 전체 ID를 담습니다. ingress와 앱은 모두 그 요청의 줄에 ID를 기록합니다. ingress는 접근 로그 줄 끝에 `req=`와 ID로, 앱은 요청에 응답하는 동안 쓰는 각 줄의 시각과 수준 뒤에 `[ref 1a2b3c4d]`로 기록합니다. 실패한 요청에 대해서는 앱이 어떤 요청이었고 무엇이 잘못되었는지 알려 주는 줄도 기록하므로, 두 로그에서 참조를 검색하면 무엇이 왜 실패했는지 알 수 있습니다:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 `LOG_FORMAT=json`이면 앱의 각 줄은 `reference` 필드에 참조를, `requestId`에 전체 ID를 담습니다.

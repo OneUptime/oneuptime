@@ -358,7 +358,7 @@ impl Drop for Pass {
 fn in_the_background(work: impl Future<Output = ()> + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => {
-            runtime.spawn(work);
+            ou_runtime::requests::spawn_on(&runtime, work);
         }
         Err(error) => {
             tracing::error!(%error, "Public note approval: nothing runs in the background here, so nobody was asked");

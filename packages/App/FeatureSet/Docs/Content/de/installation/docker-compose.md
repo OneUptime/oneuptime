@@ -1938,10 +1938,10 @@ Um einen Dienst dauerhaft auf einer eigenen Stufe zu halten, setzen Sie seine Va
 :::
 
 :::details Eine Fehlermeldung nennt eine Referenz
-Die Referenz, etwa `1a2b3c4d`, ist der Anfang der ID der Anfrage, die fehlgeschlagen ist, und die Antwort von OneUptime auf diese Anfrage nennt die ganze ID in ihrem Header `X-Request-Id`. Der Ingress und die App schreiben die ID beide in ihre Zeilen zu der Anfrage: der Ingress am Ende seiner Zugriffszeile, als `req=` und die ID, und die App nach Uhrzeit und Stufe jeder Zeile, die sie beim Beantworten schreibt, als `[ref 1a2b3c4d]`. Die App schreibt einen Fehler mit seinem Stack in eine eigene Zeile, die die Referenz nennt, sodass eine Suche in beiden Logs nach der Referenz zeigt, was wo fehlgeschlagen ist:
+Die Referenz, etwa `1a2b3c4d`, ist der Anfang der ID der Anfrage, die fehlgeschlagen ist, und die Antwort von OneUptime auf diese Anfrage nennt die ganze ID in ihrem Header `X-Request-Id`. Der Ingress und die App schreiben die ID beide in ihre Zeilen zu der Anfrage: der Ingress am Ende seiner Zugriffszeile, als `req=` und die ID, und die App nach Uhrzeit und Stufe jeder Zeile, die sie beim Beantworten schreibt, als `[ref 1a2b3c4d]`. Zu einer fehlgeschlagenen Anfrage schreibt die App außerdem eine Zeile, die sagt, welche Anfrage es war und was schiefging, sodass eine Suche in beiden Logs nach der Referenz zeigt, was warum fehlgeschlagen ist:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Mit `LOG_FORMAT=json` enthält jede Zeile der App die Referenz in ihrem Feld `reference` und die ganze ID in `requestId`.

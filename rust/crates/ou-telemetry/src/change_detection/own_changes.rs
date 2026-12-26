@@ -73,7 +73,7 @@ impl OwnChanges {
     /// Records the runbook's run `run_id`, which ended, while the caller goes on.
     pub fn runbook_run_ended(&self, run_id: Uuid) {
         let changes = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(err) = changes.record_runbook_run(run_id).await {
                 tracing::warn!("Could not record the change of runbook execution {run_id}: {err}");
             }
@@ -83,7 +83,7 @@ impl OwnChanges {
     /// Records the command of the job `job_id`, whose result was stored, while the caller goes on.
     pub fn ai_command_ended(&self, job_id: Uuid) {
         let changes = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(err) = changes.record_ai_command(job_id).await {
                 tracing::warn!("Could not record the change of AI command job {job_id}: {err}");
             }

@@ -367,7 +367,7 @@ where
         })),
     };
     let running = run(progress.clone());
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         let last = match running.await {
             Ok(mut data) => {
                 data.insert("steps".to_string(), Value::Array(progress.steps()));

@@ -29,6 +29,8 @@ use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
+use ou_runtime::testing::PrintedLog;
+use ou_runtime::{build_runtime_router, RuntimeState};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::HashMap;
@@ -366,6 +368,36 @@ async fn smtp_config_test_falls_back_to_the_mail_transport_and_reports_its_failu
     .await?;
 
     assert_unexplained(&reply)?;
+
+    // Whoever is given the reference finds its line in the server's log, which says what failed.
+    let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+    state.gate().open();
+    let app = build_runtime_router(state, app);
+    let log = PrintedLog::default();
+    let listening = log.listen(None);
+    let reply = post_json_with_headers(
+        &app,
+        "/smtp-config/test",
+        &[
+            ("authorization", &bearer),
+            ("tenantid", &auth.project_id),
+            ("x-request-id", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"),
+        ],
+        &json!({ "toEmail": "admin@example.com" }),
+    )
+    .await?;
+    drop(listening);
+    assert_unexplained(&reply)?;
+    assert_eq!(reply.json()?["reference"], "1a2b3c4d");
+    let lines = log.lines();
+    let line = " ERROR [ref 1a2b3c4d] POST /smtp-config/test was answered 500: ";
+    assert!(
+        lines
+            .iter()
+            .any(|said| said.contains(line)
+                && said.contains("mailbox admin@example.com is unavailable")),
+        "{lines:?}"
+    );
     Ok(())
 }
 

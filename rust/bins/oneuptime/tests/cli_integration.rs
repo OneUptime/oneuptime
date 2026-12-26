@@ -30,6 +30,44 @@ fn oneuptime_binary_check_config_and_error_exit() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Docker and Kubernetes keep each line as it is printed, and the doctor reads it there: its
+/// level is a word of its own, and as JSON it names the process.
+#[test]
+fn the_server_and_the_probe_print_lines_without_colours_that_name_the_process_as_json(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const SAID: &str = "Invalid environment variable LOG_LEVEL=\"loud\"";
+    for (role, service) in [("all", "api"), ("probe", "probe")] {
+        for format in ["text", "json"] {
+            let checked = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+                .args(["--role", role, "--check-config"])
+                .env_remove("NO_COLOR")
+                .env_remove("RUST_LOG")
+                .env("LOG_LEVEL", "loud")
+                .env("LOG_FORMAT", format)
+                .output()?;
+            let printed = String::from_utf8(checked.stderr)?;
+            assert!(checked.status.success(), "{printed}");
+            assert!(!printed.contains('\u{1b}'), "{printed}");
+            let line = printed
+                .lines()
+                .find(|line| line.contains("LOG_LEVEL"))
+                .ok_or(printed.clone())?;
+            if format == "text" {
+                let (_time, line) = line.split_once(' ').ok_or(printed.clone())?;
+                assert!(line.starts_with(&format!("WARN {SAID}")), "{line}");
+                continue;
+            }
+            let line: serde_json::Value = serde_json::from_str(line)?;
+            assert_eq!(line["level"], "WARN");
+            assert_eq!(line["service"], service);
+            assert!(line["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with(SAID)));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {

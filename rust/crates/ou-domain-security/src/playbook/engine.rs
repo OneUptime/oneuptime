@@ -807,7 +807,7 @@ async fn run_step(
     if progress.results[index].approval.is_some() {
         let messaging = std::sync::Arc::clone(&deps.workspace_messaging);
         let (project_id, run_id) = (run.project_id.to_string(), run.id.to_string());
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             messaging
                 .refresh_playbook_approvals(&project_id, &run_id)
                 .await;

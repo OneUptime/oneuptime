@@ -734,7 +734,7 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         // Folded meanwhile, without holding up the edit that found the log long.
         if self.limits.is_fold_due(count.into(), bytes.into()) {
             let store = self.clone();
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 let _ = store.compact(incident_id).await;
             });
         }

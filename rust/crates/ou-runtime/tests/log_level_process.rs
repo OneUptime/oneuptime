@@ -6,12 +6,17 @@ use chrono::Utc;
 use ou_runtime::log_level::{
     apply_raised_log_level, log_level_switch, RaiseApplied, RaisedLogLevel,
 };
-use ou_runtime::{init_tracing_with, LogStream};
+use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
 use tracing::Level;
 
 #[test]
 fn a_process_whose_logs_ou_runtime_set_up_follows_a_raise() {
-    init_tracing_with(false, LogStream::Stderr, "warn");
+    let output = LogOutput {
+        service: "api",
+        json: false,
+        stream: LogStream::Stderr,
+    };
+    init_tracing_with_collector(output, "warn", None);
     assert!(
         log_level_switch().is_some(),
         "the logs are filtered through the switch"
