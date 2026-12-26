@@ -23,8 +23,8 @@ use crate::escalation::direct_page::{
     has_direct_page_waited_for_acknowledgement, DIRECT_PAGE_STATUSES_STILL_OUT,
 };
 use crate::escalation::{
-    EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, PAGING_LEVEL_MESSAGE_START,
-    RUN_WENT_THROUGH_EVERY_RULE_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
+    EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, TriggeredRecordKind,
+    PAGING_LEVEL_MESSAGE_START, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
 };
 use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
@@ -200,6 +200,17 @@ impl PendingRecordKind {
         Self::IncidentEpisode,
         Self::AlertEpisode,
     ];
+
+    /// The kind of record that a run is about. None for a test page, which is about no record.
+    pub(crate) const fn of(kind: TriggeredRecordKind) -> Option<Self> {
+        Some(match kind {
+            TriggeredRecordKind::Incident => Self::Incident,
+            TriggeredRecordKind::Alert => Self::Alert,
+            TriggeredRecordKind::IncidentEpisode => Self::IncidentEpisode,
+            TriggeredRecordKind::AlertEpisode => Self::AlertEpisode,
+            TriggeredRecordKind::TestPage => return None,
+        })
+    }
 
     pub(crate) const fn noun(self) -> &'static str {
         match self {
