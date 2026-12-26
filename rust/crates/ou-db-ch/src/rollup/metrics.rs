@@ -430,14 +430,7 @@ impl MetricRollupRouter {
             return Ok(None);
         };
 
-        let mut entity_filter = Statement::new();
-        entity_filter.push_sql(" AND projectId = ");
-        entity_filter.push_param(ChParamType::String, project_id);
-
-        if let Some(name_val) = req.query.get("name") {
-            append_name_filter(&mut entity_filter, name_val)?;
-        }
-
+        let mut entity_filter = self.conditions_on(&["name", "projectId"], &req.query)?;
         match keys_opt {
             None => {
                 // Scoped "All" (`NotEqual("")`) -> `<keyColumn> != ''`
@@ -510,17 +503,7 @@ impl MetricRollupRouter {
             return Ok(None);
         }
 
-        let mut filter = Statement::new();
-        filter.push_sql(" AND projectId = ");
-        filter.push_param(ChParamType::String, project_id);
-
-        if let Some(name_val) = req.query.get("name") {
-            append_name_filter(&mut filter, name_val)?;
-        }
-        if let Some(peid_val) = req.query.get("primaryEntityId") {
-            append_id_filter(&mut filter, "primaryEntityId", peid_val)?;
-        }
-
+        let filter = self.conditions_on(&["name", "primaryEntityId", "projectId"], &req.query)?;
         let split_union = matches!(window, MvWindow::SplitUnion { .. });
         let compiled = self.build_mv_aggregate_query(
             req,
@@ -538,6 +521,22 @@ impl MetricRollupRouter {
             target: MetricRouteTarget::GlobalMv { split_union },
             compiled,
         }))
+    }
+
+    /// What `query` asks of `columns`, which a rollup keeps as the points have them: the same
+    /// conditions as in a read of the points, whichever operators they are asked with.
+    fn conditions_on(
+        &self,
+        columns: &[&str],
+        query: &Map<String, Value>,
+    ) -> Result<Statement, ClickHouseError> {
+        let asked: Map<String, Value> = columns
+            .iter()
+            .copied()
+            .filter_map(|column| Some((column.to_string(), query.get(column)?.clone())))
+            .collect();
+        StatementGenerator::new(schema_table("MetricItemV3")?, &self.database)
+            .to_where_statement(&asked, None)
     }
 
     fn build_mv_aggregate_query(
