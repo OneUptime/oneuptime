@@ -38,10 +38,10 @@ use ou_telemetry::profile_functions::{
     are_comparable, compare_functions, first_changes, ComparedPart, FunctionChange, FunctionPart,
     FunctionSort, ProfileFunctions,
 };
+use ou_telemetry::profile_kinds::{OneUnit, TypeInWindow};
 use ou_telemetry::profile_stacks::{NamedFunction, ProfileWindow, WindowTotals};
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Maximum services compared in `/telemetry/profiles/service-hot-spots`.
@@ -866,85 +866,6 @@ pub(crate) async fn profile_types_of(
     Ok(json!({ "profileTypes": types }))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ProfileValueUnit {
-    Nanoseconds,
-    Bytes,
-    Count,
-}
-
-fn profile_value_unit(raw_type: &str, declared_unit: Option<&str>) -> ProfileValueUnit {
-    match raw_type.trim().to_ascii_lowercase().as_str() {
-        "cpu" | "process_cpu" | "cpu_time" | "wall" | "delay" | "lock_time" | "mutex" | "block"
-        | "contention" => ProfileValueUnit::Nanoseconds,
-        "inuse_space" | "heap" | "space" | "alloc_space" | "alloc_size" => ProfileValueUnit::Bytes,
-        "samples" | "inuse_objects" | "objects" | "alloc_objects" | "alloc_samples"
-        | "contentions" | "lock_count" | "goroutine" | "goroutines" => ProfileValueUnit::Count,
-        _ => match declared_unit
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "nanoseconds" | "nanosecond" | "ns" => ProfileValueUnit::Nanoseconds,
-            "bytes" | "byte" => ProfileValueUnit::Bytes,
-            _ => ProfileValueUnit::Count,
-        },
-    }
-}
-
-fn unit_preference(unit: ProfileValueUnit) -> u8 {
-    match unit {
-        ProfileValueUnit::Nanoseconds => 0,
-        ProfileValueUnit::Bytes => 1,
-        ProfileValueUnit::Count => 2,
-    }
-}
-
-/// Exact port of Node's `narrowProfileTypesToOneUnit` (`ProfileTypes.ts:395-445`):
-/// narrows `types` to the single measurement unit with the most samples in `activity`
-/// (breaking ties Nanoseconds > Bytes > Count) so sample counts are never added to nanoseconds.
-pub(crate) fn narrow_profile_types_to_one_unit(
-    types: &[String],
-    activity: &[(String, Option<String>, u64)],
-) -> Vec<String> {
-    let wanted: HashSet<&str> = types.iter().map(String::as_str).collect();
-    let mut by_unit: HashMap<ProfileValueUnit, (Vec<String>, u64)> = HashMap::new();
-    for (raw_type, unit, sample_count) in activity {
-        let trimmed = raw_type.trim();
-        if !wanted.contains(trimmed) || *sample_count == 0 {
-            continue;
-        }
-        let u = profile_value_unit(trimmed, unit.as_deref());
-        let entry = by_unit.entry(u).or_insert_with(|| (Vec::new(), 0));
-        if !entry.0.iter().any(|t| t == trimmed) {
-            entry.0.push(trimmed.to_string());
-        }
-        entry.1 = entry.1.saturating_add(*sample_count);
-    }
-
-    let mut best: Option<(ProfileValueUnit, Vec<String>, u64)> = None;
-    for (unit, (mut group_types, samples)) in by_unit {
-        let better = match &best {
-            None => true,
-            Some((best_unit, _, best_samples)) => {
-                samples > *best_samples
-                    || (samples == *best_samples
-                        && unit_preference(unit) < unit_preference(*best_unit))
-            }
-        };
-        if better {
-            group_types.sort();
-            best = Some((unit, group_types, samples));
-        }
-    }
-
-    match best {
-        Some((_, narrowed, _)) => narrowed,
-        None => types.to_vec(),
-    }
-}
-
 fn extract_profile_attribute_filters(body: &Map<String, Value>) -> Vec<(String, String)> {
     let Some(obj) = body.get("attributes").and_then(Value::as_object) else {
         return Vec::new();
@@ -1063,46 +984,33 @@ pub async fn profiles_monitor_preview(
         .unwrap_or(0);
 
     let function_share = if let Some(ref fn_name) = function_name {
-        // Narrow multi-type selections to one unit (`ProfileMonitorShare.ts:95-102`).
-        let share_profile_types = if !profile_types.is_empty() && singular_profile_type.is_none() {
-            let mut act_stmt = Statement::from_sql(
-                "SELECT profileType, any(unit) AS unit, sum(sampleCount) AS sampleCount FROM ",
-            );
-            act_stmt.push_identifier(st.client.database());
-            act_stmt.push_sql(".ProfileItemV3 WHERE projectId = ");
-            act_stmt.push_param(ChParamType::String, project_id.clone());
-            act_stmt.push_sql(" AND startTime >= ");
-            act_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-            act_stmt.push_sql(" AND startTime <= ");
-            act_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-            act_stmt.push_sql(" AND retentionDate >= now()");
-            service_filter.append_to_statement(&mut act_stmt, "primaryEntityId");
-            act_stmt.push_sql(" GROUP BY profileType");
-            let act_rows = st
-                .client
-                .query_statement_json_values(&act_stmt, &QuerySettings::interactive())
-                .await?;
-            let activity: Vec<(String, Option<String>, u64)> = act_rows
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|o| {
-                    let pt = o
-                        .get("profileType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let u = o
-                        .get("unit")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string);
-                    let sc = json_to_u64(o.get("sampleCount"));
-                    (pt, u, sc)
-                })
-                .collect();
-            narrow_profile_types_to_one_unit(&profile_types, &activity)
-        } else {
-            profile_types.clone()
+        let mut types_stmt = Statement::from_sql("SELECT ");
+        types_stmt.push_sql(TypeInWindow::COLUMNS);
+        types_stmt.push_sql(" FROM ");
+        types_stmt.push_identifier(st.client.database());
+        types_stmt.push_sql(".ProfileItemV3");
+        append_profile_monitor_where(
+            &mut types_stmt,
+            &project_id,
+            start,
+            end,
+            &service_filter,
+            &entity_keys,
+            &attr_filters,
+            singular_profile_type.as_deref(),
+            &profile_types,
+        );
+        types_stmt.push_sql(" ");
+        types_stmt.push_sql(TypeInWindow::GROUPING);
+        let types: Vec<TypeInWindow> = st
+            .client
+            .query_statement_rows(&types_stmt, &QuerySettings::interactive())
+            .await?;
+        // As the monitor's own check reads it: of the types it reads, those with one unit.
+        let read = OneUnit::of(&types);
+        let (share_type_text, share_types) = match &read {
+            Some(read) => (None, read.types.as_slice()),
+            None => (singular_profile_type.as_deref(), profile_types.as_slice()),
         };
 
         // Build Node's exact `buildStackShareQuery` (`ProfileAggregationService.ts:2419-2439,2665-2725`):
@@ -1161,8 +1069,8 @@ pub async fn profiles_monitor_preview(
             &service_filter,
             &entity_keys,
             &attr_filters,
-            singular_profile_type.as_deref(),
-            &share_profile_types,
+            share_type_text,
+            share_types,
         );
         share_stmt.push_sql(")");
 
@@ -1194,6 +1102,8 @@ pub async fn profiles_monitor_preview(
             "functionName": fn_name,
             "sharePercent": share_percent,
             "windowSampleCount": window_sample_count,
+            "profileTypes": read.as_ref().map(|read| &read.types),
+            "leftOutProfileTypes": read.as_ref().map(|read| &read.left_out),
         })
     } else {
         Value::Null
