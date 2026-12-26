@@ -293,6 +293,7 @@ describe("the pure view-model", () => {
     ).toEqual([
       "../../Types/Billing/PlanRequiredRefusal",
       "../../Types/Billing/ProjectBillingRefusals",
+      "../../Types/Cloud/CloudCostReportSendErrors",
       "../../Types/CloudConnection/AwsRoleExternalIdRefusal",
       "../../Types/DataObservability/DataCheckRefusals",
       "../../Types/DataSecurity/DataSecurityIssuePullRequestLink",
@@ -303,6 +304,7 @@ describe("the pure view-model", () => {
       "../../Types/Metrics/RecordingRuleOutputMetricName",
       "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce",
       "../../Types/SecurityCase/SecurityCasePullRequestLink",
+      "../../Types/StatusPage/UndeliveredReport",
       "../../Types/Translator",
       "../../Utils/Monitor/MonitorTemplateLinkRefusal",
       "../../Utils/NetworkDiscovery/DiscoveryScanRun",
@@ -318,6 +320,9 @@ describe("the pure view-model", () => {
       ["Billing", "PlanRequiredRefusal.ts"],
       // Why a project's plan, trial or balance was not changed (#11059).
       ["Billing", "ProjectBillingRefusals.ts"],
+      // Why a report of cloud costs or of a status page did not go out.
+      ["Cloud", "CloudCostReportSendErrors.ts"],
+      ["StatusPage", "UndeliveredReport.ts"],
       ["Database", "UniqueValueTaken.ts"],
       ["OnCallDutyPolicy", "EscalationRuleResponderOnce.ts"],
       ["SecurityCase", "SecurityCasePullRequestLink.ts"],

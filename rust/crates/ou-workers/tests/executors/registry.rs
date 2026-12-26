@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
+use uuid::Uuid;
 
 /// `register_executors` keeps the dedicated per-job overrides and registers
 /// domain executors covering every core job (`DomainExecutorRegistry::all_ported`);
@@ -243,7 +244,12 @@ async fn all_354_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
                 ..
             }
         );
-        let ctx = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
+        // A job a project's request asks for is told the project, and begins nothing without it.
+        let told = match spec.name {
+            "MonitorTemplate:RunTemplateChanges" => json!({ "projectId": Uuid::new_v4() }),
+            _ => json!({}),
+        };
+        let ctx = WorkerJobContext::new(spec.name, spec.queue, told, JobDeadline::none());
         let asked_before = internet.asked().len();
         let executor = registry.resolve(spec);
         let run = executor.execute(spec, &ctx);

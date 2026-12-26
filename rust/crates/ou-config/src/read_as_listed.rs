@@ -45,7 +45,7 @@ const READ_AS_IT_STANDS: [(&str, &str); 11] = [
         "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
     ),
     (
-        "ou-notifications/src/email_settings/environment.rs",
+        "ou-auth/src/server_email/environment.rs",
         "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
     ),
     // Out of what was read by the rule already.
