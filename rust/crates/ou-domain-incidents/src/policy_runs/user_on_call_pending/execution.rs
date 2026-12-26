@@ -6,9 +6,6 @@ use super::*;
 use crate::escalation::minutes_waited;
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 
-/// The title of a test page: it is about no record.
-const TEST_PAGE_TITLE: &str = "OneUptime On-Call Test Page";
-
 async fn complete_pending_log(
     deps: &UserOnCallPendingDeps<'_>,
     ctx: &PendingLogCtx,
@@ -512,11 +509,7 @@ async fn run_pending_log(
     let has_run_a_rule = !ctx.executed_map.is_empty() || ctx.waits_for_claim_in_flight;
     if ctx.is_test_page() {
         let page = ctx.to_loaded_page_row();
-        if !has_run_a_rule
-            && start_page(deps, ctx, &page, TEST_PAGE_TITLE, report)
-                .await?
-                .is_none()
-        {
+        if !has_run_a_rule && start_page(deps, ctx, &page, "", report).await?.is_none() {
             return Ok(());
         }
         let message = "Test page notification rules executed.";

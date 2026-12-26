@@ -4,7 +4,7 @@
 
 use super::sms::severity_and_kind;
 use super::{about, duration, within, AskedFor, PageWords};
-use ou_i18n::DEFAULT_LANGUAGE;
+use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::voice_sms::CallSentence;
 use std::cell::Cell;
 use unicode_normalization::char::is_combining_mark;
@@ -207,6 +207,21 @@ fn tidy(text: &str) -> String {
     begins_with_words.to_string()
 }
 
+/// "This is a call from Acme Prod.": what every call begins with.
+pub(super) fn who_calls(project: &str, translator: ServerTranslator) -> String {
+    let project = match project.trim() {
+        "" => "OneUptime",
+        project => project,
+    };
+    let said =
+        translator.translate_template("This is a call from {{project}}.", &[("project", project)]);
+    // "Acme Inc." ends the sentence already.
+    match said.strip_suffix('.') {
+        Some(ended) if ends_a_sentence(ended) => ended.to_string(),
+        _ => said,
+    }
+}
+
 impl CallMessage<'_> {
     /// What a call says of the record of `page`; empty when the project has no Call Message, or
     /// one that says nothing here. A sentence that names what the record does not have is left out.
@@ -252,7 +267,7 @@ impl PageWords<'_> {
     pub(crate) fn call(&self, own: &CallMessage<'_>) -> PageCall {
         let language = self.translator.language();
         let mut sentences = vec![CallSentence {
-            text: self.who_calls(),
+            text: who_calls(self.project, self.translator),
             ..CallSentence::default()
         }];
         sentences.extend(self.what_happened());
@@ -316,22 +331,6 @@ impl PageWords<'_> {
             no_key: self.say(no_key, &[]),
             wrong_key: self.say(wrong_key, &[]),
             answered: self.say(answered, &[]),
-        }
-    }
-
-    /// "This is a call from Acme Prod."
-    fn who_calls(&self) -> String {
-        let project = match self.project.trim() {
-            "" => "OneUptime",
-            project => project,
-        };
-        let said = self
-            .translator
-            .translate_template("This is a call from {{project}}.", &[("project", project)]);
-        // "Acme Inc." ends the sentence already.
-        match said.strip_suffix('.') {
-            Some(ended) if ends_a_sentence(ended) => ended.to_string(),
-            _ => said,
         }
     }
 

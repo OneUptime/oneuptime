@@ -3,17 +3,10 @@
 //! `OnCallTestPageDelivery.getWebhookPayload`), as the docs of the notification methods show it.
 
 use super::{LoadedPageRow, PageContent};
+use crate::page_words::PageLinks;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_runtime::app_metrics::notification::TriggerType;
 use serde_json::{json, Map, Value};
-
-/// Where the person opens and answers the page, which the body carries besides what is documented.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PageLinks<'a> {
-    pub(super) view: &'a str,
-    pub(super) acknowledge: &'a str,
-    pub(super) escalate: &'a str,
-}
 
 /// The event `page` is sent as, in its body and in its `X-OneUptime-Event` header. A test page is
 /// sent as **Send Test** is, so an endpoint that is ready for the one is ready for the other.
@@ -28,7 +21,8 @@ pub(super) fn event_of(page: &LoadedPageRow) -> &'static str {
     }
 }
 
-/// The body of `page`, sent at `now`. `test_severity` is the severity a test page is for.
+/// The body of `page`, sent at `now`: what is documented, and besides it where the person opens and
+/// answers the page. `test_severity` is the severity a test page is for.
 pub(super) fn body_of(
     page: &LoadedPageRow,
     content: &PageContent,

@@ -19,10 +19,10 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-const JOANNA: &str = "Polly.Joanna-Neural";
-const VICKI: &str = "Polly.Vicki-Neural";
+pub(crate) const JOANNA: &str = "Polly.Joanna-Neural";
+pub(crate) const VICKI: &str = "Polly.Vicki-Neural";
 /// Where a call waits before it says things again.
-const PAUSE: &str = "(pause)";
+pub(crate) const PAUSE: &str = "(pause)";
 const QUESTION: &str = "Press 1 to acknowledge, or 2 to escalate.";
 const PHONES: [(Uuid, &str); 3] = [
     (BOB, "+15551230001"),
@@ -111,7 +111,7 @@ impl Twilio {
     }
 }
 
-async fn speak_with(world: &OnCallWorld, voice: Option<&str>) -> TestResult {
+pub(crate) async fn speak_with(world: &OnCallWorld, voice: Option<&str>) -> TestResult {
     let account = json!({
         "twilioAccountSID": "AC1", "twilioAuthToken": "token",
         "twilioPrimaryPhoneNumber": "+15550007777", "twilioCallVoice": voice,
@@ -122,14 +122,14 @@ async fn speak_with(world: &OnCallWorld, voice: Option<&str>) -> TestResult {
 
 /// What a call says, sentence by sentence.
 #[derive(Debug, PartialEq, Eq)]
-struct Heard {
+pub(crate) struct Heard {
     /// The voice of all of it. None is the account's own.
     voice: Option<String>,
     sentences: Vec<String>,
 }
 
 impl Heard {
-    fn from_script(script: &str) -> TestResult<Self> {
+    pub(crate) fn from_script(script: &str) -> TestResult<Self> {
         let mut voices = Vec::new();
         let mut sentences = Vec::new();
         for said in script.split("<Say").skip(1) {
@@ -152,7 +152,7 @@ impl Heard {
         }
     }
 
-    fn by<S: AsRef<str>>(voice: Option<&str>, sentences: &[S]) -> Self {
+    pub(crate) fn by<S: AsRef<str>>(voice: Option<&str>, sentences: &[S]) -> Self {
         let sentences = sentences
             .iter()
             .map(|sentence| sentence.as_ref().to_string());
