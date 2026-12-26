@@ -14,7 +14,6 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
-use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
@@ -40,7 +39,12 @@ use tokio::sync::watch;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::registration_key_pg_tests::{ingestion_keys, seed_ingestion_key};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// What the ingestion keys of these tests are protected with.
+const KEYS_SECRET: &str = "runbook-ingestion-keys-secret";
 
 fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?
@@ -236,19 +240,11 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         })
         .await?;
 
-    let ingest_token = "otel-ingest-token-xyz789";
-    sqlx::query(
-        r#"
-        INSERT INTO "TelemetryIngestionKey" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled")
-        VALUES ($1, NOW(), NOW(), 1, $2, 'k8s-ingest', $3, $4, true)
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(ingest_token)
-    .bind(sha256_hex(ingest_token))
-    .execute(&pool)
-    .await?;
+    let (_, ingest_token) = seed_ingestion_key(&pool, project_id, KEYS_SECRET).await?;
+    let ingest_token = ingest_token.as_str();
+    pg_server
+        .server_state()
+        .set_ingestion_keys(ingestion_keys(&pool, KEYS_SECRET, None));
 
     let webhook_secret = generate_webhook_secret_key();
     let runbook_id = Uuid::new_v4();
@@ -1187,6 +1183,9 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
         "runbook-key-types:",
         Arc::new(LocalCacheBackend::new(64)),
     );
+    server
+        .server_state()
+        .set_ingestion_keys(ingestion_keys(&pool, KEYS_SECRET, None));
     let router = server.router();
     let mut keys = Vec::new();
     for (key_type, pinned) in [
@@ -1195,18 +1194,12 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
         ("Server", Some("checkout-api")),
         ("Server", None),
     ] {
-        let key = format!("tik-{}", Uuid::new_v4().simple());
+        let (id, key) = seed_ingestion_key(&pool, project_id, KEYS_SECRET).await?;
         sqlx::query(
-            r#"INSERT INTO "TelemetryIngestionKey"
-                 ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
-                  "secretKeyHash", "isEnabled", "keyType", "pinnedServiceName")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, TRUE, $6, $7)"#,
+            r#"UPDATE "TelemetryIngestionKey" SET "keyType" = $2, "pinnedServiceName" = $3
+               WHERE "_id" = $1"#,
         )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(format!("{key_type} key"))
-        .bind(&key)
-        .bind(sha256_hex(&key))
+        .bind(id)
         .bind(key_type)
         .bind(pinned)
         .execute(&pool)
@@ -1296,17 +1289,11 @@ async fn project_with_key(
     .bind(format!("agent-caps-{}", project_id.simple()))
     .execute(pool)
     .await?;
-    let key = format!("tik-{}", Uuid::new_v4().simple());
+    let (id, key) = seed_ingestion_key(pool, project_id, KEYS_SECRET).await?;
     sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
-              "secretKeyHash", "isEnabled", "keyType", "requestsPerMinuteLimit")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'Collectors', $3, $4, TRUE, 'Server', $5)"#,
+        r#"UPDATE "TelemetryIngestionKey" SET "requestsPerMinuteLimit" = $2 WHERE "_id" = $1"#,
     )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(&key)
-    .bind(sha256_hex(&key))
+    .bind(id)
     .bind(limit)
     .execute(pool)
     .await?;
@@ -1374,6 +1361,9 @@ async fn agent_registrations_are_held_to_what_an_ingestion_key_may_create() -> T
         "runbook-agent-caps:",
         Arc::new(LocalCacheBackend::new(64)),
     );
+    server
+        .server_state()
+        .set_ingestion_keys(ingestion_keys(&pool, KEYS_SECRET, None));
     let router = server.router();
     let register = |key: String, route: &'static str, body: Value| {
         let router = router.clone();
@@ -1811,22 +1801,16 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         "runbook-w3:",
         Arc::new(LocalCacheBackend::new(64)),
     );
+    server.server_state().set_ingestion_keys(ingestion_keys(
+        &pool,
+        current_secret,
+        Some(previous_secret),
+    ));
     let router = server.router();
 
-    // 1. Encrypted TelemetryIngestionKey (encrypted with previous_secret, secretKeyHash = NULL)
-    //    authenticates across all 3 AI agent registration routes.
-    let raw_ingest_key = format!("tik-enc-{}", Uuid::new_v4().simple());
-    let encrypted_key = encrypt(&raw_ingest_key, previous_secret);
-    sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey"
-             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'Encrypted Key', $3, NULL, TRUE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(&encrypted_key)
-    .execute(&pool)
-    .await?;
+    // 1. A TelemetryIngestionKey still protected with previous_secret authenticates across all 3
+    //    AI agent registration routes.
+    let (_, raw_ingest_key) = seed_ingestion_key(&pool, project_id, previous_secret).await?;
 
     let (st_k8s, k8s_reg) = send_json(
         &router,

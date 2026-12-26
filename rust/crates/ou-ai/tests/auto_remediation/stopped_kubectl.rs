@@ -17,9 +17,11 @@ use ou_agent::otlp::{OtlpExporter, OtlpExporterConfig};
 use ou_ai::auto_remediation::verifier::verify_remediations;
 use ou_ai::evaluate_rules_for_incident;
 use ou_config::EnvSource;
+use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, ServerSecurityConfig,
 };
+use ou_telemetry::{BillingDisabled, KeySecrets, PgIngestionKeys, ProjectAdmission, SystemClock};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -33,6 +35,8 @@ use crate::support::{TestResult, World};
 const CLUSTER: &str = "prod-eu";
 const RESTART: &str = "kubectl rollout restart deployment/checkout -n shop";
 const UNDO: &str = "kubectl rollout undo deployment/checkout -n shop";
+/// What the server keeps the agent's ingestion key with.
+const SECRET: &str = "stopped-kubectl-secret";
 
 /// The cluster's agent, which starts in a pod whose files are in `dir`. Its kubectl shows a
 /// deployment. Told to change one it does `change`, and then never comes to an end.
@@ -103,19 +107,30 @@ fn start_agent(
 
 /// The endpoints the agents of clusters ask, served on the database of `world`.
 async fn agents_endpoints(world: &World) -> TestResult<String> {
-    let router = PgRunbookServerState::with_store(
-        Arc::new(PgRunbookStore::new(world.pool.clone())),
+    let pool = &world.pool;
+    let server = PgRunbookServerState::with_store(
+        Arc::new(PgRunbookStore::new(pool.clone())),
         Arc::new(DefaultWorkerStepExecutor::default()),
         ServerSecurityConfig::default(),
         None,
         None,
         format!("stopped-kubectl-{}:", Uuid::new_v4().simple()),
         Arc::new(ou_cache::LocalCacheBackend::new(64)),
-    )
-    .router();
+    );
+    let clock = Arc::new(SystemClock);
+    let admission = ProjectAdmission::new(pool.clone(), Arc::new(BillingDisabled), clock.clone());
+    let keys = PgIngestionKeys::new(
+        pool.clone(),
+        KeySecrets::new(SECRET, None),
+        None,
+        None,
+        Arc::new(admission),
+        clock,
+    );
+    server.server_state().set_ingestion_keys(Arc::new(keys));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
-    tokio::spawn(axum::serve(listener, router).into_future());
+    tokio::spawn(axum::serve(listener, server.router()).into_future());
     Ok(url)
 }
 
@@ -177,11 +192,12 @@ async fn a_change_that_the_agent_had_to_end_is_told_as_one_that_started() -> Tes
         let key = Uuid::new_v4().to_string();
         sqlx::query(
             r#"INSERT INTO "TelemetryIngestionKey"
-               (version, "projectId", name, "secretKey", "keyType", "isEnabled")
-               VALUES (1, $1, 'Agents', $2, 'Server', TRUE)"#,
+               (version, "projectId", name, "secretKey", "secretKeyHash", "keyType", "isEnabled")
+               VALUES (1, $1, 'Agents', $2, $3, 'Server', TRUE)"#,
         )
         .bind(world.project_id)
-        .bind(&key)
+        .bind(encrypt(&key, SECRET))
+        .bind(legacy_hash_bare(&key, SECRET))
         .execute(&world.pool)
         .await?;
         let pod = tempfile::tempdir()?;
