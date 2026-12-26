@@ -145,7 +145,7 @@ Jede Anfrage in einem Test hat eine Frist von 20 Sekunden. Ein Test importiert n
 
 ## Sicherheitsereignisse an Elastic Security senden
 
-OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente im Elastic Common Schema (ECS) in einem Datenstrom, sodass die Warnungen, Zeitachsen und Erkennungsregeln von Elastic Security die Erkennungen von OneUptime neben Ihren eigenen sehen. Eine Erkennung ist ein Dokument mit `event.kind` `alert`, und jedes andere Ereignis hat `event.kind` `event`.
+OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente im Elastic Common Schema (ECS) in einem Datenstrom, sodass die Warnungen, Zeitachsen und Erkennungsregeln von Elastic Security die Erkennungen von OneUptime neben Ihren eigenen sehen. Eine Erkennung ist ein Dokument mit `event.kind` `alert`, und jedes andere Ereignis hat `event.kind` `event`. Ein Ereignis mit einer `event.category` hat auch einen `event.type`, zum Beispiel `start` für eine Anmeldung, `end` für eine Abmeldung, `connection` für eine Netzwerkverbindung und `denied` für eine, die blockiert wurde.
 
 :::steps
 ### Einen API-Schlüssel erstellen, der schreiben darf

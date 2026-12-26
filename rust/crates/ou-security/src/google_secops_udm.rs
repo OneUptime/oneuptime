@@ -75,7 +75,7 @@ impl UdmEventType {
 
 /// The kinds of OCSF Process Activity (`ProcessActivityKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProcessActivityKind {
+pub(crate) enum ProcessActivityKind {
     Launch,
     Terminate,
     Open,
@@ -239,7 +239,7 @@ fn activity_id_of(record: &SecurityEventRecord) -> Option<f64> {
     parsed.is_finite().then_some(parsed)
 }
 
-fn process_activity_of(record: &SecurityEventRecord) -> ProcessActivityKind {
+pub(crate) fn process_activity_of(record: &SecurityEventRecord) -> ProcessActivityKind {
     if let Some(activity_id) = activity_id_of(record) {
         if activity_id.fract() == 0.0 {
             return match activity_id as i64 {
@@ -341,7 +341,7 @@ fn process_event_type(record: &SecurityEventRecord) -> Option<UdmEventType> {
 /// The type of an Authentication event that names a user and a machine: a sign-out, a sign-in or a
 /// step of one (a Kerberos ticket, a switch to another account), or neither, such as a password
 /// that is reset or a signed-in session that opens an administrator's page.
-fn authentication_event_type(record: &SecurityEventRecord) -> UdmEventType {
+pub(crate) fn authentication_event_type(record: &SecurityEventRecord) -> UdmEventType {
     let activity = js_trim(&record.activity_name);
     let is_one_of = |names: &[&str]| names.iter().any(|name| name.eq_ignore_ascii_case(activity));
     let id = activity_id_of(record);

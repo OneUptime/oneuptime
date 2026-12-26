@@ -145,7 +145,7 @@ Every request in a test has a 20 second deadline. A test never imports anything 
 
 ## Send security events to Elastic Security
 
-OneUptime can also send what it finds to Elasticsearch, as Elastic Common Schema (ECS) documents in a data stream, so Elastic Security's alerts, timelines and detection rules see OneUptime's detections next to your own. A detection is a document with `event.kind` `alert`, and every other event has `event.kind` `event`.
+OneUptime can also send what it finds to Elasticsearch, as Elastic Common Schema (ECS) documents in a data stream, so Elastic Security's alerts, timelines and detection rules see OneUptime's detections next to your own. A detection is a document with `event.kind` `alert`, and every other event has `event.kind` `event`. An event with an `event.category` also has an `event.type`, such as `start` for a sign-in, `end` for a sign-out, `connection` for a network connection and `denied` for one that was blocked.
 
 :::steps
 ### Create an API key that can write

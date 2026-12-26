@@ -145,7 +145,7 @@ Elk verzoek in een test heeft een deadline van 20 seconden. Een test importeert 
 
 ## Beveiligingsgebeurtenissen naar Elastic Security sturen
 
-OneUptime kan wat het vindt ook naar Elasticsearch sturen, als Elastic Common Schema (ECS)-documenten in een datastream, zodat de waarschuwingen, tijdlijnen en detectieregels van Elastic Security de detecties van OneUptime naast die van jezelf zien. Een detectie is een document met `event.kind` `alert`, en elke andere gebeurtenis heeft `event.kind` `event`.
+OneUptime kan wat het vindt ook naar Elasticsearch sturen, als Elastic Common Schema (ECS)-documenten in een datastream, zodat de waarschuwingen, tijdlijnen en detectieregels van Elastic Security de detecties van OneUptime naast die van jezelf zien. Een detectie is een document met `event.kind` `alert`, en elke andere gebeurtenis heeft `event.kind` `event`. Een gebeurtenis met een `event.category` heeft ook een `event.type`, zoals `start` voor een aanmelding, `end` voor een afmelding, `connection` voor een netwerkverbinding en `denied` voor een verbinding die is geblokkeerd.
 
 :::steps
 ### Een API-sleutel maken die mag schrijven

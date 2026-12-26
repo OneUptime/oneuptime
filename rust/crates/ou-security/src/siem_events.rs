@@ -3,6 +3,10 @@
 //! Sentinel custom table's columns, and an Elastic Common Schema document. What an event does
 //! not say is left out, never sent empty.
 
+use crate::connector_normalizers::neuvector;
+use crate::google_secops_udm::{
+    authentication_event_type, process_activity_of, ProcessActivityKind, UdmEventType,
+};
 use crate::log_parsers::js::{js_prefix, js_trim};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::each_once;
@@ -287,6 +291,19 @@ fn epoch_seconds(at: DateTime<Utc>) -> Value {
     }
 }
 
+/// The `action` of the Common Information Model: how a sign-in went, as its Authentication data
+/// model has it, and what was done with any other event.
+fn splunk_action(record: &SecurityEventRecord) -> &'static str {
+    let is_sign_in = record.class_uid == OCSF_AUTHENTICATION_CLASS_UID;
+    match (outcome_of(record), is_sign_in) {
+        (Some(true), true) => "success",
+        (Some(false), true) => "failure",
+        (Some(true), false) => "allowed",
+        (Some(false), false) => "blocked",
+        (None, _) => "",
+    }
+}
+
 /// `toSplunkHecEvent`: an event of Splunk's HTTP Event Collector, its fields named as the Common
 /// Information Model names them.
 pub fn to_splunk_hec_event(record: &SecurityEventRecord, index: &str, source_type: &str) -> Value {
@@ -309,14 +326,7 @@ pub fn to_splunk_hec_event(record: &SecurityEventRecord, index: &str, source_typ
         ("category_name", json!(record.category_name)),
         ("activity_name", json!(record.activity_name)),
         ("status", json!(record.status_name)),
-        (
-            "action",
-            json!(match outcome_of(record) {
-                Some(true) => "allowed",
-                Some(false) => "blocked",
-                None => "",
-            }),
-        ),
+        ("action", json!(splunk_action(record))),
         ("severity", json!(record.severity_name.to_lowercase())),
         ("severity_id", json!(record.severity_id)),
         ("vendor", json!(record.vendor_name)),
@@ -409,23 +419,64 @@ pub fn to_sentinel_record(record: &SecurityEventRecord) -> Value {
     ])
 }
 
-fn ecs_categories(record: &SecurityEventRecord) -> Vec<&'static str> {
+fn ecs_category(record: &SecurityEventRecord) -> Option<&'static str> {
     let network = OCSF_NETWORK_ACTIVITY_CLASS_UID..OCSF_NETWORK_ACTIVITY_CLASS_UID + 100;
 
     if record.class_uid == OCSF_AUTHENTICATION_CLASS_UID {
-        vec!["authentication"]
+        Some("authentication")
     } else if record.class_uid == OCSF_PROCESS_ACTIVITY_CLASS_UID {
-        vec!["process"]
+        Some("process")
     } else if network.contains(&record.class_uid) {
-        vec!["network"]
+        Some("network")
     } else if record.class_uid == OCSF_VULNERABILITY_FINDING_CLASS_UID {
-        vec!["vulnerability"]
+        Some("vulnerability")
     } else if record.class_uid == OCSF_COMPLIANCE_FINDING_CLASS_UID {
-        vec!["configuration"]
-    } else if is_finding(record) {
-        vec!["intrusion_detection"]
+        Some("configuration")
     } else {
-        Vec::new()
+        is_finding(record).then_some("intrusion_detection")
+    }
+}
+
+/// What an event of `category` is there, by the types ECS expects in it.
+fn ecs_types(record: &SecurityEventRecord, category: &str) -> Vec<&'static str> {
+    let verdict = match js_trim(&record.status_name).to_lowercase().as_str() {
+        "allowed" => Some("allowed"),
+        "blocked" | "denied" | "quarantined" => Some("denied"),
+        _ => None,
+    };
+    let is_connection = record.class_uid == OCSF_NETWORK_ACTIVITY_CLASS_UID
+        && record.activity_name != neuvector::EXPOSURE_REPORT;
+    let types = match category {
+        "authentication" => match authentication_event_type(record) {
+            UdmEventType::UserLogin => vec!["start"],
+            UdmEventType::UserLogout => vec!["end"],
+            _ => Vec::new(),
+        },
+        "process" => match process_activity_of(record) {
+            ProcessActivityKind::Launch => vec!["start"],
+            ProcessActivityKind::Terminate => vec!["end"],
+            ProcessActivityKind::Open => vec!["access"],
+            ProcessActivityKind::Inject | ProcessActivityKind::PrivilegeEscalation => {
+                vec!["change"]
+            }
+            ProcessActivityKind::Other => Vec::new(),
+        },
+        "network" if is_connection => {
+            let moment = match js_trim(&record.activity_name).to_lowercase().as_str() {
+                "open" => Some("start"),
+                "close" | "reset" => Some("end"),
+                _ => None,
+            };
+            let types = [Some("connection"), moment, verdict];
+            types.into_iter().flatten().collect()
+        }
+        "network" | "intrusion_detection" => verdict.into_iter().collect(),
+        _ => Vec::new(),
+    };
+    if types.is_empty() {
+        vec!["info"]
+    } else {
+        types
     }
 }
 
@@ -438,6 +489,8 @@ pub fn to_ecs_document(record: &SecurityEventRecord) -> Value {
         .chain(&record.observables)
         .map(|value| valid_ip_address(value))
         .collect();
+    let category = ecs_category(record);
+    let types = category.map(|category| ecs_types(record, category));
     let threat = if record.mitre_tactics.is_empty() && record.mitre_techniques.is_empty() {
         Value::Null
     } else {
@@ -471,7 +524,8 @@ pub fn to_ecs_document(record: &SecurityEventRecord) -> Value {
                     "kind",
                     json!(if is_finding(record) { "alert" } else { "event" }),
                 ),
-                ("category", json!(ecs_categories(record))),
+                ("category", json!(Vec::from_iter(category))),
+                ("type", json!(types)),
                 ("action", json!(record.activity_name)),
                 (
                     "outcome",
@@ -660,6 +714,31 @@ mod tests {
             .is_none());
     }
 
+    /// Splunk's Authentication data model counts failed sign-ins by the word `failure` (#19206).
+    #[test]
+    fn splunk_reads_how_a_sign_in_went_and_what_was_done_with_any_other_event() {
+        for (class_uid, status, action) in [
+            (3002, "Success", json!("success")),
+            (3002, "Failure", json!("failure")),
+            (3002, "Blocked", json!("failure")),
+            (3002, "Unknown", Value::Null),
+            (4001, "Success", json!("allowed")),
+            (4001, "Blocked", json!("blocked")),
+            (2004, "Quarantined", json!("blocked")),
+        ] {
+            let sent = to_splunk_hec_event(
+                &SecurityEventRecord {
+                    class_uid,
+                    status_name: status.to_string(),
+                    ..record()
+                },
+                "",
+                "oneuptime:security",
+            );
+            assert_eq!(sent["event"]["action"], action, "{class_uid} {status}");
+        }
+    }
+
     #[test]
     fn sentinel_gets_its_tables_columns() {
         let row = to_sentinel_record(&record());
@@ -679,6 +758,7 @@ mod tests {
             json!({
                 "kind": "alert",
                 "category": ["intrusion_detection"],
+                "type": ["denied"],
                 "outcome": "failure",
                 "severity": 4,
                 "id": "uid-1",
@@ -726,6 +806,46 @@ mod tests {
                 document["event"]["category"],
                 json!([category]),
                 "{class_uid}"
+            );
+        }
+    }
+
+    /// The types that ECS expects in each category (#19206).
+    #[test]
+    fn elastic_gets_the_type_of_each_event() {
+        for (class_uid, activity, status, types) in [
+            (3002, "Logon", "Failure", json!(["start"])),
+            (3002, "Logoff", "Success", json!(["end"])),
+            (3002, "User.Password.Reset", "", json!(["info"])),
+            (1007, "Launch", "", json!(["start"])),
+            (1007, "Terminate", "", json!(["end"])),
+            (1007, "Open", "", json!(["access"])),
+            (1007, "Inject", "", json!(["change"])),
+            (1007, "Other", "", json!(["info"])),
+            (4001, "Open", "Success", json!(["connection", "start"])),
+            (4001, "Close", "Success", json!(["connection", "end"])),
+            (4001, "Traffic", "Blocked", json!(["connection", "denied"])),
+            (4001, "Exposure.Report", "", json!(["info"])),
+            (4002, "Get", "Allowed", json!(["allowed"])),
+            (4003, "Query", "Success", json!(["info"])),
+            (2004, "Create", "Quarantined", json!(["denied"])),
+            (2004, "Create", "Detected", json!(["info"])),
+            (2002, "Create", "Blocked", json!(["info"])),
+            (2003, "Create", "Failure", json!(["info"])),
+            // A type says nothing without a category, and ECS has none for it.
+            (6003, "Create", "Success", Value::Null),
+        ] {
+            let event = SecurityEventRecord {
+                category_uid: class_uid / 1000,
+                class_uid,
+                activity_name: activity.to_string(),
+                status_name: status.to_string(),
+                ..record()
+            };
+            let document = to_ecs_document(&event);
+            assert_eq!(
+                document["event"]["type"], types,
+                "{class_uid} {activity} {status}"
             );
         }
     }

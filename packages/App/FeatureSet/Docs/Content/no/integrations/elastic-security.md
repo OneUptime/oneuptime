@@ -145,7 +145,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 
 ## Send sikkerhetshendelser til Elastic Security
 
-OneUptime kan også sende det den finner til Elasticsearch, som Elastic Common Schema (ECS)-dokumenter i en datastrøm, slik at varslene, tidslinjene og deteksjonsreglene i Elastic Security ser OneUptimes deteksjoner ved siden av dine egne. En deteksjon er et dokument med `event.kind` `alert`, og alle andre hendelser har `event.kind` `event`.
+OneUptime kan også sende det den finner til Elasticsearch, som Elastic Common Schema (ECS)-dokumenter i en datastrøm, slik at varslene, tidslinjene og deteksjonsreglene i Elastic Security ser OneUptimes deteksjoner ved siden av dine egne. En deteksjon er et dokument med `event.kind` `alert`, og alle andre hendelser har `event.kind` `event`. En hendelse med `event.category` har også en `event.type`, for eksempel `start` for en pålogging, `end` for en utlogging, `connection` for en nettverkstilkobling og `denied` for en som ble blokkert.
 
 :::steps
 ### Opprett en API-nøkkel som kan skrive

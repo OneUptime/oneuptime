@@ -150,7 +150,7 @@ Stopped after collecting 10000 records; the window holds more. Records are read 
 
 ## 将安全事件发送到 Splunk
 
-OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现的内容发送到 Splunk，让你的搜索和仪表板在你自己的检测结果旁边看到 OneUptime 的检测结果。每个安全事件都是一个 sourcetype 为 `oneuptime:security` 的 HEC 事件，其字段按 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。
+OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现的内容发送到 Splunk，让你的搜索和仪表板在你自己的检测结果旁边看到 OneUptime 的检测结果。每个安全事件都是一个 sourcetype 为 `oneuptime:security` 的 HEC 事件，其字段按 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。登录事件的 `action` 为 `success` 或 `failure`，其他所有事件的 `action` 为 `allowed` 或 `blocked`。
 
 :::steps
 ### 创建 HEC 令牌

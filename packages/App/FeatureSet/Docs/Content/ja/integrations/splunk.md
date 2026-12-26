@@ -150,7 +150,7 @@ Splunk のエラーで完全に失敗した実行は、カーソルと時間枠�
 
 ## Splunk にセキュリティイベントを送る
 
-OneUptime は見つけたものを Splunk の HTTP Event Collector (HEC) を通じて Splunk に送ることもでき、サーチやダッシュボードで OneUptime の検出を自分の検出と並べて見られます。各セキュリティイベントは sourcetype が `oneuptime:security` の HEC イベントひとつになり、フィールドは Splunk の Common Information Model の名前になります: `src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature`、`severity`。
+OneUptime は見つけたものを Splunk の HTTP Event Collector (HEC) を通じて Splunk に送ることもでき、サーチやダッシュボードで OneUptime の検出を自分の検出と並べて見られます。各セキュリティイベントは sourcetype が `oneuptime:security` の HEC イベントひとつになり、フィールドは Splunk の Common Information Model の名前になります: `src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature`、`severity`。`action` は、サインインでは `success` または `failure`、それ以外のイベントでは `allowed` または `blocked` になります。
 
 :::steps
 ### HEC トークンを作成する
