@@ -128,12 +128,13 @@ pub(super) async fn notify_runner_job_pending(state: &CoreDomainState, scope: &s
     }
 }
 
-/// Loads project-wide AI enablement, LLM provider, AI credit balance, and automatic flags.
+/// Loads project-wide AI enablement, LLM provider, AI credit balance, and automatic flags. What
+/// cannot be read is an error, not a project without it.
 pub(super) async fn load_project_ai_gates(
     pool: &PgPool,
     project_id: Uuid,
     billing_enabled: bool,
-) -> ProjectAiGates {
+) -> Result<ProjectAiGates, DomainError> {
     let project_row = sqlx::query(
         r#"SELECT "enableAi",
                   "enableAutomaticIncidentInvestigation",
@@ -149,8 +150,7 @@ pub(super) async fn load_project_ai_gates(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
 
     let (
         is_ai_enabled,
@@ -206,8 +206,7 @@ pub(super) async fn load_project_ai_gates(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
 
     let (has_llm_provider, using_global_llm) = match llm_row {
         Some(row) => (
@@ -233,7 +232,7 @@ pub(super) async fn load_project_ai_gates(
         None
     };
 
-    ProjectAiGates {
+    Ok(ProjectAiGates {
         is_ai_enabled,
         has_llm_provider,
         ai_balance_blocker,
@@ -241,7 +240,7 @@ pub(super) async fn load_project_ai_gates(
         auto_investigate_alerts: auto_inv_alert,
         auto_remediate_incidents: auto_rem_inc,
         auto_remediate_alerts: auto_rem_alert,
-    }
+    })
 }
 
 fn k8s_gap(code: &str, title: &str, description: &str, next_step: &str, blocks: &str) -> Value {
@@ -701,7 +700,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         .is_some();
 
     let now = Utc::now();
-    let gates = load_project_ai_gates(pool, project_id, config.billing_enabled).await;
+    let gates = load_project_ai_gates(pool, project_id, config.billing_enabled).await?;
 
     let agent_row = sqlx::query(
         r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt",
@@ -716,8 +715,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
     .bind(cluster_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
 
     let bound_runner_row = if let Some(rid) = bound_runner_id {
         sqlx::query(
@@ -731,8 +729,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| DomainError::Internal(e.to_string()))?
     } else {
         None
     };
@@ -1158,7 +1155,7 @@ pub(super) async fn build_resource_ai_access_status_pg(
         return Ok(None);
     };
     let now = Utc::now();
-    let gates = load_project_ai_gates(pool, project_id, billing_enabled).await;
+    let gates = load_project_ai_gates(pool, project_id, billing_enabled).await?;
     let normalized_type = kind.as_str().to_ascii_lowercase();
     let agent_row = sqlx::query(
         r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt",
@@ -1177,8 +1174,7 @@ pub(super) async fn build_resource_ai_access_status_pg(
     .bind(&normalized_type)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
 
     let agent = agent_row
         .map(|row| LoadedResourceAgent::of(&row, now))
