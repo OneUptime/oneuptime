@@ -11,6 +11,7 @@
 //!   OpAMP host collector management (`Host`, `HostCollectorConfig`), and
 //!   Android agent log sessions (`Host`, `HostLogSession`).
 
+use crate::android_log_sessions::{self, DeviceLogSessions};
 use crate::dataset_matching::{
     dbt_dataset, read_table_health_target, DatasetCatalog, UsageAsset, UsageStore,
 };
@@ -29,6 +30,7 @@ use ou_cache::AtomicCacheBackend;
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -302,13 +304,12 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         message: &AgentToServer,
     ) -> Result<ServerToAgent, FeedStoreError>;
 
-    /// Exchanges Android agent log session status reports and returns open / recently-cancelled
-    /// sessions for `host_name` from `"Host"` and `"HostLogSession"`.
+    /// One exchange with an Android device about its log sessions: writes down what became of
+    /// those it has, and answers with those open for it.
     async fn exchange_android_log_sessions(
         &self,
         project_id: &str,
-        host_name: &str,
-        body: &Value,
+        request: &DeviceLogSessions,
     ) -> Result<Value, FeedStoreError>;
 }
 
@@ -319,14 +320,6 @@ const MAX_DATASETS_KEPT: usize = 50;
 const MAX_DATASETS_PER_EVENT: usize = 200;
 /// Maximum error message length stored on pipeline runs (`MAX_ERROR_LENGTH`).
 const MAX_ERROR_LENGTH: usize = 2000;
-/// Maximum sessions returned to an Android device in one exchange (`MAX_SESSIONS_FOR_DEVICE`).
-const MAX_SESSIONS_FOR_DEVICE: i64 = 10;
-/// Minutes a cancelled session is still announced to the Android device (`HOST_LOG_SESSION_CANCEL_NOTICE_MINUTES`).
-const CANCEL_NOTICE_MINUTES: i64 = 60;
-/// Default log session duration in minutes.
-const DEFAULT_LOG_SESSION_DURATION_MINUTES: i32 = 30;
-/// Stale grace window after a requested session expires or an active session ends (15 minutes).
-const STALE_SESSION_GRACE_MINUTES: i64 = 15;
 
 /// Minimum runs before expected interval or typical duration is learned (`MIN_RUNS_TO_LEARN`).
 const MIN_RUNS_TO_LEARN: usize = 5;
@@ -608,6 +601,8 @@ pub trait DataPipelineFirstSeen: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Clone)]
 pub struct PgSecondaryFeedStore {
     pool: PgPool,
+    /// Writes what a device says of its log sessions, so that a page that shows them follows.
+    service: Arc<PgService>,
     /// What a pipeline recorded for the first time is handed to: its project's owner rules.
     first_seen: Option<Arc<dyn DataPipelineFirstSeen>>,
 }
@@ -615,10 +610,22 @@ pub struct PgSecondaryFeedStore {
 impl PgSecondaryFeedStore {
     /// Creates a new PostgreSQL secondary feed store.
     pub fn new(pool: PgPool) -> Self {
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::without_key(),
+        );
         Self {
             pool,
+            service: Arc::new(service),
             first_seen: None,
         }
+    }
+
+    /// The same, writing through `service`: the app's own, whose writes reach open pages,
+    /// workflows and the audit log.
+    pub fn with_database_service(mut self, service: Arc<PgService>) -> Self {
+        self.service = service;
+        self
     }
 
     /// The same, handing each pipeline it records for the first time to `first_seen`.
@@ -660,82 +667,3 @@ mod pg_pipelines;
 
 use openlineage::{is_refused_for_good, OpenLineageFeed};
 use pg_pipelines::*;
-
-#[cfg(test)]
-mod host_log_session_tests {
-    use super::*;
-
-    #[test]
-    fn android_session_follows_node_host_log_session_lifecycle() {
-        let now = Utc::now();
-        // Forward active transitions work: Requested -> AwaitingApproval -> Starting -> Collecting -> Ended
-        let t1 =
-            android_session_transition("Requested", "AwaitingApproval", 15, None, None, None, now);
-        assert_eq!(t1.as_ref().map(|t| t.next_status), Some("AwaitingApproval"));
-        assert!(t1.as_ref().is_some_and(|t| t.ended_at.is_none()));
-
-        let t2 =
-            android_session_transition("AwaitingApproval", "Starting", 15, None, None, None, now);
-        assert_eq!(t2.as_ref().map(|t| t.next_status), Some("Starting"));
-
-        let t3 = android_session_transition("Starting", "Collecting", 15, None, None, None, now);
-        assert_eq!(t3.as_ref().map(|t| t.next_status), Some("Collecting"));
-        assert!(t3.as_ref().is_some_and(|t| t.started_at == Some(now)));
-        assert!(t3
-            .as_ref()
-            .is_some_and(|t| t.ends_at == Some(now + ChronoDuration::minutes(15))));
-
-        let t4 = android_session_transition("Collecting", "Ended", 15, Some(now), None, None, now);
-        assert_eq!(t4.as_ref().map(|t| t.next_status), Some("Ended"));
-        assert_eq!(t4.as_ref().and_then(|t| t.ended_at), Some(now));
-
-        // Direct forward jumps and all device-terminal states from any active state work
-        assert_eq!(
-            android_session_transition("Requested", "Collecting", 15, None, None, None, now)
-                .map(|t| t.next_status),
-            Some("Collecting")
-        );
-        for terminal in ["Declined", "Ended", "Expired", "Unavailable"] {
-            for active in ["Requested", "AwaitingApproval", "Starting", "Collecting"] {
-                assert_eq!(
-                    android_session_transition(active, terminal, 15, None, None, None, now)
-                        .map(|t| t.next_status),
-                    Some(terminal),
-                    "{active} -> {terminal} must be allowed"
-                );
-            }
-        }
-
-        // Legacy invalid values Active/Failed, Cancelled (operator-only), backwards, and post-terminal are refused
-        assert!(
-            android_session_transition("Requested", "Active", 15, None, None, None, now).is_none()
-        );
-        assert!(
-            android_session_transition("Requested", "Failed", 15, None, None, None, now).is_none()
-        );
-        assert!(
-            android_session_transition("Collecting", "Cancelled", 15, None, None, None, now)
-                .is_none()
-        );
-        assert!(
-            android_session_transition("Collecting", "Starting", 15, None, None, None, now)
-                .is_none()
-        );
-        assert!(android_session_transition(
-            "AwaitingApproval",
-            "Requested",
-            15,
-            None,
-            None,
-            None,
-            now
-        )
-        .is_none());
-        assert!(
-            android_session_transition("Ended", "Collecting", 15, None, None, None, now).is_none()
-        );
-        assert!(
-            android_session_transition("Declined", "Ended", 15, None, None, None, now).is_none()
-        );
-    }
-}

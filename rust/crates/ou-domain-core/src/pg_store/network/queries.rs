@@ -255,10 +255,12 @@ pub(super) const HOSTS: &str = r#"
     WHERE "projectId" = $1 AND "deletedAt" IS NULL"#;
 
 pub(super) const HOST_LOG_SESSION: &str = r#"
-    SELECT s."_id", s."projectId", s."hostId", h."hostIdentifier",
+    SELECT s."_id", s."projectId", s."hostId", h."hostIdentifier", h."name" AS "hostName",
+      u."name" AS "personName", u."email" AS "personEmail", s."note", s."minimumLevel",
       s."startedAt", COALESCE(s."endedAt", s."endsAt") AS "overAt", s."createdAt"
     FROM "HostLogSession" s
     LEFT JOIN "Host" h ON h."_id" = s."hostId" AND h."deletedAt" IS NULL
+    LEFT JOIN "User" u ON u."_id" = s."createdByUserId" AND u."deletedAt" IS NULL
     WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#;
 
 pub(super) const NOTICE: &str = r#"
