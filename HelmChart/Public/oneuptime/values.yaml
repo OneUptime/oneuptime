@@ -3155,7 +3155,8 @@ dashboard:
 # receivers on ports below 1024, as SNMP traps come to UDP 162. The others are of
 # use only to a probe you run as root (runAsUser: 0). Its pod opens pings and
 # those ports to it as well, for a container runtime that gives a user other than
-# root no capabilities (sysctls, unless its podSecurityContext names some).
+# root no capabilities (sysctls, unless its podSecurityContext names some), and
+# the files of a Secret that only root may read (fsGroup, unless it names one).
 #
 # Kubernetes RuntimeDefault is available without provisioning files on every
 # node, so it is the operational default. RuntimeDefault blocks the
