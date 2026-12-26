@@ -246,6 +246,42 @@ async fn a_trap_opens_the_incident_of_what_its_varbind_says() -> TestResult {
     Ok(())
 }
 
+/// Issue #18182: archiving a device takes it off the list, and it goes on collecting. Its traps are
+/// its own, on a project's probe and on one that all projects share.
+#[tokio::test]
+async fn the_traps_of_an_archived_device_are_judged_by_its_monitors() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    for (address, is_shared) in [("10.9.1.1", false), ("10.9.1.2", true)] {
+        sqlx::query(
+            r#"UPDATE "Probe" SET "isGlobalProbe" = $2,
+                   "projectId" = CASE WHEN $2 THEN NULL ELSE "projectId" END
+               WHERE "_id" = $1"#,
+        )
+        .bind(network.probe)
+        .bind(is_shared)
+        .execute(&network.pool)
+        .await?;
+        let device = network.device(address).await?;
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+            .bind(device)
+            .execute(&network.pool)
+            .await?;
+        let on_battery = json!([{
+            "checkOn": "SNMP Trap Varbind Value", "filterType": "Contains",
+            "value": "On battery", "snmpMonitorOptions": { "oid": TEMPERATURE },
+        }]);
+        let monitor = network.monitor(device, on_battery).await?;
+        let trap = net_snmp_trap("text that ends in a null", address)?;
+        let (pool, evaluator) = (&network.pool, &network.evaluator);
+        let filed = process_snmp_trap(pool, None, evaluator, network.probe, trap).await?;
+        assert_eq!(filed.matched_device_ids, [device], "{address}");
+        assert_eq!(network.incidents(monitor).await?.len(), 1, "{address}");
+    }
+    Ok(())
+}
+
 /// "Not" is said of all the varbinds in scope at once, so also of a trap that carries none: a trap
 /// of another kind is not about a test, whatever it carries.
 #[test]
