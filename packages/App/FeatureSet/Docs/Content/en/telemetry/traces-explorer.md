@@ -97,7 +97,7 @@ A large trace loads 500 spans at a time. Click the button at the bottom of the t
 
 The chart above the list plots the number of spans over time, split by status. Pick another measure in the chart's header to plot their average, median (P50) or P95 response time instead.
 
-For more, switch the list from **Spans** to **Analytics**. Pick a time series, a top list or a table; measure request counts, error counts or response times (average, P50, P90, P95, P99, minimum or maximum); and group by span name, service, status, span kind or any attribute, then by a second field. A top list or a table shows the top 5 to 100 groups.
+For more, switch the list from **Spans** to **Analytics**. Pick a time series, a top list or a table; measure request counts, error counts or response times (average, P50, P90, P95, P99, minimum or maximum); and group by span name, service, status, span kind or any attribute. A time series or a table can be grouped by a second field too. A top list or a table shows the top 5 to 100 groups.
 
 ## Follow, save and share
 

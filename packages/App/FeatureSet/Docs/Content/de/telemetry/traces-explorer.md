@@ -97,7 +97,7 @@ Ein großer Trace lädt 500 Spans auf einmal. Klicken Sie auf die Schaltfläche 
 
 Das Diagramm über der Liste zeigt die Anzahl der Spans im Zeitverlauf, aufgeteilt nach Status. Wählen Sie im Kopf des Diagramms ein anderes Maß, um stattdessen ihre durchschnittliche, mediane (P50) oder P95-Antwortzeit zu zeigen.
 
-Für mehr schalten Sie die Liste von **Spans** auf **Analysen** um. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle; messen Sie Anfragezahlen, Fehlerzahlen oder Antwortzeiten (Durchschnitt, P50, P90, P95, P99, Minimum oder Maximum); und gruppieren Sie nach Span-Name, Dienst, Status, Span-Art oder einem beliebigen Attribut, dann nach einem zweiten Feld. Eine Top-Liste oder eine Tabelle zeigt die obersten 5 bis 100 Gruppen.
+Für mehr schalten Sie die Liste von **Spans** auf **Analysen** um. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle; messen Sie Anfragezahlen, Fehlerzahlen oder Antwortzeiten (Durchschnitt, P50, P90, P95, P99, Minimum oder Maximum); und gruppieren Sie nach Span-Name, Dienst, Status, Span-Art oder einem beliebigen Attribut. Eine Zeitreihe oder eine Tabelle lässt sich zusätzlich nach einem zweiten Feld gruppieren. Eine Top-Liste oder eine Tabelle zeigt die obersten 5 bis 100 Gruppen.
 
 ## Verfolgen, speichern und teilen
 

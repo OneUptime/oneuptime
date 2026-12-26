@@ -97,7 +97,7 @@ Una traccia grande carica 500 span alla volta. Fate clic sul pulsante in fondo a
 
 Il grafico sopra l'elenco mostra il numero di span nel tempo, suddiviso per stato. Scegliete un'altra misura nell'intestazione del grafico per mostrare invece il loro tempo di risposta medio, mediano (P50) o P95.
 
-Per altro, passate l'elenco da **Span** ad **Analisi**. Scegliete una serie temporale, una classifica o una tabella; misurate il numero di richieste, il numero di errori o i tempi di risposta (media, P50, P90, P95, P99, minimo o massimo); e raggruppate per nome di span, servizio, stato, tipo di span o qualsiasi attributo, poi per un secondo campo. Una classifica o una tabella mostra da 5 a 100 gruppi.
+Per altro, passate l'elenco da **Span** ad **Analisi**. Scegliete una serie temporale, una classifica o una tabella; misurate il numero di richieste, il numero di errori o i tempi di risposta (media, P50, P90, P95, P99, minimo o massimo); e raggruppate per nome di span, servizio, stato, tipo di span o qualsiasi attributo. Una serie temporale o una tabella si può raggruppare anche per un secondo campo. Una classifica o una tabella mostra da 5 a 100 gruppi.
 
 ## Seguire, salvare e condividere
 

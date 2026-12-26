@@ -57,6 +57,12 @@ import {
 } from "Common/UI/Components/TelemetryViewer/FacetHelp";
 import FacetHelpButton from "Common/UI/Components/TelemetryViewer/components/FacetHelpButton";
 import AnalyticsQueryPicker from "Common/UI/Components/TelemetryViewer/components/AnalyticsQueryPicker";
+import {
+  AnalyticsChartType,
+  getChartFields,
+  isFieldNeeded,
+  isSecondFieldOffered,
+} from "Common/UI/Components/TelemetryViewer/AnalyticsChart";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
@@ -87,8 +93,6 @@ import {
   getYAxisWidthForValuesInPx,
 } from "Common/UI/Components/Charts/Utils/YAxisWidth";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
-
-type AnalyticsChartType = "timeseries" | "toplist" | "table";
 
 interface TimeseriesRow {
   time: string;
@@ -549,9 +553,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           ? OneUptimeDate.fromString(props.baseFilters["endTime"] as string)
           : OneUptimeDate.getCurrentDate();
 
-        const groupBy: Array<string> = groupByFields.filter((f: string) => {
-          return f.length > 0;
-        });
+        const groupBy: Array<string> = getChartFields(chartType, groupByFields);
 
         const bucketSizeInMinutes: number = computeDefaultBucketSize(
           startTime,
@@ -824,9 +826,12 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           translationKey("Chart"),
           chartType,
           (val: string) => {
-            setChartType(val as AnalyticsChartType);
-            // Top list / table need a dimension — default to span name.
-            if (val !== "timeseries" && !groupByFields[0]) {
+            const next: AnalyticsChartType = val as AnalyticsChartType;
+
+            setChartType(next);
+
+            // By span name, when nothing is picked.
+            if (isFieldNeeded(next) && !groupByFields[0]) {
               setGroupByFields(["name"]);
             }
           },
@@ -862,17 +867,17 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
               });
             });
           },
-          chartType === "timeseries"
-            ? [
+          isFieldNeeded(chartType)
+            ? allDimensionOptions
+            : [
                 ...translateOptions([{ value: "", label: "None" }]),
                 ...allDimensionOptions,
-              ]
-            : allDimensionOptions,
+              ],
         )}
 
         {groupByFields[0] &&
           groupByFields[0].length > 0 &&
-          chartType !== "toplist" &&
+          isSecondFieldOffered(chartType) &&
           renderSelectControl(
             translationKey("then by"),
             groupByFields[1] || "",
@@ -915,9 +920,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
             onClick={() => {
               props.onCreateMetric?.({
                 metric,
-                groupBy: groupByFields.filter((f: string) => {
-                  return f.length > 0;
-                }),
+                groupBy: getChartFields(chartType, groupByFields),
               });
             }}
             title={translator.translateText(
