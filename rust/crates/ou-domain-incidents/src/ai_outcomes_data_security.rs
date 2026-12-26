@@ -20,24 +20,22 @@
 //!   issues. The reviews are read as OneUptime (an AI run is private to its author in the run
 //!   table); only dates, check ids and each pull request's number, title and address leave.
 //!
-//! Every read goes through the app's database service ([`PgService`]), as Node's went through
-//! its services: a read refused for permission or plan leaves its part out, never zeros. Bounded
-//! as every part of the page is: the window's newest `AI_OUTCOMES_SCAN_LIMIT` rows of each kind.
+//! Every read is one of [`OutcomeReads`], through the app's database service, as Node's went
+//! through its services: a read refused for permission or plan leaves its part out, never zeros.
+//! Bounded as every part of the page is: the window's newest `AI_OUTCOMES_SCAN_LIMIT` rows of each
+//! kind.
 
 use crate::ai_activity::{
-    is_in_outcomes_window, outcomes_clip_text, outcomes_week_index, outcomes_window_start,
-    AI_OUTCOMES_SCAN_LIMIT, AI_OUTCOMES_WEEK_COUNT,
+    any_of, date_of, id_of, is_in_outcomes_window, iso, outcomes_clip_text, outcomes_week_index,
+    outcomes_window_start, permitted, records_page, text_of, window_query, OutcomeReads,
+    AI_OUTCOMES_SCAN_LIMIT, AI_OUTCOMES_WEEK_COUNT, RECORDS_TEXT_MAX_LENGTH,
 };
 use crate::setup_health::model::locale_compare;
 use crate::state::DomainError;
-use chrono::{DateTime, SecondsFormat, Utc};
-use ou_db_pg::{find_table, relation_id, DbError, InteractionProps, PgService};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-
-/// How much of a record's text travels with it (`AI_OUTCOMES_RECORDS_TEXT_MAX_LENGTH`).
-const RECORDS_TEXT_MAX_LENGTH: usize = 300;
 
 /// The column each way a proposal settles is dated by (`DATA_SECURITY_SETTLED_AT_COLUMNS`): a
 /// change made, one that could not be made, one a person dismissed. Each is read on its own, as
@@ -649,118 +647,7 @@ impl DataSecurityPart {
     }
 }
 
-/// Node's `readIfPermitted`: a read the caller may not make (`NotAuthorizedException`,
-/// `PaymentRequiredException`) is `None`; any other failure fails the request.
-fn permitted<T>(result: Result<T, DbError>) -> Result<Option<T>, DomainError> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// A moment as the database service hands it: ISO text, or a date on the wire.
-pub(crate) fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = match value? {
-        Value::String(text) => text.as_str(),
-        Value::Object(wire) => wire.get("value")?.as_str()?,
-        _ => return None,
-    };
-    DateTime::parse_from_rfc3339(text.trim())
-        .map(|at| at.with_timezone(&Utc))
-        .ok()
-}
-
-/// A row's id, or a reference's, lower-cased.
-pub(crate) fn id_of(value: Option<&Value>) -> Option<String> {
-    relation_id::read(value?).map(|id| id.to_lowercase())
-}
-
-/// A row's text, when it has some.
-pub(crate) fn text_of(row: &Map<String, Value>, column: &str) -> Option<String> {
-    row.get(column)
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-}
-
-/// An ISO moment for a query.
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-/// `QueryHelper.inBetween(start, end)`, or `greaterThanEqualTo(start)` with no end.
-pub(crate) fn window_query(start: DateTime<Utc>, end: Option<DateTime<Utc>>) -> Value {
-    match end {
-        Some(end) => {
-            json!({ "_type": "InBetween", "startValue": iso(start), "endValue": iso(end) })
-        }
-        None => json!({ "_type": "GreaterThanOrEqual", "value": iso(start) }),
-    }
-}
-
-/// `QueryHelper.any(ids)`.
-pub(crate) fn any_of(ids: &[String]) -> Value {
-    json!({ "_type": "Includes", "value": ids })
-}
-
-/// The Data Security reads of the outcomes, made as `props` in `project_id` (lower-cased) through
-/// `service`.
-#[derive(Clone, Copy)]
-pub struct DataSecurityReads<'a> {
-    /// The app's database service.
-    pub service: &'a PgService,
-    /// The caller's own, tenant-pinned props.
-    pub props: &'a InteractionProps,
-    /// The project.
-    pub project_id: &'a str,
-}
-
-impl std::fmt::Debug for DataSecurityReads<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DataSecurityReads")
-            .field("project_id", &self.project_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl DataSecurityReads<'_> {
-    /// One read of `table`, newest first by `sort` when given, as the caller or as OneUptime.
-    async fn find(
-        &self,
-        table: &str,
-        query: Map<String, Value>,
-        columns: &[&str],
-        sort: Option<&str>,
-        limit: usize,
-        as_root: bool,
-    ) -> Result<Vec<Map<String, Value>>, DbError> {
-        let descriptor = find_table(table)
-            .ok_or_else(|| DbError::Database(format!("The schema has no table {table}.")))?;
-        let select: Map<String, Value> = columns
-            .iter()
-            .map(|column| ((*column).to_string(), Value::Bool(true)))
-            .collect();
-        let sort = sort.map(|column| Map::from_iter([(column.to_string(), json!("DESC"))]));
-        let root = InteractionProps::root();
-        let props = if as_root { &root } else { self.props };
-        let mut query = query;
-        query.insert("projectId".to_string(), json!(self.project_id));
-        let found = self
-            .service
-            .find_by(
-                descriptor,
-                query,
-                Some(&select),
-                sort.as_ref(),
-                0,
-                u32::try_from(limit.max(1)).unwrap_or(u32::MAX),
-                props,
-                false,
-            )
-            .await?;
-        Ok(found.rows)
-    }
-
+impl OutcomeReads<'_> {
     /// `readDataSecurityProposals`: the proposals that settled in the window, one read for each
     /// way a proposal settles, by its own date - so a proposal made weeks before it was approved
     /// counts when the change was made. States and dates only. `None` when the caller may not
@@ -1112,7 +999,7 @@ impl DataSecurityReads<'_> {
 
     /// Every Data Security part of the outcomes of the window that ends at `now`, read for the
     /// caller.
-    pub async fn read_all(
+    pub(crate) async fn data_security_rows(
         &self,
         now: DateTime<Utc>,
     ) -> Result<DataSecurityOutcomeRows, DomainError> {
@@ -1227,7 +1114,7 @@ impl DataSecurityReads<'_> {
     /// in the window ending at `window_end` (never later than now), newest first, a page at a
     /// time, each with what the caller may see of it. `total` is the number itself. Refused when
     /// the caller may not read what the number counts.
-    pub async fn read_records(
+    pub(crate) async fn data_security_records(
         &self,
         part: DataSecurityPart,
         outcome: &str,
@@ -1495,24 +1382,6 @@ fn leak_records(leaks: &LeakRows, outcome: &str, skip: usize, page_size: usize) 
         .collect();
     let returned = page.len();
     records_page("leaks", outcome, total, skip, returned, page)
-}
-
-/// `AiOutcomesRecords`: `nextSkip` follows the rows the page took, listed or not.
-fn records_page(
-    part: &str,
-    outcome: &str,
-    total: usize,
-    skip: usize,
-    taken: usize,
-    records: Vec<Value>,
-) -> Value {
-    json!({
-        "part": part,
-        "outcome": outcome,
-        "total": total,
-        "records": records,
-        "nextSkip": if skip + taken < total { json!(skip + taken) } else { Value::Null },
-    })
 }
 
 // ============================================================================

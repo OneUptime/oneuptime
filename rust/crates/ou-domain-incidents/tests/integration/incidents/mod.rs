@@ -15,6 +15,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_ai::incidents_tool_reads::{props_of_oneuptime, run, IncidentsToolReader};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
@@ -24,14 +25,13 @@ use ou_domain_incidents::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
 };
 use ou_domain_incidents::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
-    EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, IncidentRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, IncidentsStore,
-    MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
-    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
-    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
+    AffectedResourceEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
+    EpisodeRecord, EscalationRuleRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord,
+    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, MonitorSummary, NoteKind,
+    NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord, PrivacyScope,
+    ProjectRecord, ProviderTranscriptResult, ReferenceTranscriptProvider,
+    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
+    UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
     CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
 use ou_domain_incidents::who_is_told::for_model::describe_for_model;
@@ -269,25 +269,32 @@ fn suggesting_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
     }
 }
 
-fn ai_log(
-    id: &str,
-    subject: (&str, &str),
-    kind: &str,
-    outcome: &str,
-    created_at: DateTime<Utc>,
-) -> AiActivityLogEntry {
-    AiActivityLogEntry {
-        id: id.to_string(),
-        project_id: PROJ.to_string(),
-        subject_kind: subject.0.to_string(),
-        subject_id: subject.1.to_string(),
-        kind: kind.to_string(),
-        outcome: outcome.to_string(),
-        model: "gpt-4o".to_string(),
-        summary: "Found pool exhaustion".to_string(),
-        created_at,
-        ..AiActivityLogEntry::default()
+/// An AI run: its id, its type, the incident or alert it is about by the column that names it, and
+/// when it started.
+type AiRun<'a> = (&'a str, &'a str, (&'a str, &'a str), DateTime<Utc>);
+
+/// Keeps these AI runs, completed and with a finding that a person confirmed. What OneUptime AI
+/// did is read from PostgreSQL alone: `false` in memory, where no page of it can be read.
+async fn keep_ai_runs(runs: &[AiRun<'_>]) -> Result<bool, Box<dyn Error>> {
+    let Some(pool) = ou_domain_incidents::testing::pool() else {
+        return Ok(false);
+    };
+    for (id, run_type, (subject, subject_id), created_at) in runs {
+        let run = json!({
+            "_id": id,
+            "version": 1,
+            "projectId": PROJ,
+            "runType": run_type,
+            "status": "Completed",
+            "humanVerdict": "Confirmed",
+            "modelName": "gpt-4o",
+            "analysisTldr": "Found pool exhaustion",
+            (*subject): subject_id,
+            "createdAt": created_at.to_rfc3339(),
+        });
+        store_record(&pool, "AIRun", run.as_object().ok_or("a row")?).await?;
     }
+    Ok(true)
 }
 
 /// The `id`s of a JSON list of records.

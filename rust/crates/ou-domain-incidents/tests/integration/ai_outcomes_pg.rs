@@ -12,6 +12,7 @@ use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
@@ -19,8 +20,8 @@ use ou_db_pg::{
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
-    AiActivityLogEntry, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
-    ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
+    IncidentsDomainState, IncidentsSharedParts, ManualClock, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
 };
 use ou_wire::HEADER_TENANT_ID;
 use serde_json::{json, Value};
@@ -53,7 +54,6 @@ fn iso(at: DateTime<Utc>) -> String {
 
 pub(crate) struct World {
     pub(crate) pool: PgPool,
-    store: Arc<PgIncidentsStore>,
     pub(crate) resolver: Arc<InMemoryAuthResolver>,
     router: Router,
     pub(crate) project: Uuid,
@@ -124,10 +124,9 @@ pub(crate) async fn world_with(
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    let store = Arc::new(PgIncidentsStore::new(pool.clone()));
     let state = IncidentsDomainState::new(
         resolver.clone(),
-        store.clone(),
+        Arc::new(PgIncidentsStore::new(pool.clone())),
         Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
         Arc::new(ReferenceAiDraftProvider),
         Arc::new(ReferenceTranscriptProvider::default()),
@@ -141,7 +140,6 @@ pub(crate) async fn world_with(
         database,
         World {
             pool,
-            store,
             resolver,
             router: build_router(state),
             project,
@@ -508,24 +506,29 @@ impl World {
         Ok(id)
     }
 
+    /// Stores a record of the project, and answers its id.
+    pub(crate) async fn keep(&self, table: &str, row: Value) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        let mut record = json!({ "_id": id, "version": 1, "projectId": self.project });
+        if let (Value::Object(record), Value::Object(row)) = (&mut record, row) {
+            record.extend(row);
+            store_record(&self.pool, table, record).await?;
+        }
+        Ok(id)
+    }
+
     /// An investigation of `incident` that a person confirmed.
     async fn confirmed_investigation(&self, incident: Uuid, at: DateTime<Utc>) -> TestResult<Uuid> {
-        let id = Uuid::new_v4();
-        self.store
-            .add_ai_activity_log(AiActivityLogEntry {
-                id: id.to_string(),
-                project_id: self.project.to_string(),
-                subject_kind: "incident".to_string(),
-                subject_id: incident.to_string(),
-                kind: "Investigation".to_string(),
-                outcome: "Confirmed".to_string(),
-                model: "gpt-5.1".to_string(),
-                summary: "The deploy at 14:02 broke checkout.".to_string(),
-                created_at: at,
-                ..AiActivityLogEntry::default()
-            })
-            .await?;
-        Ok(id)
+        let run = json!({
+            "runType": "Investigation",
+            "status": "Completed",
+            "humanVerdict": "Confirmed",
+            "modelName": "gpt-5.1",
+            "analysisTldr": "The deploy at 14:02 broke checkout.",
+            "triggeredByIncidentId": incident,
+            "createdAt": iso(at),
+        });
+        self.keep("AIRun", run).await
     }
 }
 
@@ -1024,6 +1027,63 @@ async fn ai_activity_reads_incidents_as_the_callers_labels_allow() -> TestResult
     assert_eq!(
         search_record["pullRequestUrl"],
         "https://github.com/acme/checkout/pull/7"
+    );
+    Ok(())
+}
+
+/// AI Results are of the last twelve weeks. An investigation without a short summary is listed
+/// with the one its report opens with. A fix pull request counts for the model of the
+/// investigation that was there when its task started, however late a reply opened it.
+#[tokio::test]
+async fn results_are_of_twelve_weeks_and_say_what_a_report_found() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    let checkout = w.incident("Checkout is down", None).await?;
+    w.confirmed_investigation(checkout, ago(Duration::days(100)))
+        .await?;
+    let first = w
+        .confirmed_investigation(checkout, ago(Duration::hours(8)))
+        .await?;
+    let second = json!({
+        "runType": "Investigation",
+        "status": "Completed",
+        "humanVerdict": "Confirmed",
+        "modelName": "gpt-4o",
+        "triggeredByIncidentId": checkout,
+        // The task started before it, and was answered after it.
+        "createdAt": iso(ago(Duration::minutes(330))),
+    });
+    let second = w.keep("AIRun", second).await?;
+    let report = json!({
+        "incidentId": checkout,
+        "aiRunId": second,
+        "incidentFeedEventType": "RootCause",
+        "feedInfoInMarkdown": "**Summary**\nA lock is held too long [C1].\n\n**Suggested next steps**\n1. Let go of it earlier [C1].",
+        "displayColor": "#3b82f6",
+    });
+    w.keep("IncidentFeed", report).await?;
+    w.fix_pull_request(Some(checkout), "Let go of the lock")
+        .await?;
+
+    let owner = w.owner().await?;
+    let outcomes = w.outcomes(&owner).await?;
+    assert_eq!(outcomes["rootCauses"]["confirmed"], 2, "{outcomes}");
+    assert_eq!(
+        outcomes["models"]["fixes"],
+        json!([{ "modelName": "gpt-5.1", "value": 1, "total": 1 }]),
+        "{outcomes}"
+    );
+    let ask = json!({ "part": "rootCauses", "outcome": "confirmed" });
+    let (status, body) = w.records(&owner, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids = [second, first].map(|id| id.to_string());
+    assert_eq!(ids_of(&body["records"]), ids, "{body}");
+    let records = &body["records"];
+    assert_eq!(records[0]["summary"], "A lock is held too long.", "{body}");
+    assert_eq!(
+        records[1]["summary"], "The deploy at 14:02 broke checkout.",
+        "{body}"
     );
     Ok(())
 }

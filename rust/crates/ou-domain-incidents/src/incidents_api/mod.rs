@@ -27,14 +27,6 @@ use who_is_told_draft::{who_is_told_draft, NewMonitor};
 pub(crate) use who_is_told_serialize::find_readable_ids_via_pg;
 use who_was_told::*;
 
-use crate::ai_activity::{
-    build_insights_response, build_logs_response, build_outcomes_records_response,
-    build_outcomes_response, AiActivityAccess, ReadableSubject, AI_INSIGHTS_WINDOW_DAYS,
-    AI_OUTCOMES_RECORDS_PAGE_SIZE,
-};
-use crate::ai_outcomes_data_security::{
-    DataSecurityOutcomeRows, DataSecurityPart, DataSecurityReads, CANNOT_READ_PART_MESSAGE,
-};
 use crate::call_transcripts::providers::TranscriptRead;
 use crate::call_transcripts::reading::ReadingStart;
 use crate::call_transcripts::{
@@ -58,8 +50,8 @@ use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
-    json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus, DomainError, DraftKind,
-    DraftRequest, EpisodeKind, EpisodeMemberRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    json_no_cache, parse_uuid, CallSummaryStatus, DomainError, DraftKind, DraftRequest,
+    EpisodeKind, EpisodeMemberRecord, IncidentVideoCallRecord, IncidentsDomainState,
     MonitorSummary, NoteAudience, NoteKind, OnCallPolicyRecord, OnCallRuleKind,
     PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
     StartCodeTaskRequest, StateTimelineRecordKind,
@@ -70,7 +62,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_ai::code_task::{
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_PLAN_REQUIRED_MESSAGE,
     CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE, CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
@@ -108,8 +100,6 @@ pub use crate::subscriber_audience::MAX_SUBSCRIBER_AUDIENCE_IDS;
 const PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT: usize = 100;
 /// Maximum accepted root cause length from a video call suggestion (`50,000`).
 pub const MAX_ACCEPTED_ROOT_CAUSE_LENGTH: usize = 50_000;
-/// Valid AI log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`).
-pub const AI_LOG_KINDS: &[&str] = &["Investigation", "Fix", "FixTask", "Command"];
 /// Valid AI outcomes parts (`AI_OUTCOMES_PARTS`).
 pub const AI_OUTCOMES_PARTS: &[&str] = &[
     "pages",
@@ -164,9 +154,6 @@ pub const AI_OUTCOMES_PART_OUTCOMES: &[(&str, &[&str])] = &[
     ),
     ("leaks", &["fixed", "open", "foundAfter"]),
 ];
-/// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`
-/// (`AI_OUTCOMES_SCAN_LIMIT`).
-pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 5000;
 
 /// Mounts all Wave 3 custom HTTP routes (paths relative to `/api`).
 pub fn router(state: Arc<IncidentsDomainState>) -> Router {

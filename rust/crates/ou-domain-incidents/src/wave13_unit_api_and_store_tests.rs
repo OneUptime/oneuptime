@@ -24,11 +24,11 @@ use crate::schedule_math::{
 };
 use crate::setup_health::schedule::{coverage_state, CoverageStatus, Shift};
 use crate::state::{
-    AiActivityStoreExtras, DomainClock, DomainError, EscalationRuleRecord, FireDrillRecord,
-    HolidayCalendarRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState,
-    IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher,
-    OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessMethodRecord,
+    DomainClock, DomainError, EscalationRuleRecord, FireDrillRecord, HolidayCalendarRecord,
+    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState, IncidentsSharedParts,
+    IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord,
+    OnCallRuleKind, OnCallRuleRecord, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    PagingLadderStep, ProjectReadinessSettings, ReadinessMethodRecord,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile,
@@ -772,10 +772,6 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
     };
     let snap = ScheduleResolution::roster_snapshot(&[far_layer], &[], None, true, now);
     assert!(snap.current_user_id.is_none());
-
-    // 6b. InMemoryIncidentsStore::set_ai_activity_extras (state/incidents_store.rs:291-295)!
-    let tmp_inc = InMemoryIncidentsStore::default();
-    tmp_inc.set_ai_activity_extras(&project_id, AiActivityStoreExtras::default());
 
     // 7. fire_drill.rs:663-671 — monitor alert step with NO alertSeverityId and NO default_alert_severity_id!
     let mon = MonitorSummary {

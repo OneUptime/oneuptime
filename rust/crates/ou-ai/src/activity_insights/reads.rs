@@ -20,6 +20,7 @@ use super::{
     Investigation, Subject, SubjectLink,
 };
 use crate::auto_remediation::suggestion::{SuggestionStatus, VerificationStatus};
+use crate::code_task::reads::Runs;
 use crate::daily_limits::to_iso_string;
 use crate::investigation_card::{row_uuid, SubjectKind};
 use crate::unified_approval::{row_text, row_time};
@@ -104,6 +105,26 @@ pub struct PageReader {
     pub project_id: Uuid,
     /// The reader, with what they may do in that project.
     pub props: InteractionProps,
+}
+
+impl PageReader {
+    /// Links to those of these incidents, or alerts, that the reader may see, by id. `None` when
+    /// they may see none of that kind at all.
+    pub async fn links_to(
+        &self,
+        kind: SubjectKind,
+        ids: &[String],
+    ) -> Result<Option<HashMap<String, SubjectLink>>, DbError> {
+        let rows = subject_rows(kind)
+            .with("_id", any_of(ids))
+            .newest(ids.len().max(1));
+        let Some(rows) = Reads::by(self).permitted(rows).await? else {
+            return Ok(None);
+        };
+        let subjects = rows.iter().filter_map(|row| subject(kind, row));
+        let links = subjects.map(|subject| (subject.id.clone(), subject.link()));
+        Ok(Some(links.collect()))
+    }
 }
 
 /// The rows of the project's records that a page asks for.
@@ -353,6 +374,14 @@ impl<'a> Reads<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The runs that change code, of the project.
+    pub(super) fn code_runs(&self) -> Runs<'_> {
+        Runs {
+            pool: &self.by.pool,
+            project_id: self.by.project_id,
+        }
     }
 
     pub(super) async fn conclusions(

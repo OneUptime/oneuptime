@@ -245,7 +245,7 @@ impl IntoResponse for CardError {
 }
 
 /// An incident or an alert, the subject of an investigation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "lowercase")]
 pub enum SubjectKind {
