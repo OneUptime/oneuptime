@@ -462,11 +462,29 @@ struct OpenStackPlanState {
     identity_run: Option<Arc<OpenStackServiceRun>>,
 }
 
+/// The regions that the CloudKitty of `region_name` is for, where it is this region's run that
+/// asks what it rated: the first by name of those the collection reads. So one that the catalog
+/// lists for several regions is always read, and counted, for the same one.
+fn regions_rated_for(inputs: &OpenStackPlanInputs<'_>, region_name: &str) -> Option<Vec<String>> {
+    let regions = get_openstack_regions_sharing_service(
+        &inputs.token.catalog,
+        OpenStackServiceType::Rating,
+        region_name,
+        &inputs.job.endpoint_interface,
+    );
+    let first = regions.iter().find(|name| inputs.regions.contains(name));
+    if first.is_some_and(|first| first == region_name) {
+        return Some(regions);
+    }
+    None
+}
+
 fn dispatch_openstack_service_collect(
     service: OpenStackServiceType,
     region_idx: usize,
     region_name: String,
     ctx: OpenStackCollectorContext,
+    rated_for: Option<Vec<String>>,
     outputs: &OpenStackSharedOutputs,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     let invs_ref = Arc::clone(&outputs.inventories);
@@ -562,7 +580,7 @@ fn dispatch_openstack_service_collect(
             }
             OpenStackServiceType::Rating => {
                 let mut inv = OpenStackRatingInventory::default();
-                collect_rating(&ctx, &mut inv).await;
+                collect_rating(&ctx, rated_for, &mut inv).await;
                 invs_ref[region_idx].lock().rating = Some(inv);
             }
         }
@@ -788,11 +806,17 @@ fn plan_openstack_service_runs(inputs: &OpenStackPlanInputs<'_>) -> OpenStackPla
                 identity_run = Some(Arc::clone(&run));
             }
 
+            let rated_for = if service == OpenStackServiceType::Rating {
+                regions_rated_for(inputs, region_name)
+            } else {
+                None
+            };
             let work = dispatch_openstack_service_collect(
                 service,
                 region_idx,
                 region_name.clone(),
                 ctx,
+                rated_for,
                 inputs.outputs,
             );
 
