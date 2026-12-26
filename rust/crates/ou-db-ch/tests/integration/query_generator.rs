@@ -1778,6 +1778,32 @@ fn intervals_wire_values_ranges_and_clusters_at_their_edges(
     Ok(())
 }
 
+/// A column of JSON holds it as text, and a search looks through that text: an entry of the audit
+/// log is found by a value that somebody changed.
+#[test]
+fn a_search_looks_through_the_text_of_a_column_of_json() -> Result<(), Box<dyn std::error::Error>> {
+    let audit_log = find_ch_table("AuditLogV2").ok_or("AuditLogV2 missing")?;
+    let audit_log = StatementGenerator::new(audit_log, "db");
+    for (operator, pattern) in [
+        ("Search", "%Till%"),
+        ("StartsWith", "Till%"),
+        ("EndsWith", "%Till"),
+        ("NotContains", "%Till%"),
+    ] {
+        let query = as_map(json!({"changes": {"_type": operator, "value": "Till"}}))?;
+        let found = audit_log.to_where_statement(&query, None)?;
+        assert!(found.sql.contains(" ILIKE "), "{operator}: {}", found.sql);
+        assert!(found.params.values().any(|it| it == pattern), "{operator}");
+    }
+    // What compares the whole of it has no meaning for a text that OneUptime writes.
+    let query = as_map(json!({"changes": {"_type": "GreaterThan", "value": "Till"}}))?;
+    refused_with(
+        audit_log.to_where_statement(&query, None),
+        "Unsupported query operator GreaterThan on column: changes",
+    )?;
+    Ok(())
+}
+
 #[test]
 fn groups_and_map_operators_at_their_edges() -> Result<(), Box<dyn std::error::Error>> {
     let logs = logs("db")?;
