@@ -45,6 +45,7 @@ use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
 mod handlers;
+mod left_undone;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +55,7 @@ use handlers::{
     handle_markdown_files, handle_move_item, handle_record_ownership, handle_update_item,
 };
 pub use handlers::{middleware_error_answer, render_rows_as_csv, route_error_answer};
+use left_undone::saying_what_is_left_undone;
 
 /// The models whose routes are named with capitals (`/onCallDutyPolicy-owner-user`), by the name in
 /// lower case.
@@ -292,7 +294,8 @@ impl BaseApiRouter {
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_create(&st, table, peer, headers, qp, body).await
+                    let create = handle_create(&st, table, peer, headers, qp, body);
+                    saying_what_is_left_undone(create).await
                 },
             );
             let create_route = if crud_create_uses_large_body_limit(crud_path) {
@@ -383,7 +386,8 @@ impl BaseApiRouter {
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
+                    let update = handle_update_item(&st, table, id, asked_from, headers, qp, body);
+                    saying_what_is_left_undone(update).await
                 },
             )
             .delete(
@@ -411,7 +415,8 @@ impl BaseApiRouter {
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
+                    let update = handle_update_item(&st, table, id, asked_from, headers, qp, body);
+                    saying_what_is_left_undone(update).await
                 },
             );
             let update_item_route = if crud_update_uses_large_body_limit(crud_path) {

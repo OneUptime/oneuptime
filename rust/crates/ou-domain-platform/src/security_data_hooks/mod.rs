@@ -112,6 +112,7 @@ pub mod threat_intel_feed;
 
 pub use common::SecurityDataHookDeps;
 
+use crate::data_observability::set_up_on_save::{RecordKind, SetUpOnSaveHooks};
 use data_asset::DataAssetHooks;
 use data_bi_connection::DataBiConnectionHooks;
 use data_check::DataCheckHooks;
@@ -130,6 +131,7 @@ use data_store::DataStoreHooks;
 use data_store_finding::DataStoreFindingHooks;
 use detection_rule::DetectionRuleHooks;
 use detection_rule_exception::DetectionRuleExceptionHooks;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
@@ -304,5 +306,16 @@ pub fn register_model_hooks(
         "ServiceLevelObjectiveErrorBudgetPolicyTier",
         Arc::new(SloErrorBudgetPolicyTierHooks::new(deps.clone())),
     )?;
+    // After the hooks above, which judge the record and bring what else hangs on it in step.
+    let valkey = deps.cache.as_deref().and_then(|cache| cache.as_valkey());
+    let turns = Semaphore::from_backend(valkey);
+    for (table, kind) in [
+        ("DataCheck", RecordKind::Check),
+        ("DataReconciliation", RecordKind::Reconciliation),
+        ("DataProduct", RecordKind::DataProduct),
+    ] {
+        let hooks = SetUpOnSaveHooks::new(kind, deps.postgres.clone(), turns.clone());
+        registry.register_additional(table, Arc::new(hooks))?;
+    }
     Ok(())
 }

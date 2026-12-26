@@ -1,4 +1,4 @@
-//! The typed catalog of the 354 Community Edition worker jobs, and the
+//! The typed catalog of the Community Edition worker jobs, and the
 //! registry of the Rust executors that run them.
 //!
 //! The catalog names every job of `packages/App/FeatureSet/Workers/Jobs/**`
@@ -33,8 +33,8 @@ use std::sync::{Arc, OnceLock};
 #[path = "catalog_data.rs"]
 mod catalog_data;
 
-/// Exact count of core OneUptime worker jobs.
-pub const CORE_JOB_COUNT: usize = 354;
+/// How many core OneUptime worker jobs the catalog lists.
+pub const CORE_JOB_COUNT: usize = catalog_data::CORE_JOBS.len();
 
 /// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
 pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 20;
@@ -338,7 +338,7 @@ pub const SUBSCRIBER_NOTIFICATION_JOBS: [&str; 15] = [
     "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers",
 ];
 
-/// Returns all **354** core OneUptime worker job descriptors.
+/// Returns all core OneUptime worker job descriptors.
 pub fn core_job_catalog() -> &'static [JobSpec] {
     static CATALOG: OnceLock<Vec<JobSpec>> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -355,7 +355,7 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
     })
 }
 
-/// Returns all core jobs in the Community catalog (`354` jobs). Enterprise jobs
+/// Returns all core jobs in the Community catalog. Enterprise jobs
 /// are owned by `ee/Rust/ou-ee` and attached via
 /// [`DomainExecutorRegistry::register_extra_jobs`].
 pub fn all_jobs(_ee_enabled: bool) -> Vec<&'static JobSpec> {
@@ -624,6 +624,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataObservability:CountWatchedTables",
     "DataObservability:DiscoverTableUsage",
     "DataObservability:DiscoverTableUsageForProjects",
+    "DataObservability:SetUpSavedRecords",
     "DataObservability:SyncBiDashboards",
     "DataObservability:WriteOwedMetrics",
     "DataSecurity:AiEvaluateIssue",
@@ -980,8 +981,8 @@ impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
 /// Summary returned by [`register_catalog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRegistrationSummary {
-    /// Total catalog specs registered (`354` core or `354 + 21 = 375` with EE,
-    /// less the [`Self::unported`] ones).
+    /// Total catalog specs registered (the core ones, and those of the
+    /// Enterprise Edition with it, less the [`Self::unported`] ones).
     pub catalog_jobs_registered: usize,
     /// Number of recurring cron jobs actively scheduled on this process.
     pub scheduled_active: usize,
@@ -1080,8 +1081,8 @@ pub(crate) fn partly_ported_words(partly: &[&'static NotPortedJob]) -> String {
     )
 }
 
-/// Registers the OneUptime worker job catalog (354 core + 21 EE when `ee_enabled`,
-/// or 19 Community placeholders when `!ee_enabled`) into `dictionary`, but for
+/// Registers the OneUptime worker job catalog (the core jobs, with the Enterprise
+/// ones when `ee_enabled` and placeholders for them otherwise) into `dictionary`, but for
 /// the jobs this server does not run ([`DomainExecutorRegistry::runs`]): those
 /// are listed in the summary's `unported`, neither scheduled nor taken.
 pub fn register_catalog(

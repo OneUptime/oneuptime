@@ -6,24 +6,26 @@
 //! the same name on the same table, and only what differs is written, so applying the same file
 //! twice changes nothing. With prune, a check an earlier apply made that the file no longer names
 //! is deleted; a check a person added by hand never is. Checks are written as the caller, through
-//! the checks' own service, with its checks and hooks; each saved check's alert is set up after.
+//! the checks' own service, with its checks and hooks; then the alerts of all that were written
+//! are set up together, and those that an earlier apply could not set up.
 
 use crate::caller::RequestHeaders;
 use crate::caller_guard::CallerGuard;
-use crate::data_observability::check_alerts::sync_data_check_alert;
 use crate::data_observability::check_manifest::{read_data_check_manifest, DataCheckManifestEntry};
 use crate::data_observability::check_rules::{
     format_pattern, read_data_asset_column_names, validate_data_check, DataCheckTableFacts,
 };
 use crate::data_observability::js::json_number;
+use crate::data_observability::set_up_on_save::{RecordKind, SettingUp, SET_UP_BY_THE_CALLER};
 use crate::state::PlatformDomainState;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, UpdateBy};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -74,6 +76,8 @@ struct ExistingCheck {
     id: Uuid,
     name: Option<String>,
     data_asset_id: Option<Uuid>,
+    /// Whether it asks for an alert and has no monitor.
+    has_no_monitor: bool,
     fields: Map<String, Value>,
 }
 
@@ -285,13 +289,16 @@ async fn read_checks(
     }
     let asset_ids: Vec<Uuid> = assets.iter().map(|asset| asset.id).collect();
     let rows = sqlx::query(
-        r#"SELECT "_id", "name", "dataAssetId", "checkType", "columnName", "segmentColumn",
-                  "acceptedValues", "formatPreset", "pattern", "referenceTableKey",
-                  "referenceColumnName", "customSql", "samplePercent"::float8 AS "samplePercent",
-                  "intervalInMinutes", "alertCondition",
-                  "alertThreshold"::float8 AS "alertThreshold", "description", "isEnabled"
-           FROM "DataCheck"
-           WHERE "projectId" = $1 AND "dataAssetId" = ANY($2) AND "deletedAt" IS NULL
+        r#"SELECT c."_id", c."name", c."dataAssetId", c."checkType", c."columnName",
+                  c."segmentColumn", c."acceptedValues", c."formatPreset", c."pattern",
+                  c."referenceTableKey", c."referenceColumnName", c."customSql",
+                  c."samplePercent"::float8 AS "samplePercent", c."intervalInMinutes",
+                  c."alertCondition", c."alertThreshold"::float8 AS "alertThreshold",
+                  c."description", c."isEnabled",
+                  (COALESCE(c."alertCondition", '') <> '' AND m."_id" IS NULL) AS "hasNoMonitor"
+           FROM "DataCheck" c
+           LEFT JOIN "Monitor" m ON m."_id" = c."monitorId" AND m."deletedAt" IS NULL
+           WHERE c."projectId" = $1 AND c."dataAssetId" = ANY($2) AND c."deletedAt" IS NULL
            LIMIT $3"#,
     )
     .bind(project_id)
@@ -350,6 +357,7 @@ async fn read_checks(
             id: row.try_get("_id").map_err(db)?,
             name: row.try_get("name").map_err(db)?,
             data_asset_id: row.try_get("dataAssetId").map_err(db)?,
+            has_no_monitor: row.try_get("hasNoMonitor").map_err(db)?,
             fields,
         });
     }
@@ -410,29 +418,87 @@ async fn mark_managed_by_file(pool: &PgPool, check_id: Uuid) -> Result<(), DbErr
     Ok(())
 }
 
-/// `syncAlert`: a check saved stays saved when its alert cannot be set up - the build says so,
-/// and carries on.
-async fn sync_alert(
-    service: &PgService,
-    pool: &PgPool,
-    request: &DataCheckApplyRequest<'_>,
-    check_id: Uuid,
-    name: &str,
-    result: &mut DataCheckApplyResult,
-) {
-    if let Err(error) =
-        sync_data_check_alert(service, pool, request.project_id, check_id, request.props).await
-    {
-        result.warnings.push(format!(
-            "{name}: saved, but its alert could not be set up: {error}"
-        ));
+/// The checks an apply saved, or found without their monitor, each with its name.
+#[derive(Debug, Default)]
+struct ToSetUp(Vec<(Uuid, String)>);
+
+impl ToSetUp {
+    /// Sets their alerts up, all together (`syncAlert`): a check saved stays saved when its alert
+    /// cannot be set up - the build says so, and carries on.
+    async fn set_up(
+        self,
+        setting_up: &SettingUp,
+        request: &DataCheckApplyRequest<'_>,
+        result: &mut DataCheckApplyResult,
+    ) -> Result<(), DbError> {
+        let kind = RecordKind::Check;
+        let records: Vec<(Uuid, Uuid)> = self
+            .0
+            .iter()
+            .map(|(id, _)| (request.project_id, *id))
+            .collect();
+        let became = setting_up.together(kind, &records, request.props).await?;
+        for (id, why) in &became.failed {
+            let name = self.0.iter().find(|(check, _)| check == id);
+            let name = name.map(|(_, name)| name.as_str()).unwrap_or_default();
+            result.warnings.push(format!(
+                "{name}: saved, but its alert could not be set up: {why}"
+            ));
+        }
+        result.warnings.extend(became.of_the_others(kind));
+        Ok(())
     }
 }
 
-/// `DataCheckApply.apply`.
+/// Writes what differs, as the caller. Each check written is added to `to_set_up`, also when a
+/// later one is refused.
+async fn write_checks(
+    service: &PgService,
+    pool: &PgPool,
+    request: &DataCheckApplyRequest<'_>,
+    creates: Vec<(&DataCheckManifestEntry, &Asset)>,
+    updates: Vec<(&ExistingCheck, Map<String, Value>)>,
+    to_set_up: &mut ToSetUp,
+) -> Result<(), DbError> {
+    let table = data_check_table()?;
+    let set_up_here = || Map::from_iter([(SET_UP_BY_THE_CALLER.to_string(), Value::Bool(true))]);
+    for (entry, asset) in creates {
+        let mut data = to_check_fields(entry);
+        for (column, value) in [
+            ("name", entry.name.clone()),
+            ("projectId", request.project_id.to_string()),
+            ("dataAssetId", asset.id.to_string()),
+        ] {
+            data.insert(column.to_string(), Value::String(value));
+        }
+        let mut create = CreateBy::new(data, request.props.clone());
+        create.misc_data_props = set_up_here();
+        let created = service.create_with(table, create).await?;
+        let id = created
+            .record
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .and_then(|id| Uuid::parse_str(&id).ok())
+            .ok_or_else(|| DbError::Database("The check was created without an id.".to_string()))?;
+        to_set_up.0.push((id, entry.name.clone()));
+        mark_managed_by_file(pool, id).await?;
+    }
+    for (check, changes) in updates {
+        let mut update = UpdateBy::by_id(check.id, changes, request.props.clone());
+        update.misc_data_props = set_up_here();
+        service.update_by(table, update).await?;
+        let name = check.name.clone().unwrap_or_default();
+        to_set_up.0.push((check.id, name));
+        mark_managed_by_file(pool, check.id).await?;
+    }
+    Ok(())
+}
+
+/// `DataCheckApply.apply`, the alerts set up by `setting_up`.
 pub async fn apply_data_checks(
     service: &PgService,
     pool: &PgPool,
+    setting_up: &SettingUp,
     request: DataCheckApplyRequest<'_>,
 ) -> Result<DataCheckApplyResult, DbError> {
     let mut result = DataCheckApplyResult {
@@ -452,6 +518,7 @@ pub async fn apply_data_checks(
     let mut creates: Vec<(&DataCheckManifestEntry, &Asset)> = Vec::new();
     let mut updates: Vec<(&ExistingCheck, Map<String, Value>)> = Vec::new();
     let mut kept: HashSet<Uuid> = HashSet::new();
+    let mut to_set_up = ToSetUp::default();
 
     for entry in &manifest.checks {
         let label = format!("{}: {}", entry.table, entry.name);
@@ -526,6 +593,10 @@ pub async fn apply_data_checks(
         let changes = check_changes(&existing.fields, entry, &fields);
         if changes.is_empty() {
             result.unchanged.push(label);
+            // The apply that made it could not set its alert up, or its monitor is deleted.
+            if existing.has_no_monitor {
+                to_set_up.0.push((existing.id, entry.name.clone()));
+            }
         } else {
             updates.push((existing, changes.into_iter().collect()));
             result.updated.push(label);
@@ -550,38 +621,12 @@ pub async fn apply_data_checks(
         return Ok(result);
     }
 
+    let written = write_checks(service, pool, &request, creates, updates, &mut to_set_up).await;
+    // What was saved before a refusal stays saved, and so it has its alert.
+    let set_up = to_set_up.set_up(setting_up, &request, &mut result).await;
+    written?;
+    set_up?;
     let table = data_check_table()?;
-    for (entry, asset) in creates {
-        let mut data = to_check_fields(entry);
-        data.insert("name".to_string(), Value::String(entry.name.clone()));
-        data.insert(
-            "projectId".to_string(),
-            Value::String(request.project_id.to_string()),
-        );
-        data.insert(
-            "dataAssetId".to_string(),
-            Value::String(asset.id.to_string()),
-        );
-        let created = service
-            .create(table, data, request.props, Vec::new())
-            .await?;
-        let id = created
-            .record
-            .get("_id")
-            .and_then(ou_db_pg::relation_id::read)
-            .and_then(|id| Uuid::parse_str(&id).ok())
-            .ok_or_else(|| DbError::Database("The check was created without an id.".to_string()))?;
-        mark_managed_by_file(pool, id).await?;
-        sync_alert(service, pool, &request, id, &entry.name, &mut result).await;
-    }
-    for (check, changes) in updates {
-        service
-            .update_one_by_id(table, check.id, changes, None, request.props)
-            .await?;
-        mark_managed_by_file(pool, check.id).await?;
-        let name = check.name.clone().unwrap_or_default();
-        sync_alert(service, pool, &request, check.id, &name, &mut result).await;
-    }
     for (id, _) in to_remove {
         service
             .delete_one_by_id(table, id, false, request.props)
@@ -643,7 +688,12 @@ pub async fn post_check_apply(
         should_prune: body.get("shouldPrune") == Some(&Value::Bool(true)),
         props,
     };
-    match apply_data_checks(&service, pool, request).await {
+    let setting_up = SettingUp::new(
+        (*service).clone(),
+        pool.clone(),
+        Semaphore::from_backend(state.workspace_cache.as_valkey()),
+    );
+    match apply_data_checks(&service, pool, &setting_up, request).await {
         Ok(result) => Json(result).into_response(),
         Err(error) => crate::dashboards_integrations::map_db_error(error).into_response(),
     }

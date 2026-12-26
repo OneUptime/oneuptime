@@ -19,6 +19,7 @@ import {
 } from "Common/Types/DataObservability/DataReconciliation";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import { RowActionContext } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -117,6 +118,11 @@ function getStatusPill(status: string | undefined): ReactElement {
     default:
       return <Pill text="Waiting" color={Gray500} />;
   }
+}
+
+// Saved without its two checks or its monitor: nothing is compared, and nobody is told.
+function isNotSetUp(item: DataReconciliation): boolean {
+  return !item.sourceDataCheckId || !item.targetDataCheckId || !item.monitorId;
 }
 
 const DataObservabilityReconciliationsPage: FunctionComponent<
@@ -324,6 +330,26 @@ const DataObservabilityReconciliationsPage: FunctionComponent<
         onCreateSuccess={syncReconciliation}
         actionButtons={[
           {
+            title: "Set Up Checks and Monitor",
+            buttonStyleType: ButtonStyleType.NORMAL,
+            icon: IconProp.Bell,
+            isVisible: isNotSetUp,
+            onClick: async (
+              item: DataReconciliation,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+              context?: RowActionContext | undefined,
+            ) => {
+              try {
+                await DataObservabilityApi.syncReconciliation(item.id!);
+                onCompleteAction();
+                context?.refresh();
+              } catch (err) {
+                onError(err as Error);
+              }
+            },
+          },
+          {
             title: "Run Now",
             /*
              * The row's button says the verb, named by its whole title (as
@@ -355,6 +381,9 @@ const DataObservabilityReconciliationsPage: FunctionComponent<
           tolerance: true,
           sourceMeasure: true,
           targetMeasure: true,
+          sourceDataCheckId: true,
+          targetDataCheckId: true,
+          monitorId: true,
         }}
         filters={[
           {
@@ -498,7 +527,13 @@ const DataObservabilityReconciliationsPage: FunctionComponent<
               return (
                 <div className="min-w-0 space-y-1">
                   {getStatusPill(item.status)}
-                  {item.statusMessage ? (
+                  {isNotSetUp(item) ? (
+                    <span className="block max-w-xs whitespace-normal break-words text-xs text-yellow-700">
+                      {translator.translateText(
+                        "Nobody is told yet: its checks and monitor are not set up.",
+                      )}
+                    </span>
+                  ) : item.statusMessage ? (
                     <span className={RECONCILIATION_STATUS_MESSAGE_CLASS_NAME}>
                       {item.statusMessage}
                     </span>
