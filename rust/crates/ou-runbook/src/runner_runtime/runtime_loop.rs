@@ -8,6 +8,7 @@ use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
 use axum::{routing::get, Router};
 use chrono::Utc;
 use ou_runtime::app_metrics::process;
+use ou_runtime::fleet_logs::{this_process, CheckInLines};
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied};
 use ou_runtime::own_telemetry::{
     describe_serve_failure, OwnTelemetryCollector, OWN_TELEMETRY_INTERNAL_TARGET,
@@ -227,7 +228,10 @@ impl RunnerRuntime {
         let poll_sleep = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(poll_sleep);
 
-        let mut last_heartbeat_error: Option<String> = None;
+        let mut heartbeat_state = HeartbeatLoopState {
+            last_error: None,
+            log_lines: CheckInLines::of(this_process()),
+        };
         let mut claim_state = ClaimLoopState::default();
         // Nothing is taken before OneUptime has said what this Runner is, as Node's
         // Runner takes nothing before it is registered: one that is global and does
@@ -248,7 +252,7 @@ impl RunnerRuntime {
                 }
                 _ = hb_interval.tick() => {
                     let sent = self
-                        .send_heartbeat_tick(&ingest_client, &standing, &mut last_heartbeat_error)
+                        .send_heartbeat_tick(&ingest_client, &standing, &mut heartbeat_state)
                         .await;
                     if let Err(error) = sent {
                         refusals_in_a_row += u32::from(is_key_refused(&error));
@@ -563,7 +567,7 @@ impl RunnerRuntime {
         &self,
         ingest_client: &RunnerIngestClient,
         standing: &RunnerStanding,
-        last_heartbeat_error: &mut Option<String>,
+        state: &mut HeartbeatLoopState,
     ) -> Result<(), RunnerRuntimeError> {
         // What the server says replaces what it said before; an
         // answer that says nothing of one leaves it (Node's
@@ -587,16 +591,26 @@ impl RunnerRuntime {
                 host_info.insert(GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY.to_string(), report);
             }
         }
+        // What a global Runner warned of is shown in OneUptime Health. What a project's own
+        // Runner logs stays with its project, also where its host calls it a global one.
+        let log_lines = if standing.is_said_to_be_global() {
+            let hostname = host_info.get("hostname").and_then(Value::as_str);
+            state.log_lines.read(hostname.unwrap_or_default())
+        } else {
+            None
+        };
         match ingest_client
             .heartbeat(
                 &self.config.runner_version,
                 Value::Object(host_info),
                 self.config.takes_code_fixes(),
+                log_lines,
             )
             .await
         {
             Ok(reply) => {
-                if last_heartbeat_error.take().is_some() {
+                state.log_lines.were_taken();
+                if state.last_error.take().is_some() {
                     tracing::info!("Runner heartbeat recovered.");
                 }
                 self.metrics.note_heartbeat_answered();
@@ -608,9 +622,9 @@ impl RunnerRuntime {
             Err(err) => {
                 let reason = err.reason().to_string();
                 self.metrics.note_heartbeat_failed(&reason);
-                if last_heartbeat_error.as_deref() != Some(reason.as_str()) {
+                if state.last_error.as_deref() != Some(reason.as_str()) {
                     tracing::warn!(error = %reason, "Runner heartbeat failed");
-                    *last_heartbeat_error = Some(reason);
+                    state.last_error = Some(reason);
                 }
                 Err(err)
             }
@@ -884,6 +898,12 @@ impl RunnerRuntime {
             });
         }
     }
+}
+
+/// What the loop keeps from one heartbeat to the next.
+struct HeartbeatLoopState {
+    last_error: Option<String>,
+    log_lines: CheckInLines,
 }
 
 #[derive(Default)]

@@ -7,8 +7,7 @@
 //!   300s TTL, max 200 replicas, 250ms fail-open timeout, clock-skew stamping);
 //! - [`ProbeRecentProblemsStore`] (`probe-recent-problems:<probeId>` cache hash,
 //!   24h TTL, max 20 replicas, secret redaction + line/disconnection merging);
-//! - [`ProbeCheckInLogLines`] (`recentLogLines` on global probes -> `fleet-logs:probe`
-//!   Valkey stream + `fleet-logs-replicas` hash);
+//! - `recentLogLines` of global probes, for OneUptime Health ([`keep_sent_lines`]);
 //! - [`ProbeCheckInProcess`] (global probe `diagnostics` -> `fleet-processes` cache hash);
 //! - [`ProbeRaisedLogLevel`] (`log-level-probe` from cache, global probes only);
 //! - [`ProbeSelfMonitoring`] (`"GlobalConfig"."selfMonitoring"` + decrypted ingestion key,
@@ -18,14 +17,11 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::{
-    valkey_hash_set_with_expiry, valkey_stream_add_capped_with_expiry, CacheBackend,
-    CacheStructures, LocalCacheBackend,
-};
+use ou_cache::{keep_sent_lines, CacheBackend, CacheStructures, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
 use ou_monitor::probe_store::canonical_address;
-use ou_runtime::fleet_logs;
+use ou_runtime::fleet_logs::{read_sent_lines, CHECK_IN_LINES_FIELD};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -94,28 +90,6 @@ pub(super) const MAX_SELF_TEST_ERROR_LENGTH: usize = 300;
 pub(super) const MAX_FAILED_REQUEST_COUNT: u64 = 1_000_000_000;
 pub(super) const MAX_ELAPSED_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Check-in field carrying a global probe's recent warning/error log lines (`CHECK_IN_LOG_LINES_FIELD`).
-pub const CHECK_IN_LOG_LINES_FIELD: &str = "recentLogLines";
-/// Maximum check-in log lines processed per heartbeat.
-pub const CHECK_IN_LOG_LINES_MAX: usize = 50;
-/// Valkey stream key for global probe warning/error log lines (`fleet-logs:probe`).
-pub const FLEET_LOG_PROBE_STREAM_KEY: &str = "fleet-logs:probe";
-/// Valkey stream key for raised (INFO/DEBUG) global probe log lines (`fleet-logs-raised:probe`).
-pub const FLEET_LOG_RAISED_PROBE_STREAM_KEY: &str = "fleet-logs-raised:probe";
-/// Valkey hash tracking fleet log replicas (`fleet-logs-replicas`).
-pub const FLEET_LOG_REPLICAS_KEY: &str = "fleet-logs-replicas";
-/// Maximum entries kept in the probe fleet log stream.
-pub const FLEET_LOG_STREAM_MAX_LENGTH: u64 = 2000;
-/// Maximum entries kept in the raised probe fleet log stream.
-pub const FLEET_LOG_RAISED_STREAM_MAX_LENGTH: u64 = 1000;
-
-/// TTL for fleet log keys (25 hours).
-pub const FLEET_LOG_TTL_SECS: i64 = 25 * 60 * 60;
-pub(super) const FLEET_LOG_KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
-pub(super) const FLEET_LOG_MAX_MESSAGE_LENGTH: usize = 2000;
-pub(super) const FLEET_LOG_MAX_STACK_LENGTH: usize = 4000;
-pub(super) const FLEET_LOG_MAX_REPLICA_LENGTH: usize = 255;
-
 /// Valkey hash key for running fleet processes (`fleet-processes`).
 pub const FLEET_PROCESSES_KEY: &str = "fleet-processes";
 /// TTL for fleet processes hash (25.2 hours, matching `24h * 1.05`).
@@ -133,7 +107,7 @@ pub const MAX_PROBE_PENDING_WORK_DUE_IN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Strict fail-open timeout for ephemeral Valkey operations on `/alive` (250ms).
 pub(super) const VALKEY_FAST_TIMEOUT: Duration = Duration::from_millis(250);
-/// Write timeout for fleet process / fleet log streams (5s, matching Node).
+/// Write timeout for fleet processes (5s, matching Node).
 const FLEET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// In-process cache TTL for self-monitoring ingestion key lookups (60s).
 pub(super) const SELF_MONITORING_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -628,14 +602,10 @@ impl ProbeHeartbeatStores {
             }
         }
 
-        // 3. Global probe check-in log lines (`ProbeCheckInLogLines` -> `FleetLogStream`).
+        // 3. The warnings and errors a global probe logged, for OneUptime Health.
         if is_global_probe {
-            if let Some(raw_logs) = body.get(CHECK_IN_LOG_LINES_FIELD).filter(|v| !v.is_null()) {
-                if let Some((hostname, lines)) = parse_check_in_log_lines(raw_logs, now) {
-                    self.record_global_probe_log_lines(&hostname, &lines, now)
-                        .await;
-                }
-            }
+            let lines = read_sent_lines("probe", &body[CHECK_IN_LINES_FIELD], now);
+            keep_sent_lines(self.valkey.as_ref(), lines).await;
         }
 
         // 4. Recent problems (`ProbeRecentProblemsStore`).
@@ -749,68 +719,6 @@ impl ProbeHeartbeatStores {
                 .await;
             }
         }
-    }
-
-    async fn record_global_probe_log_lines(
-        &self,
-        hostname: &str,
-        lines: &[FleetProbeLogLine],
-        now: DateTime<Utc>,
-    ) {
-        if lines.is_empty() {
-            return;
-        }
-        let Some(client) = &self.valkey else {
-            // This process answers for them, as for its own lines.
-            for line in lines {
-                fleet_logs::this_process().hold(line.held());
-            }
-            return;
-        };
-        let mut normal_lines = Vec::new();
-        let mut raised_lines = Vec::new();
-        for line in lines {
-            if let Ok(serialized) = serde_json::to_string(line) {
-                if matches!(line.level.as_str(), "WARN" | "ERROR" | "FATAL") {
-                    normal_lines.push(serialized);
-                } else {
-                    raised_lines.push(serialized);
-                }
-            }
-        }
-        let replica_field = fleet_probe_field(hostname);
-        let now_ms = now.timestamp_millis().to_string();
-        let fleet_log_ttl = Duration::from_secs(u64::try_from(FLEET_LOG_TTL_SECS).unwrap_or(1));
-        let _ = tokio::time::timeout(FLEET_WRITE_TIMEOUT, async {
-            valkey_stream_add_capped_with_expiry(
-                client,
-                FLEET_LOG_PROBE_STREAM_KEY,
-                "line",
-                &normal_lines,
-                FLEET_LOG_STREAM_MAX_LENGTH,
-                fleet_log_ttl,
-            )
-            .await?;
-            valkey_stream_add_capped_with_expiry(
-                client,
-                FLEET_LOG_RAISED_PROBE_STREAM_KEY,
-                "line",
-                &raised_lines,
-                FLEET_LOG_RAISED_STREAM_MAX_LENGTH,
-                fleet_log_ttl,
-            )
-            .await?;
-            valkey_hash_set_with_expiry(
-                client,
-                FLEET_LOG_REPLICAS_KEY,
-                &replica_field,
-                &now_ms,
-                fleet_log_ttl,
-            )
-            .await?;
-            Ok::<(), ou_cache::CacheError>(())
-        })
-        .await;
     }
 
     /// Assembles the JSON answer for `POST /alive` (empty `{}` when no hints,
@@ -1165,32 +1073,6 @@ mod tests {
         // Empty report returns None
         assert!(parse_recent_problems_report(&json!({ "instanceId": "empty" }), now).is_none());
 
-        // Check-in log lines (all 5 levels, future/expired filtering, truncation, reference)
-        let log_res = parse_check_in_log_lines(
-            &json!({
-                "hostname": "global-probe-1",
-                "lines": [
-                    "not-an-obj",
-                    { "time": "bad", "level": "ERROR", "message": "m" },
-                    { "time": (now - ChronoDuration::hours(48)).to_rfc3339(), "level": "ERROR", "message": "old" },
-                    { "time": (now + ChronoDuration::hours(1)).to_rfc3339(), "level": "ERROR", "message": "future" },
-                    { "time": now.to_rfc3339(), "level": "TRACE", "message": "skip" },
-                    { "time": now.to_rfc3339(), "level": "FATAL", "message": "f", "stack": "s", "reference": "ref-1" },
-                    { "time": now.to_rfc3339(), "level": "ERROR", "message": "e" },
-                    { "time": now.to_rfc3339(), "level": "WARNING", "message": "w" },
-                    { "time": now.to_rfc3339(), "level": "INFO", "message": "i" },
-                    { "time": now.to_rfc3339(), "level": "DEBUG", "message": "d".repeat(2100) }
-                ]
-            }),
-            now,
-        );
-        assert!(log_res.is_some());
-        if let Some((host, lines)) = log_res {
-            assert_eq!(host, "global-probe-1");
-            assert_eq!(lines.len(), 5);
-            assert!(lines[4].message.contains("(truncated)"));
-        }
-
         // Raised log level validation: non-probe, invalid level, > 4h duration, expired, active
         let until_ok = (now + ChronoDuration::minutes(30)).to_rfc3339();
         let raised_at = now.to_rfc3339();
@@ -1266,7 +1148,7 @@ mod tests {
         // Global probe heartbeat writes fleet process and fleet log lines
         stores.record_alive_now(&probe_id, true, &body, now).await;
         assert_eq!(stores.local_fleet_processes.lock().len(), 1);
-        let kept: Vec<_> = fleet_logs::this_process()
+        let kept: Vec<_> = ou_runtime::fleet_logs::this_process()
             .lines()
             .iter()
             .filter(|line| {

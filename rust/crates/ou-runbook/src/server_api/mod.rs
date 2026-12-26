@@ -34,12 +34,13 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
-use ou_cache::CacheBackend;
+use ou_cache::{keep_sent_lines, CacheBackend, ValkeyCacheBackend};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::AuditEmitter;
+use ou_runtime::fleet_logs::{read_sent_lines, CHECK_IN_LINES_FIELD};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
-use ou_runtime::requests::end_with_client;
+use ou_runtime::requests::{end_with_client, spawn};
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, seconds_until_window_end,
     window_index_for, RateLimitStore, WrongComponentKeyLimit, RATE_LIMIT_TTL_MULTIPLIER,
@@ -62,8 +63,6 @@ pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: usize = 120;
 pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: usize = 30;
 /// Default concurrent active webhook-started executions per runbook.
 pub const RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS: usize = 10;
-/// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
-pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
 /// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
 /// matching Node's `RequestBodyLimit.ts` and `GzipRequestBodyMiddleware`).
 pub const MAX_INGEST_DECOMPRESSED_BODY_BYTES: usize = 50 * 1024 * 1024;
@@ -576,10 +575,10 @@ pub struct RunbookServerState {
     pub(super) telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
     /// In-memory Cloud AI Agent (`ouca_`) keys for unit tests without PostgreSQL.
     pub(super) cloud_ai_agent_keys: RwLock<Vec<(String, CloudAiAgentAuthResult)>>,
-    /// Where the log level a master admin raised for the global Runner is
-    /// kept (`log-level-runner`, Node's `RaisedLogLevelStore`): the cache
-    /// every replica shares. `None` answers no raise.
-    pub(super) raised_log_levels: Option<Arc<dyn CacheBackend>>,
+    /// The cache every replica shares. The log level a master admin raised for the global Runner
+    /// is read there (`log-level-runner`, Node's `RaisedLogLevelStore`), and what global Runners
+    /// logged is kept there. `None` answers no raise.
+    pub(super) shared_cache: Option<Arc<dyn CacheBackend>>,
     /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
     pub(super) legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
@@ -636,7 +635,7 @@ impl std::fmt::Debug for RunbookServerState {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_rate_limit_store", &self.rate_limit_store.is_some())
             .field("rate_limit_prefix", &self.rate_limit_prefix)
-            .field("has_raised_log_levels", &self.raised_log_levels.is_some())
+            .field("has_shared_cache", &self.shared_cache.is_some())
             .field("has_audit_emitter", &self.has_audit_emitter())
             .field("has_server_products", &self.has_server_products())
             .finish_non_exhaustive()
@@ -664,7 +663,7 @@ impl RunbookServerState {
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),
             cloud_ai_agent_keys: RwLock::new(Vec::new()),
-            raised_log_levels: None,
+            shared_cache: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
             webhook_limiter: SlidingMinuteLimiter::default(),
             wrong_keys: RwLock::new(Arc::new(WrongComponentKeyLimit::in_memory())),
@@ -936,16 +935,30 @@ impl RunbookServerState {
         ));
     }
 
-    /// Answers global Runners' heartbeats with the log level a master admin
-    /// raised for them, kept in `cache` (`log-level-runner`) while it holds.
+    /// Answers global Runners' heartbeats with the log level a master admin raised for them, kept
+    /// in `cache` (`log-level-runner`) while it holds, and keeps there what they logged.
     pub fn with_raised_log_levels(mut self, cache: Arc<dyn CacheBackend>) -> Self {
-        self.raised_log_levels = Some(cache);
+        self.shared_cache = Some(cache);
         self
     }
 
     /// Whether global Runners' heartbeats are answered with the raised log level.
     pub fn has_raised_log_levels(&self) -> bool {
-        self.raised_log_levels.is_some()
+        self.shared_cache.is_some()
+    }
+
+    /// Keeps the warnings and errors a global Runner sent with its `heartbeat`, where OneUptime
+    /// Health's Diagnostic Logs and the support bundle show them. The heartbeat does not wait.
+    pub(super) fn keep_lines_of_global_runner(&self, heartbeat: &Value, now: DateTime<Utc>) {
+        let lines = read_sent_lines("runner", &heartbeat[CHECK_IN_LINES_FIELD], now);
+        if lines.is_empty() {
+            return;
+        }
+        let cache = self.shared_cache.clone();
+        spawn(async move {
+            let valkey = cache.as_ref().and_then(|cache| cache.as_valkey());
+            keep_sent_lines(valkey.map(ValkeyCacheBackend::client), lines).await;
+        });
     }
 
     /// The log level a master admin raised for the global Runner, while it
@@ -956,7 +969,7 @@ impl RunbookServerState {
         &self,
         now: DateTime<Utc>,
     ) -> Option<RaisedLogLevel> {
-        let cache = self.raised_log_levels.as_ref()?;
+        let cache = self.shared_cache.as_ref()?;
         let key = format!("{RAISED_LOG_LEVEL_KEY_PREFIX}runner");
         let stored = tokio::time::timeout(Duration::from_millis(250), cache.get(&key))
             .await
