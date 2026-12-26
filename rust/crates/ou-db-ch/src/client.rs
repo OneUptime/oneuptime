@@ -1571,6 +1571,18 @@ impl ClickHouseClient {
         sql: &str,
         max_execution_time_secs: u64,
     ) -> Result<Vec<T>, ClickHouseError> {
+        self.query_readonly_json_rows_with(sql, max_execution_time_secs, &[])
+            .await
+    }
+
+    /// [`Self::query_readonly_json_rows`] under `settings` too, which a read-only query cannot
+    /// name in its text.
+    pub async fn query_readonly_json_rows_with<T: for<'de> Deserialize<'de>>(
+        &self,
+        sql: &str,
+        max_execution_time_secs: u64,
+        settings: &[(&str, &str)],
+    ) -> Result<Vec<T>, ClickHouseError> {
         let clean = sql.trim().trim_end_matches(';').trim();
         let query = format!("{clean} FORMAT JSONEachRow");
         let timeout_str = max_execution_time_secs.to_string();
@@ -1587,6 +1599,7 @@ impl ClickHouseClient {
                     ("max_execution_time", timeout_str.as_str()),
                 ])
                 .query(&ceilings)
+                .query(settings)
                 .body(query)
                 .send()
                 .outside()
