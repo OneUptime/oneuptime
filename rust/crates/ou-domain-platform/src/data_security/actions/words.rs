@@ -3,6 +3,7 @@
 //! `Server/Utils/DataSecurity/DataSecurityPages.ts` and `DataSecurityActionShared.ts` at
 //! `9d77202ce4e`).
 
+use ou_ai::setup_actions::cards::{ActionCard, LinePart};
 use ou_ai::setup_actions::words::{PluralTemplate, Sentence, SentenceValue};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -198,6 +199,120 @@ pub mod scrub_words {
     };
 }
 
+/// What a card under the answer is about (`AI_DATA_SECURITY_CARD_KINDS`).
+pub mod card_kinds {
+    pub const DATA_STORE: &str = "Data store";
+    pub const DATA_SECURITY_ISSUE: &str = "Data security issue";
+    pub const DATA_SECURITY_RULE: &str = "Data security rule";
+    pub const DATA_SECURITY_PROPOSAL: &str = "OneUptime AI proposal";
+}
+
+/// What a card under the answer says happened (`AI_DATA_SECURITY_CARD_LINES` / `PLURAL`).
+pub mod card_lines {
+    use super::PluralTemplate;
+
+    pub const SCRUBBED: &str = "Scrub rule {{rule}} hides it from now on";
+    pub const FINDING_CONFIRMED: &str = "Confirmed: it counts";
+    pub const FINDING_NOT_SENSITIVE: &str = "Marked not sensitive: it stops counting";
+    pub const ISSUE_ACCEPTED: &str = "Accepted until {{until}}";
+    pub const ISSUE_NOT_AN_ISSUE: &str = "Marked not an issue";
+    pub const ISSUE_REOPENED: &str = "Open again";
+    pub const ISSUE_ASSIGNED: &str = "Assigned to {{assignee}}";
+    pub const ISSUE_UNASSIGNED: &str = "Nobody assigned";
+    pub const OWNERS_CHANGED: &str = "Owners changed";
+    pub const RULE_SAVED: &str = "Saved and on";
+    pub const CHANGED_IN_CLOUD: &str = "Changed through its cloud connection";
+    pub const ALREADY_SO_IN_CLOUD: &str = "Already so: nothing changed";
+    pub const FIX_STARTED: &str = "OneUptime AI is writing the pull request";
+    pub const FIX_NOT_STARTED: &str = "Not started yet";
+    pub const PROPOSAL_APPLIED: &str = "Approved and made";
+    pub const PROPOSAL_WAITS_FOR_SECOND_APPROVAL: &str =
+        "Approved once: it waits for a second person";
+    pub const PROPOSAL_DISMISSED: &str = "Dismissed";
+    pub const ALSO_FOR_SIMILAR: PluralTemplate = PluralTemplate {
+        one: "Also decided for {{count}} finding like it",
+        other: "Also decided for {{count}} findings like it",
+    };
+}
+
+/// The words of a link under the answer (`AI_DATA_SECURITY_CITATIONS`, `AI_TOOL_CITATIONS`).
+mod citations {
+    pub(super) const DATA_STORE: &str = "Data store {{name}}";
+    pub(super) const DATA_SECURITY_ISSUE: &str = "Data security issue: {{title}}";
+    pub(super) const RULE_DRAFT: &str = "Rule drafted from your words: {{name}}";
+    pub(super) const RULE: &str = "Data security rule {{name}}";
+    pub(super) const PROPOSALS: &str = "OneUptime AI's proposals - {{count}} found";
+    pub(super) const PROPOSAL: &str = "OneUptime AI's proposal {{title}}";
+}
+
+/// The link to a store.
+pub fn data_store_citation(name: &str) -> Sentence {
+    Sentence::of(
+        citations::DATA_STORE,
+        vec![("name", SentenceValue::Text(name.to_string()))],
+    )
+}
+
+/// The link to an issue.
+pub fn issue_citation(title: &str) -> Sentence {
+    Sentence::of(
+        citations::DATA_SECURITY_ISSUE,
+        vec![("title", SentenceValue::Text(title.to_string()))],
+    )
+}
+
+/// The link to the rules a draft would join.
+pub fn rule_draft_citation(name: &str) -> Sentence {
+    Sentence::of(
+        citations::RULE_DRAFT,
+        vec![("name", SentenceValue::Text(quoted(name)))],
+    )
+}
+
+/// The link to the rules a saved one is among.
+pub fn rule_citation(name: &str) -> Sentence {
+    Sentence::of(
+        citations::RULE,
+        vec![("name", SentenceValue::Text(quoted(name)))],
+    )
+}
+
+/// The link to what OneUptime AI proposes, with how many were found.
+pub fn proposals_citation(count: usize) -> Sentence {
+    Sentence::of(
+        citations::PROPOSALS,
+        vec![("count", SentenceValue::Figure(count as i64))],
+    )
+}
+
+/// The link to one proposal's page.
+pub fn proposal_citation(title: &str) -> Sentence {
+    Sentence::of(
+        citations::PROPOSAL,
+        vec![("title", SentenceValue::Text(quoted(title)))],
+    )
+}
+
+/// The card a change leaves under the answer: what it is about, by name, what happened to it,
+/// and the page its button opens.
+pub fn result_card(
+    title: &'static str,
+    heading: &str,
+    kind: &'static str,
+    line: Vec<Sentence>,
+    link: Option<&CitationTarget>,
+) -> ActionCard {
+    ActionCard {
+        title,
+        heading: heading.to_string(),
+        kind,
+        line: line.into_iter().map(LinePart::Sentence).collect(),
+        facts: None,
+        link: link.map(CitationTarget::to_json),
+        test_page: None,
+    }
+}
+
 /// Terms & sub-templates.
 pub const TERM_PERSONAL_DATA: &str = "Personal data";
 pub const TERM_EVERY_STORE: &str = "every store";
@@ -269,18 +384,18 @@ pub fn resource_by_name(kind: &'static str, name: &str) -> Sentence {
     )
 }
 
-/// An issue by its quoted title on its quoted store (or just quoted title when no store name).
-pub fn issue_on_store(issue_title: &str, store_name: Option<&str>) -> String {
+/// An issue by its quoted title on its quoted store, which each language says its own way; the
+/// title alone where the person may not read the store.
+pub fn issue_on_store(issue_title: &str, store_name: Option<&str>) -> SentenceValue {
     match store_name.filter(|name| !name.is_empty()) {
-        Some(store) => Sentence::of(
+        Some(store) => SentenceValue::List(vec![Sentence::of(
             TEMPLATE_ISSUE_ON_STORE,
             vec![
                 ("issue", SentenceValue::Text(quoted(issue_title))),
                 ("store", SentenceValue::Text(quoted(store))),
             ],
-        )
-        .english(),
-        None => quoted(issue_title),
+        )]),
+        None => SentenceValue::Text(quoted(issue_title)),
     }
 }
 
@@ -375,6 +490,11 @@ impl CitationTarget {
             format!("/dashboard/:projectId/data-security/stores/{store_id}/owners"),
             "Owners",
         )
+    }
+
+    /// The page of every store.
+    pub fn data_stores_page() -> Self {
+        Self::dashboard_page("/dashboard/:projectId/data-security/stores", "Data Stores")
     }
 
     /// Data Security > AI page.

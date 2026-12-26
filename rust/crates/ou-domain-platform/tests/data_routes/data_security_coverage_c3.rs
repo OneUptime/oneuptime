@@ -1938,7 +1938,7 @@ async fn data_security_actions_rules_issues_stores_and_findings_cover_all_prepar
         .ok_or("draft")?;
     assert!(rule_draft_problem(&bad_label).is_some());
     let bad_re = parse_rule_draft(
-        &json!({"kind": "owner", "name": "O", "nameRegexPattern": "(?=look)", "owners": ["Ada"]}),
+        &json!({"kind": "owner", "name": "O", "nameRegexPattern": "(o)\\1", "owners": ["Ada"]}),
     )
     .ok_or("draft")?;
     assert!(rule_draft_pattern_problem(&bad_re).is_some());
@@ -2057,7 +2057,7 @@ async fn data_security_actions_rules_issues_stores_and_findings_cover_all_prepar
         "Turn on point-in-time recovery",
         "Unknown",
     ] {
-        let _ = build_respond_title(Some(act), Some("billing-us"));
+        let _ = build_respond_title(ResponseAction::parse(act), Some("billing-us"));
         let args = json!({"dataStoreId": store_id.to_string(), "action": act});
         let _ = prepare_respond_on_store(args.as_object().ok_or("obj")?, &ctx).await?;
     }

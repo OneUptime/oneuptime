@@ -582,6 +582,7 @@ impl SetupAction for AddToOnCallPolicy {
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect(),
+                ..CardWords::default()
             },
         }
     }

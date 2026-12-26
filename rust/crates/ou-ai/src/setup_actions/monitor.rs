@@ -623,6 +623,7 @@ impl SetupAction for SetUpMonitor {
                     "warningDays".to_string(),
                     "metricName".to_string(),
                 ],
+                ..CardWords::default()
             },
         }
     }

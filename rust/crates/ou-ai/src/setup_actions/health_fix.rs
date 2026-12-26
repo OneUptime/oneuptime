@@ -600,6 +600,7 @@ impl SetupAction for ApplySetupHealthFix {
                         ],
                         named_arguments: vec!["fix".to_string(), "channel".to_string()],
                         described_arguments: Vec::new(),
+                        ..CardWords::default()
                     },
                 }
             }
@@ -655,6 +656,7 @@ impl SetupAction for ApplySetupHealthFix {
                         description: lines,
                         named_arguments: vec!["fix".to_string(), "policy".to_string()],
                         described_arguments: vec!["target".to_string(), "monitors".to_string()],
+                        ..CardWords::default()
                     },
                 }
             }

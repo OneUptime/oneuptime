@@ -229,7 +229,7 @@ impl ActionGate for TurnActionGate {
         // any other at once, recorded as approved just before it runs.
         let asks_for_approval = force_ask_unseen
             || turn.request.permission_mode == PermissionMode::AskForApproval
-            || action.asks_in_every_mode(&call.arguments, &ctx).await;
+            || action.asks_in_every_mode(&call.arguments, &prepared.words);
         if !asks_for_approval {
             turn.tally.lock().tool_actions.upsert(
                 call,

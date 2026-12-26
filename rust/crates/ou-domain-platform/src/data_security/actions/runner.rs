@@ -1,50 +1,47 @@
 //! Runs one of Ask AI's Data Security actions outside the chat
 //! (Node's `DataSecurityActionRunner.ts` at `9d77202ce4e`).
 //!
-//! Each call passes through the exact pipeline Ask AI uses:
+//! Each call passes through the exact pipeline Ask AI uses in the chat, where
+//! [`super::ask_ai`] hands it the same actions:
 //! 1. Request validation, read-only connection check, API-key refusal on mutations
 //!    ([`super::read_run_request`]);
 //! 2. Schema filtering ([`filter_schema_arguments`]) so caller-forged prepared fields are
 //!    dropped before anything is read;
-//! 3. `prepareMutation` (for mutations) — resolves records as the caller and prepares the
+//! 3. `prepareMutation` (for mutations): resolves records as the caller and prepares the
 //!    approval card's title, details, effects and button page;
 //! 4. Toolbox gates (`refuse_by_gates`: single-project scope, signed-in person for mutations,
 //!    required permissions with `labelledBlocksRefuse: true`, server product switches) and
 //!    the action's own `checkBeforeApproval`;
-//! 5. `asksInEveryMode` — actions Ask AI asks about in every mode are refused here (403) with
+//! 5. `asksInEveryMode`: actions Ask AI asks about in every mode are refused here (403) with
 //!    the card's reason and the Dashboard page URL;
-//! 6. Execution — runs the tool's server code as the caller and returns [`RunResult`].
+//! 6. Execution: runs the tool's server code as the caller and returns [`RunResult`].
 
 use super::findings::{
     build_judge_title, build_scrub_title, check_judge_finding, check_scrub_finding,
     execute_judge_finding, execute_scrub_finding, judge_finding_always_asks, prepare_judge_finding,
-    prepare_scrub_finding, FindingDecision, JUDGE_FINDING_SCHEMA_KEYS, SCRUB_FINDING_SCHEMA_KEYS,
+    prepare_scrub_finding, FindingDecision,
 };
 use super::gates::{
     arg_string, asks_when_its_card_says_so, filter_schema_arguments, refuse_by_gates,
-    ActionContext, ActionExecutionResult, ActionRefusal, PreparedAction,
-    DATA_SECURITY_AI_PROPOSAL_PERMISSIONS, DATA_SECURITY_FINDING_UPDATE_PERMISSIONS,
-    DATA_SECURITY_ISSUE_PERMISSIONS, DATA_SECURITY_OPERATE_PERMISSIONS,
-    DATA_SECURITY_READ_PERMISSIONS, DATA_SECURITY_SAVE_RULE_PERMISSIONS,
-    DATA_SECURITY_SCRUB_PERMISSIONS, DATA_SECURITY_SET_OWNERS_PERMISSIONS,
+    ActionContext, ActionEffects, ActionExecutionResult, ActionRefusal, PreparedAction,
+    DATA_SECURITY_AI_PROPOSAL_PERMISSIONS, DATA_SECURITY_READ_PERMISSIONS,
 };
 use super::issues::{
     build_change_issue_title, build_fix_title, change_issue_always_asks, check_change_issue,
     check_fix_with_ai, execute_change_issue, execute_fix_with_ai, prepare_change_issue,
-    prepare_fix_with_ai, IssueChange, CHANGE_ISSUE_SCHEMA_KEYS, FIX_ISSUE_WITH_AI_SCHEMA_KEYS,
+    prepare_fix_with_ai, IssueChange,
 };
 use super::proposals::{
-    build_decide_title, check_decide_proposal, execute_query_proposals, prepare_decide_proposal,
-    DECIDE_PROPOSAL_SCHEMA_KEYS, QUERY_PROPOSALS_SCHEMA_KEYS,
+    build_decide_title, check_decide_proposal, execute_decide_proposal, execute_query_proposals,
+    prepare_decide_proposal, QUERY_PROPOSALS_SCHEMA_KEYS,
 };
 use super::rules::{
-    build_save_title, check_save_rule, execute_draft_rule, parse_rule_draft, prepare_save_rule,
-    DRAFT_RULE_SCHEMA_KEYS, SAVE_RULE_SCHEMA_KEYS,
+    build_save_title, check_save_rule, execute_draft_rule, execute_save_rule, parse_rule_draft,
+    prepare_save_rule, DRAFT_RULE_SCHEMA_KEYS,
 };
 use super::stores::{
     build_owners_title, build_respond_title, check_respond_on_store, check_set_owners,
-    prepare_respond_on_store, prepare_set_owners, RESPOND_ON_STORE_SCHEMA_KEYS,
-    SET_OWNERS_SCHEMA_KEYS,
+    execute_respond_on_store, execute_set_owners, prepare_respond_on_store, prepare_set_owners,
 };
 use super::words::{asks_in_every_mode_refusal, data_security_page_url};
 use super::{
@@ -53,88 +50,55 @@ use super::{
     QUERY_DATA_SECURITY_PROPOSALS, RESPOND_ON_DATA_STORE, SAVE_DATA_SECURITY_RULE,
     SCRUB_DATA_SECURITY_FINDING, SET_DATA_STORE_OWNERS,
 };
+use crate::data_security::response::actions::ResponseAction;
+use ou_ai::data_security_actions::data_security_action;
+use ou_ai::setup_actions::arguments_the_schema_takes;
 use ou_ai::setup_actions::words::Sentence;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DbError;
 use serde_json::{Map, Value};
 
 const DATA_SECURITY_ONLY: &[ProductKey] = &[ProductKey::DataSecurity];
-const DATA_SECURITY_AND_CODE: &[ProductKey] = &[ProductKey::DataSecurity, ProductKey::Code];
 
+/// What an action takes of what it was given, and what it needs.
 struct ActionSpec {
     is_mutation: bool,
-    schema_keys: &'static [&'static str],
-    required_permissions: &'static [&'static str],
+    arguments: Map<String, Value>,
+    /// Any one permission of each group.
+    required_permissions: Vec<Vec<&'static str>>,
     products: &'static [ProductKey],
 }
 
-fn action_spec(action: &str) -> Option<ActionSpec> {
-    match action {
-        DRAFT_DATA_SECURITY_RULE => Some(ActionSpec {
-            is_mutation: false,
-            schema_keys: DRAFT_RULE_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_READ_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        QUERY_DATA_SECURITY_PROPOSALS => Some(ActionSpec {
-            is_mutation: false,
-            schema_keys: QUERY_PROPOSALS_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_AI_PROPOSAL_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        SCRUB_DATA_SECURITY_FINDING => Some(ActionSpec {
+/// An action that changes something takes and needs outside the chat what it does in the chat,
+/// where Ask AI is offered it; the two reads are written here.
+fn action_spec(action: &str, given: &Map<String, Value>) -> Option<ActionSpec> {
+    if let Some(button) = data_security_action(action) {
+        let arguments = arguments_the_schema_takes(button, given);
+        return Some(ActionSpec {
             is_mutation: true,
-            schema_keys: SCRUB_FINDING_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_SCRUB_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        JUDGE_DATA_SECURITY_FINDING => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: JUDGE_FINDING_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_FINDING_UPDATE_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        CHANGE_DATA_SECURITY_ISSUE => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: CHANGE_ISSUE_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_ISSUE_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        SET_DATA_STORE_OWNERS => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: SET_OWNERS_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_SET_OWNERS_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        SAVE_DATA_SECURITY_RULE => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: SAVE_RULE_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_SAVE_RULE_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        RESPOND_ON_DATA_STORE => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: RESPOND_ON_STORE_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_OPERATE_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        FIX_DATA_SECURITY_ISSUE_WITH_AI => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: FIX_ISSUE_WITH_AI_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_ISSUE_PERMISSIONS,
-            products: DATA_SECURITY_AND_CODE,
-        }),
-        DECIDE_DATA_SECURITY_PROPOSAL => Some(ActionSpec {
-            is_mutation: true,
-            schema_keys: DECIDE_PROPOSAL_SCHEMA_KEYS,
-            required_permissions: DATA_SECURITY_AI_PROPOSAL_PERMISSIONS,
-            products: DATA_SECURITY_ONLY,
-        }),
-        _ => None,
+            required_permissions: button.required_permission_groups(&arguments),
+            products: button.products(),
+            arguments,
+        });
     }
+    let (schema_keys, permissions) = match action {
+        DRAFT_DATA_SECURITY_RULE => (DRAFT_RULE_SCHEMA_KEYS, DATA_SECURITY_READ_PERMISSIONS),
+        QUERY_DATA_SECURITY_PROPOSALS => (
+            QUERY_PROPOSALS_SCHEMA_KEYS,
+            DATA_SECURITY_AI_PROPOSAL_PERMISSIONS,
+        ),
+        _ => return None,
+    };
+    Some(ActionSpec {
+        is_mutation: false,
+        arguments: filter_schema_arguments(given, schema_keys),
+        required_permissions: vec![permissions.to_vec()],
+        products: DATA_SECURITY_ONLY,
+    })
 }
 
-async fn prepare_action(
+/// Finds, as the person, what an action is about, and says on its card what it does.
+pub(super) async fn prepare_action(
     action: &str,
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -152,7 +116,8 @@ async fn prepare_action(
     }
 }
 
-fn fallback_title(action: &str, args: &Map<String, Value>) -> Sentence {
+/// The title of an action's card where nothing could be read for it.
+pub(super) fn fallback_title(action: &str, args: &Map<String, Value>) -> Sentence {
     match action {
         SCRUB_DATA_SECURITY_FINDING => build_scrub_title(None),
         JUDGE_DATA_SECURITY_FINDING => build_judge_title(FindingDecision::parse(args), None),
@@ -164,7 +129,12 @@ fn fallback_title(action: &str, args: &Map<String, Value>) -> Sentence {
             let draft = parse_rule_draft(&Value::Object(args.clone()));
             build_save_title(draft.as_ref())
         }
-        RESPOND_ON_DATA_STORE => build_respond_title(arg_string(args, "action").as_deref(), None),
+        RESPOND_ON_DATA_STORE => {
+            let change = arg_string(args, "action")
+                .as_deref()
+                .and_then(ResponseAction::parse);
+            build_respond_title(change, None)
+        }
         FIX_DATA_SECURITY_ISSUE_WITH_AI => build_fix_title(None),
         DECIDE_DATA_SECURITY_PROPOSAL => {
             build_decide_title(arg_string(args, "decision").as_deref(), None)
@@ -173,7 +143,8 @@ fn fallback_title(action: &str, args: &Map<String, Value>) -> Sentence {
     }
 }
 
-async fn check_action(
+/// Why an action cannot be done now; nobody is then asked for it.
+pub(super) async fn check_action(
     action: &str,
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -191,10 +162,12 @@ async fn check_action(
     }
 }
 
-fn asks_in_every_mode(
+/// Whether an action asks a person first in every permission mode: by what it is, by its
+/// arguments, or by what its card says (none: it could not be worked out).
+pub(super) fn asks_in_every_mode(
     action: &str,
     args: &Map<String, Value>,
-    prepared: Option<&PreparedAction>,
+    card: Option<&ActionEffects>,
 ) -> bool {
     match action {
         SET_DATA_STORE_OWNERS
@@ -202,19 +175,20 @@ fn asks_in_every_mode(
         | RESPOND_ON_DATA_STORE
         | DECIDE_DATA_SECURITY_PROPOSAL => true,
         CHANGE_DATA_SECURITY_ISSUE => {
-            asks_when_its_card_says_so(change_issue_always_asks(args), prepared)
+            asks_when_its_card_says_so(change_issue_always_asks(args), card)
         }
         JUDGE_DATA_SECURITY_FINDING => {
-            asks_when_its_card_says_so(judge_finding_always_asks(args), prepared)
+            asks_when_its_card_says_so(judge_finding_always_asks(args), card)
         }
         SCRUB_DATA_SECURITY_FINDING | FIX_DATA_SECURITY_ISSUE_WITH_AI => {
-            asks_when_its_card_says_so(false, prepared)
+            asks_when_its_card_says_so(false, card)
         }
         _ => false,
     }
 }
 
-async fn execute_action(
+/// Does an action with the code behind its button, or answers one of the two reads, as the person.
+pub(super) async fn execute_action(
     action: &str,
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -225,7 +199,11 @@ async fn execute_action(
         SCRUB_DATA_SECURITY_FINDING => execute_scrub_finding(args, ctx).await,
         JUDGE_DATA_SECURITY_FINDING => execute_judge_finding(args, ctx).await,
         CHANGE_DATA_SECURITY_ISSUE => execute_change_issue(args, ctx).await,
+        SET_DATA_STORE_OWNERS => execute_set_owners(args, ctx).await,
+        SAVE_DATA_SECURITY_RULE => execute_save_rule(args, ctx).await,
+        RESPOND_ON_DATA_STORE => execute_respond_on_store(args, ctx).await,
         FIX_DATA_SECURITY_ISSUE_WITH_AI => execute_fix_with_ai(args, ctx).await,
+        DECIDE_DATA_SECURITY_PROPOSAL => execute_decide_proposal(args, ctx).await,
         _ => Err(DbError::BadData(format!(
             "Unknown Data Security action \"{action}\"."
         ))),
@@ -272,11 +250,11 @@ pub async fn run_data_security_action(
     body: &Value,
 ) -> Result<RunResult, DbError> {
     let req = read_run_request(body, ctx.props)?;
-    let spec = action_spec(&req.action).ok_or_else(|| {
+    let spec = action_spec(&req.action, &req.arguments).ok_or_else(|| {
         DbError::BadData(format!("Unknown Data Security action \"{}\".", req.action))
     })?;
 
-    let mut args = filter_schema_arguments(&req.arguments, spec.schema_keys);
+    let mut args = spec.arguments;
     let mut prepared: Option<PreparedAction> = None;
 
     if spec.is_mutation {
@@ -310,7 +288,7 @@ pub async fn run_data_security_action(
         ctx,
         &req.action,
         spec.is_mutation,
-        spec.required_permissions,
+        &spec.required_permissions,
         spec.products,
     )
     .await
@@ -334,10 +312,9 @@ pub async fn run_data_security_action(
     }
 
     // Actions Ask AI asks about in every mode are refused outside the chat, with why and where.
-    if spec.is_mutation && asks_in_every_mode(&req.action, &args, prepared.as_ref()) {
-        let reason = prepared
-            .as_ref()
-            .and_then(|p| p.effects.as_ref())
+    let effects = prepared.as_ref().and_then(|p| p.effects.as_ref());
+    if spec.is_mutation && asks_in_every_mode(&req.action, &args, effects) {
+        let reason = effects
             .and_then(|e| e.asks_because.as_ref())
             .map(Sentence::english);
         let dashboard_url = ctx.dashboard_url();
@@ -357,7 +334,6 @@ pub async fn run_data_security_action(
         .await
         .map_err(|err| map_execution_error(&req.action, err))?;
 
-    let effects = prepared.as_ref().and_then(|p| p.effects.as_ref());
     Ok(RunResult {
         action: req.action,
         title: if spec.is_mutation {

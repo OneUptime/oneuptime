@@ -8,7 +8,11 @@
 //! knows, its arguments as one JSON object, and - for one that changes something - a person
 //! signed in on a connection that may write. A project API key is not a person, so it may run
 //! the two reads and nothing else.
+//!
+//! In the chat Ask AI presses the same buttons through [`ask_ai`], where each change is shown on a
+//! card first.
 
+pub mod ask_ai;
 pub mod findings;
 pub mod gates;
 pub mod issues;

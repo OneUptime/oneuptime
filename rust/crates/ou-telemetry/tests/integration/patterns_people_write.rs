@@ -111,16 +111,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
-        "rust/crates/ou-ai/src/toolbox/data_obs_and_rules.rs",
-        2,
-        "the patterns of a rule Ask AI saves, not on linear_regexp yet",
-    ),
-    (
-        "rust/crates/ou-ai/src/toolbox/data_security_writes.rs",
-        1,
-        "the patterns of a rule Ask AI saves, not on linear_regexp yet",
-    ),
-    (
         "rust/crates/ou-analytics-api/src/promql_loki/label_matchers.rs",
         1,
         "a query's label matcher, which Prometheus reads as RE2",
@@ -149,11 +139,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "rust/crates/ou-domain-platform/src/data_observability/bi/tables.rs",
         1,
         "the file's own patterns",
-    ),
-    (
-        "rust/crates/ou-domain-platform/src/data_security/actions/rules.rs",
-        2,
-        "the patterns of a rule an AI drafts, not on linear_regexp yet",
     ),
     (
         "rust/crates/ou-domain-platform/src/data_security/ai/group_names.rs",
