@@ -2576,10 +2576,9 @@ jobs:
   # serve until the new ones replace them, and after a rollback it runs there
   # until a backup is restored. Its writes name every column it maps, so a
   # migration that dropped, renamed or retyped one fails them ("column ...
-  # does not exist"). Tests/Ops/SchemaMigrationContracts holds each new
-  # migration to the rule (Docs/migrations/README.md, "The release before
-  # keeps working"). This job runs the release before on one database, as an
-  # upgrade and a rollback do:
+  # does not exist"). The rule for migrations is in Docs/migrations/README.md,
+  # "The release before keeps working". This job runs the release before on
+  # one database, as an upgrade and a rollback do:
   #
   #   1. the release before on a new database, and its own smoke specs from
   #      its own e2e image: they pass there, and leave rows to migrate;

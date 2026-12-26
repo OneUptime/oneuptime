@@ -42,9 +42,7 @@ is not a page, but people type it and other sites link it: it opens the
 category's first page in the nav (`Utils/Redirects.ts`), so list a
 category's overview first. Any other name is the docs' 404 page. Links in
 the product and on the website name the page they mean, never a category's
-own address: `DocsLinksResolve` fails one that does, and `WebsiteDocsLinks`
-follows every website link through the docs' routes to the page and heading
-it names.
+own address: `DocsLinksResolve` fails one that does.
 
 ## Search engines
 
@@ -423,16 +421,14 @@ page with no translation is served in English.
   status (`200 OK`), must start with a letter and end with a letter or a
   digit (`HTTP 200 OK`, `config.toml (~/.codex)`): a line laid out right to
   left draws a number or punctuation that starts or ends it on its other
-  side. `DiagramReadingDirection` checks every line of every page.
+  side.
 - A browser never turns "→" round, so on a Persian page it points each step
   of a path back at the one before. Write "←" beside a step in Persian words
   (**تنظیمات پروژه ← پیشرفته**, `RunbookAgent` ← `Runner`), and keep "→"
   between two steps left in Latin letters, which are drawn from the left
   (**AWS Console → App Runner**). A page in any other language writes "←"
   only as the left arrow key's name. `PathArrowsInRightToLeftSentences`
-  draws every page as the docs do and checks each arrow; the translation
-  suites read a path's steps whichever way its arrows point
-  (`DocsPageShape`: `pathSteps`, `pathWithArrows`).
+  draws every page as the docs do and checks each arrow.
 
 ## Checking your work
 
@@ -455,8 +451,10 @@ npm run i18n:validate
 
 ### The content rules
 
-`DocsContentIntegrity` and `DocsTranslations` hold every page, in every
-language, to the rules in `Tests/FeatureSet/Docs/DocsContentRules.ts`:
+Every page, in every language, keeps these rules. `npm run i18n:validate`
+checks the nav, the titles, the components, and that a translation keeps its
+English page's shape; `DocsLinksResolve` checks the links of the English pages,
+and `npm run docs:check-anchors` the links within every page.
 
 - the nav and the files agree, and each page has one title, on its first
   line;
@@ -481,21 +479,11 @@ So a change to an English page's shape (a section, a code sample, a
 component, a link to another page) is made in its translations in the same
 change.
 
-The pages that broke a rule when these tests were added are listed, with the
-languages they broke it in, in `Tests/FeatureSet/Docs/DocsKnownFailures.ts`.
-That list only shrinks:
+### Tests of a page's facts
 
-- When you rewrite or translate a page, delete its block. The suites fail on
-  every entry that passes now, and say what to delete:
-  `monitor/website-monitor passes "sameShape" in de now: delete "de" ...`.
-- Never add an entry. A page that breaks a rule it kept fails the suites with
-  its line and what is wrong: fix the page.
-
-### Translation suites
-
-Each group of pages has a suite that holds its translations to the English
-pages, such as `Tests/FeatureSet/Docs/TelemetryDocsTranslations.test.ts`. A
-new suite imports its checks from
+Some pages have a test that holds what they say, in every language, to the
+product, such as `Tests/FeatureSet/Docs/StatusPageMenuPathsDocs.test.ts`. A new
+one imports its checks from
 `Tests/FeatureSet/Docs/DocsTranslationChecks.ts` (`strayMarkers`, `prose`,
 `boldSpans`, `tableShape` and the rest) instead of copying them, and reads a
 rendered page's text with `stripHtmlTags` from
@@ -504,7 +492,7 @@ expression of its own: one pass of `/<[^>]*>/g` is what code scanning
 reports as incomplete sanitization. `DocsTagStripGuard` fails on a copy.
 
 Code scanning reads the tests as closely as the product, so the rest of a
-suite's patterns go through the shared checks too:
+test's patterns go through the shared checks too:
 
 - A regular expression built from text escapes the text with
   `escapeRegExp`, which escapes every character a pattern reads as syntax.

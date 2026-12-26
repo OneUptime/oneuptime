@@ -2,11 +2,8 @@
  * Addresses into OneUptime's docs, as other code writes them: the website's
  * views, data and AI discovery files, and the product's own screens. A link
  * there to a page the docs do not have, or to a category's own address,
- * which names no page, is found here and reported by the suites that read
- * them: App's DocsLinksResolve holds the product's links to the docs' nav,
- * App's WebsiteDocsLinks follows the website's through the docs' real
- * routes, and Home's DocsLinks holds the website's pages and AI discovery
- * files to the docs' nav and pages.
+ * which names no page, is found here and reported by App's
+ * DocsLinksResolve, which holds the links to the docs' nav and headings.
  *
  * It imports nothing, so Home's tests (whose CI job installs only Home's and
  * Common's dependencies) read addresses exactly as App's do.

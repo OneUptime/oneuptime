@@ -755,13 +755,10 @@ translated the same locale. Take either side, then run
 - "Up", "Down", "Manual", "Not evaluated yet", "Interfaces" and "Security
   Events" are still English in some languages, the monitor overview's
   verdicts among them. The translated docs quote each label as that
-  language's Dashboard draws it, and the `*DocsTranslations` suites in
-  `App/Tests/FeatureSet/Docs` hold the two together, so a label is translated
-  in the same change as the docs pages that quote it. The labels the
-  resource showcases draw (Stale, Devices, Broker health, Queries, Page loads
-  and the rest) were translated that way: `DocsQuotedLabelsTranslated` holds
-  each of them translated in every language, or kept as written for the
-  reason it gives, and every page that quotes it in the same words.
+  language's Dashboard draws it, so a label is translated in the same change
+  as the docs pages that quote it. The labels the resource showcases draw
+  (Stale, Devices, Broker health, Queries, Page loads and the rest) were
+  translated that way.
 - A chart's legend draws its series names as given, because most series
   are named by data (a service, a container, eth0). `ChartCard` translates
   the lines it plots, which the overviews name in the product's words, and
