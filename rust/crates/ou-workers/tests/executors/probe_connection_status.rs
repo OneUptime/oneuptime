@@ -2,12 +2,15 @@
 //! installation has: when a probe stops answering, and when it answers again, each of its
 //! monitors says whether anything checks it still, and the people it belongs to are told.
 
-use chrono::{DateTime, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_admin::global_probes_behind::{DevicePollCapacity, DevicePollCapacitySource};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::EmailMessage;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::monitors::{tell_owners_of_waiting_devices, DevicePollsBehind};
 use ou_workers::node_dates::dates_in_timezones;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
@@ -437,5 +440,66 @@ async fn a_probes_owners_are_led_to_its_page_and_read_since_when() -> TestResult
             assert!(text.contains(date), "{date} is not in {text}");
         }
     }
+    Ok(())
+}
+
+/// A probe that polls a tenth of what its devices need, until it polls 45 of them at once.
+struct TooSlow;
+
+#[async_trait]
+impl DevicePollCapacitySource for TooSlow {
+    async fn capacity(&self, _probe: Uuid) -> Option<DevicePollCapacity> {
+        Some(DevicePollCapacity {
+            is_catching_up: false,
+            device_count: 500,
+            polls_per_minute: 10.0,
+            polls_due_per_minute: 100.0,
+            suggested_copies: Some(1),
+            suggested_polls_at_once_each: Some(45),
+        })
+    }
+}
+
+/// Issue #17641: while a probe is behind, the monitors of its devices wait and page nobody. Its
+/// owners are told once each time that it falls behind; those of a global probe never are, who
+/// runs the server hears of it.
+#[tokio::test]
+async fn the_owners_of_a_probe_that_is_behind_are_told_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let ada = person(&lab.pool, lab.project, lab.members, "ada@example.com").await?;
+    let alpha = probe(&lab.pool, lab.project, "alpha", None).await?;
+    lab.is_told_of(ada, PROBE_STATUS).await?;
+    owned_by(&lab.pool, lab.project, alpha, ada).await?;
+
+    let now = Utc::now();
+    let behind = |minutes| DevicePollsBehind {
+        probe_id: alpha,
+        since: now - Duration::minutes(minutes),
+        behind_by: Some("6 minutes".to_string()),
+        waiting_devices: 3,
+    };
+    for (since, emails) in [(90, 1), (90, 0), (10, 1), (10, 0)] {
+        tell_owners_of_waiting_devices(&lab.deps, &TooSlow, &[behind(since)]).await;
+        let sent = lab.emails_to("ada@example.com");
+        assert_eq!(sent.len(), emails, "{since}: {sent:?}");
+        for (subject, text) in sent {
+            assert_eq!(subject, "[Probe Behind] alpha");
+            for said in [
+                "3 of its network devices have gone longer than three polling intervals",
+                "because the probe is behind by 6 minutes.",
+                "set PROBE_NETWORK_DEVICE_POLL_CONCURRENCY to 45 on the probe and restart it.",
+            ] {
+                assert!(text.contains(said), "{said} is not in {text}");
+            }
+        }
+    }
+
+    sqlx::query(r#"UPDATE "Probe" SET "isGlobalProbe" = TRUE WHERE _id = $1"#)
+        .bind(alpha)
+        .execute(&lab.pool)
+        .await?;
+    tell_owners_of_waiting_devices(&lab.deps, &TooSlow, &[behind(1)]).await;
+    assert!(lab.emails_to("ada@example.com").is_empty());
     Ok(())
 }

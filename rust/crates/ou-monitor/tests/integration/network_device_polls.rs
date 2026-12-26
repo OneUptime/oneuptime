@@ -7,7 +7,7 @@ use crate::complete_monitoring::{
 };
 use crate::metric_list::list_of_metrics;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
@@ -20,7 +20,9 @@ use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::PgMonitorEvaluator;
+use ou_monitor::network_device_stale::{run_stale_poll_sweep, StalePollSweepSummary};
 use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::snmp_oid_list::oids_to_poll;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Value};
@@ -117,6 +119,49 @@ impl Network {
         let config = Some(("networkDeviceMonitor", config));
         let steps = single_criteria_steps("step", "met", &self.seeded, json!([filter]), config);
         self.monitor(steps).await
+    }
+
+    /// A monitor with a step for each of these: a device, and the filter that opens the incident
+    /// of this title, which is the id of the step too.
+    async fn watching(&self, steps: &[(Uuid, &str, Value)]) -> Result<Uuid, TestError> {
+        let mut all = Vec::new();
+        for (device, title, filter) in steps {
+            let config = json!({ "networkDeviceId": device, "oids": [] });
+            let config = Some(("networkDeviceMonitor", config));
+            let filters = json!([filter]);
+            let mut one = single_criteria_steps(title, title, &self.seeded, filters, config);
+            let step = "/value/monitorStepsInstanceArray/0";
+            let mut step = one.pointer_mut(step).ok_or("no step")?.take();
+            let titled = "/value/monitorCriteria/value/monitorCriteriaInstanceArray/0/value/\
+                          incidents/0/title";
+            *step.pointer_mut(titled).ok_or("no incident")? = json!(title);
+            all.push(step);
+        }
+        let online = self.seeded.online_status_id;
+        let steps = json!({ "defaultMonitorStatusId": online, "monitorStepsInstanceArray": all });
+        self.monitor(json!({ "_type": "MonitorSteps", "value": steps }))
+            .await
+    }
+
+    /// The titles of the open incidents.
+    async fn open_incidents(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT i."title" FROM "Incident" i
+               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+               WHERE NOT s."isResolvedState" ORDER BY i."title""#,
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Runs the job that looks for devices no poll of has come, and for those that are gone.
+    /// `told` is what it told before.
+    async fn swept(&self, told: &LocalCacheBackend) -> Result<StalePollSweepSummary, TestError> {
+        let coverage = ReceivingCoverage::new(self.pool.clone());
+        let now = Utc::now();
+        let swept =
+            run_stale_poll_sweep(&self.pool, &self.evaluator, &coverage, Some(told), now, 60);
+        Ok(swept.await?)
     }
 
     async fn monitor(&self, steps: Value) -> Result<Uuid, TestError> {
@@ -934,26 +979,17 @@ async fn each_step_of_a_monitor_judges_the_polls_of_its_own_device() -> TestResu
     let Some(network) = Network::open().await? else {
         return Ok(());
     };
-    let slower_than = |device: Uuid, step: &str, limit: u32| {
-        let filter = json!({ "checkOn": "ICMP Response Time (in ms)", "filterType": "Greater Than",
-                             "value": limit });
-        let config = json!({ "networkDeviceId": device, "oids": [] });
-        let config = Some(("networkDeviceMonitor", config));
-        let title = format!("{step} is slow");
-        let mut steps = single_criteria_steps(step, step, &network.seeded, json!([filter]), config);
-        let criteria = "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/\
-                        monitorCriteriaInstanceArray/0/value/incidents/0/title";
-        if let Some(of_the_step) = steps.pointer_mut(criteria) {
-            *of_the_step = json!(title);
-        }
-        steps
+    let slower_than = |limit: u32| {
+        json!({ "checkOn": "ICMP Response Time (in ms)", "filterType": "Greater Than",
+                "value": limit })
     };
     let (berlin, paris) = (network.device().await?, network.device().await?);
-    let mut steps = slower_than(berlin, "Berlin", 10);
-    let of_paris = slower_than(paris, "Paris", 100);
-    let of_paris = of_paris["value"]["monitorStepsInstanceArray"][0].clone();
-    steps["value"]["monitorStepsInstanceArray"][1] = of_paris;
-    let monitor = network.monitor(steps).await?;
+    let monitor = network
+        .watching(&[
+            (berlin, "Berlin is slow", slower_than(10)),
+            (paris, "Paris is slow", slower_than(100)),
+        ])
+        .await?;
     sqlx::query(
         r#"INSERT INTO "MonitorProbe" ("version", "projectId", "monitorId", "probeId", "isEnabled")
            VALUES (1, $1, $2, $3, TRUE)"#,
@@ -973,13 +1009,7 @@ async fn each_step_of_a_monitor_judges_the_polls_of_its_own_device() -> TestResu
     ] {
         let ping = json!({ "isOnline": true, "avgRttMs": milliseconds, "packetLossPercent": 0 });
         network.reported(device, pinged(&ping), Utc::now()).await?;
-        let titles: Vec<String> = sqlx::query_scalar(
-            r#"SELECT i."title" FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE NOT s."isResolvedState" ORDER BY i."title""#,
-        )
-        .fetch_all(&network.pool)
-        .await?;
+        let titles = network.open_incidents().await?;
         assert_eq!(titles, open, "{milliseconds} ms");
     }
     let last_results: Vec<String> = sqlx::query_scalar(
@@ -989,21 +1019,231 @@ async fn each_step_of_a_monitor_judges_the_polls_of_its_own_device() -> TestResu
     .bind(monitor)
     .fetch_all(&network.pool)
     .await?;
-    assert_eq!(last_results, ["Berlin", "Paris"]);
+    assert_eq!(last_results, ["Berlin is slow", "Paris is slow"]);
 
     // A step from before steps had ids.
-    let mut steps = slower_than(paris, "Old", 100);
-    if let Some(step) = steps
-        .pointer_mut("/value/monitorStepsInstanceArray/0/value")
-        .and_then(Value::as_object_mut)
-    {
-        step.remove("id");
-    }
-    let old = network.monitor(steps).await?;
+    let old = [(paris, "Old is slow", slower_than(100))];
+    let old = network.watching(&old).await?;
+    sqlx::query(
+        r#"UPDATE "Monitor"
+           SET "monitorSteps" = "monitorSteps" #- '{value,monitorStepsInstanceArray,0,value,id}'
+           WHERE "_id" = $1"#,
+    )
+    .bind(old)
+    .execute(&network.pool)
+    .await?;
     let ping = json!({ "isOnline": true, "avgRttMs": 150, "packetLossPercent": 0 });
     network.reported(paris, pinged(&ping), Utc::now()).await?;
     let opened = network.opened(old).await?;
     let titles: Vec<&str> = opened.iter().map(|(title, _)| title.as_str()).collect();
     assert_eq!(titles, ["Old is slow"]);
+    Ok(())
+}
+
+/// The filter of a device that is down.
+fn is_down() -> Value {
+    json!({ "checkOn": "SNMP Device Is Online", "filterType": "False" })
+}
+
+impl Network {
+    /// Deletes `device`, as the dashboard does.
+    async fn deleted(&self, device: Uuid) -> TestResult {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "deletedAt" = now() WHERE "_id" = $1"#)
+            .bind(device)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The last poll of `device` came an hour ago.
+    async fn silent(&self, device: Uuid) -> TestResult {
+        self.last_polled(device, 60).await
+    }
+
+    async fn last_polled(&self, device: Uuid, minutes_ago: i32) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "NetworkDevice" SET "lastPolledAt" = now() - $2 * interval '1 minute'
+               WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .bind(minutes_ago)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// Issue #17550: a monitor goes on naming a device that was deleted, so all those monitors are met
+/// in every run. The monitor of the next deleted device is judged however many there are.
+#[tokio::test]
+async fn the_monitor_of_a_deleted_device_is_judged_after_600_others() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let first = network.watched_for(Uuid::new_v4(), is_down()).await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId", "monitorSteps", "monitoringInterval")
+           SELECT 1, m."projectId", m."name", m."slug" || n, m."monitorType",
+               m."currentMonitorStatusId", jsonb_set(m."monitorSteps",
+                 '{value,monitorStepsInstanceArray,0,value,networkDeviceMonitor,networkDeviceId}',
+                 to_jsonb(gen_random_uuid()::text)), m."monitoringInterval"
+           FROM "Monitor" m, generate_series(1, 600) n WHERE m."_id" = $1"#,
+    )
+    .bind(first)
+    .execute(&network.pool)
+    .await?;
+    let watched: Vec<(Uuid, Uuid)> =
+        sqlx::query_as(r#"SELECT "monitorId", "networkDeviceId" FROM "MonitorNetworkDevice""#)
+            .fetch_all(&network.pool)
+            .await?;
+    assert_eq!(watched.len(), 601);
+    let told = LocalCacheBackend::new(2_000);
+    for (monitor, device) in watched {
+        let key = format!("network-device-stale-poll-reported:{monitor}:{device}");
+        told.set(&key, "gone".to_string(), Duration::from_secs(600))
+            .await?;
+    }
+
+    let device = network.device().await?;
+    let monitor = network.watched_for(device, is_down()).await?;
+    network.deleted(device).await?;
+    let swept = network.swept(&told).await?;
+    assert_eq!((swept.monitors_evaluated, swept.deduplicated), (1, 601));
+    assert_eq!(network.opened(monitor).await?.len(), 1);
+    let swept = network.swept(&told).await?;
+    assert_eq!((swept.monitors_evaluated, swept.deduplicated), (0, 602));
+
+    // A list that cannot be read is not an empty one.
+    sqlx::query(r#"ALTER TABLE "MonitorNetworkDevice" RENAME TO "Elsewhere""#)
+        .execute(&network.pool)
+        .await?;
+    assert!(network.swept(&told).await.is_err());
+    Ok(())
+}
+
+/// Issue #17550: what is silent or gone is judged by the steps of a monitor that watch it.
+#[tokio::test]
+async fn a_silent_device_is_judged_by_the_steps_that_watch_it() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let (berlin, paris) = (network.device().await?, network.device().await?);
+    let rome = network.device().await?;
+    let steps = [
+        (berlin, "Berlin is down", is_down()),
+        (paris, "Paris is down", is_down()),
+        (rome, "Rome is down", is_down()),
+    ];
+    network.watching(&steps).await?;
+    network
+        .polled(berlin, "a device that is only pinged answers")
+        .await?;
+    network.silent(paris).await?;
+    network.deleted(rome).await?;
+    let told = LocalCacheBackend::new(100);
+    assert_eq!(network.swept(&told).await?.monitors_evaluated, 2);
+    let open = network.open_incidents().await?;
+    assert_eq!(open, ["Paris is down", "Rome is down"]);
+    Ok(())
+}
+
+/// Issue #17640: the devices of a project that does not pay are not polled, so nothing is said of
+/// their silence.
+#[tokio::test]
+async fn the_silence_of_devices_that_nobody_polls_is_not_told() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let (silent, deleted) = (network.device().await?, network.device().await?);
+    for device in [silent, deleted] {
+        network.watched_for(device, is_down()).await?;
+    }
+    network.silent(silent).await?;
+    network.deleted(deleted).await?;
+    for (subscription, metered, judged) in [
+        ("unpaid", "active", 0),
+        ("active", "canceled", 0),
+        ("past_due", "active", 2),
+    ] {
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = $2,
+                   "paymentProviderMeteredSubscriptionStatus" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(network.seeded.project_id)
+        .bind(subscription)
+        .bind(metered)
+        .execute(&network.pool)
+        .await?;
+        let swept = network.swept(&LocalCacheBackend::new(100)).await?;
+        assert_eq!(
+            swept.monitors_evaluated, judged,
+            "{subscription}, {metered}"
+        );
+    }
+    Ok(())
+}
+
+/// Issue #17641: the devices of a probe that is behind wait for it. It is named, with how many
+/// they are, so that its owners hear of it.
+#[tokio::test]
+async fn a_probe_is_named_while_devices_wait_for_it() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    for (minutes, monitors) in [(20, 2), (25, 1), (3, 1), (20, 0)] {
+        let device = network.device().await?;
+        for _ in 0..monitors {
+            network.watched_for(device, is_down()).await?;
+        }
+        network.last_polled(device, minutes).await?;
+    }
+    sqlx::query(
+        r#"UPDATE "Probe" SET "devicePollsLateSince" = now() - interval '12 minutes',
+               "devicePollsLastLateAt" = now(),
+               "devicePollsLastLateDueAt" = now() - interval '9 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(network.probe)
+    .execute(&network.pool)
+    .await?;
+    let swept = network.swept(&LocalCacheBackend::new(100)).await?;
+    assert_eq!((swept.waiting_for_probe, swept.monitors_evaluated), (2, 0));
+    let named: Vec<_> = swept
+        .probes_behind
+        .iter()
+        .map(|probe| {
+            (
+                probe.probe_id,
+                probe.waiting_devices,
+                probe.behind_by.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(named, [(network.probe, 2, Some("9 minutes"))]);
+    Ok(())
+}
+
+/// Issue #17641: what the last Node release told of a silence is not told again after the upgrade.
+#[tokio::test]
+async fn a_silence_that_node_told_of_is_not_told_again() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    let monitor = network.watched_for(device, is_down()).await?;
+    sqlx::query(
+        r#"UPDATE "NetworkDevice" SET "lastPolledAt" = '2026-12-01 09:00:00.123456+00'
+           WHERE "_id" = $1"#,
+    )
+    .bind(device)
+    .execute(&network.pool)
+    .await?;
+    let told = LocalCacheBackend::new(100);
+    let key = format!("network-device-stale-poll-reported:{monitor}:{device}");
+    let by_node = "2026-12-01T09:00:00.123Z".to_string();
+    told.set(&key, by_node, Duration::from_secs(600)).await?;
+    let swept = network.swept(&told).await?;
+    assert_eq!((swept.deduplicated, swept.monitors_evaluated), (1, 0));
     Ok(())
 }
