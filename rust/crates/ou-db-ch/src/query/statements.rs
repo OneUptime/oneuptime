@@ -1,4 +1,5 @@
 use super::*;
+use crate::statement::quote_clickhouse_string;
 use crate::value_match::{on_watchlist, Watchlist, WatchlistFeed};
 
 /// Appends whether `expr`, or an element of it when it is an array, is on the watchlist that
@@ -1105,12 +1106,24 @@ impl<'a> StatementGenerator<'a> {
         })
     }
 
-    /// Builds an `ALTER TABLE <db>.<localTable> [ON CLUSTER ...] UPDATE ... WHERE TRUE ...`
+    /// `verb` on the table's storage on every server of `cluster`: a shard keeps its own rows,
+    /// and changes no other's.
+    fn on_every_shard(&self, verb: &str, cluster: &str) -> Statement {
+        let mut stmt = Statement::from_sql(verb);
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(&self.local_table_name());
+        stmt.push_sql(&format!(" ON CLUSTER {}", quote_clickhouse_string(cluster)));
+        stmt
+    }
+
+    /// Builds an `ALTER TABLE <db>.<localTable> ON CLUSTER ... UPDATE ... WHERE TRUE ...`
     /// statement (`StatementGenerator.toUpdateStatement`).
     pub fn to_update_statement(
         &self,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
+        cluster: &str,
     ) -> Result<Statement, ClickHouseError> {
         if data.is_empty() {
             return Err(ClickHouseError::BadQuery(
@@ -1135,14 +1148,7 @@ impl<'a> StatementGenerator<'a> {
         }
 
         let where_stmt = self.to_where_statement(query, None)?;
-        let local_table = self.local_table_name();
-        let on_cluster = self.on_cluster_clause();
-
-        let mut stmt = Statement::from_sql("ALTER TABLE ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".");
-        stmt.push_identifier(&local_table);
-        stmt.push_sql(&on_cluster);
+        let mut stmt = self.on_every_shard("ALTER TABLE ", cluster);
         stmt.push_sql(" UPDATE ");
         stmt.append(&set_stmt);
         stmt.push_sql(" WHERE TRUE");
@@ -1150,35 +1156,26 @@ impl<'a> StatementGenerator<'a> {
         Ok(stmt)
     }
 
-    /// Builds paired lightweight (`DELETE FROM <db>.<localTable>`) and mutation
-    /// (`ALTER TABLE <db>.<localTable> DELETE`) statements (`RowDeletion.toStatements`).
+    /// Builds paired lightweight (`DELETE FROM <db>.<localTable> ON CLUSTER ...`) and mutation
+    /// (`ALTER TABLE <db>.<localTable> ON CLUSTER ... DELETE`) statements
+    /// (`RowDeletion.toStatements`).
     pub fn to_delete_statements(
         &self,
         query: &Map<String, Value>,
+        cluster: &str,
     ) -> Result<RowDeletionStatements, ClickHouseError> {
         let where_stmt = self.to_where_statement(query, None)?;
-        let local_table = self.local_table_name();
-        let on_cluster = self.on_cluster_clause();
-        let qualified_table = format!("{}.{local_table}", self.database);
 
-        let mut lightweight = Statement::from_sql("DELETE FROM ");
-        lightweight.push_identifier(&self.database);
-        lightweight.push_sql(".");
-        lightweight.push_identifier(&local_table);
-        lightweight.push_sql(&on_cluster);
+        let mut lightweight = self.on_every_shard("DELETE FROM ", cluster);
         lightweight.push_sql(" WHERE TRUE");
         lightweight.append(&where_stmt);
 
-        let mut mutation = Statement::from_sql("ALTER TABLE ");
-        mutation.push_identifier(&self.database);
-        mutation.push_sql(".");
-        mutation.push_identifier(&local_table);
-        mutation.push_sql(&on_cluster);
+        let mut mutation = self.on_every_shard("ALTER TABLE ", cluster);
         mutation.push_sql(" DELETE WHERE TRUE");
         mutation.append(&where_stmt);
 
         Ok(RowDeletionStatements {
-            table: qualified_table,
+            table: format!("{}.{}", self.database, self.local_table_name()),
             lightweight,
             mutation,
         })

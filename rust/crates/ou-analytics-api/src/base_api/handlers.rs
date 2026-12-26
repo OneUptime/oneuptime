@@ -720,7 +720,7 @@ pub(super) async fn handle_update_item(
     .await?;
 
     let gen = StatementGenerator::new(table, state.client.database());
-    let stmt = gen.to_update_statement(&write_query, &data)?;
+    let stmt = gen.to_update_statement(&write_query, &data, state.clickhouse_cluster())?;
     state
         .client
         .execute_statement(&stmt, &QuerySettings::default())
@@ -756,7 +756,7 @@ pub(super) async fn handle_delete_item(
     .await?;
 
     let gen = StatementGenerator::new(table, state.client.database());
-    let del_stmts = gen.to_delete_statements(&write_query)?;
+    let del_stmts = gen.to_delete_statements(&write_query, state.clickhouse_cluster())?;
     state
         .client
         .execute_row_deletion(&del_stmts, &QuerySettings::default())

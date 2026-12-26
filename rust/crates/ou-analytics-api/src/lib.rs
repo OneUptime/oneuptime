@@ -61,6 +61,7 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Json, Router};
 use caller::CallerResolver;
 use kept_lists::KeptLists;
+use ou_config::ClickHouseSettings;
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
 };
@@ -124,6 +125,8 @@ pub trait AnalyticsRealtimeEmitter: Send + Sync + std::fmt::Debug {
 pub struct AnalyticsApiState {
     /// ClickHouse HTTP client.
     pub client: ClickHouseClient,
+    /// The cluster the telemetry's tables are on (`CLICKHOUSE_CLUSTER_NAME`).
+    clickhouse_cluster: String,
     /// Window-snapped aggregate cache backed by `ou-cache`.
     pub cache: SnappedWindowCache,
     /// The retention window (days) a created row with a `retentionDate` column is stamped with
@@ -187,6 +190,7 @@ impl AnalyticsApiState {
             session_replay::session_replay_daily_byte_limit_from_env(&env);
         Self {
             client,
+            clickhouse_cluster: ClickHouseSettings::cluster_of(&env),
             cache: SnappedWindowCache::default(),
             default_retention_days: 15,
             pg_pool: None,
@@ -205,6 +209,12 @@ impl AnalyticsApiState {
             lists: KeptLists::default(),
             shared_answers: promql_loki::SharedAnswers::default(),
         }
+    }
+
+    /// The cluster the telemetry's tables are on: a row is changed or deleted on each of its
+    /// servers, as any of them may hold it.
+    pub(crate) fn clickhouse_cluster(&self) -> &str {
+        &self.clickhouse_cluster
     }
 
     /// Overrides the per-project daily byte budget for session replay
