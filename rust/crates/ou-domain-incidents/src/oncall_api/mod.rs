@@ -34,6 +34,7 @@
 mod keypad_ladder_holidays;
 mod on_call_time;
 mod pass_on_readiness;
+mod schedule_reach;
 mod schedules;
 mod test_page;
 mod timeline;
@@ -41,6 +42,7 @@ mod timeline;
 pub use keypad_ladder_holidays::mobile_oncall_contract_routes;
 use keypad_ladder_holidays::*;
 use pass_on_readiness::*;
+use schedule_reach::CallerReach;
 use schedules::*;
 use test_page::*;
 use timeline::*;
