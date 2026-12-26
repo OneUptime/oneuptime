@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -136,6 +135,7 @@ fn make_turn(
         },
         tally: parking_lot::Mutex::new(Tally::default()),
         aborted: AtomicBool::new(false),
+        page: OnceLock::new(),
     })
 }
 
@@ -253,7 +253,6 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         products: None,
         public_origin: Some("https://dash.example.com".to_string()),
         plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
     };

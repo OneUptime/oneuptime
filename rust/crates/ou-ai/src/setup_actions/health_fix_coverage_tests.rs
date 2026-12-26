@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -151,9 +150,10 @@ async fn apply_setup_health_fix_covers_turn_on_channel_and_create_on_call_rules_
         public_origin: Some("https://oneuptime.example".to_string()),
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
     let action = ApplySetupHealthFix;
 

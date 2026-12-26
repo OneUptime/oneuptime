@@ -9,15 +9,20 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
 use http_body_util::BodyExt as _;
+use ou_ai::ask_ai::actions::ask_ai_action;
+use ou_ai::setup_actions::plan_limits::PlanLimits;
+use ou_ai::setup_actions::{ActionFailure, SetupActionContext};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -1467,6 +1472,172 @@ async fn try_again_and_investigate_now_queue_their_runs_on_the_investigation_que
     .fetch_one(&pool)
     .await?;
     assert_eq!(triggered_by, Some(alert));
+    Ok(())
+}
+
+/// The project's AI service with the daily token limit of incidents set to 0.
+#[derive(Debug)]
+struct PausedByLimit;
+
+#[async_trait]
+impl ProjectLlm for PausedByLimit {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(
+        &self,
+        _request: AiLogRequest,
+    ) -> Result<AiLogResponse, ou_db_pg::DbError> {
+        Err(ou_db_pg::DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+
+    async fn queueing_must_skip(
+        &self,
+        _project_id: Uuid,
+        _incident_id: Option<Uuid>,
+        _alert_id: Option<Uuid>,
+    ) -> Option<ou_ai::run_queue::QueueingSkip> {
+        Some(ou_ai::run_queue::QueueingSkip {
+            code: ou_ai::run_queue::DAILY_BUDGET_EXHAUSTED,
+            reason: "the limit is 0".to_string(),
+            budget: Some(ou_ai::usage::AutonomousBudgetStatus {
+                exhausted: true,
+                limit_in_tokens: Some(0),
+                used_tokens_today: 0,
+            }),
+        })
+    }
+}
+
+/// Asked for in Ask AI, an investigation is started as the card starts it: at once when a rule
+/// makes it wait, for everyone who can see the incident, and with what stops OneUptime AI said
+/// to the person instead of a run that nothing ever starts.
+#[tokio::test]
+async fn ask_ai_starts_an_investigation_as_the_card_does() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone()).await?;
+    let ask = async |permissions: Vec<UserPermission>,
+                     project_llm: Arc<dyn ProjectLlm>,
+                     incident: Uuid| {
+        let ctx = SetupActionContext {
+            project_id: f.project,
+            props: InteractionProps {
+                user_tenant_access_permission: HashMap::from([(
+                    f.project.to_string(),
+                    UserTenantAccessPermission {
+                        permissions,
+                        is_sso_sign_in_awaited: false,
+                    },
+                )]),
+                ..InteractionProps::for_user(
+                    f.member.user_id.to_string(),
+                    Some(f.project.to_string()),
+                )
+            },
+            service: Arc::clone(&f.service),
+            pool: f.pool.clone(),
+            language: None,
+            planned: Vec::new(),
+            billing_enabled: false,
+            products: None,
+            public_origin: None,
+            plan_limits: PlanLimits::default(),
+            is_outside_chat: false,
+            code_tasks: None,
+            enterprise_features: None,
+            page: None,
+            project_llm: Some(project_llm),
+        };
+        let args = Map::from_iter([("incidentId".to_string(), json!(incident.to_string()))]);
+        match ask_ai_action("start_investigation") {
+            Some(action) => action.execute(&args, &ctx).await,
+            None => Err(ActionFailure::Failed("no such action".to_string())),
+        }
+    };
+    let runs = async |incident: Uuid| {
+        sqlx::query_as::<_, (String, Option<i32>, Option<Uuid>)>(
+            r#"SELECT status, "ruleWaitMinutes", "userId" FROM "AIRun" WHERE "triggeredByIncidentId" = $1"#,
+        )
+        .bind(incident)
+        .fetch_all(&pool)
+        .await
+    };
+    let with_provider: Arc<dyn ProjectLlm> = Arc::new(ProvidersOf(with_a_provider()));
+    let without: Arc<dyn ProjectLlm> = Arc::new(ProvidersOf(Arc::new(InMemoryAiStore::new())));
+    let paused: Arc<dyn ProjectLlm> = Arc::new(PausedByLimit);
+
+    let member = || vec![UserPermission::allow("ProjectMember")];
+    let incident = seed_incident(&pool, f.project, "Checkout errors", false).await?;
+    for (project_llm, why) in [
+        (without, "could not be started: "),
+        (
+            paused,
+            "could not be started: The Daily Incident AI Token Limit is set to 0, which pauses automatic AI work for incidents.",
+        ),
+    ] {
+        let told = ask(member(), project_llm, incident)
+            .await
+            .map_err(|refused| format!("{refused:?}"))?;
+        assert!(
+            told.row_count == 0 && told.card.is_none() && told.text_for_llm.contains(why),
+            "{told:?}"
+        );
+    }
+    // Who changes no incident, and who changes only those with a label this one does not have.
+    let viewer = || UserPermission::allow("Viewer");
+    let of_a_label =
+        UserPermission::allow("IncidentMember").with_labels([Uuid::new_v4().to_string()]);
+    for (permissions, why) in [
+        (
+            vec![viewer()],
+            "You do not have permission to update incidents.".to_string(),
+        ),
+        (
+            vec![viewer(), of_a_label],
+            format!("You do not have permission to change Incident {incident}, so you cannot start an AI investigation of it."),
+        ),
+    ] {
+        let refused = ask(permissions, Arc::clone(&with_provider), incident).await;
+        assert!(
+            matches!(&refused, Err(ActionFailure::NotAuthorized(told)) if told.starts_with(&why)),
+            "{refused:?}"
+        );
+    }
+    assert!(runs(incident).await?.is_empty());
+
+    // A rule makes it wait half an hour: the person who asks does not.
+    sqlx::query(
+        r#"UPDATE "Incident" SET "aiInvestigationWaitUntil" = "createdAt" + INTERVAL '30 minutes'
+            WHERE "_id" = $1"#,
+    )
+    .bind(incident)
+    .execute(&pool)
+    .await?;
+    let started = ask(member(), Arc::clone(&with_provider), incident)
+        .await
+        .map_err(|refused| format!("{refused:?}"))?;
+    assert!(
+        started
+            .text_for_llm
+            .starts_with("Queued AI investigation run "),
+        "{started:?}"
+    );
+    // A run with a person on it is theirs alone; this one is everybody's.
+    assert_eq!(
+        runs(incident).await?,
+        [("Queued".to_string(), Some(30), None)]
+    );
+    let again = ask(member(), with_provider, incident)
+        .await
+        .map_err(|refused| format!("{refused:?}"))?;
+    assert!(
+        again.text_for_llm.contains("already queued or running"),
+        "{again:?}"
+    );
+    assert_eq!(runs(incident).await?.len(), 1);
     Ok(())
 }
 

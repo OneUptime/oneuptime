@@ -462,7 +462,12 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
         "run_security_playbook failed: {:?}",
         r.error_message
     );
-    assert!(r.text.contains("Queued"));
+    assert!(
+        r.text
+            .starts_with("Started the playbook \"On PB\" on Case Suspicious bucket (run "),
+        "{}",
+        r.text
+    );
 
     // 2. scrub_data_security_finding
     let r = run_tool(
