@@ -169,7 +169,8 @@ impl Evaluator {
                 JsValue::Function(func) => Ok(match prop {
                     "name" => JsValue::string(func.name.clone().unwrap_or_default()),
                     "length" => JsValue::Number(
-                        func.params
+                        func.code
+                            .params
                             .iter()
                             .take_while(|p| p.default.is_none() && !p.rest)
                             .count() as f64,

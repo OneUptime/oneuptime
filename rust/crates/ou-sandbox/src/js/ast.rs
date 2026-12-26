@@ -1,5 +1,6 @@
 //! Abstract Syntax Tree definitions for the bounded ECMAScript engine in `ou-sandbox`.
 
+use crate::js::source::SourceText;
 use std::sync::Arc;
 
 /// Declaration keyword kind (`const`, `let`, `var`).
@@ -78,23 +79,32 @@ pub struct Param {
     pub rest: bool,
 }
 
+/// The code of a function. Whoever runs it holds all of it, and with it the text it was read
+/// from: what the two take is given back when nobody does any more.
+#[derive(Debug, Default)]
+pub struct FunctionCode {
+    /// Parameter list.
+    pub params: Vec<Param>,
+    /// Function body statements.
+    pub body: Vec<Stmt>,
+    /// The function as it is written, for `Function.prototype.toString`. Empty for a function of
+    /// the engine's own.
+    pub text: SourceText,
+}
+
 /// Parsed function or arrow definition.
 #[derive(Debug, Clone)]
 pub struct FnDef {
     /// Optional function name.
     pub name: Option<String>,
-    /// Parameter list.
-    pub params: Arc<Vec<Param>>,
-    /// Function body statements.
-    pub body: Arc<Vec<Stmt>>,
+    /// Its parameters and its body.
+    pub code: Arc<FunctionCode>,
     /// `true` for arrow functions (lexical `this`, no `arguments`).
     pub is_arrow: bool,
     /// `true` for `async function` / `async (...) => ...`.
     pub is_async: bool,
     /// `true` for generator functions (`function*`).
     pub is_generator: bool,
-    /// Original source text slice for `Function.prototype.toString`.
-    pub source: Option<Arc<String>>,
 }
 
 /// Kind of method declared on a class body.
@@ -148,11 +158,11 @@ pub struct ClassDef {
     /// Instance and static methods/getters/setters.
     pub members: Vec<ClassMember>,
     /// Instance and static fields.
-    pub fields: Vec<ClassField>,
+    pub fields: Vec<Arc<ClassField>>,
     /// Static initialization blocks (`static { ... }`).
     pub static_blocks: Vec<Vec<Stmt>>,
-    /// Original source text slice for `Class.toString()`.
-    pub source: Option<Arc<String>>,
+    /// The class as it is written, for `Class.toString()`.
+    pub text: SourceText,
 }
 
 /// Top-level or block statement.

@@ -812,7 +812,9 @@ impl Evaluator {
         let mut methods = HashMap::new();
         let mut getters = HashMap::new();
         let mut setters = HashMap::new();
-        let mut static_data = JsObjectData::new();
+        let static_obj = SharedCell::new_object(JsObjectData::new());
+        let name = def.name.clone().unwrap_or_default();
+        let mut charged = Charged::new(size_of::<JsClass>().saturating_add(name.len()));
 
         for member in &def.members {
             let member_key = if let Some(key_expr) = &member.computed_key {
@@ -824,18 +826,18 @@ impl Evaluator {
             };
             let func = self.make_function(&member.func, &env, super_class.clone());
             if member.is_static {
-                match member.kind {
+                let (getter, setter) = match member.kind {
                     MemberKind::Method => {
-                        static_data.insert(member_key, JsValue::Function(func));
+                        static_obj.insert(member_key, JsValue::Function(func));
+                        continue;
                     }
-                    MemberKind::Getter => {
-                        static_data.define_getter(member_key, func);
-                    }
-                    MemberKind::Setter => {
-                        static_data.define_setter(member_key, func);
-                    }
-                }
+                    MemberKind::Getter => (Some(func), None),
+                    MemberKind::Setter => (None, Some(func)),
+                };
+                let accessor = AccessorPair { getter, setter };
+                static_obj.lock().define_accessor(member_key, accessor);
             } else {
+                charged.add(OBJECT_ENTRY_BYTES.saturating_add(member_key.len()));
                 match member.kind {
                     MemberKind::Method => {
                         methods.insert(member_key, func);
@@ -850,7 +852,6 @@ impl Evaluator {
             }
         }
 
-        let static_obj = SharedCell::new_object(static_data);
         let mut instance_fields = Vec::new();
         for field in &def.fields {
             if field.is_static {
@@ -867,12 +868,13 @@ impl Evaluator {
                 };
                 static_obj.insert(field_key, val);
             } else {
-                instance_fields.push(field.clone());
+                instance_fields.push(Arc::clone(field));
             }
         }
+        charged.add(size_of_val(instance_fields.as_slice()));
 
         let class = Arc::new(JsClass {
-            name: def.name.clone().unwrap_or_default(),
+            name,
             super_class,
             constructor,
             methods,
@@ -881,9 +883,9 @@ impl Evaluator {
             static_obj,
             instance_fields,
             closure: self.closure_over(&env),
-            source: def.source.clone(),
+            text: def.text.clone(),
             levels,
-            charged: Charged::new(size_of::<JsClass>()),
+            charged,
         });
 
         for block in &def.static_blocks {
