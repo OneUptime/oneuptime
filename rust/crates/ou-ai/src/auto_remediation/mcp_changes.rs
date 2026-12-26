@@ -8,6 +8,7 @@
 //! rest are skipped. One maker works a fix at a time: another that finds it taken leaves it.
 
 use chrono::Utc;
+use ou_jobs::lock::SharedLock;
 use ou_model_hooks::feed::{GREEN_500, RED_500};
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -84,40 +85,20 @@ pub fn policy_target(
 /// Makes the approved changes of the fix `id` (`executeApprovedCalls`). Never fails: what went
 /// wrong is kept on the changes and said on the record's feed.
 pub async fn make_approved_changes(services: &RemediationServices, id: Uuid) {
-    let pool = &services.pool;
-    let key = format!("{LOCK_NAMESPACE}:{id}");
-    let mut connection = match pool.acquire().await {
-        Ok(connection) => connection,
+    let held = SharedLock::try_hold(&services.pool, &format!("{LOCK_NAMESPACE}:{id}")).await;
+    let lock = match held {
+        Ok(Some(lock)) => lock,
+        // Another maker holds it: that one makes them.
+        Ok(None) => return,
         Err(error) => {
             tracing::error!(suggestion_id = %id, "the approved changes of a fix were not made: {error}");
             return;
         }
     };
-    let locked: Result<bool, sqlx::Error> =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
-            .bind(&key)
-            .fetch_one(&mut *connection)
-            .await;
-    match locked {
-        Ok(true) => {}
-        // Another maker holds it: that one makes them.
-        Ok(false) => return,
-        Err(error) => {
-            tracing::error!(suggestion_id = %id, "the approved changes of a fix were not made: {error}");
-            return;
-        }
-    }
     if let Err(error) = make(services, id).await {
         tracing::error!(suggestion_id = %id, "the approved changes of a fix were not all made: {error}");
     }
-    let unlocked = sqlx::query("SELECT pg_advisory_unlock(hashtext($1))")
-        .bind(&key)
-        .execute(&mut *connection)
-        .await;
-    if let Err(error) = unlocked {
-        tracing::error!(suggestion_id = %id, "the lock on a fix's changes could not be let go; it goes with its connection: {error}");
-        connection.detach();
-    }
+    lock.release().await;
 }
 
 /// Whether the fix `id` may still have a change made (`isStillExecutable`): approved, watched,

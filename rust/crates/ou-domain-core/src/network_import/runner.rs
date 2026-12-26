@@ -17,7 +17,6 @@ use super::hosts::{
     EndpointDeviceOptions, EndpointFacts, ExistingDevice, ImportScan, ScanDeviceOptions,
     SCAN_COLUMNS,
 };
-use super::lock::{AdvisoryLock, LockSpace};
 use super::make::{is_refusal, reason_of, Actor, MadeMonitor, Maker};
 use super::model::{
     key_of_host, mark_not_reached, read_results, DeviceOutcome, HostResult, ImportRow,
@@ -36,6 +35,7 @@ use crate::network_inventory::{
 use crate::network_naming::{load_context, NamingContext};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_jobs::lock::SharedLock;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -296,12 +296,7 @@ impl ImportRunner<'_> {
         project_id: Uuid,
         deadline: &JobDeadline,
     ) -> Result<u64, sqlx::Error> {
-        let lock = AdvisoryLock::try_hold(
-            self.pool,
-            LockSpace::ProjectImports,
-            &project_id.to_string(),
-        )
-        .await?;
+        let lock = SharedLock::try_hold(self.pool, &format!("network-import:{project_id}")).await?;
         let Some(lock) = lock else {
             tracing::debug!("Discovery import: project {project_id} is already being imported");
             return Ok(0);

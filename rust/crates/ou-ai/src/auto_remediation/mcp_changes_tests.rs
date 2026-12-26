@@ -57,20 +57,12 @@ async fn mcp_changes_covers_capped_truncation_missing_access_and_error_paths() -
     .with_external_mcp(Some(access));
     make_approved_changes(&with_mcp, sug_id).await;
 
-    // Hold advisory lock on another connection -> Ok(false) early return!
-    let mut lock_conn = pool.acquire().await?;
-    let key = format!("AutoRemediationMcpApprovedChanges:{sug_id}");
-    let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
-        .bind(&key)
-        .fetch_one(&mut *lock_conn)
-        .await?;
-    assert!(got);
+    // Another maker holds the fix's changes: it is left to that one.
+    let lock = SharedLock::try_hold(&pool, &format!("{LOCK_NAMESPACE}:{sug_id}"))
+        .await?
+        .ok_or("the lock was not given back")?;
     make_approved_changes(&with_mcp, sug_id).await;
-    let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock(hashtext($1))")
-        .bind(&key)
-        .fetch_one(&mut *lock_conn)
-        .await?;
-    drop(lock_conn);
+    lock.release().await;
 
     // Dropped AutoRemediationSuggestion -> make() returns Err -> error logged cleanly
     sqlx::query(r#"DROP TABLE "AutoRemediationSuggestion" CASCADE"#)
