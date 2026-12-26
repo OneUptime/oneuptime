@@ -1184,11 +1184,14 @@ async fn keep_learned_units(
             "Failed persisting learned cloud metric units: {err}"
         ))
     };
+    // Somebody may change them at this moment.
+    let mut tx = pool.begin().await.map_err(failed)?;
     let existing_json: Option<Value> = sqlx::query_scalar(
-        r#"SELECT "addedMetrics" FROM "CloudConnection" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        r#"SELECT "addedMetrics" FROM "CloudConnection"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE"#,
     )
     .bind(connection_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(failed)?
     .flatten();
@@ -1211,11 +1214,11 @@ async fn keep_learned_units(
         )
         .bind(connection_id)
         .bind(payload)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(failed)?;
     }
-    Ok(())
+    tx.commit().await.map_err(failed)
 }
 
 // ============================================================================
