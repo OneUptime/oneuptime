@@ -132,6 +132,14 @@ fn aws_trusted_identity_providers_covers_saml_shared_oidc_own_oidc_and_condition
         )
     );
     assert_eq!(
+        read_aws_federated_principal("ログイン.example"),
+        (
+            AwsIdentityProviderKind::Oidc,
+            "ログイン.example".to_string(),
+            "ログイン.example".to_string()
+        )
+    );
+    assert_eq!(
         read_aws_federated_principal("https://Custom.Idp.Example/"),
         (
             AwsIdentityProviderKind::Oidc,

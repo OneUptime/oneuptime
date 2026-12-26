@@ -5,6 +5,7 @@
 use super::decision::DecisionReason;
 use super::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
+    Switches,
 };
 use super::owners::actions::{ChangeMade, Maker};
 use super::owners::writes::holds_any_of;
@@ -35,10 +36,12 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::faults::caught;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -543,6 +546,194 @@ async fn decide_fix_work(
     Ok(Some((plan.work(Work::Fix).clone(), plan.llm_provider_id)))
 }
 
+/// What a run that proposes the telemetry fixes of a project's services works with.
+struct ProposingRun<'a> {
+    deps: &'a ExecutorDeps,
+    fix_deps: TelemetryLeakFixDeps<'a>,
+    project_id: Uuid,
+    switches: Switches,
+    rules: &'a [PgRow],
+    category_of: &'a HashMap<String, String>,
+    now: DateTime<Utc>,
+}
+
+impl ProposingRun<'_> {
+    /// How the fix `plan` of a service may be made, with `opened_this_run` pull requests asked
+    /// for by this run in each repository; none when that could not be read.
+    async fn verdict_on(
+        &self,
+        plan: &TelemetryLeakFixPlan,
+        work: &WorkDecision,
+        opened_this_run: &HashMap<Uuid, i64>,
+    ) -> Result<WithoutAskingVerdict, DbError> {
+        let pool = &self.deps.pool;
+        let changes_this_hour = if work.autonomy == Autonomy::WithoutAsking {
+            count_changes_without_asking_this_hour(pool, self.project_id, self.now)
+                .await
+                .map_err(|error| DbError::Database(error.to_string()))?
+        } else {
+            0
+        };
+        let verdict = without_asking_verdict(&ChangeFacts {
+            work,
+            safety: ChangeSafety::OpensPullRequest,
+            meets_default_conditions: false,
+            can_run_without_asking: true,
+            is_named_by_rule: false,
+            require_two_approvals_for_riskier_changes: self.switches.require_two_approvals,
+            changes_without_asking_this_hour: changes_this_hour,
+        });
+        if !verdict.run_without_asking {
+            return Ok(verdict);
+        }
+        let Some(repository) = plan.repository.as_ref().map(|repo| repo.id) else {
+            return Ok(ASKS_A_PERSON);
+        };
+        let kind = CodeFixTaskType::FixSensitiveDataInTelemetry;
+        if held_at_manual(pool, self.project_id, kind, Some(repository))
+            .await?
+            .is_some()
+        {
+            return Ok(ASKS_A_PERSON);
+        }
+        let opened = opened_this_run.get(&repository).copied().unwrap_or(0);
+        let allows = open_pr_cap_allows(self.deps, self.project_id, repository, opened).await?;
+        Ok(match allows {
+            Some(true) => verdict,
+            allows => WithoutAskingVerdict {
+                run_without_asking: false,
+                ask_reason: allows.map(|_| AskReason::AtPullRequestCap),
+            },
+        })
+    }
+
+    /// Proposes the fixes of one service, one a repository its code is in; how many were
+    /// proposed.
+    async fn propose_for_service(
+        &self,
+        service: &ServiceLeakSummary,
+        opened_this_run: &mut HashMap<Uuid, i64>,
+    ) -> Result<usize, DbError> {
+        let (pool, project_id) = (&self.deps.pool, self.project_id);
+        let decided = decide_fix_work(pool, project_id, service, self.rules, self.category_of);
+        let Some((work, llm_provider_id)) = decided
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?
+            .filter(|(work, _)| work.autonomy != Autonomy::Off)
+        else {
+            return Ok(0);
+        };
+        let mut proposed = 0usize;
+        for plan in plan_service(&self.fix_deps, project_id, service.service_id).await? {
+            if let Some(repo) = plan.repository.as_ref() {
+                let repository_id = repo.id.to_string();
+                let on_its_way =
+                    find_fix_on_its_way(pool, project_id, &plan.service_id, &repository_id).await;
+                match on_its_way {
+                    Ok(None) => {}
+                    Ok(Some(_)) => continue,
+                    Err(error) => {
+                        tracing::error!(
+                            "DataSecurity AI: could not read whether a telemetry fix of service {} is on its way: {error}",
+                            service.service_id
+                        );
+                        continue;
+                    }
+                }
+            }
+            let Ok(riskiest_issue_uuid) = Uuid::parse_str(&plan.riskiest_issue_id) else {
+                continue;
+            };
+            let issue_row: Option<(Uuid, Option<i32>, Option<Uuid>)> = sqlx::query_as(
+                r#"SELECT "_id", "riskScore", "dataStoreId" FROM "DataSecurityIssue"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(riskiest_issue_uuid)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let Some((issue_id, risk_score, data_store_id)) = issue_row else {
+                continue;
+            };
+            let verdict = match self.verdict_on(&plan, &work, opened_this_run).await {
+                Ok(verdict) => verdict,
+                Err(error) => {
+                    tracing::error!(
+                        "DataSecurity AI: could not decide on a telemetry fix of service {}: {error}",
+                        service.service_id
+                    );
+                    continue;
+                }
+            };
+            let change = telemetry_fix_to_change(
+                &plan,
+                (!llm_provider_id.is_empty()).then_some(llm_provider_id.as_str()),
+            );
+            let proposal = Proposal {
+                project_id,
+                issue: Some(ProposalIssue {
+                    id: issue_id,
+                    risk_score: i64::from(risk_score.unwrap_or(0)),
+                }),
+                data_store_id,
+                group_id: None,
+                kind: ProposalKind::FixTelemetryLeaksInCode,
+                change: &change,
+                work: &work,
+                verdict,
+                risk_score: Some(i64::from(plan.risk_score)),
+                now: self.now,
+                code_tasks: self.fix_deps.code_tasks,
+                clouds: None,
+            };
+            let entry = match propose_with_code_tasks(
+                self.deps,
+                self.fix_deps.clickhouse,
+                self.fix_deps.code_tasks,
+                proposal,
+            )
+            .await
+            {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::error!(
+                        "DataSecurity AI: could not propose telemetry fix for service {}: {error}",
+                        service.service_id
+                    );
+                    continue;
+                }
+            };
+            let is_applied = entry.reason == DecisionReason::AppliedWithoutAsking;
+            if let Some(repo) = plan.repository.as_ref().filter(|_| is_applied) {
+                *opened_this_run.entry(repo.id).or_default() += 1;
+            }
+            if is_applied || entry.reason == DecisionReason::Proposed {
+                proposed += 1;
+            }
+        }
+        Ok(proposed)
+    }
+}
+
+/// How many fixes `proposing` proposed for one service. When it ends on an error, also one in
+/// OneUptime's own code, the log says so, and the services after this one get their proposals.
+async fn proposed_of(
+    service_id: Uuid,
+    proposing: impl Future<Output = Result<usize, DbError>>,
+) -> usize {
+    let error = match caught(proposing).await {
+        Ok(Ok(proposed)) => return proposed,
+        Ok(Err(error)) => error.to_string(),
+        Err(panicked) => panicked.with_place(),
+    };
+    tracing::error!(
+        "DataSecurity AI: could not propose the telemetry fix of service {service_id}: {error}"
+    );
+    0
+}
+
 /// `TelemetryLeakFixProposals.proposeForProject` (`DataSecurity:ProposeTelemetryFixes`).
 pub async fn propose_telemetry_fixes_for_project(
     deps: &ExecutorDeps,
@@ -579,189 +770,33 @@ pub async fn propose_telemetry_fixes_for_project(
         }
     };
 
-    let mut opened_this_run: HashMap<Uuid, i64> = HashMap::new();
-    let mut proposed = 0usize;
     let dashboard = DashboardUrl::from_env(&deps.env);
-    let fix_deps = TelemetryLeakFixDeps {
-        service: &deps.service,
-        pool,
-        clickhouse,
-        code_tasks,
-        dashboard: &dashboard,
-        encryption_secret: deps.service.encryption_secret(),
+    let run = ProposingRun {
+        deps,
+        fix_deps: TelemetryLeakFixDeps {
+            service: &deps.service,
+            pool,
+            clickhouse,
+            code_tasks,
+            dashboard: &dashboard,
+            encryption_secret: deps.service.encryption_secret(),
+            now,
+        },
+        project_id,
+        switches,
+        rules: &rules,
+        category_of: &category_of,
         now,
     };
-
+    let mut opened_this_run: HashMap<Uuid, i64> = HashMap::new();
+    let mut proposed = 0usize;
     for service in services
         .into_iter()
         .take(MAX_TELEMETRY_FIX_SERVICES_PER_RUN)
     {
-        let decided = match decide_fix_work(pool, project_id, &service, &rules, &category_of).await
-        {
-            Ok(Some((work, provider))) if work.autonomy != Autonomy::Off => (work, provider),
-            _ => continue,
-        };
-        let (work, llm_provider_id) = decided;
-        let plans = match plan_service(&fix_deps, project_id, service.service_id).await {
-            Ok(plans) => plans,
-            Err(error) => {
-                tracing::error!(
-                    "DataSecurity AI: could not plan telemetry fix of service {}: {error}",
-                    service.service_id
-                );
-                continue;
-            }
-        };
-
-        for plan in plans {
-            if let Some(repo) = plan.repository.as_ref() {
-                let repository_id = repo.id.to_string();
-                match find_fix_on_its_way(pool, project_id, &plan.service_id, &repository_id).await
-                {
-                    Ok(None) => {}
-                    Ok(Some(_)) => continue,
-                    Err(error) => {
-                        tracing::error!(
-                            "DataSecurity AI: could not read whether a telemetry fix of service {} is on its way: {error}",
-                            service.service_id
-                        );
-                        continue;
-                    }
-                }
-            }
-            let Ok(riskiest_issue_uuid) = Uuid::parse_str(&plan.riskiest_issue_id) else {
-                continue;
-            };
-            let issue_row: Option<(Uuid, Option<i32>, Option<Uuid>)> = sqlx::query_as(
-                r#"SELECT "_id", "riskScore", "dataStoreId" FROM "DataSecurityIssue"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(riskiest_issue_uuid)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            let Some((issue_id, risk_score, data_store_id)) = issue_row else {
-                continue;
-            };
-
-            let changes_this_hour = if work.autonomy == Autonomy::WithoutAsking {
-                match count_changes_without_asking_this_hour(pool, project_id, now).await {
-                    Ok(changes) => changes,
-                    Err(error) => {
-                        tracing::error!(
-                            "DataSecurity AI: could not count the changes of this hour for a telemetry fix of service {}: {error}",
-                            service.service_id
-                        );
-                        continue;
-                    }
-                }
-            } else {
-                0
-            };
-            let mut verdict = without_asking_verdict(&ChangeFacts {
-                work: &work,
-                safety: ChangeSafety::OpensPullRequest,
-                meets_default_conditions: false,
-                can_run_without_asking: true,
-                is_named_by_rule: false,
-                require_two_approvals_for_riskier_changes: switches.require_two_approvals,
-                changes_without_asking_this_hour: changes_this_hour,
-            });
-            if verdict.run_without_asking {
-                let kind = CodeFixTaskType::FixSensitiveDataInTelemetry;
-                let repository = plan.repository.as_ref().map(|repo| repo.id);
-                match held_at_manual(pool, project_id, kind, repository).await {
-                    Ok(None) => {}
-                    Ok(Some(_)) => verdict = ASKS_A_PERSON,
-                    Err(error) => {
-                        tracing::error!(
-                            "DataSecurity AI: could not decide on a telemetry fix of service {}: {error}",
-                            service.service_id
-                        );
-                        continue;
-                    }
-                }
-            }
-            if verdict.run_without_asking {
-                match plan.repository.as_ref() {
-                    None => verdict = ASKS_A_PERSON,
-                    Some(repo) => {
-                        let opened = opened_this_run.get(&repo.id).copied().unwrap_or(0);
-                        let allows = match open_pr_cap_allows(deps, project_id, repo.id, opened)
-                            .await
-                        {
-                            Ok(allows) => allows,
-                            Err(error) => {
-                                tracing::error!(
-                                    "DataSecurity AI: could not count the open pull requests of repository {}: {error}",
-                                    repo.id
-                                );
-                                continue;
-                            }
-                        };
-                        if allows != Some(true) {
-                            verdict = WithoutAskingVerdict {
-                                run_without_asking: false,
-                                ask_reason: allows.map(|_| AskReason::AtPullRequestCap),
-                            };
-                        }
-                    }
-                }
-            }
-
-            let change = telemetry_fix_to_change(
-                &plan,
-                (!llm_provider_id.is_empty()).then_some(llm_provider_id.as_str()),
-            );
-            match propose_with_code_tasks(
-                deps,
-                clickhouse,
-                code_tasks,
-                Proposal {
-                    project_id,
-                    issue: Some(ProposalIssue {
-                        id: issue_id,
-                        risk_score: i64::from(risk_score.unwrap_or(0)),
-                    }),
-                    data_store_id,
-                    group_id: None,
-                    kind: ProposalKind::FixTelemetryLeaksInCode,
-                    change: &change,
-                    work: &work,
-                    verdict,
-                    risk_score: Some(i64::from(plan.risk_score)),
-                    now,
-                    code_tasks,
-                    clouds: None,
-                },
-            )
-            .await
-            {
-                Ok(entry) => {
-                    if entry.reason == DecisionReason::AppliedWithoutAsking {
-                        if let Some(repo) = plan.repository.as_ref() {
-                            *opened_this_run.entry(repo.id).or_default() += 1;
-                        }
-                    }
-                    if matches!(
-                        entry.reason,
-                        DecisionReason::Proposed | DecisionReason::AppliedWithoutAsking
-                    ) {
-                        proposed += 1;
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(
-                        "DataSecurity AI: could not propose telemetry fix for service {}: {error}",
-                        service.service_id
-                    );
-                }
-            }
-        }
+        let proposing = run.propose_for_service(&service, &mut opened_this_run);
+        proposed += proposed_of(service.service_id, proposing).await;
     }
-
     proposed
 }
 
@@ -918,6 +953,22 @@ pub fn undo_telemetry_leak_fix() -> Result<String, DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_service_whose_fix_ends_on_an_error_leaves_the_others_theirs() {
+        let mut proposed = 0;
+        for service in 0..4 {
+            let proposing = async move {
+                match service {
+                    1 => Err(DbError::BadData("no plan".to_string())),
+                    2 => std::panic::resume_unwind(Box::new("an error in the code")),
+                    _ => Ok(2),
+                }
+            };
+            proposed += proposed_of(Uuid::new_v4(), proposing).await;
+        }
+        assert_eq!(proposed, 4);
+    }
 
     #[test]
     fn open_pr_cap_evaluation_matches_node() {

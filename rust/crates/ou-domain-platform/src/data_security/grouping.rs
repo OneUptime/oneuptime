@@ -7,6 +7,7 @@
 //!
 //! Pure: [`super::grouper`] reads the issues and their stores, and keeps the groups.
 
+use crate::text_start::strip_prefix_ascii_case;
 use ou_code_host::declared_code::CLOUDFORMATION_STACK_TAG;
 use ou_database_agent::js::{js_trim, locale_compare, utf16_prefix};
 use serde::{Deserialize, Serialize};
@@ -374,14 +375,6 @@ fn arn_resource<'a>(text: &'a str, service: &str) -> Option<&'a str> {
     .then_some(resource)
 }
 
-/// What follows `prefix` in `text`, whatever the prefix's case.
-fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let start = text.get(..prefix.len())?;
-    start
-        .eq_ignore_ascii_case(prefix)
-        .then(|| &text[prefix.len()..])
-}
-
 /// `normalizeCreatorIdentity`: the identity that created a store, as a group compares it - an
 /// AWS role by its name alone, as each run of a pipeline assumes it under a session of its own,
 /// an IAM user by theirs, and anything else as the change log wrote it, lower-cased.
@@ -396,16 +389,18 @@ pub fn creator_identity(actor: &str) -> Option<String> {
             .filter(|name| !name.is_empty())
             .map(str::to_lowercase)
     };
-    if let Some(role) = arn_resource(&text, "sts").and_then(|rest| after(rest, "assumed-role/")) {
+    let assumed = arn_resource(&text, "sts")
+        .and_then(|resource| strip_prefix_ascii_case(resource, "assumed-role/"));
+    if let Some(role) = assumed {
         if let Some(name) = role.split('/').next().filter(|name| !name.is_empty()) {
             return Some(format!("role/{}", name.to_lowercase()));
         }
     }
     if let Some(resource) = arn_resource(&text, "iam") {
-        if let Some(name) = after(resource, "role/").and_then(last) {
+        if let Some(name) = strip_prefix_ascii_case(resource, "role/").and_then(last) {
             return Some(format!("role/{name}"));
         }
-        if let Some(name) = after(resource, "user/").and_then(last) {
+        if let Some(name) = strip_prefix_ascii_case(resource, "user/").and_then(last) {
             return Some(format!("user/{name}"));
         }
         if resource.eq_ignore_ascii_case("root") {
