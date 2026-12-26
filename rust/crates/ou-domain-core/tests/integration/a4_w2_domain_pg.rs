@@ -165,10 +165,17 @@ async fn a4_t2_01_non_root_network_site_and_device_updates_persist_server_set_co
     )
     .await?;
     let parent_id = id_of(&parent)?;
+    let floor = create_row(
+        &svc,
+        "NetworkSiteType",
+        json!({ "projectId": project_id, "name": "Floor" }),
+        &InteractionProps::root(),
+    )
+    .await?;
     let child = create_row(
         &svc,
         "NetworkSite",
-        json!({ "projectId": project_id, "name": "Floor 2" }),
+        json!({ "projectId": project_id, "name": "Floor 2", "networkSiteTypeId": id_of(&floor)? }),
         &InteractionProps::root(),
     )
     .await?;
