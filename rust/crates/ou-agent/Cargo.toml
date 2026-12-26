@@ -40,6 +40,9 @@ ou-runtime.workspace = true
 # The kubectl policy the k8s-ai collector enforces, without the Runner and
 # the server crates it needs: the host agent builds for Windows and macOS too.
 ou-kubectl-policy.workspace = true
+# The way to a PostgreSQL that OneUptime AI looks into: its sessions have the time zone the
+# database gives their login.
+ou-postgres-relay.workspace = true
 # What OneUptime AI may run on the resource the resource-ai and host-ai collectors serve: Node's
 # resource command policy, pure, so the host agent builds for Windows and macOS too.
 ou-resource-policy.workspace = true

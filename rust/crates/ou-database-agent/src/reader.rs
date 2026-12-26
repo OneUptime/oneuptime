@@ -224,7 +224,8 @@ pub async fn run_check(
         Err(refusal) => return failed(refusal.0),
     };
     let params: Vec<Param> = statement.params.iter().cloned().map(Param::Text).collect();
-    match session.rows(&statement.sql, &params).await {
+    let reading = session.rows_of_check(&check.check_type, &statement.sql, &params);
+    match reading.await {
         Ok(rows) => DatabaseAgentCheckResult {
             check_id: check.check_id.clone(),
             values: read_check_rows(&check.check_type, statement.is_segmented, &rows)

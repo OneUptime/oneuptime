@@ -22,6 +22,7 @@ use axum::{
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use http::Method as HttpMethod;
 use ou_http_kit::SsrfPolicy;
+use ou_testkit::{or_skip, CancelledOrders, TestMySqlDatabase};
 use parking_lot::Mutex;
 use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
 use rustls::ServerConfig;
@@ -493,6 +494,90 @@ async fn clickhouse_http_collector_handles_readonly_fallback_and_assembles_snaps
     // Never leak the connection string or password in the report JSON.
     let serialized = serde_json::to_string(&report)?;
     assert!(!serialized.contains("chSecret999"));
+    Ok(())
+}
+
+/// A person's check counts minutes as the database's own client does with the login that runs it,
+/// and the moment a table changed last is the one it was: a minute ago.
+async fn counts_minutes_as_its_own_client_does(
+    (engine, url, schema): (&str, &str, &str),
+    cancelled: &str,
+    newest: &str,
+) -> TestResult {
+    let cancelled = cancelled.trim_end_matches(';');
+    let work = json!({
+        "dataStoreId": STORE_ID,
+        "engine": engine,
+        "probeConnectionVariable": "SHOP_DB_URL",
+        "checks": [{
+            "checkId": CHECK_ID,
+            "type": "Custom SQL",
+            "isSegmented": false,
+            "sql": cancelled,
+            "params": [],
+            "sample": { "sql": cancelled, "params": [], "maskedColumns": {} }
+        }],
+        "freshnessReads": [{
+            "tableKey": format!("{schema}.orders"),
+            "sql": newest,
+            "params": []
+        }]
+    });
+    let secrets = |name: &str| (name == "SHOP_DB_URL").then(|| url.to_string());
+    let report = collect_store(&work, &secrets, &TrustedCas::default()).await;
+    let snapshot = report.and_then(|report| report.snapshot);
+    let snapshot = snapshot.ok_or("no snapshot")?;
+    let checks = snapshot.check_results.unwrap_or_default();
+    assert_eq!(checks[0].error, None);
+    assert_eq!(checks[0].values[0].value, 1.0);
+    let sample = serde_json::to_value(&checks[0].failing_rows)?;
+    assert_eq!(sample, json!([{ "cancelled": "1" }]));
+    let orders = snapshot.tables.iter().find(|table| table.name == "orders");
+    let age = orders.and_then(|orders| orders.seconds_since_change);
+    assert!(age.is_some_and(|age| (60..600).contains(&age)), "{age:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_persons_check_counts_minutes_in_the_time_zone_of_its_login() -> TestResult {
+    let orders = or_skip!(CancelledOrders::create().await?);
+    let newest = format!(
+        "SELECT MAX(created_at) AT TIME ZONE '{}' AS value FROM orders",
+        CancelledOrders::TIME_ZONE
+    );
+    let database = ("postgresql", orders.url().as_str(), "public");
+    counts_minutes_as_its_own_client_does(database, CancelledOrders::QUERY, &newest).await
+}
+
+#[tokio::test]
+async fn a_real_mysql_server_s_check_counts_minutes_in_its_own_time_zone() -> TestResult {
+    for database in TestMySqlDatabase::on_each_server().await? {
+        database.cancel_orders().await?;
+        let url = Url::parse(database.url())?;
+        let database = ("mysql", url.as_str(), url.path().trim_start_matches('/'));
+        let newest = "SELECT MAX(noted_at) AS value FROM orders";
+        let cancelled = TestMySqlDatabase::CANCELLED_ORDERS;
+        counts_minutes_as_its_own_client_does(database, cancelled, newest).await?;
+    }
+    Ok(())
+}
+
+/// Redshift speaks PostgreSQL's protocol. The times of its log are in UTC, and what asks how long
+/// ago they were has to be as well.
+#[tokio::test]
+async fn redshift_s_log_is_read_in_utc_and_a_check_in_the_time_zone_of_its_login() -> TestResult {
+    let orders = or_skip!(CancelledOrders::create().await?);
+    let options = PgConnectOptions::from_str(orders.url().as_str())?;
+    let mut connection = ou_postgres_relay::connect(&options).await?;
+    let zone = "SELECT current_setting('TimeZone') AS zone";
+    let rows = redshift_rows(&mut connection, zone, &[]).await?;
+    assert_eq!(rows[0].get("zone"), &Cell::Text("UTC".to_string()));
+    let rows = redshift_rows_of_check(&mut connection, zone, &[]).await?;
+    let expected = CancelledOrders::TIME_ZONE.to_string();
+    assert_eq!(rows[0].get("zone"), &Cell::Text(expected));
+    let rows = redshift_rows_of_check(&mut connection, CancelledOrders::QUERY, &[]).await?;
+    assert_eq!(rows[0].get("cancelled"), &Cell::Int(1));
+    connection.close().await?;
     Ok(())
 }
 
