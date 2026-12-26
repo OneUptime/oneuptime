@@ -2549,3 +2549,78 @@ async fn a_recharge_by_hand_goes_through_the_projects_auto_recharge() -> TestRes
     assert_eq!(recharges.take(), asked);
     Ok(())
 }
+
+/// Someone who runs the server is offered its other accounts too: the first few by name, then by
+/// address, five at most, each once, and nobody who is in the list already as one of the
+/// project's people. What was typed is looked for as it is, a `%` or `_` too (#18552).
+#[tokio::test]
+async fn the_servers_accounts_are_suggested_by_name_then_by_address() -> TestResult {
+    let self_hosted = CoreDomainConfig {
+        billing_enabled: false,
+        ..CoreDomainConfig::default()
+    };
+    let fx = Fixture::build(self_hosted, |_| {})?;
+    seed_support_team(&fx);
+    for (index, (name, email)) in [
+        ("Kim Oak", "d.zelda@else.test"),
+        ("Ida Oak", "c.zelda@else.test"),
+        ("Joe Oak", "b.zelda@else.test"),
+        ("Zelda Cedar", "third@else.test"),
+        ("Zelda Birch", "a.zelda@else.test"),
+        ("Zelda Ash", "first@else.test"),
+        ("Zoe Oak", "zoe@acme.test"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("0e000000-0000-4000-8000-0000000001{index:02}");
+        fx.store.insert_user(UserRecord::new(id, email, name));
+    }
+    let suggested = |text: &'static str| {
+        fx.post(&format!(
+            "/api/team-member/invite-suggestions-in-project/{PROJECT}"
+        ))
+        .bearer(&fx.master)
+        .json(json!({ "text": text }))
+        .send()
+    };
+
+    let reply = suggested(" Zelda ").await?;
+    reply.assert_ok();
+    let people = reply.json["people"].as_array().ok_or("no people")?;
+    let names: Vec<&str> = people.iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Zelda Ash",
+            "Zelda Birch",
+            "Zelda Cedar",
+            "Joe Oak",
+            "Ida Oak"
+        ]
+    );
+    assert!(people.iter().all(|p| p["standing"] == "NotInProject"));
+
+    let reply = suggested("acme").await?;
+    reply.assert_ok();
+    let people = reply.json["people"].as_array().ok_or("no people")?;
+    let mut emails: Vec<&str> = people.iter().filter_map(|p| p["email"].as_str()).collect();
+    assert_eq!(emails.last(), Some(&"zoe@acme.test"));
+    emails.sort_unstable();
+    assert_eq!(
+        emails,
+        [
+            "member@acme.test",
+            "new@acme.test",
+            "owner@acme.test",
+            "zoe@acme.test"
+        ]
+    );
+
+    for text in ["z_lda", "z%a", "%%"] {
+        let reply = suggested(text).await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "people": [] }), "{text}");
+    }
+    Ok(())
+}
