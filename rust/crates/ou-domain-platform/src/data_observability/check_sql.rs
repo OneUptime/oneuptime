@@ -549,21 +549,28 @@ pub fn build_data_check_sample_statement(
     }
     let table = table_reference(engine, &target.schema_name, &target.table_name)?;
     let column = quote_identifier(engine, require_column(target)?)?;
+    // The column may be of any type, and a driver that is answered in binary reads a few. MySQL
+    // answers in text as long as no value is bound.
+    let as_named_text = |value: &str| format!("{} AS {column}", as_text(engine, value));
     if target.check_type == ORPHAN_COUNT {
         let (from, where_clause) = orphans_of(engine, target, &table)?;
+        let checked = format!("checked.{column}");
+        let shown = match engine {
+            "postgresql" | "redshift" => as_named_text(&checked),
+            _ => checked,
+        };
         return Ok(Some((
-            limited(
-                engine,
-                &format!("checked.{column}"),
-                &from,
-                Some(&where_clause),
-            ),
+            limited(engine, &shown, &from, Some(&where_clause)),
             params,
         )));
     }
     let where_clause = violation(engine, target, &mut params)?;
+    let shown = match engine {
+        "postgresql" | "redshift" | "mysql" => as_named_text(&column),
+        _ => column.clone(),
+    };
     Ok(Some((
-        limited(engine, &column, &table, Some(&where_clause)),
+        limited(engine, &shown, &table, Some(&where_clause)),
         params,
     )))
 }
@@ -684,10 +691,20 @@ mod tests {
         assert_eq!(
             build_data_check_sample_statement("postgresql", &target(INVALID_PERCENT))?,
             Some((
-                "SELECT \"status\" FROM \"public\".\"orders\" WHERE \"status\" IS NOT NULL AND CAST(\"status\" AS TEXT) NOT IN ($1) LIMIT 20".to_string(),
+                "SELECT CAST(\"status\" AS TEXT) AS \"status\" FROM \"public\".\"orders\" WHERE \"status\" IS NOT NULL AND CAST(\"status\" AS TEXT) NOT IN ($1) LIMIT 20".to_string(),
                 vec!["paid".to_string()]
             ))
         );
+        let sample_sql = |engine: &str, check_type: &str| {
+            let sample = build_data_check_sample_statement(engine, &target(check_type))?;
+            Ok::<_, String>(sample.map(|(sql, _)| sql).unwrap_or_default())
+        };
+        assert!(sample_sql("mysql", FORMAT_MISMATCH_PERCENT)?
+            .starts_with("SELECT CAST(`status` AS CHAR) AS `status` FROM `public`.`orders`"));
+        assert!(sample_sql("snowflake", INVALID_PERCENT)?.starts_with("SELECT \"status\" FROM"));
+        assert!(sample_sql("redshift", ORPHAN_COUNT)?
+            .starts_with("SELECT CAST(checked.\"status\" AS TEXT) AS \"status\" FROM"));
+        assert!(sample_sql("mysql", ORPHAN_COUNT)?.starts_with("SELECT checked.`status` FROM"));
         assert_eq!(
             build_data_check_sample_statement("postgresql", &target(ROW_COUNT))?,
             None
