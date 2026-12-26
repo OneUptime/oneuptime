@@ -1211,7 +1211,7 @@ pub(super) fn parse_float(text: &str) -> f64 {
 
 pub(super) fn flatten_into(
     out: &mut Vec<JsValue>,
-    items: &[JsValue],
+    list: &SharedCell<JsArrayData>,
     remaining_depth: usize,
     call_depth: usize,
     host: &HostRuntime,
@@ -1221,12 +1221,11 @@ pub(super) fn flatten_into(
             "RangeError: Maximum call stack size exceeded".to_string(),
         ));
     }
-    for item in items {
+    for (_, item) in list.walk() {
         host.check_budget(1)?;
         match item {
             JsValue::Array(inner) if remaining_depth > 0 => {
-                let snapshot = inner.snapshot();
-                flatten_into(out, &snapshot, remaining_depth - 1, call_depth + 1, host)?;
+                flatten_into(out, &inner, remaining_depth - 1, call_depth + 1, host)?;
             }
             other => {
                 host.memory.ensure_room(
@@ -1234,7 +1233,7 @@ pub(super) fn flatten_into(
                         .saturating_add(1)
                         .saturating_mul(size_of::<JsValue>()),
                 )?;
-                out.push(other.clone());
+                out.push(other);
             }
         }
     }

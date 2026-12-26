@@ -13,11 +13,27 @@ pub(super) enum GeneratorBody {
     Async(Arc<AsyncGenerator>),
 }
 
+/// Items that were there when a loop began, charged until it ends.
+#[derive(Debug)]
+pub(super) struct Listed {
+    items: std::vec::IntoIter<JsValue>,
+    _held: Charged,
+}
+
+impl From<Vec<JsValue>> for Listed {
+    fn from(items: Vec<JsValue>) -> Self {
+        Self {
+            _held: Charged::new(items.footprint()),
+            items: items.into_iter(),
+        }
+    }
+}
+
 /// What a loop goes through.
 #[derive(Debug)]
 pub(super) enum Iteration {
     /// Items that were there when the loop began.
-    List(std::vec::IntoIter<JsValue>),
+    List(Listed),
     /// An array, read as it is when an item's turn comes.
     Array {
         cell: SharedCell<JsArrayData>,
@@ -83,7 +99,7 @@ impl Evaluator {
                 return self.iteration_of_object(&value, is_async, depth).await;
             }
             other => match self.iterated(other)? {
-                Some(items) => Iteration::List(items.into_iter()),
+                Some(items) => Iteration::List(items.into()),
                 None => return Ok(None),
             },
         }))
@@ -150,7 +166,7 @@ impl Evaluator {
     ) -> Result<Option<JsValue>, SandboxError> {
         self.host.check_budget(1)?;
         match iteration {
-            Iteration::List(items) => Ok(items.next()),
+            Iteration::List(listed) => Ok(listed.items.next()),
             Iteration::Array { cell, index } => {
                 let item = cell.lock().items.get(*index).cloned();
                 *index += 1;
@@ -286,16 +302,16 @@ impl Evaluator {
                 return Ok(None);
             };
             match iteration {
-                Iteration::List(items) => return Ok(Some(items.collect())),
-                Iteration::Array { cell, .. } => return Ok(Some(cell.snapshot())),
+                Iteration::List(listed) => {
+                    return Ok(Some(Tracked::new(listed.items.collect())));
+                }
+                Iteration::Array { cell, .. } => return Ok(Some(Tracked::new(cell.snapshot()))),
                 _ => {}
             }
-            let mut items = Vec::new();
+            let mut items = Tracked::new(Vec::new());
             while let Some(item) = self.next_item(&mut iteration, depth).await? {
-                self.host
-                    .memory
-                    .ensure_room(items.len().saturating_mul(size_of::<JsValue>()))?;
-                items.push(item);
+                items.edit(|items| items.push(item));
+                self.host.memory.check()?;
             }
             Ok(Some(items))
         })

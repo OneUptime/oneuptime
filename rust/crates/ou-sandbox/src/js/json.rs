@@ -282,7 +282,9 @@ impl Writer<'_> {
                     return Err(StringifyError::Circular);
                 }
                 self.visited.push(addr);
-                let items = cell.snapshot();
+                // Nothing in it locks it again, as below.
+                let list = cell.lock();
+                let items = &list.items;
                 if items.is_empty() {
                     self.push("[]")?;
                 } else {

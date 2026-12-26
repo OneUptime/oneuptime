@@ -17,6 +17,10 @@ const SCRIPT: u64 = 0;
 /// themselves. A level takes about 1 KiB: a block 0.8 KiB, a call 2.3 KiB.
 const WAITING_LEVEL_BYTES: usize = 1024;
 
+/// Bytes charged for each level of the deepest stack a script has had, which its thread keeps: what
+/// lies on the stack, and what the calls hold beside it.
+const STACK_LEVEL_BYTES: usize = 3 * 1024;
+
 /// What runs now, and how deep in the stack.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Position {
@@ -510,6 +514,12 @@ impl Evaluator {
         let depth = self.lift.load(Relaxed).saturating_add_unsigned(depth);
         if depth > MAX_RECURSION_DEPTH as isize {
             return Err(stack_exceeded());
+        }
+        if depth > self.deepest.load(Relaxed) {
+            self.deepest.store(depth, Relaxed);
+            let bytes = depth.unsigned_abs().saturating_mul(STACK_LEVEL_BYTES);
+            self.stack.lock().change(bytes);
+            self.host.memory.check()?;
         }
         Ok(())
     }
