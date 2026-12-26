@@ -662,7 +662,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
 
     // 1. Envelope via X-Sentry-Auth containing exception + transaction + log message
     let exc_item = r#"{"exception":{"values":[{"type":"TypeError","value":"undefined is not a function"}]},"release":"1.2.3","environment":"prod"}"#;
-    let tx_item = r#"{"transaction":"GET /checkout","contexts":{"trace":{"trace_id":"abc","span_id":"def"}},"spans":[{"op":"db"}]}"#;
+    let tx_item = r#"{"transaction":"GET /checkout","contexts":{"trace":{"trace_id":"abc","span_id":"def"}},"spans":[{"span_id":"123","op":"db","start_timestamp":1700000000,"timestamp":1700000001},{"op":"no id, no time"}]}"#;
     let msg_item =
         r#"{"message":{"formatted":"user clicked pay"},"level":"warning","platform":"javascript"}"#;
     let envelope = format!(
@@ -2690,11 +2690,12 @@ async fn a4_t4_14_sentry_envelope_translates_span_profile_and_profile_chunk_item
                 "trace_id": trace_id,
                 "span_id": "9988776655443322",
                 "parent_span_id": root_span_id,
-                "op": "cache.get",
-                "description": "GET cart:42",
-                "status": "internal_error",
+                "name": "GET cart:42",
+                "status": "error",
+                "is_segment": false,
                 "start_timestamp": 1_772_366_400.26,
-                "timestamp": 1_772_366_400.30
+                "end_timestamp": 1_772_366_400.30,
+                "attributes": { "sentry.op": { "type": "string", "value": "cache.get" } }
             }
         ]
     });
@@ -2801,7 +2802,7 @@ async fn a4_t4_14_sentry_envelope_translates_span_profile_and_profile_chunk_item
                 })
         })
         .ok_or("v2 profile_chunk sample row")?;
-    assert_eq!(v2_row["frameTypes"], json!(["python"]));
+    assert_eq!(v2_row["frameTypes"], json!(["cpython"]));
     assert!(
         v2_row["value"].as_i64().unwrap_or(0) > 0,
         "profile_chunk sample must have positive interval value: {v2_row}"
