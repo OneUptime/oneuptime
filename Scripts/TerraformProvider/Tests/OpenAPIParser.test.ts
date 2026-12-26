@@ -115,6 +115,36 @@ describe("resource schema derivation", () => {
     expect(schema["name"]?.forceNew).toBeFalsy();
   });
 
+  // OneUptime has no update for a file, so no change of one is made in place (#18883).
+  test("so is every attribute of a resource without an update", () => {
+    const file: TerraformResource | undefined = getParser()
+      .getResources()
+      .find((resource: TerraformResource) => {
+        return resource.name === "file";
+      });
+    const attributes: Array<[string, TerraformAttribute]> = Object.entries(
+      file?.schema || {},
+    );
+    const written: Array<string> = attributes
+      .filter(([, attribute]: [string, TerraformAttribute]): boolean => {
+        return Boolean(attribute.required || attribute.optional);
+      })
+      .map(([name]: [string, TerraformAttribute]): string => {
+        return name;
+      });
+    const replacing: Array<string> = attributes
+      .filter(([, attribute]: [string, TerraformAttribute]): boolean => {
+        return Boolean(attribute.forceNew);
+      })
+      .map(([name]: [string, TerraformAttribute]): string => {
+        return name;
+      });
+
+    expect(file?.operations.update).toBeUndefined();
+    expect(written).toEqual(expect.arrayContaining(["file", "name"]));
+    expect(replacing).toEqual(written);
+  });
+
   test("enum values are captured", () => {
     expect(schema["monitor_type"]?.enumValues).toEqual([
       "Manual",

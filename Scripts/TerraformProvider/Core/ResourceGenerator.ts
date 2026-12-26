@@ -887,6 +887,11 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
      */
     await this.copyStaticFile("spelling.go", "internal/provider");
     await this.copyStaticFile("spelling_test.go", "internal/provider");
+    /*
+     * Every attribute of every resource: a change of it is sent by an update,
+     * or replaces the record (#18883).
+     */
+    await this.copyStaticFile("everychange_plan_test.go", "internal/provider");
     await this.fileGenerator.writeFileInDir(
       "internal/provider/testdata",
       KEPT_SPELLINGS_FILE,
@@ -3329,8 +3334,8 @@ func (r *${resourceTypeName}Resource) Update(ctx context.Context, req resource.U
         return
     }
 
-    // This resource does not have an update API endpoint.
-    // Preserve the planned state.
+    // OneUptime has no update for this resource, so a change of any attribute
+    // replaces it (RequiresReplace), and there is nothing to send here.
     tflog.Trace(ctx, "updated a resource (no-op: preserving planned state)")
 
     // Save planned data into Terraform state
