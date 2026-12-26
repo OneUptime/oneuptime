@@ -205,13 +205,24 @@ pub trait CodeAgentServer: Send + Sync + std::fmt::Debug {
         let _ = task_id;
     }
 
-    /// Executes a server-side read-only production telemetry tool.
+    /// What production telemetry the run is offered: none, unless the server has some.
+    async fn telemetry_tools(&self, task_id: &str) -> Result<TelemetryToolsOffer, CodeAgentError> {
+        let _ = task_id;
+        Ok(TelemetryToolsOffer::default())
+    }
+
+    /// Runs one of the production telemetry tools the run was offered.
     async fn run_telemetry_tool(
         &self,
         task_id: &str,
         tool_name: &str,
         arguments: Value,
-    ) -> Result<String, CodeAgentError>;
+    ) -> Result<TelemetryToolAnswer, CodeAgentError> {
+        let _ = (task_id, arguments);
+        Err(CodeAgentError::Refused(format!(
+            "{tool_name} is not available to this run."
+        )))
+    }
 
     /// Opens a pull request via server-mediated `/api/ai-agent-data/open-pull-request`.
     async fn open_pull_request(
@@ -249,15 +260,17 @@ impl CodeAgentServer for CodeFixBackendClient {
         }
     }
 
+    async fn telemetry_tools(&self, task_id: &str) -> Result<TelemetryToolsOffer, CodeAgentError> {
+        self.get_telemetry_tools(task_id).await
+    }
+
     async fn run_telemetry_tool(
         &self,
         task_id: &str,
         tool_name: &str,
         arguments: Value,
-    ) -> Result<String, CodeAgentError> {
-        let v =
-            CodeFixBackendClient::run_telemetry_tool(self, task_id, tool_name, arguments).await?;
-        Ok(v.to_string())
+    ) -> Result<TelemetryToolAnswer, CodeAgentError> {
+        CodeFixBackendClient::run_telemetry_tool(self, task_id, tool_name, arguments).await
     }
 
     async fn open_pull_request(
@@ -396,10 +409,46 @@ struct SessionWindDownState<'a> {
     final_summary: &'a mut String,
 }
 
+/// What the model may call in a round.
 #[derive(Clone, Copy)]
-struct ToolRoundFlags {
+struct ToolRoundFlags<'a> {
     can_run_cmds: bool,
     allows_ask_question: bool,
+    /// The production telemetry the run took, whose tools the server runs.
+    production: Option<&'a ProductionTelemetry>,
+    /// Every tool the model was offered.
+    offered: &'a [LlmToolDefinition],
+}
+
+/// What one tool call came to.
+struct ToolRun {
+    output: String,
+    is_error: bool,
+    /// What the log says of it, when that is more than that it ran.
+    narration: Option<String>,
+}
+
+/// One of the agent's sessions on a task.
+struct Session<'a> {
+    /// The task as its handler words it; none for the handler's own words.
+    prompt: Option<&'a str>,
+    /// Whether it repairs what the repository's commands said of the change. A repair looks at
+    /// the change and at what failed, not at production.
+    is_repair: bool,
+    head_branch: &'a str,
+    open_pr_when_changed: bool,
+}
+
+impl<'a> Session<'a> {
+    /// A session on `prompt` that opens no pull request.
+    fn on(prompt: &'a str, is_repair: bool) -> Self {
+        Self {
+            prompt: Some(prompt),
+            is_repair,
+            head_branch: "",
+            open_pr_when_changed: false,
+        }
+    }
 }
 
 struct ToolRoundState<'a> {
@@ -470,9 +519,21 @@ impl InHouseCodeAgent {
 
     /// Keeps the limits a model's answer carried, and the run's deadline they give.
     pub(super) fn note_limits(&self, limits: Option<&Value>) {
-        let Some(limits) = limits.and_then(CodeAgentRunLimits::from_value) else {
-            return;
-        };
+        if let Some(limits) = limits.and_then(CodeAgentRunLimits::from_value) {
+            self.keep_limits(limits);
+        }
+    }
+
+    /// Keeps the limits an answer about production telemetry carried. It was no model call, so
+    /// what the last one used stays as that one's answer said it.
+    fn note_telemetry_limits(&self, limits: Option<&Value>) {
+        if let Some(mut limits) = limits.and_then(CodeAgentRunLimits::from_value) {
+            limits.last_call_tokens = self.run_state().limits.last_call_tokens;
+            self.keep_limits(limits);
+        }
+    }
+
+    fn keep_limits(&self, limits: CodeAgentRunLimits) {
         let mut run = self.run_state();
         let now = Instant::now();
         if let Some(left) = limits.time_left_ms {
@@ -693,7 +754,7 @@ impl InHouseCodeAgent {
         copy: &'a WorkingCopy,
         prompt: &'a str,
     ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
-        Box::pin(self.run_session(ctx, copy, "", false, Some(prompt)))
+        Box::pin(self.run_session(ctx, copy, Session::on(prompt, false)))
     }
 
     /// Builds and tests the change in `copy` with the repository's setup, build
@@ -749,7 +810,9 @@ impl InHouseCodeAgent {
             // Listed after the commands ran and before the repair, so what they left behind
             // is not taken for the repair's.
             let before = self.list_dirty_paths(copy).await;
-            let repaired = self.run_session(ctx, copy, "", false, Some(&prompt)).await;
+            let repaired = self
+                .run_session(ctx, copy, Session::on(&prompt, true))
+                .await;
             for path in self.list_dirty_paths(copy).await {
                 if !before.contains(&path) && !repair_paths.contains(&path) {
                     repair_paths.push(path);
@@ -891,7 +954,16 @@ impl InHouseCodeAgent {
         head_branch: &'a str,
         open_pr_when_changed: bool,
     ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
-        Box::pin(self.run_session(ctx, copy, head_branch, open_pr_when_changed, None))
+        Box::pin(self.run_session(
+            ctx,
+            copy,
+            Session {
+                prompt: None,
+                is_repair: false,
+                head_branch,
+                open_pr_when_changed,
+            },
+        ))
     }
 
     fn evaluate_session_turn_limits(
@@ -967,17 +1039,147 @@ impl InHouseCodeAgent {
         Ok(())
     }
 
+    /// What production telemetry the run may read, asked of the server when the task looks for
+    /// something in production. The run goes on without it when the server offers none or cannot
+    /// be asked, and its log says why.
+    async fn load_production_telemetry(
+        &self,
+        task_id: &str,
+        question: Option<ProductionQuestion>,
+    ) -> Option<ProductionTelemetry> {
+        question?;
+        let offer = match self.server.telemetry_tools(task_id).await {
+            Ok(offer) => offer,
+            Err(error) => {
+                self.log_info(&format!(
+                    "Production telemetry is not available to this run: {}",
+                    self.redactor.redact(&error.to_string(), &[])
+                ));
+                return None;
+            }
+        };
+        let limits = offer.limits.clone();
+        match ProductionTelemetry::take(offer) {
+            Ok(telemetry) => {
+                self.note_telemetry_limits(limits.as_ref());
+                self.log_info(&telemetry.describe());
+                Some(telemetry)
+            }
+            Err(reason) => {
+                self.log_info(&reason);
+                None
+            }
+        }
+    }
+
+    /// One production telemetry call, which the server runs. A refusal reaches the model in the
+    /// server's words, for it to act on.
+    async fn query_production(&self, task_id: &str, call: &LlmToolCall) -> ToolRun {
+        match self
+            .server
+            .run_telemetry_tool(task_id, &call.name, call.arguments.clone())
+            .await
+        {
+            Ok(answer) => {
+                self.note_telemetry_limits(answer.limits.as_ref());
+                ToolRun {
+                    output: self.redactor.redact(&answer.output, &[]),
+                    is_error: false,
+                    narration: Some(format!(
+                        "queried production with {}: {}",
+                        call.name, answer.citation_label
+                    )),
+                }
+            }
+            Err(error) => ToolRun {
+                output: self.redactor.redact(&format!("Error: {error}"), &[]),
+                is_error: true,
+                narration: None,
+            },
+        }
+    }
+
+    /// What a call past the run's time or its tool calls is answered with, not made (as Node).
+    fn tool_call_refusal(&self) -> Option<String> {
+        let run = self.run_state();
+        if run
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            Some(run.limits.skipped_tool_call_text(RunStopReason::TimeLimit))
+        } else if run
+            .limits
+            .max_tool_calls
+            .is_some_and(|max| run.tool_calls_made >= max)
+        {
+            Some(run.limits.skipped_tool_call_text(RunStopReason::ToolCalls))
+        } else {
+            None
+        }
+    }
+
+    /// Runs one tool call: here, in the workspace, or - a production telemetry tool the run was
+    /// offered - on the server. No other name is a tool.
+    async fn run_tool_call(
+        &self,
+        task_id: &str,
+        call: &LlmToolCall,
+        flags: ToolRoundFlags<'_>,
+        tools_rt: &mut WorkspaceToolRuntime,
+        repro: &mut ReproductionStateMachine,
+    ) -> ToolRun {
+        let error = |output: String| ToolRun {
+            output,
+            is_error: true,
+            narration: None,
+        };
+        if call.name == "run_command" && !flags.can_run_cmds {
+            return error("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string());
+        }
+        if WORKSPACE_TOOL_NAMES.contains(&call.name.as_str()) {
+            let work = tools_rt.execute_tool(
+                &call.name,
+                &call.arguments,
+                flags.allows_ask_question,
+                repro,
+            );
+            // A command may run for long: the run is kept alive while it does.
+            let (output, is_error) = if call.name == "run_command" {
+                self.keeping_run_alive(task_id, work).await
+            } else {
+                work.await
+            };
+            return ToolRun {
+                output,
+                is_error,
+                narration: None,
+            };
+        }
+        if flags
+            .production
+            .is_some_and(|telemetry| telemetry.has_tool(&call.name))
+        {
+            return self.query_production(task_id, call).await;
+        }
+        let names: Vec<&str> = flags
+            .offered
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        error(format!(
+            "Error: unknown tool {:?}. The tools you have are: {}.",
+            call.name,
+            names.join(", ")
+        ))
+    }
+
     async fn execute_session_tool_calls(
         &self,
         task_id: &str,
         tool_calls: &[LlmToolCall],
-        flags: ToolRoundFlags,
+        flags: ToolRoundFlags<'_>,
         state: &mut ToolRoundState<'_>,
     ) -> Vec<AgentLoopToolCall> {
-        let ToolRoundFlags {
-            can_run_cmds,
-            allows_ask_question,
-        } = flags;
         let ToolRoundState {
             tools_rt,
             repro,
@@ -985,64 +1187,30 @@ impl InHouseCodeAgent {
         } = state;
         let mut round_calls = Vec::new();
         for tc in tool_calls {
-            // As Node: a call past the run's time or its tool calls is answered, not made.
-            let refusal = {
-                let run = self.run_state();
-                if run
-                    .deadline
-                    .is_some_and(|deadline| Instant::now() >= deadline)
-                {
-                    Some(run.limits.skipped_tool_call_text(RunStopReason::TimeLimit))
-                } else if run
-                    .limits
-                    .max_tool_calls
-                    .is_some_and(|max| run.tool_calls_made >= max)
-                {
-                    Some(run.limits.skipped_tool_call_text(RunStopReason::ToolCalls))
-                } else {
-                    None
-                }
-            };
-            if refusal.is_none() {
-                self.run_state().tool_calls_made += 1;
-            }
-            let (output, is_error) = if let Some(text) = refusal {
-                (text, true)
-            } else if tc.name == "run_command" && !can_run_cmds {
-                ("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string(), true)
-            } else if WORKSPACE_TOOL_NAMES.contains(&tc.name.as_str()) {
-                let work =
-                    tools_rt.execute_tool(&tc.name, &tc.arguments, allows_ask_question, repro);
-                // A command may run for long: the run is kept alive while it does.
-                if tc.name == "run_command" {
-                    self.keeping_run_alive(task_id, work).await
-                } else {
-                    work.await
-                }
-            } else {
-                match self
-                    .server
-                    .run_telemetry_tool(task_id, &tc.name, tc.arguments.clone())
-                    .await
-                {
-                    Ok(out) => (self.redactor.redact(&out, &[]), false),
-                    Err(e) => (e.to_string(), true),
+            let ran = match self.tool_call_refusal() {
+                Some(output) => ToolRun {
+                    output,
+                    is_error: true,
+                    narration: None,
+                },
+                None => {
+                    self.run_state().tool_calls_made += 1;
+                    self.run_tool_call(task_id, tc, flags, tools_rt, repro)
+                        .await
                 }
             };
 
             if let Some(log) = &self.task_log {
-                let verb = if is_error { "failed" } else { "ran" };
-                log.tool_call(
-                    &tc.name,
-                    &format!("Tool {} {verb}", tc.name),
-                    &tc.arguments,
-                    &output,
-                );
+                let narration = ran.narration.unwrap_or_else(|| {
+                    let verb = if ran.is_error { "failed" } else { "ran" };
+                    format!("Tool {} {verb}", tc.name)
+                });
+                log.tool_call(&tc.name, &narration, &tc.arguments, &ran.output);
             }
 
             messages.push(LlmMessage {
                 role: "tool".to_string(),
-                content: output.clone(),
+                content: ran.output.clone(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(tc.id.clone()),
             });
@@ -1050,20 +1218,30 @@ impl InHouseCodeAgent {
             round_calls.push(AgentLoopToolCall {
                 name: tc.name.clone(),
                 arguments: tc.arguments.clone(),
-                output,
-                is_error,
+                output: ran.output,
+                is_error: ran.is_error,
             });
         }
         round_calls
+    }
+
+    /// Starts the run's clock, once for all its sessions.
+    fn start_clock(&self) {
+        let mut run = self.run_state();
+        if run.started.is_none() {
+            let now = Instant::now();
+            run.started = Some(now);
+            run.deadline = now.checked_add(Duration::from_secs(
+                run.limits.time_limit_minutes().saturating_mul(60),
+            ));
+        }
     }
 
     async fn run_session(
         &self,
         ctx: &CodeFixTaskContext,
         copy: &WorkingCopy,
-        head_branch: &str,
-        open_pr_when_changed: bool,
-        prompt: Option<&str>,
+        session: Session<'_>,
     ) -> Result<CodeAgentRunOutcome, CodeAgentError> {
         // The registry has a handler for every task type.
         let handler = self
@@ -1089,14 +1267,25 @@ impl InHouseCodeAgent {
         };
         let mut repro = ReproductionStateMachine::new(repro_enabled, skip_reason);
 
+        self.start_clock();
+        let production = self
+            .load_production_telemetry(
+                &ctx.task_id,
+                handler.production_question.filter(|_| !session.is_repair),
+            )
+            .await;
+
         // As Node: the system prompt holds the task, the repository's own instructions
         // and how to work with the tools; one user message starts the run.
-        let task_prompt = prompt.map_or_else(|| handler.build_prompt(ctx), ToOwned::to_owned);
+        let task_prompt = session
+            .prompt
+            .map_or_else(|| handler.build_prompt(ctx), ToOwned::to_owned);
         let system_prompt = build_system_prompt(&SystemPromptOptions {
             task_prompt: &task_prompt,
             instructions: instructions.as_ref(),
             checks_change: !handler.posts_github_review,
             can_run_commands: can_run_cmds,
+            production: production.as_ref(),
             allow_questions: handler.allows_ask_question,
         });
         let message = |role: &str, content: String| LlmMessage {
@@ -1109,17 +1298,6 @@ impl InHouseCodeAgent {
             message("system", system_prompt),
             message("user", CODE_AGENT_BEGIN.to_string()),
         ];
-
-        {
-            let mut run = self.run_state();
-            if run.started.is_none() {
-                let now = Instant::now();
-                run.started = Some(now);
-                run.deadline = now.checked_add(Duration::from_secs(
-                    run.limits.time_limit_minutes().saturating_mul(60),
-                ));
-            }
-        }
 
         let mut turns = 0usize;
         let mut final_summary = String::new();
@@ -1152,6 +1330,7 @@ impl InHouseCodeAgent {
             tools_rt.set_command_limits(max_seconds, deadline);
             let tool_defs = code_agent_tool_definitions(
                 can_run_cmds.then_some(max_seconds),
+                production.as_ref(),
                 handler.allows_ask_question,
             );
             // A long task stays inside the model's context window: the plan and the files changed
@@ -1220,6 +1399,8 @@ impl InHouseCodeAgent {
                     ToolRoundFlags {
                         can_run_cmds,
                         allows_ask_question: handler.allows_ask_question,
+                        production: production.as_ref(),
+                        offered: &tool_defs,
                     },
                     &mut ToolRoundState {
                         tools_rt: &mut tools_rt,
@@ -1263,7 +1444,7 @@ impl InHouseCodeAgent {
             ));
         }
 
-        let pull_request_url = if open_pr_when_changed
+        let pull_request_url = if session.open_pr_when_changed
             && !changed_files.is_empty()
             && !handler.posts_github_review
             && asked_question.is_none()
@@ -1274,7 +1455,7 @@ impl InHouseCodeAgent {
                 .open_pull_request(&OpenPullRequestRequest {
                     task_id: ctx.task_id.clone(),
                     code_repository_id: ctx.code_repository_id.clone(),
-                    head_branch: head_branch.to_string(),
+                    head_branch: session.head_branch.to_string(),
                     base_branch: ctx.base_branch.clone(),
                     title: pr_meta.title,
                     body: pr_meta.body,
