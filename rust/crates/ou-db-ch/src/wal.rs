@@ -49,6 +49,11 @@ pub struct WalRecord {
 pub trait IngestBuffer: Send + Sync {
     /// Appends a batch record durably (or returns `ClickHouseError::Backpressure`).
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError>;
+    /// [`Self::append`] of what OneUptime worked out itself: nobody sent it, so it is not taken
+    /// for the first telemetry of its project.
+    async fn append_own(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        self.append(record).await
+    }
     /// Reads all currently pending committed records in FIFO order.
     async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError>;
     /// Returns current buffered disk/queue usage in bytes.

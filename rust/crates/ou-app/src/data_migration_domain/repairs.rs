@@ -1,6 +1,7 @@
 //! One-time repairs of what an earlier build of this server stored wrongly
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
+mod first_metrics;
 mod record_actors;
 mod rum_recordings;
 
@@ -33,6 +34,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
     match name {
         "Repair:SecurityEventsKeptAsLongAsTheirProject" => {
             Some(keep_security_events_as_long_as_their_project(deps).await)
+        }
+        "Repair:OwnMeasurementsAreNobodysFirstMetrics" => {
+            Some(first_metrics::take_back_marks(deps).await)
         }
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
