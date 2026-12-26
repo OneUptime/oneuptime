@@ -7,7 +7,8 @@ use ou_ingest::auth::{
 };
 use ou_ingest::secondary::{self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED};
 use serde_json::Value;
-use std::net::SocketAddr;
+use socket2::{Domain, Socket, Type};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -306,6 +307,29 @@ async fn a_client_ends_no_session_that_is_not_its_own() -> TestResult {
     assert_eq!(answer, Some(MqttPacket::PingResp));
     // The device's Last Will is of another device than its own: not taken.
     assert_eq!(server.ups("pump-1"), [0.0]);
+    Ok(())
+}
+
+/// The system can fail to hand one connection over, as when the server has too many files open.
+/// The devices that come after that are taken.
+#[tokio::test]
+async fn a_connection_that_cannot_be_accepted_is_not_the_last() -> TestResult {
+    let server = Server::start(LONG).await?;
+    // It takes no connection before it listens.
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    socket.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())?;
+    socket.set_nonblocking(true)?;
+    let address = socket.local_addr()?.as_socket().ok_or("an address")?;
+    let listener = TcpListener::from_std(socket.try_clone()?.into())?;
+    let (_running, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(Arc::clone(&server.broker).serve_tcp(listener, stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!serving.is_finished());
+
+    socket.listen(16)?;
+    let mut device = Client::Tcp(TcpStream::connect(address).await?);
+    let sign_in = sign_in("pump-1", KEY, 60);
+    assert_eq!(device.ask(&sign_in).await?, Some(ACCEPTED));
     Ok(())
 }
 
