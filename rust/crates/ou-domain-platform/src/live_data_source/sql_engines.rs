@@ -8,7 +8,7 @@ use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
 use ou_database_agent::statements::SqlReadOnlyDialect;
-use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
@@ -91,7 +91,7 @@ impl LiveDataSourceExecutor {
         };
         let resp = tokio::time::timeout(
             timeout,
-            send_pinned_request_direct(
+            send_pinned_request(
                 &self.ssrf_policy,
                 &retry,
                 method,

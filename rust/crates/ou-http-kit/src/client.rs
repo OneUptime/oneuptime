@@ -4,6 +4,7 @@
 use crate::body_budget::BodyBudget;
 use crate::proxy::{client_through, ProxyConfig};
 use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
+use crate::step_failure::{proxy_not_reached, proxy_refused, proxy_wants_a_login};
 use crate::tls::{
     self, trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch, TlsOptions,
     TrustRoots,
@@ -595,7 +596,11 @@ async fn send_pinned(
                 .outside()
                 .await
                 .map_err(|error| PinnedRequestError::Unanswered {
-                    reason: unanswered(&error, refusing),
+                    reason: if proxy.is_some() {
+                        unanswered_through_a_proxy(&error, &validated_url)
+                    } else {
+                        unanswered(&error, refusing)
+                    },
                 })
         };
         let resp = match outcome {
@@ -615,6 +620,13 @@ async fn send_pinned(
         };
         let status = resp.status();
         let resp_headers = resp.headers().clone();
+
+        // Of a request over http, which has no tunnel, the proxy's refusal comes as an answer. A
+        // server never gives this one.
+        let is_the_proxys = proxy.is_some() && validated_url.scheme() == "http";
+        if is_the_proxys && status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+            return Err(not_sent(proxy_wants_a_login(&validated_url)));
+        }
 
         if is_retryable_status(status) && attempt + 1 < attempts {
             let delay = resp_headers
@@ -874,6 +886,22 @@ fn unanswered(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unanswered {
     causes(error)
         .find_map(|cause| known_cause(cause, dialled))
         .unwrap_or_else(|| Unanswered::Other(chain_words(error)))
+}
+
+/// Why a request to `url` that went through the outbound proxy got no response.
+fn unanswered_through_a_proxy(error: &reqwest::Error, url: &url::Url) -> Unanswered {
+    // Nobody but the proxy was dialled, and over http it is the only one to connect to.
+    let is_http = url.scheme() == "http";
+    match unanswered(error, &[]) {
+        Unanswered::Refused(_) => Unanswered::NotSent(proxy_not_reached(url)),
+        Unanswered::Other(_) if is_http && error.is_connect() => {
+            Unanswered::NotSent(proxy_not_reached(url))
+        }
+        Unanswered::Other(words) => {
+            proxy_refused(&words, url).map_or(Unanswered::Other(words), Unanswered::NotSent)
+        }
+        reason => reason,
+    }
 }
 
 /// What Node would say of a failure `cause` caused, if it is one Node's words
