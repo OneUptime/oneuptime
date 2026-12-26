@@ -190,7 +190,7 @@ pub(super) enum RichLogStage {
     Json,
     Logfmt,
     LabelFilter(LogQLLabelFilterExpr),
-    LineFormat(String),
+    LineFormat(LineTemplate),
     Drop(Vec<String>),
     Keep(Vec<String>),
     Decolorize,
@@ -531,36 +531,78 @@ fn eval_label_filter_expr(expr: &LogQLLabelFilterExpr, labels: &mut LabelMap) ->
     }
 }
 
-fn format_line_template(
-    tmpl: &str,
-    body: &str,
-    labels: &LabelMap,
-    room: &TextRoom,
-) -> Result<String, TextTooLong> {
-    room.take(tmpl.len())?;
-    let mut formatted = String::with_capacity(tmpl.len());
-    let mut rest = tmpl;
-    while let Some(open) = rest.find("{{") {
-        formatted.push_str(&rest[..open]);
-        rest = &rest[open + 2..];
-        if let Some(close) = rest.find("}}") {
-            let token = rest[..close].trim();
-            let key = token.strip_prefix('.').unwrap_or(token);
-            let val = if key == "__line__" {
-                body
-            } else {
-                labels.get(key).map_or("", String::as_str)
+/// What `| line_format` writes in place of a line.
+#[derive(Debug, Clone)]
+pub(super) struct LineTemplate {
+    pub(super) written: String,
+    parts: Vec<TemplatePart>,
+}
+
+#[derive(Debug, Clone)]
+enum TemplatePart {
+    Text(String),
+    /// `{{.label}}`: its value, or nothing when a line has no such label.
+    Label(String),
+    /// `{{__line__}}`
+    Line,
+}
+
+impl LineTemplate {
+    /// Reads a template, or says which part of it is more than text, a label or the line.
+    pub(super) fn of(written: String) -> Result<Self, String> {
+        let mut parts = Vec::new();
+        let mut rest = written.as_str();
+        while let Some(open) = rest.find("{{") {
+            let (text, after) = rest.split_at(open);
+            let Some(close) = after.find("}}") else {
+                return Err(format!(
+                    "line_format's template has a {{{{ with no }}}}: {after:?}."
+                ));
             };
-            room.take(val.len())?;
-            formatted.push_str(val);
-            rest = &rest[close + 2..];
-        } else {
-            formatted.push_str("{{");
-            break;
+            let (part, after) = after.split_at(close + 2);
+            parts.push(TemplatePart::Text(text.to_string()));
+            parts.push(
+                TemplatePart::within_braces(part[2..close].trim()).ok_or_else(|| {
+                    format!(
+                    "line_format reads {{{{.label}}}} and {{{{__line__}}}} only, and {part:?} is \
+                     neither: write each label as {{{{.name}}}}."
+                )
+                })?,
+            );
+            rest = after;
         }
+        parts.push(TemplatePart::Text(rest.to_string()));
+        Ok(Self { written, parts })
     }
-    formatted.push_str(rest);
-    Ok(formatted)
+
+    fn line(&self, body: &str, labels: &LabelMap, room: &TextRoom) -> Result<String, TextTooLong> {
+        room.take(self.written.len())?;
+        let mut line = String::with_capacity(self.written.len());
+        for part in &self.parts {
+            let value = match part {
+                TemplatePart::Text(text) => {
+                    line.push_str(text);
+                    continue;
+                }
+                TemplatePart::Label(name) => labels.get(name).map_or("", String::as_str),
+                TemplatePart::Line => body,
+            };
+            room.take(value.len())?;
+            line.push_str(value);
+        }
+        Ok(line)
+    }
+}
+
+impl TemplatePart {
+    fn within_braces(written: &str) -> Option<Self> {
+        if matches!(written, "__line__" | ".__line__") {
+            return Some(Self::Line);
+        }
+        let name = written.strip_prefix('.')?;
+        let is_label = !name.is_empty() && to_logql_label_name(name) == name;
+        is_label.then(|| Self::Label(name.to_string()))
+    }
 }
 
 /// Runs a full ordered `RichLogStage` pipeline over one log line & sanitized labels. What it makes
@@ -598,8 +640,8 @@ pub(super) fn run_rich_pipeline(
                     return Ok(None);
                 }
             }
-            RichLogStage::LineFormat(tmpl) => {
-                body = format_line_template(tmpl, &body, &labels, room)?;
+            RichLogStage::LineFormat(template) => {
+                body = template.line(&body, &labels, room)?;
             }
             RichLogStage::Drop(names) => {
                 for n in names {

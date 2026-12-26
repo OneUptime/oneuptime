@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Was LogQL abdeckt
 
-- **Log-Abfragen**: Stream-Selektoren mit `=`, `!=`, `=~` und `!~`; Zeilenfilter `|=`, `!=`, `|~` und `!~`, mit `or`; die Parser `json` und `logfmt`; Label-Filter auf Text, Zahlen, Dauern und Größen, mit `and`, `or` und `__error__`; `line_format` mit `{{.label}}`; `drop`, `keep` und `decolorize`.
+- **Log-Abfragen**: Stream-Selektoren mit `=`, `!=`, `=~` und `!~`; Zeilenfilter `|=`, `!=`, `|~` und `!~`, mit `or`; die Parser `json` und `logfmt`; Label-Filter auf Text, Zahlen, Dauern und Größen, mit `and`, `or` und `__error__`; `line_format` mit `{{.label}}` und `{{__line__}}`; `drop`, `keep` und `decolorize`.
 - **Metrikabfragen**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` und `absent_over_time`; über ein mit `unwrap` genommenes Label (mit `duration()` oder `bytes()`) `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` und `quantile_over_time`; und `offset`.
 - **Rund um sie**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` und `bottomk`, mit `by` oder `without`; Arithmetik, Vergleiche (mit `bool`), `and`, `or` und `unless`, mit `on`, `ignoring`, `group_left` und `group_right`; `sort`, `sort_desc`, `label_replace` und `vector()`.
 
-Die Parser `pattern`, `regexp` und `unpack`, `label_format`, `json` mit benannten Feldern, `ip()`-Filter und `line_format`-Vorlagen über `{{.label}}` hinaus sind noch nicht verfügbar. Eine Abfrage, die eines davon verwendet, wird mit einer Meldung abgelehnt, die es nennt.
+Die Parser `pattern`, `regexp` und `unpack`, `label_format`, `json` und `logfmt` mit benannten Feldern oder Flags, `drop` und `keep` mit einem Wert, `ip()`-Filter und `line_format`-Vorlagen über `{{.label}}` und `{{__line__}}` hinaus sind noch nicht verfügbar. Eine Abfrage, die eines davon verwendet, wird mit einer Meldung abgelehnt, die es nennt.
 
 ## Die API
 

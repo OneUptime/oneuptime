@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Qué cubre LogQL
 
-- **Consultas de registros**: selectores de flujo con `=`, `!=`, `=~` y `!~`; filtros de línea `|=`, `!=`, `|~` y `!~`, con `or`; los analizadores `json` y `logfmt`; filtros de etiquetas sobre texto, números, duraciones y tamaños, con `and`, `or` y `__error__`; `line_format` con `{{.label}}`; `drop`, `keep` y `decolorize`.
+- **Consultas de registros**: selectores de flujo con `=`, `!=`, `=~` y `!~`; filtros de línea `|=`, `!=`, `|~` y `!~`, con `or`; los analizadores `json` y `logfmt`; filtros de etiquetas sobre texto, números, duraciones y tamaños, con `and`, `or` y `__error__`; `line_format` con `{{.label}}` y `{{__line__}}`; `drop`, `keep` y `decolorize`.
 - **Consultas de métricas**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` y `absent_over_time`; sobre una etiqueta tomada con `unwrap` (con `duration()` o `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` y `quantile_over_time`; y `offset`.
 - **Alrededor de ellas**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` y `bottomk`, con `by` o `without`; aritmética, comparaciones (con `bool`), `and`, `or` y `unless`, con `on`, `ignoring`, `group_left` y `group_right`; `sort`, `sort_desc`, `label_replace` y `vector()`.
 
-Los analizadores `pattern`, `regexp` y `unpack`, `label_format`, `json` con campos con nombre, los filtros `ip()` y las plantillas de `line_format` más allá de `{{.label}}` aún no están disponibles. Una consulta que use uno se rechaza con un mensaje que lo nombra.
+Los analizadores `pattern`, `regexp` y `unpack`, `label_format`, `json` y `logfmt` con campos con nombre o con flags, `drop` y `keep` con un valor, los filtros `ip()` y las plantillas de `line_format` más allá de `{{.label}}` y `{{__line__}}` aún no están disponibles. Una consulta que use uno se rechaza con un mensaje que lo nombra.
 
 ## La API
 

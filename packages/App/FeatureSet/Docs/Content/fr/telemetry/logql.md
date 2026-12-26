@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Ce que couvre LogQL
 
-- **Requêtes de journaux** : sélecteurs de flux avec `=`, `!=`, `=~` et `!~` ; filtres de ligne `|=`, `!=`, `|~` et `!~`, avec `or` ; les analyseurs `json` et `logfmt` ; filtres de labels sur du texte, des nombres, des durées et des tailles, avec `and`, `or` et `__error__` ; `line_format` avec `{{.label}}` ; `drop`, `keep` et `decolorize`.
+- **Requêtes de journaux** : sélecteurs de flux avec `=`, `!=`, `=~` et `!~` ; filtres de ligne `|=`, `!=`, `|~` et `!~`, avec `or` ; les analyseurs `json` et `logfmt` ; filtres de labels sur du texte, des nombres, des durées et des tailles, avec `and`, `or` et `__error__` ; `line_format` avec `{{.label}}` et `{{__line__}}` ; `drop`, `keep` et `decolorize`.
 - **Requêtes de métriques** : `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` et `absent_over_time` ; sur un label pris avec `unwrap` (avec `duration()` ou `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` et `quantile_over_time` ; et `offset`.
 - **Autour d'elles** : `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` et `bottomk`, avec `by` ou `without` ; l'arithmétique, les comparaisons (avec `bool`), `and`, `or` et `unless`, avec `on`, `ignoring`, `group_left` et `group_right` ; `sort`, `sort_desc`, `label_replace` et `vector()`.
 
-Les analyseurs `pattern`, `regexp` et `unpack`, `label_format`, `json` avec des champs nommés, les filtres `ip()` et les modèles `line_format` au-delà de `{{.label}}` ne sont pas encore disponibles. Une requête qui en utilise un est refusée avec un message qui le nomme.
+Les analyseurs `pattern`, `regexp` et `unpack`, `label_format`, `json` et `logfmt` avec des champs nommés ou des options, `drop` et `keep` avec une valeur, les filtres `ip()` et les modèles `line_format` au-delà de `{{.label}}` et `{{__line__}}` ne sont pas encore disponibles. Une requête qui en utilise un est refusée avec un message qui le nomme.
 
 ## L'API
 
