@@ -48,7 +48,7 @@ mod serialize;
 mod slos;
 mod traces;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -510,31 +510,27 @@ struct Definition {
     toolsets: Vec<String>,
 }
 
-/// The tools' definitions by name. `tools.json` is part of this crate: the tests read it, and one
-/// that could not be read would leave its tools out of the catalog.
-fn definitions() -> &'static HashMap<String, Definition> {
-    static DEFINITIONS: OnceLock<HashMap<String, Definition>> = OnceLock::new();
-    DEFINITIONS.get_or_init(|| {
-        serde_json::from_str::<Vec<Definition>>(include_str!("tools.json"))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|definition| (definition.name.clone(), definition))
-            .collect()
-    })
+/// The tools' definitions, in the order Node listed them. `tools.json` is part of this crate: the
+/// tests read it, and one that could not be read would leave its tools out of the catalog.
+fn definitions() -> &'static [Definition] {
+    static DEFINITIONS: OnceLock<Vec<Definition>> = OnceLock::new();
+    DEFINITIONS.get_or_init(|| serde_json::from_str(include_str!("tools.json")).unwrap_or_default())
+}
+
+fn definition(name: &str) -> Option<&'static Definition> {
+    definitions().iter().find(|tool| tool.name == name)
 }
 
 /// Whether `toolset` holds the tool `name`; none when it is not one of these tools.
 pub(crate) fn in_toolset(name: &str, toolset: &str) -> Option<bool> {
-    definitions()
-        .get(name)
-        .map(|tool| tool.toolsets.iter().any(|held_by| held_by == toolset))
+    definition(name).map(|tool| tool.toolsets.iter().any(|held_by| held_by == toolset))
 }
 
 /// The tools this server offers, as Node's `generateSreIntelligenceTools` lists them.
 pub(crate) fn descriptors() -> Vec<McpToolDescriptor> {
-    TOOLS
+    definitions()
         .iter()
-        .filter_map(|tool| definitions().get(tool.name))
+        .filter(|definition| TOOLS.iter().any(|tool| tool.name == definition.name))
         .map(|tool| McpToolDescriptor {
             name: tool.name.clone(),
             description: tool.description.clone(),
@@ -599,7 +595,7 @@ impl Toolbox<'_> {
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpToolFailure> {
         let (Some(auth), Some(api), Some(definition)) =
-            (self.auth, self.api, definitions().get(tool.name))
+            (self.auth, self.api, definition(tool.name))
         else {
             return Err(McpToolFailure::from(not_run_message(tool.name)));
         };
@@ -730,7 +726,10 @@ mod tests {
     #[test]
     fn every_tool_is_defined_and_every_definition_runs() {
         let run: BTreeSet<&str> = TOOLS.iter().map(|tool| tool.name).collect();
-        let defined: BTreeSet<&str> = definitions().keys().map(String::as_str).collect();
+        let defined: BTreeSet<&str> = definitions()
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
         assert_eq!(run, defined);
         assert_eq!(run.len(), TOOLS.len());
         assert_eq!(descriptors().len(), TOOLS.len());
@@ -819,7 +818,7 @@ mod tests {
 
     #[test]
     fn arguments_the_schema_does_not_name_are_dropped() -> Result<(), String> {
-        let definition = definitions().get("get_trace").ok_or("get_trace")?;
+        let definition = definition("get_trace").ok_or("get_trace")?;
         let given = json!({"traceId": "abc", "projectId": PROJECT, "isRoot": true});
         assert_eq!(
             Value::Object(taken_arguments(

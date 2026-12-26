@@ -2,11 +2,11 @@
 
 use crate::always_ask::{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION};
 use crate::catalog::{
-    parse_toolsets_param, unknown_toolsets_message, McpToolAccess, McpToolDescriptor,
-    McpToolFailure, ToolCallRefusal, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME,
+    McpToolAccess, McpToolDescriptor, McpToolFailure, ToolCallRefusal, CALL_READ_TOOL_NAME,
     NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::sdk_schema;
+use crate::toolsets::{parse_toolsets_param, unknown_toolsets_message, AVAILABLE_TOOLSETS};
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, StatusCode};
@@ -457,12 +457,14 @@ fn count_tool_call(
     answered: &Result<Value, String>,
     started: Instant,
 ) {
-    let is_known = !matches!(
-        state
-            .catalog
-            .resolve_callable_tool(name, None, state.write_policy),
-        Err(ToolCallRefusal::Unknown { .. })
-    );
+    let called = state
+        .catalog
+        .resolve_callable_tool(name, None, state.write_policy);
+    let name = match &called {
+        Ok(tool) => tool.name.as_str(),
+        Err(ToolCallRefusal::Unknown { .. }) => "unknown",
+        Err(_) => name,
+    };
     let outcome = match answered {
         Ok(result) if result.get("isError").and_then(Value::as_bool) == Some(true) => "refused",
         Ok(_) => "success",
@@ -472,10 +474,7 @@ fn count_tool_call(
         &automation::MCP_TOOL_CALL_COUNT,
         &automation::MCP_TOOL_CALL_DURATION,
         started.elapsed().as_secs_f64() * 1000.0,
-        &[
-            ("mcp.tool.name", if is_known { name } else { "unknown" }),
-            ("outcome", outcome),
-        ],
+        &[("mcp.tool.name", name), ("outcome", outcome)],
     );
 }
 

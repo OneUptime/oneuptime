@@ -496,7 +496,7 @@ fn emit_pg_model(
     };
     let base = normalize_crud_path(raw_base);
     let schema_name = table.table_name;
-    let tag_name = api_singular_name(table.table_name, table.singular_name);
+    let tag_name = api_singular_name(table);
     tags.push(build_pg_model_tag(table, cat, tag_name));
     let meta = insert_pg_model_schemas(table, version, &flags, schemas);
     insert_read_paths(&base, schema_name, tag_name, &flags, &meta, paths);
