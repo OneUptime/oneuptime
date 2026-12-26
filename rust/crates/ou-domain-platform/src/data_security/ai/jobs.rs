@@ -26,7 +26,8 @@ pub const PROPOSE_OWNER_RULES_JOB: &str = "DataSecurity:ProposeOwnerRules";
 pub const DRAFT_RECORDS_SCHEDULE: &str = "DataSecurity:DraftRecordsOfProcessing";
 /// Has OneUptime AI draft the records of processing of one project's stores.
 pub const DRAFT_RECORDS_JOB: &str = "DataSecurity:DraftRecords";
-/// Hourly schedule that queues custom data type discovery for projects with proving types.
+/// Hourly schedule that queues custom data type discovery for projects with proving types, and ends
+/// the changes nobody works on any more.
 pub const DECIDE_DATA_TYPES_SCHEDULE: &str = "DataSecurity:DecideDataTypes";
 /// Has OneUptime AI discover and prove custom data types for one project.
 pub const DISCOVER_DATA_TYPES_JOB: &str = "DataSecurity:DiscoverDataTypes";

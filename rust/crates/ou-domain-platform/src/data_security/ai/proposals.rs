@@ -35,6 +35,7 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::again::until_it_works;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::owed_notices::Notice as _;
 use serde_json::{json, Map, Value};
@@ -641,7 +642,10 @@ where
 
     match applied {
         Ok((result, summary_markdown, details_markdown)) => {
-            if let Err(error) = note_made(&deps.pool, proposal, proposal_id, &result).await {
+            let noted = until_it_works("saying that OneUptime AI made a change", || {
+                note_made(&deps.pool, proposal, proposal_id, &result)
+            });
+            if let Err(error) = noted.await {
                 tracing::error!(
                     "DataSecurity AI: could not mark autonomous proposal {proposal_id} applied: {error}"
                 );
@@ -681,18 +685,19 @@ where
                 "DataSecurity AI: could not make proposal {proposal_id} of project {}: {shown}",
                 proposal.project_id
             );
-            if let Err(error) = sqlx::query(
-                r#"UPDATE "DataSecurityAiProposal"
-                   SET "status" = 'Failed', "failedAt" = $2, "failureMessage" = $3,
-                       "version" = "version" + 1, "updatedAt" = now()
-                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
-            )
-            .bind(proposal_id)
-            .bind(Utc::now())
-            .bind(&shown)
-            .execute(&deps.pool)
-            .await
-            {
+            let noted = until_it_works("saying that a change could not be made", || {
+                sqlx::query(
+                    r#"UPDATE "DataSecurityAiProposal"
+                       SET "status" = 'Failed', "failedAt" = $2, "failureMessage" = $3,
+                           "version" = "version" + 1, "updatedAt" = now()
+                       WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+                )
+                .bind(proposal_id)
+                .bind(Utc::now())
+                .bind(&shown)
+                .execute(&deps.pool)
+            });
+            if let Err(error) = noted.await {
                 tracing::error!(
                     "DataSecurity AI: could not record that proposal {proposal_id} failed: {error}"
                 );
@@ -722,7 +727,7 @@ where
 }
 
 /// Notes on the proposal that its change was made, and with it what the owners of a store that it
-/// hid data in are owed: that OneUptime AI did so without asking.
+/// hid data in are owed: that OneUptime AI did so without asking. Noted already, it does nothing.
 async fn note_made(
     pool: &PgPool,
     proposal: &Proposal<'_>,

@@ -14,6 +14,7 @@ use ou_domain_platform::data_security::ai::proposals::{
 };
 use ou_domain_platform::data_security::checks::SENSITIVE_DATA_IN_TELEMETRY;
 use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
+use ou_domain_platform::testing::refused_writes::{refuse_updates, PASSES};
 use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::testing::{run_owed_notices, seed};
@@ -233,6 +234,28 @@ async fn an_owner_who_could_not_be_told_of_a_change_made_without_asking_is_told_
         w.says().await?,
         ["The 2 owners of the store and its service were emailed about the change OneUptime AI made."]
     );
+    assert!(w.tell().await?.is_empty());
+    assert_eq!(w.mail.taken().len(), 2);
+    Ok(())
+}
+
+/// The change is made by then, and nothing else knows that it was.
+#[tokio::test]
+async fn a_change_made_without_asking_is_noted_and_told_once_the_database_takes_it() -> TestResult {
+    let Some(w) = World::start().await? else {
+        return Ok(());
+    };
+    let pool = &w.platform.pool;
+    let made = r#""status": "AppliedWithoutAsking""#;
+    refuse_updates(pool, "DataSecurityAiProposal", made, 2, PASSES).await?;
+    w.hide_the_addresses().await?;
+    let status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "DataSecurityAiProposal" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(status, "AppliedWithoutAsking");
     assert!(w.tell().await?.is_empty());
     assert_eq!(w.mail.taken().len(), 2);
     Ok(())
