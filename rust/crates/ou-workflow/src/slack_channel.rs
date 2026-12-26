@@ -8,7 +8,7 @@
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::ChatInlineImages;
 use ou_notifications::slack::{
-    build_slack_blocks, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput, SlackChannelNames,
+    slack_messages, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput, SlackChannelNames,
     SlackClient, SlackError, SlackPostResult,
 };
 use ou_notifications::workspace_refusal::{channel_not_found_reason, describe_slack_error};
@@ -41,7 +41,9 @@ pub(crate) enum SlackMessage<'a> {
 
 /// A message as it is sent, and what a notification says of it.
 struct ReadyMessage {
-    built: BuiltSlackBlocks,
+    first: BuiltSlackBlocks,
+    /// The rest of one that has more blocks than Slack takes in a message.
+    others: Vec<BuiltSlackBlocks>,
     text: String,
 }
 
@@ -103,40 +105,47 @@ impl ConnectedSlack<'_> {
                 let token = &self.auth.auth_token;
                 let images = self.slack.upload_images_in(token, &[markdown]).await;
                 let blocks = [SlackBlockInput::Markdown(markdown.to_owned())];
+                let (first, others) = slack_messages(&blocks, &images);
                 ReadyMessage {
-                    built: build_slack_blocks(&blocks, &images, false),
+                    first,
+                    others,
                     text: ChatInlineImages::to_text(markdown),
                 }
             }
             SlackMessage::Blocks(blocks, text) => ReadyMessage {
-                built: BuiltSlackBlocks {
+                first: BuiltSlackBlocks {
                     blocks: blocks.to_vec(),
                     blocks_without_images: blocks.to_vec(),
                 },
+                others: Vec::new(),
                 text: text.to_owned(),
             },
         }
     }
 
-    /// Posts in a channel; when Slack says that the bot is not in it, joins it and posts then.
+    /// Posts in a channel; when Slack says that the bot is not in it, joins it and posts then. Of
+    /// several messages, says where the first is.
     async fn post_in(
         &self,
         channel_id: &str,
-        ReadyMessage { built, text }: &ReadyMessage,
+        message: &ReadyMessage,
     ) -> Result<SlackPostResult, SlackError> {
         let token = &self.auth.auth_token;
-        let posted = self
-            .slack
-            .chat_post_message(token, channel_id, text, built, None)
-            .await;
-        match posted {
-            Err(SlackError::Api { code, .. }) if code == "not_in_channel" => {}
-            posted => return posted,
+        let post = |built| {
+            self.slack
+                .chat_post_message(token, channel_id, &message.text, built, None)
+        };
+        let first = match post(&message.first).await {
+            Err(SlackError::Api { code, .. }) if code == "not_in_channel" => {
+                self.slack.conversations_join(token, channel_id).await?;
+                post(&message.first).await?
+            }
+            posted => posted?,
+        };
+        for other in &message.others {
+            post(other).await?;
         }
-        self.slack.conversations_join(token, channel_id).await?;
-        self.slack
-            .chat_post_message(token, channel_id, text, built, None)
-            .await
+        Ok(first)
     }
 
     /// The channel of that name the bot can see. For a whole Enterprise organization that is in
