@@ -12,6 +12,7 @@
 pub mod auth;
 pub mod aws_firehose_metrics;
 mod cloud_logging;
+mod cloudwatch_logs;
 pub mod compatible;
 pub mod compatible_decoders;
 pub mod dataset_matching;

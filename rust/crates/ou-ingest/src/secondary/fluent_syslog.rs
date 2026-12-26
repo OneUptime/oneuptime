@@ -10,7 +10,7 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant as TokioInstant;
 
 // ============================================================================
-// 1. A JSON record as a log
+// 1. The time a JSON record states
 // ============================================================================
 
 pub(super) fn parse_flexible_timestamp_ns(val: Option<&Value>, now_ns: u64) -> u64 {
@@ -51,110 +51,6 @@ pub(super) fn parse_flexible_timestamp_ns(val: Option<&Value>, now_ns: u64) -> u
             }
         }
         _ => now_ns,
-    }
-}
-
-pub(super) fn fluent_record_to_otlp_log(
-    record: Value,
-    now_ns: u64,
-) -> (String, String, OtlpLogRecord) {
-    match record {
-        Value::Object(mut obj) => {
-            let body = obj
-                .remove("message")
-                .or_else(|| obj.remove("log"))
-                .or_else(|| obj.remove("msg"))
-                .map(|v| json_value_to_string(&v))
-                .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
-            let raw_sev = obj
-                .get("level")
-                .or_else(|| obj.get("severity"))
-                .or_else(|| obj.get("log_level"))
-                .or_else(|| obj.get("lvl"))
-                .or_else(|| obj.get("priority"))
-                .or_else(|| obj.get("status"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let sev_num = {
-                let n = if !raw_sev.is_empty() {
-                    log_severity_number_from_text(raw_sev)
-                } else {
-                    let first = body
-                        .trim_start()
-                        .split(|c: char| !c.is_ascii_alphanumeric())
-                        .find(|w| !w.is_empty())
-                        .unwrap_or("");
-                    log_severity_number_from_text(first)
-                };
-                if n > 0 {
-                    n
-                } else {
-                    9
-                }
-            };
-            let time_ns = parse_flexible_timestamp_ns(
-                obj.get("time")
-                    .or_else(|| obj.get("timestamp"))
-                    .or_else(|| obj.get("@timestamp"))
-                    .or_else(|| obj.get("date"))
-                    .or_else(|| obj.get("ts")),
-                now_ns,
-            );
-            let service = obj
-                .get("service")
-                .or_else(|| obj.get("service_name"))
-                .or_else(|| obj.get("serviceName"))
-                .or_else(|| obj.get("app"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let host = obj
-                .get("host")
-                .or_else(|| obj.get("hostname"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let attrs: Vec<KeyValue> = flatten_string_map(&obj)
-                .into_iter()
-                .map(|(k, v)| kv_str(k, json_value_to_string(&v)))
-                .collect();
-            (
-                service,
-                host,
-                OtlpLogRecord {
-                    time_unix_nano: time_ns,
-                    observed_time_unix_nano: now_ns,
-                    severity_number: sev_num,
-                    severity_text: canonical_severity_text_for_number(sev_num).to_string(),
-                    body: Some(AnyValue::String(body)),
-                    attributes: attrs,
-                    dropped_attributes_count: 0,
-                    flags: 0,
-                    trace_id: String::new(),
-                    span_id: String::new(),
-                    event_name: String::new(),
-                },
-            )
-        }
-        other => (
-            String::new(),
-            String::new(),
-            OtlpLogRecord {
-                time_unix_nano: now_ns,
-                observed_time_unix_nano: now_ns,
-                severity_number: 9,
-                severity_text: "Information".to_string(),
-                body: Some(AnyValue::String(json_value_to_string(&other))),
-                attributes: Vec::new(),
-                dropped_attributes_count: 0,
-                flags: 0,
-                trace_id: String::new(),
-                span_id: String::new(),
-                event_name: String::new(),
-            },
-        ),
     }
 }
 
