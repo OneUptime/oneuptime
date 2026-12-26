@@ -336,7 +336,8 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
             }
         ]
     });
-    let merged_tx = merge_transceiver_snapshot(&mut tx_snmp, Some(&prev_tx), now);
+    let merged_tx =
+        merge_transceiver_snapshot(&mut tx_snmp, Some(&prev_tx), now).unwrap_or_default();
     assert_eq!(merged_tx[0]["health"], json!("healthy"));
     // Legacy array migrated to canonical `{ firstDay, dailyAverageDbm, lastDaySamples }` object,
     // pruning days older than 30 days and folding today's second reading into the running average.
@@ -347,7 +348,8 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     );
     assert_eq!(merged_tx[0]["rxPowerHistory"]["lastDaySamples"], json!(2));
     assert_eq!(merged_tx[1]["health"], json!("notDetected"));
-    assert_eq!(merged_tx[2]["health"], json!("portDisabled"));
+    // One that is gone from a port that is switched off is forgotten.
+    assert_eq!(merged_tx.as_array().map(Vec::len), Some(2));
 
     // A4-T7-03: materialize_table_snapshots reads SnmpTableResultRow.values (wire format from ou-probe).
     let probe_table_results = [json!({
@@ -376,10 +378,11 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         probe_snaps[0]["rows"][0]["cells"]["1.3.6.1.4.1.9.9.13.1.5.1.3"]["isHealthy"],
         json!(false)
     );
-    // Walk failed preserves previous state untouched
+    // A walk that failed leaves what is stored alone, and the criteria judge that.
     let mut tx_fail = json!({ "transceiverWalkFailure": "timeout" });
     let preserved = merge_transceiver_snapshot(&mut tx_fail, Some(&prev_tx), now);
-    assert_eq!(preserved.as_array().map(Vec::len), Some(3));
+    assert_eq!(preserved, None);
+    assert_eq!(tx_fail["transceivers"], prev_tx);
 
     // --- probe_step_gate ---
     assert!(is_capability_declared(
