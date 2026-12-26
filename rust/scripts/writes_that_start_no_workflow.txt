@@ -135,6 +135,7 @@ rust/crates/ou-domain-incidents/src/grouping/pg_helpers.rs
 
 rust/crates/ou-domain-incidents/src/hooks/feeds/episode_members.rs
   sync_episode_after_member_change: UPDATE {rec_table}, {ep_table} - only without the server's service, which the server always sets
+  count_episode_records: UPDATE {ep_table}, {ep_table} - told by sync_episode_count_and_templates
 
 rust/crates/ou-domain-incidents/src/hooks/lifecycle/model_hooks.rs
   recount_linked_alerts: UPDATE Incident - Node: IncidentAlertService.refreshLinkedAlertCount, raw SQL
@@ -761,6 +762,10 @@ rust/crates/ou-workers/src/executors/stored_checks/trimming.rs
 rust/crates/ou-workers/src/executors/telemetry/recording_rules.rs
   rollback_recording_rule_watermark: UPDATE {table} - none of its tables has workflows
   compute_single_recording_rule: UPDATE {table} - none of its tables has workflows
+
+rust/crates/ou-workers/src/user_notifications/what_became.rs
+  update: UPDATE {table} - a workflow can wait for the new log of a message only
+  write: INSERT TelegramLog - told by until_taken
 
 rust/crates/ou-workflow/src/model_store.rs
   create_one_with_misc: UPDATE Incident - part of the create before it, which starts them
