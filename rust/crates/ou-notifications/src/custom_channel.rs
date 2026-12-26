@@ -667,16 +667,19 @@ pub fn render_mqtt_topic_template(template: &str, payload: &Value) -> Result<Str
     }
 
     let lookup = |token: &str| -> Option<String> {
-        let val = match token {
-            "user.id" => payload.pointer("/user/id").and_then(Value::as_str),
-            "user.email" => payload.pointer("/user/email").and_then(Value::as_str),
-            "project.id" => payload.pointer("/project/id").and_then(Value::as_str),
-            "event" => payload.get("event").and_then(Value::as_str),
-            "recordType" => payload.get("recordType").and_then(Value::as_str),
-            "channel.id" => payload.pointer("/channel/id").and_then(Value::as_str),
+        // Where its value is, and what the topic says without one: a test and a notice that is no
+        // page are about no record, and may be of no project (Node's `renderMqttTopicTemplate`).
+        let (place, without) = match token {
+            "user.id" => ("/user/id", "unknown"),
+            "user.email" => ("/user/email", "unknown"),
+            "channel.id" => ("/channel/id", "unknown"),
+            "project.id" => ("/project/id", "none"),
+            "recordType" => ("/recordType", "none"),
+            "event" => ("/event", "event"),
             _ => return None,
         };
-        Some(sanitize_mqtt_topic_segment(val, "unknown"))
+        let value = payload.pointer(place).and_then(Value::as_str);
+        Some(sanitize_mqtt_topic_segment(value, without))
     };
 
     let mut out = String::with_capacity(tpl.len());
@@ -1364,6 +1367,50 @@ mod tests {
             json!("INC-42")
         );
         assert_eq!(webhook_payload["incident"]["severity"], json!("Critical"));
+    }
+
+    /// An app that waits for them at the broker knows them by this topic (#17988).
+    #[test]
+    fn a_message_of_no_project_and_no_record_goes_to_the_topic_that_says_none(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let named = |id: &str| CustomChannelReference {
+            id: id.to_owned(),
+            name: "Acme".to_owned(),
+        };
+        let jane = CustomChannelPerson {
+            id: "u1".to_owned(),
+            name: "Jane".to_owned(),
+            email: "jane@example.com".to_owned(),
+        };
+        let test = build_custom_channel_test_payload(&CustomChannelTestInput {
+            sent_at: Utc::now(),
+            channel: named("c1"),
+            project: None,
+            user: jane.clone(),
+        });
+        let notice = build_custom_channel_notification_payload(&CustomChannelNotificationInput {
+            sent_at: Utc::now(),
+            channel: named("c1"),
+            title: "You are on call".to_owned(),
+            message: "Until tomorrow".to_owned(),
+            project: Some(named("p1")),
+            user: jane,
+            notification_type: "on-call".to_owned(),
+            url: None,
+        });
+        let topic = |template: &str, sent: &Value| render_mqtt_topic_template(template, sent);
+        let template = "alerts/{{event}}/{{project.id}}/{{recordType}}/{{user.email}}";
+        assert_eq!(
+            topic(template, &test)?,
+            "alerts/test/none/none/jane@example.com"
+        );
+        assert_eq!(
+            topic(template, &notice)?,
+            "alerts/notification/p1/none/jane@example.com"
+        );
+        let nobody = "{{user.id}}/{{user.email}}/{{channel.id}}/{{event}}";
+        assert_eq!(topic(nobody, &json!({}))?, "unknown/unknown/unknown/event");
+        Ok(())
     }
 
     #[test]
