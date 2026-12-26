@@ -52,9 +52,7 @@ pub(super) fn response_body(body: Option<&Value>) -> Json {
         None | Some(Value::Null) | Some(Value::Bool(false)) => Json::Object(Vec::new()),
         Some(Value::String(text)) if text.is_empty() => Json::Object(Vec::new()),
         Some(Value::Number(number)) if number.as_f64() == Some(0.0) => Json::Object(Vec::new()),
-        Some(Value::String(text)) => {
-            Json::parse(text).unwrap_or_else(|| Json::String(text.clone()))
-        }
+        Some(Value::String(text)) => Json::of_body(text),
         Some(other) => Json::from(other),
     };
     match parsed {
@@ -108,11 +106,11 @@ pub fn to_title_line(text: &str) -> String {
 /// Builds the storage map a title renders against (`MonitorTemplateUtil.buildTitleStorageMap`):
 /// cuts sender-written Incoming Email fields and Exceptions fields to 150-char single lines so
 /// they cannot crowd out a 500-char title.
-pub fn title_storage_map(monitor_type: &str, map: &Json) -> Json {
+pub fn title_storage_map<'a>(monitor_type: &str, map: &'a Json) -> Cow<'a, Json> {
+    let Json::Object(entries) = map else {
+        return Cow::Borrowed(map);
+    };
     if monitor_type == "Incoming Email" {
-        let Json::Object(entries) = map else {
-            return map.clone();
-        };
         let out = entries
             .iter()
             .map(|(k, v)| {
@@ -124,12 +122,9 @@ pub fn title_storage_map(monitor_type: &str, map: &Json) -> Json {
                 (k.clone(), v.clone())
             })
             .collect();
-        return Json::Object(out);
+        return Cow::Owned(Json::Object(out));
     }
     if monitor_type == "Exceptions" {
-        let Json::Object(entries) = map else {
-            return map.clone();
-        };
         let out = entries
             .iter()
             .map(|(k, v)| {
@@ -165,9 +160,9 @@ pub fn title_storage_map(monitor_type: &str, map: &Json) -> Json {
                 (k.clone(), v.clone())
             })
             .collect();
-        return Json::Object(out);
+        return Cow::Owned(Json::Object(out));
     }
-    map.clone()
+    Cow::Borrowed(map)
 }
 
 fn copy_entry(entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>) {
@@ -617,15 +612,17 @@ fn populate_database_and_status_page_storage_map(
 }
 
 /// The values a check's templates read (`MonitorTemplateUtil.buildTemplateStorageMap`)
-/// across EVERY monitor type supported by OneUptime.
-pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
+/// across EVERY monitor type supported by OneUptime. The body of an answer or of a request is
+/// only read for `texts` of which one names it.
+pub fn storage_map(monitor: &MonitorIdentity, check: &Value, texts: &[&str]) -> Json {
+    let is_named = |name: &str| texts.iter().any(|text| text.contains(name));
     let mut entries: Vec<(String, Json)> = Vec::new();
     match monitor.monitor_type.as_str() {
         "API" | "Website" => {
-            entries.push((
-                "responseBody".to_string(),
-                response_body(check.get("responseBody")),
-            ));
+            if is_named("responseBody") {
+                let body = response_body(check.get("responseBody"));
+                entries.push(("responseBody".to_string(), body));
+            }
             copy_entry(
                 &mut entries,
                 "responseHeaders",
@@ -644,8 +641,10 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
             copy_entry(&mut entries, "isOnline", check.get("isOnline"));
         }
         "Incoming Request" => {
-            if let Some(body) = request_body(check) {
-                entries.push(("requestBody".to_string(), body));
+            if is_named("requestBody") {
+                if let Some(body) = request_body(check) {
+                    entries.push(("requestBody".to_string(), body));
+                }
             }
             copy_entry(&mut entries, "requestHeaders", check.get("requestHeaders"));
             copy_entry(&mut entries, "requestMethod", check.get("requestMethod"));

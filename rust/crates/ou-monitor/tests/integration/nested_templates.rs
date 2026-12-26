@@ -33,6 +33,7 @@ fn placeable() -> Json {
             monitor_type: "Server".to_owned(),
         },
         &json!({}),
+        &[],
     );
     if let Json::Object(entries) = &mut map {
         entries.push(("disks".to_owned(), Json::from(&json!([{"path": "/data"}]))));

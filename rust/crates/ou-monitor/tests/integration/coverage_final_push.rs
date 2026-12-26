@@ -525,7 +525,7 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
         "responseCode": 200,
         "responseBody": "{\"text\":\"line1\\nline2\\r\\u0000\\u2028\\u2029\\\\end\",\"num\":42,\"arr\":[1],\"empty\":null}"
     });
-    let smap = build_expression_storage_map("API", &check);
+    let smap = build_expression_storage_map("API", &check, "{{responseStatusCode}} === 200");
     assert_eq!(
         deep_find(&smap, "responseStatusCode"),
         Some(Json::Number(200.0))
@@ -944,6 +944,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     let custom_map = build_expression_storage_map(
         "Custom",
         &json!({ "responseCode": 201, "responseBody": "{\"k\":1}" }),
+        "{{responseStatusCode}} === 201",
     );
     assert_eq!(
         deep_find(&custom_map, "responseStatusCode"),
