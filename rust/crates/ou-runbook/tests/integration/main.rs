@@ -56,6 +56,7 @@ mod run_access_pg_tests;
 mod run_audit_tests;
 mod run_trigger_tests;
 mod runbook_inputs_tests;
+mod runbook_step_id_tests;
 mod runbook_variables_claim_tests;
 mod runner_bash_step_tests;
 mod runner_config_tests;

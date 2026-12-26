@@ -2005,3 +2005,57 @@ async fn audit_batch6_dashboard_runbook_dst_and_form_branding_images() -> TestRe
 
     Ok(())
 }
+
+/// Two steps of a runbook never have the same ID (#18622): a save gives a step without one an ID,
+/// and says which steps have the same.
+#[tokio::test]
+async fn a_runbook_is_saved_with_an_id_for_each_step() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool, false).await?;
+    let runbooks = table("Runbook")?;
+    let owner = owner_props(h.user_id, h.project_id, None);
+    let manual = |title: &str, id: Value| json!({ "id": id, "type": "Manual", "title": title });
+    let runbook = |steps: Value| {
+        row(json!({ "projectId": h.project_id.to_string(), "name": "Recover", "steps": steps }))
+    };
+
+    let sent = json!([{ "type": "Manual", "title": "Check" }, manual("Confirm", json!("confirm"))]);
+    let created = h
+        .service
+        .create(runbooks, runbook(sent.clone()), &owner, vec![])
+        .await?
+        .record;
+    let id = created.get("_id").and_then(Value::as_str).ok_or("no id")?;
+    let id = Uuid::parse_str(id)?;
+    let saved = json!([
+        manual("Check", json!("step-1")),
+        manual("Confirm", json!("confirm"))
+    ]);
+    let steps = || {
+        sqlx::query_scalar::<_, Value>("SELECT steps FROM \"Runbook\" WHERE _id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    assert_eq!(steps().await?, saved);
+    // Whoever sends the same list again, as Terraform does, changes nothing.
+    let change = UpdateBy::by_id(id, row(json!({ "steps": sent })), owner.clone());
+    assert_eq!(h.service.update_by(runbooks, change).await?, 1);
+    assert_eq!(steps().await?, saved);
+
+    let twice = json!([
+        manual("Check", json!("a")),
+        manual("Confirm", json!("a")),
+        manual("Tell", json!("b"))
+    ]);
+    let refused = "Steps 1 (\"Check\") and 2 (\"Confirm\") of this runbook have the same ID, \"a\". Give each step an ID of its own, or leave the ID out: OneUptime then gives the step one.";
+    let refused = Some(DbError::BadData(refused.to_string()));
+    let created = h
+        .service
+        .create(runbooks, runbook(twice.clone()), &owner, vec![])
+        .await;
+    assert_eq!(created.err(), refused);
+    let change = UpdateBy::by_id(id, row(json!({ "steps": twice })), owner);
+    assert_eq!(h.service.update_by(runbooks, change).await.err(), refused);
+    assert_eq!(steps().await?, saved);
+    Ok(())
+}

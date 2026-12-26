@@ -5,12 +5,13 @@
 //! (`Completed`, `Failed`, `TimedOut`, `Cancelled`).
 //!
 //! A run is written round the service by whatever starts it, which tells the audit log itself
-//! ([`record_run_started`]).
+//! ([`record_run_started`]). Its steps are read with the IDs they go by.
 
+use crate::runbook_step_ids::write_step_ids_of_a_run;
 use async_trait::async_trait;
 use ou_db_pg::{
-    find_table, CarryForward, DbError, HookContext, InteractionProps, ModelHooks, OnUpdate,
-    PgService, UpdateBy,
+    find_table, CarryForward, DbError, HookContext, InteractionProps, ModelHooks, OnFind, OnUpdate,
+    PgRow, PgService, UpdateBy,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -55,6 +56,22 @@ pub struct RunbookExecutionHooks;
 
 #[async_trait]
 impl ModelHooks for RunbookExecutionHooks {
+    /// A person acts on a step by the ID that is read here, so it is the one the run knows it by,
+    /// also in a run that was written before its steps had IDs of their own.
+    async fn on_find_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_find: &mut OnFind,
+        mut rows: Vec<PgRow>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        for row in &mut rows {
+            if let Some(Value::Array(states)) = row.get_mut("stepExecutions") {
+                write_step_ids_of_a_run(states);
+            }
+        }
+        Ok(rows)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
