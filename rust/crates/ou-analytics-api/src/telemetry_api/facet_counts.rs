@@ -1,11 +1,12 @@
 //! The counts beside a list of logs, spans, exceptions or metrics: how many rows each value of a
 //! facet has.
 //!
-//! One read counts all facets that the sums per minute know, and the services, hosts and other
-//! resources of a row with them: they are one column, whatever their kind. The kinds, names and
-//! attributes of spans are in no sum. They are counted in the newest spans, and the answer says
-//! which facets were when the range has more. A read that fails leaves the counts of the others,
-//! and the answer names what was not counted.
+//! One read counts all facets that the sums per minute know, the services among them: the
+//! resource a row is filed under is one column, whatever its kind. Another counts the hosts, the
+//! clusters and the other resources that rows name beside it (`resources_in_rows`). The kinds,
+//! names and attributes of spans are in no sum. They are counted in the newest spans, and the
+//! answer says which facets were when the range has more. A read that fails leaves the counts of
+//! the others, and the answer names what was not counted.
 
 use super::*;
 use ou_db_ch::ClickHouseClient;
@@ -17,7 +18,7 @@ const MAX_FACET_KEYS_PER_REQUEST: usize = 64;
 /// How many of the newest spans the facets are counted in that no sum knows.
 const NEWEST_SPANS: u64 = 10_000;
 
-/// The column of a row's service, host or other resource.
+/// The column of the service, the host or the other resource that a row is filed under.
 const RESOURCE: &str = "primaryEntityId";
 
 /// The span types, which the pages offer as one choice: root spans, entry spans or all. Each has
@@ -112,7 +113,8 @@ pub(super) async fn run_signal_facets(
 
     // The resources come from Postgres, before any row is counted: one that sent nothing is
     // listed too, and a kind the project has none of costs no read of ClickHouse.
-    let listed = match state.pg_pool().or_else(|| headers.pg_pool()) {
+    let pool = state.pg_pool().or_else(|| headers.pg_pool());
+    let listed = match pool {
         Some(pool) => {
             let facets: Vec<AskedFacet<'_>> = asked
                 .keys
@@ -126,6 +128,10 @@ pub(super) async fn run_signal_facets(
         }
         None => HashMap::new(),
     };
+    let in_rows = match pool.filter(|_| is_filtered_by_resources(sig)) {
+        Some(pool) => ResourcesInRows::of(pool, &req.project_id, &listed).await?,
+        None => ResourcesInRows::default(),
+    };
 
     let reads = Sidebar {
         database: state.client.database(),
@@ -133,9 +139,11 @@ pub(super) async fn run_signal_facets(
         req: &req,
         asked: &asked,
         listed: &listed,
+        in_rows: &in_rows,
     }
     .reads()?;
-    let counts = run_reads(&state.client, reads).await?;
+    let has_lists = listed.values().any(|resources| !resources.is_empty());
+    let counts = run_reads(&state.client, reads, has_lists).await?;
     Ok((StatusCode::OK, Json(answer(sig, &asked, listed, counts))).into_response())
 }
 
@@ -147,6 +155,8 @@ struct Sidebar<'a> {
     asked: &'a AskedFacets,
     /// The resources of each facet that is one of resources.
     listed: &'a HashMap<String, Vec<ListedResource>>,
+    /// Those of them that rows name.
+    in_rows: &'a ResourcesInRows,
 }
 
 impl Sidebar<'_> {
@@ -157,6 +167,7 @@ impl Sidebar<'_> {
 
         let mut reads = Vec::new();
         let mut together = Vec::new();
+        let mut named_in_rows = Vec::new();
         let mut of_the_newest = Vec::new();
         for key in &self.asked.keys {
             let resources = self.listed.get(key).map(Vec::as_slice);
@@ -165,6 +176,8 @@ impl Sidebar<'_> {
             }
             if are_mutable {
                 reads.push(self.read_mutable_metrics(key, &metrics, resources)?);
+            } else if self.in_rows.are_of(key) {
+                named_in_rows.push(key.clone());
             } else if let Some(column) = self.shared_column(key) {
                 together.push((key.clone(), column));
             } else if !self.is_in_the_newest(key) {
@@ -179,6 +192,9 @@ impl Sidebar<'_> {
         }
         if !together.is_empty() {
             reads.push(self.read_together(together)?);
+        }
+        if !named_in_rows.is_empty() {
+            reads.push(self.read_in_rows(named_in_rows)?);
         }
         if !of_the_newest.is_empty() {
             reads.push(self.read_newest(&of_the_newest)?);
@@ -307,6 +323,21 @@ impl Sidebar<'_> {
             newest: None,
             stmt,
             settings: self.settings().with_projections(true),
+        })
+    }
+
+    /// Counts the resources that rows name: of each as many rows as the filter by it keeps.
+    fn read_in_rows(&self, facets: Vec<String>) -> Result<FacetRead, AnalyticsApiError> {
+        let mut stmt = Statement::new();
+        self.in_rows.push_counts(&mut stmt, |stmt| {
+            self.push_table(stmt);
+            self.push_filters(stmt, &[])
+        })?;
+        Ok(FacetRead {
+            facets: facets.into_iter().map(|key| (key, 0)).collect(),
+            newest: None,
+            stmt,
+            settings: ResourcesInRows::limited(self.settings()),
         })
     }
 
@@ -485,10 +516,12 @@ fn push_facets(stmt: &mut Statement, values: &[String]) {
 }
 
 /// Runs the reads side by side, so that a slow one holds up no other. One that fails leaves the
-/// counts of the others. When every one of them does, the request fails with what one says.
+/// counts of the others. When every one of them does, the request fails with what one says,
+/// unless the range is too large for them and there are resources to list without a count.
 async fn run_reads(
     client: &ClickHouseClient,
     reads: Vec<FacetRead>,
+    has_lists: bool,
 ) -> Result<Counts, AnalyticsApiError> {
     let asked = reads.len();
     let mut running = JoinSet::new();
@@ -518,7 +551,9 @@ async fn run_reads(
             Err(error) => refused.push((read, AnalyticsApiError::from(error))),
         }
     }
-    if asked > 0 && refused.len() == asked {
+    let is_too_large = |error: &AnalyticsApiError| matches!(error, AnalyticsApiError::TooLarge(_));
+    let is_answered = has_lists && refused.iter().all(|(_, error)| is_too_large(error));
+    if asked > 0 && refused.len() == asked && !is_answered {
         return Err(refused.swap_remove(0).1);
     }
     for (read, error) in refused {

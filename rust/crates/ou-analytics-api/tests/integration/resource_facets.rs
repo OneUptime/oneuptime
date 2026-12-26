@@ -3,17 +3,20 @@
 //! real ClickHouse server; skipped without them unless `OU_TEST_REQUIRE_SERVICES=1`.
 
 use crate::common::{
-    ndjson, owner_headers, send_json, telemetry_row, HeaderCallers, MockClickHouse, TEST_TENANT_ID,
-    TIMED_OUT,
+    inlined_statement, ndjson, owner_headers, send_json, telemetry_row, HeaderCallers,
+    MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{
+    compute_entity_key, key_for_host, key_for_k8s_cluster, ClickHouseClient, ClickHouseConfig,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -26,6 +29,9 @@ const DATABASE_HOST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 const QUIET_HOST: &str = "bbbbbbbb-0000-4000-8000-000000000002";
 const CLUSTER: &str = "cccccccc-0000-4000-8000-000000000001";
 const ENVIRONMENT: &str = "dddddddd-0000-4000-8000-000000000001";
+const DOCKER_HOST: &str = "eeeeeeee-0000-4000-8000-000000000001";
+const FUNCTION: &str = "eeeeeeee-0000-4000-8000-000000000002";
+const DATABASE: &str = "eeeeeeee-0000-4000-8000-000000000003";
 
 const EXPLORERS: [(&str, &str); 4] = [
     ("/telemetry/logs/facets", "LogItemV3"),
@@ -138,24 +144,28 @@ async fn store_resources(pool: &PgPool) -> TestResult {
 
 /// Rows of each explorer's table: three of `web`, one of `payment` and two of a host.
 async fn store_rows(clickhouse: &ClickHouseClient) -> TestResult {
+    let of = |resource, kind| json!({ "primaryEntityId": resource, "primaryEntityType": kind });
+    store_minutely(
+        clickhouse,
+        &[
+            of(WEB, "OpenTelemetry"),
+            of(WEB, "OpenTelemetry"),
+            of(WEB, "Service"),
+            of(PAYMENT, "OpenTelemetry"),
+            of(DATABASE_HOST, "Host"),
+            of(DATABASE_HOST, "Host"),
+        ],
+    )
+    .await
+}
+
+/// A row in each explorer's table with the columns of each of `rows`, a minute apart.
+async fn store_minutely(clickhouse: &ClickHouseClient, rows: &[Value]) -> TestResult {
     for (_, table) in EXPLORERS {
-        let mut rows = Vec::new();
-        for (minute, (resource, kind)) in [
-            (WEB, "OpenTelemetry"),
-            (WEB, "OpenTelemetry"),
-            (WEB, "Service"),
-            (PAYMENT, "OpenTelemetry"),
-            (DATABASE_HOST, "Host"),
-            (DATABASE_HOST, "Host"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let mut stored = Vec::new();
+        for (minute, columns) in rows.iter().enumerate() {
             let at = opened()? + Duration::minutes(i64::try_from(minute)?);
-            let mut row = telemetry_row(
-                at,
-                json!({ "primaryEntityId": resource, "primaryEntityType": kind }),
-            );
+            let mut row = telemetry_row(at, columns.clone());
             let time = row["time"].clone();
             let more = match table {
                 "SpanItemV3" => json!({ "name": "GET /", "startTime": time, "endTime": time }),
@@ -166,10 +176,10 @@ async fn store_rows(clickhouse: &ClickHouseClient) -> TestResult {
             if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
                 row.extend(more.clone());
             }
-            rows.push(row);
+            stored.push(row);
         }
         clickhouse
-            .insert_json_each_row_bytes(table, ndjson(&rows).as_bytes())
+            .insert_json_each_row_bytes(table, ndjson(&stored).as_bytes())
             .await?;
     }
     Ok(())
@@ -372,6 +382,234 @@ async fn a_sidebar_lists_only_what_its_caller_may_read() -> TestResult {
     Ok(())
 }
 
+/// A Docker host that is the host `database-1` too, a function and a database.
+async fn store_more_resources(pool: &PgPool) -> TestResult {
+    let p = TEST_TENANT_ID;
+    for statement in [
+        format!(
+            r#"INSERT INTO "DockerHost" (_id, version, "projectId", name, slug, "hostIdentifier")
+               VALUES ('{DOCKER_HOST}', 1, '{p}', 'containers', 'containers', 'ip-10-0-0-5')"#
+        ),
+        format!(
+            r#"INSERT INTO "ServerlessFunction"
+               (_id, version, "projectId", name, slug, "functionIdentifier")
+               VALUES ('{FUNCTION}', 1, '{p}', 'Thumbnails', 'thumbnails', 'thumbnails')"#
+        ),
+        format!(
+            r#"INSERT INTO "DatabaseServer"
+               (_id, version, "projectId", name, slug, "databaseIdentifier", "dbSystem")
+               VALUES ('{DATABASE}', 1, '{p}', 'Orders', 'orders', 'orders', 'postgresql')"#
+        ),
+        format!(
+            r#"INSERT INTO "DatabaseServerEndpoint"
+               (_id, version, "projectId", "databaseServerId", endpoint, "isPrimary")
+               VALUES (gen_random_uuid(), 1, '{p}', '{DATABASE}', 'orders.internal:5432', true),
+                      (gen_random_uuid(), 1, '{p}', '{DATABASE}', 'replica.internal:5432', false)"#
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// What services sent from a cluster, a host and a function, and what a host sent itself.
+fn rows_that_name_resources() -> Vec<Value> {
+    let host = key_for_host(TEST_TENANT_ID, "ip-10-0-0-5");
+    let cluster = key_for_k8s_cluster(TEST_TENANT_ID, "eks-eu-west-1");
+    let endpoint = |address| {
+        let known_by = BTreeMap::from([("server.address", address), ("server.port", "5432")]);
+        compute_entity_key(TEST_TENANT_ID, "database.server", &known_by)
+    };
+    let on_host = |service, name| {
+        json!({
+            "primaryEntityId": service, "entityKeys": [host], "hostEntityKey": host,
+            "attributes": { "resource.host.name": name },
+        })
+    };
+    let in_cluster = |service, node| {
+        json!({
+            "primaryEntityId": service, "entityKeys": [cluster], "k8sClusterEntityKey": cluster,
+            "attributes": {
+                "resource.k8s.cluster.name": "eks-eu-west-1", "resource.host.name": node,
+            },
+        })
+    };
+    vec![
+        in_cluster(WEB, "some-pod"),
+        // A node of the cluster that is a host of the project too.
+        in_cluster(PAYMENT, "ip-10-0-0-6"),
+        on_host(WEB, "ip-10-0-0-5"),
+        // The name in other letters is the same host by its key.
+        on_host(WEB, "IP-10-0-0-5"),
+        // The host's own row says twice whose it is.
+        on_host(DATABASE_HOST, "ip-10-0-0-5"),
+        // From before rows had entity keys.
+        json!({ "primaryEntityId": WEB, "attributes": { "resource.host.name": "ip-10-0-0-5" } }),
+        // A call that both of the database's addresses are named in.
+        json!({
+            "primaryEntityId": WEB,
+            "entityKeys": [endpoint("orders.internal"), endpoint("replica.internal")],
+        }),
+        json!({ "primaryEntityId": PAYMENT, "attributes": { "resource.faas.name": "thumbnails" } }),
+        json!({ "primaryEntityId": CART }),
+    ]
+}
+
+/// How many rows the bars of a chart count together.
+fn drawn(answer: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    let answer: Value = serde_json::from_str(answer)?;
+    let bars = answer["buckets"].as_array().ok_or("no bars")?;
+    let count = |bar: &Value| {
+        bar["count"]
+            .as_u64()
+            .or_else(|| bar["count"].as_str()?.parse().ok())
+    };
+    Ok(bars.iter().filter_map(count).sum())
+}
+
+/// A service runs on a host and in a cluster: its rows are filed under the service, and name
+/// these beside it.
+#[tokio::test]
+async fn the_number_beside_a_resource_is_how_many_rows_a_click_on_it_lists() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = EXPLORERS.map(|(_, table)| table);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    store_resources(&pool).await?;
+    store_more_resources(&pool).await?;
+    store_minutely(&clickhouse, &rows_that_name_resources()).await?;
+    let router = router(clickhouse, pool);
+
+    let hosts_and_clusters = json!({
+        "hostId": [line("database-1", 4, DATABASE_HOST), line("backup", 1, QUIET_HOST)],
+        "dockerHostId": [line("containers", 4, DOCKER_HOST)],
+        "kubernetesClusterId": [line("Production EU", 2, CLUSTER)],
+    });
+    let hosts = json!({ "hostId": hosts_and_clusters["hostId"] });
+    let mut all = hosts_and_clusters.clone();
+    all["serverlessFunctionId"] = json!([line("Thumbnails", 1, FUNCTION)]);
+    all["databaseServerId"] = json!([line("Orders", 1, DATABASE)]);
+    // The services keep the numbers of what is filed under them.
+    all["primaryEntityId"] = json!([
+        line("web", 5, WEB),
+        line("Payment API", 2, PAYMENT),
+        line("cart_100%", 1, CART),
+    ]);
+    for (path, chart, list) in [
+        (
+            "/telemetry/logs/facets",
+            "/telemetry/logs/histogram",
+            Some("/logs/get-list"),
+        ),
+        (
+            "/telemetry/traces/facets",
+            "/telemetry/traces/histogram",
+            Some("/span/get-list"),
+        ),
+        (
+            "/telemetry/exceptions/facets",
+            "/telemetry/exceptions/histogram",
+            None,
+        ),
+    ] {
+        for expected in [&hosts, &hosts_and_clusters, &all] {
+            let facets = expected.as_object().ok_or("no facets")?;
+            let keys: Vec<&String> = facets.keys().collect();
+            let (listed, timed_out) =
+                sidebar(&router, path, &[], json!({ "facetKeys": keys })).await?;
+            assert_eq!(&listed, expected, "{path}");
+            assert_eq!(timed_out, json!([]), "{path}");
+        }
+
+        for (kind, resource, count) in [
+            ("hostId", DATABASE_HOST, 4),
+            ("hostId", QUIET_HOST, 1),
+            ("dockerHostId", DOCKER_HOST, 4),
+            ("kubernetesClusterId", CLUSTER, 2),
+            ("serverlessFunctionId", FUNCTION, 1),
+            ("databaseServerId", DATABASE, 1),
+        ] {
+            let chosen = json!({ "resourceFilters": { kind: [resource] } });
+            let mut asked = chosen.clone();
+            asked["startTime"] = json!("2026-05-14T09:59:00Z");
+            asked["endTime"] = json!("2026-05-14T11:00:00Z");
+            let headers = owner_headers();
+            let (status, bars) =
+                send_json(&router, Method::POST, chart, &headers, Some(asked)).await?;
+            assert_eq!(status, StatusCode::OK, "{chart}: {bars}");
+            assert_eq!(drawn(&bars)?, count, "{chart} {kind}: {bars}");
+
+            let Some(list) = list else { continue };
+            let asked = json!({ "query": chosen, "select": { "_id": true } });
+            let (status, rows) =
+                send_json(&router, Method::POST, list, &headers, Some(asked)).await?;
+            assert_eq!(status, StatusCode::OK, "{list}: {rows}");
+            let rows: Value = serde_json::from_str(&rows)?;
+            let rows = rows["data"].as_array().ok_or("no rows")?;
+            assert_eq!(u64::try_from(rows.len())?, count, "{list} {kind}");
+        }
+    }
+    Ok(())
+}
+
+/// Counting the rows that name a resource reads each of them. Where there are too many, the
+/// services and the severities are counted all the same.
+#[tokio::test]
+async fn a_range_too_large_to_count_resources_in_still_lists_them() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    store_resources(&pool).await?;
+    let mock = MockClickHouse::start(|raw| {
+        // The other reads of spans may read ten times as many rows.
+        let statement = inlined_statement(raw);
+        let limit = statement.split("max_rows_to_read = ").nth(1).unwrap_or("");
+        let limit: String = limit.chars().take_while(char::is_ascii_digit).collect();
+        if limit == "50000000" {
+            let refused = "Code: 158. DB::Exception: Limit for rows. (TOO_MANY_ROWS)";
+            return (500, refused.to_string());
+        }
+        let web = json!({ "facet": 0, "value": WEB, "count": "7" });
+        (200, ndjson(&[web]))
+    })
+    .await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let router = router(client, pool);
+
+    let refused = "This query would read more than 50 million rows, more than one query may read. \
+                   Try a shorter time range or more specific filters.";
+    let hosts = json!([
+        { "displayName": "backup", "value": QUIET_HOST, "count": 0 },
+        { "displayName": "database-1", "value": DATABASE_HOST, "count": 0 },
+    ]);
+    for path in ["/telemetry/logs/facets", "/telemetry/traces/facets"] {
+        let asked = json!({ "facetKeys": ["primaryEntityId", "hostId"] });
+        let headers = owner_headers();
+        let (status, answer) =
+            send_json(&router, Method::POST, path, &headers, Some(asked)).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        let answer: Value = serde_json::from_str(&answer)?;
+        let services = answer["facets"]["primaryEntityId"].as_array();
+        let first = services.and_then(|services| services.first());
+        assert_eq!(
+            first,
+            Some(&json!({ "displayName": "web", "value": WEB, "count": 7 })),
+            "{path}"
+        );
+        assert_eq!(answer["facets"]["hostId"], hosts, "{path}");
+        assert_eq!(answer["failedFacets"], json!({ "hostId": refused }));
+
+        // A facet that is asked for alone, as one with a value chosen is.
+        let asked = json!({ "facetKeys": ["hostId"] });
+        let (status, answer) =
+            send_json(&router, Method::POST, path, &headers, Some(asked)).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        let answer: Value = serde_json::from_str(&answer)?;
+        assert_eq!(answer["facets"]["hostId"], hosts, "{path}");
+        assert_eq!(answer["failedFacets"], json!({ "hostId": refused }));
+    }
+    Ok(())
+}
+
 /// Most projects have few of the kinds a sidebar asks for.
 #[tokio::test]
 async fn only_the_kinds_a_project_has_are_counted() -> TestResult {
@@ -405,8 +643,8 @@ async fn only_the_kinds_a_project_has_are_counted() -> TestResult {
         assert_eq!(facets["kubernetesClusterId"], json!([]), "{path}");
     }
 
-    // The resources of every kind are one column: one statement counts them all, and the severity
-    // of a log or the status of a span with them.
+    // One statement counts the services, and the severity of a log or the status of a span with
+    // them, and one the resources of every other kind.
     for (path, column) in [
         (EXPLORERS[0].0, "severityText"),
         (EXPLORERS[1].0, "statusCode"),
@@ -414,7 +652,7 @@ async fn only_the_kinds_a_project_has_are_counted() -> TestResult {
         let before = mock.request_count();
         let asked = [column, "primaryEntityId", "hostId", "kubernetesClusterId"];
         sidebar(&router, path, &[], json!({ "facetKeys": asked })).await?;
-        assert_eq!(mock.request_count() - before, 1, "{path}");
+        assert_eq!(mock.request_count() - before, 2, "{path}");
     }
 
     // A count that takes too long says so, and keeps the list.

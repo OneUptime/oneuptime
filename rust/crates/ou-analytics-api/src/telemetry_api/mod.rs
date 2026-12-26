@@ -16,6 +16,7 @@ mod logs_context;
 mod metrics_exceptions_profiles;
 mod minute_sums;
 mod resource_facets;
+mod resources_in_rows;
 mod trace_charts;
 mod traces_llm;
 
@@ -30,6 +31,7 @@ use logs_context::logs_context;
 use metrics_exceptions_profiles::*;
 use minute_sums::*;
 use resource_facets::*;
+use resources_in_rows::ResourcesInRows;
 use trace_charts::traces_analytics;
 pub use traces_llm::*;
 
@@ -828,6 +830,12 @@ pub(super) struct ScopedSignalRequest {
     pub(super) end: DateTime<Utc>,
 }
 
+/// Whether a choice of hosts, clusters or other resources keeps the rows that name one as well as
+/// those that are filed under it.
+pub(super) fn is_filtered_by_resources(sig: SignalSpec) -> bool {
+    [SIG_LOG.table, SIG_TRACE.table, SIG_EXCEPTION.table].contains(&sig.table)
+}
+
 pub(super) async fn prepare_signal_request_with_default_hours(
     state: &AnalyticsApiState,
     headers: &RequestCaller,
@@ -858,7 +866,7 @@ pub(super) async fn prepare_signal_request_with_default_hours(
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
-    let resource_scopes = if matches!(sig.table, "LogItemV3" | "SpanItemV3" | "ExceptionItemV3")
+    let resource_scopes = if is_filtered_by_resources(sig)
         && (body.contains_key(RESOURCE_FILTERS_KEY)
             || body.contains_key(EXCLUDED_RESOURCE_FILTERS_KEY))
     {
