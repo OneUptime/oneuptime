@@ -111,6 +111,32 @@ pub struct ServerEmailConfig {
     pub server_sending_health: Option<Value>,
 }
 
+impl ServerEmailConfig {
+    /// What takes the email these settings send, as an administrator knows it
+    /// (`getEmailSentThrough`): the mail server's host, or the provider's name, with its region
+    /// for Amazon SES. None while no host is set. Never a key, a username or a password.
+    pub fn sent_through(&self) -> Option<String> {
+        let server_type = non_empty(self.email_server_type.as_deref()).unwrap_or("Custom SMTP");
+        match server_type {
+            "Sendgrid" => return Some("SendGrid".to_string()),
+            "Amazon SES" => {
+                return Some(match non_empty(self.amazon_ses_region.as_deref()) {
+                    Some(region) => format!("Amazon SES ({})", region.to_lowercase()),
+                    None => "Amazon SES".to_string(),
+                })
+            }
+            "Mailgun" | "Postmark" | "Resend" => return Some(server_type.to_string()),
+            _ => {}
+        }
+        if non_empty(self.smtp_transport_type.as_deref())
+            .is_some_and(|transport| transport.eq_ignore_ascii_case("Microsoft Graph"))
+        {
+            return Some("Microsoft Graph".to_string());
+        }
+        non_empty(self.smtp_host.as_deref()).map(str::to_string)
+    }
+}
+
 /// High-level sending state for the email channel (`ServerSendingState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerSendingState {
@@ -253,15 +279,19 @@ pub fn email_config_from_env(env: &EnvSource) -> Option<Result<ServerEmailConfig
 /// settings, or `Some(reason)` describing what is missing
 /// (`ServerChannelSetup.getEmailSetUpProblem`).
 pub fn email_setup_problem(row: Option<&ServerEmailConfig>, env: &EnvSource) -> Option<String> {
-    let effective: ServerEmailConfig = match email_config_from_env(env) {
-        Some(Err(problem)) => return Some(problem),
-        Some(Ok(env_cfg)) => env_cfg,
+    match email_config_from_env(env) {
+        Some(Err(problem)) => Some(problem),
+        Some(Ok(env_cfg)) => email_config_problem(&env_cfg),
         None => match row {
-            Some(cfg) => cfg.clone(),
-            None => return Some("Nothing is set up for email.".to_string()),
+            Some(cfg) => email_config_problem(cfg),
+            None => Some("Nothing is set up for email.".to_string()),
         },
-    };
+    }
+}
 
+/// What `effective`, the settings email is sent with, is missing before it can send one; `None`
+/// when it is complete.
+pub fn email_config_problem(effective: &ServerEmailConfig) -> Option<String> {
     let server_type = non_empty(effective.email_server_type.as_deref()).unwrap_or("Custom SMTP");
     match server_type {
         "Sendgrid" => {
@@ -328,7 +358,7 @@ pub fn email_setup_problem(row: Option<&ServerEmailConfig>, env: &EnvSource) -> 
             }
             None
         }
-        _ => custom_smtp_problem(&effective),
+        _ => custom_smtp_problem(effective),
     }
 }
 

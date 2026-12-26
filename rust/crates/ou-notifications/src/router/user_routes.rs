@@ -14,11 +14,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
@@ -29,6 +30,7 @@ use super::auth::{
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::message_senders;
+use super::stores::UserPushDeviceRecord;
 use super::NotificationRouterState;
 use crate::aws_sts::{normalize_trusted_principal_arn, AwsStsClient};
 use crate::email::{send_even_without_images, EmailMessage};
@@ -38,14 +40,15 @@ use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTr
 use crate::email_templates::EmailEnvelope;
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
-    build_expo_push_client, push_failure_reason, push_provider, send_push_to_device,
-    DevicePushMessage, DEFAULT_VAPID_SUBJECT,
+    build_expo_push_client, classify_push_device_type, push_failure_reason, push_provider,
+    send_push_to_device, DevicePushMessage, PushTransportKind, SinglePushDispatchResult,
+    DEFAULT_VAPID_SUBJECT,
 };
 use crate::push_switch::is_push_turned_off;
-use crate::sending_health::{
-    ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
-};
+use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::server_test_sends::{self, with_how_the_sms_ended, ServerTestSendAnswer};
 use crate::telephony_config::ServerTelephonyConfig;
+use crate::twilio_numbers::twilio_refusal;
 use crate::voice_sms::{telephony_failure_reason, OutgoingMessage, Sender, TwimlStep};
 
 // ============================================================================
@@ -72,9 +75,11 @@ const SERVER_TEST_CALL_TEXT: &str =
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
-/// The Admin Dashboard says this one in every language (`SERVER_TEST_PUSH_REASONS`).
+// The Admin Dashboard says these three in every language (`SERVER_TEST_PUSH_REASONS`).
 const SERVER_TEST_PUSH_TURNED_OFF: &str =
     "Push notifications are turned off under Settings > Push Notifications.";
+const SERVER_TEST_PUSH_NO_DEVICES: &str = "You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard.";
+const SERVER_TEST_PUSH_NO_VAPID_KEYS: &str = "Your browsers cannot get a push from this server: it has no VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or register a phone with the OneUptime On-Call app.";
 
 /// Computes a project's Amazon SES IAM role external ID (`getAwsSesExternalIdForProject`):
 /// `"oneuptime-"` followed by the first 32 hex chars of SHA-256(`"amazon-ses-aws-external-id:<projectId>"`).
@@ -404,24 +409,8 @@ pub(crate) async fn handle_smtp_config_test(
 // Server Test Send Routes (`POST /server-test/{email,sms,call,push,send}`)
 // ============================================================================
 
-fn server_test_answer(
-    channel: &str,
-    result: &str,
-    to: &str,
-    sent_through: Option<&str>,
-    message: Option<&str>,
-) -> Response {
-    (
-        StatusCode::OK,
-        Json(crate::email_service::server_test_send_answer(
-            channel,
-            result,
-            to,
-            sent_through,
-            message,
-        )),
-    )
-        .into_response()
+fn server_test_answer(answer: &ServerTestSendAnswer) -> Response {
+    (StatusCode::OK, Json(answer.to_json())).into_response()
 }
 
 /// `POST /server-test/email` — master admin test email through server settings.
@@ -449,18 +438,25 @@ pub(crate) async fn handle_server_test_email(
             );
         }
     };
-    send_server_test_email(&state, &to).await
+    send_server_test_email(&state, &to, &request_id).await
 }
 
-async fn send_server_test_email(state: &NotificationRouterState, to: &str) -> Response {
+async fn send_server_test_email(
+    state: &NotificationRouterState,
+    to: &str,
+    request_id: &str,
+) -> Response {
     if let Some(mail_service) = &state.mail_service {
-        return (
-            StatusCode::OK,
-            Json(crate::email_service::send_server_test_email(mail_service, to).await),
-        )
-            .into_response();
+        return match server_test_sends::send_server_test_email(mail_service, to).await {
+            Ok(answer) => server_test_answer(&answer),
+            Err(error) => {
+                tracing::error!(%error, "This server's email settings could not be read");
+                answers::db_error_answer(&error, request_id)
+            }
+        };
     }
 
+    let answer = ServerTestSendAnswer::accepted(ServerSendingChannel::Email, to, None);
     if let Some(transport) = &state.mail_transport {
         let msg = EmailMessage {
             to: to.to_owned(),
@@ -476,31 +472,18 @@ async fn send_server_test_email(state: &NotificationRouterState, to: &str) -> Re
             headers: BTreeMap::new(),
             idempotency_key: None,
         };
-        return match send_even_without_images(transport.as_ref(), &msg, &[]).await {
-            Ok(_) => server_test_answer(
-                "Email",
-                "accepted",
-                to,
-                Some(transport.provider_name()),
-                None,
-            ),
-            Err(err) => server_test_answer(
-                "Email",
-                "refused",
-                to,
-                Some(transport.provider_name()),
-                Some(&err.to_string()),
-            ),
+        let answer = ServerTestSendAnswer {
+            sent_through: Some(transport.provider_name().to_owned()),
+            ..answer
         };
+        let sent = send_even_without_images(transport.as_ref(), &msg, &[]).await;
+        return server_test_answer(&match sent {
+            Ok(_) => answer,
+            Err(refusal) => answer.refused(&refusal.to_string()),
+        });
     }
 
-    server_test_answer(
-        "Email",
-        "not-set-up",
-        to,
-        None,
-        Some(crate::email_service::SERVER_TEST_EMAIL_NOT_SET_UP),
-    )
+    server_test_answer(&answer.not_set_up("Nothing is set up for email."))
 }
 
 /// `POST /server-test/sms` — master admin test SMS through server Twilio settings.
@@ -550,16 +533,14 @@ async fn send_server_test(
     language: &str,
     request_id: &str,
 ) -> Response {
-    let (channel, measured, sending, text) = if is_call {
+    let (measured, sending, text) = if is_call {
         (
-            "Call",
             DeliveryChannel::Call,
             ServerSendingChannel::Call,
             SERVER_TEST_CALL_TEXT,
         )
     } else {
         (
-            "SMS",
             DeliveryChannel::Sms,
             ServerSendingChannel::Sms,
             SERVER_TEST_SMS_TEXT,
@@ -575,24 +556,20 @@ async fn send_server_test(
         },
         None => ServerTelephonyConfig::default(),
     };
-    let sent_through = server.sent_through(is_call);
+    let answer = ServerTestSendAnswer::accepted(sending, to, Some(server.sent_through(is_call)));
     let sender = match message_senders::servers_sender(state, &server, to, is_call, None) {
         Ok(sender) => sender,
         Err(why) => {
-            let problem = server.set_up_problem(is_call).unwrap_or(why);
-            return server_test_answer(
-                channel,
-                "not-set-up",
-                to,
-                Some(&sent_through),
-                Some(&problem),
-            );
+            let missing = server.set_up_problem(is_call).unwrap_or(why);
+            return server_test_answer(&answer.not_set_up(&missing));
         }
     };
 
     let say = TwimlStep::Say {
         message: text.to_owned(),
     };
+    // What it was sent through, when that is Twilio, and what is known of it there.
+    let mut at_twilio = None;
     let (sent, dispatch) = match sender {
         Sender::Twilio(sender) => {
             let dispatch = DeliveryDispatch::start(measured).via(DeliveryProvider::Twilio);
@@ -606,6 +583,8 @@ async fn send_server_test(
             } else {
                 twilio.send_sms(to, text, None).await
             };
+            let sid = sent.as_ref().ok().filter(|_| !is_call).cloned();
+            at_twilio = Some((twilio, sid.unwrap_or_default()));
             (sent.map(drop), dispatch)
         }
         Sender::Other(provider) => {
@@ -629,7 +608,13 @@ async fn send_server_test(
         error.is_none(),
         error.as_ref().and_then(telephony_failure_reason),
     );
-    let refusal = error.map(|error| error.to_string());
+    let refusal = error.map(|error| {
+        let twilio_said = match at_twilio {
+            Some(_) => twilio_refusal(&error, is_call),
+            None => None,
+        };
+        twilio_said.unwrap_or_else(|| error.to_string())
+    });
     if let Some(store) = &state.data_store {
         let outcome = match &refusal {
             None => ServerSendingOutcome::success(sending),
@@ -637,12 +622,13 @@ async fn send_server_test(
         };
         let _ = store.record_server_sending_health(&outcome).await;
     }
-    let result = if refusal.is_none() {
-        "accepted"
-    } else {
-        "refused"
-    };
-    server_test_answer(channel, result, to, Some(&sent_through), refusal.as_deref())
+    server_test_answer(&match (refusal, at_twilio) {
+        (Some(why), _) => answer.refused(&why),
+        (None, Some((twilio, sid))) => {
+            with_how_the_sms_ended(answer, &twilio, &sid, state.sms_delivery_wait).await
+        }
+        (None, None) => answer,
+    })
 }
 
 /// `POST /server-test/call` — master admin test call through server Twilio settings.
@@ -680,10 +666,8 @@ pub(crate) async fn handle_server_test_call(
     send_server_test(&state, &phone, true, &language, &request_id).await
 }
 
-/// `POST /server-test/push` — master admin test push to their own registered devices.
-/// Dispatches each device by `deviceType` (Web Push, UnifiedPush, Expo direct or OneUptime Relay),
-/// inspects every ticket/response truthfully, and deactivates `DeviceNotRegistered`/404/410 rows
-/// (`#14453` Findings 1–3, `#14455` Finding 1).
+/// `POST /server-test/push` — master admin test push to their own registered devices, each
+/// through its own push service. A device its push service says is gone gets no pushes any more.
 pub(crate) async fn handle_server_test_push(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -697,20 +681,58 @@ pub(crate) async fn handle_server_test_push(
         Ok(a) => a,
         Err(refusal) => return refusal,
     };
-    if let Some(pool) = state.data_store.as_ref().and_then(|store| store.pg_pool()) {
-        match is_push_turned_off(pool).await {
-            Ok(false) => {}
-            Ok(true) => {
-                let why = Some(SERVER_TEST_PUSH_TURNED_OFF);
-                return server_test_answer("Push", "not-set-up", "", None, why);
-            }
-            Err(error) => return answers::db_error_answer(&error, &request_id),
+    let Some(admin_id) = admin.user_id else {
+        return answers::exception_answer(
+            ExceptionCode::NotAuthenticatedException,
+            "Sign in again to send a test push to your own devices.",
+            &request_id,
+        );
+    };
+    match send_server_test_push(&state, &admin_id).await {
+        Ok(answer) => server_test_answer(&answer),
+        Err(error) => {
+            tracing::error!(%error, "What the server's test push needs could not be read");
+            answers::db_error_answer(&error, &request_id)
         }
     }
-    let devices = match (&admin.user_id, &state.data_store) {
-        (Some(uid), Some(store)) => store.list_user_push_devices(uid).await.unwrap_or_default(),
-        _ => Vec::new(),
+}
+
+/// The server's test push to every device `admin_id` registered (`ServerTestSendService.sendPush`).
+/// What is missing is said before anything is sent, and browsers are left out while the server
+/// has no keys to push to them with.
+async fn send_server_test_push(
+    state: &NotificationRouterState,
+    admin_id: &str,
+) -> Result<ServerTestSendAnswer, DbError> {
+    let answer = ServerTestSendAnswer::accepted(ServerSendingChannel::Push, "", None);
+    let Some(store) = &state.data_store else {
+        return Ok(answer.not_set_up(SERVER_TEST_PUSH_NO_DEVICES));
     };
+    if let Some(pool) = store.pg_pool() {
+        if is_push_turned_off(pool).await? {
+            return Ok(answer.not_set_up(SERVER_TEST_PUSH_TURNED_OFF));
+        }
+    }
+    let mut devices = store.list_user_push_devices(admin_id).await?;
+    // A phone registered in three projects is one phone.
+    let mut tokens = BTreeSet::new();
+    devices.retain(|device| tokens.insert(device.device_token.trim().to_owned()));
+    if devices.is_empty() {
+        return Ok(answer.not_set_up(SERVER_TEST_PUSH_NO_DEVICES));
+    }
+    let is_browser = |device: &UserPushDeviceRecord| {
+        let kind = classify_push_device_type(Some(&device.device_type), &device.device_token);
+        kind == PushTransportKind::WebPush
+    };
+    let mut vapid_keys = None;
+    if devices.iter().any(is_browser) {
+        vapid_keys = store.load_or_create_vapid_keys().await?;
+        devices.retain(|device| vapid_keys.is_some() || !is_browser(device));
+        if devices.is_empty() {
+            return Ok(answer.not_set_up(SERVER_TEST_PUSH_NO_VAPID_KEYS));
+        }
+    }
+
     let expo_client = match state.expo_client.as_deref() {
         Some(client) => client.clone(),
         None => build_expo_push_client(
@@ -718,46 +740,13 @@ pub(crate) async fn handle_server_test_push(
             std::env::var("PUSH_NOTIFICATION_RELAY_URL").ok().as_deref(),
         ),
     };
-    let vapid_keys = match &state.data_store {
-        Some(store) => store
-            .load_or_create_vapid_keys()
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "Could not read this server's keys for browser push.");
-                None
-            }),
-        None => None,
-    };
     let vapid_subject = std::env::var("VAPID_SUBJECT")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-
-    if devices.is_empty() {
-        return server_test_answer(
-            "Push",
-            "not-set-up",
-            "",
-            Some(if expo_client.is_relay() {
-                "OneUptime Push Relay"
-            } else {
-                "Expo"
-            }),
-            Some(
-                "You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard.",
-            ),
-        );
-    }
-
-    let device_names: Vec<String> = devices.iter().map(|d| d.device_name.clone()).collect();
-    let to_summary = device_names.join(", ");
-
-    let mut accepted_count = 0usize;
-    let mut failure_reasons: Vec<String> = Vec::new();
-    let mut provider_used: Option<&'static str> = None;
-    let mut server_failure: Option<ServerSendingFailureScope> = None;
-
-    for device in &devices {
+    let (expo_client, vapid_keys) = (&expo_client, vapid_keys.as_ref());
+    let vapid_subject = vapid_subject.as_str();
+    let sends = devices.iter().map(|device| async move {
         let msg = DevicePushMessage {
             device_token: &device.device_token,
             device_type: Some(device.device_type.as_str()),
@@ -777,78 +766,69 @@ pub(crate) async fn handle_server_test_push(
         let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Push);
         let outcome = send_push_to_device(
             &msg,
-            &expo_client,
-            vapid_keys.as_ref(),
-            &vapid_subject,
+            expo_client,
+            vapid_keys,
+            vapid_subject,
             true,
             &state.webhook_ssrf_policy,
         )
         .await;
         dispatch.set_provider(push_provider(&outcome));
         count_server_test(dispatch, outcome.accepted, push_failure_reason(&outcome));
-        if provider_used.is_none() {
-            provider_used = Some(outcome.provider_label);
-        }
         if outcome.device_gone {
-            if let Some(store) = &state.data_store {
-                let _ = store.deactivate_push_device(&device.device_token).await;
-            }
+            let _ = store.deactivate_push_device(&device.device_token).await;
         }
-        if outcome.accepted {
-            accepted_count += 1;
-        } else {
-            server_failure = server_failure.or(outcome.server_failure);
-            failure_reasons.push(format!(
-                "{}: {}",
-                device.device_name, outcome.status_message
-            ));
-        }
+        (device.device_name.as_str(), outcome)
+    });
+    let ended = futures::future::join_all(sends).await;
+    let (took, refused): (Vec<_>, Vec<_>) =
+        ended.into_iter().partition(|(_, outcome)| outcome.accepted);
+    let names: Vec<&str> = took.iter().map(|(name, _)| *name).collect();
+    let why = why_devices_took_no_push(&refused);
+    if !took.is_empty() {
+        let worked = ServerSendingOutcome::success(ServerSendingChannel::Push);
+        let _ = store.record_server_sending_health(&worked).await;
+        let note = format!("{}/{} devices took it. {why}", took.len(), devices.len());
+        return Ok(ServerTestSendAnswer {
+            to: names.join(", "),
+            message: (!refused.is_empty()).then_some(note),
+            ..answer
+        });
     }
 
-    if accepted_count > 0 {
-        if let Some(store) = &state.data_store {
-            let _ = store
-                .record_server_sending_health(&ServerSendingOutcome::success(
-                    ServerSendingChannel::Push,
-                ))
-                .await;
+    let server_failure = refused
+        .iter()
+        .find_map(|(_, outcome)| outcome.server_failure);
+    let outcome = match server_failure {
+        Some(scope) => ServerSendingOutcome {
+            scope,
+            ..ServerSendingOutcome::failure(ServerSendingChannel::Push, &why, None)
+        },
+        None => {
+            let names: Vec<&str> = refused.iter().map(|(name, _)| *name).collect();
+            let to = names.join(", ");
+            ServerSendingOutcome::recipient_refusal(ServerSendingChannel::Push, to, &why, None)
         }
-        let partial_note = if failure_reasons.is_empty() {
-            None
-        } else {
-            Some(format!(
-                "Delivered to {accepted_count}/{} devices. Failures: {}",
-                devices.len(),
-                failure_reasons.join("; ")
-            ))
-        };
-        server_test_answer(
-            "Push",
-            "accepted",
-            &to_summary,
-            provider_used,
-            partial_note.as_deref(),
-        )
-    } else {
-        let reason = failure_reasons.join("; ");
-        if let Some(store) = &state.data_store {
-            let health_outcome = if let Some(scope) = server_failure {
-                ServerSendingOutcome {
-                    scope,
-                    ..ServerSendingOutcome::failure(ServerSendingChannel::Push, &reason, None)
-                }
-            } else {
-                ServerSendingOutcome::recipient_refusal(
-                    ServerSendingChannel::Push,
-                    &to_summary,
-                    reason.clone(),
-                    None,
-                )
-            };
-            let _ = store.record_server_sending_health(&health_outcome).await;
+    };
+    let _ = store.record_server_sending_health(&outcome).await;
+    Ok(answer.refused(&why))
+}
+
+/// Why devices did not take a push: each reason once, behind the names of its devices.
+fn why_devices_took_no_push(refused: &[(&str, SinglePushDispatchResult)]) -> String {
+    let mut reasons: Vec<(&str, Vec<&str>)> = Vec::new();
+    for &(name, ref outcome) in refused {
+        let why = outcome.status_message.as_str();
+        match reasons.iter_mut().find(|(said, _)| *said == why) {
+            Some((_, names)) => names.push(name),
+            None => reasons.push((why, vec![name])),
         }
-        server_test_answer("Push", "refused", &to_summary, provider_used, Some(&reason))
     }
+    let reasons = reasons.iter();
+    let said: Vec<String> = reasons
+        .map(|(why, names)| format!("{}: {why}", names.join(", ")))
+        .collect();
+    said.join(" ")
 }
 
 /// `POST /server-test/send` — legacy unified path, also strictly master-admin-only and
@@ -882,7 +862,7 @@ pub(crate) async fn handle_server_test_send(
                     );
                 }
             };
-            send_server_test_email(&state, &to).await
+            send_server_test_email(&state, &to, &request_id).await
         }
         "sms" => {
             let raw_phone = read_str_field(&body, &["toPhone", "to"]).unwrap_or("");

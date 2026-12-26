@@ -1,6 +1,7 @@
 //! Twilio webhook signature verification, HTTP client with CA bundle & retries, and phone number lifecycle.
 
 use super::*;
+use crate::twilio_errors::describe_twilio_code;
 use crate::voice_sms::provider_tries::{tried, NoAnswer};
 use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
@@ -553,6 +554,26 @@ impl TwilioClient {
         Ok(created_sid(&answer))
     }
 
+    /// How the SMS stands that Twilio took as `sid`.
+    pub async fn sms_standing(&self, sid: &str) -> Result<SmsStanding, TelephonyError> {
+        let url = self.account_url(&format!("Messages/{}.json", path_segment(sid)));
+        let sms = twilio_json(&self.send(&|client| client.get(&url)).await?)?;
+        let status = filled_text(&sms, "status").unwrap_or_default();
+        Ok(match status.to_ascii_lowercase().as_str() {
+            "delivered" | "read" => SmsStanding::Delivered,
+            "undelivered" | "failed" => {
+                let code = sms.get("error_code").filter(|code| !code.is_null());
+                let said = filled_text(&sms, "error_message").unwrap_or_default();
+                SmsStanding::NotDelivered(if code.is_none() && said.is_empty() {
+                    "The SMS was not delivered, and Twilio gave no error code.".to_owned()
+                } else {
+                    describe_twilio_code(code, &said)
+                })
+            }
+            _ => SmsStanding::OnItsWay,
+        })
+    }
+
     /// Posts a pre-built TwiML payload to Twilio's `Calls.json` endpoint.
     async fn post_call_twiml(
         &self,
@@ -835,6 +856,16 @@ pub(crate) fn twilio_sentence(answer: &str) -> Option<String> {
     let answer: Value = serde_json::from_str(answer).ok()?;
     let said = answer.get("message")?.as_str()?.trim();
     (!said.is_empty()).then(|| said.to_owned())
+}
+
+/// How an SMS stands that Twilio took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmsStanding {
+    /// How it ends is not known yet.
+    OnItsWay,
+    Delivered,
+    /// Twilio or a carrier gave up on it, for this reason.
+    NotDelivered(String),
 }
 
 /// Which numbers are searched for.

@@ -3686,18 +3686,18 @@ struct StandInTestEmail {
 
 #[async_trait::async_trait]
 impl ou_admin::health_actions::ServerTestEmail for StandInTestEmail {
-    async fn send_test_email(&self, to: &str) -> Value {
+    async fn send_test_email(&self, to: &str) -> Result<Value, String> {
         self.sent_to.lock().push(to.to_string());
         match self.result {
-            "accepted" => json!({
-                "channel": "Email", "result": "accepted", "to": to,
-                "sentThrough": "Server Mail", "message": null,
-            }),
-            _ => json!({
-                "channel": "Email", "result": "not-set-up", "to": to,
+            "accepted" => Ok(json!({
+                "channel": "email", "result": "accepted", "to": to,
+                "sentThrough": "smtp.example.com", "message": null,
+            })),
+            _ => Ok(json!({
+                "channel": "email", "result": "not-set-up", "to": to,
                 "sentThrough": null,
-                "message": "No mail server is configured on this OneUptime server.",
-            }),
+                "message": "Nothing is set up for email.",
+            })),
         }
     }
 }
@@ -3920,7 +3920,7 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     assert_eq!(logged[0].0, "Succeeded");
     assert_eq!(
         logged[0].1,
-        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and Server Mail took it.")
+        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and smtp.example.com took it.")
     );
     // An account with no address is told to send one from Settings > Emails.
     let (st, _, body) = send(
@@ -3975,7 +3975,7 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     assert_eq!(logged[2].0, "Failed");
     assert_eq!(
         logged[2].1,
-        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and nothing was sent: No mail server is configured on this OneUptime server.")
+        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and nothing was sent: Nothing is set up for email.")
     );
     assert_eq!(
         logged[2].2["sentThrough"],
