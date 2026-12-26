@@ -2,6 +2,7 @@
 
 use super::rows::*;
 use super::*;
+use crate::policy_runs::shift_materializer::attached_policies_of;
 
 impl PgOnCallStore {
     /// Writes a schedule's layers and their people as `layers` holds them: layers and people
@@ -200,6 +201,29 @@ impl PgOnCallStore {
         };
         self.policies(r#"p."projectId" = $1 AND NOT p."isArchived""#, id)
             .await
+    }
+
+    /// The policies that page each of `schedule_ids`, by name, as the calendar feeds read them.
+    pub(super) async fn policies_paging_schedules_impl(
+        &self,
+        schedule_ids: &[String],
+    ) -> Result<HashMap<String, Vec<PagingPolicy>>, DomainError> {
+        let ids: Vec<Uuid> = schedule_ids.iter().filter_map(|id| uuid_of(id)).collect();
+        let attached = attached_policies_of(&self.pool, &ids).await?;
+        Ok(attached
+            .into_iter()
+            .map(|(schedule, rules)| {
+                let mut policies: Vec<PagingPolicy> = rules
+                    .into_iter()
+                    .map(|rule| PagingPolicy {
+                        id: rule.policy_id.to_string(),
+                        name: rule.policy_name,
+                    })
+                    .collect();
+                policies.dedup();
+                (schedule.to_string(), policies)
+            })
+            .collect())
     }
 
     /// Writes the policy's name, its repeats and its owner teams. Node keeps no working

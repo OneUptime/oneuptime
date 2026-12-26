@@ -75,9 +75,9 @@ interface KeptPhysicalSides {
 const KEPT_PHYSICAL_SIDES: Record<string, KeptPhysicalSides> = {
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineBar.tsx":
     {
-      count: 4,
+      count: 5,
       reason:
-        "A shift's bar on the schedule's time grid, which reads left to right in every language (TimelineGrid's dir=ltr).",
+        "The bars of the shifts and of a policy's own overrides on the schedule's time grid, which reads left to right in every language (TimelineGrid's dir=ltr).",
     },
   "packages/App/FeatureSet/Dashboard/src/Components/Traces/TraceDetail/TraceWaterfall.tsx":
     {

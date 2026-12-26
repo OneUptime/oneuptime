@@ -3,7 +3,7 @@
 //! `OnCallDutyPolicyScheduleService.getResolvedShiftSegmentsForSchedules`, and the schedules a
 //! group of people can hold a shift on (`getCandidateScheduleIdsForUsers`).
 //!
-//! Per schedule:
+//! Per schedule ([`super::resolved_shifts`]):
 //!
 //! 1. its layers are worked out over the window and two rotation periods (or a day) either
 //!    side, so a shift that overlaps the window keeps its true start;
@@ -22,12 +22,9 @@
 //! override that put its person there (when, and for which policy), and the schedule's last
 //! edit and `shiftConfigVersion` (`lastModifiedAt`, `shiftConfigVersion`).
 
+use super::resolved_shifts::{resolve_shifts, ResolvedShifts};
 use crate::escalation::schedule_layer_inputs;
-use crate::schedule_math::{
-    group_events_into_timeline_shifts, LayerInput, ScheduleEvent, ScheduleResolution,
-    SimulationCaps, TimelineShift, UserOverrideRecord,
-};
-use crate::setup_health::schedule::expansion_window;
+use crate::schedule_math::{LayerInput, TimelineShift};
 use crate::state::{DomainError, OnCallStore, StoredUserOverride};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -86,7 +83,6 @@ pub struct ShiftPolicyVariant {
     pub policy_name: String,
     /// Who the roster pages instead at the shift's start (`globalUserId`): the person it has
     /// on call then, else the one the override puts aside, else the shift's own; lower-cased.
-    /// Empty on the policy itself, before a shift of it is worked out.
     #[serde(default)]
     pub global_user_id: String,
 }
@@ -273,15 +269,25 @@ pub async fn candidate_schedule_ids_for_users(
     Ok(candidates)
 }
 
-/// The rules that page `schedule_id` (`toAttachedPolicies`): each (policy, rule) once, but not
-/// a rule that pages the next person in the rotation, nor one of an archived policy, which pages
-/// nobody, ordered by policy name, policy, rule order and rule.
+/// The rules that page `schedule_id` ([`attached_policies_of`]).
 pub async fn attached_policies(
     pool: &PgPool,
     schedule_id: Uuid,
 ) -> Result<Vec<ShiftPolicy>, DomainError> {
-    // The policy, its name, the rule, its name and its place.
+    let mut found = attached_policies_of(pool, &[schedule_id]).await?;
+    Ok(found.remove(&schedule_id).unwrap_or_default())
+}
+
+/// The rules that page each of `schedule_ids` (`toAttachedPolicies`): each (policy, rule) once,
+/// but not a rule that pages the next person in the rotation, nor one of an archived policy, which
+/// pages nobody, ordered by policy name, policy, rule order and rule.
+pub(crate) async fn attached_policies_of(
+    pool: &PgPool,
+    schedule_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<ShiftPolicy>>, DomainError> {
+    // The schedule, the policy, its name, the rule, its name and its place.
     type AttachmentRow = (
+        Uuid,
         Uuid,
         Option<String>,
         Option<Uuid>,
@@ -289,30 +295,30 @@ pub async fn attached_policies(
         Option<i32>,
     );
     let rows: Vec<AttachmentRow> = sqlx::query_as(
-        r#"SELECT a."onCallDutyPolicyId", p."name", a."onCallDutyPolicyEscalationRuleId",
-                      r."name", r."order"
+        r#"SELECT a."onCallDutyPolicyScheduleId", a."onCallDutyPolicyId", p."name",
+                      a."onCallDutyPolicyEscalationRuleId", r."name", r."order"
                FROM "OnCallDutyPolicyEscalationRuleSchedule" a
                LEFT JOIN "OnCallDutyPolicy" p
                  ON p."_id" = a."onCallDutyPolicyId" AND p."deletedAt" IS NULL
                LEFT JOIN "OnCallDutyPolicyEscalationRule" r
                  ON r."_id" = a."onCallDutyPolicyEscalationRuleId" AND r."deletedAt" IS NULL
-               WHERE a."onCallDutyPolicyScheduleId" = $1 AND a."deletedAt" IS NULL
+               WHERE a."onCallDutyPolicyScheduleId" = ANY($1) AND a."deletedAt" IS NULL
                  AND a."onCallDutyPolicyId" IS NOT NULL
                  AND COALESCE(a."pageNextInRotation", false) = false
                  AND NOT COALESCE(p."isArchived", false)
                ORDER BY a."createdAt", a."_id""#,
     )
-    .bind(schedule_id)
+    .bind(schedule_ids)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
     let mut seen = HashSet::new();
-    let mut policies: Vec<ShiftPolicy> = Vec::new();
-    for (policy_id, policy_name, rule_id, rule_name, rule_order) in rows {
-        if !seen.insert((policy_id, rule_id)) {
+    let mut attached: HashMap<Uuid, Vec<ShiftPolicy>> = HashMap::new();
+    for (schedule_id, policy_id, policy_name, rule_id, rule_name, rule_order) in rows {
+        if !seen.insert((schedule_id, policy_id, rule_id)) {
             continue;
         }
-        policies.push(ShiftPolicy {
+        attached.entry(schedule_id).or_default().push(ShiftPolicy {
             policy_id,
             policy_name: policy_name.unwrap_or_default(),
             rule_id,
@@ -320,146 +326,19 @@ pub async fn attached_policies(
             rule_order: i64::from(rule_order.unwrap_or(0)),
         });
     }
-    policies.sort_by(|a, b| {
-        a.policy_name
-            .cmp(&b.policy_name)
-            .then_with(|| a.policy_id.to_string().cmp(&b.policy_id.to_string()))
-            .then_with(|| a.rule_order.cmp(&b.rule_order))
-            .then_with(|| {
-                let id = |rule: Option<Uuid>| rule.map(|id| id.to_string()).unwrap_or_default();
-                id(a.rule_id).cmp(&id(b.rule_id))
-            })
-    });
-    Ok(policies)
-}
-
-/// The overrides that bear on a schedule over its expansion (`selectOverridesForSchedule`):
-/// of its people, overlapping it, and global or of `policy_id`.
-fn overrides_in_context<'a>(
-    overrides: &'a [StoredUserOverride],
-    schedule_users: &HashSet<String>,
-    expansion_start: DateTime<Utc>,
-    expansion_end: DateTime<Utc>,
-    policy_id: Option<&str>,
-) -> Vec<&'a StoredUserOverride> {
-    overrides
-        .iter()
-        .filter(|item| {
-            item.record.starts_at <= expansion_end && item.record.ends_at >= expansion_start
-        })
-        .filter(|item| schedule_users.contains(&item.record.override_user_id.to_ascii_lowercase()))
-        .filter(|item| match item.record.on_call_duty_policy_id.as_deref() {
-            None | Some("") => true,
-            Some(scope) => policy_id.is_some_and(|policy| policy.eq_ignore_ascii_case(scope)),
-        })
-        .collect()
-}
-
-/// The records of `rows`, as the resolution reads them.
-fn records_of(rows: &[&StoredUserOverride]) -> Vec<UserOverrideRecord> {
-    rows.iter().map(|item| item.record.clone()).collect()
-}
-
-/// The policy of the override that made a shift's person cover for someone
-/// (`findOverridePolicyId`): of the overrides that took part with the same two people and the
-/// same times, the one for `preferred` (the policy whose variant the shift is), else none when
-/// one of them is global, else the first one's.
-fn override_policy_id(
-    participating: &[StoredUserOverride],
-    original_user_id: &str,
-    substitute_user_id: &str,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
-    preferred: Option<Uuid>,
-) -> Option<String> {
-    let scope = |record: &UserOverrideRecord| {
-        record
-            .on_call_duty_policy_id
-            .clone()
-            .filter(|policy| !policy.is_empty())
-    };
-    let matches: Vec<&UserOverrideRecord> = participating
-        .iter()
-        .map(|item| &item.record)
-        .filter(|record| {
-            record
-                .override_user_id
-                .eq_ignore_ascii_case(original_user_id)
-                && record
-                    .route_alerts_to_user_id
-                    .as_deref()
-                    .is_some_and(|substitute| substitute.eq_ignore_ascii_case(substitute_user_id))
-                && record.starts_at == starts_at
-                && record.ends_at == ends_at
-        })
-        .collect();
-    if let Some(preferred) = preferred.map(|policy| policy.to_string()) {
-        let found = matches.iter().find(|record| {
-            record
-                .on_call_duty_policy_id
-                .as_deref()
-                .is_some_and(|policy| policy.eq_ignore_ascii_case(&preferred))
-        });
-        if let Some(record) = found {
-            return scope(record);
-        }
-    }
-    // A global match wins over a scoped one for the roster.
-    if matches.iter().any(|record| scope(record).is_none()) {
-        return None;
-    }
-    matches.first().and_then(|record| scope(record))
-}
-
-/// The segments of a resolution that overlap `[window_start, window_end)`, unclipped
-/// (`filterEventsOverlappingWindow`).
-fn overlapping(
-    events: Vec<ScheduleEvent>,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-) -> Vec<ScheduleEvent> {
-    events
-        .into_iter()
-        .filter(|event| event.starts_at < window_end && event.ends_at > window_start)
-        .collect()
-}
-
-/// The variant shifts during which the policy pages somebody else than the roster
-/// (`diffPolicyVariant`), each with who the roster pages instead (`globalUserId`): the first
-/// roster shift overlapping it of somebody else, else the person its override puts aside,
-/// else its own. A variant shift the same person holds throughout in the roster is dropped.
-fn differing_variant_shifts(
-    base: &[TimelineShift],
-    variant: Vec<TimelineShift>,
-) -> Vec<(TimelineShift, String)> {
-    variant
-        .into_iter()
-        .filter_map(|shift| {
-            let mut overlapping = base
-                .iter()
-                .filter(|other| other.start < shift.end && other.end > shift.start)
-                .peekable();
-            let overlaps = overlapping.peek().is_some();
-            let differing = overlapping
-                .find(|other| !other.user_id.eq_ignore_ascii_case(&shift.user_id))
-                .map(|other| other.user_id.clone());
-            if overlaps && differing.is_none() {
-                return None;
-            }
-            let global_user_id = differing
-                .filter(|user| !user.is_empty())
-                .or_else(|| {
-                    shift
-                        .override_meta
-                        .as_ref()
-                        .map(|meta| meta.original_user_id.clone())
-                        .filter(|user| !user.is_empty())
+    for policies in attached.values_mut() {
+        policies.sort_by(|a, b| {
+            a.policy_name
+                .cmp(&b.policy_name)
+                .then_with(|| a.policy_id.to_string().cmp(&b.policy_id.to_string()))
+                .then_with(|| a.rule_order.cmp(&b.rule_order))
+                .then_with(|| {
+                    let id = |rule: Option<Uuid>| rule.map(|id| id.to_string()).unwrap_or_default();
+                    id(a.rule_id).cmp(&id(b.rule_id))
                 })
-                .unwrap_or_else(|| shift.user_id.clone())
-                .to_ascii_lowercase();
-            Some((shift, global_user_id))
-        })
-        .collect()
+        });
+    }
+    Ok(attached)
 }
 
 /// The people `user_ids` name, as `project_id` names them (`loadUsers` and
@@ -543,155 +422,19 @@ pub async fn people_in_project(
     Ok(people)
 }
 
-/// One schedule's layers, overrides and policies, worked out over the window.
+/// One schedule and its shifts over the window.
 struct Resolved {
     schedule: MaterializedSchedule,
-    base: Vec<TimelineShift>,
-    variants: Vec<(ShiftPolicyVariant, Vec<TimelineShift>)>,
-    user_ids: HashSet<String>,
-    /// The overrides that took part: the roster's, then each variant's own (`overrides`).
-    participating: Vec<StoredUserOverride>,
+    shifts: ResolvedShifts,
     /// Each layer's name, by layer, where it has one (`layerName`).
     layer_names: HashMap<String, String>,
-}
-
-fn resolve_schedule(
-    layers: &[LayerInput],
-    overrides: &[StoredUserOverride],
-    schedule: MaterializedSchedule,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-) -> Resolved {
-    let mut schedule_users: HashSet<String> = HashSet::new();
-    for layer in layers {
-        for user in &layer.users {
-            schedule_users.insert(user.to_ascii_lowercase());
-        }
-    }
-    let mut policy_ids: Vec<Uuid> = Vec::new();
-    for policy in &schedule.attached_policies {
-        if !policy_ids.contains(&policy.policy_id) {
-            policy_ids.push(policy.policy_id);
-        }
-    }
-    // The roster's context: the one policy it is attached to, when there is one.
-    let base_policy = match policy_ids.as_slice() {
-        [only] => Some(only.to_string()),
-        _ => None,
-    };
-    let (expansion_start, expansion_end) = if layers.is_empty() {
-        (window_start, window_end)
-    } else {
-        expansion_window(layers, window_start, window_end)
-    };
-    let base_rows = overrides_in_context(
-        overrides,
-        &schedule_users,
-        expansion_start,
-        expansion_end,
-        base_policy.as_deref(),
-    );
-    let base_overrides = records_of(&base_rows);
-    let mut participating: Vec<StoredUserOverride> =
-        base_rows.iter().map(|item| (*item).clone()).collect();
-    let resolution = ScheduleResolution::resolve(
-        layers,
-        &base_overrides,
-        base_policy.as_deref(),
-        expansion_start,
-        expansion_end,
-        SimulationCaps::calendar_feed(),
-    );
-    let mut truncated = resolution.truncated;
-    let has_events = !resolution.events.is_empty();
-    let base_segments = overlapping(resolution.events, window_start, window_end);
-    let mut user_ids: HashSet<String> = schedule_users.clone();
-    let mut note_people = |segments: &[ScheduleEvent], overrides: &[UserOverrideRecord]| {
-        for segment in segments {
-            user_ids.insert(segment.user_id.to_ascii_lowercase());
-        }
-        for item in overrides {
-            user_ids.insert(item.override_user_id.to_ascii_lowercase());
-            if let Some(substitute) = item.route_alerts_to_user_id.as_deref() {
-                user_ids.insert(substitute.to_ascii_lowercase());
-            }
-        }
-    };
-    note_people(&base_segments, &base_overrides);
-    let base = group_events_into_timeline_shifts(&base_segments);
-
-    let mut variants = Vec::new();
-    if policy_ids.len() >= 2 && has_events {
-        for policy_id in &policy_ids {
-            let policy = policy_id.to_string();
-            let scoped_rows: Vec<&StoredUserOverride> = overrides_in_context(
-                overrides,
-                &schedule_users,
-                expansion_start,
-                expansion_end,
-                Some(&policy),
-            )
-            .into_iter()
-            .filter(|item| {
-                item.record
-                    .on_call_duty_policy_id
-                    .as_deref()
-                    .is_some_and(|scope| !scope.is_empty())
-            })
-            .collect();
-            if scoped_rows.is_empty() {
-                continue;
-            }
-            let scoped = records_of(&scoped_rows);
-            participating.extend(scoped_rows.iter().map(|item| (*item).clone()));
-            let mut context = scoped.clone();
-            context.extend(base_overrides.iter().cloned());
-            let variant = ScheduleResolution::resolve(
-                layers,
-                &context,
-                Some(&policy),
-                expansion_start,
-                expansion_end,
-                SimulationCaps::calendar_feed(),
-            );
-            truncated = truncated || variant.truncated;
-            let segments = overlapping(variant.events, window_start, window_end);
-            note_people(&segments, &scoped);
-            let policy_name = schedule
-                .attached_policies
-                .iter()
-                .find(|attached| attached.policy_id == *policy_id)
-                .map(|attached| attached.policy_name.clone())
-                .unwrap_or_default();
-            variants.push((
-                ShiftPolicyVariant {
-                    policy_id: *policy_id,
-                    policy_name,
-                    global_user_id: String::new(),
-                },
-                group_events_into_timeline_shifts(&segments),
-            ));
-        }
-    }
-
-    Resolved {
-        schedule: MaterializedSchedule {
-            truncated,
-            ..schedule
-        },
-        base,
-        variants,
-        user_ids,
-        participating,
-        layer_names: HashMap::new(),
-    }
 }
 
 fn to_shift(
     shift: &TimelineShift,
     item: &Resolved,
     people: &HashMap<String, ShiftPerson>,
-    variant: Option<&ShiftPolicyVariant>,
+    variant: Option<ShiftPolicyVariant>,
 ) -> MaterializedShift {
     let schedule = &item.schedule;
     let name_of = |user_id: &str| {
@@ -715,34 +458,15 @@ fn to_shift(
             .as_ref()
             .and_then(|layer| item.layer_names.get(layer))
             .cloned(),
-        override_of: shift.override_meta.as_ref().map(|meta| {
-            let starts_at = meta.override_starts_at.unwrap_or(shift.start);
-            let ends_at = meta.override_ends_at.unwrap_or(shift.end);
-            // A skip names nobody to match its override by: the segment carries its scope.
-            let on_call_duty_policy_id = if meta.is_skip {
-                meta.on_call_duty_policy_id
-                    .clone()
-                    .filter(|policy| !policy.is_empty())
-            } else {
-                override_policy_id(
-                    &item.participating,
-                    &meta.original_user_id,
-                    &shift.user_id,
-                    starts_at,
-                    ends_at,
-                    variant.map(|variant| variant.policy_id),
-                )
-            };
-            ShiftOverride {
-                original_user_id: meta.original_user_id.to_ascii_lowercase(),
-                original_user_name: name_of(&meta.original_user_id),
-                override_starts_at: starts_at,
-                override_ends_at: ends_at,
-                on_call_duty_policy_id,
-                is_skip: meta.is_skip,
-            }
+        override_of: shift.override_meta.as_ref().map(|meta| ShiftOverride {
+            original_user_id: meta.original_user_id.to_ascii_lowercase(),
+            original_user_name: name_of(&meta.original_user_id),
+            override_starts_at: meta.override_starts_at.unwrap_or(shift.start),
+            override_ends_at: meta.override_ends_at.unwrap_or(shift.end),
+            on_call_duty_policy_id: meta.on_call_duty_policy_id.clone(),
+            is_skip: meta.is_skip,
         }),
-        policy_variant_of: variant.cloned(),
+        policy_variant_of: variant,
         policies: schedule.attached_policies.clone(),
         last_modified_at: schedule.last_modified_at,
         shift_config_version: schedule.shift_config_version,
@@ -816,28 +540,37 @@ pub async fn materialize_for_schedules(
             .get(&project_key)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let schedule = MaterializedSchedule {
-            schedule_id: *schedule_id,
-            schedule_name: record.name.clone(),
-            project_id,
-            schedule_timezone: record
-                .timezone
-                .clone()
-                .filter(|zone| !zone.trim().is_empty()),
-            truncated: false,
-            attached_policies: attached_policies(pool, *schedule_id).await?,
-            shift_config_version: record.shift_config_version,
-            last_modified_at: DateTime::UNIX_EPOCH,
-        };
-        let mut resolved = resolve_schedule(&layers, overrides, schedule, window_start, window_end);
-        resolved.schedule.last_modified_at =
-            last_modified_at(pool, *schedule_id, &resolved.participating).await?;
-        resolved.layer_names = record
-            .layers
+        let attached_policies = attached_policies(pool, *schedule_id).await?;
+        let mut policy_ids: Vec<String> = attached_policies
             .iter()
-            .filter(|layer| !layer.name.is_empty())
-            .map(|layer| (layer.id.clone(), layer.name.clone()))
+            .map(|policy| policy.policy_id.to_string())
             .collect();
+        // Ordered by policy: the rules of one stand together.
+        policy_ids.dedup();
+        let shifts = resolve_shifts(&layers, overrides, &policy_ids, window_start, window_end);
+        let resolved = Resolved {
+            schedule: MaterializedSchedule {
+                schedule_id: *schedule_id,
+                schedule_name: record.name.clone(),
+                project_id,
+                schedule_timezone: record
+                    .timezone
+                    .clone()
+                    .filter(|zone| !zone.trim().is_empty()),
+                truncated: shifts.truncated,
+                attached_policies,
+                shift_config_version: record.shift_config_version,
+                last_modified_at: last_modified_at(pool, *schedule_id, &shifts.participating)
+                    .await?,
+            },
+            shifts,
+            layer_names: record
+                .layers
+                .iter()
+                .filter(|layer| !layer.name.is_empty())
+                .map(|layer| (layer.id.clone(), layer.name.clone()))
+                .collect(),
+        };
         materialized.layers.insert(*schedule_id, layers);
         resolved_by_project
             .entry(project_id)
@@ -848,28 +581,36 @@ pub async fn materialize_for_schedules(
     for (project_id, resolved) in resolved_by_project {
         let user_ids: Vec<Uuid> = resolved
             .iter()
-            .flat_map(|item| item.user_ids.iter())
+            .flat_map(|item| item.shifts.user_ids.iter())
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
         let people = people_in_project(pool, project_id, &user_ids).await?;
         for item in resolved {
-            for shift in &item.base {
+            for shift in &item.shifts.roster {
                 materialized
                     .shifts
                     .push(to_shift(shift, &item, &people, None));
             }
-            for (variant, shifts) in &item.variants {
-                for (shift, global_user_id) in differing_variant_shifts(&item.base, shifts.clone())
-                {
+            for of_policy in &item.shifts.by_policy {
+                let attached = item
+                    .schedule
+                    .attached_policies
+                    .iter()
+                    .find(|attached| attached.policy_id.to_string() == of_policy.policy_id);
+                let Some(attached) = attached else {
+                    continue;
+                };
+                for (shift, global_user_id) in &of_policy.shifts {
                     let variant = ShiftPolicyVariant {
-                        global_user_id,
-                        ..variant.clone()
+                        policy_id: attached.policy_id,
+                        policy_name: attached.policy_name.clone(),
+                        global_user_id: global_user_id.clone(),
                     };
                     materialized
                         .shifts
-                        .push(to_shift(&shift, &item, &people, Some(&variant)));
+                        .push(to_shift(shift, &item, &people, Some(variant)));
                 }
             }
             materialized.schedules.push(item.schedule);

@@ -3,10 +3,12 @@
 //! layers and a save of them find the schedules the list of schedules finds, and each change of a
 //! save is let through as it is when made on its own.
 
-use super::schedules::{ONCALL_SCHEDULE_LAYER_READ, ONCALL_SCHEDULE_LAYER_USER_CREATE};
+use super::schedules::{
+    ONCALL_POLICY_READ, ONCALL_SCHEDULE_LAYER_READ, ONCALL_SCHEDULE_LAYER_USER_CREATE,
+};
 use super::timeline::{ONCALL_SCHEDULE_LAYER_USER_MODEL, ONCALL_SCHEDULE_MODEL};
 use crate::incidents_api::{pg_service_for_request, TableAccess};
-use crate::state::{DomainError, IncidentsDomainState, OnCallScheduleRecord};
+use crate::state::{DomainError, IncidentsDomainState, OnCallScheduleRecord, PagingPolicy};
 use ou_db_pg::table_permission::ModelPermissions;
 use ou_db_pg::{
     find_table, relation_id, DatabaseRequestType, DeleteBy, InteractionProps, PgRow, PgService,
@@ -34,7 +36,9 @@ impl CallerReach {
         mut schedules: Vec<OnCallScheduleRecord>,
     ) -> Result<(Self, Vec<OnCallScheduleRecord>), DomainError> {
         #[cfg(feature = "testing")]
-        let in_memory = crate::testing::schedules::service_over_schedules(state, &schedules);
+        let in_memory =
+            crate::testing::schedules::service_over_schedules(state, project_id, &schedules)
+                .await?;
         #[cfg(not(feature = "testing"))]
         let in_memory = None;
         let service = in_memory
@@ -75,6 +79,19 @@ impl CallerReach {
                 .retain(|person| people.contains(&person.id.to_lowercase()));
         }
         Ok(())
+    }
+
+    /// Those of `policies` that the list of policies finds for the caller, by their ids in lower
+    /// case: none for one who may read no policy at all.
+    pub(super) async fn policies_read<'a>(
+        &self,
+        policies: impl Iterator<Item = &'a PagingPolicy>,
+    ) -> Result<BTreeSet<String>, DomainError> {
+        if !ONCALL_POLICY_READ.is_held(&self.props, &self.project_id) {
+            return Ok(BTreeSet::new());
+        }
+        let ids = lower_cased(policies.map(|policy| &policy.id));
+        self.read(&ONCALL_POLICY_READ.model, ids).await
     }
 
     /// Refuses a save whose caller may not make the change `access` is about to every one of

@@ -1,21 +1,24 @@
 //! The on-call schedules of a test whose stores are in memory, as rows that a service reads.
 
-use crate::state::{IncidentsDomainState, OnCallScheduleRecord};
+use crate::state::{DomainError, IncidentsDomainState, OnCallScheduleRecord};
 use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// What finds, with a caller's permissions, those of `schedules`, their layers and the people in
-/// them that Node's tables would answer them with: where the stores are in memory, which keep no
-/// such rows, a service over rows made of `schedules`. `None` over Node's tables.
-pub(crate) fn service_over_schedules(
+/// them, and those of the policies of `project_id`, that Node's tables would answer them with:
+/// where the stores are in memory, which keep no such rows, a service over rows made of them.
+/// `None` over Node's tables.
+pub(crate) async fn service_over_schedules(
     state: &IncidentsDomainState,
+    project_id: &str,
     schedules: &[OnCallScheduleRecord],
-) -> Option<Arc<PgService>> {
+) -> Result<Option<Arc<PgService>>, DomainError> {
     if state.incidents_store.pg_pool().is_some() {
-        return None;
+        return Ok(None);
     }
+    let policies = state.oncall_store.list_policies(project_id).await?;
     let rows = InMemoryPgExecutor::new();
     let add = |table: &str, row: Value| {
         if let Value::Object(row) = row {
@@ -48,6 +51,16 @@ pub(crate) fn service_over_schedules(
             }
         }
     }
+    for policy in &policies {
+        let (id, project) = (&policy.id, &policy.project_id);
+        let row = json!({ "_id": id, "projectId": project });
+        add("OnCallDutyPolicy", row);
+        for team in &policy.owner_team_ids {
+            let row = json!({ "projectId": project, "onCallDutyPolicyId": id, "teamId": team });
+            add("OnCallDutyPolicyOwnerTeam", row);
+        }
+    }
     let config = PgServiceConfig::without_key();
-    Some(Arc::new(PgService::new(Arc::new(rows), config)))
+    let service = PgService::new(Arc::new(rows), config);
+    Ok(Some(Arc::new(service)))
 }

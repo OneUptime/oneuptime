@@ -36353,6 +36353,7 @@
   "Paged as observers: their answer only says they've seen it": "به‌عنوان ناظر فراخوانده شدند: پاسخشان فقط می‌گوید که آن را دیده‌اند",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "به محض فعال شدن این سیاست به آن‌ها خبر داده می‌شود. بعداً می‌توانید سطوح تشدید بیشتری اضافه کنید.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "هنگام فعال شدن قواعد مصرف سریع یا کند این SLO به‌طور خودکار پیج می‌شود. برای تنظیم بعدی خالی بگذارید.",
+  "Paged by the named policy only, because of an override of its own": "فقط سیاست نام‌برده او را فرا می‌خواند، به‌دلیل جایگزینی مخصوص همان سیاست",
   "Paged by {{policy}}": "فراخوانده‌شده توسط {{policy}}",
   "Paged directly": "مستقیم فراخوانده شد",
   "Paged first": "نخست فراخوانده می‌شوند",
