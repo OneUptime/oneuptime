@@ -295,7 +295,7 @@ return {
 
 이후 블록은 짧은 제목을 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 로 읽습니다.
 
-코드는 `args`, `console.log`(실행의 로그에 기록됨), HTTP 요청용 `axios`, `crypto`, `sleep` 이 있는 샌드박스에서 실행됩니다. 파일 시스템도 프로세스도 없으며, 요청에는 API 블록과 같은 주소 규칙이 적용됩니다. 기본적으로 5초가 주어지며, 셀프 호스팅 설치에서는 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 로 바꿉니다.
+코드는 `args`, `console.log`(실행의 로그에 기록됨), HTTP 요청용 `axios`, `crypto`, `sleep` 이 있는 샌드박스에서 실행됩니다. 파일 시스템도 프로세스도 없으며, 요청에는 API 블록과 같은 주소 규칙이 적용됩니다. 기본적으로 5초가 주어지며, 셀프 호스팅 설치에서는 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 로 바꿉니다. 언어 자체는 [의도적으로 뺀 것](/docs/monitor/custom-code-monitor#스크립트에서-사용할-수-있는-모듈)을 제외하면 완전합니다.
 
 **성공**은 반환된 **값**과 함께 발생하고, **오류**는 코드가 예외를 던지거나 시간이 다 되었을 때 메시지를 **오류**에 담아 발생합니다. 더 무거운 스크립트에는 대신 [Runbook](/docs/runbooks/index)을 사용하세요.
 

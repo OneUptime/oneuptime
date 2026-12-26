@@ -295,7 +295,7 @@ return {
 
 后续块以 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 读取短标题。
 
-代码在沙箱中运行，可以使用 `args`、`console.log`（写入运行的日志）、用于 HTTP 请求的 `axios`、`crypto` 和 `sleep`。它没有文件系统，也没有进程，它的请求遵守与 API 块相同的地址规则。它默认有 5 秒时间；自托管安装可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 更改。
+代码在沙箱中运行，可以使用 `args`、`console.log`（写入运行的日志）、用于 HTTP 请求的 `axios`、`crypto` 和 `sleep`。它没有文件系统，也没有进程，它的请求遵守与 API 块相同的地址规则。它默认有 5 秒时间；自托管安装可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 更改。除了[有意省去的部分](/docs/monitor/custom-code-monitor#脚本中可用的模块)，语言本身是完整的。
 
 **成功** 会带着返回的 **值** 触发；代码抛出异常或超时时触发 **错误**，消息放在 **错误** 中。对于更重的脚本，请改用 [Runbook](/docs/runbooks/index)。
 

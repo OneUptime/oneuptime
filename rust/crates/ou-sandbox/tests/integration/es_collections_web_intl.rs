@@ -186,15 +186,17 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
         const rOwn = Reflect.ownKeys(obj);
         const rArrOwn = Reflect.ownKeys([10, 20]);
         const rApply = Reflect.apply(function(x, y) { return this.base + x + y; }, { base: 10 }, [2, 3]);
-        const rApplyIter = Reflect.apply((a, b) => a * b, null, new Set([4, 5]));
+        // A Set is no list of arguments: it has no length.
+        const rApplySet = Reflect.apply((...given) => given.length, null, new Set([4, 5]));
         class Box { constructor(x) { this.x = x; } }
         const rConstruct = Reflect.construct(Box, [77]).x;
-        const rConstructIter = Reflect.construct(Box, new Set([88])).x;
+        const rConstructSet = Reflect.construct(Box, new Set([88])).x;
         const proto = { inherited: 9 };
         Reflect.setPrototypeOf(obj, proto);
         const rProto = Reflect.getPrototypeOf(obj) === proto;
         const rDef = Reflect.defineProperty(obj, "c", { value: 42, enumerable: false });
-        const rDefNonObj = Reflect.defineProperty(5, "c", { value: 1 });
+        let defineErr = "";
+        try { Reflect.defineProperty(5, "c", { value: 1 }); } catch (e) { defineErr = e.message; }
         const rDesc = Reflect.getOwnPropertyDescriptor(obj, "c");
         const rExt1 = Reflect.isExtensible(obj);
         const rPrev = Reflect.preventExtensions(obj);
@@ -215,7 +217,6 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
             BigInt(42).toString(),
             BigInt("").toString(),
             BigInt("0x1f").toString(16),
-            BigInt("-0xff").toString(16),
             BigInt("0b1010").toString(2),
             BigInt("0o77").toString(8),
             BigInt("+123").toString(10),
@@ -228,7 +229,7 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
             BigInt.asUintN(128, -1n) > 0n,
         ];
         const bigErrs = [];
-        for (const fn of [() => BigInt(1.5), () => BigInt("xyz"), () => BigInt({})]) {
+        for (const fn of [() => BigInt(1.5), () => BigInt("xyz"), () => BigInt("-0xff"), () => BigInt({})]) {
             try { fn(); } catch (e) { bigErrs.push(e.name); }
         }
 
@@ -246,8 +247,8 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
             keyForGlobal: Symbol.keyFor(g1),
             keyForLocal: Symbol.keyFor(sym1),
             rGet, rHas, rDel, rOwnLen: rOwn.length, rArrOwn,
-            rApply, rApplyIter, rConstruct, rConstructIter, rProto,
-            rDef, rDefNonObj, rDescVal: rDesc.value, rDescEnum: rDesc.enumerable,
+            rApply, rApplySet, rConstruct, rConstructSet: String(rConstructSet), rProto,
+            rDef, defineErr, rDescVal: rDesc.value, rDescEnum: rDesc.enumerable,
             rExt1, rPrev, rExt2, ownKeysErr, keyForErr, revVal,
             bigs, bigErrs, gSteps, gRet, gThrown,
         };
@@ -262,12 +263,15 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
     assert_eq!(v["rDel"], json!(true));
     assert_eq!(v["rArrOwn"], json!(["0", "1", "length"]));
     assert_eq!(v["rApply"], json!(15));
-    assert_eq!(v["rApplyIter"], json!(20));
+    assert_eq!(v["rApplySet"], json!(0));
     assert_eq!(v["rConstruct"], json!(77));
-    assert_eq!(v["rConstructIter"], json!(88));
+    assert_eq!(v["rConstructSet"], json!("undefined"));
     assert_eq!(v["rProto"], json!(true));
     assert_eq!(v["rDef"], json!(true));
-    assert_eq!(v["rDefNonObj"], json!(false));
+    assert_eq!(
+        v["defineErr"],
+        json!("Reflect.defineProperty called on non-object")
+    );
     assert_eq!(v["rDescVal"], json!(42));
     assert_eq!(v["rDescEnum"], json!(false));
     assert_eq!(v["rExt1"], json!(true));
@@ -277,13 +281,12 @@ async fn reflect_proxy_symbol_bigint_and_generators() {
     assert_eq!(
         v["bigs"],
         json!([
-            "0", "1", "42", "0", "1f", "-ff", "1010", "77", "123", "0", "-1", "0", "-5", "255",
-            "0", true
+            "0", "1", "42", "0", "1f", "1010", "77", "123", "0", "-1", "0", "-5", "255", "0", true
         ])
     );
     assert_eq!(
         v["bigErrs"],
-        json!(["RangeError", "SyntaxError", "TypeError"])
+        json!(["RangeError", "SyntaxError", "SyntaxError", "SyntaxError"])
     );
     assert_eq!(v["gSteps"][0]["value"], json!(1));
     assert_eq!(v["gSteps"][2], json!({ "value": 99, "done": true }));
@@ -407,7 +410,7 @@ async fn array_buffer_typed_arrays_dataview_and_buffer_full_surface() {
             tdAscii.decode(new Uint8Array([0x41, 0xc2])),
             tdUtf8.decode(abSlice).length,
             encoded.toString(),
-            encoded.toJSON().type,
+            typeof encoded.toJSON,
             encoded.slice(0, 3).length,
             encoded.subarray(1, 3).length,
         ];
@@ -453,9 +456,10 @@ async fn array_buffer_typed_arrays_dataview_and_buffer_full_surface() {
     assert_eq!(v["decoded"][2], json!("héllo"));
     assert_eq!(v["decoded"][3], json!(""));
     assert_eq!(v["decoded"][4], json!("Aé"));
-    assert_eq!(v["decoded"][5], json!("AB"));
+    // The label "ascii" is windows-1252 in the standard, as in browsers and in Node.
+    assert_eq!(v["decoded"][5], json!("AÂ"));
     assert_eq!(v["decoded"][7], json!("104,195,169,108,108,111"));
-    assert_eq!(v["decoded"][8], json!("Buffer"));
+    assert_eq!(v["decoded"][8], json!("undefined"));
     assert_eq!(v["decoded"][9], json!(3));
     assert_eq!(v["decoded"][10], json!(2));
 }
@@ -903,7 +907,8 @@ async fn uri_escape_number_formatting_math_date_object_json_and_bound_methods() 
     assert_eq!(v["jErrs"], json!(["TypeError", "TypeError", "TypeError"]));
     assert_eq!(
         v["boundCalls"],
-        json!(["hi", "ell", "el", "he", true, 9, 9, 8, 7, true, 42, 43, 0, 44, 15])
+        // A Set is no list of arguments: `slice` gets none, and `Math.max` of none is -Infinity.
+        json!(["hi", "ell", "el", "hello", true, 9, 9, null, 7, true, 42, 43, 0, 44, 15])
     );
 }
 

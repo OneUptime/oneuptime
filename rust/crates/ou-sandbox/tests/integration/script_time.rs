@@ -76,7 +76,6 @@ async fn long_texts_are_compared_until_the_scripts_time_is_over() -> TestResult 
         "return many.indexOf(other);",
         "return many.concat(new Array(100000).fill(other)).sort().length;",
         "return new Set(many).size;",
-        "return Object.fromEntries(many.map(key => [key, 1]));",
         "return JSON.stringify({ x: 1 }, many);",
         "return Math.max(...many);",
     ];
@@ -114,7 +113,8 @@ fn a_pattern_whose_matches_take_very_long_is_given_up() -> TestResult {
     Ok(())
 }
 
-/// Looking for a text takes time that grows with both texts, not with one times the other.
+/// Looking for a text takes time that grows with both texts, not with one times the other. The name
+/// of a property is read once, however often the same text names it.
 #[tokio::test]
 async fn a_long_text_is_looked_for_in_a_long_text_in_no_time() {
     let result = SandboxRunner::new()
@@ -123,14 +123,15 @@ async fn a_long_text_is_looked_for_in_a_long_text_in_no_time() {
              return [text.indexOf(part), text.lastIndexOf('b' + half), text.includes(part),
                  text.split(part).length, text.replace(part, '').length, text.indexOf(half, 7),
                  text.lastIndexOf(half), text.lastIndexOf(half, 9), text.endsWith(half),
-                 text.startsWith(part)];",
+                 text.startsWith(part), Object.keys(Object.fromEntries(
+                     new Array(100000).fill(part).map(name => [name, 1]))).length];",
             SandboxOptions::default(),
         )
         .await;
     assert_eq!(result.script_error, None);
     assert_eq!(
         result.return_value,
-        json!([-1, -1, false, 1, 600_000, 7, 300_000, 9, true, false])
+        json!([-1, -1, false, 1, 600_000, 7, 300_000, 9, true, false, 1])
     );
 }
 

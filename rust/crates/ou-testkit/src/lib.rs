@@ -132,7 +132,9 @@ macro_rules! or_skip {
 /// runs as it does in production. `tracing` hands its events to `log` while
 /// no `tracing` subscriber is set (its `log` feature is on in this
 /// workspace), and only that path is what coverage counts a multi-line
-/// event's fields by. Later calls change nothing.
+/// event's fields by. Later calls change nothing. The compiler that makes the
+/// script engine is left out: it writes every function many times over, which
+/// takes minutes.
 pub fn trace_everything() {
     let _ = log::set_logger(&STDERR_LOGGER);
     log::set_max_level(log::LevelFilter::Trace);
@@ -142,13 +144,20 @@ static STDERR_LOGGER: StderrLogger = StderrLogger;
 
 struct StderrLogger;
 
+/// How the modules of the script engine's compiler begin.
+const COMPILER: [&str; 3] = ["cranelift", "regalloc2", "wasmtime"];
+
 impl log::Log for StderrLogger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        !COMPILER
+            .iter()
+            .any(|name| metadata.target().starts_with(name))
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+        if self.enabled(record.metadata()) {
+            eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+        }
     }
 
     fn flush(&self) {}
@@ -400,7 +409,6 @@ pub fn very_many_ids() -> Vec<String> {
 /// smaller than one it gave before. This one never is.
 #[cfg(target_os = "linux")]
 pub fn most_memory_kb() -> std::io::Result<u64> {
-    static MOST: AtomicU64 = AtomicU64::new(0);
     let status = std::fs::read_to_string("/proc/self/status")?;
     let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     let most = most
@@ -408,6 +416,18 @@ pub fn most_memory_kb() -> std::io::Result<u64> {
         .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))?;
     Ok(MOST.fetch_max(most, Ordering::Relaxed).max(most))
 }
+
+/// Lets [`most_memory_kb`] begin again with what the process holds now: after work that is done
+/// once and takes much, such as making the engine of the scripts ready.
+#[cfg(target_os = "linux")]
+pub fn forget_most_memory() -> std::io::Result<()> {
+    std::fs::write("/proc/self/clear_refs", "5")?;
+    MOST.store(0, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+static MOST: AtomicU64 = AtomicU64::new(0);
 
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -632,6 +652,7 @@ mod tests {
         trace_everything();
         trace_everything();
         assert!(log::log_enabled!(log::Level::Trace));
+        assert!(!log::log_enabled!(target: "cranelift_codegen::isa", log::Level::Trace));
         tracing::trace!(answer = 42, "traced through log");
         log::logger().flush();
     }

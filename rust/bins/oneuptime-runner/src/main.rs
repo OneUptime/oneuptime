@@ -10,7 +10,7 @@ use ou_runbook::{
 use ou_runtime::log_level::level_name;
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
 use ou_runtime::printing::{self, print_last};
-use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
+use ou_runtime::{directives_of_level, init_tracing_with_collector, LogOutput, LogStream};
 use serde_json::json;
 use std::ffi::OsString;
 use std::future::Future;
@@ -249,7 +249,7 @@ async fn run_runner_cli(
 /// Sets up the Runner's logs at `LOG_LEVEL`, on standard output, through the switch a
 /// raise for the global Runner changes while it lasts (#12835).
 fn init_logging(cfg: &RunnerConfig, collector: Option<&OwnTelemetryCollector>) {
-    let directives = level_name(cfg.log_level_filter()).to_ascii_lowercase();
+    let directives = directives_of_level(level_name(cfg.log_level_filter()));
     let output = LogOutput {
         service: "runner",
         json: cfg.json_logs,

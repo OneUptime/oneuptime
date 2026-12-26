@@ -295,7 +295,7 @@ return {
 
 後續區塊以 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 讀取簡短標題。
 
-程式碼在沙箱中執行，可以使用 `args`、`console.log`（寫入執行的日誌）、用於 HTTP 請求的 `axios`、`crypto` 和 `sleep`。它沒有檔案系統，也沒有處理程序，它的請求遵守與 API 區塊相同的位址規則。它預設有 5 秒的時間；自行託管的安裝可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 變更。
+程式碼在沙箱中執行，可以使用 `args`、`console.log`（寫入執行的日誌）、用於 HTTP 請求的 `axios`、`crypto` 和 `sleep`。它沒有檔案系統，也沒有處理程序，它的請求遵守與 API 區塊相同的位址規則。它預設有 5 秒的時間；自行託管的安裝可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 變更。除了[刻意省略的部分](/docs/monitor/custom-code-monitor#指令碼中可用的模組)，語言本身是完整的。
 
 **成功** 會附上傳回的 **值** 觸發；程式碼擲出例外或逾時時觸發 **錯誤**，訊息放在 **錯誤** 中。對於較重的指令碼，請改用 [Runbook](/docs/runbooks/index)。
 

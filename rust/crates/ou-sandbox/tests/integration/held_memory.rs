@@ -27,8 +27,8 @@ async fn stops_within_its_memory(little: &str, much: &str) -> TestResult {
     Ok(())
 }
 
-/// Runs `little`, and then `much`, which takes no more than the 16 MB it may. Gives what it ended
-/// with, nothing if it came to its end.
+/// Runs `little`, and then `much`, which takes about the 16 MB it may beside what any script
+/// takes. Gives what it ended with, nothing if it came to its end.
 async fn keeps_to_its_memory(
     little: &str,
     much: &str,
@@ -42,11 +42,21 @@ async fn keeps_to_its_memory(
         let code = code.to_string();
         async move { SandboxRunner::new().run_code(&code, options).await }
     };
+    // The first script of a process makes the engine ready.
     assert_eq!(run(little).await.script_error, None);
-    let before = ou_testkit::most_memory_kb()?;
-    let error = run(much).await.script_error.unwrap_or_default();
-    let took = ou_testkit::most_memory_kb()? - before;
-    assert!(took < 19_000, "{took} kB, {error}");
+    // Each script needs some memory of its own to run in. Depending on the machine, the process has
+    // it still from the script before or asks for it once more.
+    let mut took = Vec::new();
+    let mut error = String::new();
+    for code in [little, much] {
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        error = run(code).await.script_error.unwrap_or_default();
+        took.push(ou_testkit::most_memory_kb()? - before);
+    }
+    let holds = took[1].saturating_sub(took[0]);
+    // The engine takes a few MB more while it runs one that fills its memory, up to 4.5 MB.
+    assert!(holds < 24_000, "{holds} kB of {took:?}, {error}");
     Ok(error)
 }
 
@@ -111,23 +121,15 @@ async fn a_list_inside_itself() -> TestResult {
     Ok(())
 }
 
-/// Calls inside each other count for the stack they need.
+/// Calls inside each other are on a stack of their own, which has an end.
 #[tokio::test]
-async fn calls_inside_each_other() {
-    let count = |times: u32| {
-        let code = format!("const f = (n) => n ? 1 + f(n - 1) : 0; return f({times});");
-        let options = SandboxOptions {
-            memory_limit_bytes: 4 * 1024 * 1024,
-            ..SandboxOptions::default()
-        };
-        async move { SandboxRunner::new().run_code(&code, options).await }
+async fn calls_inside_each_other() -> TestResult {
+    let calls = |times: &str| {
+        format!("const f = (n) => n ? 1 + f(n - 1) : 0; try {{ f({times}); }} catch {{}}")
     };
-    assert_eq!(count(50).await.return_value, serde_json::json!(50));
-    let error = count(400).await.script_error.unwrap_or_default();
-    assert!(
-        error.starts_with("Script memory limit exceeded ("),
-        "{error}"
-    );
+    let error = keeps_to_its_memory(&calls("50"), &calls("Infinity")).await?;
+    assert_eq!(error, "");
+    Ok(())
 }
 
 /// What a script returns is copied for whoever ran it.

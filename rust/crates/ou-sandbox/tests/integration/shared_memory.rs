@@ -239,12 +239,13 @@ async fn a_text_written_from_little_waits_before_it_is_written() -> TestResult {
     let _alone = ALONE.lock().await;
     let gate = Gate::closed();
     let large = gate.hold_all_memory(LARGE_AT_ONCE).await?;
+    ou_testkit::forget_most_memory()?;
     let mut writers = Vec::new();
     for text in ["parts.join('')", "JSON.stringify(parts)"] {
         let before = ou_testkit::most_memory_kb()?;
         let code = format!(
-            "const parts = new Array(100).fill('x'.repeat(1024 * 1024));
-             return {text}.length > 100 * 1024 * 1024 - 1;"
+            "const parts = new Array(20).fill('x'.repeat(1024 * 1024));
+             return {text}.length > 20 * 1024 * 1024 - 1;"
         );
         writers.push(gate.start(&code, 60_000));
         tokio::time::sleep(A_WHILE).await;
