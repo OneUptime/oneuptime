@@ -2304,6 +2304,66 @@ async fn a_template_keeps_only_steps_a_check_can_judge() -> TestResult {
     Ok(())
 }
 
+/// Where a template's step goes is read as a monitor's is, whoever writes it (#18166).
+#[tokio::test]
+async fn a_template_of_an_address_that_is_none_is_refused() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let steps = |kind: &str, address: &str, port: Value| {
+        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "monitorDestination": { "_type": kind, "value": address },
+                "monitorDestinationPort": port,
+                "monitorCriteria": {
+                    "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] },
+                },
+            },
+        }] } })
+    };
+    let template = |steps: Value| {
+        json!({
+            "projectId": PROJECT, "templateName": "Shop", "monitorType": "Port", "monitorSteps": steps,
+        })
+    };
+    let ada = owner(ADA);
+    let right = template(steps("Hostname", "db.example.com", json!(5432)));
+    create(&svc, "MonitorTemplate", right, &ada).await??;
+    let (id, saved): (String, Value) =
+        sqlx::query_as(r#"SELECT "_id"::text, "monitorSteps" FROM "MonitorTemplate""#)
+            .fetch_one(&pool)
+            .await?;
+    let port = "/value/monitorStepsInstanceArray/0/value/monitorDestinationPort";
+    let read = json!({ "_type": "Port", "value": 5432 });
+    assert_eq!(saved.pointer(port), Some(&read));
+
+    for (wrong, refusal) in [
+        (
+            steps("Hostname", "my server", json!(5432)),
+            "Hostname my server is not in valid format.",
+        ),
+        (
+            steps("IP", "10.0.0.300", json!(5432)),
+            "IP is not a valid address",
+        ),
+        (
+            steps("IP", "10.0.0.7", json!(70000)),
+            "Port is not in valid format.",
+        ),
+    ] {
+        for caller in [&ada, &InteractionProps::root()] {
+            let refused = DbError::BadData(refusal.to_string());
+            let made = template(wrong.clone());
+            let made = create(&svc, "MonitorTemplate", made, caller).await?;
+            assert_eq!(made, Err(refused.clone()));
+            let changed = json!({ "monitorSteps": wrong });
+            let changed = update(&svc, "MonitorTemplate", &id, changed, caller).await?;
+            assert_eq!(changed, Err(refused));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecordedSubscribe {
     project_id: String,
