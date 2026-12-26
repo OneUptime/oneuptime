@@ -76,6 +76,7 @@ impl PgMonitorEvaluator {
         let hold_status =
             hold_status || is_status_undecided(&criteria_list, &verdict, current.as_deref());
         let mut templates = AutoResolveTemplates::of_steps(&monitor.steps);
+        templates.keep_open(&criteria_of_other_steps(&monitor.steps, step));
         templates.keep_open(&verdict.undecided_criteria_ids);
         if is_event {
             templates.keep_open(&criteria_that_polls_decide(&criteria_list));

@@ -15,6 +15,7 @@
 //! 8. Monitor fan-out with top-level `isOnline`, `responseTimeInMs`, `isTimeout`.
 
 use crate::criteria::stored_id;
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
@@ -26,7 +27,7 @@ use crate::snmp_rates::{
 };
 use crate::snmp_tables::{table_points, DeviceTables};
 use crate::snmp_transceivers::merge_transceiver_snapshot;
-use crate::snmp_trap_routing::find_monitors_for_network_device;
+use crate::snmp_trap_routing::find_steps_of_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -158,7 +159,11 @@ pub(crate) fn iface_index(iface: &Value) -> Option<i32> {
         .and_then(|n| i32::try_from(n).ok())
 }
 
-/// Processes a single probe network-device poll report end-to-end (`#14428` Finding 3).
+/// Processes a probe's report of a poll of a network device, which came in at `received_at`.
+///
+/// It can wait for a worker behind many others, and be taken after a report that came in later.
+/// So what the poll saw is timed by `received_at`, and nothing is put back over a later one
+/// (#7194, #7389).
 pub async fn process_network_device_poll(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
@@ -167,6 +172,7 @@ pub async fn process_network_device_poll(
     mut report: Value,
     received_at: DateTime<Utc>,
 ) -> Result<NetworkDevicePollResult, EvaluationError> {
+    let now = Utc::now();
     let mut result = NetworkDevicePollResult::default();
     let Some(device_id) = stored_id(
         report
@@ -286,20 +292,15 @@ pub async fn process_network_device_poll(
             .and_then(Value::as_array)
         {
             if !ifaces.is_empty() {
-                let mut up_cnt = 0i32;
-                let mut down_cnt = 0i32;
-                for iface in ifaces {
-                    let admin = iface_admin_up(iface);
-                    let oper = iface_oper_up(iface);
-                    if admin && oper {
-                        up_cnt += 1;
-                    } else if admin && !oper {
-                        down_cnt += 1;
-                    }
-                }
+                let count = |is_up: bool| {
+                    let of_state = ifaces
+                        .iter()
+                        .filter(|iface| iface_admin_up(iface) && iface_oper_up(iface) == is_up);
+                    i32::try_from(of_state.count()).unwrap_or(i32::MAX)
+                };
                 interfaces_total = Some(i32::try_from(ifaces.len()).unwrap_or(i32::MAX));
-                interfaces_up = Some(up_cnt);
-                interfaces_down = Some(down_cnt);
+                interfaces_up = Some(count(true));
+                interfaces_down = Some(count(false));
 
                 if !is_out_of_order && !is_monitor_only {
                     let (upserted, unmon) =
@@ -344,6 +345,7 @@ pub async fn process_network_device_poll(
                 site_id,
                 probe_id,
                 received_at,
+                processed_at: now,
                 is_online,
                 poll_mode: &poll_mode,
                 snmp_online,
@@ -375,33 +377,17 @@ pub async fn process_network_device_poll(
         .await;
     }
 
-    // 6. Prune unmonitored interfaces/transceivers BEFORE ClickHouse metrics & criteria evaluation.
-    if !unmonitored_indexes.is_empty() {
-        if let Some(snmp_obj) = report
-            .get_mut("snmpResponse")
-            .and_then(Value::as_object_mut)
-        {
-            if let Some(ifaces) = snmp_obj.get_mut("interfaces").and_then(Value::as_array_mut) {
-                ifaces.retain(|i| {
-                    iface_index(i).is_none_or(|idx| !unmonitored_indexes.contains(&idx))
-                });
-            }
-            if let Some(txs) = snmp_obj
-                .get_mut("transceivers")
-                .and_then(Value::as_array_mut)
-            {
-                txs.retain(|t| {
-                    iface_index(t).is_none_or(|idx| !unmonitored_indexes.contains(&idx))
-                });
-            }
+    // 6. Neither charted nor judged: the interfaces and the optics nobody monitors.
+    for parts in ["/snmpResponse/interfaces", "/snmpResponse/transceivers"] {
+        if let Some(parts) = report.pointer_mut(parts).and_then(Value::as_array_mut) {
+            parts.retain(|part| {
+                iface_index(part).is_none_or(|index| !unmonitored_indexes.contains(&index))
+            });
         }
     }
 
-    // 7. Write ClickHouse `MetricItemV3` rows (`save_walk_metrics`).
-    if let Some(ch) = clickhouse {
-        let retention_days = MonitorMetricRetention::shared()
-            .retention_days(pool, received_at)
-            .await;
+    // 7. Write ClickHouse `MetricItemV3` rows.
+    if let Some(clickhouse) = clickhouse {
         let points = build_walk_metric_points(&WalkMetricPointsInput {
             project_id,
             device_id,
@@ -410,23 +396,12 @@ pub async fn process_network_device_poll(
             is_online,
             report: &report,
             time: received_at,
-            retention_days,
+            retention_days: MonitorMetricRetention::shared()
+                .retention_days(pool, now)
+                .await,
         });
-        if !points.is_empty() {
-            let ndjson = serialize_metric_points_ndjson(&points);
-            // Behind the walk: the monitors of the device are judged after it (#17211).
-            if let Err(err) = ch.insert_behind("MetricItemV3", ndjson.into_bytes()).await {
-                tracing::warn!(
-                    device_id = %device_id,
-                    point_count = points.len(),
-                    error = %err,
-                    "failed to write network device walk metrics to ClickHouse"
-                );
-            } else {
-                result.metric_points_written = points.len();
-                evaluator.metric_list().enter(&points).await;
-            }
-        }
+        result.metric_points_written =
+            save_walk_metrics(clickhouse, evaluator, device_id, &points).await;
     }
 
     // Strip raw `transceiverResults` before monitor fan-out (keeping merged `transceivers`).
@@ -435,6 +410,11 @@ pub async fn process_network_device_poll(
         .and_then(Value::as_object_mut)
     {
         snmp_obj.remove("transceiverResults");
+    }
+
+    // The monitors were judged by a later poll already.
+    if result.skipped_out_of_order {
+        return Ok(result);
     }
 
     // 8. Monitor fan-out with top-level `isOnline`, `responseTimeInMs` (SNMP only), `isTimeout`.
@@ -450,12 +430,41 @@ pub async fn process_network_device_poll(
             snmp_is_timeout,
             report: &report,
             received_at,
+            now,
         },
         &mut result,
     )
     .await?;
 
     Ok(result)
+}
+
+/// Writes the points of a poll, and enters them in the list of metrics. Returns how many it wrote.
+async fn save_walk_metrics(
+    clickhouse: &ClickHouseClient,
+    evaluator: &PgMonitorEvaluator,
+    device_id: Uuid,
+    points: &[MonitorMetricPoint],
+) -> usize {
+    if points.is_empty() {
+        return 0;
+    }
+    let ndjson = serialize_metric_points_ndjson(points);
+    // Behind the walk: the monitors of the device are judged after it (#17211).
+    if let Err(err) = clickhouse
+        .insert_behind("MetricItemV3", ndjson.into_bytes())
+        .await
+    {
+        tracing::warn!(
+            device_id = %device_id,
+            point_count = points.len(),
+            error = %err,
+            "failed to write network device walk metrics to ClickHouse"
+        );
+        return 0;
+    }
+    evaluator.metric_list().enter(points).await;
+    points.len()
 }
 
 struct NetworkDeviceInventorySyncInput<'a> {
@@ -466,6 +475,9 @@ struct NetworkDeviceInventorySyncInput<'a> {
     site_id: Option<Uuid>,
     probe_id: Uuid,
     received_at: DateTime<Utc>,
+    /// When a worker took the poll in. A backlog does not stop a device's polls, so this and not
+    /// `received_at` says whether they still come (`lastPolledAt`).
+    processed_at: DateTime<Utc>,
     is_online: bool,
     poll_mode: &'a str,
     snmp_online: Option<bool>,
@@ -493,6 +505,7 @@ async fn sync_network_device_inventory(
         site_id,
         probe_id,
         received_at,
+        processed_at,
         is_online,
         poll_mode,
         snmp_online,
@@ -600,12 +613,12 @@ async fn sync_network_device_inventory(
              SELECT "_id", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1
            ), "written" AS (
            UPDATE "NetworkDevice"
-           SET "lastPolledAt" = $3,
+           SET "lastPolledAt" = $28,
                "lastPollReceivedAt" = $3,
                "isReachable" = $4,
                "isSnmpReachable" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($6, "isSnmpReachable") END,
-               "lastSeenAt" = COALESCE($7, "lastSeenAt"),
-               "lastSnmpSeenAt" = COALESCE($8, "lastSnmpSeenAt"),
+               "lastSeenAt" = GREATEST("lastSeenAt", $7),
+               "lastSnmpSeenAt" = GREATEST("lastSnmpSeenAt", $8),
                "interfacesTotal" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($9, "interfacesTotal") END,
                "interfacesUp" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($10, "interfacesUp") END,
                "interfacesDown" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($11, "interfacesDown") END,
@@ -666,6 +679,7 @@ async fn sync_network_device_inventory(
     .bind(new_walk_log)
     .bind(merged_table_snapshot)
     .bind(merged_transceiver_snapshot)
+    .bind(processed_at)
     .fetch_optional(pool)
     .await?;
 
@@ -746,8 +760,10 @@ struct NetworkDeviceFanOutInput<'a> {
     snmp_is_timeout: Option<bool>,
     report: &'a Value,
     received_at: DateTime<Utc>,
+    now: DateTime<Utc>,
 }
 
+/// Judges the poll once for each step that watches the device, by that step's criteria.
 async fn fan_out_network_device_monitors(
     pool: &PgPool,
     evaluator: &PgMonitorEvaluator,
@@ -763,18 +779,23 @@ async fn fan_out_network_device_monitors(
         snmp_is_timeout,
         report,
         received_at,
+        now,
     } = *input;
-    let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
-    for monitor_id in monitor_ids {
+    let came_in_at = json!(received_at.to_rfc3339());
+    for (monitor_id, step_id) in find_steps_of_device(pool, project_id, device_id).await? {
         let mut eval_payload = json!({
             "monitorId": monitor_id.to_string(),
             "projectId": project_id.to_string(),
             "probeId": probe_id.to_string(),
             "networkDeviceId": device_id.to_string(),
             "isOnline": is_online,
-            "monitoredAt": received_at.to_rfc3339(),
+            "monitoredAt": came_in_at,
         });
+        OnCallPageTiming::stamp_monitor_data_received_at(&mut eval_payload, Some(&came_in_at), now);
         if let Some(obj) = eval_payload.as_object_mut() {
+            if let Some(step_id) = step_id {
+                obj.insert("monitorStepId".to_string(), json!(step_id));
+            }
             if let Some(rt) = snmp_response_time_ms {
                 obj.insert("responseTimeInMs".to_string(), json!(rt));
             }
@@ -790,10 +811,7 @@ async fn fan_out_network_device_monitors(
             let cause = failure_cause_of_poll(report, is_online);
             obj.insert("failureCause".to_string(), json!(cause));
         }
-        match evaluator
-            .evaluate_network_device(&eval_payload, received_at)
-            .await
-        {
+        match evaluator.evaluate_network_device(&eval_payload, now).await {
             Ok(_) => result.monitors_evaluated += 1,
             Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
             Err(err) => {
@@ -897,7 +915,7 @@ async fn upsert_network_interfaces(
                        "downReason" = $14,
                        "lastSeenAt" = $15,
                        "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1"#,
+                   WHERE "_id" = $1 AND ("lastSeenAt" IS NULL OR "lastSeenAt" <= $15)"#,
             )
             .bind(row_id)
             .bind(&name)

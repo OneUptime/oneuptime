@@ -132,6 +132,15 @@ pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) ->
     (idx + 1, count)
 }
 
+/// The criteria of the steps of a monitor that are not `step`. That what one of them opened is
+/// over, only the checks of its own step say.
+pub(super) fn criteria_of_other_steps(steps: &Value, step: &Map<String, Value>) -> Vec<String> {
+    let id = |criteria: &Map<String, Value>| stored_id(criteria.get("id"));
+    let own: HashSet<String> = criteria_of_step(step).filter_map(id).collect();
+    let all = criteria_of_steps(steps).into_iter().filter_map(id);
+    all.filter(|id| !own.contains(id)).collect()
+}
+
 /// The series that met a criteria.
 pub(super) fn fingerprints_of(matches: &[PerSeriesMatch]) -> HashSet<&str> {
     matches.iter().map(|one| one.fingerprint.as_str()).collect()
