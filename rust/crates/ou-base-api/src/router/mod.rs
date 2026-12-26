@@ -45,6 +45,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
+mod before_send;
+pub use before_send::BeforeSend;
+
 mod handlers;
 mod left_undone;
 #[cfg(test)]
@@ -139,6 +142,7 @@ pub struct BaseApiState {
     auth_resolver: Arc<dyn AuthResolver>,
     markdown_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     create_gate: Option<Arc<dyn CreateGate>>,
+    before_send: Option<Arc<dyn BeforeSend>>,
     request_origins: RequestOriginReader,
 }
 
@@ -152,6 +156,7 @@ impl BaseApiState {
             auth_resolver,
             markdown_resolver: None,
             create_gate: None,
+            before_send: None,
             request_origins: RequestOriginReader::default(),
         }
     }
@@ -166,6 +171,12 @@ impl BaseApiState {
     /// Asks `gate` before each create the routes make.
     pub fn with_create_gate(mut self, gate: Arc<dyn CreateGate>) -> Self {
         self.create_gate = Some(gate);
+        self
+    }
+
+    /// Puts over the records that are read what `before_send` knows to be newer.
+    pub fn with_before_send(mut self, before_send: Arc<dyn BeforeSend>) -> Self {
+        self.before_send = Some(before_send);
         self
     }
 

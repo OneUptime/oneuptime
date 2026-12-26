@@ -21,7 +21,6 @@ use crate::criteria_types::extra_check_on;
 use crate::record_text::REQUEST_BODY_TEXT;
 use crate::records::criteria_of_steps;
 use chrono::{DateTime, Utc};
-use fred::interfaces::KeysInterface;
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -415,18 +414,24 @@ impl MonitorHeartbeatState {
                 .iter()
                 .map(|id| Self::arrival_key(kind, *id))
                 .collect();
-            if let Ok(values) = batch_get(cache.as_ref(), &keys).await {
-                for (id, raw) in monitor_ids.iter().zip(values) {
-                    if let Some(ts) = raw
-                        .and_then(|s| s.trim().parse::<i64>().ok())
-                        .filter(|ms| *ms > 0)
-                        .and_then(DateTime::from_timestamp_millis)
-                    {
-                        out.insert(*id, ts);
-                    }
+            let values = match batch_get(cache.as_ref(), &keys).await {
+                Ok(values) => values,
+                // Each of them alone would not be answered either.
+                Err(err) => {
+                    tracing::debug!(error = %err, "Could not read the latest heartbeat arrivals.");
+                    return out;
                 }
-                return out;
+            };
+            for (id, raw) in monitor_ids.iter().zip(values) {
+                if let Some(ts) = raw
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .filter(|ms| *ms > 0)
+                    .and_then(DateTime::from_timestamp_millis)
+                {
+                    out.insert(*id, ts);
+                }
             }
+            return out;
         }
         for &monitor_id in monitor_ids {
             if let Some(ts) = self.get_arrival(kind, monitor_id).await {
@@ -742,8 +747,7 @@ struct ScannedHeartbeatFilters {
     check_ons: HashSet<String>,
 }
 
-/// Reads `keys` in a single Valkey `MGET` when backed by Valkey, or per-key
-/// from any other [`CacheBackend`] (such as in-process `LocalCacheBackend`).
+/// Reads `keys` at once (`MGET`). A Valkey that is away is not waited for.
 async fn batch_get(
     cache: &dyn CacheBackend,
     keys: &[String],
@@ -751,18 +755,7 @@ async fn batch_get(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(valkey) = cache.as_valkey() {
-        return valkey
-            .client()
-            .mget(keys.to_vec())
-            .await
-            .map_err(|err| err.to_string());
-    }
-    let mut out = Vec::with_capacity(keys.len());
-    for key in keys {
-        out.push(cache.get(key).await.map_err(|err| err.to_string())?);
-    }
-    Ok(out)
+    cache.get_many(keys).await.map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

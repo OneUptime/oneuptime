@@ -67,6 +67,7 @@ use crate::enterprise::{EnterpriseBranding, EnterpriseContext, EnterpriseModule}
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
+use crate::latest_arrivals::LatestArrivals;
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
 use crate::mcp_docs::McpDocs;
 use crate::{identity, ingest, keys, probes};
@@ -526,6 +527,9 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         )))
         .with_create_gate(Arc::new(method_adds))
+        .with_before_send(Arc::new(LatestArrivals::kept_in(
+            context.datastores.cache_backend(),
+        )))
         .with_request_origins(RequestOriginReader::from_env(context.env));
     builder.mount(
         feature_set,

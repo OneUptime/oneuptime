@@ -949,6 +949,7 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
         auth_resolver: auth.clone(),
         markdown_resolver: None,
         create_gate: None,
+        before_send: None,
         request_origins: RequestOriginReader::default(),
     };
     assert!(format!("{debug_state:?}").contains("BaseApiState"));
