@@ -19,7 +19,10 @@ use ou_db_ch::{testing::fresh_clickhouse_tables, ClickHouseClient};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
+use ou_domain_core::infra_jobs::connection_reads::{
+    read_single_cloud_connection, CloudReading, OWN_DATABASE_NOT_READ_MESSAGE,
+    READ_NOT_IN_PLAN_MESSAGE,
+};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
@@ -32,6 +35,10 @@ use uuid::Uuid;
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
 
+/// What makes the connections due that were put off for their project's plan.
+const READ_THOSE_PUT_OFF: &str = include_str!(
+    "../../../ou-db-pg/migrations/1809358430000-ReadCloudConnectionsPutOffForTheirPlan.sql"
+);
 const SECRET: &str = "cloud-reads-aws-changes-test-secret";
 const ACCOUNT: &str = "123456789012";
 const REGION: &str = "eu-west-1";
@@ -264,6 +271,13 @@ impl World {
     }
 
     async fn read(&self, now: DateTime<Utc>, with_clickhouse: bool) -> Result<Value, AnyError> {
+        let read = self.run(now, with_clickhouse).await?;
+        assert_eq!(read["lastError"], Value::Null);
+        Ok(read)
+    }
+
+    /// One read, whatever came of it: what the connection holds after it.
+    async fn run(&self, now: DateTime<Utc>, with_clickhouse: bool) -> Result<Value, AnyError> {
         *self.fake.at.lock() = Some(now);
         let reading = self.reading(with_clickhouse)?;
         let ran = read_single_cloud_connection(
@@ -277,15 +291,15 @@ impl World {
         .await?;
         assert!(ran, "the connection is read");
         let row = sqlx::query(
-            r#"SELECT "lastError", "lastPullResult", "pullState" FROM "CloudConnection"
-               WHERE "_id" = $1"#,
+            r#"SELECT "lastError", "lastPullResult", "pullState", "nextPullAt"
+               FROM "CloudConnection" WHERE "_id" = $1"#,
         )
         .bind(self.connection_id)
         .fetch_one(&self.pool)
         .await?;
-        let last_error: Option<String> = row.try_get("lastError")?;
-        assert_eq!(last_error, None);
         Ok(json!({
+            "lastError": row.try_get::<Option<String>, _>("lastError")?,
+            "nextPullAt": row.try_get::<Option<DateTime<Utc>>, _>("nextPullAt")?.map(iso),
             "summary": row.try_get::<Option<Value>, _>("lastPullResult")?,
             "state": row.try_get::<Option<Value>, _>("pullState")?,
         }))
@@ -550,5 +564,105 @@ async fn a_role_that_may_not_read_cloudtrail_is_told_and_an_account_without_heal
     let calls = w.fake.health_calls.lock().len();
     w.read(now + Duration::minutes(16), true).await?;
     assert_eq!(w.fake.health_calls.lock().len(), calls);
+    Ok(())
+}
+
+/// A plan that could not be read is not a plan without cloud connections: the connection says
+/// whose trouble it was, is read again after its interval, and goes on where it had stopped
+/// (#18818).
+#[tokio::test]
+async fn a_read_that_could_not_read_the_plan_is_made_again_after_the_interval() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, clickhouse, now).await?;
+    let before = w.read(now, true).await?;
+    let asked = w.fake.lookups.lock().len();
+
+    // The question for the plan fails once: one of its tables is away for this read.
+    let interval = Duration::minutes(10);
+    let later = now + interval;
+    sqlx::query(r#"ALTER TABLE "Reseller" RENAME TO "ResellerAway""#)
+        .execute(&w.pool)
+        .await?;
+    let failed = w.run(later, true).await?;
+    sqlx::query(r#"ALTER TABLE "ResellerAway" RENAME TO "Reseller""#)
+        .execute(&w.pool)
+        .await?;
+    assert_eq!(
+        failed["lastError"], OWN_DATABASE_NOT_READ_MESSAGE,
+        "{failed}"
+    );
+    assert_eq!(failed["summary"]["status"], "failed", "{failed}");
+    assert_eq!(failed["nextPullAt"], iso(later + interval));
+    assert_eq!(failed["state"], before["state"], "it keeps where it was");
+    assert_eq!(
+        w.fake.lookups.lock().len(),
+        asked,
+        "the cloud is asked nothing"
+    );
+
+    // The next read starts where the one before the failure stopped, less the usual overlap.
+    w.read(later + interval, true).await?;
+    let lookups = w.fake.lookups.lock().clone();
+    let (_, body) = lookups
+        .iter()
+        .skip(asked)
+        .find(|(region, _)| region == REGION)
+        .ok_or("no lookup")?;
+    assert_eq!(body["StartTime"], (now - Duration::minutes(20)).timestamp());
+    Ok(())
+}
+
+/// Only the database's own answer puts a connection off for a day. The update reads those that
+/// were put off at once, for some of them were by a plan that could not be read (#18818).
+#[tokio::test]
+async fn a_connection_put_off_for_its_plan_is_due_with_the_update() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let now = Utc::now();
+    let w = world(pool, clickhouse, now).await?;
+    let reseller_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Reseller" ("_id", "version", "name", "description", "username",
+               "password", "resellerId", "enableTelemetryFeatures")
+           VALUES ($1, 1, 'R', 'Without telemetry', 'reseller-user', 'reseller-pw', 'r-1', FALSE)"#,
+    )
+    .bind(reseller_id)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "resellerId" = $2 WHERE "_id" = $1"#)
+        .bind(w.project_id)
+        .bind(reseller_id)
+        .execute(&w.pool)
+        .await?;
+    let off = w.run(now, true).await?;
+    assert_eq!(off["lastError"], READ_NOT_IN_PLAN_MESSAGE, "{off}");
+    assert_eq!(off["nextPullAt"], iso(now + Duration::hours(24)));
+    assert!(w.fake.lookups.lock().is_empty());
+
+    let is_due = r#"SELECT "nextPullAt" <= now() FROM "CloudConnection" WHERE "_id" = $1"#;
+    sqlx::raw_sql(READ_THOSE_PUT_OFF).execute(&w.pool).await?;
+    let due: bool = sqlx::query_scalar(is_due)
+        .bind(w.connection_id)
+        .fetch_one(&w.pool)
+        .await?;
+    assert!(due, "the connection is read with the next tick");
+
+    // One that waits for anything else keeps its time.
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "lastError" = 'The role was refused.', "nextPullAt" = now() + interval '50 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .execute(&w.pool)
+    .await?;
+    sqlx::raw_sql(READ_THOSE_PUT_OFF).execute(&w.pool).await?;
+    let due: bool = sqlx::query_scalar(is_due)
+        .bind(w.connection_id)
+        .fetch_one(&w.pool)
+        .await?;
+    assert!(!due, "a refused role still waits");
     Ok(())
 }

@@ -38,7 +38,9 @@ use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::cloud_reads::lanes::AUDIT_RECORDS_NOT_SAVED_WARNING;
+use ou_domain_core::cloud_reads::lanes::{
+    AUDIT_LOGS_NOT_KNOWN_WARNING, AUDIT_RECORDS_NOT_SAVED_WARNING,
+};
 use ou_domain_core::cloud_reads::oneuptime_aws_sessions::{
     remember, AwsRolePurpose, RememberAwsSession, ONEUPTIME_ACTOR_ATTRIBUTE,
     ONEUPTIME_ACTOR_CONNECTION_ATTRIBUTE, ONEUPTIME_ACTOR_VALUE,
@@ -1056,4 +1058,141 @@ async fn audit_store_failure_restores_change_cursors_records_last_error_and_warn
         .is_some_and(|e| e.contains("ClickHouse")));
 
     Ok(())
+}
+
+/// While OneUptime cannot tell whether the project's Cloud audit logs are on, a read leaves its
+/// stretch to the next one, which keeps the audit records; no change is written twice (#18818).
+#[tokio::test]
+async fn a_read_that_could_not_tell_whether_audit_logs_are_on_leaves_them_to_the_next() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (_ch, ch) = or_skip!(
+        fresh_clickhouse_tables(&[
+            "ChangeEventV1",
+            "SecurityEventItemV1",
+            "ThreatIntelIndicatorItemV1",
+        ])
+        .await?
+    );
+    let now = Utc::now();
+    let (fake, base) = start_fake_clouds().await?;
+    *fake.now.lock() = Some(now);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let claims = Arc::new(LocalCacheBackend::new(1_000));
+    let stopped_at = iso(now - Duration::minutes(10));
+
+    for (provider, place, config, secrets) in [
+        (
+            "aws",
+            format!("{ACCOUNT}|{REGION}"),
+            json!({ "authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "regions": REGION }),
+            json!({ "secretAccessKey": "reader-secret" }),
+        ),
+        (
+            "azure",
+            AZURE_SUB.to_string(),
+            json!({ "tenantId": "tenant-1", "clientId": "client-1", "subscriptionIds": AZURE_SUB }),
+            json!({ "clientSecret": "azure-secret" }),
+        ),
+        (
+            "gcp",
+            GCP_PROJECT.to_string(),
+            json!({ "projectIds": GCP_PROJECT }),
+            json!({ "serviceAccountJson": service_account_json()? }),
+        ),
+    ] {
+        let project_id = seed_project(&pool).await?;
+        seed_cloud_audit_source(&pool, project_id, true).await?;
+        let connection_id = Uuid::new_v4();
+        let mut state = idle_state(now);
+        state["changeCursors"] = json!({ place.as_str(): stopped_at });
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection"
+                 ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled", "pullState")
+               VALUES ($1, 1, $2, 'Production', $3, $4, $5, TRUE, $6)"#,
+        )
+        .bind(connection_id)
+        .bind(project_id)
+        .bind(provider)
+        .bind(config)
+        .bind(ou_crypto::encrypt(&secrets.to_string(), SECRET))
+        .bind(state)
+        .execute(&pool)
+        .await?;
+        let deps = build_deps(&pool, Some(&ch), Arc::clone(&cache), Arc::clone(&claims))?;
+        let sink = PlatformCloudAuditSink::new(deps.clone());
+        let reading = build_reading(deps, &base)?;
+        let read_at = |at: DateTime<Utc>| {
+            read_single_cloud_connection_with_audit(
+                &pool,
+                connection_id,
+                SECRET,
+                None,
+                Some(&reading),
+                Some(&sink),
+                at,
+            )
+        };
+        let changes = format!("SELECT title FROM ChangeEventV1 WHERE projectId = '{project_id}'");
+
+        // The question whether they are on fails once: its table is away for this read.
+        sqlx::query(r#"ALTER TABLE "SecurityTelemetrySource" RENAME TO "SourceAway""#)
+            .execute(&pool)
+            .await?;
+        read_at(now).await?;
+        sqlx::query(r#"ALTER TABLE "SourceAway" RENAME TO "SecurityTelemetrySource""#)
+            .execute(&pool)
+            .await?;
+        let (summary, state) = read_result(&pool, connection_id).await?;
+        assert!(
+            summary["warnings"]
+                .to_string()
+                .contains(AUDIT_LOGS_NOT_KNOWN_WARNING),
+            "{provider}: {summary}"
+        );
+        assert_eq!(
+            state["changeCursors"][&place],
+            json!(stopped_at),
+            "{provider}: the stretch is read again"
+        );
+        let written = ch.query_json_rows::<Value>(&changes).await?.len();
+        assert!(written > 0, "{provider}: what changed is written");
+        assert!(query_security_events(&ch, project_id).await?.is_empty());
+
+        let later = now + Duration::minutes(5);
+        read_at(later).await?;
+        let (_, state) = read_result(&pool, connection_id).await?;
+        assert_eq!(
+            state["changeCursors"][&place],
+            json!(iso(later)),
+            "{provider}"
+        );
+        assert!(
+            !query_security_events(&ch, project_id).await?.is_empty(),
+            "{provider}: the audit records of the stretch are kept"
+        );
+        assert_eq!(
+            ch.query_json_rows::<Value>(&changes).await?.len(),
+            written,
+            "{provider}: no change is written twice"
+        );
+    }
+    Ok(())
+}
+
+/// The summary and the state a read left on a connection.
+async fn read_result(pool: &PgPool, connection_id: Uuid) -> TestResult<(Value, Value)> {
+    let row = sqlx::query(
+        r#"SELECT "lastPullResult", "pullState" FROM "CloudConnection" WHERE "_id" = $1"#,
+    )
+    .bind(connection_id)
+    .fetch_one(pool)
+    .await?;
+    let summary: Option<Value> = row.try_get("lastPullResult")?;
+    let state: Option<Value> = row.try_get("pullState")?;
+    Ok((
+        summary.ok_or("missing lastPullResult")?,
+        state.ok_or("missing pullState")?,
+    ))
 }
