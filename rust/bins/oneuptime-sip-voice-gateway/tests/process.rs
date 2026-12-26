@@ -10,7 +10,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ou_sip_gateway::sip_message::{parse_sip_message, serialize_sip_request, SipMessage};
+use ou_sip_gateway::sip_message::{
+    parse_sip_message, serialize_sip_request, serialize_sip_response, SipMessage,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -249,8 +251,14 @@ fn a_port_no_socket_takes_stops_it_at_start() -> TestResult {
     Ok(())
 }
 
-/// Sends `method` for `call_id` from `caller` to the gateway that listens on `gateway`.
-fn send(caller: &UdpSocket, gateway: u16, method: &str, call_id: &str) -> TestResult {
+/// Sends `method`, the `time`th of its kind, for `call_id` from `caller` to the gateway that
+/// listens on `gateway`.
+fn send(
+    caller: &UdpSocket,
+    gateway: u16,
+    (time, method): (u32, &str),
+    call_id: &str,
+) -> TestResult {
     let port = caller.local_addr()?.port();
     let request = serialize_sip_request(
         method,
@@ -258,12 +266,12 @@ fn send(caller: &UdpSocket, gateway: u16, method: &str, call_id: &str) -> TestRe
         &[
             (
                 "Via",
-                &format!("SIP/2.0/UDP 127.0.0.1:{port};branch=z9hG4bK{call_id}"),
+                &format!("SIP/2.0/UDP 127.0.0.1:{port};branch=z9hG4bK{call_id}{time}"),
             ),
             ("From", "<sip:+19998887777@pbx.example>;tag=caller"),
             ("To", "<sip:+14155550100@127.0.0.1>"),
             ("Call-ID", call_id),
-            ("CSeq", &format!("1 {method}")),
+            ("CSeq", &format!("{time} {method}")),
             ("Contact", &format!("<sip:+19998887777@127.0.0.1:{port}>")),
             ("Content-Type", "application/sdp"),
         ],
@@ -323,8 +331,9 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
 
     let caller = UdpSocket::bind("127.0.0.1:0")?;
     caller.set_read_timeout(Some(Duration::from_secs(20)))?;
-    send(&caller, sip_port, "INVITE", "in-progress")?;
+    send(&caller, sip_port, (1, "INVITE"), "in-progress")?;
     assert_eq!(heard(&caller)?.code(), 200);
+    send(&caller, sip_port, (1, "ACK"), "in-progress")?;
 
     gateway.send_sigterm()?;
     assert_eq!(
@@ -336,21 +345,26 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
     too_late.set_read_timeout(Some(Duration::from_secs(20)))?;
     let mut asked = 0;
     loop {
-        send(&too_late, sip_port, "OPTIONS", "asks")?;
+        asked += 1;
+        send(&too_late, sip_port, (asked, "OPTIONS"), "asks")?;
         if heard(&too_late)?.code() == 503 {
             break;
         }
-        asked += 1;
         assert!(asked < 100, "the gateway still takes calls");
         std::thread::sleep(Duration::from_millis(10));
     }
-    send(&too_late, sip_port, "INVITE", "too-late")?;
+    send(&too_late, sip_port, (1, "INVITE"), "too-late")?;
     assert_eq!(heard(&too_late)?.code(), 503);
+    send(&too_late, sip_port, (1, "ACK"), "too-late")?;
     assert!(gateway.child.try_wait()?.is_none());
 
     let hung_up = heard(&caller)?;
     assert_eq!(hung_up.method.as_deref(), Some("BYE"));
     assert_eq!(hung_up.header("call-id"), Some("in-progress"));
+    let copied = ["Via", "From", "To", "Call-ID", "CSeq"]
+        .map(|name| (name, hung_up.header(name).unwrap_or_default()));
+    let ok = serialize_sip_response(200, "OK", &copied, None);
+    caller.send_to(&ok, ("127.0.0.1", sip_port))?;
     let status = gateway.exits()?;
     assert!(status.success(), "{status:?}");
     Ok(())
