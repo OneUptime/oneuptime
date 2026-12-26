@@ -942,7 +942,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         })
         .await?;
 
-    // 1. Wrong key -> 401 Unauthorized.
+    // 1. Wrong key -> 400, as agents and Runners know it.
     let (st, _) = send(
         &f.app,
         Method::POST,
@@ -951,7 +951,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         Some(json!({"aiAgentId": f.agent_a_id, "aiAgentKey": "wrong-key"})),
     )
     .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 2. Valid plaintext key (in body) -> 200 OK.
     let (st, _) = send(
