@@ -17,6 +17,7 @@
 //! with fewer than [`MIN_UNPLACED_VALUES`] values says too little; small whole numbers and true or
 //! false are not data anyone protects; and a field named as bookkeeping is left alone.
 
+use crate::content_fields::DataStoreLocationKind;
 use crate::field_value::FieldValue;
 use crate::js::{JsStr, JsString};
 use crate::regexp::unicode::{is_decimal_digit, is_letter};
@@ -329,13 +330,11 @@ fn read_bounded_number(value: Option<&Value>, max: f64) -> Option<f64> {
         .filter(|number| (0.0..=max).contains(number))
 }
 
-/// Unplaced fields as a probe sends them, read again: at most [`MAX_UNPLACED_FIELDS_PER_SCAN`],
-/// each location and name held to its length, each shape a shape ([`is_value_shape`]) with its
-/// share - and a field with no shape left, or a location kind the server does not know, left out.
-pub fn read_unplaced_fields(
-    value: &Value,
-    is_location_kind: impl Fn(&str) -> bool,
-) -> Vec<UnplacedField> {
+/// Unplaced fields as a probe sends them or a store keeps them, read again: at most
+/// [`MAX_UNPLACED_FIELDS_PER_SCAN`], each location and name held to its length, each shape a shape
+/// ([`is_value_shape`]) with its share - and a field with no shape left, or whose place is none of
+/// [`DataStoreLocationKind::ALL`], left out.
+pub fn read_unplaced_fields(value: &Value) -> Vec<UnplacedField> {
     let items = value.as_array().map(Vec::as_slice).unwrap_or_default();
     items
         .iter()
@@ -354,10 +353,7 @@ pub fn read_unplaced_fields(
             let location = raw.get("location")?.as_str().filter(|location| {
                 (1..=MAX_UNPLACED_LOCATION_LENGTH).contains(&location.encode_utf16().count())
             })?;
-            let location_kind = raw
-                .get("locationKind")?
-                .as_str()
-                .filter(|kind| is_location_kind(kind))?;
+            let location_kind = DataStoreLocationKind::named(raw.get("locationKind")?.as_str()?)?;
             let shapes: Vec<UnplacedValueShape> = list("shapes")
                 .iter()
                 .take(MAX_FIELD_SHAPES)
@@ -386,7 +382,7 @@ pub fn read_unplaced_fields(
                 .collect();
             (!shapes.is_empty()).then(|| UnplacedField {
                 location: location.to_string(),
-                location_kind: location_kind.to_string(),
+                location_kind: location_kind.as_str().to_string(),
                 neighbours,
                 shapes,
                 value_count: value_count as usize,
@@ -470,7 +466,7 @@ mod tests {
              "shapes": [{"shape": "a", "share": 1}]},
             "x",
         ]);
-        let read = read_unplaced_fields(&sent, |kind| kind == "Column");
+        let read = read_unplaced_fields(&sent);
         assert_eq!(
             read,
             [UnplacedField {
@@ -485,6 +481,17 @@ mod tests {
                 average_length: 4.5,
             }]
         );
-        assert!(read_unplaced_fields(&json!({}), |_| true).is_empty());
+        assert!(read_unplaced_fields(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_field_is_read_again_from_every_kind_of_place() {
+        let values = ["K-100", "K-200", "K-300", "K-400", "K-500"].map(FieldValue::from);
+        for kind in DataStoreLocationKind::ALL {
+            let field = describe_unplaced_field("crm.kundennr", &values, &[], kind.as_str());
+            assert!(field.is_some(), "{kind}");
+            let read = read_unplaced_fields(&json!([field]));
+            assert_eq!(read.first(), field.as_ref(), "{kind}");
+        }
     }
 }
