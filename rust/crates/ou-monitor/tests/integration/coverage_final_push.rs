@@ -996,6 +996,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         }),
         now,
         7,
+        &[],
     );
     assert!(srv_pts.len() >= 10);
     let srv_empty = extract_monitor_metric_points(
@@ -1009,6 +1010,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         &json!({ "isOnline": false }),
         now,
         7,
+        &[],
     );
     assert!(!srv_empty.is_empty());
     let snmp_pts = extract_monitor_metric_points(
@@ -1028,6 +1030,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         }),
         now,
         7,
+        &[],
     );
     assert!(!snmp_pts.is_empty());
 

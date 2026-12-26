@@ -6,10 +6,13 @@
 //! (`history.rs::metric_name_for_filter`) import metric names from this module so
 //! written series and over-time criteria queries can never drift apart.
 
-use crate::criteria::{date_at, minutes_between};
+use crate::criteria::{date_at, is_judged_over_time, minutes_between, text_at};
 use crate::criteria_types::{behind_probe_count, compute_disk_usage_percent, monitor_type};
+use crate::criteria_types::{extra_check_on, interface_matches_scope, is_anomaly_filter_type};
+use crate::json::items;
+use crate::retry_hints::judged_conditions;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -119,6 +122,7 @@ const MAX_CAPTURED_METRICS_PER_CHECK: usize = 100;
 const MAX_CAPTURED_METRIC_ATTRIBUTES: usize = 50;
 const MAX_CAPTURED_ATTR_KEY_LEN: usize = 200;
 const MAX_CAPTURED_ATTR_VAL_LEN: usize = 1000;
+/// How many ports of a device each check writes all it measured of: they are in the charts.
 const MAX_INTERFACE_METRIC_SERIES: usize = 200;
 const MAX_OID_METRIC_SERIES: usize = 200;
 const MAX_DNS_ANSWER_LEN: usize = 1000;
@@ -147,6 +151,38 @@ pub struct MonitorMetricPoint {
     pub attributes: BTreeMap<String, String>,
     pub monitor_step_id: Option<String>,
     pub retention_days: i64,
+}
+
+/// A port of a network device, or every one of them, whose earlier checks a condition looks back
+/// on.
+#[derive(Debug, Clone, Copy)]
+pub struct PortLookedBackOn<'a> {
+    metric: &'static str,
+    /// As the condition names it.
+    name: Option<&'a str>,
+}
+
+impl<'a> PortLookedBackOn<'a> {
+    /// Those that the conditions of `step` look back on.
+    pub fn of_step(step: &'a Map<String, Value>) -> Vec<Self> {
+        let of_condition = |filter: &'a Map<String, Value>| {
+            let metric = match filter.get("checkOn").and_then(Value::as_str)? {
+                extra_check_on::SNMP_INTERFACE_UTILIZATION => names::SNMP_INTERFACE_UTILIZATION,
+                extra_check_on::SNMP_INTERFACE_ERRORS => names::SNMP_INTERFACE_ERRORS,
+                _ => return None,
+            };
+            let filter_type = filter.get("filterType").and_then(Value::as_str);
+            let looks_back =
+                is_judged_over_time(filter) || filter_type.is_some_and(is_anomaly_filter_type);
+            let options = filter.get("snmpMonitorOptions");
+            let name = options.and_then(|options| text_at(options, "interfaceName"));
+            looks_back.then_some(Self { metric, name })
+        };
+        judged_conditions(step)
+            .into_iter()
+            .filter_map(of_condition)
+            .collect()
+    }
 }
 
 fn finite_f64(val: Option<&Value>) -> Option<f64> {
@@ -766,11 +802,51 @@ fn emit_probe_network_metrics(
     }
 }
 
+/// What a walk measured of a port of a device, of the series that `is_written` says.
+fn emit_port_metrics(
+    ctx: &MetricEmitCtx<'_>,
+    port: &Value,
+    probe_attrs: &[(&str, String)],
+    is_written: impl Fn(&str) -> bool,
+    out: &mut Vec<MonitorMetricPoint>,
+) {
+    let is_up = port.get("isOperationallyUp").and_then(Value::as_bool);
+    let measured = |field: &str| finite_f64(port.get(field));
+    let values: Vec<(&str, f64)> = [
+        (names::SNMP_INTERFACE_OPER_STATUS, is_up.map(f64::from)),
+        (names::SNMP_INTERFACE_IN_BPS, measured("inBitsPerSecond")),
+        (names::SNMP_INTERFACE_OUT_BPS, measured("outBitsPerSecond")),
+        (
+            names::SNMP_INTERFACE_UTILIZATION,
+            measured("utilizationPercent"),
+        ),
+        (names::SNMP_INTERFACE_ERRORS, measured("errorsPerSecond")),
+    ]
+    .into_iter()
+    .filter_map(|(metric, value)| Some((metric, value?)))
+    .filter(|(metric, _)| is_written(metric))
+    .collect();
+    if values.is_empty() {
+        return;
+    }
+    let mut attributes = probe_attrs.to_vec();
+    if let Some(name) = port.get("name").and_then(Value::as_str) {
+        attributes.push(("interfaceName", name.to_string()));
+    }
+    if let Some(index) = port.get("interfaceIndex").and_then(Value::as_u64) {
+        attributes.push(("interfaceIndex", index.to_string()));
+    }
+    for (metric, value) in values {
+        ctx.push(out, metric, "Sum", value, &attributes);
+    }
+}
+
 fn emit_probe_app_and_snmp_metrics(
     ctx: &MetricEmitCtx<'_>,
     response: &Value,
     probe_id: Option<Uuid>,
     probe_attrs: &[(&str, String)],
+    looked_back_on: &[PortLookedBackOn<'_>],
     out: &mut Vec<MonitorMetricPoint>,
 ) {
     if let Some(db_metrics) = response
@@ -829,35 +905,19 @@ fn emit_probe_app_and_snmp_metrics(
     collect_captured_metrics(ctx, probe_id, response, out);
 
     if let Some(snmp) = response.get("snmpResponse").and_then(Value::as_object) {
-        if let Some(ifaces) = snmp.get("interfaces").and_then(Value::as_array) {
-            for iface in ifaces.iter().take(MAX_INTERFACE_METRIC_SERIES) {
-                let mut iattrs = probe_attrs.to_vec();
-                if let Some(n) = iface.get("name").and_then(Value::as_str) {
-                    iattrs.push(("interfaceName", n.to_string()));
-                }
-                if let Some(idx) = iface.get("interfaceIndex").and_then(Value::as_u64) {
-                    iattrs.push(("interfaceIndex", idx.to_string()));
-                }
-                if let Some(up) = iface.get("isOperationallyUp").and_then(Value::as_bool) {
-                    ctx.push(
-                        out,
-                        names::SNMP_INTERFACE_OPER_STATUS,
-                        "Sum",
-                        if up { 1.0 } else { 0.0 },
-                        &iattrs,
-                    );
-                }
-                for (field, metric) in [
-                    ("inBitsPerSecond", names::SNMP_INTERFACE_IN_BPS),
-                    ("outBitsPerSecond", names::SNMP_INTERFACE_OUT_BPS),
-                    ("utilizationPercent", names::SNMP_INTERFACE_UTILIZATION),
-                    ("errorsPerSecond", names::SNMP_INTERFACE_ERRORS),
-                ] {
-                    if let Some(v) = finite_f64(iface.get(field)) {
-                        ctx.push(out, metric, "Sum", v, &iattrs);
-                    }
-                }
-            }
+        let ports = items(snmp.get("interfaces"));
+        let (charted, others) = ports.split_at(ports.len().min(MAX_INTERFACE_METRIC_SERIES));
+        for port in charted {
+            emit_port_metrics(ctx, port, probe_attrs, |_| true, out);
+        }
+        // A window over the checks of a port has to have them, whichever port it is.
+        let others = others.iter().filter(|_| !looked_back_on.is_empty());
+        for port in others {
+            let is_looked_back_on = |metric: &str| {
+                let mut of_metric = looked_back_on.iter().filter(|one| one.metric == metric);
+                of_metric.any(|one| interface_matches_scope(port, one.name))
+            };
+            emit_port_metrics(ctx, port, probe_attrs, is_looked_back_on, out);
         }
         if let Some(oids) = snmp.get("oidResponses").and_then(Value::as_array) {
             for oid_resp in oids.iter().take(MAX_OID_METRIC_SERIES) {
@@ -884,7 +944,9 @@ fn emit_probe_app_and_snmp_metrics(
     }
 }
 
-/// Extracts all `oneuptime.monitor.*` (and `custom.monitor.*`) metric points for one check.
+/// Extracts all `oneuptime.monitor.*` (and `custom.monitor.*`) metric points for one check. Of a
+/// device with very many ports it takes only the first, and of the others what
+/// `looked_back_on` says.
 #[allow(clippy::too_many_arguments)]
 pub fn extract_monitor_metric_points(
     mtype: &str,
@@ -897,6 +959,7 @@ pub fn extract_monitor_metric_points(
     response: &Value,
     now: DateTime<Utc>,
     retention_days: i64,
+    looked_back_on: &[PortLookedBackOn<'_>],
 ) -> Vec<MonitorMetricPoint> {
     let mut out = Vec::new();
     // Incoming Request and Incoming Email emit no MetricItemV3 rows in Node.
@@ -941,7 +1004,14 @@ pub fn extract_monitor_metric_points(
         .map(|p| vec![("probeId", p.to_string())])
         .unwrap_or_default();
     emit_probe_network_metrics(&ctx, response, &probe_attrs, &mut out);
-    emit_probe_app_and_snmp_metrics(&ctx, response, probe_id, &probe_attrs, &mut out);
+    emit_probe_app_and_snmp_metrics(
+        &ctx,
+        response,
+        probe_id,
+        &probe_attrs,
+        looked_back_on,
+        &mut out,
+    );
     out
 }
 
@@ -1030,6 +1100,7 @@ mod tests {
             &resp,
             now,
             30,
+            &[],
         );
         let custom: Vec<&MonitorMetricPoint> = pts
             .iter()
@@ -1174,6 +1245,7 @@ mod tests {
             &json!({ "onlyCheckRequestReceivedAt": true }),
             now,
             7,
+            &[],
         );
         assert!(skip.is_empty());
         // Server monitor with basicInfrastructureMetrics -> emits ONLINE Sum + cpu/mem
@@ -1194,6 +1266,7 @@ mod tests {
             }),
             now,
             7,
+            &[],
         );
         assert!(srv.iter().any(|p| p.name == names::ONLINE));
 
@@ -1218,6 +1291,7 @@ mod tests {
             }),
             now,
             7,
+            &[],
         );
         assert!(js.iter().any(|p| p.name == names::EXECUTION_TIME));
         assert!(js

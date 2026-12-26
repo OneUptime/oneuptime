@@ -852,6 +852,8 @@ impl PgMonitorEvaluator {
         let retention_days = MonitorMetricRetention::shared()
             .retention_days(&self.pool, now)
             .await;
+        let step = find_step_to_judge(&monitor.steps, step_id);
+        let looked_back_on = step.map(PortLookedBackOn::of_step).unwrap_or_default();
         let mut points = extract_monitor_metric_points(
             &monitor.identity.monitor_type,
             monitor.project_id,
@@ -863,6 +865,7 @@ impl PgMonitorEvaluator {
             response,
             now,
             retention_days,
+            &looked_back_on,
         );
         // On each of them, so that a chart by a label finds every metric of the monitor.
         for point in &mut points {
