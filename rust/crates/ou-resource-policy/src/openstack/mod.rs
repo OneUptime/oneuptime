@@ -670,6 +670,17 @@ pub struct OpenStackRoute {
     reads: &'static str,
 }
 
+impl OpenStackRoute {
+    /// Whether `--marker value` reads on after the row it names: this list has that option, and
+    /// it takes the value.
+    pub fn takes_marker(&self, value: &str) -> bool {
+        let paging = self.paging.as_ref();
+        paging
+            .and_then(|paging| paging.marker.as_ref())
+            .is_some_and(|marker| marker.accepts(value))
+    }
+}
+
 const fn route(
     command: &'static str,
     service: OpenStackApiService,

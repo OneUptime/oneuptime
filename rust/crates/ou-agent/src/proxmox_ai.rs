@@ -18,7 +18,7 @@
 mod connection;
 mod guest_tasks;
 mod posture;
-mod render;
+pub(crate) mod render;
 mod run;
 mod words;
 
@@ -27,7 +27,7 @@ pub(crate) use posture::probe_posture;
 
 use crate::resource_ai::{
     never_ran, redact_output, redacted_exec_result, refusal_prefix, GuardedCommand,
-    ResourceAiConfig, ResourceCommandExecutionResult, MAX_RESOURCE_OUTPUT_BYTES,
+    ResourceAiConfig, ResourceCommandExecutionResult,
 };
 use connection::PveConnection;
 use ou_config::js_json::JsValue;
@@ -36,14 +36,9 @@ use ou_resource_policy::proxmox::{
     parse_proxmox_command, ProxmoxApiMethod, ProxmoxApiRequest, ProxmoxOutputFormat, PVESH_PROGRAM,
 };
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
-use render::{render, Rendered};
+use render::{render, Rendered, SecretNames, RENDER_BUDGET_BYTES};
 use run::PveRuntime;
-use std::collections::HashMap;
 use std::time::Duration;
-
-/// How much of an answer is printed before it is redacted and cut to what OneUptime keeps:
-/// enough to fill that, without redacting megabytes nobody sees.
-const RENDER_BUDGET_BYTES: usize = 4 * MAX_RESOURCE_OUTPUT_BYTES;
 
 /// A command every check allowed, and what it sends.
 #[derive(Debug)]
@@ -143,17 +138,8 @@ fn finish(
 
 /// The API's data in the format the command asks for, or as indented JSON.
 fn shown_answer(data: &JsValue, format: Option<ProxmoxOutputFormat>) -> String {
-    let mut known: HashMap<String, bool> = HashMap::new();
-    // A name is a secret's when the redactor masks what stands behind it.
-    let mut is_secret_name = |name: &str| {
-        if let Some(is_secret) = known.get(name) {
-            return *is_secret;
-        }
-        let line = format!("{name}: oneuptime-column-probe");
-        let is_secret = redact_text(&line) != line;
-        known.insert(name.to_string(), is_secret);
-        is_secret
-    };
+    let mut secrets = SecretNames::new(redact_text);
+    let mut is_secret_name = |name: &str| secrets.has(name);
     let format = format.unwrap_or(ProxmoxOutputFormat::JsonPretty);
     let Rendered { text, omitted } = render(data, format, RENDER_BUDGET_BYTES, &mut is_secret_name);
     if omitted == 0 {
