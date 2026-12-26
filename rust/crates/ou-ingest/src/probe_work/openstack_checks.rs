@@ -30,8 +30,6 @@ struct DueCheck {
     id: Uuid,
     check: Record,
     cloud: Record,
-    /// The regions that its last runs were in.
-    known_regions: Option<Value>,
 }
 
 impl PgProbeWorkStore {
@@ -156,12 +154,7 @@ impl PgProbeWorkStore {
                )
                SELECT c."_id",
                       to_jsonb(c) - '{{apiCheckResult,lifecycleRecords}}'::text[] AS "check",
-                      to_jsonb(cloud) AS "cloud",
-                      CASE WHEN jsonb_typeof(c."lifecycleRecords") = 'object' THEN
-                        (SELECT jsonb_agg(region)
-                         FROM jsonb_object_keys(c."lifecycleRecords") AS region
-                         WHERE region <> '')
-                      END AS "knownRegions"
+                      to_jsonb(cloud) AS "cloud"
                FROM "claimed" c
                INNER JOIN "OpenStackCloud" cloud ON cloud."_id" = c."openStackCloudId"
                ORDER BY c."dueAt" ASC NULLS FIRST"#
@@ -182,7 +175,6 @@ impl PgProbeWorkStore {
                     id: row.try_get("_id")?,
                     check,
                     cloud,
-                    known_regions: row.try_get("knownRegions")?,
                 })
             })
             .collect()
@@ -190,12 +182,7 @@ impl PgProbeWorkStore {
 
     /// What a probe is given to run a check, or in a sentence for its page why it does not run.
     fn openstack_check_job(&self, kind: CheckKind, due: DueCheck) -> Result<Value, &'static str> {
-        let DueCheck {
-            id,
-            check,
-            cloud,
-            known_regions,
-        } = due;
+        let DueCheck { id, check, cloud } = due;
         let run = CheckRun::of(kind, &check, &cloud)?;
         let (holder, project, project_domain) = if run.is_own_credential {
             (
@@ -223,6 +210,8 @@ impl PgProbeWorkStore {
             "cloudName": text(&cloud, "name").unwrap_or_default(),
             "authUrl": run.auth_url,
             "endpointInterface": run.endpoint_interface,
+            // None is every region that the catalog names when the check runs: a probe that was
+            // given those of the last run would never look at one that is added later.
             "regions": run.regions,
             "trustedCertificateFingerprints": run.trusted_certificate_fingerprints,
             "settingsVersion": check.get("settingsVersion"),
@@ -231,10 +220,6 @@ impl PgProbeWorkStore {
         });
         if kind == CheckKind::Api {
             return Ok(job);
-        }
-        if run.regions.as_array().is_some_and(Vec::is_empty) {
-            // Those that it speaks for if it cannot log in to read the cloud's catalog.
-            job["regions"] = known_regions.unwrap_or_else(|| json!([]));
         }
         let options = check.get("lifecycleCheckOptions");
         let options = options.filter(|options| options.is_object()).cloned();

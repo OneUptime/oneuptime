@@ -740,6 +740,8 @@ Ironic を実行しているクラウドだけがこれらを送ります。Iron
 
 沈黙は回復ではありません。間隔の 2.5 倍より古い判定はもう報告されず、プローブが停止した後は何も報告されないため、開いているインシデントは解決済みと見なされずに開いたままになります。
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### これらの系列を土台にする
 
 これらの名前とラベルは安定しており、SLO やステータスページの基礎にできます。

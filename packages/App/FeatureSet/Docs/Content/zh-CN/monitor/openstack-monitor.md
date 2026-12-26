@@ -740,6 +740,8 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 
 沉默不等于恢复。早于两个半间隔的结论不再被重复报告，探测器停止后也不再报告任何内容，所以打开的事件会保持打开，而不是被判定为已解决。
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### 基于这些指标系列构建
 
 这些名称和标签是稳定的，SLO 和状态页面可以以它们为基础。

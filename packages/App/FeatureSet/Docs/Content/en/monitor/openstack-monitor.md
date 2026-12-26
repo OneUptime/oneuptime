@@ -740,6 +740,8 @@ A lifecycle run reports once every 30 minutes, and a template reads several coll
 
 Silence is not recovery. A verdict older than two and a half intervals is no longer said, and neither is anything once the probe stops, so an open incident stays open rather than reading as resolved.
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### Building on these series
 
 These names and labels are stable, and SLOs and status pages can stand on them.
