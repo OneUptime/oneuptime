@@ -17,7 +17,10 @@ use crate::query::{
     compile_delete, compile_update, compile_update_with_row_sql, single_pk_lookup_id,
     ScopePredicate, ScopedQueryBranch,
 };
-use crate::record_actor::{stamp_last_change, LAST_MODIFIED_COLUMNS};
+use crate::record_actor::{
+    refuse_nothing_to_change, stamp_last_change, take_out_what_oneuptime_says,
+    LAST_MODIFIED_COLUMNS,
+};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, write_narrowing,
     write_reach, PrivateRecordCondition, PrivateRecordKind, ServiceRequest, PRIVATE_WRITE_REASON,
@@ -117,6 +120,7 @@ impl PgService {
         statement: &mut FailedStatement,
     ) -> Result<u64, DbError> {
         let table = ctx.table;
+        let taken_out = take_out_what_oneuptime_says(table, &mut update_by.data, &update_by.props);
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
         // or hook reads one.
         make_switches_booleans(table, &mut update_by.data);
@@ -163,6 +167,7 @@ impl PgService {
                 DatabaseRequestType::Update,
                 Some(&update_by.data),
             )?;
+            refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &pre_query.branches))
                 .await?;
@@ -247,6 +252,7 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
+            refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &checked.branches))
                 .await?;
