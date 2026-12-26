@@ -1,9 +1,9 @@
 use crate::call_keypad::{
     ask_again_twiml, call_answer_escalated, call_answer_not_acknowledged,
     call_answer_not_escalated, call_answer_wrong_key_sentence, key_answer, keypad_refusal_line,
-    pass_on_result_sentence, read_call_keypad_prompt, read_keypad_token, read_wrong_key_count,
-    say_twiml, should_ask_again_after_wrong_key, sign_keypad_token, spoken_call_voice,
-    to_spoken_text, CallKeypadPrompt, KeypadTokenRefusal,
+    read_call_keypad_prompt, read_keypad_token, read_wrong_key_count, say_twiml,
+    should_ask_again_after_wrong_key, sign_keypad_token, spoken_call_voice, to_spoken_text,
+    CallKeypadPrompt, KeypadTokenRefusal,
 };
 use crate::draft_prompts::{
     describe_transcript_info, format_calls_for_prompt, format_channel_messages, format_offset,
@@ -11,7 +11,9 @@ use crate::draft_prompts::{
     readable_line, transcript_info_of, video_call_label, with_project_ai_context, DraftCall,
     DraftChannelMessage, DraftTranscriptLine,
 };
-use crate::escalation::{PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo};
+use crate::escalation::{
+    PassOnOutcomeKind, PassOnReader, PassOnRefusal, PassOnResult, PassOnRuleInfo, PassOnWords,
+};
 use crate::fire_drill::{
     build_who_is_told_from_monitor, fire_drill_policy_too_soon_message, MonitorWhoIsToldContext,
 };
@@ -930,6 +932,10 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
     }
 
     let tr = ServerTranslator::for_reader(None);
+    let reader = PassOnReader {
+        timezone: None,
+        now,
+    };
     for result in [
         PassOnResult {
             outcome: PassOnOutcomeKind::NextRulePaged,
@@ -973,8 +979,8 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
             ..PassOnResult::default()
         },
     ] {
-        assert!(!pass_on_result_sentence(&result, &tr).is_empty());
-        assert!(!call_answer_escalated(&tr, "incident", &result).is_empty());
+        assert!(!PassOnWords::on_screen(reader).sentence(&result).is_empty());
+        assert!(!call_answer_escalated(&tr, "incident", &result, reader).is_empty());
     }
     for r in [
         PassOnRefusal::RecordAcknowledged,
@@ -983,7 +989,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         PassOnRefusal::NotPaged,
         PassOnRefusal::LevelNotAvailable,
     ] {
-        assert!(!call_answer_not_escalated(&tr, r, "incident").is_empty());
+        assert!(!call_answer_not_escalated(&tr, r, Some("Alice"), "incident").is_empty());
     }
 
     // 2. paging_feed/run_text.rs across every status, timeout, early reason & markdown builder!

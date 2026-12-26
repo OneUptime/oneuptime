@@ -819,17 +819,20 @@ async fn link_pages_acknowledge_pass_on_observer_test_page_html_and_json_matrix(
         read_body_string(render_pass_on_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
     assert!(
         po_html.contains("Tier 2")
-            && po_html.contains("Level 3")
+            && po_html.contains("Level\u{a0}3")
             && po_html.contains("acknowledge-instead")
     );
 
     let mut po_fields = HashMap::new();
     po_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), inc_tok.clone());
-    po_fields.insert("targetEscalationRuleId".to_string(), l2_id.clone());
+    po_fields.insert("escalationRuleId".to_string(), l2_id.clone());
     let po_post_html =
         read_body_string(handle_pass_on_post(&state, &inc_item, &html_headers, &po_fields).await?)
             .await?;
-    assert!(po_post_html.contains("Escalated") || po_post_html.contains("escalat"));
+    assert!(
+        po_post_html.contains("Incident escalated"),
+        "{po_post_html}"
+    );
     let po_again_html =
         read_body_string(render_pass_on_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
     assert!(

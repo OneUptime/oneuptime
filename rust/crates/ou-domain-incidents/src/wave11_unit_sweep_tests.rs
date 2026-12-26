@@ -1,6 +1,6 @@
 //! Wave 11A pure/in-memory unit test sweep for `#16204` covering:
 //! - `who_is_told::model::Channel::name` across all 11 variants
-//! - `call_keypad`: `call_answer_escalated` across 0/1/2/3/4 responder names (`join_pass_on_names`)
+//! - `call_keypad`: `call_answer_escalated` across 0/1/2/3/4 responder names
 //! - `paging_feed::text`: `direct_page_step_markdown` nobody-paged (schedule/team/neither) + observer/escalated/error/skipped
 //! - `link_pages`: `render_acknowledge_page` & `handle_acknowledge_post` already-seen by another user + existing execution log
 //! - `state::oncall_store`: `InMemoryOnCallStore::resolve_user_profiles` + `list_on_call_rules`
@@ -15,8 +15,8 @@
 use crate::call_keypad::call_answer_escalated;
 use crate::call_transcripts::text::prepare as prepare_transcript;
 use crate::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcomeKind, PassOnResult, PassOnRuleInfo,
-    TriggeredRecordKind, UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcomeKind, PassOnReader, PassOnResult,
+    PassOnRuleInfo, TriggeredRecordKind, UserOnCallLogTimelineRecord,
 };
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext};
 use crate::hooks::IncidentsHookDeps;
@@ -81,18 +81,16 @@ fn wave11_who_is_told_channels_keypad_names_and_paging_feed_direct_page_variants
         assert!(!ch.name().is_empty());
     }
 
-    // 2. call_keypad::join_pass_on_names via call_answer_escalated for 0, 1, 2, 3, and 4 names!
-    for names in [
-        vec![],
-        vec!["Alice".to_string()],
-        vec!["Alice".to_string(), "Bob".to_string()],
-        vec!["Alice".to_string(), "Bob".to_string(), "Carol".to_string()],
-        vec![
-            "Alice".to_string(),
-            "Bob".to_string(),
-            "Carol".to_string(),
-            "Dave".to_string(),
-        ],
+    // 2. call_answer_escalated for 0, 1, 2, 3, and 4 names!
+    for (names, said) in [
+        (&[][..], ""),
+        (&["Alice"], ": Alice"),
+        (&["Alice", "Bob"], ": Alice and Bob"),
+        (&["Alice", "Bob", "Carol"], ": Alice, Bob and Carol"),
+        (
+            &["Alice", "Bob", "Carol", "Dave"],
+            ": Alice, Bob, Carol and Dave",
+        ),
     ] {
         let res = PassOnResult {
             outcome: PassOnOutcomeKind::NextRulePaged,
@@ -101,12 +99,18 @@ fn wave11_who_is_told_channels_keypad_names_and_paging_feed_direct_page_variants
                 name: "L2".to_string(),
             }),
             rule_count: 3,
-            paged_names: names,
+            paged_names: names.iter().map(|name| (*name).to_string()).collect(),
             policy_name: "Primary".to_string(),
             ..PassOnResult::default()
         };
-        let sentence = call_answer_escalated(&ServerTranslator::plain(None), "incident", &res);
-        assert!(!sentence.is_empty());
+        let reader = PassOnReader {
+            timezone: None,
+            now: Utc::now(),
+        };
+        assert_eq!(
+            call_answer_escalated(&ServerTranslator::plain(None), "incident", &res, reader),
+            format!("You escalated this incident. The policy is now paging L2 (Level 2 of 3){said}. Good bye.")
+        );
     }
 
     // 3. paging_feed::text::direct_page_step_markdown nobody-paged (schedule / team / neither) + all statuses!

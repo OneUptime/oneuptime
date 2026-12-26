@@ -1005,6 +1005,17 @@ impl OnCallStore for PgOnCallStore {
         self.list_pages_of_person_impl(run, user_id).await
     }
 
+    async fn list_pages_of_person_about(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.list_pages_of_person_about_impl(project_id, record_kind, record_id, user_id)
+            .await
+    }
+
     async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {
         self.upsert_user_on_call_log_impl(log).await
     }
@@ -1186,6 +1197,16 @@ impl OnCallStore for PgOnCallStore {
             goes_on_until_answered,
         )
         .await
+    }
+
+    async fn read_acknowledger(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        self.read_acknowledger_impl(project_id, record_kind, record_id)
+            .await
     }
 
     async fn start_ack_timeout_on_page_acknowledged(

@@ -1395,11 +1395,10 @@ async fn a_custom_channels_escalate_link_passes_the_page_on() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["action"], "escalate");
     assert_eq!(body["result"], "escalated", "{body}");
-    assert!(
-        body["message"]
-            .as_str()
-            .is_some_and(|message| message.starts_with("Escalated.")),
-        "{body}"
+    let said = body["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        said.replace('\u{a0}', " "),
+        "The policy is now paging DBA leads (Level 2 of 2): Grace Hopper."
     );
     assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
     // Ada passed it on: she cannot escalate it again.

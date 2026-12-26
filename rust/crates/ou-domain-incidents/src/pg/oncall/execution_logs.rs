@@ -558,6 +558,26 @@ impl PgOnCallStore {
         }
     }
 
+    /// The person's pages about a record. Nobody has one about a record of no such kind.
+    pub(super) async fn list_pages_of_person_about_impl(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        let (Some(column), Some(project), Some(record), Some(user)) = (
+            triggered_by_column(record_kind),
+            uuid_of(project_id),
+            uuid_of(record_id),
+            uuid_of(user_id),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let filter = format!(r#"u."projectId" = $1 AND u."{column}" = $2 AND u."userId" = $3"#);
+        self.user_logs(&filter, &[project, record, user]).await
+    }
+
     /// Writes a person's page. Node names, on each page, the line of the run that paged the
     /// person (`onCallDutyPolicyExecutionLogTimelineId`): the run's latest line about them that
     /// is not about a page they did not get, whose team, schedule and override the page names
