@@ -11,7 +11,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::slack::SlackClient;
-use ou_notifications::voice_sms::TwimlStep;
+use ou_notifications::voice_sms::{CallWords, TwimlStep};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -26,7 +26,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const CODE: &str = "482913";
 
-async fn serve(routes: Router) -> std::io::Result<SocketAddr> {
+pub(super) async fn serve(routes: Router) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     tokio::spawn(async move {
@@ -49,7 +49,10 @@ fn dispatcher(pool: &PgPool, address: SocketAddr) -> ChannelDispatcher {
     .with_ssrf_policy(local_ssrf_policy())
 }
 
-async fn project(pool: &PgPool, with: Value) -> Result<Uuid, Box<dyn std::error::Error>> {
+pub(super) async fn project(
+    pool: &PgPool,
+    with: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
     let mut row = json!({
         "name": "Acme",
         "enableSmsNotifications": true,
@@ -72,10 +75,7 @@ async fn send_everywhere(dispatcher: &ChannelDispatcher, about: &NotificationAbo
     let to = "+15551230001";
     [
         dispatcher.send_sms(to, &text, about).await.sent,
-        dispatcher
-            .make_call(to, &text, &steps, "en", None, about)
-            .await
-            .sent,
+        dispatcher.make_call(to, &text, &steps, about).await.sent,
         dispatcher
             .send_whatsapp(
                 to,
@@ -342,7 +342,7 @@ async fn a_gateway_is_told_that_a_code_is_a_secret() -> TestResult {
             let sms = dispatcher.send_sms("+15551230001", "Hello", &about).await;
             assert!(sms.sent, "{}", sms.status_message);
             let call = dispatcher
-                .make_call("+15551230001", "Hello", &steps, "en", None, &about)
+                .make_call("+15551230001", "Hello", &steps, &about)
                 .await;
             assert!(call.sent, "{}", call.status_message);
             let told: Vec<Value> = posted.lock().drain(..).collect();
@@ -401,12 +401,16 @@ async fn the_words_of_a_call_that_is_not_logged_are_kept_for_its_provider() -> T
         is_sensitive: true,
         ..NotificationAbout::default()
     };
-    let words = format!("Your code is {CODE}.");
-    let steps = [TwimlStep::Say {
-        message: words.clone(),
-    }];
+    let words = |language: &str| format!("{language}: {CODE}.");
+    let in_german = CallWords {
+        language: "de",
+        write: &|translator, _| {
+            let message = words(translator.language());
+            (message.clone(), vec![TwimlStep::Say { message }])
+        },
+    };
     let call = dispatcher
-        .make_call("+15551230001", &words, &steps, "de", None, &about)
+        .make_call_in_their_language("+15551230001", &in_german, &about)
         .await;
     assert!(call.sent, "{}", call.status_message);
 
@@ -419,7 +423,8 @@ async fn the_words_of_a_call_that_is_not_logged_are_kept_for_its_provider() -> T
         .await?
         .ok_or("the words of the call were not kept")?;
     let kept: Value = serde_json::from_str(&kept)?;
-    assert_eq!(kept["message"], json!(words));
-    assert_eq!(kept["language"], json!("de"));
+    // Plivo is given no voice for German, so the call says its words in English.
+    assert_eq!(kept["message"], json!(words("en")));
+    assert_eq!(kept["language"], json!("en"));
     Ok(())
 }

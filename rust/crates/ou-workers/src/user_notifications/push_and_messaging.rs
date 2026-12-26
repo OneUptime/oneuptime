@@ -513,10 +513,15 @@ impl ChannelDispatcher {
                 "Could not read this server's WhatsApp settings: {error}"
             ))
         })?;
-        let (token, number_id) =
-            creds.ok_or_else(|| NotSent::for_good("WhatsApp is not configured."))?;
+        // The row is there from a server's first start, also where nobody set up WhatsApp.
+        let is_given = |setting: &String| !setting.trim().is_empty();
+        let (token, number_id) = creds.unwrap_or_default();
+        let (token, number_id) = (token.filter(is_given), number_id.filter(is_given));
+        if token.is_none() && number_id.is_none() {
+            return Err(NotSent::for_good("WhatsApp is not configured."));
+        }
         self.decrypt_secret(token)
-            .zip(number_id.filter(|id| !id.trim().is_empty()))
+            .zip(number_id)
             .ok_or_else(|| NotSent::for_good("WhatsApp credentials are incomplete."))
     }
 

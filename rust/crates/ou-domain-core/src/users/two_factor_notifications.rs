@@ -1028,9 +1028,7 @@ pub(super) async fn admin_add_notification_method(
         }
         record
     } else {
-        let (issued, code) = issue_channel_verification_code(&state, record).await?;
-        dispatch_channel_verification_code(&state, &issued, &code).await;
-        issued
+        send_new_verification_code(&state, record).await?
     };
     let view = admin_method_view(&saved, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
@@ -1163,9 +1161,64 @@ pub(super) async fn admin_resend_notification_method_code(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
-    let (updated, code) = issue_channel_verification_code(&state, channel).await?;
-    dispatch_channel_verification_code(&state, &updated, &code).await;
+    send_new_verification_code(&state, channel).await?;
     Ok(Json(json!({})))
+}
+
+/// Gives a method back the address it had `before` an administrator changed it to `changed_to`,
+/// with all that belongs to that address, since the code for the new one did not go out. One that
+/// was deleted or changed again meanwhile, or proved to be the person's, stays as it is.
+async fn take_back_new_address(
+    state: &CoreDomainState,
+    meta: &AdminMethodMeta,
+    before: &NotificationChannelRecord,
+    changed_to: &str,
+) -> Result<(), DomainError> {
+    let (Some(records), Some(table), Some(address)) = (
+        state.records.as_ref(),
+        find_table(meta.table),
+        meta.address_col,
+    ) else {
+        return (state.store)
+            .upsert_notification_channel(before.clone())
+            .await;
+    };
+    let time = |ms: Option<i64>| json!(ms.and_then(iso_millis));
+    let still = Map::from_iter([
+        ("_id".to_string(), json!(before.id)),
+        (address.to_string(), json!(changed_to)),
+        ("isVerified".to_string(), json!(false)),
+    ]);
+    let code = before.verification_code_digest.clone();
+    let code = code.unwrap_or_else(|| format!("cleared:{}", Uuid::new_v4()));
+    let former = Map::from_iter([
+        (address.to_string(), json!(before.address)),
+        ("isVerified".to_string(), json!(before.is_verified)),
+        (
+            "isAddedByAdmin".to_string(),
+            json!(before.is_added_by_admin),
+        ),
+        ("verificationCode".to_string(), json!(code)),
+        (
+            "verificationCodeExpiresAt".to_string(),
+            time(before.verification_code_expires_at_ms),
+        ),
+        (
+            "verificationFailedAttempts".to_string(),
+            json!(before.verification_failed_attempts),
+        ),
+        (
+            "verificationCodeSentAt".to_string(),
+            time(before.verification_code_sent_at_ms),
+        ),
+    ]);
+    records
+        .update_by(
+            table,
+            UpdateBy::new(still, former, InteractionProps::root()),
+        )
+        .await?;
+    Ok(())
 }
 
 pub(super) async fn admin_update_notification_method(
@@ -1219,6 +1272,7 @@ pub(super) async fn admin_update_notification_method(
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
     let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
     let was_verified = channel.is_verified;
+    let before = channel.clone();
     let person = MethodOwner {
         project_id: &project_id,
         user_id: &target_uid,
@@ -1283,9 +1337,18 @@ pub(super) async fn admin_update_notification_method(
                 .await?;
         }
     } else {
-        let (issued, code) = issue_channel_verification_code(&state, channel).await?;
-        dispatch_channel_verification_code(&state, &issued, &code).await;
-        channel = issued;
+        let changed_to = channel.address.clone();
+        channel = match send_new_verification_code(&state, channel).await {
+            Ok(issued) => issued,
+            Err(refusal) => {
+                // Their pages go on where they went before.
+                let taken_back = take_back_new_address(&state, meta, &before, &changed_to).await;
+                if let Err(error) = taken_back {
+                    tracing::error!(%error, "A number was changed, but its code did not go out");
+                }
+                return Err(refusal);
+            }
+        };
     }
     let view = admin_method_view(&channel, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;

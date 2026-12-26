@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::twiml_speech::prompt_timeout_seconds;
 use super::{
-    GatewayActionLinks, ProviderSettings, TelephonyProviderKind, TwimlStep,
+    GatewayActionLinks, GatewayInLanguage, ProviderSettings, TelephonyProviderKind, TwimlStep,
     TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;
@@ -104,6 +104,8 @@ pub struct MessageAbout {
     pub is_sensitive: bool,
     /// The pages that acknowledge, escalate and resolve it.
     pub links: Option<GatewayActionLinks>,
+    /// What a call says in the language of the person it calls, when that is not English.
+    pub in_language: Option<GatewayInLanguage>,
 }
 
 /// One SMS or call, for the settings to be made ready for it
