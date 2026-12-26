@@ -248,6 +248,9 @@ impl RemediationCommandToolkit {
             id: cluster.cluster_id,
             name: cluster.cluster_name.clone(),
             identifier: cluster.cluster_identifier.clone(),
+            runner: cluster
+                .is_legacy_runner
+                .then(|| cluster.runner_name.clone()),
         });
         let resources = self
             .config

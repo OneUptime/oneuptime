@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::command_rounds::runner_instead_of;
 use crate::support::{TestResult, World};
 
 /// The AI routes as the server serves them - the pipelines', and Code's, which ask for a fix's
@@ -450,6 +451,73 @@ async fn a_fix_on_a_runner_is_approved_only_while_the_runner_takes_its_commands(
     assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
 
     sqlx::query(r#"UPDATE "Runner" SET "deletedAt" = NULL"#)
+        .execute(&world.pool)
+        .await?;
+    let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
+    Ok(())
+}
+
+/// The Runner that an older chart put in a cluster runs what was planned for it, while it is
+/// there, takes OneUptime AI's commands and has no Kubernetes AI agent in its place (#18365).
+#[tokio::test]
+async fn a_fix_through_the_runner_in_a_cluster_is_approved_while_that_serves_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let cluster = cluster(&world).await?;
+    let agent: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "KubernetesAiAgent""#)
+        .fetch_one(&world.pool)
+        .await?;
+    let runner = runner_instead_of(&world, cluster, agent).await?;
+    let restart = json!({
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": runner,
+        "runnerNameSnapshot": "kubernetes-agent/production",
+        "kubernetesClusterId": cluster,
+        "kubernetesClusterNameSnapshot": "production",
+        "command": "kubectl rollout restart deployment/checkout -n shop",
+        "policyVerdict": "RequiresApproval"
+    });
+    let fix = fix_of(&world, restart).await?;
+    let no_longer =
+        |why: &str| format!("cluster \"production\" no longer allows AI remediation ({why})");
+    let refusals = [
+        (
+            r#"UPDATE "Runner" SET "connectionStatus" = 'disconnected'"#,
+            no_longer("The previous in-cluster Runner is offline"),
+        ),
+        (
+            r#"UPDATE "Runner" SET "connectionStatus" = 'connected', "canRunAiCommands" = FALSE"#,
+            no_longer("The Runner does not accept AI commands"),
+        ),
+        (
+            r#"UPDATE "Runner" SET "canRunAiCommands" = TRUE;
+               INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId",
+                   "connectionStatus", "lastAliveAt")
+               SELECT 1, "projectId", "_id", 'connected', now() FROM "KubernetesCluster""#,
+            "cluster \"production\" is no longer reached through Runner \"kubernetes-agent/production\", which this plan was composed for".to_string(),
+        ),
+    ];
+    for (change, why) in refusals {
+        sqlx::raw_sql(change).execute(&world.pool).await?;
+        let (status, answer) = server.press("approve", fix, &member).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let said = answer["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains(&format!("cannot run now: {why}. Nothing ran")),
+            "{said}"
+        );
+    }
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
+    assert_eq!(commands_handed_out(&world).await?, 0);
+
+    // The chart was rolled back: the agent is gone, and the Runner is there again.
+    sqlx::query(r#"DELETE FROM "KubernetesAiAgent""#)
         .execute(&world.pool)
         .await?;
     let (status, answer) = server.press("approve", fix, &member).await?;

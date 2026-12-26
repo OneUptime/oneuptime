@@ -2,11 +2,12 @@
 //! `InvestigationAccessForAudience`).
 //!
 //! An investigation may look for itself, the way an on-call engineer opens a terminal: read-only
-//! kubectl through a cluster's Kubernetes AI agent, read-only commands through the agent of a
-//! host, a hypervisor or a database. What it may look at is what its incident or alert is linked
-//! to - never whatever else of the project is connected - and of that only what everyone who may
-//! read its report may see: the names of the records, and what the commands print, reach the
-//! report. [`crate::investigation_context`] works out both, and tells the model of them.
+//! kubectl through a cluster's Kubernetes AI agent or the Runner in it, read-only commands
+//! through the agent of a host, a hypervisor or a database. What it may look at is what its
+//! incident or alert is linked to - never whatever else of the project is connected - and of that
+//! only what everyone who may read its report may see: the names of the records, and what the
+//! commands print, reach the report. [`crate::investigation_context`] works out both, and tells
+//! the model of them.
 
 use crate::agent_command::Place;
 use crate::auto_remediation::resource_type::AiResourceType;
@@ -21,6 +22,16 @@ pub(crate) struct ReachedCluster {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) identifier: String,
+    /// The Runner in it that runs its commands, by its name; none where its Kubernetes AI agent
+    /// does.
+    pub(crate) runner: Option<String>,
+}
+
+impl ReachedCluster {
+    /// Where its commands run, as what is said of them names it.
+    fn place(&self) -> Place {
+        Place::cluster(self.id, Some(self.name.clone())).through_a_runner(self.runner.is_some())
+    }
 }
 
 /// Anything else they may name.
@@ -51,6 +62,10 @@ impl CommandReach {
                 id: status.cluster_id,
                 name: status.cluster_name,
                 identifier: status.cluster_identifier,
+                runner: status
+                    .runner
+                    .filter(|runner| runner.is_legacy_runner)
+                    .map(|runner| runner.name),
             });
         let resources = resources
             .into_iter()
@@ -99,15 +114,15 @@ impl CommandReach {
             .clusters
             .iter()
             .map(|cluster| {
-                let target = json!({
+                let mut target = json!({
                     "clusterId": cluster.id,
                     "name": cluster.name,
                     "clusterIdentifier": cluster.identifier,
                 });
-                named(
-                    target,
-                    Place::cluster(cluster.id, Some(cluster.name.clone())),
-                )
+                if let Some(runner) = &cluster.runner {
+                    target["runner"] = json!(runner);
+                }
+                named(target, cluster.place())
             })
             .collect();
         let resources: Vec<Value> = self
