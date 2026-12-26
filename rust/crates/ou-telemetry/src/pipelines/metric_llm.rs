@@ -1,6 +1,6 @@
 //! MetricPipelineRuleService and LLM pricing / GenAI span enrichment.
 
-use super::room_for_rules::{bytes_of_attributes, RoomForRules};
+use super::room_for_rules::{bytes_of_attributes, RoomForRules, LONGEST_FOR_A_RECORD};
 use super::*;
 use crate::llm_calls::{
     issues_of_row, llm_provider_of_call, IssuesOfRow, LlmCallKind, TEAM_KEYS, TEAM_NAME_KEYS,
@@ -159,10 +159,11 @@ impl MetricPipelineRuleService {
         all_rules: &[MetricPipelineRule],
         mut random_unit_fn: F,
     ) -> Option<MetricItemV3> {
-        Self::apply_rules_with(row, all_rules, &mut random_unit_fn)
+        Self::apply_rules_within(LONGEST_FOR_A_RECORD, row, all_rules, &mut random_unit_fn)
     }
 
-    pub(super) fn apply_rules_with(
+    pub(super) fn apply_rules_within(
+        longest: Duration,
         mut row: MetricItemV3,
         all_rules: &[MetricPipelineRule],
         random_unit_fn: &mut dyn FnMut() -> f64,
@@ -182,7 +183,7 @@ impl MetricPipelineRuleService {
         project_rules.sort_by_key(|r| r.sort_order);
 
         let mut dirty_keys = false;
-        let mut room = RoomForRules::in_a_record(bytes_of_attributes(&row.attributes));
+        let mut room = RoomForRules::for_up_to(longest, bytes_of_attributes(&row.attributes));
         for rule in service_rules.into_iter().chain(project_rules) {
             row = Self::apply_one(row, rule, &mut dirty_keys, &mut room, random_unit_fn)?;
         }
@@ -208,7 +209,11 @@ impl MetricPipelineRuleService {
         room: &mut RoomForRules,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
-        if !Self::matches_rule(&row, rule) {
+        let is_matched = Self::matches_rule(&row, rule, room);
+        if !room.has_time() {
+            return Some(row);
+        }
+        if !is_matched {
             // A filter keeps only the rows it matches; any other rule leaves
             // the rest as they are.
             return (rule.rule_type != MetricPipelineRuleType::Filter).then_some(row);
@@ -277,19 +282,20 @@ impl MetricPipelineRuleService {
         }
     }
 
-    pub(super) fn matches_rule(row: &MetricItemV3, rule: &MetricPipelineRule) -> bool {
+    /// Whether a rule is for `row`, which says nothing once there is no time to read it.
+    fn matches_rule(
+        row: &MetricItemV3,
+        rule: &MetricPipelineRule,
+        room: &mut RoomForRules,
+    ) -> bool {
         if rule.filters.is_empty() {
             return true;
         }
+        let holds =
+            |f: &MetricRuleFilter| room.has_time() && Self::eval_condition(row, f, rule.rule_type);
         match rule.filter_condition {
-            MetricFilterCombinator::All => rule
-                .filters
-                .iter()
-                .all(|f| Self::eval_condition(row, f, rule.rule_type)),
-            MetricFilterCombinator::Any => rule
-                .filters
-                .iter()
-                .any(|f| Self::eval_condition(row, f, rule.rule_type)),
+            MetricFilterCombinator::All => rule.filters.iter().all(holds),
+            MetricFilterCombinator::Any => rule.filters.iter().any(holds),
         }
     }
 

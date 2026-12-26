@@ -231,11 +231,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the crate's own patterns",
     ),
     (
-        "rust/crates/ou-telemetry/src/exception/mod.rs",
-        1,
-        "the file's own patterns",
-    ),
-    (
         "rust/crates/ou-telemetry/src/pipelines/mod.rs",
         1,
         "a LIKE filter's text, escaped but for its % and _",

@@ -1,5 +1,6 @@
 use super::*;
 use crate::probe_work::{replica_id, TrapReceiverReport, INVALID_TRAP_RECEIVER_REPORT_MESSAGE};
+use ou_runtime::turns::Turns;
 
 pub(super) async fn packet_capture_capability(
     State(state): State<ProbeIngestState>,
@@ -598,7 +599,9 @@ pub(super) async fn probe_syslog(
     let mut services: HashMap<(Uuid, String), Option<NamedService>> = HashMap::new();
     let mut sidecars = ScrubSidecars::default();
     let mut rows = Vec::with_capacity(logs.len());
+    let mut turns = Turns::start();
     for log in logs {
+        turns.next().await;
         let project_id = log.project_id.to_string();
         if held
             .as_ref()
