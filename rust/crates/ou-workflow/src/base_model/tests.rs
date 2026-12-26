@@ -859,6 +859,28 @@ async fn find_returns_each_of_a_list_of_related_records_as_a_record() {
 }
 
 #[tokio::test]
+async fn a_file_is_handed_on_with_a_number_for_each_byte() {
+    let store = InMemoryBaseModelStore::default();
+    let note = |file: &[u8]| {
+        let file = json!({ "_id": uid(9), "file": ou_wire::hold_bytes(file) });
+        object(json!({ "note": "n", "attachments": [file] }))
+    };
+    store.seed_record("IncidentPublicNote", PROJECT, &uid(1), note(b"hi"), false);
+    let select = json!({ "attachments": { "file": true } });
+    let find = json!({ "query": {}, "select": select });
+    let (outcome, _) = run_on(&store, "IncidentPublicNote", "find-many", find.clone()).await;
+    let file = json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [104, 105] } });
+    let model = json!({ "_id": uid(1), "attachments": [{ "_id": uid(9), "file": file }] });
+    assert_eq!(outcome, success(json!({ "models": [model] })));
+
+    let large = note(&vec![0; MAX_FILE_BYTES + 3]);
+    store.seed_record("IncidentPublicNote", PROJECT, &uid(2), large, false);
+    let (outcome, _) = run_on(&store, "IncidentPublicNote", "find-many", find).await;
+    let refusal = "The files in the selected records are larger than 4 MB together, which is the most a step can hand on. Leave \"file\" out of Select, or read fewer records.";
+    assert_eq!(outcome, error_port(refusal));
+}
+
+#[tokio::test]
 async fn a_record_is_handed_on_with_the_type_of_each_value() {
     let store = InMemoryBaseModelStore::default();
     // As the database gives a date: in microseconds, with an offset.

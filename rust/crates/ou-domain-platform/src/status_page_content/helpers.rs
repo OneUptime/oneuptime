@@ -12,6 +12,7 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ou_markdown::description_for_visitors;
+use ou_wire::AsSent;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -55,7 +56,7 @@ pub(crate) struct EncodedJson {
 
 impl EncodedJson {
     pub(super) fn of(value: &Value) -> Self {
-        Self::written(value.to_string())
+        Self::written(AsSent(value).to_json())
     }
 
     pub(super) fn written(json: String) -> Self {

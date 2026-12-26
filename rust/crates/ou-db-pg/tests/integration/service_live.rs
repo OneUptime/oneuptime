@@ -5,13 +5,14 @@
 use async_trait::async_trait;
 use ou_crypto::verify_password;
 use ou_db_pg::{
-    compute_move_in_list, decode_buffer_object, encode_bytea_wire, AccessChange,
-    AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, DeleteBy, HookContext,
-    InteractionProps, ListChange, ListChanges, LockListExecRequest, ModelHooks, MovedRow, OnCreate,
-    PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    compute_move_in_list, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy,
+    DbError, DeleteBy, HookContext, InteractionProps, ListChange, ListChanges, LockListExecRequest,
+    ModelHooks, MovedRow, OnCreate, PgExecutor, PgHookRegistry, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_wire::{bytes_of_buffer, hold_bytes};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -845,7 +846,7 @@ impl ModelHooks for CapturingFileScanHook {
     ) -> Result<OnCreate, DbError> {
         if let Some(val) = create_by.data.get("file") {
             self.seen_values.lock().push(val.clone());
-            if let Some(bytes) = decode_buffer_object(val) {
+            if let Some(bytes) = bytes_of_buffer(val) {
                 self.scanned_bytes.lock().push(bytes);
             }
         }
@@ -875,7 +876,7 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
     let root = InteractionProps::root();
 
     let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    let png_wire = encode_bytea_wire(&png_bytes);
+    let png_wire = hold_bytes(&png_bytes);
 
     // 1. Create with JSONFunctions Buffer form (what Dashboard FilePicker / MarkdownEditor sends).
     let created_buf = service
@@ -957,7 +958,7 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
 
     // 3. Empty base64 `""` -> hook still sees `""` (falsy, skipped by scanner), Postgres stores
     //    empty bytea `\\x`, and read decodes back to empty Buffer wire object.
-    let empty_wire = encode_bytea_wire(&[]);
+    let empty_wire = hold_bytes(&[]);
     let created_empty = service
         .create(
             file_table,
@@ -988,7 +989,7 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
 
     // 4. Update bytea with both base64 and Buffer wire objects.
     let updated_bytes = b"hello world!".to_vec();
-    let updated_wire = encode_bytea_wire(&updated_bytes);
+    let updated_wire = hold_bytes(&updated_bytes);
     assert_eq!(
         service
             .update_one_by_id(
@@ -1008,7 +1009,7 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
     assert_eq!(read_updated.get("file"), Some(&updated_wire));
 
     let bytes2 = vec![0x00, 0xff, 0x42];
-    let wire2 = encode_bytea_wire(&bytes2);
+    let wire2 = hold_bytes(&bytes2);
     assert_eq!(
         service
             .update_one_by_id(
@@ -2086,7 +2087,7 @@ async fn delete_cleans_unheld_files_published_images_toggle_and_usage_announced(
             "fileType": "image/png",
             "isPublic": false,
             "imageAccessToken": token,
-            "file": encode_bytea_wire(&[0x89, 0x50, 0x4e, 0x47]),
+            "file": hold_bytes(&[0x89, 0x50, 0x4e, 0x47]),
         }))
     };
     let sole_attach = Uuid::parse_str(

@@ -5764,6 +5764,7 @@ dependencies = [
 name = "ou-wire"
 version = "18.8.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "thiserror",

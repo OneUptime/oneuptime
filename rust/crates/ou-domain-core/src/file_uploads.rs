@@ -23,6 +23,7 @@ use ou_security::malware_scan::{
     MalwareScanRefusal, MalwareScanner, ScanLogAttributes, ScannedFile,
     MALWARE_SCAN_UNAVAILABLE_MESSAGE,
 };
+use ou_wire::bytes_of_buffer;
 use rand::RngCore;
 use serde_json::Value;
 
@@ -170,7 +171,7 @@ async fn scan(
     data: &PgRow,
     attributes: &ScanLogAttributes<'_>,
 ) -> Result<(), DbError> {
-    let Some(bytes) = data.get("file").and_then(buffer_bytes) else {
+    let Some(bytes) = data.get("file").and_then(bytes_of_buffer) else {
         let ScanLogAttributes {
             project_id,
             user_id,
@@ -195,25 +196,6 @@ async fn scan(
 /// The refusal of a file the scanner could not be asked about.
 fn scanner_unavailable() -> DbError {
     DbError::ServiceUnavailable(MALWARE_SCAN_UNAVAILABLE_MESSAGE.to_string())
-}
-
-/// What a file holds, sent as Node's `JSONFunctions` sends a `Buffer`:
-/// `{"_type": "Buffer", "value": {"type": "Buffer", "data": [<byte>, ...]}}`.
-/// `None` for anything else.
-fn buffer_bytes(file: &Value) -> Option<Vec<u8>> {
-    if file.get("_type")?.as_str()? != "Buffer" {
-        return None;
-    }
-    let value = file.get("value")?;
-    if value.get("type")?.as_str()? != "Buffer" {
-        return None;
-    }
-    value
-        .get("data")?
-        .as_array()?
-        .iter()
-        .map(|byte| u8::try_from(byte.as_u64()?).ok())
-        .collect()
 }
 
 /// An unguessable token for an inline image (Node's

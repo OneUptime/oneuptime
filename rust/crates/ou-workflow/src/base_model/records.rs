@@ -32,11 +32,13 @@ pub(super) async fn find(
         .into_iter()
         .skip(page.skip)
         .map(|record| table.model(record, Some(&select)));
-    Ok(if many {
-        json!({ "models": models.collect::<Vec<_>>() })
+    let (name, read) = if many {
+        ("models", models.collect())
     } else {
-        json!({ "model": models.next() })
-    })
+        ("model", models.next().unwrap_or_default())
+    };
+    let read = with_file_bytes(read).map_err(StepError::Failed)?;
+    Ok(Value::from_iter([(name, read)]))
 }
 
 const MAX_OWNERS_ON_CREATE: usize = 50;
