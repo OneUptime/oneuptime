@@ -3,16 +3,18 @@
 //!
 //! Nothing here is configured: it is worked out from whom the policies reach, the methods each
 //! person verified, the rules they are paged by and how their last pages went. Everything that
-//! shows readiness - the Readiness page, the chips beside a responder, the weekly digest -
-//! says what this says.
+//! shows readiness - the Readiness page, the chips beside a responder, the weekly digest, what
+//! an administrator reads before removing somebody's method - says what this says.
 
 mod deliveries;
 pub mod digest;
+mod removal;
 mod setup_reminder;
 
 pub(crate) use deliveries::{
     refused_by_recipient, SentPage, CANNOT_BE_REACHED, JUDGED_CHANNELS, PAGES_JUDGED,
 };
+pub use removal::DomainPagingMethods;
 pub(crate) use setup_reminder::SetupReminder;
 
 use crate::state::{

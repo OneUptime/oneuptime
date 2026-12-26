@@ -303,11 +303,15 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             "{part}"
         );
     }
-    // A probe's status is read from the hashes its heartbeats write in Valkey.
-    assert_eq!(
-        has("ou_domain_core::build_router", "probe_status_in_valkey"),
-        Some(true)
-    );
+    // A probe's status is read from the hashes its heartbeats write in Valkey, and what the
+    // removal of a notification method costs its person is asked of On-Call Readiness.
+    for part in ["probe_status_in_valkey", "asks_readiness_of_removals"] {
+        assert_eq!(
+            has("ou_domain_core::build_router", part),
+            Some(true),
+            "{part}"
+        );
+    }
     // On-call writes its schedules' layers to the audit log, and keeps what it caches
     // where every replica reads it.
     for part in ["cache_in_valkey", "has_audit_emitter"] {

@@ -2,11 +2,13 @@
 //! owners of a project are emailed who is on call and cannot be paged as its policies assume,
 //! and why, in the words the Readiness page says it in; and nothing once nobody is. A custom
 //! channel reaches somebody only while the license includes custom channels. And the reminder an
-//! administrator sends people to finish their own setup.
+//! administrator sends people to finish their own setup, and what one reads before removing
+//! somebody's method, which is what the Readiness page says once it is gone.
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
@@ -14,14 +16,16 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{CoreDomainConfig, CoreDomainState};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
 use ou_domain_incidents::readiness::{
-    assess, of_member, summary, PersonReadiness, ReadinessFacts, Status,
+    assess, of_member, summary, DomainPagingMethods, PersonReadiness, ReadinessFacts, Status,
 };
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ProjectReadinessSettings, ReferenceAiDraftProvider,
@@ -35,6 +39,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::paging_methods::{MethodsLeft, PagingMethods};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -250,7 +255,64 @@ impl Project {
         });
         self.row("UserEmail", method).await
     }
+
+    /// A phone number of `user`, in the table of its channel.
+    async fn number(&self, user: Uuid, table: &str) -> TestResult<Uuid> {
+        let method = json!({
+            "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
+        });
+        self.row(table, method).await
+    }
+
+    /// Three pages to the method of `user` that `column` names, and what its provider reported
+    /// of each.
+    async fn not_delivered(
+        &self,
+        user: Uuid,
+        column: &str,
+        method: Uuid,
+        report: &str,
+    ) -> TestResult<Vec<Uuid>> {
+        let run = json!({
+            "onCallDutyPolicyId": self.policy, "status": "Completed",
+            "statusMessage": "Done", "userNotificationEventType": "Incident Created",
+        });
+        let run = self.row("OnCallDutyPolicyExecutionLog", run).await?;
+        // The step of the run that paged them, as the run writes one for each.
+        let step = json!({
+            "onCallDutyPolicyExecutionLogId": run, "status": "Executing",
+            "statusMessage": "Paging", "userNotificationEventType": "Incident Created",
+        });
+        let step = self
+            .row("OnCallDutyPolicyExecutionLogTimeline", step)
+            .await?;
+        let page = json!({
+            "userId": user, "onCallDutyPolicyExecutionLogId": run,
+            "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Completed",
+            "statusMessage": "Done", "userNotificationEventType": "Incident Created",
+        });
+        let page = self.row("UserOnCallLog", page).await?;
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            let notification = json!({
+                "userId": user, "userNotificationLogId": page, column: method,
+                "onCallDutyPolicyExecutionLogId": run,
+                "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Error",
+                "statusMessage": report, "userNotificationEventType": "Incident Created",
+            });
+            sent.push(self.row("UserOnCallLogTimeline", notification).await?);
+        }
+        Ok(sent)
+    }
 }
+
+/// What the recipient's mail server answers for a mailbox that is gone.
+const BOUNCED: &str =
+    "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 No such user.";
+
+/// What Twilio reports of an SMS to a phone that is off.
+const OUT_OF_REACH: &str =
+    "Delivery status: Undelivered. Message ID: SM1. Provider error code: 30003.";
 
 /// A row of `table` written as it is, with the defaults of the columns it leaves out.
 async fn written(pool: &PgPool, table: &str, mut data: Value) -> TestResult<Uuid> {
@@ -345,63 +407,21 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         .await?;
     let bo = project.person("Bo", true).await?;
     project.email(bo, "bo@pager.test").await?;
-    let phone = |user: Uuid| {
-        json!({
-            "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
-        })
-    };
     let cy = project.person("Cy", true).await?;
-    project.row("UserSMS", phone(cy)).await?;
+    project.number(cy, "UserSMS").await?;
     let di = project.account("Di").await?;
     project.email(di, "di@pager.test").await?;
     let ed = project.person("Ed", false).await?;
     let fi = project.person("Fi", true).await?;
-    project.row("UserCall", phone(fi)).await?;
+    project.number(fi, "UserCall").await?;
     let address = project.email(fi, "fi@gone.test").await?;
     project.covered(fi, address).await?;
     for user in [ada, bo, cy, di, ed, fi] {
         project.on_call(user).await?;
     }
-    let run = project
-        .row(
-            "OnCallDutyPolicyExecutionLog",
-            json!({
-                "onCallDutyPolicyId": project.policy, "status": "Completed",
-                "statusMessage": "Done", "userNotificationEventType": "Incident Created",
-            }),
-        )
+    let bounced = project
+        .not_delivered(fi, "userEmailId", address, BOUNCED)
         .await?;
-    // The step of the run that paged Fi, as the run writes one for each.
-    let step = project
-        .row(
-            "OnCallDutyPolicyExecutionLogTimeline",
-            json!({
-                "onCallDutyPolicyExecutionLogId": run, "status": "Executing",
-                "statusMessage": "Paging", "userNotificationEventType": "Incident Created",
-            }),
-        )
-        .await?;
-    let page = project
-        .row(
-            "UserOnCallLog",
-            json!({
-                "userId": fi, "onCallDutyPolicyExecutionLogId": run,
-                "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Completed",
-                "statusMessage": "Done", "userNotificationEventType": "Incident Created",
-            }),
-        )
-        .await?;
-    let mut bounced = Vec::new();
-    for _ in 0..3 {
-        let notification = json!({
-            "userId": fi, "userNotificationLogId": page, "userEmailId": address,
-            "onCallDutyPolicyExecutionLogId": run,
-            "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Error",
-            "statusMessage": "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 No such user.",
-            "userNotificationEventType": "Incident Created",
-        });
-        bounced.push(project.row("UserOnCallLogTimeline", notification).await?);
-    }
     // Somebody on no policy is nobody's business here, whatever they set up.
     let gus = project.person("Gus", true).await?;
 
@@ -557,10 +577,7 @@ async fn a_rule_covers_a_severity_only_while_its_method_can_be_used() -> TestRes
     for user in [ada, bo, cy] {
         let address = project.email(user, &format!("{user}@pager.test")).await?;
         if user != bo {
-            let number = json!({
-                "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
-            });
-            let number = project.row("UserSMS", number).await?;
+            let number = project.number(user, "UserSMS").await?;
             project.covered_by(user, "userSmsId", number).await?;
         }
         if user != ada {
@@ -798,6 +815,46 @@ async fn a_custom_channel_reaches_somebody_only_while_the_license_includes_custo
     Ok(())
 }
 
+/// Who `user` is to the server's routes, with `permission` in the project, and their session.
+fn signed_in(
+    project: &Project,
+    user: Uuid,
+    permission: &str,
+) -> TestResult<(Arc<InMemoryAuthResolver>, String)> {
+    let project_id = project.id.to_string();
+    let auth = Arc::new(InMemoryAuthResolver::new("reminder-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        user.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.clone()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        user.to_string(),
+        project_id,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let session = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: user.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+    })?;
+    Ok((auth, session))
+}
+
 /// An administrator reminds everybody they ticked: each who has something to set up is told what
 /// it is and where, and the answer says of each what became of it.
 #[tokio::test]
@@ -832,36 +889,7 @@ async fn a_setup_reminder_says_what_is_missing_and_goes_only_to_those_who_miss_s
     }
 
     let project_id = project.id.to_string();
-    let auth = Arc::new(InMemoryAuthResolver::new("reminder-secret"));
-    auth.add_project(ProjectAuthState {
-        project_id: project_id.clone(),
-        is_blocked: false,
-        current_plan: None,
-        is_subscription_unpaid: false,
-        requires_sso: false,
-    });
-    auth.set_user_global_permissions(
-        olga.to_string(),
-        UserGlobalAccessPermission {
-            project_ids: vec![project_id.clone()],
-            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
-        },
-    );
-    auth.set_user_tenant_permissions(
-        olga.to_string(),
-        project_id.clone(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("OnCallAdmin")],
-            is_sso_sign_in_awaited: false,
-        },
-        Vec::new(),
-    );
-    let session = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: olga.to_string(),
-        session_id: None,
-        is_master_admin: false,
-        exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
-    })?;
+    let (auth, session) = signed_in(&project, olga, "OnCallAdmin")?;
     let mailbox = Mailbox::default();
     let mail = mail_service(&service(&pool), &mailbox);
     let twilio = Arc::new(InMemoryTwilioAccounts::default());
@@ -961,5 +989,240 @@ async fn a_setup_reminder_says_what_is_missing_and_goes_only_to_those_who_miss_s
         ])
     );
     assert!(mailbox.0.lock().is_empty());
+    Ok(())
+}
+
+/// Where an administrator removes somebody's method: core's routes, which ask `methods` what
+/// that costs its person.
+struct Office {
+    app: Router,
+    project_id: String,
+    session: String,
+}
+
+impl Office {
+    fn of(
+        project: &Project,
+        admin: Uuid,
+        methods: Option<Arc<dyn PagingMethods>>,
+    ) -> TestResult<Self> {
+        let (auth, session) = signed_in(project, admin, "ProjectOwner")?;
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                billing_enabled: false,
+                ..CoreDomainConfig::default()
+            },
+            auth,
+            Arc::new(PgCoreStore::new(project.pool.clone())),
+        );
+        state.records = Some(service(&project.pool));
+        state.paging_methods = methods;
+        Ok(Self {
+            app: ou_domain_core::build_router(Arc::new(state)),
+            project_id: project.id.to_string(),
+            session,
+        })
+    }
+
+    async fn ask(&self, verb: Method, path: &str) -> TestResult<(StatusCode, Value)> {
+        let request = Request::builder()
+            .method(verb)
+            .uri(format!("/api/user-notification-method-admin/user/{path}"))
+            .header(HEADER_PROJECT_ID, &self.project_id)
+            .header("authorization", format!("Bearer {}", self.session))
+            .body(Body::empty())?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let answer = response.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&answer)?))
+    }
+
+    /// What the dialog is told before a method of `user` is removed: how many they have left,
+    /// and whether a page still reaches them.
+    async fn left_without(&self, user: Uuid, method: (&str, Uuid)) -> TestResult<Value> {
+        let path = format!("{user}/{}/{}/deletion-impact", method.0, method.1);
+        let (status, answer) = self.ask(Method::GET, &path).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(json!([
+            answer["verifiedMethodCountAfterDeletion"],
+            answer["reachability"],
+        ]))
+    }
+
+    async fn remove(&self, user: Uuid, method: (&str, Uuid)) -> TestResult {
+        let path = format!("{user}/{}/{}", method.0, method.1);
+        let (status, answer) = self.ask(Method::DELETE, &path).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(())
+    }
+}
+
+/// What is said before a method is removed is what On-Call Readiness says once it is gone: an
+/// address or a number whose last pages were not delivered is left, and reaches nobody.
+#[tokio::test]
+async fn what_a_removal_costs_is_what_readiness_says_after_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = true"#)
+        .execute(&pool)
+        .await?;
+    let olga = project.person("Olga", true).await?;
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let methods = DomainPagingMethods::new(Arc::new(store.clone()));
+    let office = Office::of(&project, olga, Some(Arc::new(methods)))?;
+    let readiness = async |user: Uuid| -> TestResult<Option<Status>> {
+        let user = user.to_string();
+        let person = of_member(&store, &office.project_id, &user, Utc::now()).await?;
+        Ok(person.map(|person| person.status))
+    };
+
+    // Calls reach Fi and Hal, and their addresses bounce. Emails reach Gil and Ivy, and SMS to
+    // them are not delivered. Nobody has rules, so that is not all that readiness asks of them.
+    for (name, is_called, loses_what_works, left) in [
+        ("Fi", true, true, json!([1, "NotReachable"])),
+        ("Gil", false, true, json!([1, "NotReachable"])),
+        ("Hal", true, false, json!([1, "DependsOnProjectSettings"])),
+        ("Ivy", false, false, json!([1, "Reachable"])),
+    ] {
+        let user = project.person(name, true).await?;
+        let address = project.email(user, &format!("{name}@pager.test")).await?;
+        let address = ("Email", address);
+        let (works, fails) = if is_called {
+            let number = project.number(user, "UserCall").await?;
+            project
+                .not_delivered(user, "userEmailId", address.1, BOUNCED)
+                .await?;
+            (("Call", number), address)
+        } else {
+            let number = project.number(user, "UserSMS").await?;
+            project
+                .not_delivered(user, "userSmsId", number, OUT_OF_REACH)
+                .await?;
+            (address, ("SMS", number))
+        };
+        let (removed, last, after, without_the_last) = if loses_what_works {
+            // Nothing reaches them then, so the last one costs them nothing more.
+            let already = json!([0, "AlreadyNotReachable"]);
+            (works, fails, Status::NotReachable, already)
+        } else {
+            let not_any_more = json!([0, "NotReachable"]);
+            (fails, works, Status::PartiallyReady, not_any_more)
+        };
+        assert_eq!(
+            readiness(user).await?,
+            Some(Status::PartiallyReady),
+            "{name}"
+        );
+        assert_eq!(office.left_without(user, removed).await?, left, "{name}");
+        office.remove(user, removed).await?;
+        assert_eq!(readiness(user).await?, Some(after), "{name}");
+        assert_eq!(
+            office.left_without(user, last).await?,
+            without_the_last,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// A custom channel of the server is a method that somebody has left while it pages them: one
+/// that pages everyone, or one that a rule of theirs names. Without a license for custom
+/// channels none does.
+#[tokio::test]
+async fn a_custom_channel_that_pages_somebody_is_left_to_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let olga = project.person("Olga", true).await?;
+    let unlicensed = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let licensed = unlicensed
+        .clone()
+        .with_enterprise_features(Arc::new(CustomChannelsLicensed));
+    let office = |store: &PgOnCallStore| {
+        let methods = DomainPagingMethods::new(Arc::new(store.clone()));
+        Office::of(&project, olga, Some(Arc::new(methods)))
+    };
+    let (with_license, without) = (office(&licensed)?, office(&unlicensed)?);
+    let custom_channel = async |name: &str, pages_everyone: bool| {
+        let channel = json!({
+            "name": name, "secret": "relay-secret", "webhookUrl": "https://relay.acme.test/page",
+            "isEnabled": true, "pageEveryoneByDefault": pages_everyone,
+        });
+        written(&pool, "CustomNotificationChannel", channel).await
+    };
+
+    // A rule of Ann's names a channel, and none of Ben's does.
+    let ann = project.person("Ann", true).await?;
+    let anns = ("Call", project.number(ann, "UserCall").await?);
+    let relay = custom_channel("Ops Relay", false).await?;
+    project
+        .covered_by(ann, "customNotificationChannelId", relay)
+        .await?;
+    let ben = project.person("Ben", true).await?;
+    let bens = ("Call", project.number(ben, "UserCall").await?);
+    for (office, user, number, left) in [
+        (&with_license, ann, anns, json!([1, "Reachable"])),
+        (&with_license, ben, bens, json!([0, "NotReachable"])),
+        (&without, ann, anns, json!([0, "NotReachable"])),
+    ] {
+        assert_eq!(office.left_without(user, number).await?, left);
+    }
+
+    // One that pages everyone is left to both, and readiness says so once their numbers are gone.
+    custom_channel("Siren", true).await?;
+    for (user, number, left, after) in [
+        (ann, anns, json!([2, "Reachable"]), Status::Ready),
+        (ben, bens, json!([1, "Reachable"]), Status::PartiallyReady),
+    ] {
+        assert_eq!(with_license.left_without(user, number).await?, left);
+        with_license.remove(user, number).await?;
+        let user = user.to_string();
+        let person = of_member(&licensed, &with_license.project_id, &user, Utc::now()).await?;
+        assert_eq!(person.map(|person| person.status), Some(after));
+    }
+    Ok(())
+}
+
+/// Readiness while the database is away.
+#[derive(Debug)]
+struct Unreadable;
+
+#[async_trait]
+impl PagingMethods for Unreadable {
+    async fn left_without(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+        _method_id: Uuid,
+    ) -> Result<Option<MethodsLeft>, DbError> {
+        Err(DbError::Database("the connection was closed".to_string()))
+    }
+}
+
+/// That somebody has no method left is said only when readiness says so: without an answer of
+/// its the removal costs what nobody knows, and one that cannot be read is an error.
+#[tokio::test]
+async fn what_nothing_can_say_of_a_removal_is_not_made_up() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let olga = project.person("Olga", true).await?;
+    let ann = project.person("Ann", true).await?;
+    let address = project.email(ann, "ann@pager.test").await?;
+
+    let office = Office::of(&project, olga, None)?;
+    let left = office.left_without(ann, ("Email", address)).await?;
+    assert_eq!(left, json!([null, "Unknown"]));
+
+    let office = Office::of(&project, olga, Some(Arc::new(Unreadable)))?;
+    let path = format!("{ann}/Email/{address}/deletion-impact");
+    let (status, answer) = office.ask(Method::GET, &path).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+
+    // Somebody without an account has no readiness.
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let methods = DomainPagingMethods::new(Arc::new(store));
+    let of_nobody = methods
+        .left_without(project.id, Uuid::new_v4(), address)
+        .await?;
+    assert_eq!(of_nobody, None);
     Ok(())
 }
