@@ -31,6 +31,10 @@ pub const AI_INVESTIGATION_NOT_REGISTERED_MESSAGE: &str =
 /// their external side effects are not fenced by attempt count.
 pub const RUNS_NEVER_HANDED_BACK: [&str; 2] = ["RemediationExecution", "SecurityCaseResponse"];
 
+/// How often a run may be handed back (`MAX_INVESTIGATION_HAND_BACKS`): one that takes its servers
+/// down would else go from one to the next for ever.
+const MAX_HAND_BACKS: i32 = 3;
+
 /// Returns `true` when `run_type` may be handed back from `Running` to `Queued`
 /// during graceful shutdown.
 pub fn is_hand_back_allowed(run_type: &str) -> bool {
@@ -38,10 +42,13 @@ pub fn is_hand_back_allowed(run_type: &str) -> bool {
 }
 
 /// Atomically hands an in-flight `AIRun` back to `Queued` without penalizing its
-/// retry budget (`handedBackCount = COALESCE(handedBackCount, 0) + 1`).
+/// retry budget (`handedBackCount = COALESCE(handedBackCount, 0) + 1`), saying
+/// why.
 ///
-/// Returns `Ok(false)` when `run_type` is in [`RUNS_NEVER_HANDED_BACK`] or the
-/// run is no longer `Running` at `expected_attempt`.
+/// Returns `Ok(false)` when `run_type` is in [`RUNS_NEVER_HANDED_BACK`], the
+/// run is no longer `Running` at `expected_attempt`, or it was handed back
+/// three times already: that one stays until it is found silent,
+/// which counts the attempt.
 pub async fn hand_back_ai_run(
     pool: &PgPool,
     run_id: Uuid,
@@ -56,16 +63,24 @@ pub async fn hand_back_ai_run(
         r#"UPDATE "AIRun"
            SET "status" = 'Queued',
                "handedBackCount" = COALESCE("handedBackCount", 0) + 1,
+               "codeFixRecommendation" = 'NotRecommended',
+               "errorMessage" = $4,
                "retryAt" = $3,
-               "updatedAt" = $3
+               "updatedAt" = $3,
+               "version" = "version" + 1
            WHERE "_id" = $1
              AND "status" = 'Running'
              AND "attemptCount" = $2
+             AND COALESCE("handedBackCount", 0) < $5
              AND "deletedAt" IS NULL"#,
     )
     .bind(run_id)
     .bind(expected_attempt)
     .bind(now)
+    .bind(format!(
+        "Attempt {expected_attempt} was handed back to the queue because the server running it shut down."
+    ))
+    .bind(MAX_HAND_BACKS)
     .execute(pool)
     .await
     .map_err(failed)?;
