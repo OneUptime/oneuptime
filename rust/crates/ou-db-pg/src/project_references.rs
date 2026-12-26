@@ -261,13 +261,22 @@ pub fn describe_references<'a>(
         .collect()
 }
 
+/// What every [`refusal_message`] says of its records.
+const NOT_IN_THIS_PROJECT: &str = "references records that are not in this project";
+
+/// Whether `message` is a [`refusal_message`] (Node's `ProjectScopedReferenceException`). It names
+/// each record by its id, which says nothing to somebody who picked the record from a list.
+pub fn is_reference_refusal(message: &str) -> bool {
+    message.starts_with("This ") && message.contains(NOT_IN_THIS_PROJECT)
+}
+
 /// Node's `getReferenceRefusalMessage`, word for word.
 pub fn refusal_message(subject: Option<&str>, described: &[String]) -> String {
     let subject = subject
         .filter(|subject| !subject.is_empty())
         .unwrap_or("request");
     format!(
-        "This {subject} references records that are not in this project: {}. Please pick values from this project and try again.",
+        "This {subject} {NOT_IN_THIS_PROJECT}: {}. Please pick values from this project and try again.",
         described.join(", ")
     )
 }

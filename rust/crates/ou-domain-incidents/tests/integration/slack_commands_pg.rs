@@ -249,7 +249,7 @@ impl OnCallWorld {
     }
 
     /// A monitor that works, the status of one that does not, and a label.
-    async fn monitor_status_and_label(&self) -> TestResult<[Uuid; 3]> {
+    pub(crate) async fn monitor_status_and_label(&self) -> TestResult<[Uuid; 3]> {
         let [monitor, works, offline, label] = [(); 4].map(|()| Uuid::new_v4());
         let rows = format!(
             r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
@@ -263,6 +263,17 @@ impl OnCallWorld {
         run_sql(&self.pool, rows).await?;
         Ok([monitor, offline, label])
     }
+
+    pub(crate) async fn delete_monitor(&self, monitor: Uuid) -> TestResult {
+        let delete =
+            format!(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = '{monitor}'"#);
+        run_sql(&self.pool, delete).await
+    }
+}
+
+/// What the sender of a form is told that could not do `what`, as something picked in it is gone.
+pub(crate) fn pick_it_again(what: &str) -> String {
+    format!("Could not {what}: One of the values you picked (a monitor, label, on-call policy, severity or status) is not available in this project any more. Please pick it again.")
 }
 
 /// A channel as a record keeps the ones it posts to.
@@ -581,6 +592,47 @@ async fn maintenance_is_planned_from_the_form() -> TestResult {
     for at in [next_week, next_week + 9_000] {
         assert!(told.contains(&format!("<!date^{at}^")), "{told}");
     }
+    Ok(())
+}
+
+/// What a form offers can be deleted before the form is sent. Whoever sent it is asked to pick
+/// again, and reads no id of what is gone (#18692).
+#[tokio::test]
+async fn a_form_with_a_monitor_that_is_gone_asks_to_pick_again() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    w.maintenance_states().await?;
+    let [monitor, ..] = w.monitor_status_and_label().await?;
+    let typed = chat.command("U0ADA", OPS, "incident Checkout is down");
+    let incident = chat.window_for(typed).await?;
+    let typed = chat.command("U0ADA", OPS, "maintenance Database upgrade");
+    let event = chat.window_for(typed).await?;
+    w.delete_monitor(monitor).await?;
+
+    let next_week = (Utc::now() + Duration::days(7)).timestamp();
+    let declared = json!({
+        "incidentDescription": "Nobody can pay.",
+        "incidentSeverity": "Low",
+        "incidentMonitors": ["Checkout API"],
+    });
+    let planned = json!({
+        "scheduledMaintenanceDescription": "A new version.",
+        "startDate": next_week,
+        "endDate": next_week + 9_000,
+        "scheduledMaintenanceMonitors": ["Checkout API"],
+    });
+    for (form, fields, what) in [
+        (incident, declared, "declare the incident"),
+        (event, planned, "create the maintenance event"),
+    ] {
+        let before = chat.slack.sent("chat.postEphemeral").len();
+        let sent = form.filled_in("U0ADA", &fields)?;
+        assert_eq!(chat.interacts(&sent).await?, closed());
+        let told = chat.sent("chat.postEphemeral", before + 1).await?;
+        assert_eq!(told[before]["text"], pick_it_again(what));
+    }
+    assert_eq!(w.count("Incident").await?, 0);
+    assert_eq!(w.count("ScheduledMaintenance").await?, 0);
     Ok(())
 }
 
