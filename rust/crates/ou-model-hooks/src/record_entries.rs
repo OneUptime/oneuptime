@@ -144,6 +144,9 @@ struct Post {
     markdown_by_workspace_type: Vec<(WorkspaceType, String)>,
     /// What the message carries under its words: a row of buttons (`appendMessageBlocks`).
     blocks: Vec<WorkspaceMessageBlocks>,
+    /// What a phone or a desktop shows of the message, when that is not its first words
+    /// (`notificationText`).
+    notification_text: Option<String>,
 }
 
 /// An entry of a record's feed.
@@ -305,6 +308,15 @@ impl RecordEntry {
     #[must_use]
     pub fn with_blocks(mut self, blocks: Vec<WorkspaceMessageBlocks>) -> Self {
         self.post.get_or_insert_default().blocks = blocks;
+        self
+    }
+
+    /// Posted with `text` as what a phone or a desktop shows of the message, in place of its first
+    /// words (`notificationText`).
+    #[must_use]
+    pub fn notified_as(mut self, text: String) -> Self {
+        self.post.get_or_insert_default().notification_text =
+            Some(text).filter(|text| !text.is_empty());
         self
     }
 }
@@ -570,6 +582,7 @@ impl RecordFeeds {
             }
             message.except_channel = post.except_channel;
             message.blocks = post.blocks;
+            message.notification_text = post.notification_text;
             posted = self.workspace_messaging.post_message(&message).await;
         }
         if is_shown_on_card(record.event_type, event_type) {

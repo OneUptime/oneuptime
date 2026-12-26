@@ -80,6 +80,7 @@ pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
 pub mod import_query;
+mod incident_follow_up;
 pub mod incidents_tool_reads;
 pub mod insight_scan;
 pub mod insight_triage;
@@ -216,6 +217,7 @@ pub use governance::{
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
+pub use incident_follow_up::check_incidents_again;
 pub use investigation::{
     decide_ai_first_responder_hold, execute_queued_ai_run, release_first_responder_holds_in_pg,
     release_first_responder_holds_in_pg_with_feed, resolve_project_llm_provider_config,

@@ -3,6 +3,7 @@
 //! with a model that follows a script.
 
 mod chat_products;
+mod checked_again;
 mod code_repositories;
 mod covered_alerts;
 mod in_chat;
@@ -38,6 +39,8 @@ enum Step {
     Tool(&'static str, Value),
     /// Thinks on while this alert is up for investigation, then does what follows.
     Meanwhile(NewAlert),
+    /// Thinks on while this alert, written before, opens, then does what follows.
+    Opens(NewAlert),
     /// Writes this report.
     Report(&'static str),
 }
@@ -62,6 +65,16 @@ impl NewAlert {
         starter
             .investigate_new(self.project, RuleEntity::Alert, id, None)
             .await
+    }
+
+    /// Makes now the time it opened.
+    async fn opens(&self) -> Result<(), DbError> {
+        sqlx::query(r#"UPDATE "Alert" SET "createdAt" = clock_timestamp() WHERE "_id" = $1::uuid"#)
+            .bind(&self.record.id)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|error| DbError::Database(error.to_string()))
     }
 }
 
@@ -106,6 +119,7 @@ impl ScriptedModel {
                 Some(Step::Meanwhile(alert)) => {
                     alert.arrives().await.map_err(DbError::BadData)?;
                 }
+                Some(Step::Opens(alert)) => alert.opens().await?,
                 Some(Step::Report(report)) => return Ok(Answer::Says(report)),
             }
         }
