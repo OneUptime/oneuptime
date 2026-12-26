@@ -122,8 +122,9 @@ pub(super) fn extract_xcp_ng_token_expires_at(payload: &Value) -> Option<DateTim
     None
 }
 
-/// The summary of an XCP-ng collection. Xen Orchestra forgets a token as it expires and refuses
-/// it like a wrong one: when the saved one was to expire says which it is.
+/// The summary of an XCP-ng collection, or of a test with the saved token. Xen Orchestra forgets a
+/// token as it expires and refuses it like a wrong one: when the saved one was to expire says which
+/// it is.
 pub(super) fn with_an_expired_token_named(
     mut summary: Value,
     expires_at: Option<DateTime<Utc>>,
@@ -140,8 +141,7 @@ pub(super) fn with_an_expired_token_named(
 
 /// Persists the `apiTokenExpiresAt` that a collection of the connection's own probe read,
 /// and clears `apiTokenExpiryWarnedAt` whenever the token was renewed (new expiry >
-/// stored expiry), matching `ou_domain_core::infra_jobs::xcp_ng_token_expiry::record_xcp_ng_token_expiry_from_probe`
-/// (`#14467` Finding 7).
+/// stored expiry): people are told of the new one in its turn.
 pub(super) async fn record_xcp_ng_token_expiry_in_pg(
     pool: &sqlx::PgPool,
     connection_id: Uuid,

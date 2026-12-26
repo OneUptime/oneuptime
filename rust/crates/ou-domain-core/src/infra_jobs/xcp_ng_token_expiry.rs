@@ -16,7 +16,7 @@
 //! token expires and the step), so a run that stops part way leaves its people to the next,
 //! which tells them first - unless the token was replaced, renewed, removed or let expire
 //! meanwhile, which gives them up. A token renewed in Xen Orchestra (a later expiry) forgets
-//! what was told ([`record_xcp_ng_token_expiry_from_probe`]).
+//! what was told: the ingest of the connection's collections in `ou-workers` sees to that.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -388,61 +388,6 @@ pub fn notice_request(
             ..NotificationAbout::default()
         },
     }
-}
-
-/// Persists `apiTokenExpiresAt` reported by a probe collection or connection test, and clears
-/// `apiTokenExpiryWarnedAt` whenever the token was renewed (new expiry > stored expiry).
-///
-/// Wire into `ou-workers/src/consumers/probe_ingest_queues.rs` when ingesting
-/// `ProbeIngestQueueKind::XcpNgCollection` / `XcpNgTest` reports containing `summary.apiToken.expiresAt`.
-pub async fn record_xcp_ng_token_expiry_from_probe(
-    pool: &PgPool,
-    connection_id: Uuid,
-    reported_expires_at: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let existing: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        r#"SELECT "apiTokenExpiresAt"
-           FROM "XcpNgConnection"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(connection_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(stored_expires_at) = existing else {
-        return Ok(false);
-    };
-
-    let renewed = match stored_expires_at {
-        Some(prev) => reported_expires_at > prev,
-        None => true,
-    };
-
-    if renewed {
-        sqlx::query(
-            r#"UPDATE "XcpNgConnection"
-               SET "apiTokenExpiresAt" = $2,
-                   "apiTokenExpiryWarnedAt" = NULL,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(reported_expires_at)
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query(
-            r#"UPDATE "XcpNgConnection"
-               SET "apiTokenExpiresAt" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(reported_expires_at)
-        .execute(pool)
-        .await?;
-    }
-    Ok(true)
 }
 
 /// `findPoolsReadByConnection`: the pools a probe reads through the connection, by name.

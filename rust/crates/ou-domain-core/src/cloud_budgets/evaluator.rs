@@ -37,7 +37,6 @@ use super::rules::{read_rules, Facts};
 use super::spend_reader::{history_window, ScopeRead};
 use super::summaries::{anomaly_days, compute_spend, AccountSummary, CostSummary};
 use super::words::{from_day, to_day, to_month};
-use super::ISSUE;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use ou_analytics_api::cloud_cost::allocation::AllocationReader;
@@ -1337,7 +1336,7 @@ pub fn run_result(report: &RunReport) -> Result<JobExecutionResult, HandlerError
         .map(|(id, failure)| format!("{id}: {failure}"))
         .collect();
     Err(HandlerError::Failed(format!(
-        "{} cloud budget(s) could not be checked, and were left as their last check left them ({ISSUE}). {summary} {}",
+        "{} cloud budget(s) could not be checked, and were left as their last check left them. {summary} {}",
         report.failed.len(),
         failures.join(" ")
     )))
@@ -1510,10 +1509,13 @@ mod tests {
         let Err(HandlerError::Failed(message)) = run_result(&report) else {
             return Err("a run that could not check a budget succeeded".into());
         };
-        assert!(message.contains("#14468"));
-        assert!(message.contains(
-            "00000000-0000-0000-0000-000000000000: The budget's costs could not be read: down"
-        ));
+        assert_eq!(
+            message,
+            "1 cloud budget(s) could not be checked, and were left as their last check left them. \
+             Checked 2 cloud budget(s); 0 not checked as their account or cost group is gone; \
+             0 left for the next run. \
+             00000000-0000-0000-0000-000000000000: The budget's costs could not be read: down"
+        );
         assert!(run_result(&RunReport::default()).is_ok());
         Ok(())
     }

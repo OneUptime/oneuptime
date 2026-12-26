@@ -38,8 +38,7 @@ use ou_domain_core::infra_jobs::openstack_capacity::{
 };
 use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
 use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
-    record_xcp_ng_token_expiry_from_probe, resolve_xcp_ng_token_expiry_targets,
-    run_warn_expiring_xcp_ng_tokens,
+    resolve_xcp_ng_token_expiry_targets, run_warn_expiring_xcp_ng_tokens,
 };
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_domain_core::pg_store::PgCoreStore;
@@ -739,7 +738,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // --- Finding 7: XCP-ng two-notice deduplication, pool-owner selection, & renewal ---
+    // --- Finding 7: XCP-ng two-notice deduplication and pool-owner selection ---
     let pool_owner_id = Uuid::new_v4();
     let non_owner_id = Uuid::new_v4();
     for (uid, email) in [
@@ -815,17 +814,6 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
         run_warn_expiring_xcp_ng_tokens(&deps, expires_in_10d - ChronoDuration::hours(10)).await?,
         0
     );
-
-    // Renewing token clears apiTokenExpiryWarnedAt and stops warnings!
-    let new_expiry = now + ChronoDuration::days(90);
-    assert!(record_xcp_ng_token_expiry_from_probe(&pool, xcp_conn_id, new_expiry).await?);
-    let warned_after_renew: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "apiTokenExpiryWarnedAt" FROM "XcpNgConnection" WHERE "_id" = $1"#,
-    )
-    .bind(xcp_conn_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(warned_after_renew.is_none());
 
     // SendProjectNotices runs cleanly with no delivery to send (Node's, held to it in
     // `openstack_notices_send_pg.rs`).

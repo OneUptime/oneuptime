@@ -25,7 +25,6 @@ use super::creators::{find_create_call, find_member, log_ids, read_create_calls}
 use super::notifier::{untold_findings, NewResources};
 use super::rules::{rules_for_account, Rule};
 use super::suggestions::{find_missing, subjects_by_ids, Subject, SUBJECT_COLUMNS};
-use super::ISSUE;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_db_ch::parse_datetime_str;
@@ -1015,7 +1014,7 @@ pub fn run_result(report: &RunReport) -> Result<JobExecutionResult, HandlerError
         .map(|(project, error)| format!("{project}: {error}"))
         .collect();
     Err(HandlerError::Failed(format!(
-        "{} project(s) could not be watched and are watched again next run ({ISSUE}). {summary} {}",
+        "{} project(s) could not be watched and are watched again next run. {summary} {}",
         report.failed.len(),
         failures.join(" ")
     )))

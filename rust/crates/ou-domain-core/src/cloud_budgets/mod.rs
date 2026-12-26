@@ -52,9 +52,6 @@ pub mod words;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 
-/// The issue the cloud budgets' port is tracked by: what the Rust server cannot do yet says so.
-pub const ISSUE: &str = "#14468";
-
 /// Puts the cloud budgets' jobs on the worker's executors, reading and writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     evaluator::register_executors(registry, deps);

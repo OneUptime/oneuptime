@@ -691,7 +691,7 @@ async fn what_a_host_says_of_itself_is_kept() -> TestResult {
 
 /// A test may be of a token that nobody saved, and may name any connection: when a connection's
 /// token expires is what its own collections read. Xen Orchestra refuses an expired token like a
-/// wrong one, so that time says which it is.
+/// wrong one, so that time says which it is. Of a token that lasts longer people are told anew.
 #[tokio::test]
 async fn only_a_connections_own_collections_say_when_its_api_token_expires() -> TestResult {
     let Some(site) = Site::new().await? else {
@@ -728,20 +728,31 @@ async fn only_a_connections_own_collections_say_when_its_api_token_expires() -> 
     }
 
     let refused = json!({ "errorCode": "TokenRejected", "errorMessage": "Refused." });
-    for (token, expires, problem) in [
+    for (token, expires, problem, lasts_longer) in [
         (
             json!({ "expiresAt": "2031-01-01T00:00:00Z" }),
             "2031",
             Value::Null,
+            true,
         ),
-        (refused.clone(), "2031", json!("TokenRejected")),
+        (refused.clone(), "2031", json!("TokenRejected"), false),
         (
             json!({ "expiresAt": "2024-01-01T00:00:00Z" }),
             "2024",
             Value::Null,
+            false,
         ),
-        (refused, "2024", json!("TokenExpired")),
+        (refused, "2024", json!("TokenExpired"), false),
+        (
+            json!({ "expiresAt": "2032-01-01T00:00:00Z" }),
+            "2032",
+            Value::Null,
+            true,
+        ),
     ] {
+        sqlx::query(r#"UPDATE "XcpNgConnection" SET "apiTokenExpiryWarnedAt" = now()"#)
+            .execute(&site.deps.pool)
+            .await?;
         let collection = json!({
             "xcpNgConnectionId": connection, "status": "Succeeded", "settingsVersion": SETTINGS,
             "summary": { "apiToken": token },
@@ -756,6 +767,8 @@ async fn only_a_connections_own_collections_say_when_its_api_token_expires() -> 
         let expires_at = row["apiTokenExpiresAt"].as_str().unwrap_or_default();
         assert!(expires_at.starts_with(expires), "{expires_at}");
         assert_eq!(row["collectionSummary"]["apiToken"]["errorCode"], problem);
+        let is_told_anew = row["apiTokenExpiryWarnedAt"].is_null();
+        assert_eq!(is_told_anew, lasts_longer, "{expires}");
     }
     Ok(())
 }
