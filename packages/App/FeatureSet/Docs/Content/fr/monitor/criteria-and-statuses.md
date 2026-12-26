@@ -338,7 +338,7 @@ Les statuts opérationnel et hors ligne sont marqués **Intégré** : vous pouve
 
 Chaque changement de statut est conservé dans la **Chronologie de statut** du moniteur : quand il a commencé, combien de temps il a duré, et **Voir la cause** pour le critère qui l'a défini. **Créer : Événement de statut du moniteur** ajoute un statut à la main. Sur un moniteur vérifié par des sondes, la vérification suivante qui correspond à un critère avec un statut redéfinit ce statut.
 
-Un changement de statut ne notifie les propriétaires du moniteur que s'ils ont activé **Statut du moniteur modifié** dans leurs paramètres de notification : c'est désactivé au départ. Un moniteur qui revient à son **État du moniteur par défaut** parce qu'aucun critère n'a correspondu ne notifie personne. Voir [Ce qui est activé pour un nouveau membre](/docs/notifications/notification-settings#ce-qui-est-activé-pour-un-nouveau-membre).
+Un changement de statut ne notifie les propriétaires du moniteur que s'ils ont activé **Statut du moniteur modifié** dans leurs paramètres de notification : c'est désactivé au départ. Voir [Ce qui est activé pour un nouveau membre](/docs/notifications/notification-settings#ce-qui-est-activé-pour-un-nouveau-membre).
 
 ## Archiver un statut de moniteur
 
