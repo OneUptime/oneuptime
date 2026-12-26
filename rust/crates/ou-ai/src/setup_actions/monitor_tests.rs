@@ -128,6 +128,7 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     let action = SetUpMonitor;

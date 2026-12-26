@@ -403,6 +403,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
             return Prepared {
                 arguments,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
         let incident_severity_name = match read_monitor_seeds(ctx).await {
@@ -430,6 +431,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 ],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -584,6 +586,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 })),
                 test_page: Some(json!({ "kind": "self" })),
             }),
+            record_seen: None,
         })
     }
 }

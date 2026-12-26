@@ -1,7 +1,7 @@
 //! Ask AI's actions that are no setup action, all 28 of Node's: what it changes in the
 //! project's records ([`crate::record_actions`]) and in Data Security
-//! ([`crate::data_security_actions`]), and here what it changes in connected code repositories
-//! and in workflows (`Toolbox/{CodeWriteTools,WorkflowBuilderTools}.ts`).
+//! ([`crate::data_security_actions`]), its change of a workflow ([`UpdateWorkflow`]), and here
+//! what it changes in connected code repositories (`Toolbox/CodeWriteTools.ts`).
 //!
 //! Each action implements [`SetupAction`] (with `is_setup_action() == false`) so it participates
 //! in Ask AI's `AskForApproval` / `AutoRun` / `ReadOnly` lifecycle, RBAC & product gates,
@@ -20,7 +20,8 @@ use super::carried_records::carried_by_action;
 use crate::agentic::ObservabilityToolExecutor;
 use crate::data_security_actions::DATA_SECURITY_ACTIONS;
 use crate::record_actions::RECORD_ACTIONS;
-use crate::setup_actions::words::{CardWords, Sentence, SentenceValue};
+use crate::setup_actions::words::{term, text, CardWords, PluralTemplate, Sentence};
+use crate::setup_actions::workflow_change::UpdateWorkflow;
 use crate::setup_actions::{
     update_permissions, ActionFailure, ActionResult, Prepared, SetupAction, SetupActionContext,
     SetupRefusal,
@@ -50,7 +51,16 @@ fn non_empty_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str>
         .filter(|value| !value.is_empty())
 }
 
-/// One of Ask AI's actions in code repositories and workflows.
+/// The titles of the two (`AI_ACTION_TITLES`, `AI_ACTION_PLURAL_TITLES`, `AI_ACTION_TERMS`).
+const OPEN_PULL_REQUEST: &str = "Open pull request: {{title}}";
+const COMMIT_FILES: PluralTemplate = PluralTemplate {
+    one: "Commit {{count}} file to {{branch}}",
+    other: "Commit {{count}} files to {{branch}}",
+};
+const UNTITLED: &str = "Untitled";
+const A_BRANCH: &str = "a branch";
+
+/// One of Ask AI's actions in code repositories.
 #[derive(Debug)]
 pub(super) struct OperationalAction {
     name: &'static str,
@@ -60,29 +70,24 @@ pub(super) struct OperationalAction {
     products: &'static [ProductKey],
 }
 
-fn text_sentence(template: &'static str, key: &'static str, value: &str) -> Sentence {
-    Sentence::of(
-        template,
-        vec![(key, SentenceValue::Text(value.to_string()))],
-    )
-}
-
 fn title_for(name: &'static str, args: &Map<String, Value>) -> Sentence {
     match name {
-        "open_code_pull_request" => match non_empty_str(args, "title") {
-            Some(title) => text_sentence("Open pull request: {{title}}", "title", title),
-            None => Sentence::plain("Open pull request"),
-        },
-        "commit_code_to_branch" => match non_empty_str(args, "branchName") {
-            Some(branch) => text_sentence("Commit code to branch {{branch}}", "branch", branch),
-            None => Sentence::plain("Commit code to branch"),
-        },
-        "update_workflow" => match non_empty_str(args, "name") {
-            Some(workflow_name) => {
-                text_sentence("Update workflow: {{name}}", "name", workflow_name)
-            }
-            None => Sentence::plain("Update workflow"),
-        },
+        "open_code_pull_request" => {
+            let title = non_empty_str(args, "title").map_or_else(|| term(UNTITLED), text);
+            Sentence::of(OPEN_PULL_REQUEST, vec![("title", title)])
+        }
+        "commit_code_to_branch" => {
+            let files = args
+                .get("changes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let branch = non_empty_str(args, "branchName").map_or_else(|| term(A_BRANCH), text);
+            Sentence::counting(
+                COMMIT_FILES,
+                i64::try_from(files).unwrap_or(i64::MAX),
+                vec![("branch", branch)],
+            )
+        }
         other => Sentence::plain(other),
     }
 }
@@ -140,6 +145,7 @@ impl SetupAction for OperationalAction {
         Prepared {
             arguments: args,
             words: CardWords::default(),
+            not_run_without_approval: None,
         }
     }
 
@@ -196,6 +202,7 @@ impl SetupAction for OperationalAction {
             citation: self.title(args),
             citation_target: None,
             card: None,
+            record_seen: None,
         })
     }
 }
@@ -215,18 +222,11 @@ static COMMIT_CODE_TO_BRANCH: OperationalAction = OperationalAction {
     products: &[ProductKey::Code],
 };
 
-static UPDATE_WORKFLOW: OperationalAction = OperationalAction {
-    name: "update_workflow",
-    description: "Update an existing OneUptime automation workflow.",
-    updates: "Workflow",
-    products: &[ProductKey::Workflows],
-};
-
-/// The ones here, in the order the model is offered them.
+/// The ones here and the change of a workflow, in the order the model is offered them.
 static OTHER_ACTIONS: [&dyn SetupAction; 3] = [
     &OPEN_CODE_PULL_REQUEST,
     &COMMIT_CODE_TO_BRANCH,
-    &UPDATE_WORKFLOW,
+    &UpdateWorkflow,
 ];
 
 /// All 28 actions Ask AI offers beside its setup actions.
