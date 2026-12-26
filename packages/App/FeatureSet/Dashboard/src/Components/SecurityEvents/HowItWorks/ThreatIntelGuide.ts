@@ -327,7 +327,7 @@ Polls identify themselves with the user agent \`OneUptime/<version> (+https://on
 
 #### Disabling a feed
 
-A disabled feed is neither polled nor matched on a schedule. Indicators it already ingested keep tagging new events at ingest until they expire.
+A disabled feed is neither polled nor matched on a schedule. Indicators it already ingested keep tagging new events at ingest until they expire. The indicators of a deleted feed stop tagging events.
 `;
 
 const indicatorsMarkdown: string = `
@@ -361,7 +361,7 @@ ${RANGE_PATTERN_EXAMPLES.join("\n")}
 
 #### Minimum Confidence
 
-Indicators whose STIX \`confidence\` is below the feed's Minimum Confidence are skipped when they are fetched. \`${THREAT_INTEL_MINIMUM_CONFIDENCE_MIN}\` keeps everything. Indicators that carry no confidence always pass, so an unscored feed does not go quiet when you set a minimum. Raising the minimum does not remove indicators that were already stored.
+Indicators whose STIX \`confidence\` is below the feed's Minimum Confidence are skipped when they are fetched. \`${THREAT_INTEL_MINIMUM_CONFIDENCE_MIN}\` keeps everything. Indicators that carry no confidence always pass, so an unscored feed does not go quiet when you set a minimum. When you change it, the feed's next poll reads the source from the start: an indicator that is now below the minimum stops matching, and one that now passes is added.
 
 #### How long an indicator stays active
 

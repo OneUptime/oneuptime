@@ -87,7 +87,7 @@ Chaque interrogation demande les objets ajoutés depuis la précédente, via le 
 
 Les interrogations se présentent avec l'user agent `OneUptime/<version> (+https://oneuptime.com)`. Si le pare-feu du fournisseur répond `403`, demandez-lui de l'autoriser : beaucoup de pare-feux bloquent les requêtes qui ressemblent à un script anonyme.
 
-Un flux désactivé n'est ni interrogé ni confronté. Les indicateurs qu'il possède déjà continuent de marquer les nouveaux événements jusqu'à leur expiration.
+Un flux désactivé n'est ni interrogé ni confronté. Les indicateurs qu'il possède déjà continuent de marquer les nouveaux événements jusqu'à leur expiration. Quand un flux est supprimé, ses indicateurs cessent aussi de correspondre.
 
 ### Comment une liste est lue
 
@@ -154,6 +154,7 @@ Un indicateur peut désigner une plage d'adresses IPv4 ou IPv6 : le `198.51.100.
 
 - Un indicateur correspond de son `valid_from` à son `valid_until`. Sans `valid_until`, il reste actif 365 jours à partir de `valid_from`, et l'interroger de nouveau ne prolonge pas ce délai.
 - Un indicateur révoqué, ou mis à jour avec un `valid_until` dans le passé, cesse de correspondre dès que la mise à jour est interrogée. De même pour une valeur que le fournisseur retire d'un motif mis à jour.
+- Quand la **Confiance minimale** ou la **Confiance** d'un flux change, il relit sa source depuis le début, et la nouvelle valeur s'applique à tous ses indicateurs. Ceux qui sont sous le nouveau minimum cessent de correspondre.
 - Les valeurs sont stockées en minuscules et confrontées sans tenir compte de la casse.
 
 Le tableau **Indicateurs** liste les indicateurs tels qu'ils sont stockés, avec un **Statut** **Actif**, **Expiré** ou **Révoqué**. Un indicateur interrogé de nouveau peut apparaître deux fois pendant un moment, et une ligne expirée ou révoquée reste listée jusqu'à ce que le nettoyage du stockage la retire, jusqu'à environ un mois après son expiration. La confrontation vérifie toujours la validité et la révocation, donc une telle ligne ne correspond jamais.
