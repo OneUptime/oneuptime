@@ -866,8 +866,10 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 /// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
 /// the cost reports' (`cloud_cost_reports`), the cost groups' (`cloud_cost_groups`), the
 /// required tags' (`cloud_tags`), the moves off the metrics clouds deprecate
-/// (`retired_cloud_metrics`) and the telemetry ingestion budgets' metrics
-/// (`telemetry_ingestion_budget_metrics`).
+/// (`retired_cloud_metrics`), the telemetry ingestion budgets' metrics
+/// (`telemetry_ingestion_budget_metrics`), what a change of a monitor left open
+/// (`monitors_parity`) and what a device management connection that is off or deleted did
+/// (`device_management`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -880,6 +882,8 @@ pub fn register_executors(
     cloud_tags::register_executors(registry, deps);
     retired_cloud_metrics::register_executors(registry, deps);
     telemetry_ingestion_budget_metrics::register_executors(registry, deps);
+    monitors_parity::register_executors(registry, deps);
+    device_management::gone::register_executors(registry, deps);
 }
 
 #[cfg(test)]

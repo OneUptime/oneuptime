@@ -8,6 +8,7 @@
 use super::device::{iso, FleetRead, Platform, ProviderApp, ProviderDevice, ProviderGroup};
 use crate::network_controller::meraki::substring_utf16;
 use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -322,7 +323,8 @@ pub fn plan_sync(
 }
 
 /// The connection whose devices are written.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Owner {
     /// The project.
     pub project_id: Uuid,

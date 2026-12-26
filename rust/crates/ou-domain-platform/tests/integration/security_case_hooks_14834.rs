@@ -8,6 +8,7 @@
 //!   requeuing waiting playbook runs).
 
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::testing::Outage;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
@@ -15,7 +16,9 @@ use ou_db_pg::{
 };
 use ou_domain_platform::security_case_ai_hold;
 use ou_domain_platform::security_case_ingest::OPENED_BY_DETECTION_KEY;
-use ou_domain_platform::security_data_hooks::security_case::PLAYBOOK_NAME_KEY;
+use ou_domain_platform::security_data_hooks::security_case::{
+    CASES_NOT_CHANGED, PLAYBOOK_NAME_KEY,
+};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_schema_ir::PgTableDescriptor;
@@ -550,6 +553,81 @@ async fn close_and_reopen_stamps_targets_ai_close_undone_and_timeline_wording() 
     assert!(undone_at.is_some());
 
     let _ = s.st_contained;
+    Ok(())
+}
+
+/// A case is closed whole or not at all: while its project's statuses or priorities cannot be read,
+/// or its timeline or the closing of its alerts cannot be written, the close is refused and the case
+/// is as it was. Asked for again once they can, it leaves nothing out (#18859).
+#[tokio::test]
+async fn a_case_is_closed_whole_or_not_at_all() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let s = seed(&pool).await?;
+    let svc = hooked_service(&pool)?;
+    let props = admin_props(s.project, s.user);
+    let cases = cases_table()?;
+    let created = svc
+        .create(
+            cases,
+            Map::from_iter([
+                ("projectId".into(), json!(s.project)),
+                ("title".into(), json!("Suspicious egress")),
+                ("securityCaseStatusId".into(), json!(s.st_investigating)),
+            ]),
+            &props,
+            Vec::new(),
+        )
+        .await?;
+    let case_id = created.record.get("_id").and_then(Value::as_str);
+    let case_id = Uuid::parse_str(case_id.ok_or("missing _id")?)?;
+    // The case, how many lines its timeline has, and how many jobs close its alerts.
+    let kept = || {
+        sqlx::query_as::<_, (Value, i64, i64)>(
+            r#"SELECT to_jsonb(c),
+                      (SELECT COUNT(*) FROM "SecurityCaseFeed" WHERE "securityCaseId" = c."_id"),
+                      (SELECT COUNT(*) FROM "ou_jobs"
+                        WHERE "payload"->>'jobName' = 'SecurityCases:CloseSourceAlerts')
+               FROM "SecurityCase" c WHERE c."_id" = $1"#,
+        )
+        .bind(case_id)
+        .fetch_one(&pool)
+    };
+    let close = || {
+        let data = Map::from_iter([
+            ("securityCaseStatusId".into(), json!(s.st_closed)),
+            ("verdict".into(), json!("Benign Positive")),
+            ("closingNote".into(), json!("A planned backup.")),
+        ]);
+        svc.update_one_by_id(cases, case_id, data, None, &props)
+    };
+    let before = kept().await?;
+
+    for unread in ["SecurityCaseStatus", "SecurityCasePriority"] {
+        let outage = Outage::of_reads(&pool, "Team", &[unread]).await?;
+        sqlx::query(r#"UPDATE "Team" SET "name" = "name""#)
+            .execute(&pool)
+            .await?;
+        let refused = close().await;
+        outage.end(&pool).await?;
+        let says = refused.err().ok_or("the close is refused")?.to_string();
+        if unread == "SecurityCasePriority" {
+            assert!(says.contains(CASES_NOT_CHANGED), "{says}");
+        }
+        assert_eq!(kept().await?, before, "without {unread}");
+    }
+    for unwritten in ["SecurityCaseFeed", "ou_jobs"] {
+        let outage = Outage::of_writes(&pool, &[unwritten]).await?;
+        let refused = close().await;
+        outage.end(&pool).await?;
+        assert!(refused.is_err(), "without {unwritten}");
+        assert_eq!(kept().await?, before, "without {unwritten}");
+    }
+
+    close().await?;
+    let (case, lines, jobs) = kept().await?;
+    assert!(case["closedAt"].is_string(), "{case}");
+    assert_eq!(case["closedByUserId"], json!(s.user));
+    assert_eq!((lines, jobs), (before.1 + 1, 1));
     Ok(())
 }
 

@@ -343,14 +343,16 @@ impl FleetReader<'_> {
             warnings.push(BATTERIES_NOT_READ_WARNING.to_string());
         }
 
-        let plan = plan_sync(&stored, &fleet, &check_ins, now);
+        let mut plan = plan_sync(&stored, &fleet, &check_ins, now);
         let purged: Vec<&StoredDevice> = stored
             .iter()
             .filter(|device| plan.purges.contains(&device.id))
             .collect();
-        release_devices(self.pool, &purged)
+        let kept = release_devices(self.pool, &purged)
             .await
             .map_err(of_database)?;
+        // The next read lets go of their hosts.
+        plan.purges.retain(|device| !kept.contains(device));
         apply_plan(self.pool, owner, &plan, now)
             .await
             .map_err(of_database)?;

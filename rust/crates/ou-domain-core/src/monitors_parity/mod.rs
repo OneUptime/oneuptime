@@ -24,6 +24,7 @@ pub(super) use std::str::FromStr;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
+mod left_open;
 mod lifecycle;
 mod recommendation_coverage;
 mod resolve_reasons;
@@ -31,6 +32,8 @@ mod template_sync;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use left_open::register_executors;
+pub use left_open::{OpenRecords, RESOLVE_LEFT_OPEN_JOB};
 pub use lifecycle::*;
 pub use recommendation_coverage::*;
 pub use resolve_reasons::*;

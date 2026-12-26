@@ -12,6 +12,7 @@ pub use queue_backends::*;
 pub use runtime::*;
 
 pub mod affected_resources;
+pub mod after_a_change;
 pub mod backlog;
 pub mod bullmq_cutover;
 pub mod catalog;

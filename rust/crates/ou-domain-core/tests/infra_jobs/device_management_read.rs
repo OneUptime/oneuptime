@@ -11,6 +11,7 @@ use crate::support::{keyless, run_job, AnyError, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_config::EnvSource;
+use ou_db_pg::testing::Outage;
 use ou_domain_core::device_management::runner::{FleetOutcome, FleetReader};
 use ou_domain_core::device_management::transport::{Answer, Request, Transport, Unsent};
 use ou_domain_core::infra_jobs::connection_reads::MDM_READ_DUE_JOB;
@@ -457,6 +458,63 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
     );
     let state: Value = row.try_get("pullState")?;
     assert!(state["checkInCursor"].is_string(), "{state}");
+    Ok(())
+}
+
+/// A device that Esper has not listed for long goes, and with it the host in Inventory that was
+/// made for it. While the host cannot be let go, the device stays too: once it is gone, nothing
+/// says whose host that was.
+#[tokio::test]
+async fn a_removed_device_goes_once_its_host_can() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db).await?;
+    let mut conn = keyless(&db).await?;
+    let attributes = json!({ "esper.device.id": "retired" });
+    let host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "InventoryItem" ("projectId", "version", "entityType", "entityKey", "source",
+             "resourceType", "resourceId", "displayName", "descriptiveAttributes")
+           VALUES ($1, 1, 'host', 'host-retired', 'inventory', 'ManagedDevice', $2,
+             'retired-tablet', $3)
+           RETURNING "_id""#,
+    )
+    .bind(fleet.project)
+    .bind(fleet.gone)
+    .bind(&attributes)
+    .fetch_one(&mut conn)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "ManagedDevice" SET "removedAt" = now() - interval '1 year',
+             "inventoryItemId" = $2, "inventoryMatch" = 'created', "inventoryAttributes" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(fleet.gone)
+    .bind(host)
+    .bind(json!({ "attributes": attributes, "displayName": "retired-tablet" }))
+    .execute(&mut conn)
+    .await?;
+    let env = EnvSource::default();
+    let now = Utc::now();
+    let esper = Arc::new(Esper::new(now, false));
+
+    let mut outage = Some(Outage::of_writes(&pool, &["InventoryItem"]).await?);
+    for stay in [1, 0] {
+        let ran = reader(&pool, &env, Arc::clone(&esper))
+            .run(fleet.connection, now)
+            .await?;
+        assert!(matches!(ran, FleetOutcome::Ran(_)), "{ran:?}");
+        let devices_and_hosts: (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM "ManagedDevice" WHERE "_id" = $1),
+                      (SELECT count(*) FROM "InventoryItem" WHERE "_id" = $2)"#,
+        )
+        .bind(fleet.gone)
+        .bind(host)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(devices_and_hosts, (stay, stay));
+        if let Some(outage) = outage.take() {
+            outage.end(&pool).await?;
+        }
+    }
     Ok(())
 }
 

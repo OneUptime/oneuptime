@@ -720,6 +720,7 @@ pub fn register_executors_with_ai(
     }
 
     security_threats_waiting::register(registry, deps);
+    security_data_hooks::slo_left_open::register(registry, deps);
 
     let step_checks: Arc<dyn DomainJobExecutor> =
         Arc::new(security_case_step_checks::SecurityCaseStepCheckExecutor::new(deps.clone()));

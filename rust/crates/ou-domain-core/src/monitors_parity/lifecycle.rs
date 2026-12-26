@@ -1,9 +1,10 @@
+use super::left_open::{LeftOpen, LeftRecords};
 use super::*;
-use ou_db_pg::relation_id;
-use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
+use ou_db_pg::{relation_id, StepsLeft};
+use ou_model_hooks::monitor_template_change::running_criteria_change;
 use ou_model_hooks::network_device_status::follow_monitor_status;
+use ou_workers::after_a_change::settle;
 use std::collections::hash_map::Entry;
-use std::future::Future;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
 /// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
@@ -596,13 +597,24 @@ pub(super) struct MonitorUpdateSnapshot {
     pub(super) is_archived: bool,
 }
 
-pub(super) struct MonitorLifecycleCarry {
-    pub(super) before: Vec<MonitorUpdateSnapshot>,
-    pub(super) new_steps: Option<Value>,
+/// A write of monitors that may leave open what they have opened.
+struct MonitorWrite {
+    changed_at: DateTime<Utc>,
+    new_steps: Option<Value>,
     /// The template the write gives the monitors, or takes from them; nothing when it writes none.
-    pub(super) written_template: Option<Option<Uuid>>,
-    pub(super) sets_disabled: Option<bool>,
-    pub(super) sets_archived: Option<bool>,
+    written_template: Option<Option<Uuid>>,
+    sets_disabled: bool,
+    sets_archived: bool,
+    /// The person who makes it.
+    person: Option<String>,
+}
+
+/// The names that the notes of one write give, each read once.
+#[derive(Default)]
+struct NamesOfWrite {
+    /// Who makes it, as each project's feeds name them.
+    person: HashMap<Uuid, MarkdownText>,
+    templates: HashMap<Uuid, String>,
 }
 
 /// `ModelHooks` for `"Monitor"` handling monitor lifecycle transitions (`#14433`):
@@ -610,6 +622,9 @@ pub(super) struct MonitorLifecycleCarry {
 ///   auto-resolves open auto-resolvable incidents and alerts through `PgService`.
 /// - When `monitorSteps` removes criteria or auto-resolve templates, auto-resolves open
 ///   incidents and alerts created by those removed criteria or templates through `PgService`.
+///
+/// What cannot be resolved right after the save is left to a job that the save queues
+/// ([`super::left_open`]).
 #[derive(Debug, Default)]
 pub struct MonitorLifecycleHooks {
     /// Where the page of whoever changed the monitor is.
@@ -647,6 +662,94 @@ impl MonitorLifecycleHooks {
                 MarkdownText::default()
             })
     }
+
+    /// What `write` leaves open of the monitor that is as `before` until then, and why.
+    async fn left_open_by(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        write: &MonitorWrite,
+        before: MonitorUpdateSnapshot,
+        names: &mut NamesOfWrite,
+    ) -> LeftOpen {
+        let mut left = LeftOpen {
+            project_id: before.project_id,
+            monitor_id: before.id,
+            changed_at: write.changed_at,
+            records: Vec::new(),
+        };
+        for (of, why) in write.strands(&before) {
+            if of.is_empty() {
+                continue;
+            }
+            let by = match names.person.entry(before.project_id) {
+                Entry::Occupied(named) => named.into_mut(),
+                Entry::Vacant(unread) => {
+                    let person = write.person.as_deref();
+                    unread.insert(self.named(ctx.service, person, before.project_id).await)
+                }
+            };
+            let [incident_cause, alert_cause] = match why {
+                Stranded::Unchecked(unchecked) => [true, false].map(|is_incident| {
+                    unchecked_root_cause(is_incident, unchecked, &before.name, by)
+                }),
+                Stranded::ByCriteria { is_kept } => {
+                    let (because, template_name) = reason_of_write(
+                        pool,
+                        before.monitor_template_id,
+                        write.written_template,
+                        &mut names.templates,
+                    )
+                    .await;
+                    [true, false].map(|is_incident| {
+                        criteria_replaced_root_cause(
+                            is_incident,
+                            because,
+                            &before.name,
+                            &template_name,
+                            is_kept,
+                            by,
+                        )
+                    })
+                }
+            };
+            left.records.push(LeftRecords {
+                of,
+                incident_cause,
+                alert_cause,
+                is_by_criteria: matches!(why, Stranded::ByCriteria { .. }),
+            });
+        }
+        left
+    }
+}
+
+impl MonitorWrite {
+    /// What the monitor that is as `before` until the write can no longer resolve itself after it,
+    /// and why.
+    fn strands(&self, before: &MonitorUpdateSnapshot) -> Vec<(AutoResolveTemplateIds, Stranded)> {
+        let (steps, after) = (before.monitor_steps.as_ref(), self.new_steps.as_ref());
+        let mut stranded = Vec::new();
+        if after.is_some() {
+            let removed = auto_resolve_templates_of_criteria_removed(steps, after);
+            let kept = auto_resolve_templates_of_templates_removed(steps, after);
+            stranded.push((removed, Stranded::ByCriteria { is_kept: false }));
+            stranded.push((kept, Stranded::ByCriteria { is_kept: true }));
+        }
+        // Last: what the criteria that are still there would have resolved.
+        let unchecked = if self.sets_archived && !before.is_archived {
+            Some(Unchecked::Archived)
+        } else if self.sets_disabled && !before.disable_active_monitoring {
+            Some(Unchecked::TurnedOff)
+        } else {
+            None
+        };
+        if let Some(unchecked) = unchecked {
+            let all = extract_auto_resolve_templates(after.or(steps));
+            stranded.push((all, Stranded::Unchecked(unchecked)));
+        }
+        stranded
+    }
 }
 
 /// Registers [`MonitorLifecycleHooks`] on `"Monitor"`.
@@ -676,6 +779,9 @@ impl ModelHooks for MonitorLifecycleHooks {
         if !touches_steps && sets_disabled != Some(true) && sets_archived != Some(true) {
             return Ok(OnUpdate::new(update_by));
         }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(OnUpdate::new(update_by));
+        };
 
         let mut select = Map::new();
         for col in [
@@ -731,24 +837,33 @@ impl ModelHooks for MonitorLifecycleHooks {
             });
         }
 
-        if before.is_empty() {
+        let write = MonitorWrite {
+            changed_at: Utc::now(),
+            new_steps: touches_steps
+                .then(|| update_by.data.get("monitorSteps").cloned())
+                .flatten(),
+            written_template: update_by.data.get("monitorTemplateId").map(uuid_of),
+            sets_disabled: sets_disabled == Some(true),
+            sets_archived: sets_archived == Some(true),
+            person: update_by.props.user_id.clone(),
+        };
+        let mut names = NamesOfWrite::default();
+        let mut left_open = Vec::new();
+        for monitor in before {
+            let left = self
+                .left_open_by(ctx, pool, &write, monitor, &mut names)
+                .await;
+            if !left.records.is_empty() {
+                update_by.jobs.insert(left.monitor_id, left.job());
+                left_open.push(left);
+            }
+        }
+        if left_open.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
-
-        let new_steps = touches_steps
-            .then(|| update_by.data.get("monitorSteps").cloned())
-            .flatten();
-        let written_template = update_by.data.get("monitorTemplateId").map(uuid_of);
-        let carry = MonitorLifecycleCarry {
-            before,
-            new_steps,
-            written_template,
-            sets_disabled,
-            sets_archived,
-        };
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(carry),
+            CarryForward::new(left_open),
         ))
     }
 
@@ -758,96 +873,20 @@ impl ModelHooks for MonitorLifecycleHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(carry) = on_update.carry_forward.take::<MonitorLifecycleCarry>() else {
+        let Some(left_open) = on_update.carry_forward.take::<Vec<LeftOpen>>() else {
             return Ok(());
         };
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
-        let person = on_update.update_by.props.user_id.as_deref();
-        // Who that is, as each project's feeds name them, read once.
-        let mut by: HashMap<Uuid, MarkdownText> = HashMap::new();
-        let mut template_names = HashMap::new();
-
-        for snap in carry.before {
-            if !updated_set.contains(&snap.id) {
+        for left in left_open {
+            if !updated_ids.contains(&left.monitor_id) {
                 continue;
             }
-            let (before, after) = (snap.monitor_steps.as_ref(), carry.new_steps.as_ref());
-            // What the monitor can no longer resolve itself, and why.
-            let mut stranded = Vec::new();
-            if after.is_some() {
-                let removed = auto_resolve_templates_of_criteria_removed(before, after);
-                let kept = auto_resolve_templates_of_templates_removed(before, after);
-                stranded.push((removed, Stranded::ByCriteria { is_kept: false }));
-                stranded.push((kept, Stranded::ByCriteria { is_kept: true }));
-            }
-            // Last: what the criteria that are still there would have resolved.
-            let unchecked = if carry.sets_archived == Some(true) && !snap.is_archived {
-                Some(Unchecked::Archived)
-            } else if carry.sets_disabled == Some(true) && !snap.disable_active_monitoring {
-                Some(Unchecked::TurnedOff)
-            } else {
-                None
-            };
-            if let Some(unchecked) = unchecked {
-                let all = extract_auto_resolve_templates(after.or(before));
-                stranded.push((all, Stranded::Unchecked(unchecked)));
-            }
-            for (templates, why) in stranded {
-                if templates.is_empty() {
-                    continue;
-                }
-                let by = match by.entry(snap.project_id) {
-                    Entry::Occupied(named) => named.into_mut(),
-                    Entry::Vacant(unread) => {
-                        unread.insert(self.named(ctx.service, person, snap.project_id).await)
-                    }
-                };
-                let [incident_cause, alert_cause] = match why {
-                    Stranded::Unchecked(unchecked) => [true, false].map(|is_incident| {
-                        unchecked_root_cause(is_incident, unchecked, &snap.name, by)
-                    }),
-                    Stranded::ByCriteria { is_kept } => {
-                        let (because, template_name) = reason_of_write(
-                            pool,
-                            snap.monitor_template_id,
-                            carry.written_template,
-                            &mut template_names,
-                        )
-                        .await;
-                        [true, false].map(|is_incident| {
-                            criteria_replaced_root_cause(
-                                is_incident,
-                                because,
-                                &snap.name,
-                                &template_name,
-                                is_kept,
-                                by,
-                            )
-                        })
-                    }
-                };
-                let resolved = resolve_monitor_records_with_causes(
-                    pool,
-                    ctx.service,
-                    snap.project_id,
-                    snap.id,
-                    &templates,
-                    &incident_cause,
-                    &alert_cause,
-                )
-                .await;
-                // A change of the monitors' template counts what its own criteria left open.
-                if let (Stranded::ByCriteria { .. }, Some(change)) =
-                    (why, running_criteria_change())
-                {
-                    change.count(resolved);
-                }
+            let undone = StepsLeft::default();
+            left.resolve(pool, ctx.service, None, &undone).await;
+            if let Some(job) = on_update.update_by.jobs.get(&left.monitor_id) {
+                settle(pool, job, &undone).await;
             }
         }
         Ok(())
@@ -892,233 +931,6 @@ async fn reason_of_write(
             (CriteriaReplacedBecause::CriteriaChanged, String::new())
         }
     }
-}
-
-/// How many of the records that a monitor would have resolved itself are read at a time.
-const RECORDS_IN_A_PAGE: i64 = 100;
-
-/// Resolves the open incidents and alerts of `monitor_id` that `templates` would have resolved,
-/// all of them, writing state timeline rows through `service` so downstream incident/alert hooks
-/// (feeds, workflows, realtime, status pages) fire. Says how many it resolved.
-pub async fn resolve_monitor_records_with_causes(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    templates: &AutoResolveTemplateIds,
-    incident_root_cause: &str,
-    alert_root_cause: &str,
-) -> ResolvedRecords {
-    let monitor = (project_id, monitor_id);
-    let mut resolved = ResolvedRecords::default();
-    if !templates.incidents.is_empty() {
-        if let Some((state, open)) = load_project_state_ids(pool, "IncidentState", project_id).await
-        {
-            let page = |after| incidents_to_resolve(pool, monitor, &open, templates, after);
-            resolved.incidents = resolve_all(
-                service,
-                "Incident",
-                monitor,
-                state,
-                incident_root_cause,
-                page,
-            )
-            .await;
-        }
-    }
-    if !templates.alerts.is_empty() {
-        if let Some((state, open)) = load_project_state_ids(pool, "AlertState", project_id).await {
-            let page = |after| alerts_to_resolve(pool, monitor, &open, templates, after);
-            resolved.alerts =
-                resolve_all(service, "Alert", monitor, state, alert_root_cause, page).await;
-        }
-    }
-    resolved
-}
-
-/// Moves every record of `table` that `page` reads to `state`, for `root_cause`, and says how many
-/// it moved. `page` reads the records that follow the one it is given, by their ids.
-async fn resolve_all<Page, Read>(
-    service: &PgService,
-    table: &str,
-    (project_id, monitor_id): (Uuid, Uuid),
-    state: Uuid,
-    root_cause: &str,
-    page: Page,
-) -> u64
-where
-    Page: Fn(Uuid) -> Read,
-    Read: Future<Output = Result<Vec<Uuid>, sqlx::Error>>,
-{
-    let Some(timeline) = find_table(&format!("{table}StateTimeline")) else {
-        return 0;
-    };
-    let noun = table.to_lowercase();
-    let mut moved = 0;
-    let mut after = Uuid::nil();
-    loop {
-        let records = match page(after).await {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::error!(%monitor_id, table, %error, "what a monitor has open could not be read, so what is left of it stays open");
-                return moved;
-            }
-        };
-        let Some(last) = records.last() else {
-            return moved;
-        };
-        after = *last;
-        for record in records {
-            let data = Map::from_iter([
-                ("projectId".to_string(), json!(project_id)),
-                (format!("{noun}Id"), json!(record)),
-                (format!("{noun}StateId"), json!(state)),
-                ("rootCause".to_string(), json!(root_cause)),
-            ]);
-            let row = CreateBy::new(data, InteractionProps::root());
-            match service.create_with(timeline, row).await {
-                Ok(_) => moved += 1,
-                Err(error) => {
-                    tracing::warn!(%monitor_id, table, %record, %error, "what a monitor has open could not be resolved");
-                }
-            }
-        }
-    }
-}
-
-/// A page of the monitor's incidents in a state of `open` that `templates` resolve: what
-/// [`AutoResolveTemplateIds::matches_incident`] says of one, asked in the query.
-async fn incidents_to_resolve(
-    pool: &PgPool,
-    (project_id, monitor_id): (Uuid, Uuid),
-    open: &[Uuid],
-    templates: &AutoResolveTemplateIds,
-    after: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    let (criteria, their_templates): (Vec<String>, Vec<String>) = templates
-        .incidents
-        .iter()
-        .flat_map(|(criteria, ids)| ids.iter().map(move |id| (criteria, id)))
-        .filter(|(_, id)| !id.is_empty())
-        .map(|(criteria, id)| (criteria.clone(), id.clone()))
-        .unzip();
-    let naming_no_template = templates
-        .incidents_naming_no_template
-        .as_ref()
-        .unwrap_or(&templates.incidents);
-    sqlx::query_scalar(
-        r#"SELECT i."_id"
-           FROM "Incident" i
-           JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-           WHERE im."monitorId" = $1
-             AND i."projectId" = $2
-             AND i."currentIncidentStateId" = ANY($3)
-             AND i."deletedAt" IS NULL
-             AND CASE WHEN BTRIM(COALESCE(i."createdIncidentTemplateId", '')) = ''
-                   THEN BTRIM(i."createdCriteriaId") = ANY($4)
-                   ELSE EXISTS (
-                     SELECT 1 FROM UNNEST($5::text[], $6::text[]) AS t("criteria", "template")
-                     WHERE t."criteria" = BTRIM(i."createdCriteriaId")
-                       AND LOWER(t."template") = LOWER(BTRIM(i."createdIncidentTemplateId")))
-                 END
-             AND i."_id" > $7
-           ORDER BY i."_id"
-           LIMIT $8"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(open)
-    .bind(criteria_with_templates(naming_no_template))
-    .bind(criteria)
-    .bind(their_templates)
-    .bind(after)
-    .bind(RECORDS_IN_A_PAGE)
-    .fetch_all(pool)
-    .await
-}
-
-/// The same of its alerts: what [`AutoResolveTemplateIds::matches_alert`] says of one.
-async fn alerts_to_resolve(
-    pool: &PgPool,
-    (project_id, monitor_id): (Uuid, Uuid),
-    open: &[Uuid],
-    templates: &AutoResolveTemplateIds,
-    after: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT "_id"
-           FROM "Alert"
-           WHERE "monitorId" = $1
-             AND "projectId" = $2
-             AND "currentAlertStateId" = ANY($3)
-             AND "deletedAt" IS NULL
-             AND BTRIM("createdCriteriaId") = ANY($4)
-             AND "_id" > $5
-           ORDER BY "_id"
-           LIMIT $6"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(open)
-    .bind(criteria_with_templates(&templates.alerts))
-    .bind(after)
-    .bind(RECORDS_IN_A_PAGE)
-    .fetch_all(pool)
-    .await
-}
-
-/// The criteria that have templates.
-fn criteria_with_templates(templates: &HashMap<String, Vec<String>>) -> Vec<String> {
-    templates
-        .iter()
-        .filter(|(_, ids)| !ids.is_empty())
-        .map(|(criteria, _)| criteria.clone())
-        .collect()
-}
-
-pub(super) async fn load_project_state_ids(
-    pool: &PgPool,
-    state_table: &str,
-    project_id: Uuid,
-) -> Option<(Uuid, Vec<Uuid>)> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "order", COALESCE("isResolvedState", FALSE) AS "isResolvedState"
-           FROM "{state_table}"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC NULLS LAST, "_id" ASC"#
-    )))
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .inspect_err(|error| tracing::error!(%project_id, state_table, %error, "a project's states could not be read, so what a monitor has open stays open"))
-    .ok()?;
-    let mut resolved_id: Option<Uuid> = None;
-    let mut resolved_order: Option<i16> = None;
-    let mut parsed = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let order: Option<i16> = row.try_get("order").ok().flatten();
-        let is_res: bool = row.try_get("isResolvedState").unwrap_or(false);
-        if resolved_id.is_none() && is_res {
-            resolved_id = Some(id);
-            resolved_order = order;
-        }
-        parsed.push((id, order, is_res));
-    }
-    let res_id = resolved_id?;
-    let unresolved: Vec<Uuid> = parsed
-        .into_iter()
-        .filter(|&(_, ord, is_res)| {
-            !is_res && !matches!((ord, resolved_order), (Some(o), Some(r)) if o >= r)
-        })
-        .map(|(id, _, _)| id)
-        .collect();
-    if unresolved.is_empty() {
-        return None;
-    }
-    Some((res_id, unresolved))
 }
 
 #[cfg(test)]
@@ -1463,16 +1275,17 @@ mod tests {
         templates
             .alerts
             .insert("crit-1".to_string(), vec!["atpl-1".to_string()]);
-        resolve_monitor_records_with_causes(
-            &pool,
-            &service,
-            pid,
-            mid,
-            &templates,
-            "monitor disabled",
-            "monitor disabled",
-        )
-        .await;
+        let open = OpenRecords {
+            project_id: pid,
+            monitor_id: mid,
+            of: &templates,
+            own: None,
+            not_resolved_since: None,
+        };
+        let (why, left) = ("monitor disabled", StepsLeft::default());
+        let resolved = open.resolve(&pool, &service, (why, why), &left).await;
+        assert_eq!((resolved.incidents, resolved.alerts), (1, 1));
+        assert!(!left.are_any());
 
         let inc_timelines: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,

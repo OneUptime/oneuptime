@@ -6,13 +6,14 @@
 //! note and a link back - so nobody closes the same alert twice. The case's timeline says what was
 //! closed where, or why it could not be.
 //!
-//! The case's hooks only queue a job ([`case_closed_job`]) and never wait on, or fail because of,
-//! another product. The job first reads which connections the case's alerts came from and queues
-//! one job for each, so a product that is slow or rate limited is tried again on its own, without
-//! closing the others' alerts twice: for about an hour, with waits that grow, and from the alert
-//! the last try stopped at. A job closes one portion of a connection's alerts and queues the next,
-//! until none is left; the timeline says it once, at the end. A case reopened before its job runs
-//! closes nothing, and one reopened between two portions no more.
+//! The change that closes the case only has a job go with it ([`case_closed_job`]) and never waits
+//! on, or fails because of, another product. The job first reads which connections the case's
+//! alerts came from and queues one job for each, so a product that is slow or rate limited is
+//! tried again on its own, without closing the others' alerts twice: for about an hour, with waits
+//! that grow, and from the alert the last try stopped at. A job closes one portion of a
+//! connection's alerts and queues the next, until none is left; the timeline says it once, at the
+//! end. A case reopened before its job runs closes nothing, and one reopened between two portions
+//! no more.
 
 use super::connection::Connection;
 use super::SecurityConnections;
@@ -22,13 +23,15 @@ use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
-use ou_jobs::EnqueueJob;
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{GREEN_500, RED_500, YELLOW_500};
 use ou_model_hooks::DashboardUrl;
 use ou_security_connectors::alert_closing::{
     close_alerts, closes_alerts_in, Pause, Sleep, SourceAlertCloseResult, SourceAlertClosing,
 };
+use ou_workers::after_a_change::job_of_change;
 use ou_workers::JOB_BACKOFF_DELAY_FIELD;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -39,12 +42,16 @@ use uuid::Uuid;
 
 /// The job (`SECURITY_CASE_SOURCE_ALERTS_JOB`).
 pub const SECURITY_CASE_SOURCE_ALERTS_JOB: &str = "SecurityCases:CloseSourceAlerts";
-/// Tries of each of its jobs (`SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS`): after [`FIRST_WAIT`] and
-/// waits twice as long each time they go on for about an hour, as the page on Google SecOps says.
+/// Tries of the job of a connection (`SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS`): after [`FIRST_WAIT`]
+/// and waits twice as long each time they go on for about an hour, as the page on Google SecOps
+/// says.
 const TRIES: i32 = 7;
 /// How long a job that failed waits for its second try
 /// (`SECURITY_CASE_SOURCE_ALERTS_BACKOFF_IN_MS`).
 const FIRST_WAIT: Duration = Duration::from_secs(60);
+/// The same of the case's own job: a job that goes with a change has five tries, which go on for
+/// about an hour too with this.
+const FIRST_WAIT_OF_CASE: Duration = Duration::from_secs(4 * 60);
 /// The connection's option (`CLOSE_ALERTS_WHEN_CASE_CLOSES_KEY`).
 pub const CLOSE_ALERTS_WHEN_CASE_CLOSES_KEY: &str = "closeAlertsWhenCaseCloses";
 /// The verdicts a case closes with (`SecurityCaseVerdict`).
@@ -131,7 +138,10 @@ impl AlertsOf {
                 self.case_id, self.connection_id, progress.after
             ));
         }
-        job(data, wait, key)
+        let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, wait, key);
+        job.max_attempts = TRIES;
+        job.payload[JOB_BACKOFF_DELAY_FIELD] = json!(FIRST_WAIT.as_secs() * 1000);
+        job
     }
 }
 
@@ -142,20 +152,14 @@ struct ClosedCase {
     label: String,
 }
 
-fn job(data: Value, wait: Duration, key: Option<String>) -> EnqueueJob {
-    let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, wait, key);
-    job.max_attempts = TRIES;
-    job.payload[JOB_BACKOFF_DELAY_FIELD] = json!(FIRST_WAIT.as_secs() * 1000);
+/// The job that closes the closed case `case_id`'s alerts where they came from (`caseClosed`): it
+/// is queued with the change that closes the case, and begins at once.
+pub fn case_closed_job(project_id: &str, case_id: &str) -> JobWithRecord {
+    let data = json!({ "kind": "case", "projectId": project_id, "securityCaseId": case_id });
+    let mut job = job_of_change(SECURITY_CASE_SOURCE_ALERTS_JOB, &data);
+    job.held_for = Duration::ZERO;
+    job.payload[JOB_BACKOFF_DELAY_FIELD] = json!(FIRST_WAIT_OF_CASE.as_secs() * 1000);
     job
-}
-
-/// The job that closes the closed case `case_id`'s alerts where they came from (`caseClosed`).
-pub fn case_closed_job(project_id: &str, case_id: &str) -> EnqueueJob {
-    job(
-        json!({ "kind": "case", "projectId": project_id, "securityCaseId": case_id }),
-        Duration::ZERO,
-        None,
-    )
 }
 
 fn alerts_not_read(error: sqlx::Error) -> String {
@@ -368,7 +372,7 @@ impl SecurityConnections {
         .fetch_all(&self.deps.pool)
         .await
         .map_err(alerts_not_read)?;
-        let mut queued = Vec::new();
+        let (mut queued, mut jobs) = (Vec::new(), Vec::new());
         for connection_id in connection_ids {
             let Some(connection) = Connection::read(&self.deps.service, connection_id).await?
             else {
@@ -382,25 +386,28 @@ impl SecurityConnections {
                 case_id,
                 connection_id,
             };
-            self.queue_portion(alerts, None, Duration::ZERO).await;
+            jobs.push(alerts.job(None, Duration::ZERO));
             queued.push(connection_id);
         }
+        // All of them or none, so another try of this job queues none a second time.
+        PgJobQueue::new(self.deps.pool.clone())
+            .enqueue_many(&jobs)
+            .await
+            .map_err(|error| {
+                format!("The closing of the case's alerts could not be queued: {error}")
+            })?;
         Ok(queued)
     }
 
     /// Queues the job that closes `alerts` after `wait`, from where `progress` says: whether it is
     /// queued.
-    async fn queue_portion(
-        &self,
-        alerts: AlertsOf,
-        progress: Option<&Progress>,
-        wait: Duration,
-    ) -> bool {
+    async fn queue_portion(&self, alerts: AlertsOf, progress: &Progress, wait: Duration) -> bool {
         let what = format!(
             "SecurityCaseSourceAlerts: could not queue the closing of case {}'s alerts:",
             alerts.case_id
         );
-        enqueue(Some(&self.deps.pool), &alerts.job(progress, wait), &what).await
+        let job = alerts.job(Some(progress), wait);
+        enqueue(Some(&self.deps.pool), &job, &what).await
     }
 
     /// One portion of a connection's alerts of the case, closed in its product, and the next one
@@ -485,7 +492,7 @@ impl SecurityConnections {
             } else {
                 Duration::ZERO
             };
-            if !self.queue_portion(alerts, Some(&next), wait).await {
+            if !self.queue_portion(alerts, &next, wait).await {
                 return Err("The case's next alerts could not be queued.".to_string());
             }
             return Ok(Some(result));
