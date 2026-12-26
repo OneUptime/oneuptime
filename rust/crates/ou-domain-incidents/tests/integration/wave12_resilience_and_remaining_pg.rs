@@ -1533,7 +1533,7 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
     let merged_uocl = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "acknowledgedAt", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Acknowledged', 'acked', 'Incident Created', $9, 'System', NOW(), NOW())"#,
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Completed', 'acked', 'Incident Created', $9, 'System', NOW(), NOW())"#,
     )
     .bind(prim_uocl)
     .bind(s.project_id)

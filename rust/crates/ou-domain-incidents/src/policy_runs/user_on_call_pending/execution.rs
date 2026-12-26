@@ -1,15 +1,22 @@
 //! One try at a page: settling one merged into another, its start when that failed, and the
 //! rules of its person that are due.
 
-use super::retries::FailedTries;
 use super::*;
-use crate::escalation::minutes_waited;
+use crate::escalation::{
+    minutes_waited, EscalationEngine, ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGE_SCHEDULED_MESSAGE,
+    TEST_PAGE_RULES_RAN_MESSAGE,
+};
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
+use crate::policy_runs::page_endings::deleted_reason;
+use crate::policy_runs::retries::FailedTries;
+use crate::state::RunningClock;
+use std::sync::Arc;
 
+/// Completes a page, and says why; without a `message` it goes on saying what it says.
 async fn complete_pending_log(
     deps: &UserOnCallPendingDeps<'_>,
     ctx: &PendingLogCtx,
-    message: &str,
+    message: Option<&str>,
     report: &mut UserOnCallPendingReport,
 ) -> Result<(), sqlx::Error> {
     update_user_on_call_log_status(deps, ctx.log_id, UserOnCallPageStatus::Completed, message)
@@ -48,7 +55,7 @@ pub(super) fn why_over(
     let goes_on_until_answered = ctx.ends_only_by_answer();
     let is_answered = goes_on_until_answered && ctx.run_acknowledged_at.is_some();
     match lifecycle {
-        RecordLifecycleState::Deleted => Some(format!("{noun} is deleted")),
+        RecordLifecycleState::Deleted => Some(deleted_reason(noun)),
         _ if is_answered => Some(answered_reason(ctx.page_again_number).to_string()),
         RecordLifecycleState::Resolved => Some(format!("{noun} is resolved")),
         RecordLifecycleState::Acknowledged if !goes_on_until_answered => {
@@ -65,7 +72,7 @@ async fn resolve_active_record(
     report: &mut UserOnCallPendingReport,
 ) -> Result<Option<(PendingRecordKind, Uuid)>, sqlx::Error> {
     let Some((record_kind, record_id)) = ctx.record_ref() else {
-        complete_pending_log(deps, ctx, PAGE_NAMES_NO_RECORD_MESSAGE, report).await?;
+        complete_pending_log(deps, ctx, Some(PAGE_NAMES_NO_RECORD_MESSAGE), report).await?;
         return Ok(None);
     };
     let lifecycle =
@@ -73,7 +80,7 @@ async fn resolve_active_record(
     let Some(reason) = why_over(ctx, record_kind, lifecycle) else {
         return Ok(Some((record_kind, record_id)));
     };
-    complete_pending_log(deps, ctx, &page_ended_message(&reason), report).await?;
+    complete_pending_log(deps, ctx, Some(&page_ended_message(&reason)), report).await?;
     Ok(None)
 }
 
@@ -83,15 +90,12 @@ async fn write_line(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &PendingLogCtx,
     status: &str,
-    message: Option<&str>,
-    acknowledged_at: Option<DateTime<Utc>>,
+    message: &str,
 ) -> Result<Option<String>, sqlx::Error> {
     let before: Option<Option<String>> = sqlx::query_scalar(
         r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
            SET "status" = $2,
-               "statusMessage" = COALESCE($3, t."statusMessage"),
-               "acknowledgedAt" = COALESCE(t."acknowledgedAt", $4),
-               "isAcknowledged" = t."isAcknowledged" OR $4 IS NOT NULL,
+               "statusMessage" = $3,
                "version" = t."version" + 1,
                "updatedAt" = NOW()
            FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
@@ -102,7 +106,6 @@ async fn write_line(
     .bind(ctx.exec_tl_id)
     .bind(status)
     .bind(message)
-    .bind(acknowledged_at)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(before.map(Option::unwrap_or_default))
@@ -154,34 +157,8 @@ async fn read_merged_page(
             Ok(PageGoesOn::No)
         }
         OnCallMergedPageStanding::Answered => {
-            let ack_at = reading.acknowledged_at.unwrap_or(ctx.now);
-            let mut tx = deps.pool.begin().await?;
-            sqlx::query(
-                r#"UPDATE "UserOnCallLog"
-                   SET "status" = $2,
-                       "statusMessage" = 'Acknowledged via covering on-call page.',
-                       "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
-                       "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", "userId"),
-                       "version" = "version" + 1,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(ctx.log_id)
-            .bind(UserOnCallPageStatus::Completed.as_str())
-            .bind(ack_at)
-            .execute(&mut *tx)
-            .await?;
-            let before = write_line(
-                &mut tx,
-                ctx,
-                "Successfully Acknowledged",
-                None,
-                Some(ack_at),
-            )
-            .await?;
-            tx.commit().await?;
-            tell_line_written(deps, ctx, before).await;
-            report.merged_settled = report.merged_settled.saturating_add(1);
+            let answered_at = reading.acknowledged_at.unwrap_or(ctx.now);
+            answer_merged_page(deps, ctx, answered_at, report).await;
             Ok(PageGoesOn::No)
         }
         OnCallMergedPageStanding::TakesOver => {
@@ -200,6 +177,29 @@ async fn read_merged_page(
             let message =
                 get_on_call_page_merge_taken_over_message(named.as_deref(), is_direct_page);
             Ok(PageGoesOn::TakingOver(message))
+        }
+    }
+}
+
+/// Answers a page whose person answered the one it was merged into. That answers this one too, and
+/// its run and record with it: here is what a server that stopped in between had left of it.
+async fn answer_merged_page(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    answered_at: DateTime<Utc>,
+    report: &mut UserOnCallPendingReport,
+) {
+    let engine = EscalationEngine::new(
+        Arc::new(deps.dispatcher.oncall_store()),
+        Arc::new(deps.dispatcher.clone()),
+        Arc::new(RunningClock::set_to(answered_at)),
+    );
+    let (run_id, user_id) = (ctx.exec_log_id.to_string(), ctx.user_id.to_string());
+    match engine.answer_page(&run_id, &user_id, None).await {
+        Ok(_) => report.merged_settled = report.merged_settled.saturating_add(1),
+        Err(error) => {
+            tracing::error!(log_id = %ctx.log_id, %error, "Could not answer a page with the one it was merged into; it is tried again");
+            report.failed = report.failed.saturating_add(1);
         }
     }
 }
@@ -242,7 +242,7 @@ async fn take_over_merged_page(
     .bind(json!(ctx.executed_map))
     .execute(&mut *tx)
     .await?;
-    let before = write_line(&mut tx, ctx, executing, Some(message), None).await?;
+    let before = write_line(&mut tx, ctx, executing, message).await?;
     tx.commit().await?;
     tell_line_written(deps, ctx, before).await;
     Ok(())
@@ -459,11 +459,26 @@ async fn run_due_rules(
         });
 
     if all_done_now && !ctx.waits_for_claim_in_flight {
-        complete_pending_log(deps, ctx, "All notification rules executed.", report).await?;
+        complete_pending_log(deps, ctx, once_sent(ctx), report).await?;
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
+    } else if let Some(message) = once_sent(ctx) {
+        let executing = UserOnCallPageStatus::Executing;
+        update_user_on_call_log_status(deps, ctx.log_id, executing, Some(message)).await?;
     }
     Ok(())
+}
+
+/// What a page says from now on that went out: nothing new, once it said so, or says that it took
+/// over from another page.
+fn once_sent(ctx: &PendingLogCtx) -> Option<&'static str> {
+    let says_nothing_of_it = [PAGE_SCHEDULED_MESSAGE, WAITING_FOR_LATER_RULES_MESSAGE]
+        .contains(&ctx.status_message.as_str());
+    says_nothing_of_it.then_some(if ctx.is_test_page() {
+        TEST_PAGE_RULES_RAN_MESSAGE
+    } else {
+        ON_CALL_PAGE_SENT_STATUS_MESSAGE
+    })
 }
 
 /// Works on one page, unless its last try failed and it is not time for the next one yet. A try
@@ -520,8 +535,7 @@ async fn run_pending_log(
         InFlightSettlement::None | InFlightSettlement::Settled => {}
     }
     if !is_project_member(deps.pool, ctx).await? {
-        let message = "Execution stopped because this user is no longer a member of the project.";
-        return complete_pending_log(deps, ctx, message, report).await;
+        return complete_pending_log(deps, ctx, Some(NO_LONGER_MEMBER_MESSAGE), report).await;
     }
     if [
         UserOnCallPageStatus::Scheduled.as_str(),
@@ -544,8 +558,7 @@ async fn run_pending_log(
         if !has_run_a_rule && start_page(deps, ctx, &page, "", report).await?.is_none() {
             return Ok(());
         }
-        let message = "Test page notification rules executed.";
-        return complete_pending_log(deps, ctx, message, report).await;
+        return complete_pending_log(deps, ctx, once_sent(ctx), report).await;
     }
     let Some((record_kind, record_id)) = resolve_active_record(deps, ctx, report).await? else {
         return Ok(());
@@ -571,7 +584,7 @@ async fn run_pending_log(
     if let Some(line) = taking_over {
         if !has_anything_left(&rules, &ctx.executed_map) {
             // It ends without sending anything, and its line goes on saying who paged them.
-            return complete_pending_log(deps, ctx, &ctx.status_message, report).await;
+            return complete_pending_log(deps, ctx, None, report).await;
         }
         take_over_merged_page(deps, ctx, &line).await?;
     }
@@ -603,10 +616,9 @@ async fn note_failed_try(
     let failed = FailedTries::with_one_more(earlier, ctx.now, &error.to_string());
     let key = failure_key(ctx.log_id);
     if failed.is_out_of_tries() {
-        let ending = failed.ending(ctx.record_ref().map(|(kind, _)| kind.noun()));
-        let ended =
-            update_user_on_call_log_status(deps, ctx.log_id, UserOnCallPageStatus::Error, &ending)
-                .await;
+        let ending = failed.ending_of_page(ctx.record_ref().map(|(kind, _)| kind.noun()));
+        let error = UserOnCallPageStatus::Error;
+        let ended = update_user_on_call_log_status(deps, ctx.log_id, error, Some(&ending)).await;
         match ended {
             Ok(()) => {
                 let _ = deps.cache.delete(&key).await;

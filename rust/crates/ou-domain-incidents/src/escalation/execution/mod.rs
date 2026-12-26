@@ -231,12 +231,12 @@ impl EscalationEngine {
             ),
             (None, FirstStatus::Scheduled) => (
                 OnCallDutyPolicyStatus::Scheduled,
-                "Scheduled for execution.".to_string(),
+                ON_CALL_RUN_SCHEDULED_MESSAGE.to_string(),
                 Some(now),
             ),
             (None, FirstStatus::Started) => (
                 OnCallDutyPolicyStatus::Started,
-                "Execution started.".to_string(),
+                ON_CALL_RUN_EXECUTION_STARTED_MESSAGE.to_string(),
                 None,
             ),
         };
@@ -418,7 +418,6 @@ impl EscalationEngine {
         }
 
         log.status = OnCallDutyPolicyStatus::Executing;
-        log.status_message = "Executing escalation rules.".to_string();
         self.oncall_store.upsert_execution_log(log.clone()).await?;
 
         let page_start = timing::current_page_start()
@@ -467,7 +466,7 @@ impl EscalationEngine {
         let wait_until = log.wait_until;
         let claimed = self
             .oncall_store
-            .claim_waiting_execution(execution_log_id, now, "Resumed from off-hours hold.")
+            .claim_waiting_execution(execution_log_id, now, ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
             .await?;
         if !claimed {
             let latest = self
@@ -627,9 +626,7 @@ impl EscalationEngine {
             .cloned()
         else {
             cur_log.execute_next_escalation_rule_in_minutes = 0;
-            cur_log.status_message =
-                "This level was deleted while it was paged, so the policy moves on at once."
-                    .to_string();
+            cur_log.status_message = paging::level_paged_message(&cur_log);
             self.oncall_store
                 .write_run_progress(&cur_log, &cur_log.place())
                 .await?;
@@ -732,7 +729,7 @@ impl EscalationEngine {
         if cur_log.execute_next_escalation_rule_in_minutes <= 0 {
             cur_log.execute_next_escalation_rule_in_minutes = paging::level_wait(&cur_log, &rule);
         }
-        cur_log.status_message = paging::level_paged_message(&cur_log, &rule);
+        cur_log.status_message = paging::level_paged_message(&cur_log);
         self.oncall_store
             .write_run_progress(&cur_log, &cur_log.place())
             .await?;

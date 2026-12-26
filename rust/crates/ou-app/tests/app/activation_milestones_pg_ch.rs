@@ -551,7 +551,7 @@ async fn model_hooks_and_clickhouse_inserts_record_activation_milestones() -> Te
                     "projectId": project_id,
                     "onCallDutyPolicyId": policy_id,
                     "status": "Scheduled",
-                    "statusMessage": "Scheduled for execution.",
+                    "statusMessage": "Scheduled.",
                     "userNotificationEventType": "Incident Created",
                     "triggeredByIncidentId": incident_id
                 })

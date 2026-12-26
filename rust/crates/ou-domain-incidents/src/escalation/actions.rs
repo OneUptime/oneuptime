@@ -1,6 +1,7 @@
 use super::*;
 use crate::policy_runs::page_endings::{
-    acknowledged_by_message, answered_reason, page_ended_message, test_page_acknowledged_message,
+    acknowledged_by_message, answered_reason, page_ended_message, seen_by_observer_message,
+    test_page_acknowledged_message,
 };
 use ou_cache::CacheBackend;
 
@@ -802,11 +803,8 @@ impl EscalationEngine {
         let now = self.clock.now();
         let uid = user_id.to_lowercase();
         let rid = record_id.to_lowercase();
-        let seen_msg = format!(
-            "Seen by {}, paged as an observer. The {} is not acknowledged by this.",
-            self.name_with_email(&uid).await?,
-            record_kind.noun()
-        );
+        let who = self.name_with_email(&uid).await?;
+        let seen_msg = seen_by_observer_message(record_kind.noun(), &who);
 
         let logs = self
             .oncall_store
