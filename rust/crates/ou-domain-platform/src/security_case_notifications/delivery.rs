@@ -16,6 +16,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceUpdateKind,
 };
 use ou_db_pg::DbError;
+use ou_i18n::to_reader_language;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_model_hooks::feed::{member_name, team_name, user_text, FEED_NOBODY_NAMED, GRAY_500};
@@ -124,7 +125,7 @@ impl<'a> Notifier<'a> {
     /// (`getProjectMembers`).
     pub(super) async fn project_members(&self, project_id: Uuid) -> Result<Vec<Recipient>, String> {
         let rows = sqlx::query(
-            r#"SELECT tm."userId", u."name", u."email", u."timezone", u."clockFormat"
+            r#"SELECT tm."userId", u."name", u."email", u."timezone", u."clockFormat", u."language"
                FROM "TeamMember" tm
                LEFT JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
                WHERE tm."projectId" = $1 AND tm."hasAcceptedInvitation" = TRUE
@@ -147,7 +148,7 @@ impl<'a> Notifier<'a> {
         team_id: Uuid,
     ) -> Result<Vec<Recipient>, String> {
         let rows = sqlx::query(
-            r#"SELECT tm."userId", u."name", u."email", u."timezone", u."clockFormat"
+            r#"SELECT tm."userId", u."name", u."email", u."timezone", u."clockFormat", u."language"
                FROM "TeamMember" tm
                LEFT JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
                WHERE tm."projectId" = $1 AND tm."teamId" = $2 AND tm."hasAcceptedInvitation" = TRUE
@@ -167,7 +168,7 @@ impl<'a> Notifier<'a> {
     /// A user, none for somebody who is gone (`getUser`).
     pub(super) async fn user(&self, user_id: Uuid) -> Result<Option<Recipient>, String> {
         let row = sqlx::query(
-            r#"SELECT "_id" AS "userId", "name", "email", "timezone", "clockFormat"
+            r#"SELECT "_id" AS "userId", "name", "email", "timezone", "clockFormat", "language"
                FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(user_id)
@@ -417,13 +418,14 @@ impl<'a> Notifier<'a> {
 
     /// Each person as they chose to hear; one person's failure is nobody else's
     /// (`sendToPeople`). `url` is where the push opens, when not the case's Overview.
+    /// `workspace_dms` are the direct message in each language the people read: each gets theirs.
     pub(super) async fn send_to_people<F>(
         &self,
         facts: &Facts,
         recipients: &[Recipient],
         url: Option<&str>,
         run_id: Option<Uuid>,
-        workspace_dm: Option<&PlaybookApprovalDirectMessage>,
+        workspace_dms: Option<&[PlaybookApprovalDirectMessage]>,
         message: F,
     ) -> Vec<Recipient>
     where
@@ -494,6 +496,10 @@ impl<'a> Notifier<'a> {
                     ..NotificationAbout::default()
                 },
             };
+            let workspace_dm = workspace_dms.and_then(|dms| {
+                let language = to_reader_language(recipient.language.as_deref());
+                dms.iter().find(|dm| dm.language == language)
+            });
             let options = UserNotificationDeliveryOptions {
                 at_once: message.force_immediate,
                 attachments: Vec::new(),
@@ -504,6 +510,7 @@ impl<'a> Notifier<'a> {
                     notification_text: dm.notification_text.clone(),
                     live_message_key: Some(dm.message_key.clone()),
                     content_hash: Some(dm.content_hash.clone()),
+                    language: Some(dm.language.clone()),
                 }),
             };
             let sent = self
@@ -594,7 +601,7 @@ pub(super) struct AiHoldWork {
     pub(super) is_nothing_through: bool,
 }
 
-/// A person of a `userId, name, email, timezone, clockFormat` row (`toRecipient`).
+/// A person of a `userId, name, email, timezone, clockFormat, language` row (`toRecipient`).
 pub(super) fn recipient_of(row: &sqlx::postgres::PgRow) -> Option<Recipient> {
     let text = |column: &str| {
         row.try_get::<Option<String>, _>(column)
@@ -608,6 +615,7 @@ pub(super) fn recipient_of(row: &sqlx::postgres::PgRow) -> Option<Recipient> {
         email: text("email"),
         timezone: text("timezone"),
         clock_format: text("clockFormat"),
+        language: text("language"),
     })
 }
 

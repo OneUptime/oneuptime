@@ -522,7 +522,7 @@ pub(super) struct CaseIds {
 }
 
 /// Somebody a notice may go to (`SecurityCaseRecipient`): their account as OneUptime read it,
-/// which a line names them by, and their own time zone and clock.
+/// which a line names them by, and their own time zone, clock and language.
 #[derive(Debug, Clone)]
 pub(super) struct Recipient {
     pub(super) user_id: Uuid,
@@ -530,6 +530,7 @@ pub(super) struct Recipient {
     pub(super) email: Option<String>,
     pub(super) timezone: Option<String>,
     pub(super) clock_format: Option<String>,
+    pub(super) language: Option<String>,
 }
 
 /// A person's setting for one event, as far as who is told reads it.

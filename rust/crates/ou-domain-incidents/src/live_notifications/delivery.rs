@@ -669,6 +669,7 @@ impl LiveNotificationDispatcher {
                 notification_text,
                 live_message_key: None,
                 content_hash: None,
+                language: None,
             };
             ctx.channel_dispatcher
                 .send_workspace_dm_with_blocks(

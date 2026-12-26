@@ -809,6 +809,8 @@ pub struct PlaybookApprovalEmailEvidence {
 /// (`WorkspaceSecurityPlaybookApproval.getMessage` + `keepDirectMessage`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybookApprovalDirectMessage {
+    /// The language it is written in, for a person who reads that one.
+    pub language: String,
     /// Slack Block Kit JSON blocks (including signed Approve / Approve Some… / Reject / Open Case buttons).
     pub slack_blocks: Vec<Value>,
     /// Microsoft Teams Adaptive Card JSON (including signed Action.Submit / Action.OpenUrl buttons).
@@ -821,13 +823,14 @@ pub struct PlaybookApprovalDirectMessage {
     pub content_hash: String,
 }
 
-/// Both the email evidence and the interactive Slack/Teams DM card of a waiting playbook step approval.
+/// Both the email evidence and the interactive Slack/Teams direct messages of a waiting playbook
+/// step approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybookApprovalRendered {
     /// Plain-text rows for the approval email.
     pub email: PlaybookApprovalEmailEvidence,
-    /// Interactive blocks/card for Slack & Microsoft Teams direct messages.
-    pub dm: PlaybookApprovalDirectMessage,
+    /// The direct message, once in each language it was asked for in.
+    pub direct_messages: Vec<PlaybookApprovalDirectMessage>,
 }
 
 /// What a record's hooks ask of the workspaces, where Node's services ask
@@ -942,10 +945,12 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
 
     /// Renders a playbook step's approval evidence (for email) and interactive Slack/Teams DM
     /// cards (with signed Approve / Approve Some… / Reject buttons) so person notifications carry
-    /// the same evidence and interactive buttons as channel posts.
+    /// the same evidence and interactive buttons as channel posts: the email in English, and a
+    /// direct message in each of `languages`.
     async fn render_playbook_approval(
         &self,
         _approval: &PlaybookApproval,
+        _languages: &[&str],
     ) -> Option<PlaybookApprovalRendered> {
         None
     }
@@ -1214,8 +1219,11 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
     async fn render_playbook_approval(
         &self,
         approval: &PlaybookApproval,
+        languages: &[&str],
     ) -> Option<PlaybookApprovalRendered> {
-        self.target().render_playbook_approval(approval).await
+        self.target()
+            .render_playbook_approval(approval, languages)
+            .await
     }
 
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
@@ -1280,6 +1288,9 @@ mod tests {
             run_id: "r1".into(),
             step_index: 0,
         };
-        assert!(noop.render_playbook_approval(&approval).await.is_none());
+        assert!(noop
+            .render_playbook_approval(&approval, &["en"])
+            .await
+            .is_none());
     }
 }

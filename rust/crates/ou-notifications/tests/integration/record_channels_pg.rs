@@ -1395,6 +1395,115 @@ async fn a_playbook_step_s_approval_is_posted_signed_and_drawn_again_once_decide
     Ok(())
 }
 
+/// Keeps a message of the second step's approval in Slack, or for a chat in Microsoft Teams, as
+/// it was sent, remembering `data`.
+async fn keep_copy(world: &World, run: Uuid, channel: &str, data: Value) -> TestResult {
+    let is_chat = data["serviceUrl"].is_string();
+    let (workspace, destination) = if is_chat {
+        ("MicrosoftTeams", "Chat")
+    } else {
+        ("Slack", "Channel")
+    };
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceLiveMessage" ("_id", "version", "projectId", "workspaceType",
+               "messageKey", "destinationType", "channelId", "channelName", "messageId",
+               "contentHash", "messageData")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, '', '9.1', 'as-it-was-sent', $7)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(world.project)
+    .bind(workspace)
+    .bind(format!("SecurityPlaybookApproval:{run}:1"))
+    .bind(destination)
+    .bind(channel)
+    .bind(data)
+    .execute(&world.pool)
+    .await?;
+    Ok(())
+}
+
+/// A person's own copy is edited where it was sent, in its language. One they deleted is not
+/// posted again, as a channel's is, and one sent through a workspace the project is no longer
+/// connected to is left as it is.
+#[tokio::test]
+async fn a_person_s_own_copy_is_edited_only_where_it_was_sent() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world.connect("MicrosoftTeams").await?;
+    let (_, run, approver) = playbook_run_waiting(&world).await?;
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun" SET "status" = 'Queued', "stepResults" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .bind(step_results(json!({
+        "stepId": "suspend", "action": "Suspend Okta User", "status": "Pending",
+        "approval": {
+            "decision": "Approved", "decidedByUserId": approver.to_string(),
+            "decidedAt": "2026-12-18T10:00:00.000Z",
+        },
+        "targets": proposed_targets(),
+    })))
+    .execute(&world.pool)
+    .await?;
+    let (project, run_id) = (world.project.to_string(), run.to_string());
+    let own = |workspace: &str| {
+        json!({
+            "language": "de", "directMessageUserId": approver.to_string(),
+            "workspaceProjectId": workspace,
+        })
+    };
+
+    // Somebody deleted both: only the channel gets its copy back.
+    keep_copy(&world, run, "D_DELETED", own("T_ACME")).await?;
+    keep_copy(&world, run, "C_OPS", json!({})).await?;
+    world.workspaces.lock().refusals.push((
+        "/api/chat.update".to_string(),
+        200,
+        json!({ "ok": false, "error": "message_not_found" }),
+    ));
+    world
+        .engine
+        .refresh_playbook_approvals(&project, &run_id)
+        .await;
+    assert_eq!(world.sent("/api/chat.update").len(), 2);
+    let posted = world.sent("/api/chat.postMessage");
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0]["channel"], "C_OPS");
+    assert!(words(&posted[0]).contains("Approved by Ada Approver"));
+
+    // Each edited where it was sent, and nowhere else.
+    world.workspaces.lock().refusals.clear();
+    world
+        .execute(r#"DELETE FROM "WorkspaceLiveMessage""#.to_string())
+        .await?;
+    world.forget_calls();
+    keep_copy(&world, run, "D_ADA", own("T_ACME")).await?;
+    keep_copy(&world, run, "D_ELSEWHERE", own("T_BEFORE")).await?;
+    let mut in_teams = own(TENANT);
+    in_teams["serviceUrl"] = json!(format!("{}/emea", world.base));
+    keep_copy(&world, run, "a:ada", in_teams).await?;
+    world
+        .engine
+        .refresh_playbook_approvals(&project, &run_id)
+        .await;
+    let updates = world.sent("/api/chat.update");
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0]["channel"], "D_ADA");
+    assert_eq!(
+        updates[0]["text"],
+        "Von Ada Approver um 10:00 UTC genehmigt Läuft jetzt."
+    );
+    assert_eq!(buttons(&updates[0]), ["Fall öffnen"]);
+    let cards = world.sent("PUT /emea/v3/conversations/a:ada/activities/9.1");
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["summary"], updates[0]["text"]);
+    assert!(world.sent("/api/chat.postMessage").is_empty());
+    Ok(())
+}
+
 // --------------------------------------------- the message that follows an on-call run
 
 /// A run as the on-call domain reads it.

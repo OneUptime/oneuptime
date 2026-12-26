@@ -2364,6 +2364,7 @@ async fn live_workspace_dms_slack_teams_mattermost_and_live_messages(
         notification_text: "Approve playbook step".to_string(),
         live_message_key: Some("playbook-approval-1".to_string()),
         content_hash: Some("hash-1".to_string()),
+        language: Some("de".to_string()),
     };
     assert!(
         dispatcher
@@ -2451,12 +2452,17 @@ async fn live_workspace_dms_slack_teams_mattermost_and_live_messages(
             .sent
     );
 
-    let live_cnt: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "WorkspaceLiveMessage" WHERE "projectId" = $1"#)
-            .bind(proj_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(live_cnt, 2);
+    // Each is kept with the language it was written in, to be drawn again in it.
+    let kept_languages: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "messageData"->>'language' FROM "WorkspaceLiveMessage" WHERE "projectId" = $1"#,
+    )
+    .bind(proj_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        kept_languages,
+        [Some("de".to_string()), Some("de".to_string())]
+    );
 
     // Mattermost: incomplete -> error; valid JSON without botUserId -> /users/me + /channels/direct + /posts; failure paths
     seed_row(

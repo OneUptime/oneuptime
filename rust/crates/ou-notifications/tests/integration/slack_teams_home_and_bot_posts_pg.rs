@@ -46,8 +46,8 @@ use ou_notifications::operator_slack::{
     OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice, UserCreatedNotice,
 };
 use ou_notifications::playbook_approval::{
-    encode_value, target_field, ApprovalPress, ApprovalRound, ApproveSomeForm, FormTarget,
-    PlaybookApprovalPresses, PressOutcome, APPROVE, REJECT, SLACK_TICKED_VALUE,
+    encode_value, target_field, ApprovalPress, ApprovalRound, ApprovalWords, ApproveSomeForm,
+    FormTarget, PlaybookApprovalPresses, PressOutcome, APPROVE, REJECT, SLACK_TICKED_VALUE,
     SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::remediation_approval::{
@@ -323,6 +323,7 @@ impl PlaybookApprovalPresses for MockPlaybookApprovals {
         match (press.action_id, mode.as_str()) {
             (VIEW_APPROVE_SOME, "form") => PressOutcome::ShowForm(ApproveSomeForm {
                 round: press.round.clone(),
+                words: ApprovalWords::in_english(),
                 action: "Block **2 addresses**".to_owned(),
                 targets: vec![
                     FormTarget {
