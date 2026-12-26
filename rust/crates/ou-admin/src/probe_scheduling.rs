@@ -13,11 +13,10 @@
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
-use std::collections::HashMap;
 
 use crate::AdminState;
 
@@ -402,26 +401,13 @@ const STALE_AFTER_MS: i64 = 30_000;
 
 /// The views of the hash at `key` written in the last 30 seconds, and the fields that
 /// held anything else, which are taken out (`readSnapshots`). `None` when the hash cannot
-/// be read. A cache that is not Valkey keeps the hash as a JSON object under `key`.
+/// be read.
 pub(crate) async fn read_views(
     cache: &dyn CacheBackend,
     key: &str,
     now_ms: i64,
 ) -> Option<Vec<Value>> {
-    let entries: HashMap<String, String> = match cache.as_valkey() {
-        Some(valkey) => valkey.hash_entries(key).await.ok()?,
-        None => match cache.get(key).await.ok()? {
-            None => HashMap::new(),
-            Some(raw) => serde_json::from_str::<HashMap<String, Value>>(&raw)
-                .ok()?
-                .into_iter()
-                .map(|(field, value)| match value {
-                    Value::String(text) => (field, text),
-                    other => (field, other.to_string()),
-                })
-                .collect(),
-        },
-    };
+    let entries = cache.hash_entries(key).await.ok()?;
     let mut views = Vec::with_capacity(entries.len());
     let mut stale = Vec::new();
     for (field, raw) in entries {
@@ -438,10 +424,8 @@ pub(crate) async fn read_views(
             _ => stale.push(field),
         }
     }
-    if let (Some(valkey), false) = (cache.as_valkey(), stale.is_empty()) {
-        // Dropped at the next read if this fails.
-        let _ = valkey.hash_delete(key, &stale).await;
-    }
+    // Dropped at the next read if this fails.
+    let _ = cache.hash_delete(key, &stale).await;
     Some(views)
 }
 
