@@ -21,6 +21,7 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -199,6 +200,8 @@ struct World {
     state: Arc<IncidentsDomainState>,
     app: Router,
     ada: String,
+    /// The workflows the server would start on what it writes itself.
+    told: ToldWorkflows,
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
@@ -283,6 +286,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         return Ok(None);
     };
     seed(&pool).await?;
+    let told = ToldWorkflows::install(&pool);
     let dashboard = DashboardUrl::new(true, HOST);
     let cache = Arc::new(LocalCacheBackend::new(500));
     let mut hooks = PgHookRegistry::new();
@@ -404,6 +408,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         state: Arc::clone(&state),
         app: ou_domain_incidents::build_router(state),
         ada,
+        told,
     }))
 }
 
@@ -1981,6 +1986,43 @@ async fn a_direct_page_nobody_answers_ends_half_an_hour_in_once_its_pages_are_ov
             .count(),
         1
     );
+    Ok(())
+}
+
+/// The workflows that wait for a policy's run start as the run is made, "Started" already, and
+/// each time the server moves it on by itself, handed what changed: those that watch its status,
+/// as the shipped "Tell Slack when an on-call policy changes status" does, when that did, and
+/// none in a minute that moves nothing.
+#[tokio::test]
+async fn every_step_of_a_run_starts_the_workflows_that_wait_for_it() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let runs = "OnCallDutyPolicyExecutionLog";
+    let run = w.start().await?;
+    assert_eq!(w.told.created(runs), [run.as_str()]);
+    let changes_of = |column: &str| -> Vec<Value> {
+        (w.told.updated(runs).iter())
+            .filter_map(|(_, columns)| columns.get(column).cloned())
+            .collect()
+    };
+    assert_eq!(changes_of("status"), ["Executing"]);
+    assert_eq!(changes_of("lastExecutedEscalationRuleId"), [RULE_1]);
+
+    let started_at = w.paging_started_at(&run).await?;
+    let steps = w.told.updated(runs).len();
+    w.tick_runs(started_at + Duration::minutes(29)).await?;
+    assert_eq!(w.told.updated(runs).len(), steps);
+    // Nobody answered: the next level is paged and, after it, the run ends.
+    w.tick_runs(started_at + Duration::minutes(30)).await?;
+    assert_eq!(changes_of("lastExecutedEscalationRuleId"), [RULE_1, RULE_2]);
+    assert_eq!(changes_of("status"), ["Executing"]);
+    w.tick_runs(started_at + Duration::minutes(60)).await?;
+    assert_eq!(changes_of("status"), ["Executing", "Execution Completed"]);
+    assert!(w
+        .told
+        .updated(runs)
+        .iter()
+        .all(|(record, _)| *record == run));
+    assert_eq!(w.told.created(runs), [run]);
     Ok(())
 }
 
