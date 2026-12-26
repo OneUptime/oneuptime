@@ -1,22 +1,89 @@
-//! An AI connection is saved with what it can be read with (`LlmObservabilityConnectionService`):
-//! a provider OneUptime knows, every setting and credential the provider needs and none it does
-//! not have. Saved without, it brings in nothing, and only its next read would say so.
+//! What is saved of a connection to an AI provider or to a company's AI tool
+//! (`LlmObservabilityConnectionService`): the settings and credentials its service takes, with
+//! the default of what its form leaves out. What an edit sends replaces the stored settings, so
+//! what was emptied is gone; a credential left empty is kept.
 
 use super::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use crate::llm_connections::{merge_secrets, validate_settings, TestedProvider};
+use crate::insights_api::LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE;
+use crate::llm_connections::{
+    merge_secrets, validate_settings, with_defaults, Settings, TestedProvider,
+};
 use async_trait::async_trait;
-use ou_model_hooks::js;
+use ou_model_hooks::connections::{find_caller_owned_connection_for_update, name_connection};
 use ou_security_connectors::settings::parse_json_object;
 use serde_json::{Map, Value};
 
-const PROVIDER_REFUSAL: &str =
-    "Provider must be one of the AI providers and AI tools OneUptime can connect to.";
-const READERS_REFUSAL: &str = "Who can read conversations must be 'admins' or 'everyone'.";
-
-/// The hooks of `LlmObservabilityConnection`. What becomes of a changed connection's readings
-/// is `ou-domain-core`'s, whose hooks run after these.
+/// The hooks of `LlmObservabilityConnection`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LlmConnectionHooks;
+
+/// What the reads of an account found: none of it is another account's.
+const FOUND_BY_READS: [&str; 4] = [
+    "pullState",
+    "lastPullResult",
+    "lastPulledAt",
+    "lastSuccessfulPullAt",
+];
+
+fn provider_of(row: &PgRow) -> Result<TestedProvider, DbError> {
+    row.get("provider")
+        .and_then(Value::as_str)
+        .and_then(TestedProvider::of)
+        .ok_or_else(|| DbError::BadData(LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE.to_string()))
+}
+
+fn read(row: &PgRow, column: &str, label: &str) -> Result<Map<String, Value>, DbError> {
+    parse_json_object(row.get(column), label).map_err(DbError::BadData)
+}
+
+fn assert_conversation_readers(row: &PgRow) -> Result<(), DbError> {
+    match row.get("conversationReaders") {
+        None => Ok(()),
+        Some(readers) if readers == "admins" || readers == "everyone" => Ok(()),
+        Some(_) => Err(DbError::BadData(
+            "Who can read conversations must be 'admins' or 'everyone'.".to_string(),
+        )),
+    }
+}
+
+/// What is stored of a connection somebody makes.
+fn new_connection(sent: &PgRow) -> Result<Settings, DbError> {
+    let provider = provider_of(sent)?;
+    let config = read(sent, "config", "Settings")?;
+    let secrets = read(sent, "secrets", "Credentials")?;
+    assert_conversation_readers(sent)?;
+    validate_settings(provider, config, secrets, true).map_err(DbError::BadData)
+}
+
+/// What is stored of a connection once `sent` is saved, and whether that may be another account
+/// than the stored one: a form sends its settings with every save, a new name alone included.
+fn changed_connection(stored: &PgRow, sent: &PgRow) -> Result<(Settings, bool), DbError> {
+    let provider = provider_of(stored)?;
+    let stored_config = read(stored, "config", "Settings")?;
+    let stored_secrets = read(stored, "secrets", "Credentials")?;
+    let config = match sent.get("config") {
+        Some(_) => read(sent, "config", "Settings")?,
+        None => stored_config.clone(),
+    };
+    let secrets = merge_secrets(
+        provider,
+        &stored_secrets,
+        &read(sent, "secrets", "Credentials")?,
+    )
+    .map_err(DbError::BadData)?;
+    let settings = validate_settings(provider, config, secrets, true).map_err(DbError::BadData)?;
+    let is_another = with_defaults(provider, stored_config) != settings.config
+        || stored_secrets != settings.secrets;
+    Ok((settings, is_another))
+}
+
+fn columns_of(settings: Settings) -> [(String, Value); 2] {
+    let secrets = Value::Object(settings.secrets).to_string();
+    [
+        ("config".to_string(), Value::Object(settings.config)),
+        ("secrets".to_string(), Value::String(secrets)),
+    ]
+}
 
 #[async_trait]
 impl ModelHooks for LlmConnectionHooks {
@@ -25,7 +92,9 @@ impl ModelHooks for LlmConnectionHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        settle_new(&mut create_by.data)?;
+        let settings = new_connection(&create_by.data)?;
+        name_connection(&mut create_by, settings.provider.title().to_string());
+        create_by.data.extend(columns_of(settings));
         Ok(OnCreate::new(create_by))
     }
 
@@ -34,151 +103,40 @@ impl ModelHooks for LlmConnectionHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        check_readers(update_by.data.get("conversationReaders"))?;
-        let is_written = |column: &str| update_by.data.contains_key(column);
-        if !is_written("config") && !is_written("secrets") {
-            return Ok(OnUpdate::new(update_by));
+        assert_conversation_readers(&update_by.data)?;
+        let has_settings =
+            update_by.data.contains_key("config") || update_by.data.contains_key("secrets");
+        if has_settings || update_by.data.contains_key("provider") {
+            let held = find_caller_owned_connection_for_update(ctx, &mut update_by, "connection");
+            let Some((_, stored)) = held.await? else {
+                return Ok(OnUpdate::new(update_by));
+            };
+            let provider = update_by.data.get("provider");
+            if provider.is_some_and(|provider| Some(provider) != stored.get("provider")) {
+                return Err(DbError::BadData(
+                    "The provider of a connection cannot be changed. Create a new connection instead."
+                        .to_string(),
+                ));
+            }
+            if has_settings {
+                let (settings, is_another) = changed_connection(&stored, &update_by.data)?;
+                update_by.data.extend(columns_of(settings));
+                if is_another {
+                    // Its first read brings in the days before, as a new connection's does.
+                    let nothing = FOUND_BY_READS.map(|column| (column.to_string(), Value::Null));
+                    update_by.server_set_columns.extend(nothing);
+                }
+            }
         }
-        let columns = ["provider", "config", "secrets"];
-        let select = Map::from_iter(columns.map(|column| (column.to_string(), Value::Bool(true))));
-        let stored = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-        for connection in &stored {
-            settle_changed(connection, &mut update_by.data)?;
+        if has_settings || update_by.data.get("isEnabled") == Some(&Value::Bool(true)) {
+            // It is read again at once, and its last error was about the old settings.
+            let now = ["nextPullAt", "lastError"].map(|column| (column.to_string(), Value::Null));
+            update_by.server_set_columns.extend(now);
         }
         Ok(OnUpdate::new(update_by))
     }
 }
 
-fn check_readers(readers: Option<&Value>) -> Result<(), DbError> {
-    let is_known = |readers: &Value| matches!(readers.as_str(), Some("admins" | "everyone"));
-    if readers.is_none_or(is_known) {
-        return Ok(());
-    }
-    Err(DbError::BadData(READERS_REFUSAL.to_string()))
-}
-
-fn provider_of(connection: &PgRow) -> Result<TestedProvider, DbError> {
-    connection
-        .get("provider")
-        .and_then(Value::as_str)
-        .and_then(TestedProvider::of)
-        .ok_or_else(|| DbError::BadData(PROVIDER_REFUSAL.to_string()))
-}
-
-/// The object `connection` holds under `column`; none is an empty one.
-fn object_in(connection: &PgRow, column: &str, label: &str) -> Result<Map<String, Value>, DbError> {
-    parse_json_object(connection.get(column), label).map_err(DbError::BadData)
-}
-
-fn settle_new(connection: &mut PgRow) -> Result<(), DbError> {
-    let provider = provider_of(connection)?;
-    let config = object_in(connection, "config", "Settings")?;
-    let secrets = object_in(connection, "secrets", "Credentials")?;
-    check_readers(connection.get("conversationReaders"))?;
-    let settings = validate_settings(provider, config, secrets, true).map_err(DbError::BadData)?;
-    let name = connection.get("name").and_then(Value::as_str).unwrap_or("");
-    if js::trim(name).is_empty() {
-        let title = Value::String(provider.title().to_string());
-        connection.insert("name".to_string(), title);
-    }
-    connection.insert("config".to_string(), Value::Object(settings.config));
-    let secrets = Value::Object(settings.secrets).to_string();
-    connection.insert("secrets".to_string(), Value::String(secrets));
-    Ok(())
-}
-
-/// Checks what `stored` becomes with what is `written` over it.
-fn settle_changed(stored: &PgRow, written: &mut PgRow) -> Result<(), DbError> {
-    let provider = provider_of(stored)?;
-    let mut config = object_in(stored, "config", "Settings")?;
-    config.extend(object_in(written, "config", "Settings")?);
-    let secrets = merge_secrets(
-        provider,
-        &object_in(stored, "secrets", "Credentials")?,
-        &object_in(written, "secrets", "Credentials")?,
-    )
-    .map_err(DbError::BadData)?;
-    let settings = validate_settings(provider, config, secrets, true).map_err(DbError::BadData)?;
-    if written.contains_key("config") {
-        written.insert("config".to_string(), Value::Object(settings.config));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn row(value: Value) -> PgRow {
-        value.as_object().cloned().unwrap_or_default()
-    }
-
-    fn refusal(settled: Result<(), DbError>) -> String {
-        settled
-            .err()
-            .map_or_else(String::new, |error| error.to_string())
-    }
-
-    #[test]
-    fn a_new_connection_has_what_it_reads_with() -> Result<(), DbError> {
-        for (connection, refused) in [
-            (json!({ "provider": "acme" }), PROVIDER_REFUSAL),
-            (json!({}), PROVIDER_REFUSAL),
-            (
-                json!({ "provider": "openai", "secrets": "" }),
-                "Admin key is required for OpenAI.",
-            ),
-            (
-                json!({ "provider": "openai", "secrets": { "a": 1 } }),
-                "Credentials contains an unknown setting \"a\" for OpenAI.",
-            ),
-            (
-                json!({ "provider": "openai", "config": "[]" }),
-                "Settings must be a JSON object.",
-            ),
-            (
-                json!({ "provider": "openai", "conversationReaders": "" }),
-                READERS_REFUSAL,
-            ),
-        ] {
-            assert_eq!(refusal(settle_new(&mut row(connection))), refused);
-        }
-        let mut bedrock = row(json!({
-            "provider": "aws-bedrock",
-            "name": "  ",
-            "config": { "accessKeyId": "AKIAEXAMPLEEXAMPLE01" },
-            "secrets": { "secretAccessKey": "0123456789012345678901234567890123456789" },
-            "conversationReaders": "admins",
-        }));
-        settle_new(&mut bedrock)?;
-        assert_eq!(bedrock["name"], "Amazon Bedrock");
-        // The Region the form starts with, for a client that sends none.
-        assert_eq!(bedrock["config"]["regions"], "us-east-1");
-        Ok(())
-    }
-
-    #[test]
-    fn a_changed_connection_is_checked_with_what_it_keeps() -> Result<(), DbError> {
-        let stored = row(json!({
-            "provider": "aws-bedrock",
-            "config": { "accessKeyId": "AKIAEXAMPLEEXAMPLE01", "regions": "eu-west-1" },
-            "secrets": "{\"secretAccessKey\":\"0123456789012345678901234567890123456789\"}",
-        }));
-        let mut regions = row(json!({ "config": { "regions": "us-west-2" } }));
-        settle_changed(&stored, &mut regions)?;
-        assert_eq!(
-            regions["config"],
-            json!({ "accessKeyId": "AKIAEXAMPLEEXAMPLE01", "regions": "us-west-2" })
-        );
-        let mut without_key = row(json!({ "secrets": { "secretAccessKey": null } }));
-        assert_eq!(
-            refusal(settle_changed(&stored, &mut without_key)),
-            "Secret access key is required for Amazon Bedrock."
-        );
-        Ok(())
-    }
-}
+#[path = "llm_connections_tests.rs"]
+mod tests;

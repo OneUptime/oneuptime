@@ -287,38 +287,6 @@ pub fn derive_aws_external_id(project_id: &str) -> String {
     crate::cloud_savings::aws::external_id_for_project(project_id)
 }
 
-fn is_valid_aws_role_arn(role_arn: &str) -> bool {
-    let parts: Vec<&str> = role_arn.split(':').collect();
-    if parts.len() < 6 {
-        return false;
-    }
-    if parts[0] != "arn" {
-        return false;
-    }
-    if !matches!(parts[1], "aws" | "aws-us-gov" | "aws-cn") {
-        return false;
-    }
-    if parts[2] != "iam" || !parts[3].is_empty() {
-        return false;
-    }
-    if parts[4].len() != 12 || !parts[4].bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    parts[5].starts_with("role/") && parts[5].len() > "role/".len()
-}
-
-fn aws_sts_region_and_url(role_arn: Option<&str>) -> (&'static str, &'static str) {
-    match role_arn {
-        Some(arn) if arn.starts_with("arn:aws-us-gov:") => {
-            ("us-gov-west-1", "https://sts.us-gov-west-1.amazonaws.com/")
-        }
-        Some(arn) if arn.starts_with("arn:aws-cn:") => {
-            ("cn-north-1", "https://sts.cn-north-1.amazonaws.com/")
-        }
-        _ => ("us-east-1", "https://sts.us-east-1.amazonaws.com/"),
-    }
-}
-
 fn is_allowed_meraki_redirect(
     target: &Url,
     allowed_domain: &str,
@@ -489,25 +457,10 @@ mod helper_tests {
         );
         assert!(parse_optional_object(None).is_empty());
 
-        // Scrubbing, role ARN, STS region, SigV4
+        // Scrubbing, SigV4
         assert_eq!(
             scrub_secrets("token=abcd1234", &["abcd1234", "ab"]),
             "token=[REDACTED]"
-        );
-        assert!(is_valid_aws_role_arn(
-            "arn:aws:iam::123456789012:role/ReadOnly"
-        ));
-        assert!(is_valid_aws_role_arn(
-            "arn:aws-cn:iam::123456789012:role/ReadOnly"
-        ));
-        assert!(!is_valid_aws_role_arn("arn:aws:iam::123:role/Bad"));
-        assert_eq!(
-            aws_sts_region_and_url(Some("arn:aws-us-gov:iam::123456789012:role/R")).0,
-            "us-gov-west-1"
-        );
-        assert_eq!(
-            aws_sts_region_and_url(Some("arn:aws-cn:iam::123456789012:role/R")).0,
-            "cn-north-1"
         );
         let sig_hdrs = ou_notifications::sign_aws_sigv4(
             "POST",

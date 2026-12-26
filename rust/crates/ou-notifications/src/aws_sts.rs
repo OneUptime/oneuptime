@@ -631,7 +631,7 @@ impl AwsStsClient {
 
     /// Whether this server has an AWS identity source configured for cross-account role assumption
     /// (`AwsServerIdentity.isConfigured`).
-    fn is_role_identity_configured(&self) -> bool {
+    pub fn is_role_identity_configured(&self) -> bool {
         if self.base_credentials_override.is_some() || self.configured_cloud_connect_key().is_some()
         {
             return true;

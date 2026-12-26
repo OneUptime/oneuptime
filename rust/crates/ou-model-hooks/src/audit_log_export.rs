@@ -17,6 +17,9 @@ use serde_json::{Map, Value};
 use std::fmt;
 use url::Url;
 
+/// The version of the records a new export sends (`AUDIT_LOG_EXPORT_SCHEMA_VERSION`).
+pub const NEWEST_RECORD_VERSION: u8 = 3;
+
 /// How far a browser's clock may be ahead of the server's.
 const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
 
@@ -210,7 +213,8 @@ fn asked_for(fields: &[ConnectorField], config: &PgRow) -> Vec<ConnectorField> {
 pub struct ExportSettings {
     /// What is no secret.
     pub config: PgRow,
-    secrets: PgRow,
+    /// Its credentials.
+    pub secrets: PgRow,
 }
 
 impl fmt::Debug for ExportSettings {
@@ -265,8 +269,12 @@ impl ExportSettings {
     ) -> Result<Self, DbError> {
         let (sent, mut secrets) = (kept(config), kept(secrets));
         let mut config = sent.clone();
-        config.retain(|key, _| is_asked_for(key, &sent));
-        secrets.retain(|key, _| is_asked_for(key, &sent));
+        // One the destination does not have stays, to be refused by its name.
+        let stays = |fields: &[ConnectorField], key: &str| {
+            is_asked_for(key, &sent) || fields.iter().all(|field| field.key != key)
+        };
+        config.retain(|key, _| stays(destination.config, key));
+        secrets.retain(|key, _| stays(destination.secrets, key));
         let check = |fields: &[ConnectorField], values: &PgRow, label: &str| {
             let fields = asked_for(fields, &sent);
             validate_fields(destination.title, &fields, values, label, true)
@@ -287,8 +295,7 @@ impl ExportSettings {
         secret.unwrap_or_default()
     }
 
-    /// What is wrong by the destination's own rules (`validateDestinationRules`). A syslog host
-    /// is checked with the addresses an export may go to.
+    /// What is wrong by the destination's own rules (`validateDestinationRules`).
     fn problem(&self, destination: &Destination) -> Option<String> {
         let read = |key: &str| setting(&self.config, key);
         let problem = match destination.kind {
@@ -308,6 +315,7 @@ impl ExportSettings {
                 _ => return None,
             },
             "webhook" => return self.webhook_problem(),
+            "syslog" if !is_host(&read("host")) => "Host must be a host name or an IP address, without a scheme or a port, such as syslog.example.com.",
             "syslog" => {
                 let certificate = read("caCertificate");
                 if certificate.is_empty() || certificate.contains("-----BEGIN CERTIFICATE-----") {
@@ -384,6 +392,9 @@ fn check_numbers(config: &PgRow) -> Result<(), DbError> {
             continue;
         };
         let number = js::to_number(value);
+        if !number.is_finite() {
+            return Err(refused(format!("{title} must be a number.")));
+        }
         let is_whole = !value.is_boolean() && number.fract() == 0.0;
         if !is_whole || !(least..=most).contains(&number) {
             return Err(refused(format!(
@@ -397,6 +408,31 @@ fn check_numbers(config: &PgRow) -> Result<(), DbError> {
 fn is_header_name(value: &str) -> bool {
     let is_allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
     (1..=100).contains(&value.len()) && value.bytes().all(is_allowed)
+}
+
+/// The name or the address of a syslog receiver, without a scheme, a port or a path. An IPv6
+/// address holds more colons than a name with a port.
+fn is_host(host: &str) -> bool {
+    (1..=253).contains(&js::length(host))
+        && !has_control_or_space(host)
+        && !host.contains(['/', '@', '\\'])
+        && host.matches(':').count() != 1
+}
+
+/// The version of the records somebody picked for an export (`readSchemaVersion`).
+///
+/// # Errors
+///
+/// When it is none of the versions there are.
+pub fn read_record_version(picked: &Value) -> Result<u8, DbError> {
+    let number = match picked {
+        Value::Number(_) | Value::String(_) => js::to_number(picked),
+        _ => f64::NAN,
+    };
+    let mut versions = 1..=NEWEST_RECORD_VERSION;
+    versions
+        .find(|version| f64::from(*version) == number)
+        .ok_or_else(|| refused("Record Version must be 1, 2 or 3."))
 }
 
 /// From when on entries are exported (`readStartsAt`); none when nothing is written.
@@ -419,6 +455,9 @@ pub fn read_start(value: Option<&Value>) -> Result<Option<DateTime<Utc>>, DbErro
     }
     Ok(Some(start))
 }
+
+#[cfg(test)]
+mod node_answers;
 
 #[cfg(test)]
 mod tests {

@@ -418,7 +418,10 @@ pub fn validate_settings(
 }
 
 /// The settings with what the form starts with where they say nothing (`withDefaults`).
-fn with_defaults(provider: TestedProvider, mut config: Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn with_defaults(
+    provider: TestedProvider,
+    mut config: Map<String, Value>,
+) -> Map<String, Value> {
     let defaults = [("cloud", "public"), ("regions", "us-east-1")];
     for (key, default) in defaults {
         let is_setting = provider

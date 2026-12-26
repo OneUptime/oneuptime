@@ -4,10 +4,7 @@ use super::store_and_export::{
     AuditExportItem, CustomChannelSendRequest, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE,
 };
 use super::*;
-use crate::audit_export::{
-    audit_export_version, decrypt_json_secrets, merge_secret_overrides,
-    validate_export_destination, AuditExportRecord, AUDIT_LOG_EXPORT_SCHEMA_VERSION,
-};
+use crate::audit_export::{audit_export_version, decrypt_json_secrets, AuditExportRecord};
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
     license_required_response, refused_value, stealth_not_found, ValidatedBrandingImage,
@@ -28,6 +25,9 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_model_hooks::audit_log_export::{
+    read_record_version, ExportSettings, NEWEST_RECORD_VERSION,
+};
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use serde_json::{Map, Value};
 use std::fmt;
@@ -301,40 +301,37 @@ async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>)
 /// Who may configure, test, or inspect a project's audit log export (`AuditLogExport.ts`).
 const AUDIT_LOG_EXPORT_ADMIN_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
-/// Configuration keys that determine where an audit log export delivers batches.
-/// Changing any of these in an unsaved `/test` override drops stored secrets so a
-/// caller cannot redirect decrypted credentials to an arbitrary endpoint (#16527).
-const AUDIT_EXPORT_TARGET_KEYS: &[&str] = &[
-    "url",
-    "endpoint",
-    "bucket",
-    "region",
-    "accountName",
-    "container",
-    "cloud",
-    "host",
-    "port",
-    "protocol",
+/// The settings that say where an export is written to, each with what it is where it is left
+/// out: the form fills that in. A test of another place is not sent the stored credentials, or
+/// a caller could have them brought to any address (#16527).
+const AUDIT_EXPORT_TARGET: [(&str, &str); 10] = [
+    ("url", ""),
+    ("endpoint", ""),
+    ("bucket", ""),
+    ("region", "us-east-1"),
+    ("accountName", ""),
+    ("container", ""),
+    ("cloud", "public"),
+    ("host", ""),
+    ("port", ""),
+    ("protocol", "tls"),
 ];
 
-fn normalized_target_field(cfg: &Map<String, Value>, key: &str) -> Option<Value> {
-    let value = cfg.get(key).filter(|v| !v.is_null())?;
-    match value.as_str() {
-        Some(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| Value::String(trimmed.to_string()))
-        }
-        None => Some(value.clone()),
-    }
-}
-
-fn audit_export_target_changed(
-    stored: &Map<String, Value>,
-    effective: &Map<String, Value>,
-) -> bool {
-    AUDIT_EXPORT_TARGET_KEYS
-        .iter()
-        .any(|key| normalized_target_field(stored, key) != normalized_target_field(effective, key))
+fn is_same_export_target(stored: &Value, tested: &Value) -> bool {
+    AUDIT_EXPORT_TARGET.iter().all(|(key, default)| {
+        let target_of = |config: &Value| {
+            let target = match config.get(key) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(text)) => text.trim().to_string(),
+                Some(value) => value.to_string(),
+            };
+            match target.is_empty() {
+                true => (*default).to_string(),
+                false => target,
+            }
+        };
+        target_of(stored) == target_of(tested)
+    })
 }
 
 async fn assert_audit_export_project_access(
@@ -384,28 +381,33 @@ async fn assert_audit_export_project_access(
     Ok(())
 }
 
+/// Tests the export a form holds, which may not be saved yet: with what a save would store, so
+/// that what works here works once it is saved.
 async fn run_audit_export_test_request(
     state: &PgGovernanceApiState,
+    caller: &Caller,
     scope_project_id: Option<Uuid>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let body: Value = if raw_body.is_empty() {
-        Value::Object(Map::new())
+    let mut body: Map<String, Value> = if raw_body.is_empty() {
+        Map::new()
     } else {
-        serde_json::from_slice(raw_body)
-            .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body"))?
+        let body: Value = serde_json::from_slice(raw_body)
+            .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body"))?;
+        body.as_object().cloned().unwrap_or_default()
     };
-    let (enc_secret, prev_secret) = state.store.encryption_secrets();
-    // The version it would send: the one the form shows, else the one it is saved with.
-    let asked_version = match &body["schemaVersion"] {
-        Value::Null => None,
-        Value::String(text) => Some(text.trim().parse().unwrap_or_default()),
-        version => Some(version.as_i64().unwrap_or_default()),
-    };
-    let (dest_type, config, secrets, schema_version) = if let Some(export_id) = body["exportId"]
-        .as_str()
-        .and_then(|s| Uuid::parse_str(s.trim()).ok())
-    {
+    body.retain(|_, value| !value.is_null());
+    let refused = |refusal: DbError| caller.thrown_error(&refusal);
+    let picked_version = body
+        .get("schemaVersion")
+        .map(read_record_version)
+        .transpose()
+        .map_err(refused)?;
+    let export_id = body
+        .get("exportId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let (dest_type, settings, version) = if let Some(export_id) = export_id {
         type StoredExport = (Option<Uuid>, String, Option<Value>, Option<String>, i32);
         let stored: Option<StoredExport> = sqlx::query_as(
             r#"SELECT "projectId", "destinationType", config, secrets, "schemaVersion"
@@ -428,50 +430,40 @@ async fn run_audit_export_test_request(
                 NOT_YOUR_PROJECTS_DATA,
             ));
         }
-        let stored_cfg = row_cfg
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        let mut cfg = stored_cfg.clone();
-        if let Some(patch_cfg) = body["config"].as_object() {
-            for (k, v) in patch_cfg {
-                cfg.insert(k.clone(), v.clone());
-            }
-        }
-        let merged_sec = if audit_export_target_changed(&stored_cfg, &cfg) {
-            merge_secret_overrides(&Map::new(), body["secrets"].as_object())
+        let row_cfg = row_cfg.unwrap_or_default();
+        let is_same_target = body
+            .get("config")
+            .is_none_or(|config| is_same_export_target(&row_cfg, config));
+        let row_sec = if is_same_target {
+            let (secret, previous) = state.store.encryption_secrets();
+            decrypt_json_secrets(row_sec.as_deref(), &secret, previous.as_deref())
+                .map_err(bad_request_str)?
         } else {
-            let stored_sec =
-                decrypt_json_secrets(row_sec.as_deref(), &enc_secret, prev_secret.as_deref())
-                    .map_err(bad_request_str)?;
-            merge_secret_overrides(&stored_sec, body["secrets"].as_object())
+            Map::new()
         };
-        (row_type, cfg, merged_sec, i64::from(row_ver))
+        let stored = Map::from_iter([
+            ("destinationType".to_string(), Value::from(row_type.clone())),
+            ("config".to_string(), row_cfg),
+            ("secrets".to_string(), Value::Object(row_sec)),
+        ]);
+        let version = audit_export_version(i64::from(row_ver));
+        let settings = ExportSettings::of_changed(&stored, &body);
+        (row_type, settings.map_err(refused)?, version)
     } else {
-        let Some(dest_type) = body["destinationType"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(thrown(
-                StatusCode::BAD_REQUEST,
-                "Provide `exportId` or `destinationType` with destination configuration to test.",
-            ));
-        };
-        let cfg = body["config"].as_object().cloned().unwrap_or_default();
-        let sec = body["secrets"].as_object().cloned().unwrap_or_default();
-        let newest = i64::from(AUDIT_LOG_EXPORT_SCHEMA_VERSION);
-        (dest_type.to_string(), cfg, sec, newest)
+        let settings = ExportSettings::of_new(&body).map_err(refused)?;
+        let dest_type = body.get("destinationType").and_then(Value::as_str);
+        let dest_type = dest_type.unwrap_or_default().to_string();
+        (dest_type, settings, NEWEST_RECORD_VERSION)
     };
 
-    if let Err(err) = validate_export_destination(&dest_type, &config, &secrets) {
-        return Ok(thrown(StatusCode::BAD_REQUEST, &err.message));
-    }
-
-    let version = audit_export_version(asked_version.unwrap_or(schema_version));
+    let version = picked_version.unwrap_or(version);
     let record = AuditExportRecord::of_test(scope_project_id, version, Utc::now());
-    let is_instance_export = scope_project_id.is_none();
-    let destination =
-        (state.store).audit_export_destination(&dest_type, &config, &secrets, is_instance_export);
+    let destination = state.store.audit_export_destination(
+        &dest_type,
+        &settings.config,
+        &settings.secrets,
+        scope_project_id.is_none(),
+    );
     let answer = match destination.deliver(&[record], true).await {
         Ok(receipt) => serde_json::json!({
             "ok": true,
@@ -508,7 +500,7 @@ async fn pg_audit_export_project_test(
     {
         return Ok(license_required_response());
     }
-    run_audit_export_test_request(&state, Some(project_id), &raw_body).await
+    run_audit_export_test_request(&state, &caller, Some(project_id), &raw_body).await
 }
 
 fn parse_export_id(raw_body: &[u8]) -> Result<Uuid, Response> {
@@ -596,7 +588,7 @@ async fn pg_audit_export_instance_test(
     {
         return Ok(license_required_response());
     }
-    run_audit_export_test_request(&state, None, &raw_body).await
+    run_audit_export_test_request(&state, &caller, None, &raw_body).await
 }
 
 async fn pg_audit_export_instance_lost_at(

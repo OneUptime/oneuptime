@@ -15,7 +15,7 @@ use std::sync::Arc;
 use audit_queue::store_queued_entries;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode, Uri};
 use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -3058,9 +3058,6 @@ async fn a_test_entry_says_whether_a_syslog_receiver_took_it() -> TestResult {
         (&unsaved, Value::Null, 3),
         (&unsaved, json!(1), 1),
         (&unsaved, json!("2"), 2),
-        (&unsaved, json!("newest"), 1),
-        (&unsaved, json!(9), 1),
-        (&unsaved, json!([]), 1),
         (&saved, Value::Null, 2),
         (&saved, json!(3), 3),
     ];
@@ -3086,6 +3083,159 @@ async fn a_test_entry_says_whether_a_syslog_receiver_took_it() -> TestResult {
         assert!(message.contains(&entry), "{asked}: {message}");
         assert!(message.contains(r#""action":"Test","resourceType":"Audit Log Export""#));
     }
+
+    // There is no other version, as whoever saves one is told.
+    for version in [json!("newest"), json!(9), json!([])] {
+        let mut body = unsaved.clone();
+        body["schemaVersion"] = version;
+        let at = "/audit-log-export/instance/test";
+        let (status, told) = send(&router, "POST", at, &[admin], Some(body)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{told}");
+        assert_eq!(told["error"], "Record Version must be 1, 2 or 3.");
+    }
+    Ok(())
+}
+
+/// "Test connection" in the form of a saved export sends with what a save of it would store
+/// (#17531): what was emptied is gone, and a credential that is left empty is the stored one.
+#[tokio::test]
+async fn a_saved_export_is_tested_with_what_its_form_would_store() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    // Whatever is sent to the destinations: the path and the headers.
+    type Asked = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+    let asked: Asked = Arc::default();
+    let seen = Arc::clone(&asked);
+    let destinations = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().push((uri.path().to_string(), headers));
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, destinations).await;
+    });
+
+    let (webhook, storage) = (Uuid::new_v4(), Uuid::new_v4());
+    let url = format!("http://{address}/audit");
+    let endpoint = format!("http://{address}");
+    // Stored without a Region, which the form fills in.
+    let bucket = json!({
+        "endpoint": endpoint, "bucket": "audit-logs", "accessKeyId": "minio-admin",
+        "folder": "oneuptime/logs",
+    });
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport"
+           (_id, version, name, "destinationType", config, secrets, "isEnabled", "schemaVersion")
+           VALUES
+           ($1, 1, 'SIEM', 'webhook', $2, $3, true, 3),
+           ($4, 1, 'Storage', 's3-compatible', $5, '{"secretAccessKey":"a made-up secret"}', true, 3)"#,
+    )
+    .bind(webhook)
+    .bind(json!({ "url": url, "bodyFormat": "ndjson", "headerName": "X-Api-Key" }))
+    .bind(json!({ "headerValue": "a made-up value", "signingSecret": "a made-up secret" }).to_string())
+    .bind(storage)
+    .bind(&bucket)
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&address.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(true, false)?,
+        internal_service_secret: "sec".to_string(),
+        store,
+    });
+    let api = build_pg_audit_export_router(state, ids.auth());
+    let test = |body: Value| {
+        let (api, asked) = (&api, &asked);
+        async move {
+            let route = "/audit-log-export/instance/test";
+            let (status, answer) = send(api, "POST", route, &[admin], Some(body)).await?;
+            let sent = asked.lock().pop();
+            Ok::<_, Box<dyn std::error::Error>>((status, answer, sent))
+        }
+    };
+    let header = |headers: &HeaderMap, name: &str| {
+        let value = headers.get(name).and_then(|value| value.to_str().ok());
+        value.unwrap_or_default().to_string()
+    };
+
+    // As it is stored.
+    let (_, answer, sent) = test(json!({ "exportId": webhook })).await?;
+    assert_eq!(answer["isSuccessful"], true, "{answer}");
+    let (_, headers) = sent.ok_or("nothing was sent")?;
+    assert_eq!(header(&headers, "x-api-key"), "a made-up value");
+    assert_eq!(header(&headers, "content-type"), "application/x-ndjson");
+
+    // Its header and its body format are emptied in the form; the credential is left as it is.
+    let emptied = json!({ "exportId": webhook, "config": { "url": url }, "secrets": {} });
+    let (_, answer, sent) = test(emptied).await?;
+    assert_eq!(answer["isSuccessful"], true, "{answer}");
+    let (_, headers) = sent.ok_or("nothing was sent")?;
+    assert_eq!(header(&headers, "x-api-key"), "");
+    assert_eq!(header(&headers, "authorization"), "a made-up value");
+    assert_eq!(header(&headers, "content-type"), "application/json");
+    assert_ne!(header(&headers, "x-oneuptime-signature"), "");
+
+    // Its folder is emptied, and the Region is the one the form shows.
+    let mut config = bucket.clone();
+    config["region"] = json!("us-east-1");
+    if let Some(config) = config.as_object_mut() {
+        config.remove("folder");
+    }
+    for (config, folder) in [(bucket, "oneuptime/logs"), (config, "oneuptime/audit-logs")] {
+        let (_, answer, sent) = test(json!({ "exportId": storage, "config": config })).await?;
+        assert_eq!(answer["isSuccessful"], true, "{answer}");
+        let (path, _) = sent.ok_or("nothing was sent")?;
+        let file = format!("/audit-logs/{folder}/oneuptime-audit-log-export-test.ndjson.gz");
+        assert_eq!(path, file);
+    }
+
+    // What a save refuses is refused in the same words, before anything is sent.
+    for (body, refusal) in [
+        (
+            json!({ "exportId": webhook, "config": { "url": url, "colour": "blue" } }),
+            "Configuration contains an unknown setting \"colour\" for Webhook.",
+        ),
+        (
+            json!({ "exportId": webhook, "config": { "headerName": "X-Api-Key" } }),
+            "URL is required for Webhook.",
+        ),
+        (
+            json!({ "destinationType": "syslog", "config": { "host": "syslog", "port": 70000 } }),
+            "Port must be a whole number from 1 to 65535.",
+        ),
+        (
+            json!({ "config": { "url": url } }),
+            "Destination must be one of: Amazon S3, S3-compatible storage, Google Cloud Storage, Azure Blob Storage, Webhook or Syslog.",
+        ),
+        (
+            json!({ "exportId": webhook, "schemaVersion": 9 }),
+            "Record Version must be 1, 2 or 3.",
+        ),
+    ] {
+        let (status, answer, sent) = test(body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}: {answer}");
+        assert_eq!(answer["error"], refusal);
+        assert!(sent.is_none(), "{refusal}: {sent:?}");
+    }
+    server.abort();
     Ok(())
 }
 
@@ -3428,7 +3578,7 @@ async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract(
         &[owner, tenant(pid_str)],
         Some(json!({
             "exportId": syslog_export_id.to_string(),
-            "config": { "port": 1 },
+            "config": { "host": "127.0.0.1", "port": 1, "protocol": "tcp" },
         })),
     )
     .await?;

@@ -1,0 +1,228 @@
+[
+  {
+    "of": "openai",
+    "title": "OpenAI",
+    "signsInWith": [],
+    "settings": [],
+    "credentials": [
+      {
+        "key": "adminKey",
+        "title": "Admin key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "anthropic",
+    "title": "Anthropic",
+    "signsInWith": [],
+    "settings": [],
+    "credentials": [
+      {
+        "key": "adminKey",
+        "title": "Admin key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "azure-openai",
+    "title": "Azure OpenAI and Microsoft Foundry",
+    "signsInWith": [],
+    "settings": [
+      {
+        "key": "tenantId",
+        "title": "Directory (tenant) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "clientId",
+        "title": "Application (client) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "subscriptionId",
+        "title": "Subscription ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "cloud",
+        "title": "Cloud",
+        "kind": [
+          "public",
+          "usgov"
+        ],
+        "isNeeded": false,
+        "default": "public",
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "clientSecret",
+        "title": "Client secret",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "aws-bedrock",
+    "title": "Amazon Bedrock",
+    "signsInWith": [],
+    "settings": [
+      {
+        "key": "accessKeyId",
+        "title": "Access key ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "regions",
+        "title": "Regions",
+        "kind": "text",
+        "isNeeded": false,
+        "default": "us-east-1",
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "secretAccessKey",
+        "title": "Secret access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "google-vertex-ai",
+    "title": "Google Vertex AI",
+    "signsInWith": [],
+    "settings": [
+      {
+        "key": "projectId",
+        "title": "Project ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "serviceAccountJson",
+        "title": "Service account key (JSON)",
+        "kind": "json",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "cursor",
+    "title": "Cursor",
+    "signsInWith": [],
+    "settings": [],
+    "credentials": [
+      {
+        "key": "apiKey",
+        "title": "Admin API key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "claude-enterprise",
+    "title": "Claude Enterprise",
+    "signsInWith": [],
+    "settings": [],
+    "credentials": [
+      {
+        "key": "complianceAccessKey",
+        "title": "Compliance access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "microsoft-365-copilot",
+    "title": "Microsoft 365 Copilot",
+    "signsInWith": [],
+    "settings": [
+      {
+        "key": "tenantId",
+        "title": "Directory (tenant) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "clientId",
+        "title": "Application (client) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "groupId",
+        "title": "Only people in this group",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "cloud",
+        "title": "Cloud",
+        "kind": [
+          "public",
+          "usgov"
+        ],
+        "isNeeded": false,
+        "default": "public",
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "clientSecret",
+        "title": "Client secret",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  }
+]

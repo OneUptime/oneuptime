@@ -13,6 +13,7 @@ mod cloud_budget_routes_pg_ch;
 mod cloud_budgets_pg_ch;
 mod cloud_collector_queues_ch;
 mod cloud_commitment_inventory_pg;
+mod cloud_connection_tests_pg;
 mod cloud_connection_waf_blocklist_pg;
 mod cloud_cost_groups_pg_ch;
 mod cloud_cost_reports_pg;

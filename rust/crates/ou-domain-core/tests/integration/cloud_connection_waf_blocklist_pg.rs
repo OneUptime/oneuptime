@@ -109,11 +109,15 @@ async fn a_connection_that_enforces_the_blocklist_keeps_its_setting_and_stays() 
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or("no id")
     };
+    // A form sends all settings of a connection.
+    let role = |waf_blocklist: &str| json!({ "roleArn": "arn:aws:iam::111111111111:role/OneUptime", "wafBlocklist": waf_blocklist });
+    let app_id = Uuid::new_v4();
+    let app = |waf_blocklist: &str| json!({ "tenantId": "contoso.onmicrosoft.com", "clientId": app_id, "wafBlocklist": waf_blocklist });
     let aws = id_of(
         &create(json!({
             "name": "Prod AWS",
             "provider": "aws",
-            "config": { "roleArn": "arn:aws:iam::111111111111:role/OneUptime", "wafBlocklist": "rule" },
+            "config": role("rule"),
             "secrets": {},
         }))
         .await?,
@@ -122,31 +126,25 @@ async fn a_connection_that_enforces_the_blocklist_keeps_its_setting_and_stays() 
         &create(json!({
             "name": "Prod Azure",
             "provider": "azure",
-            "config": { "tenantId": "contoso", "clientId": Uuid::new_v4().to_string(), "wafBlocklist": "code" },
+            "config": app("rule"),
             "secrets": { "clientSecret": "s3cret" },
         }))
         .await?,
     )?;
-    let set = |id: Uuid, waf_blocklist: &str| {
-        service.update_by(
-            table,
-            UpdateBy::by_id(
-                id,
-                record(json!({ "config": { "wafBlocklist": waf_blocklist } })),
-                root.clone(),
-            ),
-        )
+    let set = |id: Uuid, config: Value| {
+        let change = record(json!({ "config": config }));
+        service.update_by(table, UpdateBy::by_id(id, change, root.clone()))
     };
     let delete = |id: Uuid| service.delete_by(table, DeleteBy::by_id(id, root.clone()));
 
     // A web ACL enforces the blocklist through the AWS connection: it keeps its setting.
     seed_wafs(&pool, project, aws, 1).await?;
     assert_eq!(
-        refusal(set(aws, "off").await),
+        refusal(set(aws, role("off")).await),
         "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then turn off Block addresses in AWS WAF."
     );
     assert_eq!(
-        refusal(set(aws, "code").await),
+        refusal(set(aws, role("code")).await),
         "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then pick \"On, and I add the rule in code\"."
     );
     seed_wafs(&pool, project, aws, 1).await?;
@@ -156,17 +154,17 @@ async fn a_connection_that_enforces_the_blocklist_keeps_its_setting_and_stays() 
     );
     assert_eq!(setting(&pool, aws).await?.as_deref(), Some("rule"));
 
-    // An Azure connection's are WAF policies; moving from code to rule keeps it on.
+    // An Azure connection's are WAF policies; what keeps it on is saved.
     seed_wafs(&pool, project, azure, 1).await?;
     assert_eq!(
-        refusal(set(azure, "off").await),
+        refusal(set(azure, app("off")).await),
         "This connection enforces your blocklist in a WAF policy. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of it, then turn off Block addresses in Azure WAF."
     );
     assert_eq!(
         refusal(delete(azure).await),
         "This connection enforces your blocklist in a WAF policy. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of it, then delete this connection."
     );
-    set(azure, "rule").await?;
+    set(azure, app("rule")).await?;
     assert_eq!(setting(&pool, azure).await?.as_deref(), Some("rule"));
 
     // Once its WAFs are removed, the setting changes and the connection goes.
@@ -174,8 +172,16 @@ async fn a_connection_that_enforces_the_blocklist_keeps_its_setting_and_stays() 
         .bind(project)
         .execute(&pool)
         .await?;
-    set(aws, "code").await?;
-    set(aws, "off").await?;
+    set(aws, role("code")).await?;
+    // Moving from code to rule keeps the blocklist on, so a web ACL does not stand in its way.
+    seed_wafs(&pool, project, aws, 1).await?;
+    set(aws, role("rule")).await?;
+    assert_eq!(setting(&pool, aws).await?.as_deref(), Some("rule"));
+    sqlx::query(r#"DELETE FROM "SecurityBlockCloudWaf" WHERE "projectId" = $1"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    set(aws, role("off")).await?;
     assert_eq!(setting(&pool, aws).await?.as_deref(), Some("off"));
     delete(aws).await?;
     assert_eq!(setting(&pool, aws).await?, None);

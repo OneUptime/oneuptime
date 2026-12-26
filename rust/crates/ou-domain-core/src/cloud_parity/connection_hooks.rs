@@ -1,3 +1,4 @@
+use super::cloud_settings::{changed_connection, new_connection};
 use super::*;
 use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::connected_already::assert_tenant_not_connected;
@@ -9,9 +10,11 @@ use crate::network_controller::meraki::substring_utf16;
 use crate::network_controller::saved_settings::{
     self as controller_settings, assert_organization_not_connected,
 };
-use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, PgService};
-use ou_model_hooks::audit_log_export::{read_start, ExportSettings};
+use ou_model_hooks::audit_log_export::{
+    read_record_version, read_start, ExportSettings, NEWEST_RECORD_VERSION,
+};
+use ou_model_hooks::connections::{find_caller_owned_connection_for_update, name_connection};
 use ou_notifications::video_calls;
 
 // ============================================================================
@@ -124,33 +127,6 @@ pub fn merge_flat_provider_secrets(
     merge_secrets_json(stored, provided, None, "provider")
 }
 
-/// Merges incoming configuration keys over stored configuration (`{...stored, ...incoming}`).
-pub fn merge_settings_json(
-    stored: &Map<String, Value>,
-    incoming: &Map<String, Value>,
-) -> Map<String, Value> {
-    let mut merged = stored.clone();
-    for (k, v) in incoming {
-        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
-            continue;
-        }
-        merged.insert(k.clone(), v.clone());
-    }
-    merged
-}
-
-/// Calls a connection that is saved without a name `name`. Nobody typed that one, so where it
-/// is taken and names have to be unique it is numbered, and not refused.
-fn name_connection(create_by: &mut CreateBy, name: String) {
-    if !row_str(&create_by.data, "name").is_empty() {
-        return;
-    }
-    create_by.data.insert("name".to_string(), json!(name));
-    create_by
-        .misc_data_props
-        .insert(NUMBERS_TAKEN_NAME_KEY.to_string(), json!(true));
-}
-
 /// Validates an outbound HTTP/HTTPS URL against SSRF rules.
 pub fn validate_outbound_http_url(
     raw: &str,
@@ -216,43 +192,6 @@ pub(super) fn validate_config_urls(
         }
     }
     Ok(())
-}
-
-/// Loads the single connection row that the caller is permitted to update, holding the
-/// update to that verified `_id` so no cross-tenant or cross-label metadata oracle can
-/// fire before authorization, then loads the full row (including encrypted write-only
-/// `secrets`) with root props ONLY for that caller-verified `_id`.
-async fn find_caller_owned_connection_for_update(
-    ctx: HookContext<'_>,
-    update_by: &mut UpdateBy,
-    kind_label: &str,
-) -> Result<Option<(Uuid, PgRow)>, DbError> {
-    let _ = single_query_uuid(&update_by.query, kind_label)?;
-    let select: Map<String, Value> =
-        std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
-    let rows = ctx
-        .service
-        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
-        .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    if rows.len() > 1 {
-        return Err(DbError::BadData(format!(
-            "Settings and credentials can only be updated one {kind_label} at a time."
-        )));
-    }
-    let Some(id) = extract_uuid_value(rows[0].get("_id")) else {
-        return Ok(None);
-    };
-    let Some(current) = ctx
-        .service
-        .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-        .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some((id, current)))
 }
 
 async fn pick_cloud_telemetry_service_name(
@@ -384,25 +323,6 @@ async fn ensure_cloud_connection_telemetry_service(
     Ok(())
 }
 
-pub(super) fn single_query_uuid(
-    query: &Map<String, Value>,
-    kind_label: &str,
-) -> Result<Uuid, DbError> {
-    let raw = query
-        .get("_id")
-        .and_then(|v| match v {
-            Value::String(s) => Some(s.as_str()),
-            Value::Object(obj) => obj.get("value").and_then(Value::as_str),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            DbError::BadData(format!(
-                "Settings and credentials can only be updated one {kind_label} at a time."
-            ))
-        })?;
-    Uuid::parse_str(raw.trim()).map_err(|_| DbError::BadData("Invalid _id.".to_string()))
-}
-
 pub(super) fn random_hex_secret_32() -> String {
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -473,125 +393,16 @@ pub(super) fn waf_blocklist_setting_title(provider: &str) -> &'static str {
 
 pub(super) struct CloudConnectionHooks;
 
-pub(super) fn validate_and_derive_cloud(
-    provider: &str,
-    cfg: &mut Map<String, Value>,
-    sec: &Map<String, Value>,
-) -> Result<String, DbError> {
-    match provider {
-        "aws" => {
-            let role_arn = row_str(cfg, "roleArn").to_string();
-            let ak = {
-                let c = row_str(cfg, "accessKeyId");
-                if !c.is_empty() {
-                    c.to_string()
-                } else {
-                    row_str(sec, "accessKeyId").to_string()
-                }
-            };
-            let sk = row_str(sec, "secretAccessKey").to_string();
-            if !role_arn.is_empty() {
-                if !is_valid_role_arn_str(&role_arn) {
-                    return Err(DbError::BadData(
-                        "Enter a valid AWS IAM role ARN.".to_string(),
-                    ));
-                }
-                cfg.insert("authMethod".to_string(), json!("aws-role"));
-                let acct = role_arn.split(':').nth(4).unwrap_or("");
-                Ok(if acct.is_empty() {
-                    "Amazon Web Services".to_string()
-                } else {
-                    format!("AWS {acct}")
-                })
-            } else if !ak.is_empty() && !sk.is_empty() {
-                cfg.insert("authMethod".to_string(), json!("aws-access-key"));
-                cfg.insert("accessKeyId".to_string(), json!(ak));
-                Ok("Amazon Web Services".to_string())
-            } else {
-                Err(DbError::BadData(
-                    "Provide an AWS IAM role ARN or both an access key ID and secret access key."
-                        .to_string(),
-                ))
-            }
-        }
-        "azure" => {
-            let tenant_id = row_str(cfg, "tenantId").to_string();
-            let client_id = row_str(cfg, "clientId").to_string();
-            let client_secret = row_str(sec, "clientSecret").to_string();
-            if tenant_id.is_empty() {
-                return Err(DbError::BadData("Azure tenantId is required.".to_string()));
-            }
-            if Uuid::parse_str(&client_id).is_err() {
-                return Err(DbError::BadData(
-                    "Azure clientId must be a valid UUID.".to_string(),
-                ));
-            }
-            if client_secret.is_empty() {
-                return Err(DbError::BadData(
-                    "Azure clientSecret is required.".to_string(),
-                ));
-            }
-            Ok("Microsoft Azure".to_string())
-        }
-        "gcp" => {
-            let sa_raw = {
-                let p = row_str(sec, "serviceAccountJson");
-                if !p.is_empty() {
-                    p.to_string()
-                } else {
-                    row_str(sec, "serviceAccountKey").to_string()
-                }
-            };
-            if sa_raw.is_empty() {
-                return Err(DbError::BadData(
-                    "Paste the Google Cloud service account JSON key.".to_string(),
-                ));
-            }
-            let parsed: Value = serde_json::from_str(&sa_raw).map_err(|_| {
-                DbError::BadData("Google Cloud service account key must be valid JSON.".to_string())
-            })?;
-            let email = parsed
-                .get("client_email")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let pkey = parsed
-                .get("private_key")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if email.is_empty() || pkey.is_empty() {
-                return Err(DbError::BadData(
-                    "Google Cloud service account JSON must include client_email and private_key."
-                        .to_string(),
-                ));
-            }
-            cfg.insert("clientEmail".to_string(), json!(email));
-            let key_proj = parsed
-                .get("project_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if let Some(ref kp) = key_proj {
-                cfg.insert("keyProjectId".to_string(), json!(kp));
-            }
-            Ok(match key_proj {
-                Some(kp) => format!("Google Cloud {kp}"),
-                None => "Google Cloud".to_string(),
-            })
-        }
-        _ => Err(DbError::BadData(
-            "Choose a supported cloud provider: AWS, Azure, or Google Cloud.".to_string(),
-        )),
-    }
-}
-
-pub(super) struct CloudUpdateCarry {
-    pub(super) reset_pull: bool,
-    pub(super) strip_pull_state: bool,
-    pub(super) stored_pull_state: Option<Map<String, Value>>,
-}
+/// What a connection's reads found of its resources: found again with other settings. Where its
+/// metrics were read up to is kept: reading it again would write each datapoint twice.
+const FOUND_WITH_THE_SETTINGS: [&str; 6] = [
+    "inventoryAt",
+    "fullSweepAt",
+    "activePairs",
+    "disabledRegions",
+    "azureMetricDefinitions",
+    "accounts",
+];
 
 #[async_trait]
 impl ModelHooks for CloudConnectionHooks {
@@ -600,25 +411,20 @@ impl ModelHooks for CloudConnectionHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let raw_prov = row_str(&create_by.data, "provider").to_string();
-        let Some(provider) = normalize_cloud_provider(&raw_prov) else {
-            return Err(DbError::BadData(
-                "Choose a supported cloud provider: AWS, Azure, or Google Cloud.".to_string(),
-            ));
-        };
-        create_by
-            .data
-            .insert("provider".to_string(), json!(provider));
-        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        let default_name = validate_and_derive_cloud(provider, &mut cfg, &sec)?;
-        name_connection(&mut create_by, default_name);
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        create_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
+        let connection = new_connection(
+            row_str(&create_by.data, "provider"),
+            create_by.data.get("config"),
+            create_by.data.get("secrets"),
+        )?;
+        name_connection(&mut create_by, connection.name);
+        create_by.data.extend([
+            ("provider".to_string(), json!(connection.provider)),
+            ("config".to_string(), Value::Object(connection.config)),
+            (
+                "secrets".to_string(),
+                row_to_json_string(&connection.secrets),
+            ),
+        ]);
         Ok(OnCreate::new(create_by))
     }
 
@@ -646,9 +452,13 @@ impl ModelHooks for CloudConnectionHooks {
         let touches_cfg = update_by.data.contains_key("config");
         let touches_sec = update_by.data.contains_key("secrets");
         let touches_prov = update_by.data.contains_key("provider");
-        let enabling = update_by.data.get("isEnabled") == Some(&Value::Bool(true));
-
-        if !touches_cfg && !touches_sec && !touches_prov && !enabling {
+        if touches_cfg || touches_sec || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
+        {
+            // It is read again at once, and its last error was about the old settings.
+            let now = ["nextPullAt", "lastError"].map(|column| (column.to_string(), Value::Null));
+            update_by.server_set_columns.extend(now);
+        }
+        if !touches_cfg && !touches_sec && !touches_prov {
             return Ok(OnUpdate::new(update_by));
         }
 
@@ -674,33 +484,24 @@ impl ModelHooks for CloudConnectionHooks {
                 .insert("provider".to_string(), json!(norm_stored));
         }
 
-        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-        let waf_before = stored_cfg.get(WAF_BLOCKLIST_FIELD_KEY).cloned();
-        let mut merged_cfg = if touches_cfg {
-            let inc = parse_json_object(update_by.data.get("config"), "config")?;
-            merge_settings_json(&stored_cfg, &inc)
-        } else {
-            stored_cfg
-        };
-        let merged_sec = if touches_sec {
-            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            merge_secrets_json(&stored_sec, &inc, None, norm_stored)?
-        } else {
-            stored_sec
-        };
-
         if touches_cfg || touches_sec {
-            validate_and_derive_cloud(norm_stored, &mut merged_cfg, &merged_sec)?;
+            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
+            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
+            let changed = changed_connection(
+                norm_stored,
+                (&stored_cfg, &stored_sec),
+                (update_by.data.get("config"), update_by.data.get("secrets")),
+            )?;
             // A connection that enforces the blocklist in a WAF keeps the setting that lets it
             // (`CloudConnectionService.onBeforeUpdate`): turned off, or on AWS no longer adding the
             // rule itself, OneUptime's rules would stay in its WAFs, kept by nobody.
-            let waf_after = merged_cfg.get(WAF_BLOCKLIST_FIELD_KEY);
+            let waf_before = stored_cfg.get(WAF_BLOCKLIST_FIELD_KEY);
+            let waf_after = changed.config.get(WAF_BLOCKLIST_FIELD_KEY);
             let project_id = current
                 .get("projectId")
                 .and_then(ou_db_pg::relation_id::read)
                 .unwrap_or_default();
-            if is_waf_blocklist_on(waf_before.as_ref()) && !is_waf_blocklist_on(waf_after) {
+            if is_waf_blocklist_on(waf_before) && !is_waf_blocklist_on(waf_after) {
                 crate::hooks::refuse_while_enforcing_blocklist(
                     ctx.service,
                     &project_id,
@@ -710,7 +511,7 @@ impl ModelHooks for CloudConnectionHooks {
                 )
                 .await?;
             } else if norm_stored == "aws"
-                && does_waf_blocklist_add_rule(waf_before.as_ref())
+                && does_waf_blocklist_add_rule(waf_before)
                 && !does_waf_blocklist_add_rule(waf_after)
             {
                 crate::hooks::refuse_while_enforcing_blocklist(
@@ -722,81 +523,18 @@ impl ModelHooks for CloudConnectionHooks {
                 )
                 .await?;
             }
+            update_by.data.extend([
+                ("config".to_string(), Value::Object(changed.config)),
+                ("secrets".to_string(), row_to_json_string(&changed.secrets)),
+            ]);
+            let found = current.get("pullState").and_then(Value::as_object);
+            let mut found = found.cloned().unwrap_or_default();
+            found.retain(|key, _| !FOUND_WITH_THE_SETTINGS.contains(&key.as_str()));
             update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged_cfg));
-            update_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+                .server_set_columns
+                .insert("pullState".to_string(), Value::Object(found));
         }
-
-        let stored_pull_state = current.get("pullState").and_then(Value::as_object).cloned();
-        let carry = CloudUpdateCarry {
-            reset_pull: touches_cfg || touches_sec || enabling,
-            strip_pull_state: touches_cfg || touches_sec,
-            stored_pull_state,
-        };
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(carry),
-        ))
-    }
-
-    async fn on_update_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: &mut UpdateBy,
-    ) -> Result<(), DbError> {
-        if update_by.data.contains_key("config")
-            || update_by.data.contains_key("secrets")
-            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
-        {
-            update_by.data.insert("nextPullAt".to_string(), Value::Null);
-            update_by.data.insert("lastError".to_string(), Value::Null);
-        }
-        Ok(())
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<CloudUpdateCarry>() else {
-            return Ok(());
-        };
-        if !carry.reset_pull {
-            return Ok(());
-        }
-        if let Some(pool) = ctx.service.primary_pool() {
-            for &id in updated_ids {
-                if carry.strip_pull_state {
-                    if let Some(mut ps) = carry.stored_pull_state.clone() {
-                        for k in [
-                            "inventoryAt",
-                            "fullSweepAt",
-                            "activePairs",
-                            "disabledRegions",
-                            "azureMetricDefinitions",
-                            "accounts",
-                        ] {
-                            ps.remove(k);
-                        }
-                        let _ = sqlx::query(
-                            r#"UPDATE "CloudConnection"
-                               SET "pullState" = $2
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(id)
-                        .bind(Value::Object(ps))
-                        .execute(pool)
-                        .await;
-                    }
-                }
-            }
-        }
-        Ok(())
+        Ok(OnUpdate::new(update_by))
     }
 }
 
@@ -1196,216 +934,7 @@ async fn check_mdm_settings_of_update(
     Ok(())
 }
 
-// ---------- 5. LlmObservabilityConnectionHooks ----------
-
-pub(super) struct LlmObservabilityConnectionHooks;
-
-/// The AI providers and AI tools that can be connected (`LlmConnectionCatalog`).
-const LLM_SERVICES: [(&str, &str); 8] = [
-    ("openai", "OpenAI"),
-    ("anthropic", "Anthropic"),
-    ("azure-openai", "Azure OpenAI and Microsoft Foundry"),
-    ("aws-bedrock", "Amazon Bedrock"),
-    ("google-vertex-ai", "Google Vertex AI"),
-    ("cursor", "Cursor"),
-    ("claude-enterprise", "Claude Enterprise"),
-    ("microsoft-365-copilot", "Microsoft 365 Copilot"),
-];
-
-fn llm_service_title(provider: &str) -> Option<&'static str> {
-    let service = LLM_SERVICES.iter().find(|(id, _)| *id == provider);
-    service.map(|(_, title)| *title)
-}
-
-pub(super) struct LlmUpdateCarry {
-    pub(super) credentials_changed: bool,
-}
-
-#[async_trait]
-impl ModelHooks for LlmObservabilityConnectionHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let provider = create_by.data.get("provider").and_then(Value::as_str);
-        let title = provider.and_then(llm_service_title).ok_or_else(|| {
-            DbError::BadData(
-                "Provider must be one of the AI providers and AI tools OneUptime can connect to."
-                    .to_string(),
-            )
-        })?;
-        let readers = row_str(&create_by.data, "conversationReaders");
-        if !readers.is_empty() && !matches!(readers, "admins" | "everyone") {
-            return Err(DbError::BadData(
-                "conversationReaders must be \"admins\" or \"everyone\".".to_string(),
-            ));
-        }
-        name_connection(&mut create_by, title.to_string());
-        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_config_urls(&cfg, true)?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        create_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let readers = row_str(&update_by.data, "conversationReaders");
-        if !readers.is_empty() && !matches!(readers, "admins" | "everyone") {
-            return Err(DbError::BadData(
-                "conversationReaders must be \"admins\" or \"everyone\".".to_string(),
-            ));
-        }
-        let touches_cfg = update_by.data.contains_key("config");
-        let touches_sec = update_by.data.contains_key("secrets");
-        let touches_prov = update_by.data.contains_key("provider");
-        if !touches_cfg && !touches_sec && !touches_prov {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let Some((_, current)) = find_caller_owned_connection_for_update(
-            ctx,
-            &mut update_by,
-            "LLM observability connection",
-        )
-        .await?
-        else {
-            return Ok(OnUpdate::new(update_by));
-        };
-        let stored_prov = row_str(&current, "provider").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
-        }
-        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-        let merged_cfg = if touches_cfg {
-            let inc = parse_json_object(update_by.data.get("config"), "config")?;
-            let merged = merge_settings_json(&stored_cfg, &inc);
-            validate_config_urls(&merged, true)?;
-            update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged.clone()));
-            merged
-        } else {
-            stored_cfg.clone()
-        };
-        let merged_sec = if touches_sec {
-            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            let merged = merge_secrets_json(&stored_sec, &inc, None, &stored_prov)?;
-            update_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&merged));
-            merged
-        } else {
-            stored_sec.clone()
-        };
-
-        let credentials_changed = merged_cfg != stored_cfg || merged_sec != stored_sec;
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(LlmUpdateCarry {
-                credentials_changed,
-            }),
-        ))
-    }
-
-    async fn on_update_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: &mut UpdateBy,
-    ) -> Result<(), DbError> {
-        if update_by.data.contains_key("config")
-            || update_by.data.contains_key("secrets")
-            || update_by.data.get("isEnabled") == Some(&Value::Bool(true))
-        {
-            update_by.data.insert("nextPullAt".to_string(), Value::Null);
-            update_by.data.insert("lastError".to_string(), Value::Null);
-        }
-        Ok(())
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<LlmUpdateCarry>() else {
-            return Ok(());
-        };
-        if !carry.credentials_changed {
-            return Ok(());
-        }
-        if let Some(pool) = ctx.service.primary_pool() {
-            for &id in updated_ids {
-                let _ = sqlx::query(
-                    r#"UPDATE "LlmObservabilityConnection"
-                       SET "pullState" = NULL,
-                           "lastPullResult" = NULL,
-                           "lastPulledAt" = NULL,
-                           "lastSuccessfulPullAt" = NULL
-                       WHERE "_id" = $1"#,
-                )
-                .bind(id)
-                .execute(pool)
-                .await;
-            }
-        }
-        Ok(())
-    }
-}
-
 // ---------- 7. AuditLogExportHooks ----------
-
-const AUDIT_LOG_EXPORT_DEFAULT_SCHEMA_VERSION: i64 = 3;
-const AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION: i64 = 1;
-const AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION: i64 = 3;
-
-fn parse_audit_log_export_schema_version(
-    val: Option<&Value>,
-    allow_default: bool,
-) -> Result<i64, DbError> {
-    match val {
-        None | Some(Value::Null) if allow_default => Ok(AUDIT_LOG_EXPORT_DEFAULT_SCHEMA_VERSION),
-        Some(Value::Number(n)) => {
-            if let Some(v) = n.as_i64() {
-                if (AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION..=AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION)
-                    .contains(&v)
-                {
-                    return Ok(v);
-                }
-            } else if let Some(f) = n.as_f64() {
-                if f.is_finite()
-                    && f.fract() == 0.0
-                    && f >= AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION as f64
-                    && f <= AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION as f64
-                {
-                    return Ok(f as i64);
-                }
-            }
-            Err(DbError::BadData(
-                "Record Version must be 1, 2 or 3.".to_string(),
-            ))
-        }
-        _ => Err(DbError::BadData(
-            "Record Version must be 1, 2 or 3.".to_string(),
-        )),
-    }
-}
 
 fn should_block_private_addresses_for_project_export(is_billing_enabled: bool) -> bool {
     let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
@@ -1422,27 +951,7 @@ fn audit_log_export_allow_private(is_instance_export: bool, is_billing_enabled: 
 }
 
 fn validate_syslog_host_egress(raw_host: &str, allow_private: bool) -> Result<(), DbError> {
-    let trimmed = raw_host.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 253
-        || trimmed.bytes().any(|b| b <= 32 || b == 127)
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('@')
-    {
-        return Err(DbError::BadData(
-            "Host must be a host name or an IP address, without a scheme or a port, such as syslog.example.com."
-                .to_string(),
-        ));
-    }
-    let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
-    let colon_count = bare.matches(':').count();
-    if colon_count == 1 {
-        return Err(DbError::BadData(
-            "Host must be a host name or an IP address, without a scheme or a port, such as syslog.example.com."
-                .to_string(),
-        ));
-    }
+    let bare = raw_host.trim_start_matches('[').trim_end_matches(']');
     if is_forbidden_hostname(bare) {
         return Err(DbError::BadData(
             "Syslog host cannot target an internal or loopback address.".to_string(),
@@ -1478,15 +987,8 @@ fn validate_audit_log_export_egress(
     allow_private: bool,
 ) -> Result<(), DbError> {
     validate_config_urls(cfg, allow_private)?;
-    if dest_type.eq_ignore_ascii_case("syslog") {
-        let host = cfg
-            .get("host")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if !host.is_empty() {
-            validate_syslog_host_egress(host, allow_private)?;
-        }
+    if dest_type == "syslog" {
+        validate_syslog_host_egress(row_str(cfg, "host"), allow_private)?;
     }
     Ok(())
 }
@@ -1508,11 +1010,13 @@ impl ModelHooks for AuditLogExportHooks {
             ));
         }
         let settings = ExportSettings::of_new(&create_by.data)?;
-        let schema_version =
-            parse_audit_log_export_schema_version(create_by.data.get("schemaVersion"), true)?;
+        let version = match create_by.data.get("schemaVersion") {
+            None | Some(Value::Null) => NEWEST_RECORD_VERSION,
+            Some(picked) => read_record_version(picked)?,
+        };
         create_by
             .data
-            .insert("schemaVersion".to_string(), Value::from(schema_version));
+            .insert("schemaVersion".to_string(), json!(version));
         let starts_at = read_start(create_by.data.get("startsAt"))?.unwrap_or_else(Utc::now);
         create_by
             .data
@@ -1536,12 +1040,11 @@ impl ModelHooks for AuditLogExportHooks {
         let touches_cfg = update_by.data.contains_key("config");
         let touches_sec = update_by.data.contains_key("secrets");
         let touches_dest = update_by.data.contains_key("destinationType");
-        if update_by.data.contains_key("schemaVersion") {
-            let schema_version =
-                parse_audit_log_export_schema_version(update_by.data.get("schemaVersion"), false)?;
+        if let Some(picked) = update_by.data.get("schemaVersion") {
+            let version = read_record_version(picked)?;
             update_by
                 .data
-                .insert("schemaVersion".to_string(), Value::from(schema_version));
+                .insert("schemaVersion".to_string(), json!(version));
         }
         if update_by.data.contains_key("startsAt") {
             let starts_at = read_start(update_by.data.get("startsAt"))?.ok_or_else(|| {
@@ -1563,14 +1066,11 @@ impl ModelHooks for AuditLogExportHooks {
             return Ok(OnUpdate::new(update_by));
         };
         let stored_dest = row_str(&current, "destinationType").to_string();
-        if touches_dest {
-            let inc_dest = row_str(&update_by.data, "destinationType");
-            if !inc_dest.eq_ignore_ascii_case(&stored_dest) {
-                return Err(DbError::BadData(
-                    "The destination of an export cannot be changed. Create a new export instead."
-                        .to_string(),
-                ));
-            }
+        if touches_dest && row_str(&update_by.data, "destinationType") != stored_dest {
+            return Err(DbError::BadData(
+                "The destination of an export cannot be changed. Create a new export instead."
+                    .to_string(),
+            ));
         }
         if touches_cfg || touches_sec {
             let is_instance_export = extract_uuid_value(current.get("projectId")).is_none();

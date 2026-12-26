@@ -32,6 +32,7 @@ pub mod code_repository;
 pub mod column_value;
 pub mod column_writers;
 pub mod common;
+pub mod connections;
 pub mod created_entries;
 mod custom_fields;
 pub mod custom_role_sync;

@@ -675,7 +675,7 @@ async fn aws_commitments_are_listed_alerted_pruned_and_kept_on_refusal() -> Test
     let connection = w
         .add_connection(
             "aws",
-            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER"}),
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER0000000001"}),
             json!({"secretAccessKey": "reader-secret"}),
             json!({
                 "inventoryListedAt": iso(now),

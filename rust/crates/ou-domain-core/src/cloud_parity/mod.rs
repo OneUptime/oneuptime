@@ -27,6 +27,7 @@ pub(super) use uuid::Uuid;
 
 mod added_metrics;
 mod call_sms_providers;
+pub(crate) mod cloud_settings;
 mod connection_hooks;
 pub(crate) mod connection_settings;
 mod custom_channels;
