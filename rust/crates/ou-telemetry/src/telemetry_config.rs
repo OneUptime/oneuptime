@@ -96,6 +96,12 @@ pub enum TelemetryConfigKind {
 /// (`COLUMNS_INGEST_NEVER_READS`).
 const COLUMNS_INGEST_NEVER_READS: [&str; 2] = ["droppedCount", "lastDroppedAt"];
 
+/// The services' table: a scrub rule for one service goes by the name of the service's telemetry
+/// too, and passes from a service that was deleted to the one that has that name next (#20395).
+const SERVICE_TABLE: &str = "Service";
+/// Where a service has that name.
+const SERVICE_NAME_COLUMNS: [&str; 2] = ["telemetryServiceName", "name"];
+
 impl TelemetryConfigKind {
     /// Every kind.
     pub const ALL: [Self; 8] = [
@@ -385,10 +391,23 @@ impl TelemetryConfigVersions {
 #[async_trait]
 impl WrittenRowsListener for TelemetryConfigVersions {
     async fn rows_written(&self, written: RowsWritten<'_>) {
+        let writes_all = written.columns.is_empty();
+        if written.table_name == SERVICE_TABLE {
+            let mut columns = written.columns.iter();
+            if writes_all || columns.any(|column| SERVICE_NAME_COLUMNS.contains(column)) {
+                for kind in [
+                    TelemetryConfigKind::LogScrubRules,
+                    TelemetryConfigKind::TraceScrubRules,
+                ] {
+                    self.changed(kind, &written.project_ids).await;
+                }
+            }
+            return;
+        }
         let Some(kind) = TelemetryConfigKind::of_table(written.table_name) else {
             return;
         };
-        let is_only_counted = !written.columns.is_empty()
+        let is_only_counted = !writes_all
             && (written.columns.iter()).all(|column| COLUMNS_INGEST_NEVER_READS.contains(column));
         if !is_only_counted {
             self.changed(kind, &written.project_ids).await;
@@ -396,16 +415,16 @@ impl WrittenRowsListener for TelemetryConfigVersions {
     }
 }
 
-/// Has `versions` told of every write of the tables ingest reads configuration from, by any
-/// service `registry` is handed to.
+/// Has `versions` told of every write of the tables ingest reads configuration from, and of the
+/// services, by any service `registry` is handed to.
 pub fn announce_writes(
     registry: &mut PgHookRegistry,
     versions: &Arc<TelemetryConfigVersions>,
 ) -> Result<(), HookRegistryError> {
-    for table in TelemetryConfigKind::ALL
+    let tables = TelemetryConfigKind::ALL
         .iter()
-        .flat_map(|kind| kind.tables())
-    {
+        .flat_map(|kind| kind.tables());
+    for table in tables.chain([&SERVICE_TABLE]) {
         let listener = Arc::clone(versions) as Arc<dyn WrittenRowsListener>;
         registry.tell_of_writes(table, listener)?;
     }

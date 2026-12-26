@@ -30,6 +30,7 @@ use crate::security_vault::{
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, PgTelemetryServiceStore,
     ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
+    SERVICE_NAME_STAMP,
 };
 use crate::syslog_raw_copies;
 use crate::telemetry_config::TelemetryConfigVersions;
@@ -79,10 +80,8 @@ impl NamedService {
         };
         log.attributes
             .insert("oneuptime.service.id".to_string(), self.service_id.clone());
-        log.attributes.insert(
-            "oneuptime.service.name".to_string(),
-            self.service_name.clone(),
-        );
+        log.attributes
+            .insert(SERVICE_NAME_STAMP.to_string(), self.service_name.clone());
         log.attribute_keys = log.attributes.keys().cloned().collect();
     }
 }

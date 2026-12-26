@@ -91,6 +91,7 @@ fn a_pattern_scrubs_what_its_detectors_find_at_ingest() {
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
+            service_name: None,
             attribute_keys: Vec::new(),
             sort_order: 0,
         }]);

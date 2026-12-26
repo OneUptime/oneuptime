@@ -17,6 +17,7 @@ use crate::pipelines::{
     ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError,
 };
 use crate::project_rules::{ReadRules, RuleRows, MAX_KEPT_BYTES};
+use crate::service_resolution::same_text;
 use crate::telemetry_config::{
     pg_project_set_read, ConfigReadError, ConfiguredProjects, FailedLoads, PipelineCache,
     TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL, MAX_CACHED_PROJECTS,
@@ -39,9 +40,13 @@ pub const MAX_SCRUB_RULE_KEY_LENGTH: usize = 256;
 
 /// A project's enabled rules, as `findBy` reads them: the list's order, two
 /// rules at one number the older first, then by id, at most `LIMIT_MAX`.
+///
+/// A rule for one service comes with the name the service's telemetry comes
+/// under: the one the service has, or the one the database wrote on the rule
+/// when the service was deleted (`KeepScrubRulesOfDeletedServices`, #20395).
 fn rules_sql(table: &str) -> String {
     format!(
-        r#"SELECT _id::text AS id, "name", "patternType" AS pattern_type, "customRegex" AS custom_regex, "scrubAction" AS scrub_action, "fieldsToScrub" AS fields_to_scrub, "sortOrder" AS sort_order, "serviceId"::text AS service_id, "attributeKeys" AS attribute_keys FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "sortOrder" ASC, "createdAt" ASC, _id ASC LIMIT 10000"#
+        r#"SELECT _id::text AS id, "name", "patternType" AS pattern_type, "customRegex" AS custom_regex, "scrubAction" AS scrub_action, "fieldsToScrub" AS fields_to_scrub, "sortOrder" AS sort_order, "serviceId"::text AS service_id, COALESCE("deletedServiceName", (SELECT s."telemetryServiceName" FROM "Service" s WHERE s."_id" = "{table}"."serviceId")) AS service_name, "attributeKeys" AS attribute_keys FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "sortOrder" ASC, "createdAt" ASC, _id ASC LIMIT 10000"#
     )
 }
 
@@ -246,6 +251,9 @@ fn scrub_rule(row: &PgRow, signal: Signal) -> Result<Option<ScrubRule>, sqlx::Er
         },
         fields_to_scrub,
         service_id: row.try_get("service_id")?,
+        service_name: row
+            .try_get::<Option<String>, _>("service_name")?
+            .map(|name| same_text(&name)),
         attribute_keys: read_scrub_rule_keys(
             row.try_get::<Option<Value>, _>("attribute_keys")?.as_ref(),
         ),

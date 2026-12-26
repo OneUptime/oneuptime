@@ -1106,6 +1106,44 @@ async fn a_write_of_a_table_ingest_reads_says_whose_configuration_changed() -> T
     Ok(())
 }
 
+/// A scrub rule for one service goes by the name of the service's telemetry too (#20395): a service
+/// that is added, renamed or deleted has its project's scrub rules read again, and nothing else.
+#[tokio::test]
+async fn a_service_that_is_added_renamed_or_deleted_has_the_scrub_rules_read_again() -> TestResult {
+    let versions = TelemetryConfigVersions::new(Some(TestValkey::new()), None, ManualClock::new());
+    let write_changes: [(&[&'static str], bool); 4] = [
+        (&[], true),
+        (&["name"], true),
+        (&["lastSeenAt", "telemetryServiceName"], true),
+        (&["lastSeenAt", "description"], false),
+    ];
+    for (columns, names_it) in write_changes {
+        let mut before = Vec::new();
+        for kind in KINDS {
+            before.push(versions.project_version(kind, "p-1").await);
+        }
+        let written = RowsWritten {
+            table_name: "Service",
+            project_ids: vec!["p-1".to_string()],
+            columns: columns.to_vec(),
+        };
+        versions.rows_written(written).await;
+        for (kind, before) in KINDS.into_iter().zip(before) {
+            let goes_by_it = matches!(
+                kind,
+                TelemetryConfigKind::LogScrubRules | TelemetryConfigKind::TraceScrubRules
+            );
+            let is_read_again = versions.project_version(kind, "p-1").await != before;
+            assert_eq!(
+                is_read_again,
+                names_it && goes_by_it,
+                "{kind:?} {columns:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The names between double quotes in `source` that are OneUptime's tables, comments left out.
 fn tables_named_in(source: &str) -> Vec<&str> {
     source

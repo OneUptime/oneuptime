@@ -35,6 +35,7 @@ import {
   TRACE_SCRUB_RULE_FORM_OPTIONS,
   getTraceScrubRuleFormFields,
   withAttributeKeysOneALine,
+  withDeletedServiceKept,
 } from "../../../Components/Telemetry/ScrubRuleForm";
 import HashInsteadNotice, {
   HashInsteadFormNote,
@@ -45,6 +46,7 @@ import {
 } from "../../../Components/Telemetry/HashInstead/UseScrubRulesHidingAddresses";
 import { ScrubRuleHidingAddresses } from "Common/Types/Telemetry/ScrubRuleAddresses";
 import ScrubRulePatternPill from "../../../Components/Telemetry/ScrubRulePatternPill";
+import ScrubRuleScopeCell from "../../../Components/Telemetry/ScrubRuleScopeCell";
 import ScrubRuleReadersPreview, {
   ScrubRuleReadersPreviewRule,
 } from "../../../Components/Telemetry/FieldReaders/ScrubRuleReadersPreview";
@@ -212,6 +214,8 @@ A **Sensitive Attribute Keys** rule always scrubs attribute and event attribute 
 
 A new rule scrubs the spans of every service. Under **More fields**, pick one service in **Only for one service**: the rule scrubs that service's spans, and other services' spans stay as they are. The **Scope** column says which a rule does. A rule Data Security's **Scrub It** makes is for the service the data was found in.
 
+When that service is deleted, the rule stays, and **Scope** says that the service is deleted. When spans arrive under its name again, OneUptime adds the service back, and they are scrubbed as before. Delete the rule when you no longer need it.
+
 ## What It Changes for Others
 
 Before you save a rule, or turn one on, the form lists what reads the values it would hide: monitors, dashboards, saved views, recording rules and SLOs, and what Security Events would lose. From then on they read what the rule leaves: a monitor that filters on a hidden value stops matching it, and a chart grouped by it no longer shows the real values. The rule is saved either way; the list is there so you decide knowing.
@@ -366,12 +370,14 @@ const TraceScrubRules: FunctionComponent<
       formFields={formFields}
       /*
        * The attributes a rule names, one a line, as its form's fields take
-       * them (#10751).
+       * them (#10751), and the service it is for, which may be deleted
+       * (#20395).
        */
+      editFormAlsoReads={["serviceId"]}
       onEditFormItemFetched={async (
         item: TraceScrubRule,
       ): Promise<TraceScrubRule> => {
-        return withAttributeKeysOneALine(item);
+        return withDeletedServiceKept(withAttributeKeysOneALine(item));
       }}
       onFetchSuccess={(rules: Array<TraceScrubRule>) => {
         valueCounts.setRuleIds(
@@ -537,28 +543,20 @@ const TraceScrubRules: FunctionComponent<
         },
         /*
          * Whose spans the rule scrubs (#10433): one service's, or every
-         * service's, as the metric pipeline rules say it.
+         * service's.
          */
         {
           field: { service: { name: true } },
           title: "Scope",
           type: FieldType.Element,
           getElement: (item: TraceScrubRule): ReactElement => {
-            if (item.service?.name) {
-              return (
-                <span className="inline-flex items-center text-sm font-medium text-gray-900">
-                  <span className="text-gray-500 me-1">
-                    {translator.translateText("Service:")}
-                  </span>
-                  {item.service.name}
-                </span>
-              );
-            }
-
             return (
-              <span className="text-sm text-gray-500">
-                {translator.translateText("Project-wide")}
-              </span>
+              <ScrubRuleScopeCell
+                rule={item}
+                deletedServiceName={valueCounts.deletedServiceNameOf(
+                  item._id?.toString() || "",
+                )}
+              />
             );
           },
         },

@@ -391,8 +391,12 @@ export default class TraceScrubRule extends BaseModel {
    * scrubs the spans that service sends - and the exceptions and AI calls
    * copied from them - and no other's, as a metric pipeline rule for a
    * service does. None for every service and app of the project, as every
-   * rule saved before a rule could name one. A rule goes with its service
-   * when the service is deleted: no span of it is left to scrub.
+   * rule saved before a rule could name one.
+   *
+   * A rule outlives its service (#20395). The database holds no foreign key
+   * for it, whatever onDelete says below: it keeps the name the service's
+   * spans came under on the rule, and gives the rule to the service that has
+   * the name next (the migration KeepScrubRulesOfDeletedServices).
    */
   @ColumnAccessControl({
     create: [

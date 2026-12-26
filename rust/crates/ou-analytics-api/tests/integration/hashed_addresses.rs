@@ -146,6 +146,7 @@ async fn store(pool: &PgPool, clickhouse: &ClickHouseClient, project: &str) -> T
         scrub_action: ScrubActionType::Hash,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: None,
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: 1,
     };

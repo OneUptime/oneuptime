@@ -106,7 +106,7 @@ Le regole danno ai nuovi servizi le loro etichette e i loro proprietari alla cre
 Archiviate un servizio che non osservate più ma di cui volete conservare la cronologia. Un servizio archiviato è nascosto in **Tutti i servizi**, ma continua a raccogliere telemetria. Archiviatelo dalla sua pagina **Impostazioni**, oppure selezionatene più di uno nell'elenco. Per recuperarne uno, aprite **Servizi → Avanzato → Archiviato**.
 
 > [!WARNING]
-> Eliminare un servizio elimina anche le sue source map, e le regole della pipeline delle metriche e i budget di costo LLM impostati per esso. Se OneUptime riceve ancora la sua telemetria, il servizio viene ricreato, senza le etichette, i proprietari e le impostazioni che gli avevate dato. Per toglierlo dall'elenco conservando tutto, archiviatelo invece.
+> Eliminare un servizio elimina anche le sue source map, e le regole della pipeline delle metriche e i budget di costo LLM impostati per esso. Se OneUptime riceve ancora la sua telemetria, il servizio viene ricreato, senza le etichette, i proprietari e le impostazioni che gli avevate dato. Le [regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules#mascherare-i-dati-sensibili) impostate per esso restano e mascherano quella telemetria come prima. Per toglierlo dall'elenco conservando tutto, archiviatelo invece.
 
 ## Risoluzione dei problemi
 

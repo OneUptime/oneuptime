@@ -60,6 +60,7 @@ fn rule(pattern_type: ScrubPatternType) -> ScrubRule {
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: None,
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: 0,
     }

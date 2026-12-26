@@ -2,7 +2,7 @@
 //!
 //! - `POST /api/telemetry/scrub-rule-value-counts` (Node's `ScrubRuleValueCountsAPI`): how many
 //!   values each rule of a page changed in the last week, and in which services and versions, as
-//!   the ingest counted them;
+//!   the ingest counted them, and which of the rules were for a service that is deleted now;
 //! - `POST /api/telemetry/scrub-rules-hiding-addresses` (`ScrubRuleAddressesAPI`): the IP Address
 //!   rules that keep Security Events from naming the address an attack came from;
 //! - `POST /api/telemetry/scrub-rule-hash-instead`: switches one of them to Hash, so people read a
@@ -253,6 +253,45 @@ pub struct RuleValueCount {
     pub services: Vec<ServiceValueCount>,
 }
 
+/// A rule that is for one service, which was deleted since. It reads the telemetry that still
+/// arrives under the service's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleOfDeletedService {
+    /// The rule's id.
+    scrub_rule_id: String,
+    /// The name.
+    service_name: String,
+}
+
+/// Those of the rules `rule_ids` of the project whose service is deleted.
+async fn rules_of_deleted_services(
+    pool: &PgPool,
+    project_id: &str,
+    signal: RuleSignal,
+    rule_ids: &[String],
+) -> Result<Vec<RuleOfDeletedService>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "_id"::text, "deletedServiceName" FROM "{}"
+            WHERE "projectId" = $1::uuid AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL
+              AND "deletedServiceName" IS NOT NULL
+            ORDER BY "sortOrder", "_id""#,
+        signal.table_name()
+    );
+    let rules: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(rule_ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(rules
+        .into_iter()
+        .map(|(scrub_rule_id, service_name)| RuleOfDeletedService {
+            scrub_rule_id,
+            service_name,
+        })
+        .collect())
+}
+
 /// The rules a request asks about, each once (`readScrubRuleValueCountsRequest`); `None` for a
 /// request that names no kind of rule.
 pub fn counts_asked(body: &Value) -> Option<(RuleSignal, Vec<String>)> {
@@ -457,6 +496,15 @@ async fn value_counts(
         )
     })?;
     refuse(signal.readers(), state, headers, &asked.body).await?;
+    let of_deleted_services = match state.store.pg_pool() {
+        Some(pool) => rules_of_deleted_services(pool, &asked.project_id, signal, &rule_ids)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(project_id = %asked.project_id, %error, "the scrub rules of deleted services could not be read");
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
     let since = Utc::now() - Duration::days(COUNT_DAYS);
     let answer = |is_checked: bool, rules: Vec<RuleValueCount>| {
         ok(json!({
@@ -464,6 +512,7 @@ async fn value_counts(
             "days": COUNT_DAYS,
             "isChecked": is_checked,
             "rules": rules,
+            "rulesOfDeletedServices": of_deleted_services,
         }))
     };
     if rule_ids.is_empty() {

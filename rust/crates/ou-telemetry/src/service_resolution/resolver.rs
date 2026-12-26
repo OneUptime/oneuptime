@@ -525,7 +525,7 @@ impl TelemetryServiceResolver {
                 SERVICE_ENTITY_TYPE => {
                     stamps.insert("oneuptime.service.id".to_string(), entity_id.to_string());
                     if let Some(name) = entity_name {
-                        stamps.insert("oneuptime.service.name".to_string(), name.to_string());
+                        stamps.insert(SERVICE_NAME_STAMP.to_string(), name.to_string());
                     }
                 }
                 HOST_ENTITY_TYPE => {
@@ -1203,7 +1203,7 @@ pub(super) fn non_empty(text: String) -> Option<String> {
 }
 
 /// The name as Node compares names: lower-cased, then trimmed.
-pub(super) fn same_text(name: &str) -> String {
+pub(crate) fn same_text(name: &str) -> String {
     js_trim(&name.to_lowercase()).to_string()
 }
 

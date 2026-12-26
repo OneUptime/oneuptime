@@ -169,6 +169,59 @@ async fn a_rules_count_is_what_the_ingest_counted_in_the_last_week() -> TestResu
     Ok(())
 }
 
+/// A rule that was only for a service that is deleted now is answered with the name the service's
+/// telemetry comes under, whether or not its counts can be read (#20395).
+#[tokio::test]
+async fn a_rule_of_a_deleted_service_is_answered_with_the_services_name() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (router, store) = platform_over(&pool, None);
+    let [project, other_project] = [(); 2].map(|()| Uuid::new_v4().to_string());
+    let mut services = Vec::new();
+    for (project, name) in [
+        (&project, "checkout"),
+        (&project, "web"),
+        (&other_project, "checkout"),
+    ] {
+        let service = Uuid::new_v4().to_string();
+        let row = json!({
+            "_id": service, "projectId": project, "name": name, "telemetryServiceName": name,
+        });
+        store.seed_row("Service", row).await?;
+        services.push(service);
+    }
+    let mut rules = Vec::new();
+    for (table, project, of) in [
+        ("LogScrubRule", &project, json!(services[0])),
+        ("LogScrubRule", &project, json!(services[1])),
+        ("LogScrubRule", &project, Value::Null),
+        ("LogScrubRule", &other_project, json!(services[2])),
+        ("TraceScrubRule", &project, json!(services[0])),
+    ] {
+        let of = json!({ "serviceId": of });
+        rules.push(seed_rule(&store, table, project, "Emails", of).await?);
+    }
+    for gone in [&services[0], &services[2]] {
+        sqlx::query(r#"DELETE FROM "Service" WHERE "_id" = $1::uuid"#)
+            .bind(gone)
+            .execute(&pool)
+            .await?;
+    }
+
+    let owner = Uuid::new_v4().to_string();
+    let owner = user_headers(&owner, &project);
+    for (signal, rule) in [("log", &rules[0]), ("trace", &rules[4])] {
+        let request = json!({ "signal": signal, "scrubRuleIds": rules });
+        let (status, answer) = post(&router, COUNTS, &owner, request).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["rulesOfDeletedServices"],
+            json!([{ "scrubRuleId": rule, "serviceName": "checkout" }]),
+            "{signal}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn counts_are_for_who_may_read_that_kind_of_rule() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

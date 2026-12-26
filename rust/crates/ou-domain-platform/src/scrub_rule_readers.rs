@@ -334,6 +334,7 @@ fn value_pattern(rule: &ScrubRuleReading, keys: &[String]) -> Option<CompiledScr
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::default(),
         service_id: None,
+        service_name: None,
         attribute_keys: keys.to_vec(),
         sort_order: 0,
     }])

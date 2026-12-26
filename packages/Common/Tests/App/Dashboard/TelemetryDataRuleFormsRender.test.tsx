@@ -59,6 +59,7 @@ const PROJECT_ID: ObjectID = new ObjectID(
 );
 const NEW_ID: string = "55555555-5555-4555-8555-555555555555";
 const RULE_ID: string = "66666666-6666-4666-8666-666666666666";
+const DELETED_SERVICE_ID: string = "77777777-7777-4777-8777-777777777777";
 
 interface MockTable {
   mode: "create" | "edit";
@@ -103,6 +104,7 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
               formType: FormType.Update,
               // As the real table hands its Edit form the record it fetched.
               onItemFetched: props.onEditFormItemFetched,
+              alsoReadColumns: props.editFormAlsoReads,
             }}
           />
         );
@@ -348,6 +350,7 @@ beforeEach(() => {
     days: 7,
     isChecked: true,
     rules: [],
+    rulesOfDeletedServices: [],
   });
   /*
    * What reads the values a scrub rule would hide (#10433), which the scrub
@@ -1028,6 +1031,45 @@ describe.each(SCRUB_RULE_PAGES)("$name", (page: ScrubRulePage) => {
       await waitFor(() => {
         expect(hasSetChip(dialog())).toBe(true);
       });
+    });
+
+    /*
+     * The service a rule is for is deleted, and the rule names it still
+     * (#20395): saved as it was opened, the rule is for no other service,
+     * and not for every one.
+     */
+    test("keeps the deleted service a rule is for", async () => {
+      getItemMock.mockImplementation((() => {
+        return Promise.resolve(
+          storedRule({ serviceId: new ObjectID(DELETED_SERVICE_ID) }),
+        );
+      }) as never);
+
+      const user: UserEvent = await renderPage(page.Page, "edit");
+
+      await within(dialog()).findByDisplayValue("Card numbers");
+      expect(getItemMock.mock.calls[0]?.[0]).toMatchObject({
+        select: { service: true, serviceId: true },
+      });
+      await waitFor(() => {
+        expect(setChips(dialog())).toEqual(["Only for one service"]);
+      });
+
+      await user.click(advancedHeader());
+      expect(
+        await within(dialog()).findByText("A deleted service"),
+      ).toBeInTheDocument();
+      await submit();
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+
+      const service: BaseModel | undefined = sentModel()["service"] as
+        | BaseModel
+        | undefined;
+
+      expect(service?._id?.toString()).toBe(DELETED_SERVICE_ID);
     });
 
     /*

@@ -106,7 +106,7 @@ Des règles donnent leurs étiquettes et leurs propriétaires aux nouveaux servi
 Archivez un service que vous ne surveillez plus mais dont vous voulez garder l'historique. Un service archivé est masqué dans **Tous les services**, mais il continue de recevoir de la télémétrie. Archivez-le depuis sa page **Paramètres**, ou sélectionnez-en plusieurs dans la liste. Pour en rétablir un, ouvrez **Services → Avancé → Archivé**.
 
 > [!WARNING]
-> Supprimer un service supprime aussi ses source maps, ainsi que les règles de pipeline de métriques et les budgets de coût LLM définis pour lui. Si OneUptime reçoit encore sa télémétrie, le service est recréé, sans les étiquettes, les propriétaires et les paramètres que vous lui aviez donnés. Pour le retirer de la liste en gardant tout, archivez-le plutôt.
+> Supprimer un service supprime aussi ses source maps, ainsi que les règles de pipeline de métriques et les budgets de coût LLM définis pour lui. Si OneUptime reçoit encore sa télémétrie, le service est recréé, sans les étiquettes, les propriétaires et les paramètres que vous lui aviez donnés. Les [règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles) définies pour lui restent et masquent cette télémétrie comme avant. Pour le retirer de la liste en gardant tout, archivez-le plutôt.
 
 ## Dépannage
 

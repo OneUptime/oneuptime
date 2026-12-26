@@ -106,7 +106,7 @@ Regler giver nye tjenester deres etiketter og ejere, når de oprettes, opdagede 
 Arkiver en tjeneste, du ikke længere holder øje med, men hvis historik du vil beholde. En arkiveret tjeneste er skjult i **Alle tjenester**, men den bliver ved med at indsamle telemetri. Arkiver den fra dens side **Indstillinger**, eller markér flere i listen. For at hente en tilbage skal du åbne **Tjenester → Avanceret → Arkiveret**.
 
 > [!WARNING]
-> Når du sletter en tjeneste, slettes også dens source maps samt de metrik-pipelineregler og LLM-omkostningsbudgetter, der er sat for den. Hvis OneUptime stadig modtager dens telemetri, oprettes tjenesten igen, uden de etiketter, ejere og indstillinger, du gav den. Arkiver den i stedet for at tage den af listen og beholde alt.
+> Når du sletter en tjeneste, slettes også dens source maps samt de metrik-pipelineregler og LLM-omkostningsbudgetter, der er sat for den. Hvis OneUptime stadig modtager dens telemetri, oprettes tjenesten igen, uden de etiketter, ejere og indstillinger, du gav den. [Scrub-reglerne](/docs/telemetry/drop-filters-and-scrub-rules#rens-følsomme-data) for den bliver og renser den telemetri som før. Arkiver den i stedet for at tage den af listen og beholde alt.
 
 ## Fejlfinding
 

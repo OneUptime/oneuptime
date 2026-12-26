@@ -106,7 +106,7 @@ Regels geven nieuwe services hun labels en eigenaren bij het aanmaken, ook ontde
 Archiveer een service die u niet meer volgt maar waarvan u de geschiedenis wilt bewaren. Een gearchiveerde service is verborgen in **Alle services**, maar blijft telemetrie verzamelen. Archiveer hem vanaf zijn pagina **Instellingen**, of selecteer er meerdere in de lijst. Om er een terug te halen, opent u **Services → Geavanceerd → Gearchiveerd**.
 
 > [!WARNING]
-> Een service verwijderen verwijdert ook de source maps ervan, en de pipelineregels voor metrieken en de LLM-kostenbudgetten die ervoor zijn ingesteld. Als OneUptime de telemetrie ervan nog ontvangt, wordt de service opnieuw aangemaakt, zonder de labels, eigenaren en instellingen die u hem gaf. Om hem van de lijst te halen en alles te bewaren, archiveert u hem in plaats daarvan.
+> Een service verwijderen verwijdert ook de source maps ervan, en de pipelineregels voor metrieken en de LLM-kostenbudgetten die ervoor zijn ingesteld. Als OneUptime de telemetrie ervan nog ontvangt, wordt de service opnieuw aangemaakt, zonder de labels, eigenaren en instellingen die u hem gaf. De [scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen) ervoor blijven en schonen die telemetrie op zoals voorheen. Om hem van de lijst te halen en alles te bewaren, archiveert u hem in plaats daarvan.
 
 ## Problemen oplossen
 
