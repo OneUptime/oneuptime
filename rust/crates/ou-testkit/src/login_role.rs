@@ -1,4 +1,5 @@
-//! A role of PostgreSQL whose password a test changes, as a person or a tool rotates it.
+//! A role of PostgreSQL that a test changes: its password, as a person or a tool rotates it, and
+//! the settings its sessions have.
 
 use crate::{
     execute_admin, quote_pg_ident, run_detached, service_url, unique_name, TestkitError, PG_URL_VAR,
@@ -27,6 +28,13 @@ impl TestPgRole {
     /// Its name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Gives its sessions a setting that nobody has to ask for, such as a time zone.
+    pub async fn give(&self, setting: &str, value: &str) -> Result<(), TestkitError> {
+        let role = quote_pg_ident(&self.name);
+        let statement = format!("ALTER ROLE {role} SET {setting} TO '{value}'");
+        execute_admin(&self.admin_url, &statement).await
     }
 
     /// Changes its password, and ends the connections it has, which PostgreSQL would leave open.

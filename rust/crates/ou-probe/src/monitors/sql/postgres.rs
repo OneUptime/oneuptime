@@ -408,6 +408,7 @@ mod tests {
     use super::*;
     use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
     use crate::monitors::sql::DEFAULT_STATEMENT_TIMEOUT_MS;
+    use ou_testkit::{or_skip, CancelledOrders};
     use serde_json::json;
     use std::net::SocketAddr;
     use std::time::Instant;
@@ -453,6 +454,34 @@ mod tests {
         config.reject_unauthorized_ssl = false;
         let options = connect_options(&config, 5432, "app", false);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Require));
+        Ok(())
+    }
+
+    /// The documentation's query counts minutes as the database's own client does with the login.
+    /// A time that names its zone is the same moment in each.
+    #[tokio::test]
+    async fn a_query_counts_minutes_in_the_time_zone_of_its_login() -> TestResult {
+        let orders = or_skip!(CancelledOrders::create().await?);
+        let url = orders.url();
+        let config = SqlConnectionConfig::from_json(
+            &json!({
+                "host": url.host_str(),
+                "port": url.port(),
+                "databaseName": url.path().trim_start_matches('/'),
+                "username": url.username(),
+                "password": url.password(),
+            }),
+            DEFAULT_STATEMENT_TIMEOUT_MS,
+        );
+        let moment = "SELECT '2026-12-25 12:00+00'::timestamptz AS moment";
+        for (query, name, value) in [
+            (CancelledOrders::QUERY, "cancelled", "1"),
+            (moment, "moment", "2026-12-25T12:00:00.000Z"),
+        ] {
+            let mut row = JsRow::default();
+            row.insert(name, json!(value));
+            assert_eq!(run_query(&config, query, 10).await, Ok(vec![row]));
+        }
         Ok(())
     }
 
