@@ -4,7 +4,7 @@
 use super::*;
 use crate::execution::{CronRunReport, DeadlineReason};
 use crate::rotation::CURSOR_NAMESPACE;
-use ou_cache::{CacheError, LocalCacheBackend};
+use ou_cache::{CacheError, CacheScript, LocalCacheBackend, ScriptAnswer};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use parking_lot::Mutex;
@@ -51,6 +51,14 @@ impl CacheBackend for Notes {
     }
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         self.cache.delete(key).await
+    }
+    async fn run_script(
+        &self,
+        script: &CacheScript,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<ScriptAnswer, CacheError> {
+        self.cache.run_script(script, keys, args).await
     }
 }
 

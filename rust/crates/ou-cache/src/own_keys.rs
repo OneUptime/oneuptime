@@ -310,6 +310,10 @@ impl<'a> OwnKeys<'a> {
         self.change(key, |set: &mut Set| set.remove(member))
     }
 
+    pub fn sismember(&self, key: &str, member: &str) -> Result<bool, CacheError> {
+        self.read(key, |set: &Set| set.contains(member))
+    }
+
     pub fn smembers(&self, key: &str) -> Result<Vec<String>, CacheError> {
         self.read(key, |set: &Set| set.iter().cloned().collect())
     }

@@ -18,8 +18,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use fred::interfaces::{ClientLike, KeysInterface};
-use fred::prelude::{Builder, Config};
 use http_body_util::BodyExt;
+use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::{
     apply_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
     ClusterTarget, IngestBuffer, LocalDiskWal, WalConfig,
@@ -137,8 +137,8 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
     let wal_dir = tempdir()?;
     let wal = Arc::new(LocalDiskWal::open(WalConfig::new(wal_dir.path()))?);
 
-    let valkey_client = Builder::from_config(Config::from_url(&valkey_url)?).build()?;
-    valkey_client.init().await?;
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let valkey_client = valkey.client().clone();
 
     // Seed project + AWS CloudConnection with stream key hash in real Postgres.
     let project_id = Uuid::new_v4();
@@ -200,7 +200,7 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
         pg_key_store.clone(),
         Arc::clone(&wal) as Arc<dyn IngestBuffer>,
         pool.clone(),
-        Some(valkey_client.clone()),
+        valkey,
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     );

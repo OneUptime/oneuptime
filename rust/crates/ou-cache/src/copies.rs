@@ -1,9 +1,13 @@
 //! What a server without Valkey keeps in its own process ends with the process. Of some of it a
 //! copy is kept outside, with which the next process of the server goes on: whoever keeps it asks
-//! every few seconds, and once more as the server stops, what changed since the last time.
+//! every few seconds, and once more as the server stops, what changed since the last time. As the
+//! server stops, the rest that still lasts a while can be written down too.
 
 use crate::local_backend::{LocalCacheBackend, TimedEntry};
 use crate::own_keys::Held;
+use crate::valkey_backend::ValkeyCacheBackend;
+use crate::CacheError;
+use futures::stream::{self, StreamExt, TryStreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -23,6 +27,20 @@ pub struct CopiedKey {
 pub struct CopiedValue {
     pub text: String,
     pub left: Duration,
+}
+
+impl CopiedKey {
+    /// What the key held and how long it still does, when it does and can be read.
+    fn read(self) -> Option<(String, Written, Duration)> {
+        let value = self.value.filter(|value| !value.left.is_zero())?;
+        match serde_json::from_str(&value.text) {
+            Ok(written) => Some((self.key, written, value.left)),
+            Err(error) => {
+                tracing::warn!(%error, key = self.key, "A value this server kept before its restart cannot be read, so it starts anew");
+                None
+            }
+        }
+    }
 }
 
 /// The keys of which a copy is kept outside: those that start with one of `starts`.
@@ -70,6 +88,72 @@ impl Written {
             Self::Stream(stream) => Held::Stream(shared(stream)),
         }
     }
+
+    /// The commands that write it to a Valkey: each its name, and what comes after the key.
+    fn commands(self) -> Vec<Vec<String>> {
+        let (name, values): (&str, Vec<Vec<String>>) = match self {
+            Self::Text(text) => ("SET", vec![vec![text]]),
+            Self::Hash(hash) => {
+                let fields = hash.into_iter().map(|(field, value)| vec![field, value]);
+                ("HSET", fields.collect())
+            }
+            Self::Set(set) => ("SADD", set.into_iter().map(|member| vec![member]).collect()),
+            Self::SortedSet(set) => {
+                let members = set.into_iter();
+                let scored = members.map(|(member, score)| vec![score.to_string(), member]);
+                ("ZADD", scored.collect())
+            }
+            Self::List(list) => ("RPUSH", list.into_iter().map(|item| vec![item]).collect()),
+            Self::Stream(stream) => {
+                let entries = stream.into_iter().map(|(id, fields)| {
+                    let fields = fields.into_iter().flat_map(|(field, value)| [field, value]);
+                    ["XADD".to_string(), id].into_iter().chain(fields).collect()
+                });
+                return entries.collect();
+            }
+        };
+        let commands = values.chunks(WRITTEN_AT_ONCE).map(|values| {
+            let name = std::iter::once(name.to_string());
+            name.chain(values.iter().flatten().cloned()).collect()
+        });
+        commands.collect()
+    }
+}
+
+/// How many fields, members or items one command writes at most: Lua passes on a few thousand.
+const WRITTEN_AT_ONCE: usize = 1_000;
+
+/// How many keys are handed over to a Valkey at the same time.
+const HANDED_OVER_AT_ONCE: usize = 32;
+
+/// Runs the commands of `ARGV[2]` on `KEYS[1]`, which holds nothing yet, and lets it expire
+/// `ARGV[1]` milliseconds after.
+const TAKE_OVER_LUA: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then
+  return 0
+end
+for _, command in ipairs(cjson.decode(ARGV[2])) do
+  redis.call(command[1], KEYS[1], unpack(command, 2))
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[1])
+return 1";
+
+impl ValkeyCacheBackend {
+    /// Takes over what a server kept in its own process before it was given this Valkey: how
+    /// many keys. What is here already is newer, and stays.
+    pub async fn take_over(&self, copies: Vec<CopiedKey>) -> Result<usize, CacheError> {
+        let kept = copies.into_iter().filter_map(CopiedKey::read);
+        stream::iter(kept)
+            .map(|(key, written, left)| async move {
+                let commands = serde_json::to_string(&written.commands())
+                    .map_err(|error| CacheError::Backend(error.to_string()))?;
+                let args = vec![left.as_millis().max(1).to_string(), commands];
+                let is_new: i64 = self.eval(TAKE_OVER_LUA, &key, args).await?;
+                Ok(usize::from(is_new == 1))
+            })
+            .buffer_unordered(HANDED_OVER_AT_ONCE)
+            .try_fold(0, |taken, is_new| async move { Ok(taken + is_new) })
+            .await
+    }
 }
 
 impl LocalCacheBackend {
@@ -83,38 +167,58 @@ impl LocalCacheBackend {
         self
     }
 
+    /// Whether a copy of `key` is kept.
+    pub(crate) fn is_copied(&self, key: &str) -> bool {
+        let is_one =
+            |copied: &Arc<Copied>| copied.starts.iter().any(|start| key.starts_with(start));
+        self.copied.as_ref().is_some_and(is_one)
+    }
+
     /// Notes that `key` was written or deleted.
     pub(crate) fn note_change(&self, key: &str) {
-        if let Some(copied) = &self.copied {
-            if copied.starts.iter().any(|start| key.starts_with(start)) {
-                copied.changed.lock().insert(key.to_string());
-            }
+        if let Some(copied) = self.copied.as_ref().filter(|_| self.is_copied(key)) {
+            copied.changed.lock().insert(key.to_string());
         }
     }
 
-    /// Those of the keys whose copy is out of date that `is_due` names, as they are now. Each is
-    /// answered once: one whose copy could not be written is [`not_copied`](Self::not_copied).
-    pub fn changed(&self, is_due: impl Fn(&str) -> bool) -> Vec<CopiedKey> {
+    /// The keys whose copy is out of date, as they are now. Each is answered once: one whose copy
+    /// could not be written is [`not_copied`](Self::not_copied).
+    pub fn changed(&self) -> Vec<CopiedKey> {
         let Some(copied) = &self.copied else {
             return Vec::new();
         };
+        // What changes from here on is noted once more.
+        let changed = std::mem::take(&mut *copied.changed.lock());
+        self.written(changed.into_iter().collect())
+    }
+
+    /// The keys no copy is kept of that last for longer than `at_least`, first those that last
+    /// longest.
+    pub fn without_a_copy(&self, at_least: Duration) -> Vec<String> {
         let now = Instant::now();
-        let changed: Vec<(String, Option<TimedEntry>)> = {
+        let left = |entry: &TimedEntry| entry.expires_at.saturating_duration_since(now);
+        let keys = self.cache.iter().map(|(key, entry)| (left(&entry), key));
+        let mut keys: Vec<(Duration, Arc<String>)> = keys
+            .filter(|(left, key)| *left > at_least && !self.is_copied(key))
+            .collect();
+        keys.sort_unstable_by(|one, other| other.cmp(one));
+        let keys = keys.into_iter().map(|(_, key)| Arc::unwrap_or_clone(key));
+        keys.collect()
+    }
+
+    /// What `keys` hold now.
+    pub fn written(&self, keys: Vec<String>) -> Vec<CopiedKey> {
+        let now = Instant::now();
+        let held: Vec<(String, Option<TimedEntry>)> = {
             let _alone = self.scripts.write();
-            let due: Vec<String> = copied
-                .changed
-                .lock()
-                .extract_if(|key| is_due(key))
-                .collect();
-            due.into_iter()
-                .map(|key| {
-                    let entry = self.cache.get(&key);
-                    (key, entry)
-                })
-                .collect()
+            let held = keys.into_iter().map(|key| {
+                let entry = self.cache.get(&key);
+                (key, entry)
+            });
+            held.collect()
         };
-        // Written once the cache is free again: what changes meanwhile is noted once more.
-        let written = changed.into_iter().map(|(key, entry)| {
+        // Written once the cache is free again.
+        let written = held.into_iter().map(|(key, entry)| {
             let value = entry.map(|entry| {
                 Ok::<_, serde_json::Error>(CopiedValue {
                     text: serde_json::to_string(&Written::of(&entry.value))?,
@@ -148,21 +252,11 @@ impl LocalCacheBackend {
         let _alone = self.scripts.write();
         let now = Instant::now();
         let mut taken = 0;
-        for CopiedKey { key, value } in copies {
-            let Some(value) = value.filter(|value| !value.left.is_zero()) else {
-                continue;
-            };
-            let written = match serde_json::from_str::<Written>(&value.text) {
-                Ok(written) => written,
-                Err(error) => {
-                    tracing::warn!(%error, key, "A value this server kept before its restart cannot be read, so it starts anew");
-                    continue;
-                }
-            };
+        for (key, written, left) in copies.into_iter().filter_map(CopiedKey::read) {
             if !self.cache.contains_key(&key) {
                 let entry = TimedEntry {
                     value: written.hold(),
-                    expires_at: now + value.left,
+                    expires_at: now + left,
                 };
                 self.cache.insert(key, entry);
                 taken += 1;

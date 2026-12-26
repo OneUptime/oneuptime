@@ -45,6 +45,9 @@ pub const FEED_LINES_PER_BATCH: usize = 25;
 /// The most lines one hour puts on a cloud's feed.
 pub const FEED_LINES_PER_HOUR: u64 = 300;
 
+/// How the keys start of all that is remembered here.
+pub const EVENT_KEYS_START: &str = "openstack-event-";
+
 const FEED_NAMESPACE: &str = "openstack-event-feed";
 const FEED_RETRY_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
 const FEED_HOUR: Duration = Duration::from_secs(60 * 60);

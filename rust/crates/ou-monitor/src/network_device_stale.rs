@@ -253,8 +253,11 @@ pub fn classify_stale_poll(
     }
 }
 
+/// Where the silence of a network device that was reported to a monitor is remembered.
+pub const REPORTED_SILENCE_NAMESPACE: &str = "network-device-stale-poll-reported";
+
 fn stale_dedupe_key(monitor_id: Uuid, device_id: Uuid) -> String {
-    format!("network-device-stale-poll-reported:{monitor_id}:{device_id}")
+    format!("{REPORTED_SILENCE_NAMESPACE}:{monitor_id}:{device_id}")
 }
 
 async fn load_missing_probes(
