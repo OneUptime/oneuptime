@@ -1536,7 +1536,11 @@ Save your [OSProfiler](#trace-requests-through-the-control-plane) key on the **C
 
 #### Turning it off
 
-Turn the check off and no more runs start. Until nothing named for it is left, the probe keeps running the janitor alone, which is why the credential is kept that long. Then OneUptime forgets the credential and the key, and you can delete the project. Deleting the cloud in OneUptime forgets them at once and clears nothing up, so turn the check off first and wait for the page to stop saying it is clearing up. If the credential is gone first, find what is left by name:
+Turn the check off and no more runs start. Until nothing named for it is left, the probe keeps running the janitor alone, which is why the credential is kept that long. Then OneUptime forgets the credential and the key, and you can delete the project.
+
+The API checks stay on, with the credential a probe collects the cloud with. A cloud the agent collects has none on a probe, and checks that go to an address or through a probe of their own cannot use it, so these keep the lifecycle check's credential, and the page says so. Once it stops saying it is clearing up, choose **Edit** on **API Checks** and enter another credential for them. Delete the project after that, or **Token Issue Failing** opens for every region.
+
+Deleting the cloud in OneUptime forgets the credential and the key at once and clears nothing up, so turn the check off first and wait for the page to stop saying it is clearing up. If the credential is gone first, find what is left by name:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
