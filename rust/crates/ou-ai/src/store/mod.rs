@@ -202,11 +202,6 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
         Ok(())
     }
 
-    /// Atomically claims `notEnabledAiNotificationSentToOwners` once per refill.
-    async fn claim_not_enabled_ai_notice(&self, _project_id: Uuid) -> Result<bool, DbError> {
-        Ok(false)
-    }
-
     /// Accepted project-owner recipients for `project_id` (`ProjectService.getOwners`).
     async fn project_owner_recipients(
         &self,
