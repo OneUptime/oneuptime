@@ -27,9 +27,9 @@ pub(super) fn unlisted_port<'a>(walk: &'a Value, name: &str) -> Option<&'a Value
         .find(|port| interface_matches_scope(port, Some(name)))
 }
 
-/// Why a check did not read what `filter` asks for. `None` when it did, and for a filter on what
+/// Why a poll did not read what `filter` asks for. `None` when it did, and for a filter on what
 /// is not read from the device's answers.
-pub(crate) fn why_not_read(check: &Value, filter: &Map<String, Value>) -> Option<String> {
+pub(super) fn why_poll_did_not_read(check: &Value, filter: &Map<String, Value>) -> Option<String> {
     let walk = check.get("snmpResponse").filter(|walk| walk.is_object())?;
     let check_on = text_of(filter, "checkOn");
     let options = filter.get("snmpMonitorOptions");
@@ -200,7 +200,7 @@ mod tests {
             for check_on in checks {
                 let filter = json!({ "checkOn": check_on, "snmpMonitorOptions": options });
                 let filter = filter.as_object().ok_or("a filter")?;
-                let said = why_not_read(&json!({ "snmpResponse": walk }), filter);
+                let said = why_poll_did_not_read(&json!({ "snmpResponse": walk }), filter);
                 let expected = why.map(|why| format!("{why} {check_on} was not judged."));
                 assert_eq!(said, expected, "{walk} {options}");
             }
@@ -214,14 +214,14 @@ mod tests {
             let filter = json!({ "checkOn": check_on, "filterType": "False" });
             let filter = filter.as_object().ok_or("a filter")?;
             assert_eq!(
-                why_not_read(&json!({ "snmpResponse": offline }), filter),
+                why_poll_did_not_read(&json!({ "snmpResponse": offline }), filter),
                 None
             );
         }
         let on_a_port = json!({ "checkOn": extra_check_on::SNMP_INTERFACE_IS_DOWN });
         let on_a_port = on_a_port.as_object().ok_or("a filter")?;
         for check in [json!({}), json!({ "snmpResponse": null })] {
-            assert_eq!(why_not_read(&check, on_a_port), None, "{check}");
+            assert_eq!(why_poll_did_not_read(&check, on_a_port), None, "{check}");
         }
         Ok(())
     }

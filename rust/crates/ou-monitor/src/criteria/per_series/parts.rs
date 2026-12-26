@@ -803,12 +803,12 @@ fn acts_on(
     !is_from_others && is_held(input, criteria, &part.fingerprint)
 }
 
-/// Whether a poll of a network device could not read something that the criteria asks for.
+/// Whether the check could not read something that the criteria asks for.
 fn could_not_read_parts(input: &PerSeriesStepInput<'_>, criteria: &Map<String, Value>) -> bool {
+    let monitor_type = input.ctx.monitor.monitor_type;
     let filters = criteria.get("filters").and_then(Value::as_array);
     let mut filters = filters.into_iter().flatten().filter_map(Value::as_object);
-    input.ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
-        && filters.any(|filter| why_not_read(input.response, filter).is_some())
+    filters.any(|filter| why_not_read(monitor_type, input.response, filter).is_some())
 }
 
 /// The parts' rows of the Series card, each part once: a port and the optic in it are one series.

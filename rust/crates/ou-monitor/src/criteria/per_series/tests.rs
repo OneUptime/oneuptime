@@ -557,7 +557,7 @@ async fn a_criteria_on_parts_that_a_poll_did_not_read_is_undecided() -> TestResu
 }
 
 /// Issue #17821: a server that is silent reports no disk, and one of its criteria asks for a full
-/// disk or for that silence.
+/// disk or for that silence. What a full disk opened stays open until it reports again (#18653).
 #[tokio::test]
 async fn a_criteria_on_every_disk_or_a_silent_server_is_met_without_a_disk() -> TestResult {
     let full = json!({
@@ -578,7 +578,7 @@ async fn a_criteria_on_every_disk_or_a_silent_server_is_met_without_a_disk() -> 
     };
     assert_eq!(met.criteria_id, "full-or-silent");
     assert_eq!(met.fingerprint, WHOLE_MONITOR_FINGERPRINT);
-    assert!(verdict.undecided_criteria_ids.is_empty());
+    assert_eq!(verdict.undecided_criteria_ids, ["full-or-silent"]);
     Ok(())
 }
 
