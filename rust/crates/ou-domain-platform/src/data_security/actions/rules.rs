@@ -521,8 +521,8 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
     };
 
     let (match_labels, labels_to_add, owners) = tokio::try_join!(
-        find_named_labels(ctx.service, ctx.project_id, ctx.props, match_label_names),
-        find_named_labels(ctx.service, ctx.project_id, ctx.props, add_label_names),
+        find_named_labels(ctx, match_label_names),
+        find_named_labels(ctx, add_label_names),
         async {
             if draft.kind == RuleKind::Owner {
                 find_named_people(ctx, &draft.owners).await

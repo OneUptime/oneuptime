@@ -214,6 +214,72 @@ async fn the_page_of_an_exception_is_told_of_its_twenty_newest_recordings() -> T
     Ok(())
 }
 
+/// An exception of a service was seen in 300 sessions, and few of them were recorded: the newest
+/// recordings are found, whichever sessions they are of.
+#[tokio::test]
+async fn the_newest_recordings_of_a_services_exception_are_found_among_all_its_sessions(
+) -> TestResult {
+    const SERVICE: &str = "dd440000-0000-4000-8000-00000000005e";
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let now = Utc::now();
+    let minutes_ago = |minutes: i64| now - Duration::minutes(minutes);
+    let mut seen = String::new();
+    for minutes in 1..=300 {
+        let at = minutes_ago(minutes);
+        let exception = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": clickhouse_time(at),
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": SERVICE,
+            "primaryEntityType": "Service",
+            "time": format_clickhouse_datetime64(at),
+            "timeUnixNano": at.timestamp_nanos_opt().ok_or("no such time")?,
+            "exceptionType": "TypeError",
+            "fingerprint": "fp-cart",
+            "sessionId": format!("s-{minutes}"),
+            "duplicateOf": "",
+            "attributes": {},
+            "retentionDate": clickhouse_time(now + Duration::days(30)),
+        });
+        seen.push_str(&format!("{exception}\n"));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("ExceptionItemV3", seen.as_bytes())
+        .await?;
+    for minutes in [1, 2, 150, 290] {
+        let session = format!("s-{minutes}");
+        record(&clickhouse, &session, minutes_ago(minutes), json!({})).await?;
+    }
+    record(&clickhouse, "s-without-it", minutes_ago(3), json!({})).await?;
+
+    for (more, sessions) in [
+        (json!({}), &["s-1", "s-2", "s-150", "s-290"][..]),
+        (json!({ "limit": 2 }), &["s-1", "s-2"]),
+        (json!({ "sessionId": "s-290" }), &["s-290"]),
+        (json!({ "sessionId": "s-without-it" }), &[]),
+        (json!({ "fingerprint": "fp-of-another" }), &[]),
+    ] {
+        let mut asked = json!({
+            "fingerprint": "fp-cart",
+            "primaryEntityId": SERVICE,
+            "primaryEntityType": "Service",
+        });
+        if let (Some(asked), Some(more)) = (asked.as_object_mut(), more.as_object()) {
+            asked.extend(more.clone());
+        }
+        let path = "session-replay/for-exception";
+        assert_eq!(
+            sessions_of((&router, &token), path, asked).await?,
+            sessions,
+            "{more}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_user_flow_reads_as_many_sessions_as_it_is_asked_for() -> TestResult {
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

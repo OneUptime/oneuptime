@@ -704,6 +704,8 @@ fn dedupe_bounded(items: &[String], limit: usize) -> Vec<String> {
     out
 }
 
+/// Reads the services asked for that are not known yet, by their ids and by their names: no more
+/// than are asked for, so that no other service takes the place of one of them.
 async fn read_service_metadata(
     pool: &PgPool,
     project_id: Uuid,
@@ -717,39 +719,28 @@ async fn read_service_metadata(
         .filter(|id| preloaded_services.is_none_or(|p| !p.contains_key(id.as_str())))
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
-    let has_missing_names = service_names
+    let missing_names: Vec<&str> = service_names
         .iter()
-        .any(|name| !target.service_id_by_name.contains_key(name));
+        .filter(|name| !target.service_id_by_name.contains_key(*name))
+        .map(String::as_str)
+        .collect();
 
-    if missing_ids.is_empty() && !has_missing_names {
+    if missing_ids.is_empty() && missing_names.is_empty() {
         return;
     }
 
-    let limit = i64::try_from(MAX_SERVICES_ENRICHED).unwrap_or(200);
-    let rows_res = if has_missing_names {
-        sqlx::query(
-            r#"SELECT "_id", "name", "serviceTier"
-               FROM "Service"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT $2"#,
-        )
-        .bind(project_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    } else {
-        sqlx::query(
-            r#"SELECT "_id", "name", "serviceTier"
-               FROM "Service"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "_id" = ANY($2)
-               LIMIT $3"#,
-        )
-        .bind(project_id)
-        .bind(&missing_ids)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    };
+    let rows_res = sqlx::query(
+        r#"SELECT "_id", "name", "serviceTier"
+           FROM "Service"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND ("_id" = ANY($2)
+                  OR lower(btrim("name")) IN (SELECT lower(asked) FROM unnest($3::text[]) AS asked))"#,
+    )
+    .bind(project_id)
+    .bind(&missing_ids)
+    .bind(&missing_names)
+    .fetch_all(pool)
+    .await;
 
     let rows = match rows_res {
         Ok(rows) => rows,

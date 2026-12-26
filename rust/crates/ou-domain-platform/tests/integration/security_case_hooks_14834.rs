@@ -553,15 +553,8 @@ async fn close_and_reopen_stamps_targets_ai_close_undone_and_timeline_wording() 
     Ok(())
 }
 
-#[tokio::test]
-async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_waiting_runs(
-) -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let s = seed(&pool).await?;
-    let svc = hooked_service(&pool)?;
-    let props = admin_props(s.project, s.user);
-
-    // Enable AI + automatic case response + auto triage + AI hold below Critical + LLM provider on the project.
+/// AI on, with a model, automatic case response and triage, and first at every case below Critical.
+async fn let_ai_respond_first(pool: &PgPool, s: &Seeded) -> TestResult {
     sqlx::query(
         r#"UPDATE "Project"
            SET "enableAi" = TRUE,
@@ -574,7 +567,7 @@ async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_wai
     )
     .bind(s.project)
     .bind(s.pr_critical)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "LlmProvider"
@@ -582,8 +575,20 @@ async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_wai
            VALUES (gen_random_uuid(), 1, $1, 'OpenAI', 'openai', 'OpenAI', 'gpt-5', 'sk-test', TRUE, NOW(), NOW())"#,
     )
     .bind(s.project)
-    .execute(&pool)
+    .execute(pool)
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_waiting_runs(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let s = seed(&pool).await?;
+    let svc = hooked_service(&pool)?;
+    let props = admin_props(s.project, s.user);
+
+    let_ai_respond_first(&pool, &s).await?;
 
     // 1. Detection-opened case at Medium (below Critical) starts a hold!
     let mut create_1 = CreateBy::new(
@@ -710,5 +715,82 @@ async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_wai
         "expected SecurityPlaybooks:RunPlaybook job to be queued"
     );
 
+    Ok(())
+}
+
+/// Opens a case as a detection does, about the user `who`, and answers its id.
+async fn detect(service: &PgService, s: &Seeded, who: &str) -> TestResult<Uuid> {
+    let mut case = CreateBy::new(
+        Map::from_iter([
+            ("projectId".into(), json!(s.project)),
+            ("title".into(), json!("Credential stuffing")),
+            ("source".into(), json!("Detection Rule")),
+            ("securityCasePriorityId".into(), json!(s.pr_medium)),
+            ("securityCaseStatusId".into(), json!(s.st_new)),
+            (
+                "entities".into(),
+                json!([{ "type": "User", "value": who }, { "type": "Domain", "value": "example.com" }]),
+            ),
+        ]),
+        InteractionProps::root(),
+    );
+    case.misc_data_props
+        .insert(OPENED_BY_DETECTION_KEY.to_string(), json!(true));
+    let created = service.create_with(cases_table()?, case).await?;
+    let id = created.record.get("_id").and_then(Value::as_str);
+    Ok(Uuid::parse_str(id.ok_or("missing _id")?)?)
+}
+
+/// OneUptime AI closed a case about somebody, and more than are read at once since: a new case
+/// about the same person goes to people at once, whatever the letters' case and the order.
+#[tokio::test]
+async fn a_case_about_somebody_is_compared_with_every_case_ai_closed_within_a_day() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let s = seed(&pool).await?;
+    let service = hooked_service(&pool)?;
+    let_ai_respond_first(&pool, &s).await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase"
+               ("_id", "version", "projectId", "title", "securityCaseStatusId",
+                "securityCasePriorityId", "entities", "aiHoldOutcome", "aiHoldEndedAt", "createdAt")
+           SELECT gen_random_uuid(), 1, $1, 'Closed by OneUptime AI', $2, $3,
+                  jsonb_build_array(
+                      jsonb_build_object('type', 'Domain', 'value', 'example.com'),
+                      jsonb_build_object('type', 'User', 'value', closed."who")),
+                  'Resolved', NOW() - closed."ago", NOW() - closed."ago"
+           FROM (
+               SELECT 'other-' || n || '@example.com' AS "who", n * INTERVAL '5 minutes' AS "ago"
+               FROM generate_series(1, 150) n
+               UNION ALL SELECT 'Mallory@example.com ', INTERVAL '20 hours'
+               UNION ALL SELECT 'trent@example.com', INTERVAL '30 hours'
+           ) closed"#,
+    )
+    .bind(s.project)
+    .bind(s.st_closed)
+    .bind(s.pr_medium)
+    .execute(&pool)
+    .await?;
+
+    for (who, is_held) in [
+        ("mallory@example.com", false),
+        ("trent@example.com", true),
+        ("peggy@example.com", true),
+    ] {
+        let case = detect(&service, &s, who).await?;
+        let outcome: Option<String> =
+            sqlx::query_scalar(r#"SELECT "aiHoldOutcome" FROM "SecurityCase" WHERE "_id" = $1"#)
+                .bind(case)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(outcome.as_deref(), is_held.then_some("Holding"), "{who}");
+        let told: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "SecurityCaseFeed"
+               WHERE "securityCaseId" = $1 AND "feedInfoInMarkdown" LIKE '%in the last 24 hours%'"#,
+        )
+        .bind(case)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(told, i64::from(!is_held), "{who}");
+    }
     Ok(())
 }
