@@ -83,7 +83,7 @@ Riguarda solo le e-mail. SMS, telefonate, notifiche push, WhatsApp, Telegram, Sl
 
 Il limite orario è imposto dal database, non da un timer, quindi regge anche durante una tempesta che dura ore.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Quando il server di posta non accetta un'e-mail di riepilogo, nulla va perso: le sue notifiche restano in coda e partono con il riepilogo successivo, cinque minuti dopo, insieme a ciò che è stato trattenuto nel frattempo. OneUptime continua a provare per un giorno, oppure per un'ora quando il server di posta rifiuta l'e-mail stessa.
 
 ## Disattivare il riepilogo per te
 

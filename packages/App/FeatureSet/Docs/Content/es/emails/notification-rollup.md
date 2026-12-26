@@ -83,7 +83,7 @@ Solo afecta al correo. SMS, llamadas, notificaciones push, WhatsApp, Telegram, S
 
 El límite por hora lo aplica la base de datos, no un temporizador, así que se mantiene incluso durante una tormenta que dure horas.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Cuando el servidor de correo no acepta un correo de resumen, no se pierde nada: sus notificaciones siguen en cola y salen en el siguiente resumen, cinco minutos después, junto con lo que se haya retenido desde entonces. OneUptime sigue intentándolo durante un día, o durante una hora cuando el servidor de correo rechaza el propio correo.
 
 ## Desactivar el resumen para ti
 

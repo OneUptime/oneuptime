@@ -83,7 +83,7 @@ flowchart TB
 
 Почасовой предел обеспечивает база данных, а не таймер, поэтому он соблюдается даже во время шторма, который длится часами.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Если почтовый сервер не принимает письмо-сводку, ничего не теряется: её уведомления остаются в очереди и уходят со следующей сводкой через пять минут вместе со всем, что было задержано с тех пор. OneUptime продолжает попытки в течение суток или в течение часа, если почтовый сервер отклоняет само письмо.
 
 ## Как отключить сводку для себя
 
