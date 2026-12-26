@@ -816,6 +816,86 @@ async fn git_reads_with_nodes_actions_and_never_writes() -> TestResult {
     Ok(())
 }
 
+/// Reads what `tool` shows of `args` on from window to window, as each window says, and answers
+/// the lines without their numbers. Every line comes once, in its place.
+async fn read_on(
+    rt: &mut WorkspaceToolRuntime,
+    tool: &str,
+    mut args: Value,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut lines = Vec::new();
+    loop {
+        args["start_line"] = json!(lines.len() + 1);
+        let (window, err) = call(rt, tool, args.clone()).await;
+        assert!(!err && !window.contains("left out"), "{window}");
+        // One window: 30,000 characters, and the words on where to read on.
+        assert!(window.chars().count() < 30_100, "{tool}: {window}");
+        for line in window.lines().filter(|line| !line.starts_with('[')) {
+            let (number, text) = line.split_once('\t').ok_or("a line without its number")?;
+            assert_eq!(number, (lines.len() + 1).to_string());
+            lines.push(text.to_string());
+        }
+        let next = format!("Read on with start_line {}.]", lines.len() + 1);
+        if !window.ends_with(&next) {
+            return Ok(lines);
+        }
+    }
+}
+
+/// #19331: a window was shortened once more, to its start and its end, though it said that all
+/// of its lines were shown.
+#[tokio::test]
+async fn a_long_file_and_a_long_output_are_read_on_window_by_window() -> TestResult {
+    let dir = repository()?;
+    let words = "x".repeat(90);
+    let written: Vec<String> = (1..=2_000)
+        .map(|number| format!("line {number:05} {words}"))
+        .collect();
+    fs::write(dir.path().join("long.txt"), written.join("\n"))?;
+    let wide = "w".repeat(40_000);
+    fs::write(dir.path().join("wide.txt"), format!("a\n{wide}\nc\n"))?;
+    let mut rt = runtime(dir.path())
+        .await?
+        .with_command_timeout(Duration::from_secs(10));
+
+    let of_the_file = json!({ "path": "long.txt" });
+    assert_eq!(read_on(&mut rt, "read_file", of_the_file).await?, written);
+
+    // A command's long output, too, whose middle was left out.
+    let command = format!("seq -f 'line %05g {words}' 1 2000");
+    let (shown, _) = call(&mut rt, "run_command", json!({ "command": command })).await;
+    assert!(shown.contains("output_id out-1, start_line"), "{shown}");
+    let of_the_output = json!({ "output_id": "out-1", "end_line": 9_999 });
+    let read = read_on(&mut rt, "read_tool_output", of_the_output).await?;
+    assert_eq!(read[0], "Exit code: 0");
+    assert_eq!(read[1..], written);
+
+    // The lines that hold a text: the first of them, and where the others begin.
+    let of_a_text = json!({ "output_id": "out-1", "pattern": "LINE" });
+    let (found, _) = call(&mut rt, "read_tool_output", of_a_text).await;
+    let first = found.lines().count() - 1;
+    assert!(found.starts_with("2\tline 00001 ") && found.chars().count() < 30_150);
+    let others = format!(
+        "\n[{} more lines hold it, after line {}: read on with start_line {}, or look for a longer text.]",
+        2_000 - first,
+        first + 1,
+        first + 2
+    );
+    assert!(found.ends_with(&others), "{found}");
+
+    // A line that is read alone is shown as far as one window goes.
+    let alone = json!({ "path": "wide.txt", "start_line": 2, "end_line": 2 });
+    let (line, _) = call(&mut rt, "read_file", alone).await;
+    assert_eq!(
+        line,
+        format!(
+            "2\t{}… [line cut at 30,000 characters]\n[Showed lines 2 to 2 of 3. Read on with start_line 3.]",
+            &wide[..30_000]
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn long_outputs_plans_and_command_time_limits_work_as_described() -> TestResult {
     let dir = repository()?;

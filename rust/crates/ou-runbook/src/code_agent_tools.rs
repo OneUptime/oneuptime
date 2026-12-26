@@ -29,8 +29,10 @@ use std::time::Duration;
 pub const READ_FILE_DEFAULT_LINES: usize = 2_000;
 /// A longer line is cut unless it is read alone (`READ_FILE_MAX_LINE_CHARS`).
 pub const READ_FILE_MAX_LINE_CHARS: usize = 2_000;
-/// The most one `read_file` window shows (`READ_FILE_MAX_WINDOW_CHARS`).
-pub const READ_FILE_MAX_WINDOW_CHARS: usize = 60_000;
+/// The most characters one window of `read_file` or `read_tool_output` shows: as many as are
+/// shown of any long output. (Node's `READ_FILE_MAX_WINDOW_CHARS` was 60,000, which puts more
+/// text into every later call of the model.)
+pub const READ_FILE_MAX_WINDOW_CHARS: usize = TOOL_OUTPUT_INLINE_CHARS;
 /// Edits one `edit_file` call may make (`EDIT_FILE_MAX_EDITS`).
 pub const EDIT_FILE_MAX_EDITS: usize = 50;
 /// Levels `list_directory` lists (`LIST_DIRECTORY_MAX_DEPTH`).
@@ -817,15 +819,41 @@ pub fn shorten_tool_output(id: &str, text: &str) -> Option<String> {
 }
 
 fn cut_line(line: &str) -> String {
-    if line.chars().count() > READ_FILE_MAX_LINE_CHARS {
-        let kept: String = line.chars().take(READ_FILE_MAX_LINE_CHARS).collect();
+    cut_line_at(line, READ_FILE_MAX_LINE_CHARS)
+}
+
+fn cut_line_at(line: &str, limit: usize) -> String {
+    if line.chars().count() > limit {
+        let kept: String = line.chars().take(limit).collect();
         format!(
             "{kept}… [line cut at {} characters]",
-            en_us_count(READ_FILE_MAX_LINE_CHARS as u64)
+            en_us_count(limit as u64)
         )
     } else {
         line.to_string()
     }
+}
+
+/// What one window shows of `lines`, each behind its number, and how many of them that are: at
+/// least one, and none in part, as the next window begins with the line after them. A long line
+/// is cut; one that `is_alone`, asked for by itself, only where the window ends.
+fn window_of(lines: &[(usize, &str)], is_alone: bool) -> (String, usize) {
+    let longest_line = if is_alone {
+        READ_FILE_MAX_WINDOW_CHARS
+    } else {
+        READ_FILE_MAX_LINE_CHARS
+    };
+    let mut shown: Vec<String> = Vec::new();
+    let mut chars = 0;
+    for (number, line) in lines {
+        let entry = format!("{number}\t{}", cut_line_at(line, longest_line));
+        chars += entry.chars().count() + 1;
+        if !shown.is_empty() && chars > READ_FILE_MAX_WINDOW_CHARS {
+            break;
+        }
+        shown.push(entry);
+    }
+    (shown.join("\n"), shown.len())
 }
 
 /// What a tool shows of a file or of a saved output.
@@ -837,7 +865,7 @@ pub struct ShownText {
     pub lines: Option<(usize, usize)>,
 }
 
-/// `read_tool_output`: a saved output's lines, by number or by a text they hold.
+/// `read_tool_output`: a window of a saved output's lines, by number or by a text they hold.
 pub fn read_tool_output(
     outputs: &HashMap<String, String>,
     args: &Value,
@@ -849,32 +877,28 @@ pub fn read_tool_output(
         ))
         .narrated(format!("read_tool_output {id} failed: no such output"))
     })?;
-    let lines: Vec<&str> = stored.split('\n').collect();
+    let lines: Vec<(usize, &str)> = (1..).zip(stored.split('\n')).collect();
     let total = lines.len();
     if let Some(pattern) = optional_str(args, "pattern") {
         let found = |text: String| ShownText { text, lines: None };
         let needle = pattern.to_lowercase();
-        let hits: Vec<String> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.to_lowercase().contains(&needle))
-            .map(|(index, line)| format!("{}\t{}", index + 1, cut_line(line)))
-            .collect();
-        if hits.is_empty() {
-            return Ok(found(format!("No line of {id} holds {pattern:?}.")));
-        }
-        let more = hits.len().saturating_sub(TOOL_OUTPUT_MAX_PATTERN_MATCHES);
-        let mut shown = hits
+        let hits: Vec<(usize, &str)> = lines
             .into_iter()
-            .take(TOOL_OUTPUT_MAX_PATTERN_MATCHES)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if more > 0 {
-            shown.push_str(&format!(
-                "\n[{more} more lines hold it: read them by their line numbers.]"
+            .filter(|(_, line)| line.to_lowercase().contains(&needle))
+            .collect();
+        let most = hits.len().min(TOOL_OUTPUT_MAX_PATTERN_MATCHES);
+        let (mut window, shown) = window_of(&hits[..most], false);
+        let Some((last, _)) = hits[..shown].last() else {
+            return Ok(found(format!("No line of {id} holds {pattern:?}.")));
+        };
+        if shown < hits.len() {
+            window.push_str(&format!(
+                "\n[{} more lines hold it, after line {last}: read on with start_line {}, or look for a longer text.]",
+                hits.len() - shown,
+                last + 1
             ));
         }
-        return Ok(found(shown));
+        return Ok(found(window));
     }
     let start = optional_int(args, "start_line").unwrap_or(1).max(1) as usize;
     if start > total {
@@ -884,16 +908,12 @@ pub fn read_tool_output(
         .narrated(format!("read_tool_output {id} failed: past its end")));
     }
     let last_allowed = start + TOOL_OUTPUT_PAGE_LINES - 1;
-    let end = optional_int(args, "end_line")
+    let asked_end = optional_int(args, "end_line")
         .map_or(last_allowed, |end| (end.max(1) as usize).max(start))
         .min(last_allowed)
         .min(total);
-    let mut out = lines[start - 1..end]
-        .iter()
-        .enumerate()
-        .map(|(offset, line)| format!("{}\t{}", start + offset, cut_line(line)))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let (mut out, shown) = window_of(&lines[start - 1..asked_end], start == asked_end);
+    let end = start + shown - 1;
     if end < total {
         out.push_str(&format!(
             "\n[Lines {start} to {end} of {total}. Read on with start_line {}.]",
@@ -1762,7 +1782,7 @@ pub fn describe_edit(path: &str, before: &str, after: &str) -> String {
 /// `read_file`'s window of `text`: numbered lines from `start_line` to `end_line`, at most
 /// [`READ_FILE_DEFAULT_LINES`] and [`READ_FILE_MAX_WINDOW_CHARS`], saying where to read on.
 pub fn read_file_window(path: &str, text: &str, args: &Value) -> Result<ShownText, CodeAgentError> {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<(usize, &str)> = (1..).zip(text.lines()).collect();
     let total = lines.len();
     if total == 0 {
         return Ok(ShownText {
@@ -1782,26 +1802,13 @@ pub fn read_file_window(path: &str, text: &str, args: &Value) -> Result<ShownTex
         .map_or(last_allowed, |end| (end.max(1) as usize).max(start))
         .min(last_allowed)
         .min(total);
-    let alone = start == end;
-    let mut out = String::new();
-    let mut shown_end = start - 1;
-    for (offset, line) in lines[start - 1..end].iter().enumerate() {
-        let number = start + offset;
-        let shown = if alone {
-            (*line).to_string()
-        } else {
-            cut_line(line)
-        };
-        let entry = format!("{number}\t{shown}\n");
-        if !out.is_empty() && out.len() + entry.len() > READ_FILE_MAX_WINDOW_CHARS {
-            break;
-        }
-        out.push_str(&entry);
-        shown_end = number;
-    }
+    let (mut out, shown) = window_of(&lines[start - 1..end], start == end);
+    let shown_end = start + shown - 1;
     let is_part = start > 1 || shown_end < total;
     if is_part {
-        out.push_str(&format!("[Showed lines {start} to {shown_end} of {total}."));
+        out.push_str(&format!(
+            "\n[Showed lines {start} to {shown_end} of {total}."
+        ));
         if shown_end < total {
             out.push_str(&format!(" Read on with start_line {}.", shown_end + 1));
         }
