@@ -1,6 +1,7 @@
 //! GitLab, Forgejo, and Gitea webhook verification and delivery dispatch.
 
-use super::github_webhooks::{claim_dedupe_key, release_dedupe_key, VerifiedCodeHostDelivery};
+use super::github_webhooks::VerifiedCodeHostDelivery;
+use super::once::once;
 use super::*;
 use crate::state::CoreDomainState;
 use crate::DomainError;
@@ -426,36 +427,39 @@ pub async fn handle_code_host_webhook(
 }
 
 /// What a verified delivery comes to, read once (`CodeHostWebhookHandler.handleEvent`): a
-/// redelivery is not read again, and one that failed is, as its fence is released. Never
-/// fails.
+/// redelivery is not read again, but for one that failed. Never fails.
 async fn handle_verified_code_host_event(
     state: &CoreDomainState,
     delivery: VerifiedCodeHostDelivery<'_>,
 ) -> GitHubWebhookHandlingResult {
-    let fence = delivery.delivery_id.map(|id| {
+    let event = delivery.delivery_id.map(|id| {
         format!(
             "{}:{}:{id}",
             delivery.provider.slug(),
             delivery.code_repository_id
         )
     });
-    if let Some(fence) = fence.as_deref() {
-        if !claim_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await {
-            return GitHubWebhookHandlingResult::not_handled("duplicate-delivery");
-        }
-    }
-    let _ = state
-        .store
-        .record_github_webhook(
-            &format!("{}:{}", delivery.provider.slug(), delivery.event),
-            delivery.payload.clone(),
-        )
-        .await;
-    let Some(code) = state.code_webhooks.as_ref() else {
-        return GitHubWebhookHandlingResult::not_handled("code-not-served");
-    };
-    match code.handle_code_host_event(delivery).await {
-        Ok(outcome) => outcome,
+    let handled = once(
+        state,
+        CODE_HOST_DELIVERY_DEDUPE_PREFIX,
+        event.as_deref(),
+        async {
+            let _ = state
+                .store
+                .record_github_webhook(
+                    &format!("{}:{}", delivery.provider.slug(), delivery.event),
+                    delivery.payload.clone(),
+                )
+                .await;
+            match state.code_webhooks.as_ref() {
+                Some(code) => code.handle_code_host_event(delivery).await,
+                None => Ok(GitHubWebhookHandlingResult::not_handled("code-not-served")),
+            }
+        },
+    );
+    match handled.await {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => GitHubWebhookHandlingResult::not_handled("duplicate-delivery"),
         Err(error) => {
             tracing::error!(
                 code_repository_id = %delivery.code_repository_id,
@@ -463,9 +467,6 @@ async fn handle_verified_code_host_event(
                 delivery.provider.label(),
                 delivery.delivery_id.unwrap_or("no-delivery-id")
             );
-            if let Some(fence) = fence.as_deref() {
-                release_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await;
-            }
             GitHubWebhookHandlingResult::not_handled("error")
         }
     }

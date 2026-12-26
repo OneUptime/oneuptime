@@ -1,6 +1,7 @@
 //! GitHub App webhook signature verification, delivery deduplication, and event dispatch.
 
 use super::installation_repositories::RepositoriesChange;
+use super::once::once;
 use super::*;
 use crate::state::{CoreDomainState, GitHubInstallationRepository};
 use crate::DomainError;
@@ -12,10 +13,9 @@ use chrono::Utc;
 use ou_db_ch::{
     build_deployment_status_change_entry, build_release_change_entry,
     parse_github_deployment_status, parse_github_release, write_change_event_to_clickhouse,
-    GitHubChangeRepository, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+    GitHubChangeRepository, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Outcome of the interactive GitHub webhook handler (Node's `GitHubWebhookHandlingResult`).
@@ -131,27 +131,6 @@ pub(super) fn extract_repos_from_payload_array(arr: &[Value]) -> Vec<GitHubInsta
     out
 }
 
-pub(super) async fn claim_dedupe_key(state: &CoreDomainState, prefix: &str, id: &str) -> bool {
-    let Some(atomic) = state.atomic_cache.as_ref() else {
-        return true;
-    };
-    let key = format!("{prefix}{id}");
-    atomic
-        .set_if_absent(
-            &key,
-            "1".to_string(),
-            Duration::from_secs(DELIVERY_DEDUPE_TTL_SECS),
-        )
-        .await
-        .unwrap_or(true)
-}
-
-pub(super) async fn release_dedupe_key(state: &CoreDomainState, prefix: &str, id: &str) {
-    if let Some(cache) = state.cache.as_ref() {
-        let _ = cache.delete(&format!("{prefix}{id}")).await;
-    }
-}
-
 /// A GitLab, Forgejo or Gitea delivery whose secret or signature verified against its
 /// repository's.
 #[derive(Debug, Clone, Copy)]
@@ -178,8 +157,8 @@ pub trait CodeWebhookHandler: Send + Sync {
     /// install page is named by. None when no App is configured.
     async fn github_app_slug(&self) -> Option<String>;
 
-    /// What `event` comes to. An error says the delivery was not dealt with: its fence is
-    /// released, so GitHub's redelivery of it is read again.
+    /// What `event` comes to. An error says the delivery was not dealt with: it is read when
+    /// GitHub sends it again.
     async fn handle_github_event(
         &self,
         event: &str,
@@ -196,8 +175,8 @@ pub trait CodeWebhookHandler: Send + Sync {
 
 /// Interactive decision tree matching Node's `GitHubWebhookHandler.handleEvent`: a deployment
 /// or a release is recorded as a change here, and every other interactive event is Code's
-/// ([`CodeWebhookHandler`]). Never throws: internal failures release the delivery fence and
-/// return `{ handled: false, outcome: "error" }`.
+/// ([`CodeWebhookHandler`]). Never throws: internal failures return
+/// `{ handled: false, outcome: "error" }`, and the delivery is read when it is sent again.
 pub async fn handle_interactive_webhook_event(
     state: &CoreDomainState,
     event: &str,
@@ -208,31 +187,25 @@ pub async fn handle_interactive_webhook_event(
         return GitHubWebhookHandlingResult::not_handled("event-not-interactive");
     }
 
-    if let Some(did) = delivery_id.filter(|d| !d.trim().is_empty()) {
-        if !claim_dedupe_key(state, DELIVERY_DEDUPE_PREFIX, did).await {
-            return GitHubWebhookHandlingResult::not_handled("duplicate-delivery");
+    let delivery = delivery_id.filter(|id| !id.trim().is_empty());
+    let handled = once(state, DELIVERY_DEDUPE_PREFIX, delivery, async {
+        match (event, state.code_webhooks.as_ref()) {
+            ("deployment_status", _) => {
+                handle_deployment_status_event(state, delivery_id, payload).await
+            }
+            ("release", _) => handle_release_event(state, delivery_id, payload).await,
+            (_, Some(code)) => code.handle_github_event(event, delivery_id, payload).await,
+            (_, None) => Ok(GitHubWebhookHandlingResult::not_handled("code-not-served")),
         }
-    }
-
-    let result = match (event, state.code_webhooks.as_ref()) {
-        ("deployment_status", _) => {
-            handle_deployment_status_event(state, delivery_id, payload).await
-        }
-        ("release", _) => handle_release_event(state, delivery_id, payload).await,
-        (_, Some(code)) => code.handle_github_event(event, delivery_id, payload).await,
-        (_, None) => Ok(GitHubWebhookHandlingResult::not_handled("code-not-served")),
-    };
-
-    match result {
-        Ok(res) => res,
+    });
+    match handled.await {
+        Ok(Some(result)) => result,
+        Ok(None) => GitHubWebhookHandlingResult::not_handled("duplicate-delivery"),
         Err(error) => {
             tracing::error!(
                 "Failed to handle GitHub webhook event \"{event}\" ({}): {error}",
                 delivery_id.unwrap_or("no delivery id")
             );
-            if let Some(did) = delivery_id.filter(|d| !d.trim().is_empty()) {
-                release_dedupe_key(state, DELIVERY_DEDUPE_PREFIX, did).await;
-            }
             GitHubWebhookHandlingResult::not_handled("error")
         }
     }
@@ -268,42 +241,23 @@ async fn handle_deployment_status_event(
         .deployment_status_id
         .map(|id| format!("{}:{id}", code_repo.project_id))
         .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)));
-    if let Some(ref ds_id) = dedupe_id {
-        if !claim_dedupe_key(state, DEPLOYMENT_STATUS_DEDUPE_PREFIX, ds_id).await {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "duplicate-deployment-status",
-            ));
-        }
-    }
     let gh_repo = GitHubChangeRepository {
         organization_name: org,
         repository_name: repo,
     };
     let entry =
         build_deployment_status_change_entry(&gh_repo, &parsed_event, delivery_id, Utc::now());
-    if let Some(ch) = state.clickhouse.as_ref() {
-        if let Err(err) = write_change_event_to_clickhouse(
-            ch,
-            &code_repo.project_id,
-            &entry,
-            None,
-            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
-            None,
-        )
-        .await
-        {
-            if let Some(ref ds_id) = dedupe_id {
-                release_dedupe_key(state, DEPLOYMENT_STATUS_DEDUPE_PREFIX, ds_id).await;
-            }
-            return Err(DomainError::Internal(format!(
-                "Failed to write GitHub deployment_status change event to ClickHouse: {err}"
-            )));
-        }
-    }
-    Ok(GitHubWebhookHandlingResult::handled(
-        "deployment-status-recorded",
-        None,
-    ))
+    let recorded = once(
+        state,
+        DEPLOYMENT_STATUS_DEDUPE_PREFIX,
+        dedupe_id.as_deref(),
+        record_change(state, "deployment_status", &code_repo.project_id, &entry),
+    )
+    .await?;
+    Ok(match recorded {
+        Some(()) => GitHubWebhookHandlingResult::handled("deployment-status-recorded", None),
+        None => GitHubWebhookHandlingResult::not_handled("duplicate-deployment-status"),
+    })
 }
 
 async fn handle_release_event(
@@ -336,41 +290,43 @@ async fn handle_release_event(
         .release_id
         .map(|id| format!("{}:{id}", code_repo.project_id))
         .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)));
-    if let Some(ref rel_id) = dedupe_id {
-        if !claim_dedupe_key(state, RELEASE_DEDUPE_PREFIX, rel_id).await {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "duplicate-release",
-            ));
-        }
-    }
     let gh_repo = GitHubChangeRepository {
         organization_name: org,
         repository_name: repo,
     };
     let entry = build_release_change_entry(&gh_repo, &parsed_release, delivery_id, Utc::now());
-    if let Some(ch) = state.clickhouse.as_ref() {
-        if let Err(err) = write_change_event_to_clickhouse(
-            ch,
-            &code_repo.project_id,
-            &entry,
-            None,
-            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
-            None,
-        )
+    let recorded = once(
+        state,
+        RELEASE_DEDUPE_PREFIX,
+        dedupe_id.as_deref(),
+        record_change(state, "release", &code_repo.project_id, &entry),
+    )
+    .await?;
+    Ok(match recorded {
+        Some(()) => GitHubWebhookHandlingResult::handled("release-recorded", None),
+        None => GitHubWebhookHandlingResult::not_handled("duplicate-release"),
+    })
+}
+
+/// Writes what the GitHub event `event` changed to the project's changes.
+async fn record_change(
+    state: &CoreDomainState,
+    event: &str,
+    project_id: &str,
+    entry: &ParsedChangeEventEntry,
+) -> Result<(), DomainError> {
+    let Some(clickhouse) = state.clickhouse.as_ref() else {
+        return Ok(());
+    };
+    let retention = DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS;
+    write_change_event_to_clickhouse(clickhouse, project_id, entry, None, retention, None)
         .await
-        {
-            if let Some(ref rel_id) = dedupe_id {
-                release_dedupe_key(state, RELEASE_DEDUPE_PREFIX, rel_id).await;
-            }
-            return Err(DomainError::Internal(format!(
-                "Failed to write GitHub release change event to ClickHouse: {err}"
-            )));
-        }
-    }
-    Ok(GitHubWebhookHandlingResult::handled(
-        "release-recorded",
-        None,
-    ))
+        .map(drop)
+        .map_err(|error| {
+            DomainError::Internal(format!(
+                "Failed to write GitHub {event} change event to ClickHouse: {error}"
+            ))
+        })
 }
 
 /// `POST /api/github/webhook` (#14164, #13889).
