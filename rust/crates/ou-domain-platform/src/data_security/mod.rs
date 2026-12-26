@@ -46,7 +46,7 @@ pub mod data_type_proving;
 pub mod declared_store_record;
 pub mod declared_stores;
 pub mod discovery;
-mod entity_criticality;
+pub(crate) mod entity_criticality;
 pub mod evaluator;
 pub mod executor;
 pub mod exposure;

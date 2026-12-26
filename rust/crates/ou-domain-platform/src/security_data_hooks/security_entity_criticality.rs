@@ -6,6 +6,7 @@ use super::common::{
     enqueue, id_of, object, select, table, text_of, truthy_text_of, worker_job,
     SecurityDataHookDeps,
 };
+use crate::data_security::entity_criticality::is_as_data_security_left_it;
 use crate::security_protected_entities::normalize_value;
 use crate::security_signals::entities::{
     ENTITY_DATA_STORE, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
@@ -79,7 +80,9 @@ fn read_criticality(value: Option<&Value>) -> Result<&'static str, DbError> {
         .ok_or_else(|| bad_data("Choose how much it matters: Low, High or Extreme."))
 }
 
-/// Refuses an entry the project has already, whatever its case (`assertNotListed`).
+/// Refuses an entry the project has already, whatever its case (`assertNotListed`). One that Data
+/// Security keeps for the same data store is no reason to refuse it: the new entry takes its
+/// place.
 async fn assert_not_listed(
     ctx: HookContext<'_>,
     project_id: &str,
@@ -92,7 +95,15 @@ async fn assert_not_listed(
         .find_by(
             table("SecurityEntityCriticality")?,
             object([("projectId", json!(project_id))]),
-            Some(&select(&["_id", "value", "entityType"])),
+            Some(&select(&[
+                "_id",
+                "version",
+                "value",
+                "entityType",
+                "createdByActorType",
+                "createdByUserId",
+                "lastModifiedByActorType",
+            ])),
             None,
             0,
             LIMIT_PER_PROJECT,
@@ -101,13 +112,27 @@ async fn assert_not_listed(
         )
         .await?;
     let wanted = value.to_lowercase();
-    let is_listed = listed.rows.iter().any(|row| {
-        text_of(row, "value").unwrap_or_default().to_lowercase() == wanted
-            && truthy_text_of(row, "entityType") == entity_type
-            && id_of(row, "_id").as_deref() != except_id
-    });
-    if is_listed {
+    let (data_securitys, others): (Vec<&PgRow>, Vec<&PgRow>) = listed
+        .rows
+        .iter()
+        .filter(|row| {
+            text_of(row, "value").unwrap_or_default().to_lowercase() == wanted
+                && id_of(row, "_id").as_deref() != except_id
+        })
+        .partition(|row| is_as_data_security_left_it(row));
+    if others
+        .iter()
+        .any(|row| truthy_text_of(row, "entityType") == entity_type)
+    {
         return Err(bad_data(format!("\"{value}\" is already in the list.")));
+    }
+    if entity_type.is_none_or(|kind| kind == ENTITY_DATA_STORE) {
+        for entry in data_securitys {
+            // As it was read or not at all: somebody may have made it theirs meanwhile.
+            let as_read = ["_id", "version"].map(|column| (column, json!(entry.get(column))));
+            let delete = DeleteBy::new(object(as_read), InteractionProps::root_no_hooks());
+            ctx.service.delete_by(ctx.table, delete).await?;
+        }
     }
     Ok(())
 }
