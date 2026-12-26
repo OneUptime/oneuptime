@@ -40,6 +40,10 @@ pub const DEFAULT_MAX_IN_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_DRAIN_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 /// Default maximum retry backoff delay when ClickHouse WAL drain fails transiently.
 pub const DEFAULT_DRAIN_RETRY_MAX_DELAY: Duration = Duration::from_millis(10_000);
+/// From which failed write in a row on ClickHouse counts as pushing back, as in Node's
+/// `TelemetryFanInWriter`: one that the next try gets past, for a connection that was closed or
+/// an answer that came too late, says nothing of it.
+const FAILED_DRAINS_OF_BACKPRESSURE: u32 = 2;
 
 /// Configuration for `WalBatchWriter`.
 #[derive(Debug, Clone)]
@@ -280,7 +284,6 @@ pub struct WalBatchWriter {
     project_pending_bytes: Mutex<HashMap<String, u64>>,
     flush_notify: Arc<Notify>,
     backpressure: Option<Arc<TelemetryInsertBackpressure>>,
-    backpressure_failure_threshold: u32,
     consecutive_drain_failures: AtomicU32,
     flushed_records_total: AtomicU64,
     drain_failures_total: AtomicU64,
@@ -402,7 +405,6 @@ impl WalBatchWriter {
             project_pending_bytes: Mutex::new(HashMap::new()),
             flush_notify: Arc::new(Notify::new()),
             backpressure: None,
-            backpressure_failure_threshold: 1,
             consecutive_drain_failures: AtomicU32::new(0),
             flushed_records_total: AtomicU64::new(0),
             drain_failures_total: AtomicU64::new(0),
@@ -421,18 +423,10 @@ impl WalBatchWriter {
         &self.handoff_id
     }
 
-    /// Attaches a Valkey [`TelemetryInsertBackpressure`] recorder so ClickHouse
+    /// Attaches a Valkey [`TelemetryInsertBackpressure`] recorder so repeated ClickHouse
     /// insert failures and WAL backpressure set [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`].
     pub fn with_backpressure(mut self, recorder: Arc<TelemetryInsertBackpressure>) -> Self {
         self.backpressure = Some(recorder);
-        self
-    }
-
-    /// Sets how many consecutive retryable drain failures are required before
-    /// recording backpressure (defaults to `1`; set to `2` to mirror
-    /// `TelemetryFanInWriter`'s second-attempt threshold).
-    pub fn with_backpressure_threshold(mut self, threshold: u32) -> Self {
-        self.backpressure_failure_threshold = threshold.max(1);
         self
     }
 
@@ -441,9 +435,15 @@ impl WalBatchWriter {
         self.backpressure.as_ref()
     }
 
+    /// There is no room for rows: they are refused, and ClickHouse is marked as pushing back.
     async fn record_backpressure(&self) {
         self.backpressure_rejections_total
             .fetch_add(1, Ordering::Relaxed);
+        self.mark_backpressure().await;
+    }
+
+    /// Marks ClickHouse as pushing back, for OneUptime Health, the dashboards and the admins.
+    async fn mark_backpressure(&self) {
         if let Some(bp) = &self.backpressure {
             bp.record().await;
         }
@@ -1113,7 +1113,7 @@ impl WalBatchWriter {
     /// Drains all committed `LocalDiskWal` segments into ClickHouse and compacts
     /// acknowledged segments. Permanent 4xx poison records are dead-lettered and
     /// logged so the WAL keeps draining; transient failures leave segments safely
-    /// on disk for retry and record the Valkey
+    /// on disk for retry and, from the second in a row on, record the Valkey
     /// [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`] marker.
     pub async fn drain_wal_to_clickhouse(
         &self,
@@ -1164,8 +1164,8 @@ impl WalBatchWriter {
                         .consecutive_drain_failures
                         .fetch_add(1, Ordering::SeqCst)
                         .saturating_add(1);
-                    if count >= self.backpressure_failure_threshold {
-                        self.record_backpressure().await;
+                    if count >= FAILED_DRAINS_OF_BACKPRESSURE {
+                        self.mark_backpressure().await;
                     }
                 }
                 Err(err.into())
@@ -1334,6 +1334,7 @@ impl WalBatchWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
     use ou_db_ch::ClickHouseConfig;
 
     #[tokio::test]
@@ -1413,6 +1414,34 @@ mod tests {
         let _ = tx.send(true);
         handle.await?;
         assert!(writer.wal().buffered_bytes() > 0);
+        Ok(())
+    }
+
+    /// What fails a write once may be over a moment later: only the second failure in a row says
+    /// that ClickHouse pushes back. No request is refused for either: the rows wait on the disk
+    /// (#19305).
+    #[tokio::test]
+    async fn clickhouse_pushes_back_from_the_second_failed_write_in_a_row_on(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, cache) = (tempfile::tempdir()?, Arc::new(LocalCacheBackend::new(8)));
+        let pressure = Arc::new(TelemetryInsertBackpressure::new(cache));
+        let writer = WalBatchWriter::open(WalBatcherConfig::new(WalConfig::new(dir.path())))?
+            .with_backpressure(Arc::clone(&pressure));
+        writer
+            .enqueue_row("LogItemV3", &serde_json::json!({ "body": "a line" }))
+            .await?;
+        writer.flush_all_to_wal().await?;
+        let away = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;
+        for is_marked in [false, true] {
+            assert!(writer.drain_wal_to_clickhouse(&away).await.is_err());
+            assert_eq!(pressure.is_active().await, is_marked);
+        }
+        let stats = writer.stats();
+        let counted = (
+            stats.drain_failures_total,
+            stats.backpressure_rejections_total,
+        );
+        assert_eq!(counted, (2, 0));
         Ok(())
     }
 }
