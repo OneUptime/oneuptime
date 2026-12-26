@@ -34,6 +34,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::{AccessChangeRelay, PlanType};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -950,15 +951,17 @@ impl PlatformStore for PgPlatformStore {
         &self,
         subscriber: StatusPageSubscriberFull,
     ) -> StoreResult<()> {
-        self.pg_upsert_subscriber_full(subscriber, &[]).await
+        self.pg_upsert_subscriber_full(subscriber, &[], &[]).await
     }
 
     async fn add_subscriber(
         &self,
         subscriber: StatusPageSubscriberFull,
         limits: Vec<Arc<dyn CreateLimit>>,
+        jobs: Vec<JobWithRecord>,
     ) -> StoreResult<()> {
-        self.pg_upsert_subscriber_full(subscriber, &limits).await
+        self.pg_upsert_subscriber_full(subscriber, &limits, &jobs)
+            .await
     }
 
     async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {

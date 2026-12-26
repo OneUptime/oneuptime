@@ -15,6 +15,13 @@ pub use turns::next_turn;
 /// Where the payload of a job that gathers says its name ([`JobWithRecord::gather_on`]).
 const GATHERS_AS: &str = "gathersAs";
 
+/// Where a payload says that its job stands behind the others of its queue: one of which thousands
+/// can come at once, and none of what the queue runs by the clock is to wait for them.
+pub const BEHIND_THE_OTHERS: &str = "isBehindTheOthers";
+
+/// The turn of a job that stands behind the others, whose is 0.
+const TURN_BEHIND_THE_OTHERS: i32 = -10;
+
 /// The job a create queues with its record ([`crate::hooks::OnCreate::job`]), or an update with
 /// each row it writes ([`crate::hooks::UpdateBy::jobs`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -183,6 +190,13 @@ impl JobWithRecord {
         Ok(has_queue)
     }
 
+    async fn turn(&self, conn: &mut PgConnection) -> Result<i32, sqlx::Error> {
+        if self.payload.get(BEHIND_THE_OTHERS) == Some(&Value::Bool(true)) {
+            return Ok(TURN_BEHIND_THE_OTHERS);
+        }
+        turns::next_turn(conn, self.queue, &self.payload).await
+    }
+
     /// Runs `insert`, which is given the queue, the payload, the job's name, how long it waits and
     /// its turn.
     async fn insert(
@@ -190,7 +204,7 @@ impl JobWithRecord {
         insert: &'static str,
         conn: &mut PgConnection,
     ) -> Result<(), sqlx::Error> {
-        let queued = match turns::next_turn(conn, self.queue, &self.payload).await {
+        let queued = match self.turn(conn).await {
             Ok(turn) => {
                 sqlx::query(insert)
                     .bind(self.queue)

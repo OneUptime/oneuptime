@@ -112,6 +112,8 @@ pub(super) struct SubscriberCreateCarry {
     pub(super) contacts: Vec<(&'static str, String)>,
     /// The counts of the messages it will be sent, once they are counted.
     pub(super) counted: CountedMessages,
+    /// Whether jobs written together with it send them.
+    pub(super) has_jobs: bool,
 }
 
 /// `StatusPageSubscriber` CRUD model hooks (`StatusPageSubscriberService`, `#14445 Finding 3`):
@@ -664,12 +666,15 @@ impl ModelHooks for StatusPageSubscriberHooks {
                 replaced_ids,
                 contacts,
                 counted: CountedMessages::default(),
+                has_jobs: false,
             }),
         ))
     }
 
     /// The messages the new subscriber will be sent are counted for each of its contacts, and
-    /// refused before anything is written when one was sent enough of them.
+    /// refused before anything is written when one was sent enough of them. The jobs that send
+    /// them are written together with it: a mail server that is away for some minutes, or a server
+    /// that ends right after the create, keeps nobody from being asked to confirm.
     async fn on_create_permitted(
         &self,
         _ctx: HookContext<'_>,
@@ -684,6 +689,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
             is_on("isSubscriptionConfirmed"),
             is_on("sendYouHaveSubscribedMessage"),
         );
+        let id = extract_str(row.get("_id"));
         if let Some(carry) = on_create.carry_forward.get_mut::<SubscriberCreateCarry>() {
             let subscriber = AddedSubscriber {
                 contacts: &carry.contacts,
@@ -691,6 +697,11 @@ impl ModelHooks for StatusPageSubscriberHooks {
                 is_told,
             };
             carry.counted = messages.count_messages(subscriber).await?;
+            let jobs = id.map(|id| messages.jobs_of(&id, subscriber));
+            for job in jobs.unwrap_or_default() {
+                carry.has_jobs = true;
+                on_create.create_by.writes.push(Arc::new(job));
+            }
         }
         Ok(())
     }
@@ -716,7 +727,9 @@ impl ModelHooks for StatusPageSubscriberHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        let mut has_jobs = false;
         if let Some(carry) = on_create.carry_forward.take::<SubscriberCreateCarry>() {
+            has_jobs = carry.has_jobs;
             for old_id in &carry.replaced_ids {
                 let mut dq = Map::new();
                 dq.insert("_id".to_string(), Value::String(old_id.clone()));
@@ -728,6 +741,9 @@ impl ModelHooks for StatusPageSubscriberHooks {
                     )
                     .await;
             }
+        }
+        if has_jobs {
+            return Ok(created);
         }
         // `onCreateSuccess`: the new subscriber is sent its confirmation, or its welcome - not
         // waited for, as Node's create did not wait for the mail and the posts to go out.

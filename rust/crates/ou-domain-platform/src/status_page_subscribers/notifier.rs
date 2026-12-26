@@ -12,6 +12,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_i18n::dates::write_digits;
 use ou_i18n::ServerTranslator;
+use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
@@ -34,7 +35,7 @@ use ou_notifications::telephony_config::write_sms_message;
 use ou_workers::executors::status_page_subscribers::{
     compile_email_body_template, compile_plain_template,
 };
-use ou_workers::subscriber_webhook::post_to_subscriber_webhook;
+use ou_workers::subscriber_webhook::try_subscriber_webhook;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde_json::{json, Map};
 use sqlx::PgPool;
@@ -50,7 +51,8 @@ use uuid::Uuid;
 /// page's own Call & SMS config or the server's settings ([`ChannelDispatcher::send_sms`]), and
 /// Slack / Microsoft Teams / generic webhooks via SSRF-checked pinned HTTP requests. A message
 /// is sent in a task of its own: the route that sends it answers without waiting for it to go
-/// out, and what cannot be sent is logged, as Node's best-effort sends were.
+/// out, and what cannot be sent is logged, as Node's best-effort sends were. A new subscriber's
+/// first message is sent by a job, which tries again.
 #[derive(Debug, Clone)]
 pub struct LiveSubscriberNotifier {
     mail_service: Option<Arc<MailService>>,
@@ -307,7 +309,10 @@ impl LiveSubscriberNotifier {
     /// SMS log and charged to its balance on a billed install when the server's account sends
     /// it. A text that cannot be sent is in the SMS log, saying why, and never fails the
     /// subscription.
-    pub(super) async fn send_sms_message(&self, message: &SubscriberNotificationMessage) {
+    async fn send_sms_message(
+        &self,
+        message: &SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
         let Some(dispatcher) = self.sms_dispatcher.as_ref() else {
             // No database to send it with: failed, as Node's `SmsService` failed with nothing
             // to send through.
@@ -316,21 +321,26 @@ impl LiveSubscriberNotifier {
             )
             .for_project(Some(message.project_id.as_str()));
             dispatch.end_as_sent(false);
-            return;
+            return Err(NotSent::for_good("There is nothing to send a text with."));
         };
         let text = subscriber_sms_text(message);
         let about = subscriber_sms_about(message);
         let outcome = dispatcher
             .send_sms(&message.destination, &text, &about)
             .await;
-        if !outcome.sent {
-            tracing::warn!(
-                subscriber_id = %message.subscriber_id,
-                status = %outcome.log_status,
-                detail = %outcome.status_message,
-                "A status page subscriber's text was not sent"
-            );
+        if outcome.sent {
+            return Ok(());
         }
+        tracing::warn!(
+            subscriber_id = %message.subscriber_id,
+            status = %outcome.log_status,
+            detail = %outcome.status_message,
+            "A status page subscriber's text was not sent"
+        );
+        Err(NotSent {
+            why: outcome.status_message,
+            another_try: outcome.another_try,
+        })
     }
 
     /// A Slack, Microsoft Teams or webhook subscriber's message about its own subscription, as
@@ -339,31 +349,35 @@ impl LiveSubscriberNotifier {
     /// Microsoft Teams' as a card made from the Markdown
     /// (`MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook`), and a webhook's as its
     /// event (`StatusPageSubscriberWebhookUtil.sendWebhookNotification`), its URL held to the
-    /// rule for the team's own URLs when the team added the subscriber. Never fails the caller.
-    pub(super) async fn send_webhook_message(&self, message: &SubscriberNotificationMessage) {
+    /// rule for the team's own URLs when the team added the subscriber. A message its channel has
+    /// no words for is not sent.
+    pub(super) async fn send_webhook_message(
+        &self,
+        message: &SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
         let url = message.destination.trim();
-        let outcome: Result<(), String> = match message.channel.as_str() {
+        let outcome = match message.channel.as_str() {
             "slack" => {
                 let Some(markdown) = subscriber_chat_message(message) else {
-                    return;
+                    return Ok(());
                 };
                 self.slack
                     .send_incoming_webhook(url, &markdown_to_webhook_text(&markdown), None)
                     .await
-                    .map_err(|err| err.to_string())
+                    .map_err(NotSent::from)
             }
             "microsoft-teams" => {
                 let Some(markdown) = subscriber_chat_message(message) else {
-                    return;
+                    return Ok(());
                 };
                 self.teams
                     .send_incoming_webhook(url, "", &markdown)
                     .await
-                    .map_err(|err| err.to_string())
+                    .map_err(NotSent::from)
             }
             _ => {
                 let Some(payload) = subscriber_webhook_payload(message) else {
-                    return;
+                    return Ok(());
                 };
                 let visitors = SsrfPolicy::default();
                 let policy = if message.is_added_by_team {
@@ -371,17 +385,18 @@ impl LiveSubscriberNotifier {
                 } else {
                     &visitors
                 };
-                post_to_subscriber_webhook(policy, url, &payload).await
+                try_subscriber_webhook(policy, url, &payload).await
             }
         };
-        if let Err(err) = outcome {
+        if let Err(not_sent) = &outcome {
             tracing::warn!(
-                error = %err,
+                error = %not_sent.why,
                 channel = %message.channel,
                 subscriber_id = %message.subscriber_id,
                 "Status page subscriber webhook delivery failed"
             );
         }
+        outcome
     }
 }
 
@@ -443,6 +458,19 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
         });
     }
 
+    async fn deliver_subscriber_message(
+        &self,
+        message: SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
+        self.send_on_its_channel(&message).await
+    }
+
+    fn has_queue(&self) -> bool {
+        self.mail_service
+            .as_ref()
+            .is_some_and(|mail| mail.has_queue())
+    }
+
     /// Hands the notice to a task of its own, as Node's `notifyTeamOfUnsubscribe` sent its
     /// emails without waiting for them (`MailService.sendMail(...).catch`): the unsubscribe is
     /// answered without waiting for the team's email to go out.
@@ -458,20 +486,27 @@ impl LiveSubscriberNotifier {
     /// Sends one subscriber's message on its channel, waiting for it to go out; what cannot be
     /// sent is logged.
     pub(super) async fn deliver(&self, message: SubscriberNotificationMessage) {
+        let _ = self.send_on_its_channel(&message).await;
+    }
+
+    async fn send_on_its_channel(
+        &self,
+        message: &SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
         match message.channel.as_str() {
-            "sms" => {
-                self.send_sms_message(&message).await;
-                return;
-            }
-            "slack" | "microsoft-teams" | "webhook" => {
-                self.send_webhook_message(&message).await;
-                return;
-            }
-            "email" => {}
-            _ => return,
+            "sms" => self.send_sms_message(message).await,
+            "slack" | "microsoft-teams" | "webhook" => self.send_webhook_message(message).await,
+            "email" => self.send_email_message(message).await,
+            _ => Ok(()),
         }
+    }
+
+    async fn send_email_message(
+        &self,
+        message: &SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
         let Some(ref mail) = self.mail_service else {
-            return;
+            return Err(NotSent::for_good("There is nothing to send an email with."));
         };
         let email_server = match message.smtp_config_id.as_deref() {
             Some(smtp_id) if !smtp_id.trim().is_empty() => {
@@ -485,7 +520,7 @@ impl LiveSubscriberNotifier {
                             subscriber_id = %message.subscriber_id,
                             "A status page subscriber's email was not sent: the page's own mail server cannot be used"
                         );
-                        return;
+                        return Err(err.into());
                     }
                 }
             }
@@ -500,19 +535,6 @@ impl LiveSubscriberNotifier {
             },
             ..EmailSendOptions::default()
         };
-        if let Some(template) = message.template.as_ref() {
-            if let Err(err) = mail
-                .send(&page_template_email(&message, template), &options)
-                .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    subscriber_id = %message.subscriber_id,
-                    "Status page subscriber email could not be delivered"
-                );
-            }
-            return;
-        }
         let params = StatusPageSubscriptionEmail {
             to_email: &message.destination,
             status_page_name: &message.page_title,
@@ -522,27 +544,32 @@ impl LiveSubscriberNotifier {
             footer_text: message.footer_text.as_deref(),
             unsubscribe_url: (!message.unsubscribe_url.trim().is_empty())
                 .then_some(message.unsubscribe_url.as_str()),
-            language: Some(message_language(&message)),
+            language: Some(message_language(message)),
             is_public_status_page: message.is_public_status_page,
         };
-        let send_result = match message.kind {
-            SubscriberNotificationKind::Confirmation => {
+        let sent = match (&message.template, message.kind) {
+            (Some(template), _) => {
+                mail.send(&page_template_email(message, template), &options)
+                    .await
+            }
+            (None, SubscriberNotificationKind::Confirmation) => {
                 send_confirm_status_page_subscription(mail, &params, &options).await
             }
-            SubscriberNotificationKind::Subscribed => {
+            (None, SubscriberNotificationKind::Subscribed) => {
                 send_subscribed_to_status_page(mail, &params, &options).await
             }
-            SubscriberNotificationKind::ManageSubscriptionLink => {
+            (None, SubscriberNotificationKind::ManageSubscriptionLink) => {
                 send_manage_status_page_subscription(mail, &params, &options).await
             }
         };
-        if let Err(err) = send_result {
+        if let Err(err) = &sent {
             tracing::warn!(
                 error = %err,
                 subscriber_id = %message.subscriber_id,
                 "Status page subscriber email could not be delivered"
             );
         }
+        sent.map_err(NotSent::from)
     }
 
     /// Tells the page's owners and the subscriber's creator that a subscriber the team added

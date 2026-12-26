@@ -12,12 +12,14 @@
 //!   (`RealtimeEventEmitter`), and team unsubscribe notice (`notifyTeamOfUnsubscribe`)
 
 mod added_by_team;
+mod first_messages;
 mod notifier;
 mod routes;
 #[cfg(test)]
 mod tests;
 mod validation;
 
+pub use first_messages::register_first_messages;
 pub use notifier::*;
 pub use ou_model_hooks::resource_defaults::ALREADY_SUBSCRIBED_MESSAGE;
 pub use routes::*;

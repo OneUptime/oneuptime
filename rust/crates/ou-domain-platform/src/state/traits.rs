@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::job_with_record::JobWithRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -275,12 +276,13 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     }
 
     /// Saves the subscriber of a visitor who signs up, unless one of `limits` has no room for it:
-    /// they are asked with its `INSERT`. A store without transactions leaves them at what the
-    /// sign-up counted before.
+    /// they are asked with its `INSERT`, and `jobs` are queued with it. A store without
+    /// transactions leaves the limits at what the sign-up counted before, and has no queue.
     async fn add_subscriber(
         &self,
         subscriber: StatusPageSubscriberFull,
         _limits: Vec<Arc<dyn CreateLimit>>,
+        _jobs: Vec<JobWithRecord>,
     ) -> StoreResult<()> {
         self.upsert_subscriber_full(subscriber).await
     }
