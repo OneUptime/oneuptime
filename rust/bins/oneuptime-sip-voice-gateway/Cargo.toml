@@ -16,4 +16,5 @@ tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+ou-runtime = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
