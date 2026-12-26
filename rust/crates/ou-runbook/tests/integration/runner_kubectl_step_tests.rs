@@ -201,6 +201,25 @@ async fn a_kubectl_step_is_killed_at_its_timeout() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_change_that_ran_out_of_time_may_have_reached_the_cluster() -> TestResult {
+    for (body, timeout_in_ms, output) in [
+        ("sleep 30", 1_000, ""),
+        ("echo partial; sleep 60", 5_000, "[stdout]\npartial\n"),
+    ] {
+        let dir = TempDir::new()?;
+        let mut runner = runner_with_kubectl(dir.path(), body)?;
+        runner.config.kubectl_posture.allow_writes = true;
+        let scale = json!(["scale", "deployment/web", "--replicas=3", "-n", "shop"]);
+        let message = format!("Killed (timeout {timeout_in_ms}ms). The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.");
+        assert_eq!(
+            runner.execute(&kubectl(scale, timeout_in_ms)).await,
+            failed(output, None, &message)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_kubectl_step_keeps_the_end_of_stderr_and_cuts_stdout_to_fit() -> TestResult {
     let result = run(
         "head -c 1000100 /dev/zero | tr '\\0' a; printf 'x%.0s' $(seq 20000) >&2; echo END >&2",
