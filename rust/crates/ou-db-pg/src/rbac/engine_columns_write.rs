@@ -88,7 +88,7 @@ impl RbacEngine {
     /// Node's `QueryPermission.checkQueryPermission`: a filter reads the column it compares as
     /// surely as a select does, one guess at a time. So each column and relation `query` filters
     /// by is one the caller may read - a person's own contact details only in the caller's own
-    /// rows, which is asked first - and never a secret, hashed, encrypted or shown-once column. A
+    /// rows, which is asked first - and a secret, hashed, encrypted or shown-once column only for whether it is filled in. A
     /// filter that names columns inside itself is held as a filter on each of them.
     pub(super) fn check_query_columns_permission_inner(
         &self,
@@ -101,8 +101,9 @@ impl RbacEngine {
         if !is_read_pinned_to_caller {
             check_owner_only_filter(table, query)?;
         }
-        let check_filter_on =
-            |name: &str| self.check_filter_on(table, name, props, held, is_read_pinned_to_caller);
+        let check_filter_on = |name: &str, filter: &Value| {
+            self.check_filter_on(table, name, filter, props, held, is_read_pinned_to_caller)
+        };
         let retired = sanitize_retired_query(table, query);
         for (key, val) in &retired.query {
             let composite = val
@@ -112,7 +113,7 @@ impl RbacEngine {
                 Some(("MultiSearch", filter)) => {
                     let fields = filter.get("fields").and_then(Value::as_array);
                     for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                        check_filter_on(field)?;
+                        check_filter_on(field, val)?;
                     }
                 }
                 Some(("FilterGroups", filter)) => {
@@ -137,12 +138,12 @@ impl RbacEngine {
                             Some(link) => self.check_link_table_relation_permission(
                                 relation, link, props, held,
                             )?,
-                            None => check_filter_on(relation)?,
+                            None => check_filter_on(relation, val)?,
                         }
                     }
                 }
                 _ => {
-                    check_filter_on(key)?;
+                    check_filter_on(key, val)?;
                     let related = find_relation(table, key).and_then(target_table_of);
                     if let (Some(target), Some(nested), None) =
                         (related, val.as_object(), composite)
@@ -165,12 +166,14 @@ impl RbacEngine {
 
     /// Holds a filter on the column or relation `name` to the caller's read of it: a relation by
     /// its own read, a person's own contact details only in the caller's own rows. A value that is
-    /// secret, or stored encrypted or hashed, is no filter for anybody. What is neither a column
-    /// nor a relation is left to the compiler, which refuses it.
+    /// secret, or stored encrypted or hashed, is no filter for anybody, though a reader of it may
+    /// ask whether it is filled in. What is neither a column nor a relation is left to the
+    /// compiler, which refuses it.
     fn check_filter_on(
         &self,
         table: &PgTableDescriptor,
         name: &str,
+        filter: &Value,
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
@@ -195,7 +198,7 @@ impl RbacEngine {
         if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
             return Err(owner_only_refusal(col.name, table));
         }
-        if is_protected(col) {
+        if is_protected(col) && !asks_only_whether_filled(filter) {
             return Err(self.deny(
                 props,
                 format!(
@@ -335,7 +338,7 @@ impl RbacEngine {
                 {
                     return Err(self.deny(props, refusal));
                 }
-                if is_protected(col) {
+                if is_protected(col) && !asks_only_whether_filled(inner_val) {
                     return Err(self.deny(
                         props,
                         format!(
@@ -1551,4 +1554,19 @@ pub(super) fn is_plan_gated_column_default(col: &PgColumnDescriptor, val: &Value
         Some("EntityArray") => val.as_array().is_some_and(Vec::is_empty),
         _ => false,
     }
+}
+
+/// Whether a filter asks only whether a column is filled in (`NotNull` / `IsNull`), never
+/// what it holds. That is no guess at a secret, and the stored form answers it as surely
+/// for an encrypted or hashed value as for a plain one, so a reader of the column may ask
+/// it of a protected column too (#20487). A filter carrying anything beside its type is
+/// not this, whatever its type says.
+fn asks_only_whether_filled(filter: &Value) -> bool {
+    filter.as_object().is_some_and(|filter| {
+        filter.len() == 1
+            && matches!(
+                filter.get("_type").and_then(Value::as_str),
+                Some("NotNull" | "IsNull")
+            )
+    })
 }
