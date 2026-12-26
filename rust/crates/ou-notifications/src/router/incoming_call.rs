@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::{announce_insert, announce_upsert, DbError};
 use ou_i18n::ServerTranslator;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -187,15 +187,21 @@ pub struct IncomingCallLogItemRecord {
 /// Fields for creating a new `IncomingCallLog`.
 #[derive(Debug, Clone)]
 pub struct NewIncomingCallLog {
+    /// Chosen before it is written, so that a write that is made again writes one log.
+    pub id: Uuid,
     pub project_id: String,
     pub incoming_call_policy_id: String,
     pub caller_phone_number: String,
     pub routing_phone_number: String,
+    /// Empty when the provider named none.
     pub call_provider_call_id: String,
+    pub started_at: DateTime<Utc>,
+    /// A call of the same provider call id that ended before this is another one.
+    pub same_call_ended_after: DateTime<Utc>,
 }
 
 /// Fields for updating an existing `IncomingCallLog`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IncomingCallLogPatch {
     pub status: Option<String>,
     pub status_message: Option<String>,
@@ -208,6 +214,8 @@ pub struct IncomingCallLogPatch {
 /// Fields for creating a new `IncomingCallLogItem`.
 #[derive(Debug, Clone)]
 pub struct NewIncomingCallLogItem {
+    /// Chosen before it is written, so that a write that is made again writes one attempt.
+    pub id: Uuid,
     pub project_id: String,
     pub incoming_call_log_id: String,
     pub incoming_call_policy_id: String,
@@ -269,7 +277,9 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
         rule: &IncomingCallEscalationRuleRecord,
     ) -> Result<Option<IncomingCallResponder>, DbError>;
 
-    async fn create_call_log(
+    /// The log of the call, created unless there is one already: a provider that got no answer
+    /// asks again about the same call.
+    async fn find_or_create_call_log(
         &self,
         log: &NewIncomingCallLog,
     ) -> Result<IncomingCallLogRecord, DbError>;
@@ -287,10 +297,19 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
         patch: &IncomingCallLogPatch,
     ) -> Result<(), DbError>;
 
+    /// Writes down that somebody is rung, together with what the log of the call says of it.
     async fn create_call_log_item(
         &self,
         item: &NewIncomingCallLogItem,
-    ) -> Result<IncomingCallLogItemRecord, DbError>;
+        call_log: &IncomingCallLogPatch,
+    ) -> Result<(), DbError>;
+
+    /// The attempt of the call that has not ended yet: whom its provider was told to ring, or
+    /// would have been had the answer arrived.
+    async fn find_ringing_call_log_item(
+        &self,
+        call_log_id: &str,
+    ) -> Result<Option<IncomingCallLogItemRecord>, DbError>;
 
     async fn find_call_log_item_by_id(
         &self,
@@ -467,6 +486,129 @@ fn policy_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallPolicyRecord {
         repeat_policy_if_no_one_answers_times: r
             .get::<Option<i32>, _>("repeatPolicyIfNoOneAnswersTimes"),
         routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
+    }
+}
+
+/// The columns [`call_log_from_row`] reads.
+const CALL_LOG_COLUMNS: &str = r#""_id", "projectId", "incomingCallPolicyId", "routingPhoneNumber",
+    "callerPhoneNumber", "callProviderCallId", "status",
+    "currentEscalationRuleOrder", "repeatCount", "endedAt""#;
+
+fn call_log_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallLogRecord {
+    IncomingCallLogRecord {
+        id: r.get::<Uuid, _>("_id").to_string(),
+        project_id: r
+            .get::<Option<Uuid>, _>("projectId")
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        incoming_call_policy_id: r
+            .get::<Option<Uuid>, _>("incomingCallPolicyId")
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
+        caller_phone_number: r.get::<Option<String>, _>("callerPhoneNumber"),
+        call_provider_call_id: r.get::<Option<String>, _>("callProviderCallId"),
+        status: r.get::<Option<String>, _>("status").unwrap_or_default(),
+        current_escalation_rule_order: r
+            .get::<Option<i32>, _>("currentEscalationRuleOrder")
+            .unwrap_or(1),
+        repeat_count: r.get::<Option<i32>, _>("repeatCount").unwrap_or(0),
+        ended_at: r.get::<Option<DateTime<Utc>>, _>("endedAt"),
+    }
+}
+
+/// The columns [`call_log_item_from_row`] reads.
+const CALL_LOG_ITEM_COLUMNS: &str = r#""_id", "projectId", "incomingCallLogId",
+    "incomingCallPolicyEscalationRuleId", "userId", "userPhoneNumber", "status", "isAnswered""#;
+
+fn call_log_item_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallLogItemRecord {
+    IncomingCallLogItemRecord {
+        id: r.get::<Uuid, _>("_id").to_string(),
+        project_id: r
+            .get::<Option<Uuid>, _>("projectId")
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        incoming_call_log_id: r
+            .get::<Option<Uuid>, _>("incomingCallLogId")
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        incoming_call_policy_escalation_rule_id: r
+            .get::<Option<Uuid>, _>("incomingCallPolicyEscalationRuleId")
+            .map(|u| u.to_string()),
+        user_id: r.get::<Option<Uuid>, _>("userId").map(|u| u.to_string()),
+        user_phone_number: r.get::<Option<String>, _>("userPhoneNumber"),
+        status: r.get::<Option<String>, _>("status").unwrap_or_default(),
+        is_answered: r.get::<Option<bool>, _>("isAnswered").unwrap_or(false),
+    }
+}
+
+/// Whether the write that made the log `now` of `before` ended a call that reached nobody.
+fn was_missed_now(before: &Value, now: &Value) -> bool {
+    let text = |name: &str| now.get(name).and_then(Value::as_str);
+    let is_over = |log: &Value| log.get("endedAt").is_some_and(|ended| !ended.is_null());
+    !is_over(before)
+        && is_over(now)
+        && MissedCallReason::of(text("status").unwrap_or_default(), text("statusMessage")).is_some()
+}
+
+/// Writes `patch` into the log `id`, in the transaction `connection` is in: the row before and
+/// after it, unless there is none. The write that ends a call which reached nobody also queues the
+/// job that tells the policy's owners.
+async fn write_call_log(
+    connection: &mut PgConnection,
+    id: Uuid,
+    patch: &IncomingCallLogPatch,
+) -> Result<Option<(Value, Value)>, DbError> {
+    let database = |error: sqlx::Error| DbError::Database(error.to_string());
+    let answered_by = patch
+        .answered_by_user_id
+        .as_deref()
+        .and_then(|s| Uuid::try_parse(s).ok());
+    let written: Option<(Value, Value)> = sqlx::query_as(
+        r#"
+        UPDATE "IncomingCallLog" log
+        SET "status" = COALESCE($2, log."status"),
+            "statusMessage" = COALESCE($3, log."statusMessage"),
+            "currentEscalationRuleOrder" = COALESCE($4, log."currentEscalationRuleOrder"),
+            "repeatCount" = COALESCE($5, log."repeatCount"),
+            "answeredByUserId" = COALESCE($6, log."answeredByUserId"),
+            "endedAt" = CASE WHEN $7::timestamptz IS NULL THEN log."endedAt"
+                             ELSE GREATEST($7, log."startedAt") END,
+            "updatedAt" = NOW()
+        FROM (
+            SELECT * FROM "IncomingCallLog"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            FOR UPDATE
+        ) was
+        WHERE log."_id" = was."_id"
+        RETURNING to_jsonb(was), to_jsonb(log)
+        "#,
+    )
+    .bind(id)
+    .bind(patch.status.as_deref())
+    .bind(patch.status_message.as_deref())
+    .bind(patch.current_escalation_rule_order)
+    .bind(patch.repeat_count)
+    .bind(answered_by)
+    .bind(patch.ended_at)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    if let Some((before, now)) = &written {
+        if was_missed_now(before, now) {
+            tell_owners_of_missed_call(id)
+                .queue_on(connection)
+                .await
+                .map_err(database)?;
+        }
+    }
+    Ok(written)
+}
+
+/// Tells of a write into the log `id` what [`write_call_log`] gave.
+async fn announce_call_log(id: Uuid, written: Option<&(Value, Value)>) {
+    if let Some((before, now)) = written {
+        announce_upsert("IncomingCallLog", id, Some(before), now).await;
     }
 }
 
@@ -660,13 +802,45 @@ impl IncomingCallStore for PgIncomingCallStore {
         }
     }
 
-    async fn create_call_log(
+    async fn find_or_create_call_log(
         &self,
         log: &NewIncomingCallLog,
     ) -> Result<IncomingCallLogRecord, DbError> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        sqlx::query(
+        let database = |e: sqlx::Error| DbError::Database(e.to_string());
+        let policy_id = parse_uuid(&log.incoming_call_policy_id)?;
+        let call_id = &log.call_provider_call_id;
+        let mut tx = self.pool.begin().await.map_err(database)?;
+        if !call_id.is_empty() {
+            // Of two requests about one call, the second finds what the first one wrote.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("incoming-call:{policy_id}:{call_id}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+            let known = format!(
+                r#"
+                SELECT {CALL_LOG_COLUMNS}
+                FROM "IncomingCallLog"
+                WHERE "callProviderCallId" = $1
+                  AND "incomingCallPolicyId" = $2
+                  AND "deletedAt" IS NULL
+                  AND ("endedAt" IS NULL OR "endedAt" > $3)
+                ORDER BY "createdAt" DESC
+                LIMIT 1
+                "#
+            );
+            let known = sqlx::query(sqlx::AssertSqlSafe(known))
+                .bind(call_id)
+                .bind(policy_id)
+                .bind(log.same_call_ended_after)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(database)?;
+            if let Some(row) = known {
+                return Ok(call_log_from_row(&row));
+            }
+        }
+        let inserted = sqlx::query(
             r#"
             INSERT INTO "IncomingCallLog" (
                 "_id", "projectId", "incomingCallPolicyId",
@@ -677,29 +851,33 @@ impl IncomingCallStore for PgIncomingCallStore {
                 $1, $2, $3,
                 $4, $5, $6,
                 'Initiated', $7, 1, 0,
-                $7, $7, 1
+                NOW(), NOW(), 1
             )
+            ON CONFLICT ("_id") DO NOTHING
             "#,
         )
-        .bind(id)
+        .bind(log.id)
         .bind(parse_uuid(&log.project_id)?)
-        .bind(parse_uuid(&log.incoming_call_policy_id)?)
+        .bind(policy_id)
         .bind(&log.caller_phone_number)
         .bind(&log.routing_phone_number)
-        .bind(&log.call_provider_call_id)
-        .bind(now)
-        .execute(&self.pool)
+        .bind(call_id)
+        .bind(log.started_at)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        announce_insert("IncomingCallLog", &[id]).await;
+        .map_err(database)?;
+        tx.commit().await.map_err(database)?;
+        if inserted.rows_affected() > 0 {
+            announce_insert("IncomingCallLog", &[log.id]).await;
+        }
 
         Ok(IncomingCallLogRecord {
-            id: id.to_string(),
+            id: log.id.to_string(),
             project_id: log.project_id.clone(),
             incoming_call_policy_id: log.incoming_call_policy_id.clone(),
             routing_phone_number: Some(log.routing_phone_number.clone()),
             caller_phone_number: Some(log.caller_phone_number.clone()),
-            call_provider_call_id: Some(log.call_provider_call_id.clone()),
+            call_provider_call_id: Some(call_id.clone()),
             status: "Initiated".to_owned(),
             current_escalation_rule_order: 1,
             repeat_count: 0,
@@ -714,40 +892,15 @@ impl IncomingCallStore for PgIncomingCallStore {
         let Ok(uuid) = parse_uuid(call_log_id) else {
             return Ok(None);
         };
-        let row = sqlx::query(
-            r#"
-            SELECT "_id", "projectId", "incomingCallPolicyId", "routingPhoneNumber",
-                   "callerPhoneNumber", "callProviderCallId", "status",
-                   "currentEscalationRuleOrder", "repeatCount", "endedAt"
-            FROM "IncomingCallLog"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        Ok(row.map(|r| IncomingCallLogRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r
-                .get::<Option<Uuid>, _>("projectId")
-                .map(|u| u.to_string())
-                .unwrap_or_default(),
-            incoming_call_policy_id: r
-                .get::<Option<Uuid>, _>("incomingCallPolicyId")
-                .map(|u| u.to_string())
-                .unwrap_or_default(),
-            routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
-            caller_phone_number: r.get::<Option<String>, _>("callerPhoneNumber"),
-            call_provider_call_id: r.get::<Option<String>, _>("callProviderCallId"),
-            status: r.get::<Option<String>, _>("status").unwrap_or_default(),
-            current_escalation_rule_order: r
-                .get::<Option<i32>, _>("currentEscalationRuleOrder")
-                .unwrap_or(1),
-            repeat_count: r.get::<Option<i32>, _>("repeatCount").unwrap_or(0),
-            ended_at: r.get::<Option<DateTime<Utc>>, _>("endedAt"),
-        }))
+        let by_id = format!(
+            r#"SELECT {CALL_LOG_COLUMNS} FROM "IncomingCallLog" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(by_id))
+            .bind(uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.as_ref().map(call_log_from_row))
     }
 
     async fn update_call_log(
@@ -756,61 +909,22 @@ impl IncomingCallStore for PgIncomingCallStore {
         patch: &IncomingCallLogPatch,
     ) -> Result<(), DbError> {
         let uuid = parse_uuid(call_log_id)?;
-        let answered_by = patch
-            .answered_by_user_id
-            .as_deref()
-            .and_then(|s| Uuid::try_parse(s).ok());
         let database = |error: sqlx::Error| DbError::Database(error.to_string());
         let mut transaction = self.pool.begin().await.map_err(database)?;
-        let written: Option<(Value, Value)> = sqlx::query_as(
-            r#"
-            UPDATE "IncomingCallLog" log
-            SET "status" = COALESCE($2, log."status"),
-                "statusMessage" = COALESCE($3, log."statusMessage"),
-                "currentEscalationRuleOrder" = COALESCE($4, log."currentEscalationRuleOrder"),
-                "repeatCount" = COALESCE($5, log."repeatCount"),
-                "answeredByUserId" = COALESCE($6, log."answeredByUserId"),
-                "endedAt" = COALESCE($7, log."endedAt"),
-                "updatedAt" = NOW()
-            FROM (
-                SELECT * FROM "IncomingCallLog"
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                FOR UPDATE
-            ) was
-            WHERE log."_id" = was."_id"
-            RETURNING to_jsonb(was), to_jsonb(log)
-            "#,
-        )
-        .bind(uuid)
-        .bind(patch.status.as_deref())
-        .bind(patch.status_message.as_deref())
-        .bind(patch.current_escalation_rule_order)
-        .bind(patch.repeat_count)
-        .bind(answered_by)
-        .bind(patch.ended_at)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(database)?;
-        let Some((before, now)) = written else {
-            return Ok(());
-        };
-        if was_missed_now(&before, &now) {
-            tell_owners_of_missed_call(uuid)
-                .queue_on(&mut transaction)
-                .await
-                .map_err(database)?;
-        }
+        let written = write_call_log(&mut transaction, uuid, patch).await?;
         transaction.commit().await.map_err(database)?;
-        announce_upsert("IncomingCallLog", uuid, Some(&before), &now).await;
+        announce_call_log(uuid, written.as_ref()).await;
         Ok(())
     }
 
     async fn create_call_log_item(
         &self,
         item: &NewIncomingCallLogItem,
-    ) -> Result<IncomingCallLogItemRecord, DbError> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
+        call_log: &IncomingCallLogPatch,
+    ) -> Result<(), DbError> {
+        let database = |e: sqlx::Error| DbError::Database(e.to_string());
+        let call_log_id = parse_uuid(&item.incoming_call_log_id)?;
+        let mut tx = self.pool.begin().await.map_err(database)?;
         sqlx::query(
             r#"
             INSERT INTO "IncomingCallLogItem" (
@@ -822,32 +936,53 @@ impl IncomingCallStore for PgIncomingCallStore {
                 $5, $6, $7,
                 'Ringing', $8, FALSE, $8, $8, 1
             )
+            ON CONFLICT ("_id") DO NOTHING
             "#,
         )
-        .bind(id)
+        .bind(item.id)
         .bind(parse_uuid(&item.project_id)?)
-        .bind(parse_uuid(&item.incoming_call_log_id)?)
+        .bind(call_log_id)
         .bind(parse_uuid(&item.incoming_call_policy_id)?)
         .bind(parse_uuid(&item.incoming_call_policy_escalation_rule_id)?)
         .bind(parse_uuid(&item.user_id)?)
         .bind(&item.user_phone_number)
-        .bind(now)
-        .execute(&self.pool)
+        .bind(Utc::now())
+        .execute(&mut *tx)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(database)?;
+        let written = if *call_log == IncomingCallLogPatch::default() {
+            None
+        } else {
+            write_call_log(&mut tx, call_log_id, call_log).await?
+        };
+        tx.commit().await.map_err(database)?;
+        announce_call_log(call_log_id, written.as_ref()).await;
+        Ok(())
+    }
 
-        Ok(IncomingCallLogItemRecord {
-            id: id.to_string(),
-            project_id: item.project_id.clone(),
-            incoming_call_log_id: item.incoming_call_log_id.clone(),
-            incoming_call_policy_escalation_rule_id: Some(
-                item.incoming_call_policy_escalation_rule_id.clone(),
-            ),
-            user_id: Some(item.user_id.clone()),
-            user_phone_number: Some(item.user_phone_number.clone()),
-            status: "Ringing".to_owned(),
-            is_answered: false,
-        })
+    async fn find_ringing_call_log_item(
+        &self,
+        call_log_id: &str,
+    ) -> Result<Option<IncomingCallLogItemRecord>, DbError> {
+        let uuid = parse_uuid(call_log_id)?;
+        let ringing = format!(
+            r#"
+            SELECT {CALL_LOG_ITEM_COLUMNS}
+            FROM "IncomingCallLogItem"
+            WHERE "incomingCallLogId" = $1
+              AND "status" = 'Ringing'
+              AND "endedAt" IS NULL
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1
+            "#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(ringing))
+            .bind(uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.as_ref().map(call_log_item_from_row))
     }
 
     async fn find_call_log_item_by_id(
@@ -857,38 +992,15 @@ impl IncomingCallStore for PgIncomingCallStore {
         let Ok(uuid) = parse_uuid(item_id) else {
             return Ok(None);
         };
-        let row = sqlx::query(
-            r#"
-            SELECT "_id", "projectId", "incomingCallLogId",
-                   "incomingCallPolicyEscalationRuleId", "userId",
-                   "userPhoneNumber", "status", "isAnswered"
-            FROM "IncomingCallLogItem"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        Ok(row.map(|r| IncomingCallLogItemRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r
-                .get::<Option<Uuid>, _>("projectId")
-                .map(|u| u.to_string())
-                .unwrap_or_default(),
-            incoming_call_log_id: r
-                .get::<Option<Uuid>, _>("incomingCallLogId")
-                .map(|u| u.to_string())
-                .unwrap_or_default(),
-            incoming_call_policy_escalation_rule_id: r
-                .get::<Option<Uuid>, _>("incomingCallPolicyEscalationRuleId")
-                .map(|u| u.to_string()),
-            user_id: r.get::<Option<Uuid>, _>("userId").map(|u| u.to_string()),
-            user_phone_number: r.get::<Option<String>, _>("userPhoneNumber"),
-            status: r.get::<Option<String>, _>("status").unwrap_or_default(),
-            is_answered: r.get::<Option<bool>, _>("isAnswered").unwrap_or(false),
-        }))
+        let by_id = format!(
+            r#"SELECT {CALL_LOG_ITEM_COLUMNS} FROM "IncomingCallLogItem" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(by_id))
+            .bind(uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.as_ref().map(call_log_item_from_row))
     }
 
     async fn update_call_log_item(
@@ -920,17 +1032,10 @@ impl IncomingCallStore for PgIncomingCallStore {
     }
 }
 
-/// Whether the write that made the log `now` of `before` ended a call that reached nobody.
-fn was_missed_now(before: &Value, now: &Value) -> bool {
-    let text = |name: &str| now.get(name).and_then(Value::as_str);
-    let is_over = |log: &Value| log.get("endedAt").is_some_and(|ended| !ended.is_null());
-    !is_over(before)
-        && is_over(now)
-        && MissedCallReason::of(text("status").unwrap_or_default(), text("statusMessage")).is_some()
-}
-
+mod call;
 mod formats;
 mod handlers;
+mod patience;
 mod webhook_auth;
 
 pub use formats::{

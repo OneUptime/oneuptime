@@ -174,6 +174,14 @@ sipVoiceGateway:
 
 在 Docker Compose 中，请在 `config.env` 中设置 `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`，并按需设置 `SIP_AUTH_USERNAME` 和 `SIP_PUBLIC_HOST`。实时注册状态（`disabled`、`registering`、`registered`、`failed`）、到期时间及降级状态会在 `GET /healthz` 和 `POST /test` 中报告，且网关在关闭时会发送 `Expires: 0` 进行优雅注销。
 
+### When OneUptime Does Not Answer the Gateway
+
+While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+
+When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+
+A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+
 ### 加密语音媒体（SDES-SRTP）
 
 除基于 TLS 的 SIP（`transport: tls`）外，SIP Voice Gateway 还支持 **RFC 3711 / RFC 4568 SDES-SRTP**（`AES_CM_128_HMAC_SHA1_80` 与 `AES_CM_128_HMAC_SHA1_32`），可在呼出通话和呼入 B2BUA 桥接中对 G.711 语音音频和 RFC 4733 DTMF 按键进行端到端加密：

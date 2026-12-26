@@ -28,7 +28,10 @@ a language of their own:
   code between isolate marks; `Common/Utils/Call/VerificationCodeCall.ts`);
 - an incoming call policy's own words - its default messages and the line
   before each next person is rung - in the language its greetings are
-  written in (`Common/Types/IncomingCall/IncomingCallMessages.ts`).
+  written in (`Common/Types/IncomingCall/IncomingCallMessages.ts`). The two
+  sentences the SIP voice gateway says by itself, while OneUptime does not
+  answer it, are there too: in the language OneUptime last named for the
+  number, else in that of the gateway's voice.
 - the words of a record the server makes for a person, which become the
   project's own text once saved: a new monitor's default criteria - each
   criteria's name and description, and the incident and alert it opens -

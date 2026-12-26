@@ -174,6 +174,14 @@ sipVoiceGateway:
 
 Avec Docker Compose, définissez `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` ainsi qu'en option `SIP_AUTH_USERNAME` et `SIP_PUBLIC_HOST` dans `config.env`. L'état d'enregistrement en direct (`disabled`, `registering`, `registered`, `failed`), l'expiration et l'état dégradé sont exposés sur `GET /healthz` et `POST /test`, et la passerelle envoie un désenregistrement propre `Expires: 0` à l'arrêt.
 
+### When OneUptime Does Not Answer the Gateway
+
+While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+
+When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+
+A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+
 ### Médias vocaux chiffrés (SDES-SRTP)
 
 En complément de SIP sur TLS (`transport: tls`), la passerelle vocale SIP prend en charge **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` et `AES_CM_128_HMAC_SHA1_32`) pour chiffrer de bout en bout l'audio G.711 et les tonalités DTMF RFC 4733 sur les appels sortants comme sur les ponts B2BUA entrants :

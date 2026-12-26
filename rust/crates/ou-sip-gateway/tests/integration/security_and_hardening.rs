@@ -28,6 +28,7 @@ use ou_sip_gateway::sip_message::{
 use ou_sip_gateway::srtp::SipSrtpMode;
 use ou_sip_gateway::transport::{SipEndpointConfig, SipTransportKind};
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
+use ou_sip_gateway::webhook::Patience;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -1114,11 +1115,19 @@ async fn inbound_webhook_errors_oversized_body_and_dial_without_outbound_sip_sen
         ("dial-cb", format!("http://{wh_addr}/dial-cb")),
         ("dial-no-cb", format!("http://{wh_addr}/dial-no-cb")),
     ] {
-        let server = SipInboundServer::new(inbound_config(
-            SipInboundTransportMode::Udp,
-            vec!["127.0.0.1".to_owned()],
-            url,
-        ));
+        let server = SipInboundServer::with_patience(
+            inbound_config(
+                SipInboundTransportMode::Udp,
+                vec!["127.0.0.1".to_owned()],
+                url,
+            ),
+            // The first three are asked again until this is over.
+            Patience {
+                asks_for: Duration::from_millis(500),
+                pause: Duration::from_millis(100),
+                ..Patience::default()
+            },
+        );
         let (udp_port, _) = server.start().await?;
         let caller = UdpSocket::bind("127.0.0.1:0").await?;
         let caller_port = caller.local_addr()?.port();

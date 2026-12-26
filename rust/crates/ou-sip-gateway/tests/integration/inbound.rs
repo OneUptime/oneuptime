@@ -24,6 +24,7 @@ use ou_sip_gateway::sip_message::{
 use ou_sip_gateway::transport::{SipEndpointConfig, SipTransportKind};
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
 use ou_sip_gateway::verify_gateway_signature;
+use ou_sip_gateway::webhook::Patience;
 
 const SECRET: &str = "inbound-sip-hmac-secret";
 
@@ -649,14 +650,21 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_webhook_that_fails_or_answers_no_json_hangs_up() -> TestResult {
+async fn a_webhook_that_answers_no_steps_until_the_patience_is_over_hangs_up() -> TestResult {
     let hooks = HttpRecorder::start().await?;
-    // TwiML, which is no action array: the call ends at once.
+    // TwiML, which is no list of steps.
     hooks.respond_with(|_, _| "<Response><Hangup/></Response>".to_string());
-    let server = SipInboundServer::new(config(
-        format!("{}/voice", hooks.base_url),
-        SipInboundTransportMode::Udp,
-    ));
+    let server = SipInboundServer::with_patience(
+        config(
+            format!("{}/voice", hooks.base_url),
+            SipInboundTransportMode::Udp,
+        ),
+        Patience {
+            asks_for: Duration::from_millis(500),
+            pause: Duration::from_millis(100),
+            ..Patience::default()
+        },
+    );
     let (port, _) = server.start().await?;
     let caller = udp().await?;
     let caller_port = port_of(&caller)?;

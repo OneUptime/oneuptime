@@ -11832,6 +11832,13 @@
                         "null"
                     ]
                 },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
                 "nodeSelector": {
                     "type": "object"
                 },
